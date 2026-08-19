@@ -4,7 +4,7 @@
 //!
 //! Codex mints its own conversation ids and has no `--session-id`, so — unlike
 //! claude, which *tells* the CLI a derived id — afkd remembers the id it saw in
-//! `~/.afkd/codex-sessions.json`. Three behaviours are pinned:
+//! `~/.local/state/afkd/codex-sessions.json`. Three behaviours are pinned:
 //!
 //! 1. **cold then resume** — the first fire records the `thread.started` id, and a
 //!    second fire of the same service+agent+key (through a *freshly built* store, as

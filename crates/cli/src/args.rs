@@ -65,13 +65,14 @@ pub(crate) enum Route {
         /// The optional `<host[:port]>` TCP endpoint; `None` ⇒ local UDS / configured default.
         endpoint: Option<String>,
     },
-    /// Bulk-unpack every compiled-in bundled skill into `~/.afkd/skills` (ADR-0062
+    /// Bulk-unpack every compiled-in bundled skill into `~/.config/afkd/skills` (ADR-0062
     /// amendment). A flat single-word command like `status`: takes no positional and
     /// no `--log-format`; a surplus positional or unknown flag refuses.
     UnpackSkills,
     /// Render a completed run's tree from its persisted `trace.jsonl`, **offline** (no
     /// daemon, no socket; ADR-0068 decision 5). Takes **one optional** positional — a
-    /// `trace.jsonl` path, a run directory, or a `<service>/<run>` under `~/.afkd/runs`;
+    /// `trace.jsonl` path, a run directory, or a `<service>/<run>` under
+    /// `~/.local/share/afkd/runs`;
     /// `None` prints a usage line and exits 2. Takes no `--log-format` (run-only) and
     /// refuses a surplus second positional, like `validate`.
     Trace(Option<String>),
@@ -92,7 +93,7 @@ enum Command {
     Status,
     /// Live-dashboard client attaching to a running daemon (`top`, ADR-0060).
     Top,
-    /// Bulk-unpack the bundled skills into `~/.afkd/skills` (`unpack-skills`, ADR-0062
+    /// Bulk-unpack the bundled skills into `~/.config/afkd/skills` (`unpack-skills`, ADR-0062
     /// amendment).
     UnpackSkills,
     /// Render a past run's tree from its `trace.jsonl` offline (`trace`, ADR-0068).

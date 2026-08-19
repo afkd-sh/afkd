@@ -352,7 +352,9 @@ mod tests {
         let base = SpawnDirs::new(
             Some(PathBuf::from("/wt/260722-141802-card-IZBI0GeQ-1")),
             vec![
-                PathBuf::from("/home/u/.afkd/runs/afkd::selfdev/260722-141802-card-IZBI0GeQ-1"),
+                PathBuf::from(
+                    "/home/u/.local/share/afkd/runs/afkd::selfdev/260722-141802-card-IZBI0GeQ-1",
+                ),
                 PathBuf::from("/home/u/git/afkd/.git"),
             ],
         );
@@ -363,7 +365,8 @@ mod tests {
         let context = BTreeMap::from([
             (
                 "scratch_dir".to_string(),
-                "/home/u/.afkd/runs/afkd::selfdev/260722-141802-card-IZBI0GeQ-1".to_string(),
+                "/home/u/.local/share/afkd/runs/afkd::selfdev/260722-141802-card-IZBI0GeQ-1"
+                    .to_string(),
             ),
             (
                 "name".to_string(),

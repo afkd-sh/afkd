@@ -15,7 +15,8 @@
 //! embed is consulted *after* every physical root misses, so an override in a
 //! physical root always shadows a bundled skill; only the resolved skill is
 //! materialized (no per-run extract-all). This replaces the retired persistent
-//! `~/.afkd/skills_system` reconcile — the embed now reaches resolution directly.
+//! `skills_system` reconcile tier — the embed now reaches resolution directly. (That
+//! tier exists in no layout any more, so it is named without a path.)
 //!
 //! **Where skills land (ADR-0019 §2/§5).** afkd never writes into the project's
 //! tracked tree or a `.claude/` directory. The staged skills live under the run's
@@ -765,12 +766,12 @@ mod tests {
         // joined as the relative path it is. Pure — no `FileSystem` argument at all,
         // which is what keeps the hermetic declaration pass hermetic. `manifest_in`
         // then appends the marker, so the probe never learns the layout.
-        let two_roots = prep(&["/repo/.afkd/skills", "/home/u/.afkd/skills"]);
+        let two_roots = prep(&["/repo/.afkd/skills", "/home/u/.config/afkd/skills"]);
         assert_eq!(
             two_roots.candidate_dirs("trello/commenting"),
             vec![
                 PathBuf::from("/repo/.afkd/skills/trello/commenting"),
-                PathBuf::from("/home/u/.afkd/skills/trello/commenting"),
+                PathBuf::from("/home/u/.config/afkd/skills/trello/commenting"),
             ]
         );
         assert_eq!(

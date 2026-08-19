@@ -1,8 +1,18 @@
 # Configuration / DSL reference
 
 afkd is configured by one small declarative config file. By default that file
-is `~/.afkd/afkd.conf` (resolved under `$AFKD_HOME`, else `$HOME`), but any
-path can be passed positionally to the bare invocation, `validate`, or `doctor`.
+is `~/.config/afkd/afkd.conf`, but any path can be passed positionally to the bare
+invocation, `validate`, or `doctor`.
+
+afkd keeps its files in the three XDG base directories (ADR-0075): the **config**
+directory (`$XDG_CONFIG_HOME/afkd`, else `~/.config/afkd`) holds `afkd.conf`, any
+fragments it `include`s, and your `skills/`; the **state** directory
+(`$XDG_STATE_HOME/afkd`, else `~/.local/state/afkd`) holds the run lock, the control
+socket, `status.json`, `claims.json`, `codex-sessions.json` and the daemon log; and the
+**data** directory (`$XDG_DATA_HOME/afkd`, else `~/.local/share/afkd`) holds `runs/`.
+Setting `$AFKD_HOME` to an absolute path collapses all three into that one directory,
+used verbatim — it names afkd's own directory, not a `$HOME` stand-in — and wins over
+both `$XDG_*` and `$HOME`. A relative or blank value of any of them counts as unset.
 
 A config may begin with a `#!/usr/bin/env afkd` shebang: `#` is a line comment,
 so the line is invisible to the DSL, and a bare path is a run — so with the
@@ -51,7 +61,7 @@ Each fire's per-run directory — its `run.log` and scratch dir — is written u
 `<runs_dir>/<service>/<run-name>/`, so run traces collect in one place rather than
 scattering a `.afkd/runs/` dir across every service's `work_dir`. The path may be
 bare or quoted and honours `@{HOME}` expansion like a `work_dir`; when omitted it
-defaults to `<afkd-home>/.afkd/runs`. Declaring it more than once — in one file or
+defaults to the data directory's `runs/`. Declaring it more than once — in one file or
 across an `include` — is a hard error.
 
 ---
@@ -1302,7 +1312,7 @@ either: afkd fixes them open and lets OS confinement be the single boundary, so
 `session "<key>"` behaves identically to the claude spelling above — same key, same
 `@{run:thread}` resolution, same one-conversation-per-claimed-unit result. What
 differs is underneath: codex mints its own conversation id and cannot be told one,
-so afkd remembers each key's id in `~/.afkd/codex-sessions.json`, beside the run
+so afkd remembers each key's id in `~/.local/state/afkd/codex-sessions.json`, beside the run
 lock, the status snapshot and the claim journal. A conversation the CLI has pruned
 is not a fault — that fire starts cold and the fresh id replaces the stale one. The
 `in_worktree` caveat holds here too: a service with a fresh `work_dir` every fire
@@ -1602,7 +1612,7 @@ order against three tiers — first hit wins:
 | # | Tier | Looked for |
 |---|------|------------|
 | 1 | the service's own project root | `<work_dir>/.afkd/skills/<name>/SKILL.md` |
-| 2 | your afkd home | `~/.afkd/skills/<name>/SKILL.md` |
+| 2 | your afkd config directory | `~/.config/afkd/skills/<name>/SKILL.md` |
 | 3 | the skills bundled into the binary | a bundled skill named exactly `<name>` |
 
 So a project or home copy always **shadows** a bundled skill of the same name.
@@ -1626,7 +1636,7 @@ it before that:
   job, so it stats all three tiers and reports `✗ skill  <name>` (exit 3) when
   every one of them misses, naming each place it looked.
 
-A skill you keep in `~/.afkd/skills` is thus warned about by `validate` and passed
+A skill you keep in `~/.config/afkd/skills` is thus warned about by `validate` and passed
 by `doctor` — that pair is intended.
 
 **Provider write-back skill.** One bundled `gitea` skill lets an agent push

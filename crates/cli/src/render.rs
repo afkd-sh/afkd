@@ -107,7 +107,7 @@ fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
     row(
         out,
         "unpack-skills",
-        "Unpack the bundled skills into ~/.afkd/skills to inspect or modify them.",
+        "Unpack the bundled skills into ~/.config/afkd/skills to inspect or modify them.",
         ITEM_WIDTH,
     )?;
     row(
@@ -805,7 +805,7 @@ pub(crate) fn error(err: &anyhow::Error) {
         config_message(path_err);
     } else if let Some(boot_err) = err.downcast_ref::<BootstrapError>() {
         // A first-run bootstrap failure (ADR-0020 §3) — `$HOME` unset or an I/O
-        // fault while seeding `~/.afkd/`. It is an app-owned type (the CLI carries
+        // fault while seeding `~/.config/afkd/`. It is an app-owned type (the CLI carries
         // no `$HOME`/asset knowledge), but to the user it is a setup failure that
         // blocks the run, so it routes to the SAME "Could not load configuration:"
         // banner (exit 1) the config faults use — `config_message` formats any
@@ -913,14 +913,17 @@ mod tests {
         //
         // The app's `$HOME`-unset path fault routes to the config banner (its own
         // downcast arm, ADR-0020 §7); drive it so that arm is not dead.
-        let home: anyhow::Error = DefaultConfigPathError::HomeUnset.into();
+        let home: anyhow::Error = DefaultConfigPathError::HomeUnset {
+            family: afkd_app::Family::Config,
+        }
+        .into();
         error(&home);
         // The app's bootstrap fault routes to the SAME config banner (its own
         // downcast arm, ADR-0020 §3); drive both variants so that arm is not dead.
         let boot_home: anyhow::Error = BootstrapError::HomeUnset.into();
         error(&boot_home);
         let boot_io: anyhow::Error = BootstrapError::Io {
-            path: "/nope/.afkd".into(),
+            path: "/nope/.config/afkd".into(),
             source: std::io::Error::other("disk gone"),
         }
         .into();
@@ -1083,23 +1086,23 @@ mod tests {
     fn checked_files_lines_names_the_closure_relative_to_the_root_dir() {
         // The header names the root config's directory ONCE; every file under it renders
         // relative to it, keeping its own directories (a bare basename could not tell two
-        // same-named fragments apart). Driven over the real shape — a nested `conf/afkd/`
-        // fragment and a unicode file name — not three flat siblings.
+        // same-named fragments apart). Driven over the real shape — a nested
+        // `services/team/` fragment and a unicode file name — not three flat siblings.
         assert_eq!(
             checked_lines(
                 &[
-                    "/home/u/.afkd/afkd.conf",
-                    "/home/u/.afkd/conf/afkd/selfdev.conf",
-                    "/home/u/.afkd/conf/媒体-ingest.conf",
+                    "/home/u/.config/afkd/afkd.conf",
+                    "/home/u/.config/afkd/services/team/selfdev.conf",
+                    "/home/u/.config/afkd/services/媒体-ingest.conf",
                 ],
                 false,
-                Some("/home/u/.afkd"),
+                Some("/home/u/.config/afkd"),
             ),
             [
-                "  Checked 3 files under /home/u/.afkd:",
+                "  Checked 3 files under /home/u/.config/afkd:",
                 "    afkd.conf",
-                "    conf/afkd/selfdev.conf",
-                "    conf/媒体-ingest.conf",
+                "    services/team/selfdev.conf",
+                "    services/媒体-ingest.conf",
             ]
         );
     }
@@ -1111,12 +1114,12 @@ mod tests {
         // stays absolute, in the same list, under the same header.
         assert_eq!(
             checked_lines(
-                &["/home/u/.afkd/afkd.conf", "/etc/afkd/shared.conf"],
+                &["/home/u/.config/afkd/afkd.conf", "/etc/afkd/shared.conf"],
                 false,
-                Some("/home/u/.afkd"),
+                Some("/home/u/.config/afkd"),
             ),
             [
-                "  Checked 2 files under /home/u/.afkd:",
+                "  Checked 2 files under /home/u/.config/afkd:",
                 "    afkd.conf",
                 "    /etc/afkd/shared.conf",
             ]
@@ -1141,8 +1144,8 @@ mod tests {
     fn a_single_file_config_renders_no_file_list() {
         // A one-file closure's listing would only repeat the verdict's own path, so a
         // config with no includes renders exactly as it did before this listing existed.
-        assert!(checked_lines(&["afkd.conf"], false, Some("/home/u/.afkd")).is_empty());
-        assert!(checked_lines(&[], false, Some("/home/u/.afkd")).is_empty());
+        assert!(checked_lines(&["afkd.conf"], false, Some("/home/u/.config/afkd")).is_empty());
+        assert!(checked_lines(&[], false, Some("/home/u/.config/afkd")).is_empty());
     }
 
     #[test]

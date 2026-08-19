@@ -275,7 +275,7 @@ pub enum ConfigWarning {
     /// A **warning, never a fault**, and deliberately so: the static pass can prove a
     /// name **is** bundled (the embed is a compiled-in static, no I/O), but it cannot
     /// prove one is **absent** — a physical skills root
-    /// (`<service root>/.afkd/skills`, `~/.afkd/skills`) on the machine that will run
+    /// (`<service root>/.afkd/skills`, `~/.config/afkd/skills`) on the machine that will run
     /// the config may legitimately supply it, and `validate` must never stat the live
     /// filesystem. Hard-erroring here would reject configs that are correct on their
     /// target host. `doctor` is the surface that *can* stat, and it fails hard.
@@ -1180,9 +1180,9 @@ mod tests {
     fn unauthenticated_bind_renders() {
         let w = ConfigWarning::UnauthenticatedBind {
             line: 12,
-            file: PathBuf::from("/home/u/.afkd/afkd.conf"),
+            file: PathBuf::from("/home/u/.config/afkd/afkd.conf"),
         };
-        assert_eq!(w.location(), "/home/u/.afkd/afkd.conf:12");
+        assert_eq!(w.location(), "/home/u/.config/afkd/afkd.conf:12");
         assert_eq!(
             w.card_body(),
             "Unauthenticated TCP endpoint — `password none` waives the shared secret"
@@ -1193,7 +1193,7 @@ mod tests {
         );
         assert_eq!(
             w.to_string(),
-            "/home/u/.afkd/afkd.conf:12  Unauthenticated TCP endpoint — `password none` \
+            "/home/u/.config/afkd/afkd.conf:12  Unauthenticated TCP endpoint — `password none` \
              waives the shared secret  → Restrict `listen` to a trusted address, or set a \
              `password`",
         );
@@ -1213,9 +1213,9 @@ mod tests {
         let w = ConfigWarning::SandboxOmitsScratch {
             sandbox: "repo-only".to_string(),
             line: 7,
-            file: PathBuf::from("/home/u/.afkd/afkd.conf"),
+            file: PathBuf::from("/home/u/.config/afkd/afkd.conf"),
         };
-        assert_eq!(w.location(), "/home/u/.afkd/afkd.conf:7");
+        assert_eq!(w.location(), "/home/u/.config/afkd/afkd.conf:7");
         assert_eq!(
             w.card_body(),
             "Sandbox `repo-only` does not name the run scratch dir — a step that writes \
@@ -1224,7 +1224,7 @@ mod tests {
         assert_eq!(w.card_fix(), "Add `read_write \"@{run:scratch_dir}\"`");
         assert_eq!(
             w.to_string(),
-            "/home/u/.afkd/afkd.conf:7  Sandbox `repo-only` does not name the run scratch \
+            "/home/u/.config/afkd/afkd.conf:7  Sandbox `repo-only` does not name the run scratch \
              dir — a step that writes there will fail  → Add `read_write \
              \"@{run:scratch_dir}\"`",
         );
@@ -1281,8 +1281,8 @@ mod tests {
             file: PathBuf::new(),
         };
         assert_eq!(unstamped.location(), ":31");
-        let w = unstamped.with_source_file(PathBuf::from("/home/u/.afkd/selfdev.conf"));
-        assert_eq!(w.location(), "/home/u/.afkd/selfdev.conf:31");
+        let w = unstamped.with_source_file(PathBuf::from("/home/u/.config/afkd/selfdev.conf"));
+        assert_eq!(w.location(), "/home/u/.config/afkd/selfdev.conf:31");
         assert_eq!(
             w.card_body(),
             "Skill `trello/commenting` in agent `afkd::discuss` is not bundled — a \
@@ -1294,7 +1294,7 @@ mod tests {
         );
         assert_eq!(
             w.to_string(),
-            "/home/u/.afkd/selfdev.conf:31  Skill `trello/commenting` in agent \
+            "/home/u/.config/afkd/selfdev.conf:31  Skill `trello/commenting` in agent \
              `afkd::discuss` is not bundled — a namespaced name is a path under a skills \
              root, not part of the skill `trello`  → Provide \
              `<root>/trello/commenting/SKILL.md`, or use a bundled name",

@@ -12,7 +12,7 @@
 //! ## The two-process harness
 //!
 //! [`spawn_headless`] starts a bare `afkd` (the server/daemon path) with `HOME` pinned to
-//! the tempdir, so it binds `~/.afkd/afkd.sock`; [`wait_for`] the socket confirms it is
+//! the tempdir, so it binds `~/.local/state/afkd/sock`; [`wait_for`] the socket confirms it is
 //! up. [`spawn_captured`] then attaches `afkd top` against the **same** `HOME`, so its
 //! `socket_path()` resolves to the daemon's socket. Client keys drive the wire; daemon
 //! side effects (a reload marker) and the client's rendered screen are the observables.
@@ -100,18 +100,13 @@ const SUB_HEARTBEAT: Duration = Duration::from_millis(700);
 /// a teardown taken *inside* the window has to land in.
 const CHECK_DELAY: Duration = Duration::from_secs(6);
 
-/// The daemon's per-home control socket under a pinned `HOME` (`<dir>/.afkd/afkd.sock`).
-fn socket_path(dir: &std::path::Path) -> std::path::PathBuf {
-    dir.join(".afkd").join("afkd.sock")
-}
-
-/// Poll the daemon's **own** transcript (ADR-0065, `<dir>/.afkd/daemon.log`) until `needle`
+/// Poll the daemon's **own** transcript (ADR-0065, `<state dir>/daemon.log`) until `needle`
 /// has been recorded at least `count` times, returning whether it was inside [`BUDGET`].
 /// A daemon-side observable, independent of what the client's screen happens to show at a
 /// given poll — the way a crash-window test pins "the daemon has reached this point" without
 /// racing a badge that only lives for a few milliseconds.
 fn wait_for_log_count(dir: &std::path::Path, needle: &str, count: usize) -> bool {
-    let log = dir.join(".afkd").join("daemon.log");
+    let log = daemon_log(dir);
     let seen = || {
         std::fs::read_to_string(&log)
             .unwrap_or_default()
@@ -202,6 +197,107 @@ fn footer_key_is_live(tui: &CapturedTui, needle: &str) -> Option<bool> {
     Some(hue(needle)? == hue("? help")?)
 }
 
+/// The daemon binds and the client connects through the *same* resolver, so a split that
+/// repointed only one side would leave the client refusing "no afkd daemon reachable".
+/// Drive the real pair — a headless daemon and a real `afkd top` on a PTY — once per
+/// shape:
+///
+/// 1. the bare `$HOME` default (`~/.local/state/afkd/sock`),
+/// 2. all three `$XDG_*_HOME` pointed at **distinct** temp dirs (so a resolver that read
+///    one var for every family would bind and look in different places), and
+/// 3. `$AFKD_HOME`, where the three families collapse flat into one directory.
+///
+/// Each leg asserts the socket landed at the path *that shape* predicts before attaching,
+/// so a pass cannot come from two sides agreeing on the wrong place.
+#[test]
+fn top_attaches_in_all_three_layout_shapes() {
+    let config = r#"
+        service grp::svc {
+          trigger interval { every 1h }
+          run { run_cmd "true" }
+        }
+        "#;
+
+    // Each shape: the extra env the daemon AND the client both run under, and the socket
+    // path that shape predicts. The XDG leg points the three vars at three distinct dirs
+    // and predicts the socket under the **state** one — the assertion a one-var resolver
+    // fails.
+    let bare = dir_with_config(config);
+    let xdg_home = dir_with_config(config);
+    let xdg_config = tempfile::TempDir::new().expect("xdg config home");
+    let xdg_state = tempfile::TempDir::new().expect("xdg state home");
+    let xdg_data = tempfile::TempDir::new().expect("xdg data home");
+    // The XDG leg's config must sit where `$XDG_CONFIG_HOME` points, not under `$HOME`.
+    std::fs::create_dir_all(xdg_config.path().join("afkd")).expect("mk the xdg config dir");
+    std::fs::write(xdg_config.path().join("afkd").join("afkd.conf"), config)
+        .expect("seed the xdg config");
+    let flat = tempfile::TempDir::new().expect("afkd home");
+    std::fs::write(flat.path().join("afkd.conf"), config).expect("seed the flat config");
+
+    /// One layout shape: the label a failure names it by, the `$HOME` both processes are
+    /// pinned to, the extra env they both run under, and the socket path that shape
+    /// predicts.
+    struct Shape<'a> {
+        label: &'a str,
+        home: &'a std::path::Path,
+        env: Vec<(&'a str, String)>,
+        socket: std::path::PathBuf,
+    }
+
+    let shapes = vec![
+        Shape {
+            label: "bare $HOME",
+            home: bare.path(),
+            env: vec![],
+            socket: socket_path(bare.path()),
+        },
+        Shape {
+            label: "$XDG_*_HOME",
+            home: xdg_home.path(),
+            env: vec![
+                ("XDG_CONFIG_HOME", xdg_config.path().display().to_string()),
+                ("XDG_STATE_HOME", xdg_state.path().display().to_string()),
+                ("XDG_DATA_HOME", xdg_data.path().display().to_string()),
+            ],
+            socket: xdg_state.path().join("afkd").join("sock"),
+        },
+        Shape {
+            label: "$AFKD_HOME",
+            home: flat.path(),
+            env: vec![("AFKD_HOME", flat.path().display().to_string())],
+            socket: flat.path().join("sock"),
+        },
+    ];
+
+    for Shape {
+        label: shape,
+        home,
+        env,
+        socket: expected_socket,
+    } in shapes
+    {
+        let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        let daemon = spawn_headless_with_env(home, &[], &env);
+        assert!(
+            wait_for(&expected_socket, BUDGET),
+            "[{shape}] the daemon never bound {}",
+            expected_socket.display()
+        );
+
+        let tui = spawn_captured_with_env(home, &["top"], &env);
+        assert!(
+            tui.wait_until(BUDGET, |s| s.contains("Service") && s.contains("svc")),
+            "[{shape}] `afkd top` never attached to the daemon's board; last screen:\n{}",
+            tui.screen()
+        );
+        detach_and_drain(tui, daemon);
+        assert!(
+            !expected_socket.exists(),
+            "[{shape}] a clean shutdown unlinks the socket"
+        );
+    }
+}
+
 /// The core round-trip (attach + snapshot seed + event fold + wire control): a daemon
 /// with one autostart `interval { every 1h }` service (settles `Idle`, never fires); the
 /// client attaches, renders the service `Idle` (proving attach + snapshot + the arm event
@@ -243,7 +339,7 @@ fn top_attaches_seeds_and_round_trips_a_control() {
     assert!(
         tui.wait_until(BUDGET, |s| {
             let title = s.lines().next().unwrap_or("");
-            title.contains("Running") && title.contains("1 up") && !title.contains(".afkd/")
+            title.contains("Running") && title.contains("1 up") && !title.contains("state/afkd")
         }),
         "the title never rendered the split header (Running + `1 up`, no socket); last screen:\n{}",
         tui.screen()
@@ -1659,7 +1755,7 @@ fn top_shows_a_forge_beats_lane_wait_as_queued_then_checking_then_a_live_countdo
 
     let dir = dir_with_config("placeholder");
     std::fs::write(
-        dir.path().join(".afkd").join("afkd.conf"),
+        main_conf(dir.path()),
         format!(
             r#"
             queue heavy
@@ -1846,8 +1942,7 @@ fn top_shows_a_forge_beats_lane_wait_as_queued_then_checking_then_a_live_countdo
     // `grep -c queued` over a daemon's live logs returned 0 on a host where six services share
     // two lanes — this is that count. Exactly one: the second check window's lane was free, so
     // it added none — and neither window may surface as a failure.
-    let log = std::fs::read_to_string(dir.path().join(".afkd").join("daemon.log"))
-        .expect("the daemon log exists");
+    let log = std::fs::read_to_string(daemon_log(dir.path())).expect("the daemon log exists");
     assert_eq!(
         log.lines()
             .filter(|l| l.contains("service waiter: queued (heavy)"))
@@ -1925,7 +2020,7 @@ fn top_shows_an_unqueued_pollers_check_before_the_fire_it_starts() {
 
     let dir = dir_with_config("placeholder");
     std::fs::write(
-        dir.path().join(".afkd").join("afkd.conf"),
+        main_conf(dir.path()),
         format!(
             r#"
             service board::triage {{
@@ -2038,8 +2133,7 @@ fn top_shows_an_unqueued_pollers_check_before_the_fire_it_starts() {
 
     // The durable half of the same claim: the transcript writes a line for every lane wait,
     // however brief, and this service took no lane at all — so there is none to find.
-    let log = std::fs::read_to_string(dir.path().join(".afkd").join("daemon.log"))
-        .expect("the daemon log exists");
+    let log = std::fs::read_to_string(daemon_log(dir.path())).expect("the daemon log exists");
     assert!(
         !log.contains("service board::triage: queued"),
         "an unqueued poller recorded a lane wait:\n{log}"
@@ -2313,7 +2407,7 @@ fn top_cold_reopen_seeds_the_latest_run_from_disk() {
     firing.send(b"t");
     // Wait until the run has fully landed on disk: its run.log carries the output marker.
     // The namespaced service writes under the `__`-encoded segment (`grp::svc` → `grp__svc`).
-    let runs = dir.path().join(".afkd").join("runs").join("grp__svc");
+    let runs = runs_root(dir.path()).join("grp__svc");
     let run_log_has_mark = || {
         std::fs::read_dir(&runs)
             .into_iter()
@@ -2399,7 +2493,7 @@ fn top_cold_reopen_unions_init_and_fire_run_dirs() {
         r#"
         service grp::svc {
           trigger none
-          init { if not is_dir ".afkd" { run_cmd "echo NEVER" } }
+          init { if not is_dir ".config" { run_cmd "echo NEVER" } }
           run { run_cmd "echo FIRELEAF''MARK; false" }
         }
         "#,
@@ -2413,7 +2507,7 @@ fn top_cold_reopen_unions_init_and_fire_run_dirs() {
 
     // Any run dir under `svc` whose `trace.jsonl` carries `needle` (a `"kind":"…"` tag).
     // The namespaced service writes under the `__`-encoded segment (`grp::svc` → `grp__svc`).
-    let runs = dir.path().join(".afkd").join("runs").join("grp__svc");
+    let runs = runs_root(dir.path()).join("grp__svc");
     let trace_has = |needle: &str| {
         std::fs::read_dir(&runs)
             .into_iter()
@@ -2558,7 +2652,7 @@ fn wedged_busy_daemon_with(
     // Both PRE-attach nodes are persisted: `cat wedge` opening implies the earlier
     // `echo PRE''MARK` already opened AND closed (the run body is sequential).
     // The namespaced service writes under the `__`-encoded segment (`grp::busy` → `grp__busy`).
-    let runs = dir.path().join(".afkd").join("runs").join("grp__busy");
+    let runs = runs_root(dir.path()).join("grp__busy");
     let trace_has = |needle: &str| {
         std::fs::read_dir(&runs)
             .into_iter()
@@ -2695,7 +2789,7 @@ fn free_loopback_port() -> u16 {
 /// A client home holding **only** `top { password "s3cret" }` — no services, no runs. Two
 /// properties the TCP tests below rest on: the password comes from config rather than the
 /// no-echo TTY prompt (a `Challenge` would otherwise park the client), and the client's own
-/// `~/.afkd/runs` is **empty**, so any run-tree node it renders can only have come from the
+/// `<data dir>/runs` is **empty**, so any run-tree node it renders can only have come from the
 /// daemon over the wire.
 fn tcp_client_home() -> tempfile::TempDir {
     dir_with_config("top {\n  password \"s3cret\"\n}\n")
@@ -3478,7 +3572,7 @@ fn top_two_clients_concurrently_control_a_service() {
 }
 
 /// No daemon reachable → exit 1 with a start-a-daemon pointer. A fresh `HOME` with no
-/// running daemon (so `~/.afkd/afkd.sock` does not exist): `afkd top` refuses **before**
+/// running daemon (so `~/.local/state/afkd/sock` does not exist): `afkd top` refuses **before**
 /// entering the TUI, so a plain piped `Command` (no PTY) captures the stderr pointer and
 /// the exit code.
 #[test]
@@ -3506,11 +3600,20 @@ fn top_with_no_daemon_exits_one_with_a_pointer() {
         stderr.contains("no afkd daemon reachable") && stderr.contains("start one with `afkd`"),
         "stderr must point at how to start a daemon; stderr=\n{stderr}"
     );
-    // The refusal names the path it tried, and that path is the ADR-0060 §4 leaf (amended
-    // 2026-08-05) — one of the two operator-facing strings the socket's name reaches.
+    // The refusal names the path it tried, in full: the resolved `<state dir>/sock` under
+    // this run's own pinned `$HOME` — one of the four operator-facing strings the socket's
+    // name reaches, and the reason ADR-0075 could drop the `afkd.` stem. Asserting the whole
+    // resolved path (not just a leaf) is what makes this a witness that the client resolves
+    // the same directory the daemon binds.
+    let expected = socket_path(dir.path());
     assert!(
-        stderr.contains(".afkd/afkd.sock"),
-        "the refusal names the resolved control-socket path; stderr=\n{stderr}"
+        stderr.contains(&expected.display().to_string()),
+        "the refusal names the resolved control-socket path ({}); stderr=\n{stderr}",
+        expected.display()
+    );
+    assert!(
+        !stderr.contains("afkd.sock") && !stderr.contains("/.afkd/"),
+        "neither retired spelling survives in the refusal; stderr=\n{stderr}"
     );
 }
 
@@ -3535,7 +3638,8 @@ fn top_tcp_endpoint_unreachable_exits_one() {
 
     // A plain spawn (no PTY, stdin nulled so no prompt could ever block): the TCP connect to
     // 127.0.0.1:1 is refused and the client exits 1 before any raw-mode entry.
-    let out = std::process::Command::new(bin_path())
+    let mut cmd = std::process::Command::new(bin_path());
+    let out = clear_layout_env(&mut cmd)
         .current_dir(dir.path())
         .env("HOME", dir.path())
         .args(["top", "127.0.0.1:1"])
@@ -3635,7 +3739,7 @@ fn top_ctrl_r_reloads_the_daemon_config() {
     // `b`'s cadence is `2h` — distinct from `a`'s `1h` — so its trigger label is unique on
     // screen and its presence proves the added service's *real* label crossed the wire.
     std::fs::write(
-        dir.path().join(".afkd").join("afkd.conf"),
+        main_conf(dir.path()),
         r#"
         service grp::a {
           init { run_cmd "touch a.marker" }
@@ -3746,7 +3850,7 @@ fn top_ctrl_r_orphans_a_removed_running_service() {
     // Rewrite the config to drop `victim` (keeping `keep`), then reload. `victim` is still
     // running, so it is orphaned — not dropped — and its row survives on the client.
     std::fs::write(
-        dir.path().join(".afkd").join("afkd.conf"),
+        main_conf(dir.path()),
         r#"
         service grp::keep {
           trigger interval { every 1h }
@@ -3827,7 +3931,7 @@ fn top_stopping_an_orphan_drops_its_row() {
     // Orphan it: rewrite the config without `victim` and reload. It keeps running, so its row
     // survives with the 🪦 marker — the state this change starts from.
     std::fs::write(
-        dir.path().join(".afkd").join("afkd.conf"),
+        main_conf(dir.path()),
         r#"
         service grp::keep {
           trigger interval { every 1h }
@@ -3938,7 +4042,7 @@ fn top_late_attach_snapshots_an_orphan() {
     // Rewrite the config to drop `victim` (keeping `keep`), then reload. `victim` is still
     // running, so it is orphaned — not dropped.
     std::fs::write(
-        dir.path().join(".afkd").join("afkd.conf"),
+        main_conf(dir.path()),
         r#"
         service grp::keep {
           trigger interval { every 1h }
@@ -4017,7 +4121,7 @@ fn top_ctrl_r_marks_a_changed_running_service_stale() {
     // Rewrite `victim`'s run body only (a stale-only drift — no wire-metadata change), then
     // reload. `victim` is still running, so it is staged + marked stale, never restarted.
     std::fs::write(
-        dir.path().join(".afkd").join("afkd.conf"),
+        main_conf(dir.path()),
         r#"
         service grp::victim {
           trigger interval { every 1h }
@@ -4049,8 +4153,7 @@ fn top_ctrl_r_marks_a_changed_running_service_stale() {
         wait_for_log_count(dir.path(), "config changed; staged (restart to adopt)", 1),
         "the daemon never logged the staged-recipe line"
     );
-    let log = std::fs::read_to_string(dir.path().join(".afkd").join("daemon.log"))
-        .expect("read the daemon transcript");
+    let log = std::fs::read_to_string(daemon_log(dir.path())).expect("read the daemon transcript");
     assert!(
         !log.contains("press r"),
         "a daemon log line still tells the operator to press a key:\n{log}"
@@ -4117,7 +4220,7 @@ fn top_late_attach_snapshots_a_stale_service() {
 
     // Rewrite `victim`'s run body only (a stale-only drift), then reload.
     std::fs::write(
-        dir.path().join(".afkd").join("afkd.conf"),
+        main_conf(dir.path()),
         r#"
         service grp::victim {
           trigger interval { every 1h }
@@ -4200,7 +4303,7 @@ fn top_ctrl_r_drops_a_removed_stopped_service() {
     // Rewrite the config to drop `ghost` (keeping `keep`), then reload. `ghost` is parked
     // (not running), so it is dropped — not orphaned — and its row is pulled from the client.
     std::fs::write(
-        dir.path().join(".afkd").join("afkd.conf"),
+        main_conf(dir.path()),
         r#"
         service grp::keep {
           trigger interval { every 1h }
@@ -4325,7 +4428,7 @@ fn top_ctrl_r_re_namespaces_a_running_service() {
     // namespace is part of the service's qualified identity, so this is not a metadata tweak
     // to one service — it removes `alpha::svc` and introduces `omega::svc`.
     std::fs::write(
-        dir.path().join(".afkd").join("afkd.conf"),
+        main_conf(dir.path()),
         r#"
         service omega::svc {
           trigger interval { every 1h }
@@ -4661,7 +4764,7 @@ fn top_reload_added_service_lands_under_its_header_not_top_level() {
 
     // Add `bravo` (same `grp` namespace ⇒ the same bucket) and reload.
     std::fs::write(
-        dir.path().join(".afkd").join("afkd.conf"),
+        main_conf(dir.path()),
         r#"
         service grp::alpha {
           trigger interval { every 1h }
@@ -4734,7 +4837,7 @@ fn top_reload_added_service_lands_at_its_config_position() {
 
     // Insert a whole new group *and* a bare service, both before the existing bare `zeta`.
     std::fs::write(
-        dir.path().join(".afkd").join("afkd.conf"),
+        main_conf(dir.path()),
         r#"
         service workshop::service {
           trigger interval { every 1h }
@@ -4812,7 +4915,7 @@ fn top_ctrl_r_flashes_a_malformed_config_fault() {
 
     // Rewrite the config to a malformed tree, then reload: the build fails, last-good stays.
     std::fs::write(
-        dir.path().join(".afkd").join("afkd.conf"),
+        main_conf(dir.path()),
         "service grp::a { this is not valid afkd config",
     )
     .expect("rewrite config to a malformed tree");
@@ -5685,8 +5788,7 @@ fn top_force_stops_a_wedged_service_and_reclaims_it_on_the_join() {
         wait_for_log_count(dir.path(), "service grp::wedged: armed", 2),
         "the re-arm never reached daemon.log"
     );
-    let log = std::fs::read_to_string(dir.path().join(".afkd").join("daemon.log"))
-        .expect("the daemon log exists");
+    let log = std::fs::read_to_string(daemon_log(dir.path())).expect("the daemon log exists");
     let at = |needle: &str| {
         log.find(needle)
             .unwrap_or_else(|| panic!("`{needle}` missing from daemon.log:\n{log}"))
@@ -6467,7 +6569,7 @@ fn top_open_peek_holds_the_last_content_fire_across_childless_ones() {
     // Three more fires, each a lone skipped guard. Every one is waited out on disk (a run dir
     // per fire, `grp::svc` → `grp__svc`) so the peek is asserted against a settled history, not
     // a race — and so a regression shows up as *three* stacked guard rows, not a one-fold slip.
-    let runs = dir.path().join(".afkd").join("runs").join("grp__svc");
+    let runs = runs_root(dir.path()).join("grp__svc");
     let run_dirs = || std::fs::read_dir(&runs).into_iter().flatten().count();
     let mut settled = run_dirs(); // the nested fire's dir, beside whatever the arm left
     for fire in 1..=3 {

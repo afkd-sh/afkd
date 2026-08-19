@@ -573,7 +573,7 @@ fn a_wait_that_times_out_faults_the_step_and_the_daemon_survives() {
 /// and every operator `Start`/`Stop`.
 ///
 /// `quiet` takes `trigger none` deliberately: with no fires, **every** dir under it would
-/// be lifecycle litter, so `.afkd/runs/quiet` not existing at all is an exact assertion
+/// be lifecycle litter, so `<data dir>/runs/quiet` not existing at all is an exact assertion
 /// rather than a count. `keeper` beside it carries the other half of the contract — a
 /// real `init` and a real `cleanup` still each get their dir, `run.log` and `trace.jsonl`.
 #[test]
@@ -603,10 +603,10 @@ fn an_armed_then_stopped_service_with_no_lifecycle_bodies_leaves_no_run_dir() {
 
     // `quiet` was armed (the supervisor ran its empty `init`) and stopped (its empty
     // `cleanup`) and never fired, so the service segment was never created at all.
-    let runs = dir.path().join(".afkd").join("runs");
+    let runs = runs_root(dir.path());
     assert!(
         !runs.join("quiet").exists(),
-        "a service with no lifecycle bodies mints no run dir; `.afkd/runs/quiet` holds {:?}",
+        "a service with no lifecycle bodies mints no run dir; `<data dir>/runs/quiet` holds {:?}",
         std::fs::read_dir(runs.join("quiet"))
             .map(|d| d.map(|e| e.unwrap().file_name()).collect::<Vec<_>>())
             .unwrap_or_default(),
@@ -692,7 +692,7 @@ fn a_faulting_init_skips_the_drive_loop_and_still_leaves_its_run_dir() {
 /// The reported leak, driven through the real binary: a `persist_runs false` service
 /// bounced start → fire → stop used to leave two run dirs behind — the `init` body's and
 /// the `cleanup` body's — because the opt-out governed trigger fires only. After the
-/// graceful drain, the opted-out service has **no entry at all** under `.afkd/runs/`,
+/// graceful drain, the opted-out service has **no entry at all** under `<data dir>/runs/`,
 /// while the `persist_runs true` control service beside it keeps its whole run tree, so
 /// this pins the widened rule and the untouched default in one supervised run.
 #[test]
@@ -727,11 +727,11 @@ fn a_persist_runs_false_bounce_leaves_no_run_tree_but_the_default_keeps_one() {
     let out = run_observing_with_env(dir.path(), &[("TMPDIR", &tmp.display().to_string())], DONE);
     assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
 
-    let runs = dir.path().join(".afkd").join("runs");
+    let runs = runs_root(dir.path());
     assert!(
         !runs.join("probe").exists(),
         "the opted-out service's whole run tree is gone after the bounce; \
-         `.afkd/runs/` holds {:?}",
+         `<data dir>/runs/` holds {:?}",
         std::fs::read_dir(&runs)
             .map(|d| d.map(|e| e.unwrap().file_name()).collect::<Vec<_>>())
             .unwrap_or_default(),
@@ -745,7 +745,7 @@ fn a_persist_runs_false_bounce_leaves_no_run_tree_but_the_default_keeps_one() {
 }
 
 /// The `persist_runs false` scratch relocation, end to end through the real binary: an
-/// opted-out service runs **out of `$TMPDIR`** and touches `.afkd/runs/` for exactly one
+/// opted-out service runs **out of `$TMPDIR`** and touches `<data dir>/runs/` for exactly one
 /// thing — the run that faulted.
 ///
 /// `probe` records the `$AFKD_SCRATCH_DIR` of every fire, then a one-shot guarded block
@@ -803,9 +803,9 @@ fn a_persist_runs_false_service_runs_out_of_tmpdir_and_persists_only_its_fault()
         );
     }
 
-    // `.afkd/runs/probe` holds exactly the faulted run — relocated whole, with both
-    // transcripts and the body's own artifact.
-    let persisted = dir.path().join(".afkd").join("runs").join("probe");
+    // `<data dir>/runs/probe` holds exactly the faulted run — relocated whole, with
+    // both transcripts and the body's own artifact.
+    let persisted = runs_root(dir.path()).join("probe");
     let mut left: Vec<PathBuf> = std::fs::read_dir(&persisted)
         .expect("the faulted run was relocated onto the persistent tree")
         .map(|e| e.unwrap().path())
@@ -814,7 +814,7 @@ fn a_persist_runs_false_service_runs_out_of_tmpdir_and_persists_only_its_fault()
     assert_eq!(
         left.len(),
         1,
-        "only the faulted run persists; `.afkd/runs/probe` holds {left:?}",
+        "only the faulted run persists; `<data dir>/runs/probe` holds {left:?}",
     );
     let faulted = &left[0];
     assert_eq!(

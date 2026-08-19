@@ -13,7 +13,7 @@
 //! write-side [`ServiceControl`](afkd_engine::control::ServiceControl) inbound.
 //!
 //! **Two transports, one handler (ADR-0060 §6).** The host always binds the per-home
-//! `~/.afkd/afkd.sock` `0600` unix-domain listener, and — when the afkd.conf `bind { listen
+//! `~/.local/state/afkd/sock` `0600` unix-domain listener, and — when the afkd.conf `bind { listen
 //! … password … }` block is present — additionally binds a TCP listener. The UDS trusts the
 //! per-home dir + socket perms as the authority (§6 "the local UDS does not need the
 //! password"), so its `Hello` is welcomed with `auth: none` and any carried password is
@@ -415,7 +415,7 @@ struct Inner {
     /// the codec's [`MAX_LINE`] cap on the inbound line, and *stored* (not accumulated), so
     /// an adversarial push costs one capped allocation.
     view_state: Option<proto::ViewState>,
-    /// The daemon's own `~/.afkd/runs` base, when a home anchor is set — the disk a **TCP**
+    /// The daemon's own `<data dir>/runs` base, when an anchor is set — the disk a **TCP**
     /// attach's run-tree backfill is served from (ADR-0068 decision 5's remote amendment).
     /// Injected at [`SocketHost::start`] rather than read from the environment here, so the
     /// env read stays in the caller (the convention `tracefile::resolve_target` sets) and the
@@ -509,7 +509,7 @@ impl SocketHost {
     /// UDS-only, the same best-effort posture the UDS host takes — no unauthenticated
     /// endpoint is ever exposed, so degrading is fail-closed-safe.
     ///
-    /// `runs_base` is the daemon's own `~/.afkd/runs` (`None` off the daemon path): the disk a
+    /// `runs_base` is the daemon's own `<data dir>/runs` (`None` off the daemon path): the disk a
     /// **TCP** client's on-attach run-tree backfill is served from, since a remote client has no
     /// filesystem path of its own (ADR-0068 decision 5's remote amendment). It is also read
     /// **once, here** to boot-seed [`Inner::last_activity_at`] from each seeded service's last
@@ -4757,7 +4757,7 @@ mod tests {
         let boot = Instant::now();
 
         let seed = boot_activity_seed(
-            Some(&home.path().join(crate::RUNS_SUBDIR)),
+            Some(&home.path().join(crate::paths::RUNS_LEAF)),
             &seed_states(&["web"]),
             boot,
         );
@@ -4782,7 +4782,7 @@ mod tests {
         let boot = Instant::now();
 
         let seed = boot_activity_seed(
-            Some(&home.path().join(crate::RUNS_SUBDIR)),
+            Some(&home.path().join(crate::paths::RUNS_LEAF)),
             &seed_states(&["web"]),
             boot,
         );
@@ -4805,7 +4805,7 @@ mod tests {
         let boot = Instant::now();
 
         let seed = boot_activity_seed(
-            Some(&home.path().join(crate::RUNS_SUBDIR)),
+            Some(&home.path().join(crate::paths::RUNS_LEAF)),
             &seed_states(&["web"]),
             boot,
         );
@@ -4838,7 +4838,7 @@ mod tests {
         let boot = Instant::now();
 
         let seed = boot_activity_seed(
-            Some(&home.path().join(crate::RUNS_SUBDIR)),
+            Some(&home.path().join(crate::paths::RUNS_LEAF)),
             &seed_states(&["digest", "onlyreload", "update"]),
             boot,
         );
@@ -4872,7 +4872,7 @@ mod tests {
         // snapshot then crosses `None` and the cell stays blank, the honest reading for a
         // service that has never run. Never a fault.
         let home = tempfile::tempdir().unwrap();
-        let runs = home.path().join(crate::RUNS_SUBDIR);
+        let runs = home.path().join(crate::paths::RUNS_LEAF);
         // (c) a service whose only dir is an abandoned arming dir, newest by mtime.
         plant_arming_dir(home.path(), "fresh", "260723-024614", 3_000);
         // A namespaced service, to pin that the lookup encodes `ns::name` the way the writer
@@ -4922,7 +4922,7 @@ mod tests {
         // `None` and the cell is blank; with the boot seed it crosses that run's real age.
         let home = tempfile::tempdir().unwrap();
         plant_aged_run(home.path(), "update", "260722-024614-i", 1_000, 86_400);
-        let runs = home.path().join(crate::RUNS_SUBDIR);
+        let runs = home.path().join(crate::paths::RUNS_LEAF);
         let (host, path, _rx, _dir) = started_with_runs(&["update"], Some(runs));
 
         let mut client = TestClient::connect(&path);
@@ -4951,7 +4951,7 @@ mod tests {
         // second opinion on either path, so this can only hold by construction.
         let home = tempfile::tempdir().unwrap();
         plant_aged_run(home.path(), "web", "260722-195851-m", 1_000, 90);
-        let runs = home.path().join(crate::RUNS_SUBDIR);
+        let runs = home.path().join(crate::paths::RUNS_LEAF);
         let (host, addr, _rx, dir) = started_tcp_runs("s3cret", &["web"], runs);
 
         let read_activity = |client: &mut TestClient| -> u64 {
@@ -4994,7 +4994,7 @@ mod tests {
         // `init`/`cleanup` emit no fire-boundary events, so `fire_started_at` is the seam.
         let home = tempfile::tempdir().unwrap();
         plant_aged_run(home.path(), "web", "260722-195851-m", 1_000, 90);
-        let runs = home.path().join(crate::RUNS_SUBDIR);
+        let runs = home.path().join(crate::paths::RUNS_LEAF);
         let (host, _path, _rx, _dir) = started_with_runs(&["web"], Some(runs));
         let seeded = *lock(&host.shared)
             .last_activity_at
@@ -5059,7 +5059,7 @@ mod tests {
         // output reads the fresh age, so the seed only ever covers the pre-boot past.
         let home = tempfile::tempdir().unwrap();
         plant_aged_run(home.path(), "web", "260722-024614-m", 1_000, 86_400);
-        let runs = home.path().join(crate::RUNS_SUBDIR);
+        let runs = home.path().join(crate::paths::RUNS_LEAF);
         let (host, path, _rx, _dir) = started_with_runs(&["web"], Some(runs));
 
         let observer = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
@@ -6391,7 +6391,7 @@ mod tests {
         let dir = crate::parity::run_dir(home.path(), service, "260716-093015-m");
         crate::parity::write_trace_jsonl(&dir, &crate::parity::parity_events());
         crate::parity::set_mtime(&dir, 2_000);
-        home.path().join(crate::RUNS_SUBDIR)
+        home.path().join(crate::paths::RUNS_LEAF)
     }
 
     /// The fixture's events as the wire mirrors them — what the served backfill must carry,
@@ -6469,7 +6469,7 @@ mod tests {
         )
         .unwrap();
         crate::parity::set_mtime(&dir, 2_000);
-        let runs = home.path().join(crate::RUNS_SUBDIR);
+        let runs = home.path().join(crate::paths::RUNS_LEAF);
 
         let (host, addr, _rx, _dir) = started_tcp_runs("s3cret", &["web"], runs);
         let sink = trace_sink("web", &host);
@@ -6599,7 +6599,7 @@ mod tests {
         }
 
         let served = served_backfill_lines(
-            &home.path().join(crate::RUNS_SUBDIR),
+            &home.path().join(crate::paths::RUNS_LEAF),
             &[("web".to_string(), false)],
         );
         let events: Vec<TraceEvent> = served
@@ -6624,7 +6624,7 @@ mod tests {
 
         // One bound, both paths: the served burst *is* the local window, mapped to the wire.
         let local = crate::backfill::tree_backfill_window(
-            &home.path().join(crate::RUNS_SUBDIR).join("web"),
+            &home.path().join(crate::paths::RUNS_LEAF).join("web"),
         );
         let local_wire: Vec<TraceEvent> =
             local.events.into_iter().map(trace_event_to_wire).collect();
@@ -6678,7 +6678,7 @@ mod tests {
         crate::parity::set_mtime(&dir, 2_000);
 
         let frames = served_frames(
-            &home.path().join(crate::RUNS_SUBDIR),
+            &home.path().join(crate::paths::RUNS_LEAF),
             &[("web".to_string(), false)],
         );
 
@@ -6732,7 +6732,7 @@ mod tests {
         )
         .unwrap();
         crate::parity::set_mtime(&dir, 2_000);
-        let base = home.path().join(crate::RUNS_SUBDIR);
+        let base = home.path().join(crate::paths::RUNS_LEAF);
 
         let busy = served_frames(&base, &[("web".to_string(), true)]);
         assert!(
@@ -6755,7 +6755,7 @@ mod tests {
         let dir = crate::parity::run_dir(home.path(), "web", "260716-093015-m");
         crate::parity::write_trace_jsonl(&dir, &crate::parity::parity_events());
         crate::parity::set_mtime(&dir, 2_000);
-        let base = home.path().join(crate::RUNS_SUBDIR);
+        let base = home.path().join(crate::paths::RUNS_LEAF);
 
         // Case 1: no run.log at all (busy, so a log serve would have armed a seam if it happened).
         let frames = served_frames(&base, &[("web".to_string(), true)]);

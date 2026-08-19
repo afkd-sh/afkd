@@ -92,16 +92,17 @@ pub fn run_headless(
     // the shared `build_first`/`reconcile`/`outcome_of` seams (unit-tested); the
     // `cli` e2e suite covers the headless run path end-to-end.
 
-    // Open the daemon log (ADR-0065): rotate `~/.afkd/daemon.log` to `daemon.log.old` and
-    // begin a fresh one, honoring `--log-format`. This is afkd's own transcript — start,
+    // Open the daemon log (ADR-0065): rotate `<state dir>/daemon.log` to `daemon.log.old`
+    // and begin a fresh one, honoring `--log-format`. This is afkd's own transcript — start,
     // exit (always), signals, reloads, daemon-level lifecycle, client attach/detach — so a
-    // daemon that dies overnight leaves evidence of why. Best-effort: a home/file fault
+    // daemon that dies overnight leaves evidence of why. Best-effort: an anchor/file fault
     // degrades to a no-op log (like the status file and socket), never faulting the run.
-    // The caller holds the per-home lock, so this run is the single writer.
-    let daemon: Arc<DaemonLog> = Arc::new(crate::paths::afkd_home_dir().map_or_else(
-        |_| DaemonLog::disabled(),
-        |home| DaemonLog::start(&home, format, Arc::new(SystemLogClock::new())),
-    ));
+    // The caller holds the state dir's lock, so this run is the single writer.
+    let daemon: Arc<DaemonLog> = Arc::new(
+        crate::paths::state_dir().map_or_else(DaemonLog::disabled, |state| {
+            DaemonLog::start(&state, format, Arc::new(SystemLogClock::new()))
+        }),
+    );
 
     // A panicking daemon must not die silently (ADR-0065): chain the previous hook so the
     // default stderr backtrace is preserved, then record the panic in the daemon log —
@@ -177,7 +178,7 @@ pub fn run_headless(
     let (control_sender, control_rx) = control_channel();
 
     // Start the per-home control socket (ADR-0060 §4): a running daemon always hosts a
-    // UDS at `~/.afkd/afkd.sock` that `afkd top` attaches to. Best-effort — a missing
+    // UDS at `~/.local/state/afkd/sock` that `afkd top` attaches to. Best-effort — a missing
     // home or a failed bind degrades to no socket (observability, not run state), exactly
     // like the status file below. When it starts, `observer` is a broadcasting reporter
     // that fans every engine event out to attached clients while still forwarding to the
@@ -237,12 +238,13 @@ pub fn run_headless(
                     &seed,
                     tcp,
                     // The disk a TCP client's on-attach run-tree backfill is served from
-                    // (ADR-0068 decision 5's remote amendment): the default `~/.afkd/runs`
-                    // base, read in the caller so the host stays env-free. Deliberately the
-                    // *same* base the local client's own backfill reads — a `runs_dir "…"`
-                    // relocation degrades both paths to "no runs found" identically, rather
-                    // than making a remote tree richer than a local one.
-                    crate::home_dir().map(|home| home.join(crate::RUNS_SUBDIR)),
+                    // (ADR-0068 decision 5's remote amendment): the default
+                    // `<data dir>/runs` base, read in the caller so the host stays
+                    // env-free. Deliberately the *same* base the local client's own
+                    // backfill reads — a `runs_dir "…"` relocation degrades both paths to
+                    // "no runs found" identically, rather than making a remote tree richer
+                    // than a local one.
+                    crate::paths::data_dir().map(|data| data.join(crate::paths::RUNS_LEAF)),
                     Some(Arc::clone(&daemon)),
                 )
                 .map(|host| (host, path))

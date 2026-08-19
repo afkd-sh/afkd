@@ -153,7 +153,7 @@ fn run_cargo_build(workspace_root: &Path) -> Result<(), String> {
 /// The install is **binary-only** (ADR-0020 §6): the bundled skills ship inside the
 /// binary and are sourced straight from the embed at run time (ADR-0062 amendment),
 /// not written to disk by the installer. `afkd unpack-skills` writes a copy into
-/// `~/.afkd/skills` on demand.
+/// `~/.config/afkd/skills` on demand.
 fn install_core(
     mut build: impl FnMut() -> Result<(), String>,
     source: &Path,

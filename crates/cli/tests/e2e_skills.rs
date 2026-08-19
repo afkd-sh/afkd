@@ -861,6 +861,8 @@ fn gitea_ask_posts_the_question_and_writes_the_park_marker_in_scratch() {
     );
     assert!(
         !cwd.path().join(".afkd").exists(),
+        // ADR-0019's project-relative namespace, which does not move with afkd's own
+        // directories — this asserts the *cwd* stayed clean, not afkd's home.
         "nothing was written relative to the cwd (a worktree copy would swallow it)"
     );
 }

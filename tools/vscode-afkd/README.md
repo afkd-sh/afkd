@@ -15,9 +15,11 @@ TextMate grammar for the afkd configuration DSL (`workflow` / `service` / `agent
 ## File association
 
 Bound to the DSL's real filenames — `afkd.conf`, `agents.conf` — plus `*.afkd.conf`
-and `*.afkd`, and every `*.conf` under any `.afkd/` directory (`**/.afkd/*.conf`, so
-the whole live `~/.afkd/` set is claimed, not just the root). It deliberately does
-**not** claim all `*.conf`, which is shared with many unrelated formats.
+and `*.afkd`, and every `*.conf` under an `afkd/` or `.afkd/` directory
+(`**/afkd/*.conf` claims the whole live `~/.config/afkd/` set, fragments included, not
+just the root; `**/.afkd/*.conf` keeps ADR-0019's project-relative namespace). It
+deliberately does **not** claim all `*.conf`, which is shared with many unrelated
+formats.
 
 A config outside those paths — a copy in a repo, or a file in `/tmp` — is still
 matched by `firstLine` (`^#!.*\bafkd\b`) if it opens with a `#!/usr/bin/env afkd`

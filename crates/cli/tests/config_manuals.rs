@@ -33,6 +33,7 @@
 mod common;
 
 use std::collections::BTreeSet;
+use std::path::PathBuf;
 
 use common::{dir_with_config, run_subcommand};
 
@@ -58,15 +59,91 @@ const README: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../RE
 /// The placeholder every credential value in the manual must use.
 const PLACEHOLDER: &str = "REPLACE_ME";
 
-/// The only `~`-anchored paths the manual may name.
+/// The only `~`-anchored paths the manual may name — one per family it has to reach
+/// (ADR-0075). The main config and the operator's own second config are **config**-family
+/// files, hand-edited and `include`-d beside each other; the codex session map is
+/// afkd-rewritten **state**.
 const ALLOWED_HOME_PATHS: &[&str] = &[
-    "~/.afkd/afkd.conf",
-    "~/.afkd/selfdev.conf",
-    // The codex worker's per-home session map, and the operator's own codex config
-    // home the per-fire `CODEX_HOME` deliberately replaces (§9). Both are afkd- or
-    // vendor-owned locations the manual has to name, not a leaked personal path.
-    "~/.afkd/codex-sessions.json",
+    // Config family: the main config, the operator's own second config `include`-d beside
+    // it, the user skills tier, and the directory itself (the layout table names it).
+    "~/.config/afkd",
+    "~/.config/afkd/afkd.conf",
+    "~/.config/afkd/selfdev.conf",
+    "~/.config/afkd/skills",
+    // State family: the directory and the two leaves the manual has to name by hand.
+    "~/.local/state/afkd",
+    "~/.local/state/afkd/codex-sessions.json",
+    "~/.local/state/afkd/daemon.log",
+    // Data family: the run corpus's directory.
+    "~/.local/share/afkd",
+    // The operator's own codex config home, which the per-fire `CODEX_HOME` deliberately
+    // replaces (§9) — vendor-owned, and unaffected by the split: the codex provider reads
+    // the real `$HOME`, never afkd's anchors.
     "~/.codex",
+];
+
+/// The repo root, reached from this crate the way the manuals above are.
+const REPO_ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+
+/// The packaged systemd unit, read at compile time.
+const AFKD_SERVICE: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../packaging/afkd.service"
+));
+
+/// The **historical record**, which keeps its pre-ADR-0075 path literals verbatim, and the
+/// generated/vendored trees the layout sweep has no business walking.
+///
+/// The first three are the deliberate carve-out (ADR-0075):
+/// an ADR body records what was true when it was written, `docs/adr/README.md`'s rows are
+/// one-line summaries *of those ADRs*, `docs/archive/` says so in its header, and
+/// `docs/architecture-review.md` is a dated ledger that disclaims HEAD-accuracy. Rewriting
+/// any of them would falsify the record they exist to keep. Everything else — production
+/// code, tests, live docs, the seeded template, `examples/`, `packaging/`,
+/// `tools/vscode-afkd/`, the tracked `web/` files — must reach zero.
+const SWEEP_EXEMPT: &[&str] = &[
+    "docs/adr/",
+    "docs/archive/",
+    "docs/architecture-review.md",
+    // Generated, vendored, or scratch — never tracked, and huge.
+    ".git/",
+    ".afkd/",
+    "target/",
+    "web/node_modules/",
+    "web/dist/",
+    "web/src/content/",
+    // This file: the consts above and the needles below quote the forbidden spellings
+    // verbatim, so scanning it would report itself.
+    "crates/cli/tests/config_manuals.rs",
+];
+
+/// The path prefixes that make a `.afkd` literal **home-anchored** — i.e. one of the files
+/// ADR-0075 moved, so the literal is now simply wrong. `/home/` catches the rendered
+/// fixture spellings (`/home/u/.afkd/runs/…`) the placeholder prefixes miss.
+///
+/// The bare `.afkd/` of ADR-0019's per-project namespace (`<service root>/.afkd/skills`,
+/// `work_dir/.afkd/runs`, `.afkd/worktrees/`, the `.afkd` file extension in the editor
+/// grammar) hangs off no such prefix, so it is deliberately **not** matched — it is a
+/// different directory that did not move, and needs no allowlist.
+const HOME_ANCHORS: &[&str] = &["~/", "$HOME/", "<home>/", "<afkd-home>/", "/home/"];
+
+/// The socket's retired leaf (ADR-0060 §4 as amended by ADR-0075: the containing directory
+/// is now literally named `afkd`, so the stem is redundant and `afkd.conf` is the rule's
+/// last member).
+const RETIRED_SOCKET_LEAF: &str = "afkd.sock";
+
+/// The test files that must still **spell** the retired socket leaf, because their whole
+/// job is to assert its *absence*: the two inverted `e2e_headless` guards ("the daemon
+/// creates no file named `afkd.sock`"), the `e2e_top` refusal's no-stale-spelling check,
+/// the `e2e_trigger_forge` no-migration sentinel set (which seeds the pre-rename names on
+/// purpose), and the `common` helper doc that says which leaf it returns and which it does
+/// not. Named individually so the carve-out is a stated decision rather than a blanket
+/// "tests are exempt" — [`the_sweep_guards_are_not_vacuous`] proves each one really denies.
+const RETIRED_LEAF_DENIERS: &[&str] = &[
+    "crates/cli/tests/common/mod.rs",
+    "crates/cli/tests/e2e_headless.rs",
+    "crates/cli/tests/e2e_top.rs",
+    "crates/cli/tests/e2e_trigger_forge.rs",
 ];
 
 const MIN_CONF_SNIPPETS: usize = 12;
@@ -750,4 +827,225 @@ fn readme_points_at_llms_txt() {
     // A human finds the file from the front door, and the pointer is one line.
     let hits = README.lines().filter(|l| l.contains("llms.txt")).count();
     assert_eq!(hits, 1, "README.md must name llms.txt on exactly one line");
+}
+
+// --- ADR-0075: the layout sweep, kept swept ---------------------------------------
+
+/// Every readable file under `dir`, recursively, minus the [`SWEEP_EXEMPT`] prefixes —
+/// the walking idiom `dead_code_allows.rs` uses, widened from `crates/` to the repo and
+/// from `.rs` to every text file (the stale literals live in prose as much as in code).
+fn sweepable_files(root: &std::path::Path, dir: &std::path::Path, into: &mut Vec<PathBuf>) {
+    let entries = std::fs::read_dir(dir)
+        .unwrap_or_else(|e| panic!("cannot read {}: {e}", dir.display()))
+        .map(|entry| entry.expect("dir entry").path());
+    for path in entries {
+        let Ok(rel) = path.strip_prefix(root) else {
+            continue;
+        };
+        let rel = rel.to_string_lossy().replace('\\', "/");
+        if SWEEP_EXEMPT
+            .iter()
+            .any(|ex| rel == ex.trim_end_matches('/') || rel.starts_with(ex) || rel == *ex)
+        {
+            continue;
+        }
+        if path.is_symlink() {
+            continue;
+        }
+        if path.is_dir() {
+            sweepable_files(root, &path, into);
+        } else {
+            into.push(path);
+        }
+    }
+}
+
+/// Every home-anchored `.afkd` path token on `line`. Each `.afkd` occurrence is widened to
+/// the whole path token around it (delimiters are the characters a path cannot contain in
+/// prose or code) and kept only if that token hangs off one of [`HOME_ANCHORS`] — which is
+/// what separates the moved files from ADR-0019's project-relative namespace.
+fn home_anchored_afkd_paths(line: &str) -> Vec<String> {
+    const OPENERS: &str = " \t`\"'(,=[{|";
+    const CLOSERS: &str = " \t`\"')],}|;:";
+    line.match_indices(".afkd")
+        .filter_map(|(at, _)| {
+            let start = line[..at]
+                .rfind(|c| OPENERS.contains(c))
+                .map_or(0, |i| i + 1);
+            let rest = &line[start..];
+            let end = rest.find(|c| CLOSERS.contains(c)).unwrap_or(rest.len());
+            let token = &rest[..end];
+            HOME_ANCHORS
+                .iter()
+                .any(|anchor| token.starts_with(anchor))
+                .then(|| token.to_string())
+        })
+        .collect()
+}
+
+/// Every sweepable file, sorted, with the walk's own reach asserted so a broken traversal
+/// cannot make a negative guard pass by finding nothing.
+fn sweepable_tree(root: &std::path::Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    sweepable_files(root, root, &mut files);
+    files.sort();
+    assert!(
+        files.len() > 100,
+        "the sweep walked only {} files — it is not reaching the tree",
+        files.len()
+    );
+    files
+}
+
+/// Each `(relative path, 1-based line, line text)` in the sweepable tree for which `flag`
+/// fires, skipping any file whose relative path is in `exempt`.
+fn sweep_hits(exempt: &[&str], flag: impl Fn(&str) -> bool) -> Vec<String> {
+    let root = std::fs::canonicalize(REPO_ROOT).expect("the repo root resolves");
+    let mut hits = Vec::new();
+    for path in sweepable_tree(&root) {
+        let rel = path
+            .strip_prefix(&root)
+            .unwrap_or(&path)
+            .display()
+            .to_string();
+        if exempt.contains(&rel.as_str()) {
+            continue;
+        }
+        // Binary files (fixtures, images) simply do not decode; nothing to sweep in them.
+        let Ok(body) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        for (i, line) in body.lines().enumerate() {
+            if flag(line) {
+                hits.push(format!("{rel}:{}: {}", i + 1, line.trim()));
+            }
+        }
+    }
+    hits
+}
+
+#[test]
+fn no_home_anchored_dot_afkd_literal_survives_outside_the_record() {
+    // ADR-0075: `~/.afkd` and its spellings named afkd's old single dotfolder. The
+    // split moved every one of those files, so a surviving literal is now simply **wrong**
+    // — it points a reader (or an LLM handed `llms.txt`) at a directory afkd never creates.
+    //
+    // A durable guard rather than a one-shot grep: the whole point of the new layout is
+    // that the paths are discoverable, and a doc line that drifts back would otherwise land
+    // silently. The historical record keeps its literals — see `SWEEP_EXEMPT`, which states
+    // that boundary in code so a future addition to a live doc cannot widen it by accident.
+    let hits = sweep_hits(&[], |line| !home_anchored_afkd_paths(line).is_empty());
+    assert!(
+        hits.is_empty(),
+        "a home-anchored `.afkd` literal survives outside the historical record \
+         (ADR-0075 moved these files; ADR-0019's project-relative `.afkd/` is a different \
+         namespace and is deliberately not matched):\n{}",
+        hits.join("\n")
+    );
+}
+
+#[test]
+fn the_retired_socket_leaf_survives_only_in_the_record() {
+    // ADR-0075: the control socket's leaf is `sock`. Nothing live may write, bind,
+    // assert or document `afkd.sock` any more — while ADR-0060's own body, which decided
+    // the stem in the first place, keeps every mention it always had (it gets an amendment
+    // blockquote, never a rewrite).
+    let hits = sweep_hits(RETIRED_LEAF_DENIERS, |line| {
+        line.contains(RETIRED_SOCKET_LEAF)
+    });
+    assert!(
+        hits.is_empty(),
+        "`afkd.sock` survives outside the historical record; the socket's leaf is `sock` \
+         (ADR-0075):\n{}",
+        hits.join("\n")
+    );
+}
+
+#[test]
+fn the_sweep_guards_are_not_vacuous() {
+    // Both guards above are negatives over a tree that is currently clean, so they would
+    // pass just as happily with a broken walk or a needle that can never match. Point the
+    // same machinery at the carve-out — where the literals provably still live, by design —
+    // and require it to find them.
+    let root = std::fs::canonicalize(REPO_ROOT).expect("the repo root resolves");
+    let adr =
+        std::fs::read_to_string(root.join("docs/adr/0060-client-server-split-and-afkd-top.md"))
+            .expect("ADR-0060 is readable");
+    assert!(
+        adr.contains(RETIRED_SOCKET_LEAF),
+        "ADR-0060 must still spell the leaf it decided — the carve-out is real, not empty"
+    );
+    assert!(
+        adr.lines().any(|l| !home_anchored_afkd_paths(l).is_empty()),
+        "the historical record must still carry a home-anchored `.afkd` literal"
+    );
+    // Each retired-leaf denier really denies: it names the leaf AND says it must not exist.
+    for denier in RETIRED_LEAF_DENIERS {
+        let body = std::fs::read_to_string(root.join(denier)).expect("a denier is readable");
+        assert!(
+            body.contains(RETIRED_SOCKET_LEAF),
+            "{denier} no longer spells the retired leaf — drop it from RETIRED_LEAF_DENIERS"
+        );
+        assert!(
+            body.contains("\"sock\"") || body.contains("`sock`"),
+            "{denier} must assert the CURRENT leaf too, or its carve-out is unearned"
+        );
+    }
+    // The token scanner separates the two namespaces, which is the whole boundary.
+    assert_eq!(
+        home_anchored_afkd_paths("seeds ~/.afkd/afkd.conf and /home/u/.afkd/runs/x"),
+        vec!["~/.afkd/afkd.conf", "/home/u/.afkd/runs/x"]
+    );
+    assert!(home_anchored_afkd_paths("looked in <service root>/.afkd/skills").is_empty());
+    assert!(home_anchored_afkd_paths("`work_dir/.afkd/runs` and `.afkd/worktrees/`").is_empty());
+    // …and the walk itself reaches the live tree, not just `crates/`.
+    let rel: BTreeSet<String> = sweepable_tree(&root)
+        .iter()
+        .map(|p| p.strip_prefix(&root).unwrap_or(p).display().to_string())
+        .collect();
+    for reached in [
+        "README.md",
+        "llms.txt",
+        "docs/configuration.md",
+        "packaging/afkd.service",
+        "crates/app/assets/default-config.conf",
+        "examples/afkd.conf",
+        "tools/vscode-afkd/README.md",
+    ] {
+        assert!(rel.contains(reached), "the sweep never reached {reached}");
+    }
+    // …and skips the record, which is where the literals it hunts still live by design.
+    let skipped = "docs/adr/0060-client-server-split-and-afkd-top.md";
+    assert!(!rel.contains(skipped), "the sweep must skip {skipped}");
+}
+
+#[test]
+fn the_packaged_unit_names_afkd_home_and_still_needs_home_for_codex() {
+    // ADR-0075: the unit sets `AFKD_HOME=/var/lib/afkd`, which names afkd's OWN
+    // directory — so config, state and runs sit directly in the service's `StateDirectory`
+    // rather than in a hidden `.afkd/` nested inside it. The old `Environment=HOME=` is
+    // gone: it stood in for `$HOME`, which is a different claim.
+    assert!(
+        AFKD_SERVICE.contains("Environment=AFKD_HOME=/var/lib/afkd"),
+        "packaging/afkd.service must set AFKD_HOME to the service's own directory"
+    );
+    assert!(
+        !AFKD_SERVICE.contains("Environment=HOME="),
+        "the unit no longer pins HOME as afkd's anchor (ADR-0075)"
+    );
+    // …and the comment has to say what that costs: the codex provider reads the REAL
+    // `$HOME` for `~/.codex`, so a deployment whose worker is codex still sets `HOME=`.
+    let commentary: String = AFKD_SERVICE
+        .lines()
+        .filter(|l| l.trim_start().starts_with('#'))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        commentary.contains("afkd's home") || commentary.contains("afkd's own"),
+        "the comment must state that the directory IS afkd's home:\n{commentary}"
+    );
+    assert!(
+        commentary.contains("HOME=") && commentary.contains("codex"),
+        "the comment must say a codex worker still needs HOME=:\n{commentary}"
+    );
 }

@@ -65,7 +65,7 @@ service welcome {
 ```
 
 ```sh
-afkd                     # supervise the services in ~/.afkd/afkd.conf
+afkd                     # supervise the services in ~/.config/afkd/afkd.conf
 ```
 
 Every step narrates itself into a per-service log with a compact `[tag]` — starts,
@@ -290,7 +290,7 @@ config on first run:
 git clone https://github.com/afkd-sh/afkd afkd
 cd afkd
 cargo install --path crates/cli      # provides the `afkd` command
-afkd                                  # seeds ~/.afkd/afkd.conf, then supervises
+afkd                                  # seeds ~/.config/afkd/afkd.conf, then supervises
 ```
 
 The seeded config activates a single self-contained **`welcome`** service (the
@@ -343,10 +343,23 @@ afkd trace path/to/run/trace.jsonl  # or a path to the file / its run dir
 ### CLI at a glance
 
 `afkd [PATH]` supervises (the default, and the only mode that bootstraps
-`~/.afkd/`); `afkd top` attaches the live TUI to a running daemon; `afkd validate
+`~/.config/afkd/`); `afkd top` attaches the live TUI to a running daemon; `afkd validate
 [PATH]` and `afkd doctor [PATH]` check a config offline; `afkd trace <service>/<run>`
 (or a path) renders a completed run's tree offline from its `trace.jsonl`. When `PATH`
-is omitted, afkd uses `~/.afkd/afkd.conf` (resolved under `$AFKD_HOME`, else `$HOME`).
+is omitted, afkd uses `~/.config/afkd/afkd.conf`.
+
+afkd splits its files across the three XDG base directories (ADR-0075):
+
+| what | where | contents |
+|---|---|---|
+| config | `$XDG_CONFIG_HOME/afkd`, else `~/.config/afkd` | `afkd.conf`, any `include`d fragments, `skills/` |
+| state | `$XDG_STATE_HOME/afkd`, else `~/.local/state/afkd` | `lock`, `sock`, `status.json`, `claims.json`, `codex-sessions.json`, `daemon.log` |
+| data | `$XDG_DATA_HOME/afkd`, else `~/.local/share/afkd` | `runs/<service>/<run>/…` |
+
+Setting **`$AFKD_HOME`** to an absolute path collapses all three into that one
+directory, used verbatim — it names afkd's own directory, not a `$HOME` stand-in — and
+wins over both `$XDG_*` and `$HOME`. That is the knob the packaged unit and a
+several-daemons-under-one-uid test suite use.
 
 **Exit codes:** `0` success (a clean drain, including an `afkd_quit` self-update —
 the process manager relaunches it) · `1` failure (config, bootstrap, or runtime) ·
@@ -356,8 +369,9 @@ the process manager relaunches it) · `1` failure (config, bootstrap, or runtime
 
 A bare `afkd` is already headless: no TTY, structured logs to stdout, signals
 handled. **SIGTERM** drains in-flight agents before exit, **SIGHUP** hot-reloads
-the config. A per-home lock (`~/.afkd/lock`, pid-stamped) refuses a second
-instance; `afkd status` prints what it's doing from `~/.afkd/status.json`.
+the config. A lock (`~/.local/state/afkd/lock`, pid-stamped) refuses a second
+instance on the same state directory; `afkd status` prints what it's doing from
+`~/.local/state/afkd/status.json`.
 
 To run it unattended under systemd, use the reference unit at
 [`packaging/afkd.service`](packaging/afkd.service): it wires SIGHUP to

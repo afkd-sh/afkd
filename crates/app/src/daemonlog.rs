@@ -1,4 +1,4 @@
-//! The daemon's own always-on transcript: `~/.afkd/daemon.log`, rotated on each start
+//! The daemon's own always-on transcript: `~/.local/state/afkd/daemon.log`, rotated on each start
 //! (ADR-0065).
 //!
 //! Everything that happens *outside* a run — the daemon starting, what loaded, which
@@ -22,7 +22,7 @@
 //! journal line and a file line are byte-identical after `--log-format` framing.
 //!
 //! Best-effort throughout, matching the status-file / control-socket posture, and the tee
-//! only *improves* it: an unwritable `~/.afkd` degrades the **file** branch to absent, but
+//! only *improves* it: an unwritable state dir degrades the **file** branch to absent, but
 //! the record still reaches stdout, so the daemon's story is no longer lost — never
 //! faulting the run. Only a wholly unresolvable home (no `$AFKD_HOME`/`$HOME`, so there is
 //! nowhere even to anchor stdout's meaning) leaves a permanent no-op log
@@ -69,7 +69,7 @@ impl LogSink for FileSink {
 /// framing (its file half owns an inner `StampingSink`) and re-points its file per run —
 /// both branches here carry the identical `line` and the file handle is fixed for the
 /// process's life. Best-effort: the inner sinks never block or panic, and the file branch
-/// is simply absent when `~/.afkd` could not be opened (then the record still reaches
+/// is simply absent when the state dir could not be opened (then the record still reaches
 /// stdout).
 struct DaemonTee {
     /// The journal branch: real stdout (`stdio_sink`), where systemd captures the record.
@@ -382,9 +382,9 @@ mod tests {
         // capture set beyond exit/panic).
         let home = tempfile::tempdir().unwrap();
         let log = DaemonLog::start(home.path(), LogFormat::Console, fixed());
-        log.started("1.2.3", 4242, Path::new("/home/u/.afkd/afkd.conf"));
+        log.started("1.2.3", 4242, Path::new("/home/u/.config/afkd/afkd.conf"));
         log.loaded(&["web", "worker"], &["idle"]);
-        log.socket_bound(Path::new("/home/u/.afkd/afkd.sock"));
+        log.socket_bound(Path::new("/home/u/.local/state/afkd/sock"));
         log.tcp_bound("198.51.100.4:7777".parse().unwrap(), true);
         log.tcp_bound("127.0.0.1:8787".parse().unwrap(), false);
         log.signal("SIGTERM");
@@ -394,9 +394,11 @@ mod tests {
         log.client(None, "refused", Some("expected a hello handshake"));
         log.control(7, "reload");
         let body = read_log(home.path());
-        assert!(body.contains("started: version=1.2.3 pid=4242 config=/home/u/.afkd/afkd.conf"));
+        assert!(
+            body.contains("started: version=1.2.3 pid=4242 config=/home/u/.config/afkd/afkd.conf")
+        );
         assert!(body.contains("loaded: armed=web,worker parked=idle"));
-        assert!(body.contains("socket bound: path=/home/u/.afkd/afkd.sock"));
+        assert!(body.contains("socket bound: path=/home/u/.local/state/afkd/sock"));
         // ADR-0060 §6 amendment: the record distinguishes an opted-out endpoint from a
         // gated one, so the operator log says which of the two was bound.
         assert!(body.contains("tcp endpoint bound: addr=198.51.100.4:7777 auth=open"));
@@ -449,7 +451,7 @@ mod tests {
 
     #[test]
     fn an_unwritable_home_degrades_to_stdout_only() {
-        // With no file branch (an unwritable `~/.afkd`), the record still reaches the
+        // With no file branch (an unwritable state dir), the record still reaches the
         // journal and nothing panics — the tee *improves* the best-effort posture.
         let journal = RecordingSink::shared();
         let log = DaemonLog::over(

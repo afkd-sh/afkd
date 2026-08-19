@@ -27,7 +27,7 @@ use crate::args::Route;
 /// Resolve the config path a command operates on: an explicit positional `[PATH]`
 /// (ADR-0018) wins unchanged; otherwise the default `afkd.conf` under the home anchor
 /// (`$AFKD_HOME` when set, else `$HOME` — `crates/app/src/paths.rs`, ADR-0020 §2). All
-/// home/`.afkd` knowledge lives in `afkd-app::default_config_path`; the CLI only
+/// afkd-directory knowledge lives in `afkd-app::default_config_path`; the CLI only
 /// chooses override-or-default and propagates its structured "HOME unset"
 /// `DefaultConfigPathError` through `main`'s banner (exit 1). The `?` keeps that the
 /// *only* place the default can fail.
@@ -79,7 +79,7 @@ fn run() -> Result<Outcome> {
         } => {
             // Running is the default action: the headless (console) supervisor — the
             // server/daemon path. `--log-format` governs afkd's *own* records — the
-            // headless stdout stream AND the `~/.afkd/daemon.log` file (ADR-0065) —
+            // headless stdout stream AND the `~/.local/state/afkd/daemon.log` file (ADR-0065) —
             // `json` choosing the structured form; child output is passed through as-is
             // (so `run.log` ignores the flag). The live dashboard is the separate `afkd
             // top` client (ADR-0060).
@@ -126,7 +126,7 @@ fn trace_mode(arg: Option<String>) -> Result<Outcome> {
 }
 
 /// The `afkd unpack-skills` mode (ADR-0062 amendment): bulk-unpack every bundled skill
-/// into `~/.afkd/skills`. All the extraction + git-clone-semantics logic lives in
+/// into `~/.config/afkd/skills`. All the extraction + git-clone-semantics logic lives in
 /// `afkd-app::unpack_skills`; the CLI only routes here and renders the outcome. A
 /// successful unpack prints one confirmation line (count + dest) and exits 0; a refusal
 /// (non-empty tier / HOME-unset) or I/O fault renders to stderr and exits 1.
@@ -184,10 +184,10 @@ fn status_mode() -> Result<Outcome> {
 /// returns immediately (no polling/working mode).
 fn validate_mode(path: Option<String>) -> Result<Outcome> {
     // `validate PATH` validates the named file; omitted ⇒ the same default
-    // `~/.afkd/afkd.conf` (ADR-0020 §2) `run`/`doctor` use. The validation logic
+    // `~/.config/afkd/afkd.conf` (ADR-0020 §2) `run`/`doctor` use. The validation logic
     // lives wholly in `afkd-app`; the CLI only routes and renders (no
     // provider/keyword knowledge, and — via `resolve_config_path` — no `$HOME` or
-    // `.afkd` knowledge here).
+    // afkd-directory knowledge here).
     //
     // `validate_report` is infallible w.r.t. the config: a missing/broken main file is
     // a *finding* rendered in the aligned card (not the run-path banner). HOME-unset
@@ -261,40 +261,41 @@ fn doctor_mode(path: Option<String>) -> Result<Outcome> {
 /// A bare `afkd` supervises headlessly on the console — the server/daemon path
 /// (ADR-0060); the live dashboard is the separate `afkd top` client, not a backend
 /// selected here. `afkd [PATH]` runs the named file; omitted ⇒ the same
-/// `~/.afkd/afkd.conf` (ADR-0020 §2) that `validate`/`doctor` default to
+/// `~/.config/afkd/afkd.conf` (ADR-0020 §2) that `validate`/`doctor` default to
 /// (ADR-0018). The path only changes *which* file is loaded; everything
 /// downstream — planning and supervising — is otherwise identical.
 fn run_mode(path: Option<String>, format: afkd_app::LogFormat, managed: bool) -> Result<Outcome> {
-    // Take the single-instance lock FIRST, before any filesystem mutation of the home:
-    // a start refused because another afkd already runs in this home must be a no-op on
-    // `~/.afkd/` (it must not seed the config template or the skills tier the running
-    // daemon owns — ADR-0062). `acquire_instance_lock` creates only the bare `~/.afkd`
-    // dir to place the `lock` file, then flocks it; the held lock is threaded into
+    // Take the single-instance lock FIRST, before any filesystem mutation: a start
+    // refused because another afkd already runs on this state directory must be a no-op
+    // on the config directory (it must not seed the config template or the skills tier
+    // the running daemon owns — ADR-0062). `acquire_instance_lock` creates only afkd's
+    // state dir to place the `lock` file, then flocks it; the held lock is threaded into
     // `run_headless` and kept for the whole run. A would-be second instance never
-    // validates, loads, or bootstraps — the running daemon owns this home.
+    // validates, loads, or bootstraps — the running daemon owns these directories.
     let lock = match afkd_app::acquire_instance_lock() {
         Ok(lock) => lock,
         Err(afkd_app::InstanceLockError::HomeUnset) => {
-            // No home anchor to place the lock == no home to seed. Raise the identical
-            // pre-config setup fault `bootstrap_home` would, so `main`'s config banner
-            // renders unchanged; `afkd_home_dir()` errored before touching disk, so
-            // nothing was written.
+            // No anchor to place the lock == no config directory to seed either. Raise
+            // the identical pre-config setup fault `bootstrap_home` would, so `main`'s
+            // config banner renders unchanged; `state_dir()` resolved to `None` before
+            // touching disk, so nothing was written.
             return Err(afkd_app::BootstrapError::HomeUnset.into());
         }
         Err(err) => {
-            // Another afkd holds the home (or an I/O fault): print the one-line reason
-            // and exit 1. The refusal now precedes bootstrap, so `~/.afkd` is untouched.
+            // Another afkd holds the state dir (or an I/O fault): print the one-line
+            // reason and exit 1. The refusal precedes bootstrap, so the config directory
+            // is untouched.
             eprintln!("afkd: {err}");
             return Ok(Outcome::Failure);
         }
     };
-    // ADR-0020 §3 / ADR-0062 §3: seed `~/.afkd/` (config template + reconcile the
-    // afkd-owned system-skills tier) under the lock, BEFORE resolving/loading — the run
-    // only (validate/doctor are read-only diagnostics and do NOT bootstrap). It runs
-    // unconditionally, even when an explicit `[PATH]` is given: the bootstrap fills the
-    // home regardless of which file the run then loads. A bootstrap I/O failure is a
-    // structured `BootstrapError` rendered by `main` through the config banner (exit 1);
-    // the CLI keeps zero `$HOME`/asset knowledge (ADR-0020 §7).
+    // ADR-0020 §3 / ADR-0062 §3: seed `~/.config/afkd/` (the config template) under the
+    // lock, BEFORE resolving/loading — the run only (validate/doctor are read-only
+    // diagnostics and do NOT bootstrap). It runs unconditionally, even when an explicit
+    // `[PATH]` is given: the bootstrap fills the config directory regardless of which
+    // file the run then loads. A bootstrap I/O failure is a structured `BootstrapError`
+    // rendered by `main` through the config banner (exit 1); the CLI keeps zero
+    // `$HOME`/asset knowledge (ADR-0020 §7).
     afkd_app::bootstrap_home()?;
     let path = resolve_config_path(path)?;
     // Validate + construct the whole config UP FRONT, before the supervisor starts, and

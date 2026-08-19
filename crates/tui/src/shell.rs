@@ -13388,7 +13388,9 @@ mod tests {
         use crate::event::ServiceEvent;
         use crate::model::{CardModel, DashboardModel};
         let mut m = DashboardModel::seed(
-            "afkd.sock",
+            // The real default local socket, full path (ADR-0060 §4 as amended by
+            // ADR-0075) — the shape the hide is a claim about.
+            "/home/u/.local/state/afkd/sock",
             Instant::now(),
             vec![
                 CardModel::seed("deploy_stage", "manual", false),
@@ -13422,7 +13424,7 @@ mod tests {
         // The default local socket carries no information, so it never appears; the health
         // tally (`2 up · 1 down`) sits in the left cluster at col 0, and the telemetry cluster
         // (`tok`/`cost`) right-flushes so its last glyph lands on the pane's trailing column.
-        // The `.afkd`/`sock` needles below are shown to bite by the paired positive,
+        // The `state/afkd`/`sock` needles below are shown to bite by the paired positive,
         // `split_header_needles_catch_a_default_socket_path`; the *behavioural* hide (the
         // `Uds` → `None` reset) is `app`'s
         // `seed_from_snapshot_names_a_remote_endpoint_but_hides_the_local_socket`, and its
@@ -13433,7 +13435,7 @@ mod tests {
         let row0: String = (0..w).map(|x| glyph(buf, x, 0)).collect();
 
         assert!(
-            !row0.contains(".afkd") && !row0.contains("sock"),
+            !row0.contains("state/afkd") && !row0.contains("sock"),
             "the default socket never appears: {row0:?}",
         );
         assert!(
@@ -13477,16 +13479,16 @@ mod tests {
     fn split_header_needles_catch_a_default_socket_path() {
         // The falsifiability pair for `split_header_hides_the_default_socket_…`: that test
         // renders a `target: None` model, so its negative cannot be armed from the fixture.
-        // Feed the *same* fixture the real default socket path (ADR-0060 §4, amended
-        // 2026-08-05) and show both of its needles fire on it — so the negative is a claim
+        // Feed the *same* fixture the real default socket path (ADR-0060 §4, amended by
+        // ADR-0075) and show both of its needles fire on it — so the negative is a claim
         // about the hide, not about needles that could never match.
         let (w, h) = (120u16, 24u16);
-        let socket = "/home/u/.afkd/afkd.sock";
+        let socket = "/home/u/.local/state/afkd/sock";
         let terminal = render_list_buf(&split_header_model(Some(socket.into())), w, h, false);
         let buf = terminal.backend().buffer();
         let row0: String = (0..w).map(|x| glyph(buf, x, 0)).collect();
         assert!(
-            row0.contains(".afkd") && row0.contains("afkd.sock"),
+            row0.contains("state/afkd") && row0.contains("sock"),
             "both hide-needles match a rendered default socket path: {row0:?}",
         );
         assert!(

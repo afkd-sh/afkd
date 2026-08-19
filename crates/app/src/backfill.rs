@@ -1,5 +1,5 @@
 //! The on-attach run backfill (ADR-0068/ADR-0063): a **local** `afkd top` client reads the
-//! daemon's own persisted `~/.afkd/runs/<service>/<run>/{trace.jsonl,run.log}` and folds each
+//! daemon's own persisted `<data dir>/runs/<service>/<run>/{trace.jsonl,run.log}` and folds each
 //! service's persisted runs into its card's run tree, activity peek, and log view **before**
 //! live events stream in.
 //!
@@ -43,7 +43,7 @@
 //! seeds the same scrollback a local one does.
 //!
 //! All I/O is best-effort: a missing home / runs dir / file yields nothing and never panics.
-//! Only the default `~/.afkd/runs` base is read (a custom `runs_dir` degrades silently to
+//! Only the default `<data dir>/runs` base is read (a custom `runs_dir` degrades silently to
 //! "no runs found"), mirroring [`tracefile::resolve_target`]'s default-runs behaviour.
 
 use std::path::{Path, PathBuf};
@@ -56,9 +56,9 @@ use afkd_tui::{
 };
 
 use crate::logfile::{self, RUN_LOG_FILE};
+use crate::paths::RUNS_LEAF;
 use crate::proto::ServiceState;
 use crate::tracefile::{self, TRACE_FILE};
-use crate::RUNS_SUBDIR;
 
 /// The **tree** backfill's window for one service: the fire-bearing run dirs it folds and their
 /// concatenated events, both oldest→newest. One value because the walk reads each candidate's
@@ -184,21 +184,21 @@ fn read_fire_run(dir: &Path) -> Option<FireRun> {
 }
 
 /// Fold each service's latest persisted run(s) into `model` from the daemon's
-/// `~/.afkd/runs` on disk (ADR-0068) — the tree **and** the log tail for every service, busy
-/// included. Called on the initial local attach and every local
+/// `<data dir>/runs` on disk (ADR-0068/0075) — the tree **and** the log tail for every
+/// service, busy included. Called on the initial local attach and every local
 /// reconnect, after `seed_from_snapshot` builds the empty cards and before the drive loop
 /// consumes any wire frame — so backfilled content precedes live content in both the tree
-/// (lower ids first) and the ring (older stamps first). `home` is `None` when no home anchor
-/// is set, which backfills nothing.
+/// (lower ids first) and the ring (older stamps first). `data` is afkd's data directory,
+/// `None` when no anchor is set at all, which backfills nothing.
 pub(crate) fn backfill_latest_runs(
     model: &mut DashboardModel,
     services: &[ServiceState],
-    home: Option<&Path>,
+    data: Option<&Path>,
 ) {
-    let Some(home) = home else {
+    let Some(data) = data else {
         return;
     };
-    let runs_base = home.join(RUNS_SUBDIR);
+    let runs_base = data.join(RUNS_LEAF);
     for svc in services {
         let busy = svc.busy_ms != 0;
         // The wire name stays qualified (`ns::name`); only the lookup path is encoded, so the
@@ -338,7 +338,7 @@ fn is_fire_run_dir(path: &Path) -> bool {
             .any(is_fire_node)
 }
 
-/// A service's **recent** run sub-directories under `~/.afkd/runs/<service>/`, ordered
+/// A service's **recent** run sub-directories under `<data dir>/runs/<service>/`, ordered
 /// oldest→newest by the dir's modification time and capped to the newest `n`. Keys on mtime
 /// (tie-broken by name), *not* the run-name string: the run grammar's optional `-<ms>` conflict
 /// segment sits *before* the kind suffix (`afkd_engine::runname`), so within one second a
@@ -371,7 +371,7 @@ fn recent_run_dirs(service_runs: &Path, n: usize) -> Vec<PathBuf> {
     dirs.into_iter().map(|(_, _, path)| path).collect()
 }
 
-/// The newest run sub-directory under a service's `~/.afkd/runs/<service>/` that recorded a real
+/// The newest run sub-directory under a service's `<data dir>/runs/<service>/` that recorded a real
 /// **fire** ([`is_fire_run_dir`]), walking newest→older, or `None` when the dir is missing / holds
 /// no fire — the daemon's boot **activity seed** anchor
 /// ([`host::boot_activity_seed`](crate::host)), whose [`recorded_activity_age`] it feeds. Shares
@@ -454,7 +454,7 @@ mod tests {
     /// **real** `JsonlTraceSink` writer — so the round-trip proves the backfill reader equals
     /// the wire fold, and returns the run dir it wrote under.
     fn write_run(home: &Path, service: &str, run: &str) -> PathBuf {
-        let run_dir = home.join(RUNS_SUBDIR).join(service).join(run);
+        let run_dir = home.join(RUNS_LEAF).join(service).join(run);
         std::fs::create_dir_all(&run_dir).expect("mkdir run");
 
         let sink = JsonlTraceSink::new();
@@ -664,7 +664,7 @@ mod tests {
     /// `JsonlTraceSink` writer, returning the run dir. Unlike [`write_run`] the caller supplies
     /// the node shape, so a test can plant distinct per-generation init/fire runs.
     fn write_trace_run(home: &Path, service: &str, run: &str, events: &[TraceEvent]) -> PathBuf {
-        let run_dir = home.join(RUNS_SUBDIR).join(service).join(run);
+        let run_dir = home.join(RUNS_LEAF).join(service).join(run);
         std::fs::create_dir_all(&run_dir).expect("mkdir run");
         let sink = JsonlTraceSink::new();
         let target = run_dir.join(TRACE_FILE);
@@ -1099,7 +1099,7 @@ mod tests {
         // conflict segment sits before the kind suffix, so `…-120829-405-m` sorts *before* the
         // earlier `…-120829-m`: name order is not chronological).
         let home = tempfile::tempdir().expect("tempdir");
-        let base = home.path().join(RUNS_SUBDIR).join("web");
+        let base = home.path().join(RUNS_LEAF).join("web");
         let oldest = write_run(home.path(), "web", "260716-093015-m");
         let natural = write_run(home.path(), "web", "260716-120829-m");
         let conflict = write_run(home.path(), "web", "260716-120829-405-m");
@@ -1132,7 +1132,7 @@ mod tests {
         let arming = tempfile::tempdir().expect("tempdir");
         write_abandoned_dir(arming.path(), "fresh", "260716-120830");
         assert!(
-            newest_fire_run_dir(&arming.path().join(RUNS_SUBDIR).join("fresh")).is_none(),
+            newest_fire_run_dir(&arming.path().join(RUNS_LEAF).join("fresh")).is_none(),
             "a service whose only dir is a minted arming dir has no real fire",
         );
     }
@@ -1190,7 +1190,7 @@ mod tests {
         // instant as `Last Activity`. A plain (non-namespaced) service so the `::`→`__` dir
         // encoding — its own tested concern — never sits between the writer and the readers here.
         let home = tempfile::tempdir().expect("tempdir");
-        let base = home.path().join(RUNS_SUBDIR).join("digest");
+        let base = home.path().join(RUNS_LEAF).join("digest");
         let fire = write_trace_run(
             home.path(),
             "digest",
@@ -1272,7 +1272,7 @@ mod tests {
             "260724-073949",
             &scope_wrapper_events(NodeKind::Sandbox),
         );
-        let only_base = only_reload.path().join(RUNS_SUBDIR).join("digest");
+        let only_base = only_reload.path().join(RUNS_LEAF).join("digest");
         assert!(
             newest_fire_run_dir(&only_base).is_none(),
             "no fire on disk → None → the seed writes no key → blank",
@@ -1291,7 +1291,7 @@ mod tests {
         // does both. A plain (non-namespaced) service so the `::`→`__` dir encoding — its own
         // tested concern — never sits between the writer and the reader here.
         let home = tempfile::tempdir().expect("tempdir");
-        let base = home.path().join(RUNS_SUBDIR).join("digest");
+        let base = home.path().join(RUNS_LEAF).join("digest");
         let fire = write_trace_run(
             home.path(),
             "digest",
@@ -1330,7 +1330,7 @@ mod tests {
         // The cmd-under-sandbox counterpart: a work node under the wrapper is a fire, so it takes
         // a tree slot and is the seed's anchor.
         let cmd_home = tempfile::tempdir().expect("tempdir");
-        let cmd_base = cmd_home.path().join(RUNS_SUBDIR).join("digest");
+        let cmd_base = cmd_home.path().join(RUNS_LEAF).join("digest");
         let cmd_fire = write_trace_run(
             cmd_home.path(),
             "digest",
@@ -1413,7 +1413,7 @@ mod tests {
         // A service with a runs dir but a garbage trace / partial log still never panics.
         let run_dir = home
             .path()
-            .join(RUNS_SUBDIR)
+            .join(RUNS_LEAF)
             .join("web")
             .join("260714-093015");
         std::fs::create_dir_all(&run_dir).expect("mkdir");
@@ -1484,7 +1484,7 @@ mod tests {
 
     #[test]
     fn the_real_two_generation_window_folds_the_newer_generation_intact() {
-        // Over the id ranges of one service's `~/.afkd/runs/afkd__discuss/`: gen A's window survivors are its **high** ids
+        // Over the id ranges of one service's `<data dir>/runs/afkd__discuss/`: gen A's window survivors are its **high** ids
         // (115..206 / 207..227 / 228..266 — its low-id dirs having aged out), then today's gen B
         // (2..53 / 54..119 / 120..131 / 132..169 / 170..204, the last still firing). Each run is
         // the real nested shape (sandbox → workflow → agent → tool leaves), not a lone node, so
@@ -1492,7 +1492,7 @@ mod tests {
         // id 115 reopened gen A's id 115 **mid-run**, wiping 265 nodes together with the live
         // fire's own ancestors and re-rooting every later event (nodes=90, roots=8).
         let home = tempfile::tempdir().expect("tempdir");
-        let base = home.path().join(RUNS_SUBDIR).join("afkd__discuss");
+        let base = home.path().join(RUNS_LEAF).join("afkd__discuss");
         let gen_a = [(115, 206), (207, 227), (228, 266)];
         let gen_b = [(2, 53), (54, 119), (120, 131), (132, 169), (170, 204)];
 
@@ -1624,7 +1624,7 @@ mod tests {
         // newest eight.
         const FIRES: u64 = 12;
         let home = tempfile::tempdir().expect("tempdir");
-        let base = home.path().join(RUNS_SUBDIR).join("web");
+        let base = home.path().join(RUNS_LEAF).join("web");
         for i in 1..=FIRES {
             let dir = write_trace_run(
                 home.path(),
@@ -1661,7 +1661,7 @@ mod tests {
         const PER_RUN: u64 = 200;
         const PLANTED: u64 = 14;
         let home = tempfile::tempdir().expect("tempdir");
-        let base = home.path().join(RUNS_SUBDIR).join("web");
+        let base = home.path().join(RUNS_LEAF).join("web");
         for i in 0..PLANTED {
             let first = i * PER_RUN + 1;
             let mut events = vec![open_ev(first, None, &format!("fire {i}"))];
@@ -1712,7 +1712,7 @@ mod tests {
         // The walk stops on the id *regression*, and the tree holds gen B only — otherwise gen
         // A's higher ids masquerade as the newest nodes and the peek anchors on yesterday's run.
         let home = tempfile::tempdir().expect("tempdir");
-        let base = home.path().join(RUNS_SUBDIR).join("web");
+        let base = home.path().join(RUNS_LEAF).join("web");
         let a = write_trace_run(
             home.path(),
             "web",
@@ -1801,7 +1801,7 @@ mod tests {
     /// Plant an **abandoned** force-fire dir: minted, a 0-byte `run.log`, no `trace.jsonl`.
     /// Returns the dir so the caller can stamp its mtime.
     fn write_abandoned_dir(home: &Path, service: &str, run: &str) -> PathBuf {
-        let run_dir = home.join(RUNS_SUBDIR).join(service).join(run);
+        let run_dir = home.join(RUNS_LEAF).join(service).join(run);
         std::fs::create_dir_all(&run_dir).expect("mkdir abandoned");
         std::fs::write(run_dir.join(RUN_LOG_FILE), b"").expect("empty run.log");
         run_dir
@@ -1840,7 +1840,7 @@ mod tests {
         // dirs: the predicate classifies each, `recent_run_dirs` excludes the abandoned dir, and
         // its newest entry (the log anchor) is the newest *real* run — never the abandoned newest.
         let home = tempfile::tempdir().expect("tempdir");
-        let base = home.path().join(RUNS_SUBDIR).join("web");
+        let base = home.path().join(RUNS_LEAF).join("web");
         let real_old = write_run(home.path(), "web", "260718-072331-m");
         let real_new = write_run(home.path(), "web", "260718-072617-822");
         let abandoned = write_abandoned_dir(home.path(), "web", "260718-072617");

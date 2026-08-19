@@ -2845,7 +2845,7 @@ mod tests {
         let conf = || PathBuf::from("conf.d/services/媒体-ingest.conf");
         vec![
             ConfigError::ReadMainConfig {
-                path: "/home/ops/.afkd/afkd.conf".into(),
+                path: "/home/ops/.config/afkd/afkd.conf".into(),
             },
             ConfigError::ReadInclude {
                 path: conf(),

@@ -1,6 +1,6 @@
 //! The per-home status snapshot (ADR-0059): a running headless daemon folds its
 //! [`Reporter`](afkd_engine::report::Reporter) events into a small per-service model
-//! and writes it, atomically, to `~/.afkd/status.json` on each event. `afkd
+//! and writes it, atomically, to `~/.local/state/afkd/status.json` on each event. `afkd
 //! status` reads that snapshot (plus the run-lock for liveness) and renders it.
 //!
 //! Times are stored as **epoch milliseconds**, so the reader computes *relative*
@@ -185,7 +185,7 @@ pub(crate) struct StatusHandle {
 
 impl StatusHandle {
     /// Seed the snapshot for a run with `service_names` and write the initial file.
-    /// `path` is `~/.afkd/status.json` (ADR-0059).
+    /// `path` is `~/.local/state/afkd/status.json` (ADR-0059).
     pub(crate) fn new(path: PathBuf, config_path: &Path, service_names: &[String]) -> Self {
         let handle = Self {
             model: Mutex::new(StatusModel::new(
@@ -541,7 +541,7 @@ mod tests {
         let path = dir.path().join("status.json");
         let handle = StatusHandle::new(
             path.clone(),
-            Path::new("/h/.afkd/afkd.conf"),
+            Path::new("/h/.config/afkd/afkd.conf"),
             &["s".to_string()],
         );
         handle.armed("s");
@@ -594,7 +594,7 @@ mod tests {
         // it: a hot reload never arms, so there is one seed state, not two.
         let dir = tempfile::TempDir::new().expect("tempdir");
         let path = dir.path().join("status.json");
-        let handle = StatusHandle::new(path.clone(), Path::new("/h/.afkd/afkd.conf"), &[]);
+        let handle = StatusHandle::new(path.clone(), Path::new("/h/.config/afkd/afkd.conf"), &[]);
 
         handle.seed_service("b");
 
@@ -612,7 +612,7 @@ mod tests {
         let path = dir.path().join("status.json");
         let handle = StatusHandle::new(
             path.clone(),
-            Path::new("/h/.afkd/afkd.conf"),
+            Path::new("/h/.config/afkd/afkd.conf"),
             &["a".to_string(), "b".to_string()],
         );
 
@@ -632,7 +632,7 @@ mod tests {
         let path = dir.path().join("status.json");
         let handle = StatusHandle::new(
             path.clone(),
-            Path::new("/h/.afkd/afkd.conf"),
+            Path::new("/h/.config/afkd/afkd.conf"),
             &["boot".to_string()],
         );
         handle.paused("boot", true);
@@ -654,7 +654,7 @@ mod tests {
         // state-event path; `armed` lands it at `idle`.
         let dir = tempfile::TempDir::new().expect("tempdir");
         let path = dir.path().join("status.json");
-        let handle = StatusHandle::new(path.clone(), Path::new("/h/.afkd/afkd.conf"), &[]);
+        let handle = StatusHandle::new(path.clone(), Path::new("/h/.config/afkd/afkd.conf"), &[]);
 
         handle.armed("z");
 
@@ -676,7 +676,7 @@ mod tests {
         let path = dir.path().join("status.json");
         let handle = StatusHandle::new(
             path.clone(),
-            Path::new("/h/.afkd/afkd.conf"),
+            Path::new("/h/.config/afkd/afkd.conf"),
             &["reindexer".to_string()],
         );
         handle.armed("reindexer");
@@ -734,7 +734,7 @@ mod tests {
         let path = dir.path().join("status.json");
         let handle = StatusHandle::new(
             path.clone(),
-            Path::new("/h/.afkd/afkd.conf"),
+            Path::new("/h/.config/afkd/afkd.conf"),
             &["reindexer".to_string()],
         );
         handle.armed("reindexer");
@@ -809,7 +809,7 @@ mod tests {
         let path = dir.path().join("status.json");
         let handle = StatusHandle::new(
             path.clone(),
-            Path::new("/h/.afkd/afkd.conf"),
+            Path::new("/h/.config/afkd/afkd.conf"),
             &["s".to_string()],
         );
 
@@ -871,7 +871,7 @@ mod tests {
 
     #[test]
     fn render_reports_running_with_uptime_and_services() {
-        let snapshot = r#"{"pid":4123,"config_path":"/h/.afkd/afkd.conf",
+        let snapshot = r#"{"pid":4123,"config_path":"/h/.config/afkd/afkd.conf",
             "started_ms":1000,"updated_ms":5000,
             "services":[{"name":"stlkr2","state":"busy","fires":12,"failures":1,"errors":0,
               "breadcrumb":"run_agent","last_error":null,"last_fire":null,

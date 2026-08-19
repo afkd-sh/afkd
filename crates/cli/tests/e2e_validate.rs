@@ -520,22 +520,21 @@ fn a_config_with_includes_names_every_file_it_checked() {
     // nested fragment keeps its directories, so two same-named copies stay distinct.
     // Exit 0.
     let dir = dir_with_config(
-        "include \"extra.conf\"\ninclude \"conf/nested.conf\"\nworkflow w { run_cmd \"true\" }\n",
+        "include \"extra.conf\"\ninclude \"services/nested.conf\"\nworkflow w { run_cmd \"true\" }\n",
     );
     write_sibling(
         dir.path(),
         "extra.conf",
         "workflow x { run_cmd \"true\" }\n",
     );
-    std::fs::create_dir_all(dir.path().join(".afkd/conf")).expect("mkdir");
-    std::fs::write(
-        dir.path().join(".afkd/conf/nested.conf"),
+    write_sibling(
+        dir.path(),
+        "services/nested.conf",
         "workflow y { run_cmd \"true\" }\n",
-    )
-    .expect("write nested fragment");
+    );
     let (stdout, stderr, code) = validate(dir.path());
     assert_eq!(code, Some(0), "the listing is purely additive: {stdout}");
-    let afkd_dir = dir.path().join(".afkd");
+    let afkd_dir = config_dir(dir.path());
     let root = afkd_dir.join("afkd.conf");
     assert!(
         stdout.starts_with(&format!("✓ {}: valid\n", root.display())),
@@ -553,7 +552,7 @@ fn a_config_with_includes_names_every_file_it_checked() {
     for entry in [
         "    afkd.conf\n",
         "    extra.conf\n",
-        "    conf/nested.conf\n",
+        "    services/nested.conf\n",
     ] {
         assert!(stdout.contains(entry), "missing {entry:?} in: {stdout}");
     }
@@ -742,7 +741,7 @@ fn validate_is_static_and_creates_no_run_artifacts() {
     let (_, _, code) = validate(dir.path());
     assert_eq!(code, Some(0), "the config is valid");
     assert!(
-        !dir.path().join(".afkd").join("runs").exists(),
+        !runs_root(dir.path()).exists(),
         "`validate` touched the filesystem — it must be config-only"
     );
     assert!(run_logs(dir.path(), "worker").is_empty());

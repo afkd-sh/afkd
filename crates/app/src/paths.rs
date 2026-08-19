@@ -1,143 +1,248 @@
-//! afkd's home/config-path vocabulary — where afkd's home is and how the paths
-//! beneath it are spelled.
+//! afkd's directory vocabulary — which of afkd's three directories a file belongs
+//! to, and how the leaves beneath them are spelled.
 //!
-//! This module owns the `$AFKD_HOME` > `$HOME` anchor ([`home_dir`], ADR-0020 §9),
-//! the home-relative `.afkd` subdir ([`AFKD_HOME_SUBDIR`]), the config filename
-//! ([`CONFIG_FILENAME`]), the user-skills leaf ([`SKILLS_SUBDIR_LEAF`]), the
-//! `<home>/.afkd/afkd.conf` default resolver ([`default_config_path`]), and the
-//! structured [`DefaultConfigPathError::HomeUnset`] fault — the config-path concern
-//! the `bootstrap` split leaned on but did not own (it imports these from here).
+//! afkd owns three directories, one per XDG base-directory family (ADR-0075): the
+//! **config** dir the operator hand-edits ([`config_dir`]), the **state** dir afkd
+//! rewrites live ([`state_dir`]), and the **data** dir the run corpus grows in
+//! ([`data_dir`]). This module owns their resolution — the single place any of the
+//! five environment variables is read ([`family_dir`]) — plus the config filename
+//! ([`CONFIG_FILENAME`]), the user-skills leaf ([`SKILLS_SUBDIR_LEAF`]), the runs
+//! leaf ([`RUNS_LEAF`]), the state filenames, the `<config dir>/afkd.conf` default
+//! resolver ([`default_config_path`]), and the structured
+//! [`DefaultConfigPathError::HomeUnset`] fault — the config-path concern the
+//! `bootstrap` split leaned on but did not own (it imports these from here).
 //!
-//! The *project*-relative `.afkd` ([`crate::PROJECT_SKILLS_SUBDIR`]) is a
-//! deliberately separate namespace (ADR-0019) and stays in `lib.rs` — the two
-//! `.afkd`s name different roots and are not shared.
+//! The *project*-relative `.afkd` ([`crate::PROJECT_SKILLS_SUBDIR`],
+//! [`crate::PROJECT_RUNS_SUBDIR`]) is a deliberately separate namespace (ADR-0019)
+//! and stays in `lib.rs` — it names a project tree, not one of afkd's own
+//! directories, and the two are not shared.
 
 use std::path::PathBuf;
 
-/// afkd's per-user home subdir under `$HOME` — the `.afkd` in
-/// `~/.afkd/...` (ADR-0020 §2). The default config and the user's skills both
-/// live beneath it; this constant centralizes the **home-relative** `.afkd`
-/// spelling so it is not duplicated across those home-anchored paths. The
-/// *project-relative* `.afkd` (in [`crate::PROJECT_SKILLS_SUBDIR`]) is a separate,
-/// intentional namespace (ADR-0019) and is spelled there independently — the two
-/// `.afkd`s name different roots and are deliberately not shared.
-pub(crate) const AFKD_HOME_SUBDIR: &str = ".afkd";
+/// The `afkd` leaf appended to an `$XDG_*_HOME` base (ADR-0075): with
+/// `$XDG_STATE_HOME=/x` afkd's state dir is `/x/afkd`. Not appended to `$AFKD_HOME`,
+/// which names afkd's directory itself and is used verbatim.
+const AFKD_LEAF: &str = "afkd";
 
-/// The bare filename of the main configuration file (ADR-0020 §2): the
-/// `afkd.conf` in `~/.afkd/afkd.conf`. The fixed name survives from the old
-/// CWD-relative default; only its *location* moved to the `$HOME`-derived home.
+/// One of afkd's three directories (ADR-0075) — which XDG base-directory family a
+/// path belongs to. Each has exactly one `$XDG_*_HOME` variable and one
+/// `$HOME`-relative default; [`family_dir`] resolves them all through one
+/// precedence, so no call site joins a leaf onto an anchor.
+///
+/// `pub` because [`DefaultConfigPathError::HomeUnset`] carries one: a fault that
+/// crosses the `anyhow` boundary must say *which* directory could not be resolved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Family {
+    /// `~/.config/afkd` — `afkd.conf`, any `include`d fragments, `skills/`. The
+    /// operator's own files: hand-edited, worth backing up, never rewritten by afkd
+    /// (beyond the fill-missing config seed).
+    Config,
+    /// `~/.local/state/afkd` — the run lock, the control socket, `status.json`,
+    /// `claims.json`, `codex-sessions.json` and the daemon log. afkd's own,
+    /// machine-local, rewritten every few seconds.
+    State,
+    /// `~/.local/share/afkd` — `runs/<service>/<run>/…`. The run corpus: large,
+    /// append-only, the one directory that grows without bound.
+    Data,
+}
+
+impl Family {
+    /// The XDG base-directory variable that relocates **this family only**
+    /// (ADR-0075): each moves its own family and leaves the other two where they are.
+    const fn xdg_var(self) -> &'static str {
+        match self {
+            Family::Config => "XDG_CONFIG_HOME",
+            Family::State => "XDG_STATE_HOME",
+            Family::Data => "XDG_DATA_HOME",
+        }
+    }
+
+    /// The family's `$HOME`-relative default (the XDG spec's own defaults, with
+    /// afkd's leaf already appended) — the last resort when no `$AFKD_HOME` and no
+    /// `$XDG_*_HOME` is set.
+    const fn home_relative(self) -> &'static str {
+        match self {
+            Family::Config => ".config/afkd",
+            Family::State => ".local/state/afkd",
+            Family::Data => ".local/share/afkd",
+        }
+    }
+}
+
+impl std::fmt::Display for Family {
+    /// How a fault names the directory it could not resolve: the family noun plus
+    /// its default spelling, so the operator sees the place afkd was reaching for.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let noun = match self {
+            Family::Config => "config",
+            Family::State => "state",
+            Family::Data => "data",
+        };
+        write!(f, "afkd's {noun} directory (~/{})", self.home_relative())
+    }
+}
+
+/// The bare filename of the main configuration file (ADR-0020 §2, ADR-0075): the
+/// `afkd.conf` in `~/.config/afkd/afkd.conf`. It **keeps** its `afkd.` stem where the
+/// state files dropped theirs — it is typed on the command line as an explicit
+/// `[PATH]`, the one case where the leaf really does travel without its directory.
 pub(crate) const CONFIG_FILENAME: &str = "afkd.conf";
 
-/// The failure to resolve the default config path because no home anchor is set
-/// (ADR-0020 §7/§9).
+/// The failure to resolve one of afkd's three directories because no anchor is set
+/// (ADR-0075).
 ///
-/// The default main config lives at `<home>/.afkd/afkd.conf` (ADR-0020 §2),
-/// where `<home>` is the `home_dir` anchor — `$AFKD_HOME` if set, else `$HOME`
-/// (ADR-0020 §9). When neither is set there is no home to anchor it, so forming the
-/// default is a hard, structured fault rather than a silent fall-back to a relative
-/// path. (Setting `$AFKD_HOME` is the `$HOME`-less escape hatch, ADR-0020 §9; an
-/// explicit `[PATH]` positional only overrides *which* file `run` loads, not whether
-/// a home is required.)
+/// afkd's directories are resolved from `$AFKD_HOME`, the family's `$XDG_*_HOME`, or
+/// `$HOME` ([`family_dir`]). When none of the three is set there is nothing to anchor
+/// them to, so forming the path is a hard, structured fault rather than a silent
+/// fall-back to a relative one. (`$AFKD_HOME` is the `$HOME`-less escape hatch and
+/// names afkd's directory itself; an explicit `[PATH]` positional only overrides
+/// *which* file `run` loads, not whether a directory is required.)
 ///
-/// `$HOME`/home-path resolution is an **app** concern, so this fault lives here
-/// beside [`default_config_path`] — not in the `$HOME`-blind config core
-/// (ADR-0020 §7). It is `pub` and implements [`std::error::Error`] so it
-/// propagates through the binary's `anyhow` boundary and the CLI's render layer
-/// can downcast it onto the same config banner (exit 1) the config faults use.
+/// Home/XDG-path resolution is an **app** concern, so this fault lives here beside
+/// [`default_config_path`] — not in the `$HOME`-blind config core (ADR-0020 §7). It is
+/// `pub` and implements [`std::error::Error`] so it propagates through the binary's
+/// `anyhow` boundary and the CLI's render layer can downcast it onto the same config
+/// banner (exit 1) the config faults use.
 #[derive(Debug, thiserror::Error)]
 pub enum DefaultConfigPathError {
-    /// No home anchor is set — neither `$AFKD_HOME` nor `$HOME` (ADR-0020 §9) —
-    /// so the `<home>/.afkd/afkd.conf` default cannot be formed. The message
-    /// builds the path literal from the shared `AFKD_HOME_SUBDIR`/`CONFIG_FILENAME`
-    /// constants and names BOTH vars (the default is rooted at `$AFKD_HOME` when
-    /// that override is set, else `$HOME`), so the operator knows what to set.
-    #[error(
-        "neither $AFKD_HOME nor $HOME is set to a non-empty path; cannot resolve the \
-         default config at <home>/{}/{} (where <home> is $AFKD_HOME or $HOME)",
-        AFKD_HOME_SUBDIR,
-        CONFIG_FILENAME
-    )]
-    HomeUnset,
+    /// No anchor is set — neither `$AFKD_HOME`, nor the family's `$XDG_*_HOME`, nor
+    /// `$HOME` (ADR-0075) — so the directory in `family` cannot be formed. The message
+    /// is the shared [`anchor_unset`] sentence, which names all three vars, describes
+    /// `$AFKD_HOME` as afkd's own directory, and names the directory that could not be
+    /// resolved (this variant is reused across two families, so the payload is what
+    /// lets it).
+    #[error("{}", anchor_unset(*family))]
+    HomeUnset {
+        /// Which of afkd's three directories could not be resolved.
+        family: Family,
+    },
 }
 
-/// The default main-config path, the absolute `<home>/.afkd/afkd.conf`
-/// (ADR-0020 §2), shared by `run`/`validate`/`doctor` when no explicit `[PATH]`
-/// positional (ADR-0018) is given. The `<home>` anchor is resolved at run time via
-/// `home_dir` (`$AFKD_HOME` if set, else `$HOME`, ADR-0020 §9); when neither is
-/// set the default cannot be formed and this returns a
-/// structured [`DefaultConfigPathError::HomeUnset`], so a missing home is a clear
-/// fault (the CLI renders it through the one config banner ⇒ exit 1) rather than a
-/// silent fall-back to a relative path. The CLI carries no `$HOME` or `.afkd`
-/// knowledge — that all lives here (ADR-0020 §7).
+/// The one sentence every `HomeUnset` fault in the tree opens with (ADR-0075): the
+/// three anchors that could have resolved `family`, and the directory that therefore
+/// could not be formed. The five faults — [`DefaultConfigPathError`],
+/// [`crate::BootstrapError`], [`crate::UnpackSkillsError`],
+/// [`crate::InstanceLockError`] and [`crate::TraceReadError`] — each append their own
+/// tail ("to seed it", "to lock", …), so the operator always reads the same opening
+/// and one sentence about what afkd was about to do.
+///
+/// `$AFKD_HOME` is described as **afkd's own directory**, not as a `$HOME`
+/// replacement: setting it puts all three families flat in that one directory.
+pub(crate) fn anchor_unset(family: Family) -> String {
+    format!(
+        "no afkd directory anchor is set — neither $AFKD_HOME (afkd's own directory) nor \
+         ${} nor $HOME is set to a non-empty path; cannot resolve {family}",
+        family.xdg_var()
+    )
+}
+
+/// The default main-config path, the absolute `<config dir>/afkd.conf` (ADR-0075),
+/// shared by `run`/`validate`/`doctor` when no explicit `[PATH]` positional
+/// (ADR-0018) is given. The config dir is resolved at run time by [`config_dir`];
+/// when no anchor is set the default cannot be formed and this returns a structured
+/// [`DefaultConfigPathError::HomeUnset`], so a missing anchor is a clear fault (the
+/// CLI renders it through the one config banner ⇒ exit 1) rather than a silent
+/// fall-back to a relative path. The CLI carries no `$HOME`/XDG knowledge — that all
+/// lives here (ADR-0020 §7).
 pub fn default_config_path() -> Result<PathBuf, DefaultConfigPathError> {
-    let home = home_dir().ok_or(DefaultConfigPathError::HomeUnset)?;
-    Ok(home.join(AFKD_HOME_SUBDIR).join(CONFIG_FILENAME))
+    Ok(config_dir()
+        .ok_or(DefaultConfigPathError::HomeUnset {
+            family: Family::Config,
+        })?
+        .join(CONFIG_FILENAME))
 }
 
-/// afkd's per-user home directory, the absolute `<home>/.afkd` (ADR-0020 §2) — the
-/// anchor for the **per-home daemon runtime files**: the run lock (ADR-0058), the
-/// status snapshot, and the claim journal (ADR-0059). Resolves the same
-/// `$AFKD_HOME` > `$HOME` anchor as [`default_config_path`], so an unset home is the
-/// same structured [`DefaultConfigPathError::HomeUnset`]. These files are per-*home*,
-/// not per-config: only one afkd supervises a given home at a time (the run lock),
-/// so they never collide.
-pub(crate) fn afkd_home_dir() -> Result<PathBuf, DefaultConfigPathError> {
-    let home = home_dir().ok_or(DefaultConfigPathError::HomeUnset)?;
-    Ok(home.join(AFKD_HOME_SUBDIR))
+/// afkd's **config** directory, the absolute `~/.config/afkd` by default (ADR-0075):
+/// the main config, the fragments it `include`s, and the user's `skills/` tier
+/// (search root 2, ADR-0017 §5). The operator's own files — the bootstrap seeds the
+/// config here and nothing else in afkd writes to this family.
+pub(crate) fn config_dir() -> Option<PathBuf> {
+    family_dir(Family::Config)
 }
 
-/// The per-home run-lock filename, `~/.afkd/lock` (ADR-0058/0059): an advisory
+/// afkd's **state** directory, the absolute `~/.local/state/afkd` by default
+/// (ADR-0075): the per-home daemon runtime files — the run lock (ADR-0058), the
+/// control socket (ADR-0060), the status snapshot and claim journal (ADR-0059), the
+/// codex session map (ADR-0067) and the daemon log (ADR-0065). These are
+/// per-*directory*, not per-config: only one afkd supervises a given state dir at a
+/// time (the run lock), so they never collide.
+pub(crate) fn state_dir() -> Option<PathBuf> {
+    family_dir(Family::State)
+}
+
+/// afkd's **data** directory, the absolute `~/.local/share/afkd` by default
+/// (ADR-0075): the run corpus under [`RUNS_LEAF`]. Large and append-only, which is
+/// exactly why it is not in the state dir beside the files a backup wants.
+pub(crate) fn data_dir() -> Option<PathBuf> {
+    family_dir(Family::Data)
+}
+
+/// The `runs` leaf under afkd's **data** directory (ADR-0050 §2/§6b, ADR-0075): the
+/// persistent `<data dir>/runs/<service-name>/` under which each fire's per-run dir
+/// (which holds its `run.log`) is created, so runs collect centrally instead of
+/// scattering across each service's `work_dir`. A top-level `runs_dir` directive
+/// overrides the whole base wholesale (used verbatim, without this leaf) — see
+/// [`crate::runs_base`]. Deliberately **not** shared with the project-relative
+/// [`crate::PROJECT_RUNS_SUBDIR`]: that is ADR-0019's per-project namespace and does
+/// not move with afkd's home.
+pub(crate) const RUNS_LEAF: &str = "runs";
+
+/// The run-lock filename, `~/.local/state/afkd/lock` (ADR-0058/0059): an advisory
 /// `flock` a headless run holds for its lifetime, carrying the holder's pid, so a
-/// second `afkd` in the same home refuses and `afkd status` can read liveness + pid.
-/// No ADR-0059 *state* file carries an `afkd.` prefix — the directory already said it.
-/// A name read *outside* `.afkd/` keeps the stem instead ([`SOCKET_FILENAME`], and the
-/// config `afkd.conf` of ADR-0020 §2).
+/// second `afkd` on the same state dir refuses and `afkd status` can read liveness +
+/// pid. No ADR-0059 *state* file carries an `afkd.` prefix — the directory is already
+/// named `afkd`. Only the config keeps its stem ([`CONFIG_FILENAME`]), because it is
+/// typed on the command line.
 pub(crate) const RUN_LOCK_FILENAME: &str = "lock";
 
-/// The per-home status-snapshot filename, `~/.afkd/status.json` (ADR-0059): the
+/// The status-snapshot filename, `~/.local/state/afkd/status.json` (ADR-0059): the
 /// running daemon's last-written per-service state, which `afkd status` renders.
 pub(crate) const STATUS_FILENAME: &str = "status.json";
 
-/// The per-home claim-journal filename, `~/.afkd/claims.json` (ADR-0059): the
+/// The claim-journal filename, `~/.local/state/afkd/claims.json` (ADR-0059): the
 /// in-flight forge `unit_key`s a run is mid-fire on, so a crashed run's abandoned
 /// claims are released (unclaimed) on the next start.
 pub(crate) const CLAIM_JOURNAL_FILENAME: &str = "claims.json";
 
-/// The per-home codex session-map filename, `~/.afkd/codex-sessions.json` (ADR-0067):
-/// the codex worker provider's `<service>/<agent>/<key>` → conversation-thread-id map.
-/// Codex mints its own conversation ids and cannot be told one, so resuming a
-/// conversation across fires means remembering the id — the provider-owned map ADR-0067
-/// anticipated for a second worker. In the same per-home state family as the run lock /
-/// status snapshot / claim journal, and de-stuttered like them (no `afkd.` stem — the
-/// directory already says it).
+/// The codex session-map filename, `~/.local/state/afkd/codex-sessions.json`
+/// (ADR-0067): the codex worker provider's `<service>/<agent>/<key>` →
+/// conversation-thread-id map. Codex mints its own conversation ids and cannot be told
+/// one, so resuming a conversation across fires means remembering the id — the
+/// provider-owned map ADR-0067 anticipated for a second worker. In the same state
+/// family as the run lock / status snapshot / claim journal, and de-stuttered like
+/// them (no `afkd.` stem — the directory already says it).
 pub(crate) const CODEX_SESSIONS_FILENAME: &str = "codex-sessions.json";
 
-/// The per-home control-socket filename, `~/.afkd/afkd.sock` (ADR-0060 §4, amended
-/// 2026-08-05): the unix-domain listener a running daemon hosts for `afkd top` to
-/// attach to, in the same per-home file family as the run lock / status snapshot /
-/// claim journal. It keeps the `afkd.` stem the state files dropped because it is read
-/// *outside* `.afkd/` — in `ss -lx` / `lsof`, in the no-daemon refusal, and in the
-/// `socket bound: path=` line — and because `.sock` alone is a type suffix.
-pub(crate) const SOCKET_FILENAME: &str = "afkd.sock";
+/// The control-socket filename, `~/.local/state/afkd/sock` (ADR-0060 §4, amended by
+/// ADR-0075): the unix-domain listener a running daemon hosts for `afkd top` to attach
+/// to, in the same state family as the run lock / status snapshot / claim journal.
+///
+/// It **dropped** the `afkd.` stem ADR-0060 gave it. That stem was justified by the
+/// name being read *outside* `.afkd/` — in `ss -lx` / `lsof`, in the no-daemon refusal,
+/// and in the `socket bound: path=` line — where the old dotfolder gave no context. The
+/// split killed that premise: the containing directory is now literally named `afkd`
+/// (or is afkd's own flat `$AFKD_HOME`), and all four of those readers show the full
+/// path anyway. So it de-stutters like the state files beside it, and the stem rule has
+/// exactly one member left: [`CONFIG_FILENAME`].
+pub(crate) const SOCKET_FILENAME: &str = "sock";
 
-/// The per-home daemon-log filename, `~/.afkd/daemon.log` (ADR-0065): afkd's own
+/// The daemon-log filename, `~/.local/state/afkd/daemon.log` (ADR-0065): afkd's own
 /// always-on transcript — start/exit/signals/reloads/lifecycle/client events — rotated
 /// to [`DAEMON_LOG_OLD_FILENAME`] on each start. A **new** file (no legacy alias), the
-/// sibling of the run lock / status snapshot / claim journal / control socket. De-stuttered
-/// like the rest of the state files (the `.afkd/` dir already says "afkd").
+/// sibling of the run lock / status snapshot / claim journal / control socket.
+/// De-stuttered like the rest of the state files (the directory already says "afkd").
 pub(crate) const DAEMON_LOG_FILENAME: &str = "daemon.log";
 
-/// The rotated previous-life daemon log, `~/.afkd/daemon.log.old` (ADR-0065): each start
-/// renames the current [`DAEMON_LOG_FILENAME`] here before opening a fresh one, so the
-/// current life and the one before it are always on disk and the log cannot grow unbounded.
+/// The rotated previous-life daemon log, `~/.local/state/afkd/daemon.log.old`
+/// (ADR-0065): each start renames the current [`DAEMON_LOG_FILENAME`] here before
+/// opening a fresh one, so the current life and the one before it are always on disk
+/// and the log cannot grow unbounded.
 pub(crate) const DAEMON_LOG_OLD_FILENAME: &str = "daemon.log.old";
 
-/// The bare `skills` leaf under the user's home — search root 2 (ADR-0017 §5):
-/// the user's personal, machine-local skills, at `~/.afkd/skills`. Joined onto
-/// `$HOME` **beneath** [`AFKD_HOME_SUBDIR`], which holds the lone home-relative
-/// `.afkd` spelling (ADR-0020 §2) — this constant is only the trailing leaf, not
-/// the `.afkd/skills` path. Plain `~/.afkd`, no XDG vocabulary (owner
-/// instruction).
+/// The bare `skills` leaf under afkd's **config** directory — search root 2
+/// (ADR-0017 §5): the user's personal, machine-local skills, at
+/// `~/.config/afkd/skills`. Hand-edited content the operator owns, so it sits in the
+/// config family beside `afkd.conf`, not with the state files.
 ///
 /// The bootstrap does **not** create it (ADR-0062 §13), and never seeds or
 /// overwrites it — it exists only once `afkd unpack-skills` or the user puts
@@ -147,22 +252,44 @@ pub(crate) const DAEMON_LOG_OLD_FILENAME: &str = "daemon.log.old";
 /// unpack-skills` writes the full bundled set into this tier on demand.
 pub(crate) const SKILLS_SUBDIR_LEAF: &str = "skills";
 
-/// The afkd home anchor (search root 2's base, ADR-0017 §5; the bootstrap +
-/// default-config root, ADR-0020 §2/§3/§9) — the single place any home/`.afkd`
-/// resolution reads the environment.
+/// Resolve one of afkd's three directories (ADR-0075) — the **single** place any of
+/// the five environment variables is read.
 ///
-/// Precedence (ADR-0020 §9): `$AFKD_HOME` when set and non-empty (the explicit
-/// override — it wins, so a `$HOME`-less deploy can name its own home), else `$HOME`
-/// when set and non-empty, else `None`. An **empty or whitespace-only** value of
-/// *either* var counts as **unset** (so a stray empty `$HOME` no longer drops a
-/// `.afkd/` tree into the CWD). Plain `$HOME`-style, no XDG vocabulary (owner
-/// instruction). `None` (neither anchor set) makes the user search root omitted and
-/// the bootstrap/default-config a hard `HomeUnset` fault.
-pub(crate) fn home_dir() -> Option<PathBuf> {
-    fn non_empty(var: &str) -> Option<PathBuf> {
+/// Precedence, identical for all three families:
+/// 1. `$AFKD_HOME` when set, non-blank and **absolute** → that path **verbatim**, for
+///    every family: the collapse-everything-flat override, which is how the parallel
+///    e2e suite runs several daemons under one uid and how the packaged unit gets one
+///    `StateDirectory`. No leaf is appended and no dot-directory is nested inside it —
+///    it names afkd's directory itself, not a `$HOME` stand-in.
+/// 2. else the family's own `$XDG_*_HOME` when set, non-blank and **absolute** →
+///    `<that>/afkd`, relocating that family alone.
+/// 3. else `$HOME` when set and non-blank → the family's `home_relative` default.
+/// 4. else `None` — no anchor, which every caller turns into its own `HomeUnset` fault
+///    (or, for the user skills root, simply omits).
+///
+/// A **relative** `$AFKD_HOME`/`$XDG_*_HOME` counts as **unset** and falls through: the
+/// XDG spec requires it, and it is the same defensive rule the blank check applies. An
+/// **empty or whitespace-only** value of any of the five likewise counts as unset (so a
+/// stray empty `$HOME` no longer drops a tree into the CWD). `$HOME` itself keeps only
+/// the blank rule — it is not required to be absolute, as before.
+fn family_dir(family: Family) -> Option<PathBuf> {
+    /// A var's value when it is set and not blank, else `None`.
+    fn non_blank(var: &str) -> Option<PathBuf> {
         std::env::var_os(var)
             .filter(|v| !v.to_string_lossy().trim().is_empty())
             .map(PathBuf::from)
     }
-    non_empty("AFKD_HOME").or_else(|| non_empty("HOME"))
+    /// A var's value when it is set, non-blank **and absolute**, else `None` — a
+    /// relative anchor is no anchor.
+    fn absolute(var: &str) -> Option<PathBuf> {
+        non_blank(var).filter(|p| p.is_absolute())
+    }
+
+    if let Some(flat) = absolute("AFKD_HOME") {
+        return Some(flat);
+    }
+    if let Some(base) = absolute(family.xdg_var()) {
+        return Some(base.join(AFKD_LEAF));
+    }
+    non_blank("HOME").map(|home| home.join(family.home_relative()))
 }

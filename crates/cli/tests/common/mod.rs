@@ -67,6 +67,62 @@ pub(crate) fn bin_path() -> PathBuf {
     assert_cmd::cargo::cargo_bin("afkd")
 }
 
+/// afkd's three directories under a temp `$HOME` (ADR-0075), spelled **once** for
+/// the whole e2e suite. Every fixture that plants a file where afkd will look for it
+/// — or asserts one is absent — goes through these rather than re-deriving the
+/// layout, so the split lives in one place on the test side too.
+///
+/// `home` is the directory the spawn helpers pin `$HOME` to (and clear every other
+/// anchor around, see [`clear_layout_env`]), so these are exactly what the spawned
+/// binary resolves.
+pub(crate) fn config_dir(home: &Path) -> PathBuf {
+    home.join(".config").join("afkd")
+}
+
+/// afkd's state directory under a temp `$HOME` — lock, socket, `status.json`,
+/// `claims.json`, `codex-sessions.json`, `daemon.log[.old]`.
+pub(crate) fn state_dir(home: &Path) -> PathBuf {
+    home.join(".local").join("state").join("afkd")
+}
+
+/// afkd's data directory under a temp `$HOME` — the run corpus's parent.
+pub(crate) fn data_dir(home: &Path) -> PathBuf {
+    home.join(".local").join("share").join("afkd")
+}
+
+/// The run corpus root under a temp `$HOME` — `<data dir>/runs`.
+pub(crate) fn runs_root(home: &Path) -> PathBuf {
+    data_dir(home).join("runs")
+}
+
+/// The default main config under a temp `$HOME` — `<config dir>/afkd.conf`.
+pub(crate) fn main_conf(home: &Path) -> PathBuf {
+    config_dir(home).join("afkd.conf")
+}
+
+/// The control socket under a temp `$HOME` — `<state dir>/sock` (ADR-0060 §4 as
+/// amended by ADR-0075: the leaf is `sock`, not `afkd.sock`).
+pub(crate) fn socket_path(home: &Path) -> PathBuf {
+    state_dir(home).join("sock")
+}
+
+/// The daemon log under a temp `$HOME` — `<state dir>/daemon.log` (ADR-0065).
+pub(crate) fn daemon_log(home: &Path) -> PathBuf {
+    state_dir(home).join("daemon.log")
+}
+
+/// Remove **every** anchor afkd reads except the `$HOME` the caller pins (ADR-0075).
+/// Without this a developer with `$AFKD_HOME` or any `$XDG_*_HOME` exported gets a
+/// suite that resolves — and writes — outside its temp dir, which is precisely the
+/// failure mode the single `.env_remove("AFKD_HOME")` guard used to prevent for one
+/// of the four. Every spawn helper in this module routes through it.
+pub(crate) fn clear_layout_env(cmd: &mut Command) -> &mut Command {
+    cmd.env_remove("AFKD_HOME")
+        .env_remove("XDG_CONFIG_HOME")
+        .env_remove("XDG_STATE_HOME")
+        .env_remove("XDG_DATA_HOME")
+}
+
 /// Arm `PR_SET_PDEATHSIG(SIGKILL)` on `cmd` so the **kernel** SIGKILLs the spawned
 /// daemon the moment its spawning *thread* exits — the backstop for the abnormal
 /// deaths the [`Daemon`] `Drop` guard cannot reach (a SIGKILLed or orphaned test
@@ -227,24 +283,24 @@ pub(crate) fn proc_live(pid: i32) -> bool {
 }
 
 /// A directory that doubles as the controlled `$HOME`, seeded with the **default**
-/// config at `<dir>/.afkd/afkd.conf` (ADR-0020 §2). The no-`[PATH]` spawn
-/// helpers point `HOME` at this dir, so `afkd run`/`validate` resolve the default
+/// config at `<dir>/.config/afkd/afkd.conf` (ADR-0020 §2, ADR-0075). The no-`[PATH]`
+/// spawn helpers point `HOME` at this dir, so `afkd run`/`validate` resolve the default
 /// to this seeded file while the run's CWD stays `dir` (where sentinels/artifacts
 /// land), keeping these suites independent of the developer's real `$HOME`.
 pub(crate) fn dir_with_config(config: &str) -> TempDir {
     let dir = TempDir::new().expect("tempdir");
-    let conf = dir.path().join(".afkd").join("afkd.conf");
-    std::fs::create_dir_all(conf.parent().expect("has parent")).expect("mk .afkd");
+    let conf = main_conf(dir.path());
+    std::fs::create_dir_all(conf.parent().expect("has parent")).expect("mk the config dir");
     std::fs::write(&conf, config).expect("write default config");
     dir
 }
 
-/// Write `body` to `<dir>/.afkd/<rel>` — a file sitting **beside** the default
+/// Write `body` to `<config dir>/<rel>` — a file sitting **beside** the default
 /// config seeded by [`dir_with_config`]. `include` targets resolve relative to
-/// the main config file's directory (`<dir>/.afkd/`), so this is where an
-/// included `.conf` must land to be spliced in.
+/// the main config file's directory, so this is where an included `.conf` must land
+/// to be spliced in.
 pub(crate) fn write_sibling(dir: &Path, rel: &str, body: &str) {
-    let path = dir.join(".afkd").join(rel);
+    let path = config_dir(dir).join(rel);
     std::fs::create_dir_all(path.parent().expect("has parent")).expect("mk sibling dir");
     std::fs::write(&path, body).expect("write sibling file");
 }
@@ -563,7 +619,8 @@ pub(crate) fn spawn_captured_sized(
     // alternate-screen paint flows to the master (stdin is the slave itself).
     let slave_out = slave.try_clone().expect("dup pty slave for stdout");
     let mut cmd = Command::new(bin_path());
-    cmd.current_dir(dir)
+    clear_layout_env(&mut cmd)
+        .current_dir(dir)
         .env("HOME", dir)
         .envs(extra_env.iter().copied())
         .args(args)
@@ -614,7 +671,8 @@ pub(crate) fn spawn_captured_sized(
 /// helper kept for callers that do not drive the interactive TUI.
 pub(crate) fn spawn_with_args(dir: &Path, args: &[&str]) -> Daemon {
     let mut cmd = Command::new(bin_path());
-    cmd.current_dir(dir)
+    clear_layout_env(&mut cmd)
+        .current_dir(dir)
         .env("HOME", dir)
         .args(args)
         .stdout(Stdio::piped())
@@ -625,7 +683,7 @@ pub(crate) fn spawn_with_args(dir: &Path, args: &[&str]) -> Daemon {
 
 /// Run a one-shot subcommand (e.g. `validate`) in `dir` and collect its output.
 /// `HOME` is pinned to `dir` so a no-`[PATH]` subcommand resolves the ADR-0020 §2
-/// default to `<dir>/.afkd/afkd.conf`.
+/// default to `<dir>/.config/afkd/afkd.conf`.
 pub(crate) fn run_subcommand(dir: &Path, sub: &str) -> Output {
     run_subcommand_with_env(dir, sub, &[])
 }
@@ -637,7 +695,8 @@ pub(crate) fn run_subcommand(dir: &Path, sub: &str) -> Output {
 /// a worker CLI is absent and clears when a stub is present means running the *same*
 /// config twice under two different `PATH`s.
 pub(crate) fn run_subcommand_with_env(dir: &Path, sub: &str, extra_env: &[(&str, &str)]) -> Output {
-    Command::new(bin_path())
+    let mut cmd = Command::new(bin_path());
+    clear_layout_env(&mut cmd)
         .current_dir(dir)
         .env("HOME", dir)
         .envs(extra_env.iter().copied())
@@ -658,7 +717,7 @@ pub(crate) fn signal_child(child: &Child, signum: libc::c_int) {
 }
 
 /// Spawn a **headless** `afkd args…` (no `-i`, no PTY) with `HOME` pinned to `dir`
-/// and `AFKD_HOME` cleared — the server/daemon path. stdin is null; stdout/stderr
+/// and every other anchor cleared — the server/daemon path. stdin is null; stdout/stderr
 /// are piped so [`wait_or_kill`] can collect them. The caller drives shutdown with
 /// [`signal_child`] and reaps via [`wait_or_kill`].
 pub(crate) fn spawn_headless(dir: &Path, args: &[&str]) -> Daemon {
@@ -679,9 +738,9 @@ pub(crate) fn spawn_headless_with_env(
     extra_env: &[(&str, &str)],
 ) -> Daemon {
     let mut cmd = Command::new(bin_path());
-    cmd.current_dir(dir)
+    clear_layout_env(&mut cmd)
+        .current_dir(dir)
         .env("HOME", dir)
-        .env_remove("AFKD_HOME")
         .envs(extra_env.iter().copied())
         .args(args)
         .stdin(Stdio::null())
@@ -930,7 +989,7 @@ pub(crate) fn run_observing_with_args(dir: &Path, args: &[&str], sentinel: &str)
     run_observing_headless(dir, args, sentinel, libc::SIGINT)
 }
 
-/// The per-run transcripts a service left under `<root>/.afkd/runs/<service>/`
+/// The per-run transcripts a service left under `<root>/.local/share/afkd/runs/<service>/`
 /// (ADR-0050 §3): the `run.log` inside each run's scratch dir. Empty when the service
 /// never ran a body; every supervised run now writes it, headless or interactive (the
 /// tee rides the run path, not just `-i`).
@@ -943,7 +1002,7 @@ pub(crate) fn run_observing_with_args(dir: &Path, args: &[&str], sentinel: &str)
 /// service's `init`/`cleanup` bodies mint run dirs of their own. Assert **existentially**
 /// over the returned logs, never by index or count.
 pub(crate) fn run_logs(root: &Path, service: &str) -> Vec<PathBuf> {
-    let runs = root.join(".afkd").join("runs").join(service);
+    let runs = runs_root(root).join(service);
     let Ok(entries) = std::fs::read_dir(&runs) else {
         return Vec::new();
     };
@@ -960,7 +1019,7 @@ pub(crate) fn run_logs(root: &Path, service: &str) -> Vec<PathBuf> {
 /// sibling of [`run_logs`]. Existential like `run_logs`: a service's later polls may mint
 /// extra run dirs, so callers `find` the attempt that did the work rather than index.
 pub(crate) fn run_traces(root: &Path, service: &str) -> Vec<PathBuf> {
-    let runs = root.join(".afkd").join("runs").join(service);
+    let runs = runs_root(root).join(service);
     let Ok(entries) = std::fs::read_dir(&runs) else {
         return Vec::new();
     };

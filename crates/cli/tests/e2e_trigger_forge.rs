@@ -55,10 +55,19 @@ fn gitea_config(dir: &Path, forge: &Loopback, lifecycle: &str, on_trigger: &str)
 
 /// A controlled `$HOME`/root tempdir seeded with a gitea-triggered config built
 /// from its own path (so the marker lands in the service root).
+/// Seed the claim journal a *previous*, crashed run would have left, at the path the daemon
+/// reads it from: `<state dir>/claims.json` (ADR-0059/0075 — a machine-rewritten state file,
+/// not a config one, so it does **not** sit beside `afkd.conf`).
+fn seed_claim_journal(home: &std::path::Path, body: &str) {
+    let state = state_dir(home);
+    std::fs::create_dir_all(&state).expect("mk the state dir");
+    std::fs::write(state.join("claims.json"), body).expect("seed the claim journal");
+}
+
 fn dir_for_gitea(forge: &Loopback, lifecycle: &str, on_trigger: &str) -> tempfile::TempDir {
     let dir = dir_with_config("placeholder");
     std::fs::write(
-        dir.path().join(".afkd").join("afkd.conf"),
+        main_conf(dir.path()),
         gitea_config(dir.path(), forge, lifecycle, on_trigger),
     )
     .expect("write gitea config");
@@ -198,7 +207,7 @@ fn gitea_poll_claims_an_eligible_issue_and_runs_it() {
 
 /// ADR-0059 — the stale-claim reaper, end-to-end through the headless binary. A
 /// previous run's crash left issue #7 claimed (a journal entry a prior run persisted at
-/// `~/.afkd/claims.json`); on startup the daemon reads that journal — its frozen
+/// `~/.local/state/afkd/claims.json`); on startup the daemon reads that journal — its frozen
 /// crash-victim set — then the gitea trigger releases the claim on the forge (remove
 /// `afkd/claimed` by id + **delete the stranded claim marker**, whose id the journal key
 /// carries) so it is retried. The poll returns no *new* eligible issue, so the ONLY forge
@@ -229,11 +238,7 @@ fn gitea_reaps_a_crashed_runs_stale_claim_on_startup() {
     // `acme/widgets#7`, holding claim marker `4242`, when it crashed. The daemon loads
     // `claims.json` on start and freezes its entries as the crash-victim set, so the
     // reaper reads this claim.
-    write_sibling(
-        dir.path(),
-        "claims.json",
-        r#"{"worker":["acme/widgets#7#4242"]}"#,
-    );
+    seed_claim_journal(dir.path(), r#"{"worker":["acme/widgets#7#4242"]}"#);
 
     // Headless (the reaper only installs on the run path); the reap fires on the first
     // poll. Wait for the release request, then drain.
@@ -262,49 +267,56 @@ fn gitea_reaps_a_crashed_runs_stale_claim_on_startup() {
     // The journal entry is cleared after the release (so it is not reaped again). Read back
     // `claims.json` — the daemon rewrote the persisted journal once the claim was released.
     let journal =
-        std::fs::read_to_string(dir.path().join(".afkd").join("claims.json")).unwrap_or_default();
+        std::fs::read_to_string(state_dir(dir.path()).join("claims.json")).unwrap_or_default();
     assert!(
         !journal.contains("widgets#7"),
         "the reaped claim is cleared from the journal: {journal}"
     );
 }
 
-/// No migration: a home holding the three pre-rename `afkd.*` state files is left
+/// No migration: a state directory holding the pre-rename `afkd.*` files is left
 /// **untouched** on start — the daemon does not know the old names exist. It creates its
 /// own de-stuttered `lock` / `status.json` / `claims.json` beside them (proven through a
-/// real claim, which materialises `claims.json`), and the three `afkd.*` files keep their
+/// real claim, which materialises `claims.json`), and the `afkd.*` files keep their
 /// original bytes. This is the direct witness that `run_headless` renames or unlinks
 /// nothing at start (the migration was the only such touch, now gone).
 ///
-/// Do not re-add it; it would be destroyed by design.
+/// The set includes `afkd.sock`, the socket's pre-ADR-0075 leaf: the daemon binds `sock`
+/// beside it and never touches the stale name. (A stale file at the leaf it *does* bind
+/// is unlinked and rebound by `SocketHost::start` — correct under ADR-0069, and not a
+/// migration — which is why the sentinel is the old name, not the new one.)
 #[test]
 fn legacy_afkd_prefixed_state_files_are_left_untouched_on_start() {
     let forge = forge_with(ELIGIBLE);
     let dir = dir_for_gitea(&forge, r#"on_claim { assign_me }"#, GUARDED_BODY);
 
-    // Seed the three pre-rename names (the current name carrying the redundant `afkd.`
-    // prefix) with distinctive sentinel bytes. If any migration survived it would
-    // rename/unlink one of these; a fresh start must leave them all be.
-    let new_names = ["lock", "status.json", "claims.json"];
-    let legacy: Vec<(String, String)> = new_names
+    // Seed the pre-rename names (each current name carrying the redundant `afkd.` prefix)
+    // in afkd's state directory with distinctive sentinel bytes. If any migration survived
+    // it would rename/unlink one of these; a fresh start must leave them all be.
+    let state = state_dir(dir.path());
+    std::fs::create_dir_all(&state).expect("mk the state dir");
+    // `sock` rides along in the legacy set (it is the socket's pre-ADR-0075 leaf) but not
+    // in the persistent set below: a clean drain unlinks the socket it actually bound.
+    let persistent = ["lock", "status.json", "claims.json"];
+    let legacy: Vec<(String, String)> = persistent
         .iter()
+        .chain(["sock"].iter())
         .map(|name| (format!("afkd.{name}"), format!("LEGACY-{name}")))
         .collect();
     for (name, sentinel) in &legacy {
-        write_sibling(dir.path(), name, sentinel);
+        std::fs::write(state.join(name), sentinel).expect("seed a legacy state file");
     }
 
     // Run: wait for the daemon to bind its own control socket while live, then for the
     // claim's marker — the claim's `flush` is what materialises the new `claims.json`.
     let child = spawn_headless(dir.path(), &[]);
-    let afkd = dir.path().join(".afkd");
-    let bound = wait_for(&afkd.join("afkd.sock"), Duration::from_secs(10));
+    let bound = wait_for(&socket_path(dir.path()), Duration::from_secs(10));
     let fired = wait_for(&dir.path().join("out.txt"), Duration::from_secs(10));
     signal_child(&child, libc::SIGINT);
     let out = wait_or_kill(child, Duration::from_secs(10));
     assert!(
         bound,
-        "the daemon must create its own `.afkd/afkd.sock`; stderr=\n{}",
+        "the daemon must create its own `<state dir>/sock`; stderr=\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
     assert!(
@@ -316,15 +328,15 @@ fn legacy_afkd_prefixed_state_files_are_left_untouched_on_start() {
     // The three pre-rename files survive verbatim — afkd deleted or renamed nothing.
     for (name, sentinel) in &legacy {
         assert_eq!(
-            &std::fs::read_to_string(afkd.join(name)).unwrap_or_default(),
+            &std::fs::read_to_string(state.join(name)).unwrap_or_default(),
             sentinel,
             "the pre-rename `{name}` must be left byte-for-byte untouched"
         );
     }
     // ...and the daemon built its own de-stuttered family beside them.
-    for name in ["lock", "status.json", "claims.json"] {
+    for name in persistent {
         assert!(
-            afkd.join(name).exists(),
+            state.join(name).exists(),
             "the daemon must create its own `{name}` beside the legacy files"
         );
     }
@@ -333,7 +345,7 @@ fn legacy_afkd_prefixed_state_files_are_left_untouched_on_start() {
 /// The **vendor** half of ADR-0050 §4 (as amended): a `CallerPrepared` trigger's
 /// per-attempt `RunFileLog` finds a tee on the real run path too, so a claimed issue's
 /// attempt leaves a stamped `run.log` inside its attempt dir under
-/// `<root>/.afkd/runs/worker/`. The keyless `PerRunSubdir` family is covered by
+/// `<data dir>/runs/worker/`. The keyless `PerRunSubdir` family is covered by
 /// `e2e_run`; both consumer families short-circuited on `run_log: None` before the tee
 /// was minted interactively, so both need an end-to-end witness. This service roots at
 /// an **absolute** `root`, the other spelling of the log's anchor. The tee rides the
@@ -349,7 +361,7 @@ fn gitea_run_writes_a_per_attempt_file_log() {
     let logs = run_logs(dir.path(), "worker");
     assert!(
         !logs.is_empty(),
-        "the claimed attempt left no `run.log` under `.afkd/runs/worker/`"
+        "the claimed attempt left no `run.log` under `<data dir>/runs/worker/`"
     );
     // Existential, never positional: the trigger keeps polling, so a later attempt may
     // have minted a run dir of its own (its guarded body does no work) or be mid-write,
@@ -408,8 +420,7 @@ fn dir_for_gitea_nested(forge: &Loopback) -> tempfile::TempDir {
         root = dir.path().display(),
         base = forge.base_url(),
     );
-    std::fs::write(dir.path().join(".afkd").join("afkd.conf"), config)
-        .expect("write nested gitea config");
+    std::fs::write(main_conf(dir.path()), config).expect("write nested gitea config");
     dir
 }
 
@@ -455,7 +466,7 @@ fn gitea_nested_run_workflow_writes_a_full_trace() {
     let traces = run_traces(dir.path(), "worker");
     assert!(
         !traces.is_empty(),
-        "the claimed attempt left no `trace.jsonl` under `.afkd/runs/worker/` — the vendor trace seam is unarmed"
+        "the claimed attempt left no `trace.jsonl` under `<data dir>/runs/worker/` — the vendor trace seam is unarmed"
     );
 
     // Existential: a later empty-guard poll may mint its own (nodeless) run dir, and the
@@ -790,7 +801,7 @@ fn trello_config(dir: &Path, forge: &Loopback, lifecycle: &str, on_trigger: &str
 fn dir_for_trello(forge: &Loopback, lifecycle: &str, on_trigger: &str) -> tempfile::TempDir {
     let dir = dir_with_config("placeholder");
     std::fs::write(
-        dir.path().join(".afkd").join("afkd.conf"),
+        main_conf(dir.path()),
         trello_config(dir.path(), forge, lifecycle, on_trigger),
     )
     .expect("write trello config");
@@ -1089,7 +1100,7 @@ fn trello_min_age_holds_a_fresh_card_and_claims_the_settled_one_under_it() {
 ///
 /// The run name is minted once, at one site, and feeds several namespaces. Observed here
 /// through the real binary:
-///   - the per-run scratch dir `<root>/.afkd/runs/worker/<stamp>-card-9Ywonlbz-1/`,
+///   - the per-run scratch dir `<data dir>/runs/worker/<stamp>-card-9Ywonlbz-1/`,
 ///   - its `run.log` (the dir the log sits in *is* the name),
 ///   - the `RunToken`, read back as the branch `in_worktree` cuts — the run itself
 ///     reports it, via `git rev-parse` inside the copy, into the real checkout.
@@ -1122,7 +1133,7 @@ fn trello_names_run_dir_and_worktree_branch_from_the_short_link() {
            }}"#
     );
     std::fs::write(
-        dir.path().join(".afkd").join("afkd.conf"),
+        main_conf(dir.path()),
         trello_config(dir.path(), &forge, "", &body),
     )
     .expect("write trello config");
@@ -1160,7 +1171,7 @@ fn trello_names_run_dir_and_worktree_branch_from_the_short_link() {
     let logs = run_logs(dir.path(), "worker");
     assert!(
         !logs.is_empty(),
-        "the claimed attempt left no `run.log` under `.afkd/runs/worker/`"
+        "the claimed attempt left no `run.log` under `<data dir>/runs/worker/`"
     );
     // Existential, never positional: the trigger keeps polling, so a later attempt may
     // have minted a run dir of its own (its guarded body does no work).
@@ -1231,7 +1242,7 @@ fn github_config(dir: &Path, forge: &Loopback, lifecycle: &str, on_trigger: &str
 fn dir_for_github(forge: &Loopback, lifecycle: &str, on_trigger: &str) -> tempfile::TempDir {
     let dir = dir_with_config("placeholder");
     std::fs::write(
-        dir.path().join(".afkd").join("afkd.conf"),
+        main_conf(dir.path()),
         github_config(dir.path(), forge, lifecycle, on_trigger),
     )
     .expect("write github config");
@@ -1402,11 +1413,7 @@ fn github_reaps_a_crashed_runs_stale_claim_on_startup() {
 
     // Seed the persisted journal a previous run left: the service `worker` was
     // mid-fire on `acme/widgets#7`, holding claim marker `4242`, when it crashed.
-    write_sibling(
-        dir.path(),
-        "claims.json",
-        r#"{"worker":["acme/widgets#7#4242"]}"#,
-    );
+    seed_claim_journal(dir.path(), r#"{"worker":["acme/widgets#7#4242"]}"#);
 
     let child = spawn_headless(dir.path(), &[]);
     let released = forge.wait_saw(
@@ -1433,7 +1440,7 @@ fn github_reaps_a_crashed_runs_stale_claim_on_startup() {
     );
     // The journal entry is cleared after the release (so it is not reaped again).
     let journal =
-        std::fs::read_to_string(dir.path().join(".afkd").join("claims.json")).unwrap_or_default();
+        std::fs::read_to_string(state_dir(dir.path()).join("claims.json")).unwrap_or_default();
     assert!(
         !journal.contains("widgets#7"),
         "the reaped claim is cleared from the journal: {journal}"
@@ -1483,7 +1490,7 @@ fn gitlab_config(dir: &Path, forge: &Loopback, lifecycle: &str, on_trigger: &str
 fn dir_for_gitlab(forge: &Loopback, lifecycle: &str, on_trigger: &str) -> tempfile::TempDir {
     let dir = dir_with_config("placeholder");
     std::fs::write(
-        dir.path().join(".afkd").join("afkd.conf"),
+        main_conf(dir.path()),
         gitlab_config(dir.path(), forge, lifecycle, on_trigger),
     )
     .expect("write gitlab config");
@@ -1666,11 +1673,7 @@ fn gitlab_reaps_a_crashed_runs_stale_claim_on_startup() {
 
     // Seed the persisted journal a previous run left: the service `worker` was
     // mid-fire on `acme/widgets#7`, holding claim marker `4242`, when it crashed.
-    write_sibling(
-        dir.path(),
-        "claims.json",
-        r#"{"worker":["acme/widgets#7#4242"]}"#,
-    );
+    seed_claim_journal(dir.path(), r#"{"worker":["acme/widgets#7#4242"]}"#);
 
     let child = spawn_headless(dir.path(), &[]);
     let released = forge.wait_saw("DELETE", "/issues/7/notes/4242", Duration::from_secs(10));
@@ -1693,7 +1696,7 @@ fn gitlab_reaps_a_crashed_runs_stale_claim_on_startup() {
     );
     // The journal entry is cleared after the release (so it is not reaped again).
     let journal =
-        std::fs::read_to_string(dir.path().join(".afkd").join("claims.json")).unwrap_or_default();
+        std::fs::read_to_string(state_dir(dir.path()).join("claims.json")).unwrap_or_default();
     assert!(
         !journal.contains("widgets#7"),
         "the reaped claim is cleared from the journal: {journal}"

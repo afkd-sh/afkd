@@ -3,7 +3,7 @@
 //! the happy path that `cli.rs` only covers in its missing/cycle failure modes.
 //!
 //! `include` targets resolve relative to the main config file's directory
-//! (`<dir>/.afkd/`), so the included `.conf` is written there with `write_sibling`.
+//! (`<dir>/.config/afkd/`), so the included `.conf` is written there with `write_sibling`.
 
 mod common;
 
@@ -39,5 +39,25 @@ fn included_definitions_are_spliced_and_run() {
         read_trimmed(dir.path(), "spliced.txt"),
         "from-include",
         "the service defined only in the included file ran"
+    );
+
+    // ADR-0075: the fragment was picked up by a **bare** `include "<name>.conf"`
+    // sitting directly beside `afkd.conf`, and afkd created no `conf/` subdirectory to
+    // hold it — that directory was never an afkd concept, only a shape one operator's own
+    // config happened to spell. The whole config dir is exactly the two files.
+    let mut entries: Vec<String> = std::fs::read_dir(config_dir(dir.path()))
+        .expect("the config dir exists")
+        .map(|e| {
+            e.expect("dir entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    entries.sort();
+    assert_eq!(
+        entries,
+        vec!["afkd.conf".to_string(), "extra.conf".to_string()],
+        "the fragment sits beside afkd.conf, with no `conf/` subdirectory"
     );
 }

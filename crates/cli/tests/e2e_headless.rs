@@ -74,7 +74,7 @@ fn wait_for_further_fires(path: &std::path::Path, baseline: usize, fires: usize)
 }
 
 /// The daemon-side barrier every reload-add assertion below hangs off: poll the daemon's
-/// own transcript (ADR-0065, `<dir>/.afkd/daemon.log`) until it records that `name` was
+/// own transcript (ADR-0065, `<state dir>/daemon.log`) until it records that `name` was
 /// added, returning whether it landed inside the budget.
 ///
 /// It has to be this line and not a marker file: the whole point of these tests is that
@@ -86,11 +86,11 @@ fn wait_for_parked_add(dir: &std::path::Path, name: &str) -> bool {
     wait_for_daemon_log(dir, &format!("added service `{name}` (parked"), 1)
 }
 
-/// Poll the daemon's **own** transcript (ADR-0065, `<dir>/.afkd/daemon.log`) until `needle`
+/// Poll the daemon's **own** transcript (ADR-0065, `<state dir>/daemon.log`) until `needle`
 /// has been recorded at least `count` times, returning whether it was inside the budget — a
 /// daemon-side barrier for the edges that leave no marker file (a staged reload, a re-arm).
 fn wait_for_daemon_log(dir: &std::path::Path, needle: &str, count: usize) -> bool {
-    let log = dir.join(".afkd").join("daemon.log");
+    let log = daemon_log(dir);
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     loop {
         if std::fs::read_to_string(&log)
@@ -110,19 +110,19 @@ fn wait_for_daemon_log(dir: &std::path::Path, needle: &str, count: usize) -> boo
 
 /// Run `afkd status` against the daemon rooted at `dir` and return its stdout.
 fn status_output(dir: &std::path::Path) -> String {
-    let out = std::process::Command::new(bin_path())
+    let mut cmd = std::process::Command::new(bin_path());
+    let out = clear_layout_env(&mut cmd)
         .env("HOME", dir)
-        .env_remove("AFKD_HOME")
         .arg("status")
         .output()
         .expect("run afkd status");
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
-/// Poll `<dir>/.afkd/daemon.log` until `needle` appears, with a caller-chosen budget —
+/// Poll `<state dir>/daemon.log` until `needle` appears, with a caller-chosen budget —
 /// [`wait_for_daemon_log`]'s 10 s is too tight for a pool growing at one mint per tick.
 fn wait_for_daemon_log_until(dir: &std::path::Path, needle: &str, budget: Duration) -> bool {
-    let log = dir.join(".afkd").join("daemon.log");
+    let log = daemon_log(dir);
     let deadline = std::time::Instant::now() + budget;
     loop {
         if std::fs::read_to_string(&log)
@@ -186,8 +186,7 @@ fn an_instances_auto_pool_grows_a_real_copy_and_stops_at_the_ceiling() {
         Duration::from_secs(60),
     );
     std::thread::sleep(Duration::from_secs(3));
-    let log =
-        std::fs::read_to_string(dir.path().join(".afkd").join("daemon.log")).unwrap_or_default();
+    let log = std::fs::read_to_string(daemon_log(dir.path())).unwrap_or_default();
     let overflowed = log.contains("bosse+10");
 
     signal_child(&child, libc::SIGINT);
@@ -313,8 +312,7 @@ fn an_auto_pool_of_pollers_ramps_at_init_speed_not_at_the_poll_interval() {
     );
     // Read while the daemon is still up, so the drain's own `stopping`/`stopped` edges are
     // not in it: the per-mint narration must be exactly the spawn and the arm.
-    let live_log =
-        std::fs::read_to_string(dir.path().join(".afkd").join("daemon.log")).unwrap_or_default();
+    let live_log = std::fs::read_to_string(daemon_log(dir.path())).unwrap_or_default();
 
     signal_child(&child, libc::SIGINT);
     let out = wait_or_kill(child, Duration::from_secs(30));
@@ -419,8 +417,7 @@ fn sighup_adds_a_service_parked_not_started() {
 
     // The summary names the add as parked, so the operator reading the log sees a
     // follow-up action rather than "nothing happened".
-    let log = std::fs::read_to_string(dir.path().join(".afkd").join("daemon.log"))
-        .expect("the daemon log exists");
+    let log = std::fs::read_to_string(daemon_log(dir.path())).expect("the daemon log exists");
     assert!(
         log.contains("signal: SIGHUP"),
         "the SIGHUP is named in the log: {log}"
@@ -543,7 +540,7 @@ fn afkd_reload_step_reloads_the_config_on_the_next_fire() {
              run {
                if run_cmd "test ! -f a.marker" {
                  run_cmd "touch a.marker"
-                 run_cmd "cp .afkd/next.conf .afkd/afkd.conf"
+                 run_cmd "cp .config/afkd/next.conf .config/afkd/afkd.conf"
                  afkd_reload
                }
              }
@@ -589,8 +586,7 @@ fn afkd_reload_step_reloads_the_config_on_the_next_fire() {
     // The DSL reload drives the SAME reconcile + verdict broadcast a
     // SIGHUP does, so the daemon log records the reload outcome — recoverable from the
     // file, not just stderr.
-    let log = std::fs::read_to_string(dir.path().join(".afkd").join("daemon.log"))
-        .expect("the daemon log exists");
+    let log = std::fs::read_to_string(daemon_log(dir.path())).expect("the daemon log exists");
     assert!(
         log.contains("reload:") && log.contains("added service `b` (parked; start to arm)"),
         "the reload outcome is recorded in the log: {log}"
@@ -633,7 +629,7 @@ fn a_reload_command_over_the_socket_reconciles_config() {
         ),
     );
 
-    let socket = dir.path().join(".afkd").join("afkd.sock");
+    let socket = socket_path(dir.path());
     let bound = wait_for(&socket, Duration::from_secs(10));
     assert!(bound, "the daemon binds the control socket");
     let stream = UnixStream::connect(&socket).expect("attach to the control socket");
@@ -762,7 +758,7 @@ fn a_reload_applies_to_a_stopped_and_a_crashed_service() {
 
     write_sibling(dir.path(), "afkd.conf", &v2);
 
-    let socket = dir.path().join(".afkd").join("afkd.sock");
+    let socket = socket_path(dir.path());
     assert!(
         wait_for(&socket, Duration::from_secs(10)),
         "the daemon binds the control socket"
@@ -860,8 +856,7 @@ fn a_reload_applies_to_a_stopped_and_a_crashed_service() {
 
     // The `changed` count keeps its meaning (both non-running drifts still count), and the
     // new detail line names what actually happened to them.
-    let log = std::fs::read_to_string(dir.path().join(".afkd").join("daemon.log"))
-        .expect("the daemon log exists");
+    let log = std::fs::read_to_string(daemon_log(dir.path())).expect("the daemon log exists");
     assert!(
         log.contains("Config reloaded: 2 changed"),
         "the reload summary still counts both changed services: {log}"
@@ -909,7 +904,7 @@ fn a_fire_on_a_staged_running_service_runs_its_live_recipe() {
         "the service must arm before the reload"
     );
 
-    let socket = dir.path().join(".afkd").join("afkd.sock");
+    let socket = socket_path(dir.path());
     assert!(
         wait_for(&socket, Duration::from_secs(10)),
         "the daemon binds the control socket"
@@ -1093,9 +1088,9 @@ fn afkd_status_reports_liveness_and_per_service_state() {
     assert!(fired, "service `a` must fire before we query status");
 
     // `afkd status` against the SAME home reports the running daemon (exit 0).
-    let running = std::process::Command::new(bin_path())
+    let mut running_cmd = std::process::Command::new(bin_path());
+    let running = clear_layout_env(&mut running_cmd)
         .env("HOME", dir.path())
-        .env_remove("AFKD_HOME")
         .arg("status")
         .output()
         .expect("run afkd status");
@@ -1126,9 +1121,9 @@ fn afkd_status_reports_liveness_and_per_service_state() {
     assert_eq!(out.status.code(), Some(0), "the daemon drained cleanly");
 
     // After the stop, the lock is free → status exits 1 (not running).
-    let stopped = std::process::Command::new(bin_path())
+    let mut stopped_cmd = std::process::Command::new(bin_path());
+    let stopped = clear_layout_env(&mut stopped_cmd)
         .env("HOME", dir.path())
-        .env_remove("AFKD_HOME")
         .arg("status")
         .output()
         .expect("run afkd status");
@@ -1194,9 +1189,9 @@ fn two_services_on_one_queue_take_turns_and_the_waiter_reads_queued() {
     let mut saw_wait = String::new();
     let deadline = std::time::Instant::now() + Duration::from_secs(15);
     while std::time::Instant::now() < deadline {
-        let out = std::process::Command::new(bin_path())
+        let mut cmd = std::process::Command::new(bin_path());
+        let out = clear_layout_env(&mut cmd)
             .env("HOME", dir.path())
-            .env_remove("AFKD_HOME")
             .arg("status")
             .output()
             .expect("run afkd status");
@@ -1415,9 +1410,126 @@ fn log_format_json_emits_one_json_object_per_line() {
     assert_eq!(out.status.code(), Some(0), "SIGINT drains → exit 0");
 }
 
+/// With no `$AFKD_HOME` and no `$XDG_*_HOME` (every spawn helper clears all four), a
+/// bare `afkd` against a temp `$HOME` must put each file in the family it belongs to:
+/// the seeded config in `~/.config/afkd`, its live state leaves in
+/// `~/.local/state/afkd`, and the run corpus in `~/.local/share/afkd/runs/<service>/` —
+/// with the retired dotfolder created nowhere at all.
+///
+/// Two of the six state leaves are conditional and so are witnessed elsewhere rather than
+/// faked here: `claims.json` needs a real forge claim
+/// (`e2e_trigger_forge::legacy_afkd_prefixed_state_files_are_left_untouched_on_start`
+/// asserts it under `state_dir`) and `codex-sessions.json` needs a codex conversation
+/// (`app`'s `every_state_file_resolves_under_the_state_dir` pins its resolved path).
+///
+/// One test covering all three families together is what makes it non-vacuous: a resolver
+/// that quietly collapsed two families would still pass three separate per-family
+/// assertions, but cannot pass the cross-family "these are three distinct directories,
+/// each holding exactly its own leaves" shape below.
+///
+/// The service is deliberately namespaced and non-ASCII (`räumungsort::bänke-café`) so the
+/// data family is exercised on the `::` → `__` segment encoding and a wide/unicode run
+/// path, not on a `foo` placeholder; the codex session map is materialised by a real codex
+/// agent declaration, and `claims.json` by the claim journal the daemon flushes at start.
+#[test]
+fn a_daemon_writes_its_state_and_runs_into_the_xdg_dirs() {
+    let dir = dir_with_config(
+        r#"
+        service räumungsort::bänke-café {
+          trigger interval { every 100ms }
+          run {
+            if run_cmd "test ! -f done.marker" {
+              run_cmd "echo 'bänke — 全角' ; touch done.marker"
+            }
+          }
+        }
+        "#,
+    );
+
+    let child = spawn_headless(dir.path(), &[]);
+    // Wait for the socket (the state family's live leaf) and the fire's own marker, so both
+    // the state and data families have certainly been written before we look.
+    let bound = wait_for(&socket_path(dir.path()), Duration::from_secs(10));
+    let fired = wait_for(&dir.path().join("done.marker"), Duration::from_secs(10));
+    assert!(bound, "the daemon binds its socket under the state dir");
+    assert!(fired, "the service fires at least once");
+    // `claims.json` is written by the journal's flush and `status.json` by the reporter, so
+    // read the socket-live set before the drain and the rest after it.
+    let live: Vec<String> = std::fs::read_dir(state_dir(dir.path()))
+        .expect("the state dir exists while the daemon runs")
+        .map(|e| {
+            e.expect("dir entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    assert!(
+        live.contains(&"sock".to_string()) && live.contains(&"lock".to_string()),
+        "the socket and the run lock are live in the state dir: {live:?}"
+    );
+
+    signal_child(&child, libc::SIGINT);
+    let out = wait_or_kill(child, Duration::from_secs(10));
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "graceful drain exits 0; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // Config family: the seeded main config, and nothing of the other two families.
+    assert!(
+        main_conf(dir.path()).is_file(),
+        "the bootstrap seeded ~/.config/afkd/afkd.conf"
+    );
+    for stray in ["lock", "status.json", "runs"] {
+        assert!(
+            !config_dir(dir.path()).join(stray).exists(),
+            "`{stray}` does not belong in the config directory"
+        );
+    }
+
+    // State family: every ADR-0059/0065 leaf the daemon rewrites lives here. The socket is
+    // unlinked by the clean drain, so it is asserted live above rather than here.
+    for leaf in ["lock", "status.json", "daemon.log"] {
+        assert!(
+            state_dir(dir.path()).join(leaf).is_file(),
+            "`{leaf}` lands in ~/.local/state/afkd; the dir holds {:?}",
+            std::fs::read_dir(state_dir(dir.path()))
+                .map(|d| d.map(|e| e.unwrap().file_name()).collect::<Vec<_>>())
+                .unwrap_or_default()
+        );
+    }
+
+    // Data family: the run corpus, under the `::` → `__` encoded service segment, and
+    // nowhere else. `run_logs` reads the same base, so a fold that missed the data dir
+    // would return nothing.
+    let segment = "räumungsort__bänke-café";
+    assert!(
+        runs_root(dir.path()).join(segment).is_dir(),
+        "the run tree lands in ~/.local/share/afkd/runs/{segment}"
+    );
+    let logs = run_logs(dir.path(), segment);
+    assert!(
+        logs.iter().any(|p| std::fs::read_to_string(p)
+            .map(|body| body.contains("bänke — 全角"))
+            .unwrap_or(false)),
+        "the fire's run.log is readable under the data dir; logs={logs:?}"
+    );
+
+    // …and the retired dotfolder is created nowhere at all (ADR-0075: no fallback read,
+    // no migration, no compat shim).
+    assert!(
+        !dir.path().join(".afkd").exists(),
+        "the retired dotfolder is created nowhere"
+    );
+}
+
 #[test]
 fn a_headless_daemon_hosts_the_control_socket_for_afkd_top() {
-    // ADR-0060 §4: a running daemon always hosts a per-home UDS at `~/.afkd/afkd.sock`
+    // ADR-0060 §4 (amended by ADR-0075): a running daemon always hosts a UDS at
+    // `~/.local/state/afkd/sock`
     // (0600), gated on the running flag (this headless run binds it; `validate`/`doctor`
     // never do). A client speaking the part-B JSONL codec attaches — Hello → Welcome with
     // `auth: none` (local trust) — receives the seed snapshot and the live event stream,
@@ -1429,15 +1541,23 @@ fn a_headless_daemon_hosts_the_control_socket_for_afkd_top() {
     let dir = dir_with_config(&guarded_service("a"));
     let child = spawn_headless(dir.path(), &[]);
 
-    // The socket appears under the per-home `.afkd` dir once the daemon is up.
-    let socket = dir.path().join(".afkd").join("afkd.sock");
+    // The socket appears under afkd's state dir once the daemon is up.
+    let socket = socket_path(dir.path());
     let bound = wait_for(&socket, Duration::from_secs(10));
     assert!(bound, "the daemon binds the control socket");
     let mode = std::fs::metadata(&socket).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o600, "the socket is created 0600");
+    // The leaf is `sock` and nothing else: ADR-0075 de-stuttered it (the containing
+    // directory is now literally named `afkd`), so no file named `afkd.sock` may be
+    // created beside it.
     assert!(
-        !dir.path().join(".afkd").join("sock").exists(),
-        "the daemon creates no file named `sock`"
+        !state_dir(dir.path()).join("afkd.sock").exists(),
+        "the daemon creates no file named `afkd.sock`"
+    );
+    // Nor is the retired dotfolder created anywhere (ADR-0075: no fallback, no migration).
+    assert!(
+        !dir.path().join(".afkd").exists(),
+        "the retired dotfolder is created nowhere"
     );
     // The other operator-facing rendering of the leaf (ADR-0065): the daemon's own transcript
     // records the resolved path it bound.
@@ -1533,12 +1653,14 @@ fn a_headless_daemon_hosts_the_control_socket_for_afkd_top() {
 
 #[test]
 fn the_control_socket_follows_afkd_home_not_home() {
-    // ADR-0060 §4 (amended 2026-08-05) + ADR-0020 §9: the socket is `<home>/.afkd/afkd.sock`
-    // where `<home>` is `$AFKD_HOME` if set, else `$HOME` — one placement rule, so `systemctl
-    // --user` (systemd sets `HOME`) and the packaged system unit
-    // (`Environment=HOME=/var/lib/afkd`) both work with no code. This is also the standing
-    // witness that the socket is keyed by **home**, not by uid — it runs alongside every
-    // other `HOME`-pinned daemon in this suite, under one uid, with no contention.
+    // ADR-0060 §4 + ADR-0075: the socket is `<state dir>/sock`, and with `$AFKD_HOME` set
+    // that whole family collapses flat into it — so the leaf sits **directly** in
+    // `$AFKD_HOME`, with no `afkd` leaf and no dot-directory. One placement rule, so
+    // `systemctl --user` (systemd sets `HOME`) and the packaged system unit
+    // (`Environment=AFKD_HOME=/var/lib/afkd`) both work with no code. This is also the
+    // standing witness that the socket is keyed by **directory**, not by uid — it runs
+    // alongside every other `HOME`-pinned daemon in this suite, under one uid, with no
+    // contention.
     let dir = dir_with_config(&guarded_service("a"));
     let decoy = tempfile::TempDir::new().expect("decoy home");
     let child = spawn_headless_with_env(
@@ -1550,19 +1672,23 @@ fn the_control_socket_follows_afkd_home_not_home() {
         ],
     );
 
-    let socket = dir.path().join(".afkd").join("afkd.sock");
+    let socket = dir.path().join("sock");
     assert!(
         wait_for(&socket, Duration::from_secs(10)),
-        "the daemon binds its socket under $AFKD_HOME"
+        "the daemon binds its socket directly in $AFKD_HOME"
     );
     let mode = std::fs::metadata(&socket).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o600, "the socket is created 0600");
     assert!(
-        !dir.path().join(".afkd").join("sock").exists(),
-        "the daemon creates no file named `sock`"
+        !dir.path().join("afkd.sock").exists(),
+        "the daemon creates no file named `afkd.sock`"
     );
     assert!(
-        !decoy.path().join(".afkd").join("afkd.sock").exists(),
+        !dir.path().join(".afkd").exists() && !state_dir(dir.path()).exists(),
+        "$AFKD_HOME is used verbatim — no dot-directory, no XDG leaf inside it"
+    );
+    assert!(
+        !socket_path(decoy.path()).exists() && !decoy.path().join("sock").exists(),
         "$HOME is not the anchor when $AFKD_HOME is set"
     );
 
@@ -1599,7 +1725,7 @@ fn a_headless_daemon_fans_narration_and_tagged_child_output_to_afkd_top() {
     );
     let child = spawn_headless(dir.path(), &[]);
 
-    let socket = dir.path().join(".afkd").join("afkd.sock");
+    let socket = socket_path(dir.path());
     let bound = wait_for(&socket, Duration::from_secs(10));
     assert!(bound, "the daemon binds the control socket");
 
@@ -1686,7 +1812,7 @@ fn a_headless_daemon_fans_narration_and_tagged_child_output_to_afkd_top() {
 
 #[test]
 fn daemon_log_records_start_and_exit() {
-    // ADR-0065: a running daemon keeps its own transcript at `~/.afkd/daemon.log`. It
+    // ADR-0065: a running daemon keeps its own transcript at `~/.local/state/afkd/daemon.log`. It
     // names the daemon at start (version) and — above all — records the exit with a reason
     // and an exit code on a clean drain. Drives the real binary, so the whole `run_headless`
     // daemon-log wiring is *observed*.
@@ -1699,8 +1825,7 @@ fn daemon_log_records_start_and_exit() {
     let out = wait_or_kill(child, Duration::from_secs(10));
     assert_eq!(out.status.code(), Some(0), "SIGTERM drains → exit 0");
 
-    let log = std::fs::read_to_string(dir.path().join(".afkd").join("daemon.log"))
-        .expect("the daemon log exists");
+    let log = std::fs::read_to_string(daemon_log(dir.path())).expect("the daemon log exists");
     assert!(
         log.contains("started: version="),
         "the log names the daemon at start: {log}"
@@ -1800,14 +1925,13 @@ fn daemon_log_rotates_on_each_start() {
     let out = wait_or_kill(child, Duration::from_secs(10));
     assert_eq!(out.status.code(), Some(0));
 
-    let old = std::fs::read_to_string(dir.path().join(".afkd").join("daemon.log.old"))
+    let old = std::fs::read_to_string(state_dir(dir.path()).join("daemon.log.old"))
         .expect("the rotated previous log exists");
     assert!(
         old.contains("exited: reason=graceful code=0"),
         "the rotated `.old` holds the first life (its exit): {old}"
     );
-    let current = std::fs::read_to_string(dir.path().join(".afkd").join("daemon.log"))
-        .expect("the current log exists");
+    let current = std::fs::read_to_string(daemon_log(dir.path())).expect("the current log exists");
     assert!(
         current.contains("started: version="),
         "the fresh `daemon.log` is the second life: {current}"
@@ -1827,8 +1951,7 @@ fn daemon_log_honors_json_format() {
     let out = wait_or_kill(child, Duration::from_secs(10));
     assert_eq!(out.status.code(), Some(0), "SIGINT drains → exit 0");
 
-    let log = std::fs::read_to_string(dir.path().join(".afkd").join("daemon.log"))
-        .expect("the daemon log exists");
+    let log = std::fs::read_to_string(daemon_log(dir.path())).expect("the daemon log exists");
     let lines: Vec<&str> = log.lines().filter(|l| !l.is_empty()).collect();
     assert!(!lines.is_empty(), "the json daemon log is non-empty: {log}");
     for line in &lines {

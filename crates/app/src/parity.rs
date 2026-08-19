@@ -88,9 +88,9 @@ use afkd_tui::{CardModel, DashboardModel, TraceTree};
 
 use crate::backfill::backfill_latest_runs;
 use crate::logfile::RUN_LOG_FILE;
+use crate::paths::RUNS_LEAF;
 use crate::proto::ServiceState;
 use crate::tracefile::{read_trace_events, TRACE_FILE};
-use crate::RUNS_SUBDIR;
 
 /// A fixed civil stamp for the fixture. Year **2026** so the `trace.jsonl` round-trip
 /// (`yy` on disk, reconstructed `2000 + yy`) restores the year exactly — the backfill
@@ -496,7 +496,7 @@ fn fire_events() -> Vec<TraceEvent> {
 
 /// The run dir `home/runs/service/run`, created.
 pub(crate) fn run_dir(home: &std::path::Path, service: &str, run: &str) -> std::path::PathBuf {
-    let dir = home.join(RUNS_SUBDIR).join(service).join(run);
+    let dir = home.join(RUNS_LEAF).join(service).join(run);
     std::fs::create_dir_all(&dir).expect("mkdir run");
     dir
 }
@@ -648,7 +648,7 @@ fn fold_served_backfill(home: &std::path::Path, services: &[(&str, bool)]) -> Da
         .iter()
         .map(|(name, busy)| (name.to_string(), *busy))
         .collect();
-    for line in crate::host::served_backfill_lines(&home.join(RUNS_SUBDIR), &targets) {
+    for line in crate::host::served_backfill_lines(&home.join(RUNS_LEAF), &targets) {
         match crate::proto::from_line::<Frame>(line.trim_end()) {
             Ok(Frame::Backfill(trace)) => {
                 let (service, event) = crate::top::trace_to_engine(trace);
@@ -673,8 +673,9 @@ fn fold_served_backfill(home: &std::path::Path, services: &[(&str, bool)]) -> Da
 
 #[test]
 fn remote_served_tree_equals_local_backfilled_tree() {
-    // Criterion 5: a **local** client reads the daemon's `~/.afkd/runs` itself; a **remote**
-    // one cannot, so the daemon performs that read and serves the events over the wire.
+    // Criterion 5: a **local** client reads the daemon's `<data dir>/runs` itself; a
+    // **remote** one cannot, so the daemon performs that read and serves the events over the
+    // wire.
     //
     // One shared on-disk fixture covering both shapes the reader has to get right: a busy
     // service mid-fire (`web`, the adversarial `parity_events` in a single in-progress run dir,
@@ -1083,7 +1084,7 @@ fn namespaced_service_writes_and_reads_one_segment() {
         .join(afkd_config::name_segment(&svc.name));
     assert_eq!(
         written,
-        home.path().join(RUNS_SUBDIR).join("lunchbox__eu-1__部署2"),
+        home.path().join(RUNS_LEAF).join("lunchbox__eu-1__部署2"),
         "the writer encodes every `::`, and nothing else, into one path segment",
     );
 
@@ -1711,7 +1712,7 @@ fn reconnected_tree_equals_tree_connected_since_the_generation_began() {
     let gen_a_back = read_trace_events(
         &home
             .path()
-            .join(RUNS_SUBDIR)
+            .join(RUNS_LEAF)
             .join("discuss")
             .join("260725-085816-card-WOvS53gF-1")
             .join(TRACE_FILE),

@@ -133,7 +133,7 @@ mod tests {
     /// an extension — so a location that stringified the path wrong (or appended a
     /// separator) is visible, unlike a bare `foo.conf`.
     fn fixture_file() -> PathBuf {
-        PathBuf::from("/home/ops/.afkd/conf.d/services/媒体-ingest.conf")
+        PathBuf::from("/home/ops/.config/afkd/services/媒体-ingest.conf")
     }
 
     /// The locating contract: a line-located fault renders `<file>:<line>` — the same
@@ -198,7 +198,7 @@ mod tests {
             "",
             "Unknown step `frobnicate` in workflow `w`",
             "`sparkline_style` was removed — delete this line",
-            "/home/ops/.afkd/afkd.conf is not readable",
+            "/home/ops/.config/afkd/afkd.conf is not readable",
             "@{run:scratch_dir} is not bound here",
             "31 is not a day every month has",
         ] {
@@ -225,7 +225,7 @@ mod tests {
         let errors = [
             // Fatal, path-located, and its fix note is non-empty.
             ConfigError::ReadMainConfig {
-                path: "/home/ops/.afkd/afkd.conf".into(),
+                path: "/home/ops/.config/afkd/afkd.conf".into(),
             },
             // Recoverable, no suggestion, and a deliberately **empty** fix note —
             // forwarding must not substitute anything for it.

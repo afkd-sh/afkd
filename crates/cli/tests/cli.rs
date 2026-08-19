@@ -3,10 +3,11 @@
 //! process exit code (0 success / 1 failure / 2 usage), per ADR-0003.
 //!
 //! The boundary is mocked at the filesystem. Since ADR-0020 §2 the **default**
-//! config is the absolute `$HOME/.afkd/afkd.conf` (no longer a CWD-relative
-//! `afkd.conf`), so a no-`[PATH]` invocation must NOT depend on the developer's
-//! real `$HOME`: every such test runs the binary with `HOME` pointed at a fresh
-//! temp home, seeded (or not) at `<home>/.afkd/afkd.conf`. Tests that operate
+//! config is absolute (no longer a CWD-relative `afkd.conf`), and since ADR-0075 it
+//! lives in afkd's config directory — `$HOME/.config/afkd/afkd.conf` — so a
+//! no-`[PATH]` invocation must NOT depend on the developer's real `$HOME`: every such
+//! test runs the binary with `HOME` pointed at a fresh temp home and every other
+//! anchor cleared, seeded (or not) at `<home>/.config/afkd/afkd.conf`. Tests that operate
 //! on a *specific* file instead pass the explicit positional `[PATH]` (ADR-0018),
 //! which overrides the default and needs no `$HOME` control. No real worker is ever
 //! contacted — the run mode only describes services and the fault paths never reach
@@ -19,7 +20,7 @@ use common::Daemon;
 use predicates::prelude::*;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command as StdCommand, Stdio};
 use std::time::Duration;
 use tempfile::TempDir;
@@ -34,16 +35,40 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 fn cmd_in(dir: &TempDir) -> Command {
     let mut c = Command::cargo_bin("afkd").expect("binary builds");
     c.current_dir(dir.path());
-    // ADR-0020 §9: the home anchor is `$AFKD_HOME` (overriding `$HOME`), so a stray
-    // override in the developer's environment would silently redirect any config
-    // resolution. Pin it OFF here; the override is exercised only where a test sets it
-    // explicitly (`cmd_with_afkd_home`).
-    // `cmd_in` deliberately pins BOTH home anchors off ($AFKD_HOME and $HOME) so no
-    // test reads the developer's real env; a caller needing a default config must set
-    // $HOME/$AFKD_HOME explicitly.
-    c.env_remove("AFKD_HOME");
+    // ADR-0075: afkd resolves its directories from `$AFKD_HOME`, the three `$XDG_*_HOME`
+    // vars, then `$HOME`, so a stray value for ANY of them in the developer's environment
+    // would silently redirect config resolution — and, worse, have the suite write outside
+    // its temp dirs. `cmd_in` pins all five off so no test reads the developer's real env;
+    // a caller needing a default config sets `$HOME`/`$AFKD_HOME` explicitly.
+    clear_anchors(&mut c);
     c.env_remove("HOME");
     c
+}
+
+/// Clear every anchor except `$HOME` (ADR-0075) — the one place the five variables are
+/// listed on the `cli.rs` side, mirroring `common::clear_layout_env` for the e2e suites.
+/// Every spawn in this file routes through it (or through a helper that does).
+fn clear_anchors(cmd: &mut Command) -> &mut Command {
+    cmd.env_remove("AFKD_HOME")
+        .env_remove("XDG_CONFIG_HOME")
+        .env_remove("XDG_STATE_HOME")
+        .env_remove("XDG_DATA_HOME")
+}
+
+/// afkd's **config** directory under a controlled `$HOME` — `<home>/.config/afkd`
+/// (ADR-0075). Spelled once so the fixtures below do not each re-derive the layout.
+fn config_dir_in(home: &Path) -> PathBuf {
+    home.join(".config").join("afkd")
+}
+
+/// afkd's **state** directory under a controlled `$HOME` — `<home>/.local/state/afkd`.
+fn state_dir_in(home: &Path) -> PathBuf {
+    home.join(".local").join("state").join("afkd")
+}
+
+/// afkd's **data** directory under a controlled `$HOME` — `<home>/.local/share/afkd`.
+fn data_dir_in(home: &Path) -> PathBuf {
+    home.join(".local").join("share").join("afkd")
 }
 
 /// An empty directory — no configuration file present.
@@ -72,19 +97,29 @@ fn dir_with_config(content: &str) -> TempDir {
 }
 
 /// A controlled **home** directory for the default-config tests: a fresh temp dir
-/// whose `.afkd/afkd.conf` holds `content`. Pointing the binary's `HOME` at
+/// whose `.config/afkd/afkd.conf` holds `content`. Pointing the binary's `HOME` at
 /// this dir (via [`cmd_with_home`]) makes a no-`[PATH]` command resolve the
 /// ADR-0020 §2 default to this seeded file — deterministic and independent of the
 /// developer's real `$HOME`.
 fn home_with_config(content: &str) -> TempDir {
     let home = TempDir::new().expect("tempdir");
-    let conf = home.path().join(".afkd").join("afkd.conf");
-    std::fs::create_dir_all(conf.parent().expect("has parent")).expect("mk .afkd");
+    let conf = config_dir_in(home.path()).join("afkd.conf");
+    std::fs::create_dir_all(conf.parent().expect("has parent")).expect("mk the config dir");
     std::fs::write(&conf, content).expect("write default config");
     home
 }
 
-/// An empty controlled **home**: `$HOME/.afkd/` either absent or without an
+/// The `$AFKD_HOME` counterpart of [`home_with_config`]: a fresh temp dir whose **flat**
+/// `afkd.conf` holds `content` (ADR-0075 — the override names afkd's directory itself, so
+/// all three families collapse into it with no leaf and no dot-directory). Paired with
+/// [`cmd_with_afkd_home`].
+fn afkd_home_with_config(content: &str) -> TempDir {
+    let home = TempDir::new().expect("tempdir");
+    std::fs::write(home.path().join("afkd.conf"), content).expect("write default config");
+    home
+}
+
+/// An empty controlled **home**: `$HOME/.config/afkd/` either absent or without an
 /// `afkd.conf`, so a no-`[PATH]` command resolves the ADR-0020 §2 default and
 /// then read-fails on it (exit 1) — the moved-default analogue of the old empty
 /// working directory.
@@ -92,36 +127,46 @@ fn empty_home() -> TempDir {
     TempDir::new().expect("tempdir")
 }
 
+/// The default config path under an `$AFKD_HOME` directory — `<home>/afkd.conf`, flat
+/// (ADR-0075: the override is used verbatim). The `cmd_with_afkd_home` counterpart of
+/// [`default_conf_in`].
+fn flat_conf_in(home: &TempDir) -> String {
+    home.path().join("afkd.conf").display().to_string()
+}
+
 /// A binary command whose `HOME` is `home` (and whose CWD is also `home`, kept
 /// neutral). A no-`[PATH]` invocation resolves its default config to
-/// `<home>/.afkd/afkd.conf` (ADR-0020 §2).
+/// `<home>/.config/afkd/afkd.conf` (ADR-0020 §2, ADR-0075).
 fn cmd_with_home(home: &TempDir) -> Command {
     let mut c = Command::cargo_bin("afkd").expect("binary builds");
     c.current_dir(home.path());
     c.env("HOME", home.path());
-    // ADR-0020 §9: `$AFKD_HOME` overrides `$HOME`, so a stray override in the
-    // developer's environment would shadow the controlled `$HOME` this helper pins.
-    // Remove it so the test resolves the seeded `<home>/.afkd/afkd.conf`.
-    c.env_remove("AFKD_HOME");
+    // ADR-0075: `$AFKD_HOME` and each `$XDG_*_HOME` override `$HOME`, so a stray value in
+    // the developer's environment would shadow the controlled `$HOME` this helper pins.
+    // Remove them so the test resolves the seeded `<home>/.config/afkd/afkd.conf`.
+    clear_anchors(&mut c);
     c
 }
 
 /// A binary command whose `$AFKD_HOME` is `home` and whose `$HOME` is **removed**
-/// (ADR-0020 §9): the `$HOME`-less escape hatch a no-`[PATH]` invocation resolves its
-/// default config / bootstrap target from. CWD is kept neutral at `home`.
+/// (ADR-0075): the `$HOME`-less escape hatch a no-`[PATH]` invocation resolves its
+/// default config / bootstrap target from, flat in that one directory. CWD is kept
+/// neutral at `home`.
 fn cmd_with_afkd_home(home: &TempDir) -> Command {
     let mut c = Command::cargo_bin("afkd").expect("binary builds");
     c.current_dir(home.path());
     c.env("AFKD_HOME", home.path());
     c.env_remove("HOME");
+    c.env_remove("XDG_CONFIG_HOME")
+        .env_remove("XDG_STATE_HOME")
+        .env_remove("XDG_DATA_HOME");
     c
 }
 
-/// The default config path under a controlled home — `<home>/.afkd/afkd.conf`
+/// The default config path under a controlled home — `<home>/.config/afkd/afkd.conf`
 /// — as a display string, for asserting it appears in a renderer's output.
 fn default_conf_in(home: &TempDir) -> String {
-    home.path()
-        .join(".afkd")
+    config_dir_in(home.path())
         .join("afkd.conf")
         .display()
         .to_string()
@@ -202,6 +247,9 @@ fn spawn_bare(home: &TempDir, args: &[&str]) -> Daemon {
             .current_dir(home.path())
             .env("HOME", home.path())
             .env_remove("AFKD_HOME")
+            .env_remove("XDG_CONFIG_HOME")
+            .env_remove("XDG_STATE_HOME")
+            .env_remove("XDG_DATA_HOME")
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -314,7 +362,7 @@ fn a_second_headless_run_in_the_same_home_refuses() {
     let first = spawn_bare(&home, &[]);
     // Wait until the first has acquired the lock and started supervising (a fire lands).
     let fired = wait_path(&home.path().join("ran.marker"), Duration::from_secs(10));
-    let skills = home.path().join(".afkd").join("skills");
+    let skills = config_dir_in(home.path()).join("skills");
     std::fs::create_dir_all(&skills).expect("plant the tier by hand");
     std::fs::remove_dir_all(&skills).expect("remove it again");
     // The second must refuse immediately rather than start a rival supervisor.
@@ -333,7 +381,8 @@ fn a_second_headless_run_in_the_same_home_refuses() {
         "the second refuses: exit 1"
     );
     assert!(
-        String::from_utf8_lossy(&second_out.stderr).contains("already running in this home"),
+        String::from_utf8_lossy(&second_out.stderr)
+            .contains("already running on this state directory"),
         "the second names the conflict; stderr=\n{}",
         String::from_utf8_lossy(&second_out.stderr)
     );
@@ -345,11 +394,11 @@ fn a_second_headless_run_in_the_same_home_refuses() {
         String::from_utf8_lossy(&second_out.stdout)
     );
     // The lock is now taken BEFORE `bootstrap_home`, so a refused second `afkd` mutates
-    // NOTHING under `~/.afkd/`: it never recreated the `skills/` tier removed above. With
-    // the bug present (bootstrap-then-lock) the second's bootstrap would recreate it.
+    // NOTHING under the config dir: it never recreated the `skills/` tier removed above.
+    // With the bug present (bootstrap-then-lock) the second's bootstrap would recreate it.
     assert!(
         !skills.exists(),
-        "a refused start does not bootstrap `~/.afkd/skills`; it was removed and stays absent"
+        "a refused start does not bootstrap `~/.config/afkd/skills`; it was removed and stays absent"
     );
     assert_eq!(
         first_out.status.code(),
@@ -360,13 +409,13 @@ fn a_second_headless_run_in_the_same_home_refuses() {
 
 #[test]
 fn bare_run_bootstraps_home_then_supervises() {
-    // A bare `afkd` with an EMPTY home now bootstraps `~/.afkd/` (ADR-0020) and then
+    // A bare `afkd` with an EMPTY home now bootstraps `~/.config/afkd/` (ADR-0020/0075) and then
     // supervises the seeded `welcome` service headlessly; a SIGINT drains it (exit 0).
     let home = empty_home();
     let child = spawn_bare(&home, &[]);
     // Bootstrap seeds the default config before the supervisor arms.
     let seeded = wait_path(
-        &home.path().join(".afkd").join("afkd.conf"),
+        &config_dir_in(home.path()).join("afkd.conf"),
         Duration::from_secs(10),
     );
     // Seeding happens during bootstrap, long BEFORE the headless supervisor installs its
@@ -375,7 +424,7 @@ fn bare_run_bootstraps_home_then_supervises() {
     // slow CI. The per-home status snapshot (ADR-0059) is written only AFTER the signal
     // handlers install, so its appearance is the "signals are armed" barrier to sync on.
     let armed = wait_path(
-        &home.path().join(".afkd").join("status.json"),
+        &state_dir_in(home.path()).join("status.json"),
         Duration::from_secs(10),
     );
     assert!(
@@ -386,7 +435,7 @@ fn bare_run_bootstraps_home_then_supervises() {
     let out = reap(child, Duration::from_secs(10));
     assert!(
         seeded,
-        "a bare run seeds ~/.afkd/afkd.conf; stderr=\n{}",
+        "a bare run seeds ~/.config/afkd/afkd.conf; stderr=\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
     assert_eq!(
@@ -399,7 +448,7 @@ fn bare_run_bootstraps_home_then_supervises() {
     // into it, so a raw read of the dead daemon's file is self-describing rather than
     // frozen mid-state with a live-looking pid. Read the post-drain file and prove the
     // `run_headless` join→map→mark_exited wiring stamped a graceful, non-zero exit.
-    let status = std::fs::read_to_string(home.path().join(".afkd").join("status.json"))
+    let status = std::fs::read_to_string(state_dir_in(home.path()).join("status.json"))
         .expect("the status snapshot survives the drain");
     // Parse the pretty-printed file structurally rather than scraping compact
     // substrings — a real end-to-end consumer reading the on-disk snapshot, and
@@ -472,12 +521,21 @@ fn no_args_loads_and_faults_on_a_broken_default() {
 
 #[test]
 fn no_args_with_no_home_anchor_fails_home_unset() {
+    // The message names the three vars that could have anchored it, names the directory
+    // it failed to resolve, and describes `$AFKD_HOME` as afkd's OWN directory — not as a
+    // `$HOME` replacement, which is what it used to read as.
     cmd_in(&empty_dir())
         .assert()
         .code(1)
         .stderr(predicate::str::contains("Could not load configuration:"))
-        .stderr(predicate::str::contains("$AFKD_HOME"))
-        .stderr(predicate::str::contains("$HOME"));
+        .stderr(predicate::str::contains(
+            "$AFKD_HOME (afkd's own directory)",
+        ))
+        .stderr(predicate::str::contains("$XDG_CONFIG_HOME"))
+        .stderr(predicate::str::contains("$HOME"))
+        .stderr(predicate::str::contains(
+            "afkd's config directory (~/.config/afkd)",
+        ));
 }
 
 #[test]
@@ -514,6 +572,9 @@ fn bare_path_runs_that_config() {
     cmd_in(&dir)
         .env("HOME", dir.path())
         .env_remove("AFKD_HOME")
+        .env_remove("XDG_CONFIG_HOME")
+        .env_remove("XDG_STATE_HOME")
+        .env_remove("XDG_DATA_HOME")
         .arg("other.conf")
         .assert()
         .code(1)
@@ -573,7 +634,7 @@ fn help_succeeds_even_with_a_broken_config_present() {
 #[test]
 fn validate_on_a_valid_config_succeeds_with_confirmation() {
     // No `[PATH]` ⇒ the ADR-0020 §2 default: the binary resolves
-    // `<HOME>/.afkd/afkd.conf`, which `home_with_config` seeded. The service uses the
+    // `<HOME>/.config/afkd/afkd.conf`, which `home_with_config` seeded. The service uses the
     // PREFERRED `run` spelling so the config is genuinely clean.
     cmd_with_home(&home_with_config(
         r#"service watcher { trigger interval { every 1s } run { run_cmd "true" } }"#,
@@ -634,7 +695,7 @@ fn validate_on_a_malformed_config_renders_the_card_and_fails() {
 
 #[test]
 fn validate_with_missing_config_reports_read_error_and_fails() {
-    // No `[PATH]`, controlled home with no `.afkd/afkd.conf` ⇒ the default
+    // No `[PATH]`, controlled home with no `.config/afkd/afkd.conf` ⇒ the default
     // resolves but read-fails (ADR-0020 §2/§3: validate is read-only, no bootstrap).
     cmd_with_home(&empty_home())
         .arg("validate")
@@ -671,6 +732,9 @@ fn validate_returns_immediately_without_polling() {
             .current_dir(home.path())
             .env("HOME", home.path())
             .env_remove("AFKD_HOME")
+            .env_remove("XDG_CONFIG_HOME")
+            .env_remove("XDG_STATE_HOME")
+            .env_remove("XDG_DATA_HOME")
             .arg("validate")
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -869,6 +933,9 @@ fn doctor_prints_config_warnings_before_the_host_section() {
         .current_dir(home.path())
         .env("HOME", home.path())
         .env_remove("AFKD_HOME")
+        .env_remove("XDG_CONFIG_HOME")
+        .env_remove("XDG_STATE_HOME")
+        .env_remove("XDG_DATA_HOME")
         .env("PATH", empty.path())
         .output()
         .expect("run doctor under a shell");
@@ -953,13 +1020,13 @@ fn doctor_on_a_ready_host_exits_0() {
 
 /// A controlled home wiring a `claude` agent whose skill `tg` declares
 /// `requires-executables: [python3]` (ADR-0044), rooted at the home itself so the
-/// skill resolves from `<home>/.afkd/skills/tg/`. Only the manifest frontmatter is
+/// skill resolves from `<home>/.config/afkd/skills/tg/`. Only the manifest frontmatter is
 /// planted — `doctor` reads the declaration, no `.py` is needed. Returns the home;
 /// point the binary's `PATH` at a stub bin dir to drive the present/absent verdict.
 fn home_with_skill_declared_python3() -> TempDir {
     let home = TempDir::new().expect("tempdir");
-    let conf = home.path().join(".afkd").join("afkd.conf");
-    std::fs::create_dir_all(conf.parent().expect("has parent")).expect("mk .afkd");
+    let conf = config_dir_in(home.path()).join("afkd.conf");
+    std::fs::create_dir_all(conf.parent().expect("has parent")).expect("mk the config dir");
     std::fs::write(
         &conf,
         format!(
@@ -975,7 +1042,7 @@ fn home_with_skill_declared_python3() -> TempDir {
         ),
     )
     .expect("write default config");
-    let skill = home.path().join(".afkd").join("skills").join("tg");
+    let skill = config_dir_in(home.path()).join("skills").join("tg");
     std::fs::create_dir_all(&skill).expect("mk skill dir");
     std::fs::write(
         skill.join("SKILL.md"),
@@ -1044,11 +1111,11 @@ fn doctor_skill_declared_python3_absent_reports_the_gap() {
 /// `trello` skill, with **no** override planted — so `trello` resolves from the
 /// compiled-in embed (the lowest-precedence virtual root, ADR-0062 amendment) unless
 /// the caller plants an override with [`plant_skill`]. Rooted at the home so a planted
-/// override resolves from `<home>/.afkd/skills/trello/`.
+/// override resolves from `<home>/.config/afkd/skills/trello/`.
 fn home_declaring_trello_skill() -> TempDir {
     let home = TempDir::new().expect("tempdir");
-    let conf = home.path().join(".afkd").join("afkd.conf");
-    std::fs::create_dir_all(conf.parent().expect("has parent")).expect("mk .afkd");
+    let conf = config_dir_in(home.path()).join("afkd.conf");
+    std::fs::create_dir_all(conf.parent().expect("has parent")).expect("mk the config dir");
     std::fs::write(
         &conf,
         format!(
@@ -1067,11 +1134,11 @@ fn home_declaring_trello_skill() -> TempDir {
     home
 }
 
-/// Plant an override skill `<name>` under `<home>/.afkd/skills/<name>/` declaring
+/// Plant an override skill `<name>` under `<home>/.config/afkd/skills/<name>/` declaring
 /// `requires-executables: [<exe>]` (ADR-0044). Only the manifest frontmatter is
 /// written — `doctor` reads the declaration, no `.py` is needed.
 fn plant_skill(home: &TempDir, name: &str, exe: &str) {
-    let skill = home.path().join(".afkd").join("skills").join(name);
+    let skill = config_dir_in(home.path()).join("skills").join(name);
     std::fs::create_dir_all(&skill).expect("mk skill dir");
     std::fs::write(
         skill.join("SKILL.md"),
@@ -1126,13 +1193,13 @@ fn doctor_override_shadows_the_bundled_skill() {
 
 /// A controlled home whose config declares `skills <name>` on a claude agent, rooted
 /// at the home so a skill planted with [`plant_skill`] resolves from
-/// `<home>/.afkd/skills/<name>/`. The unresolvable-skill sibling of
+/// `<home>/.config/afkd/skills/<name>/`. The unresolvable-skill sibling of
 /// [`home_declaring_trello_skill`], parameterized on the name so the same fixture
 /// drives the typo and its correct spelling.
 fn home_declaring_skill(name: &str) -> TempDir {
     let home = TempDir::new().expect("tempdir");
-    let conf = home.path().join(".afkd").join("afkd.conf");
-    std::fs::create_dir_all(conf.parent().expect("has parent")).expect("mk .afkd");
+    let conf = config_dir_in(home.path()).join("afkd.conf");
+    std::fs::create_dir_all(conf.parent().expect("has parent")).expect("mk the config dir");
     std::fs::write(
         &conf,
         format!(
@@ -1213,8 +1280,8 @@ fn doctor_fails_an_unresolvable_skill() {
 #[test]
 fn doctor_passes_a_skill_supplied_only_by_a_skills_root() {
     // `validate` warns (it may not stat, so it cannot know better) while `doctor`,
-    // which may, passes it — so an operator whose skills live in `~/.afkd/skills` is
-    // nudged, never blocked.
+    // which may, passes it — so an operator whose skills live in
+    // `~/.config/afkd/skills` is nudged, never blocked.
     let home = home_declaring_skill("team/helper");
     plant_skill(&home, "team/helper", "git");
     let bin = bin_dir_with_stubs(&["claude", "git"]);
@@ -1245,8 +1312,8 @@ fn validate_and_doctor_catch_a_call_site_skills_override() {
     // header, since no step carries one), and `doctor` fails the typo's row while the
     // definition's bundled `trello` stays ready.
     let home = TempDir::new().expect("tempdir");
-    let conf = home.path().join(".afkd").join("afkd.conf");
-    std::fs::create_dir_all(conf.parent().expect("has parent")).expect("mk .afkd");
+    let conf = config_dir_in(home.path()).join("afkd.conf");
+    std::fs::create_dir_all(conf.parent().expect("has parent")).expect("mk the config dir");
     std::fs::write(
         &conf,
         format!(
@@ -1295,7 +1362,7 @@ fn unpack_skills_lands_the_bundled_set_then_refuses_a_second_run() {
         .stdout(predicate::str::contains("Unpacked"))
         .stdout(predicate::str::contains("skills"));
 
-    let trello = home.path().join(".afkd").join("skills").join("trello");
+    let trello = config_dir_in(home.path()).join("skills").join("trello");
     assert!(
         trello.join("SKILL.md").is_file(),
         "the manifest was unpacked"
@@ -1319,6 +1386,38 @@ fn unpack_skills_lands_the_bundled_set_then_refuses_a_second_run() {
         .stderr(predicate::str::contains("not empty"));
     // The already-unpacked manifest is untouched.
     assert!(trello.join("SKILL.md").is_file());
+
+    // The tier `unpack-skills` just wrote is the tier
+    // resolution *reads*. Seed a config declaring the bundled `trello` and run the real
+    // `doctor`: it must report the skill `found at` the unpacked manifest — the override
+    // tier shadowing the embed — rather than "provided by the bundled skills", which is
+    // what it would say if the write and the read disagreed about the config directory.
+    std::fs::write(
+        config_dir_in(home.path()).join("afkd.conf"),
+        format!(
+            r#"
+            agent bot {{ worker claude {{ skills trello }} }}
+            service discuss {{
+              work_dir "{root}"
+              trigger interval {{ }}
+              run {{ run_agent bot {{ prompt "x" }} }}
+            }}
+            "#,
+            root = home.path().display(),
+        ),
+    )
+    .expect("write default config");
+    let bin = bin_dir_with_stubs(&["claude", "python3"]);
+    cmd_with_home(&home)
+        .env("PATH", bin.path())
+        .arg("doctor")
+        .assert()
+        .code(0)
+        .stdout(predicate::str::contains("✓ skill"))
+        .stdout(predicate::str::contains(format!(
+            "found at {}",
+            trello.join("SKILL.md").display()
+        )));
 }
 
 #[test]
@@ -1356,16 +1455,54 @@ fn trace_with_no_run_prints_usage_and_exits_2() {
 }
 
 #[test]
-fn trace_on_a_missing_run_exits_1() {
+fn trace_on_a_missing_run_exits_1_naming_the_data_dir() {
     // A `<service>/<run>` that resolves to no `trace.jsonl` is a not-found fault (exit 1),
     // rendered to stderr — not a panic. `$HOME` is a controlled empty home so the default
-    // `~/.afkd/runs` base is deterministic.
-    cmd_with_home(&empty_home())
+    // base is deterministic, and the reported path is the ADR-0075 **data** dir's `runs/`
+    // — the negative half of the positive read-back below.
+    let home = empty_home();
+    let missing = data_dir_in(home.path())
+        .join("runs")
+        .join("no_such_service")
+        .join("260101-000000")
+        .join("trace.jsonl");
+    cmd_with_home(&home)
         .arg("trace")
         .arg("no_such_service/260101-000000")
         .assert()
         .code(1)
-        .stderr(predicate::str::contains("no trace found"));
+        .stderr(predicate::str::contains("no trace found"))
+        .stderr(predicate::str::contains(missing.display().to_string()));
+}
+
+#[test]
+fn trace_resolves_a_service_run_under_the_data_dir() {
+    // ADR-0075: `afkd trace <service>/<run>` resolves under afkd's **data**
+    // directory's `runs/`, not beside the config or the state files. Plant the committed
+    // trace fixture at the path the run writer would have minted — under a **namespaced**
+    // service, so the `::` → `__` segment encoding is exercised on the way in — and read it
+    // back through the whole binary.
+    let home = empty_home();
+    let run_dir = data_dir_in(home.path())
+        .join("runs")
+        .join("räumungsort__bänke")
+        .join("260819-013510-card-wxw3zjrN-1");
+    std::fs::create_dir_all(&run_dir).expect("mk the run dir under the data dir");
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join("trace")
+        .join("trace.jsonl");
+    std::fs::copy(&fixture, run_dir.join("trace.jsonl")).expect("plant the trace fixture");
+
+    cmd_with_home(&home)
+        .arg("trace")
+        .arg("räumungsort::bänke/260819-013510-card-wxw3zjrN-1")
+        .assert()
+        .code(0)
+        .stdout(predicate::str::contains("nightly"))
+        .stdout(predicate::str::contains("echo hi"))
+        .stdout(predicate::str::contains('✗'));
 }
 
 #[test]
@@ -1400,6 +1537,9 @@ fn doctor_returns_immediately_without_polling() {
             .current_dir(home.path())
             .env("HOME", home.path())
             .env_remove("AFKD_HOME")
+            .env_remove("XDG_CONFIG_HOME")
+            .env_remove("XDG_STATE_HOME")
+            .env_remove("XDG_DATA_HOME")
             .arg("doctor")
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -1517,6 +1657,9 @@ fn spawn_validate_with_stderr_on_pty(home: &TempDir, env: &[(&str, &str)]) -> (D
     cmd.current_dir(home.path())
         .env("HOME", home.path())
         .env_remove("AFKD_HOME")
+        .env_remove("XDG_CONFIG_HOME")
+        .env_remove("XDG_STATE_HOME")
+        .env_remove("XDG_DATA_HOME")
         .env_remove("NO_COLOR")
         .envs(env.iter().copied())
         .arg("validate")
@@ -1827,12 +1970,15 @@ fn run_with_an_explicit_path_loads_that_file() {
     // 1) BEFORE the supervisor would ever block — proving the positional reached
     // `load` and ran THAT file (an empty dir would instead read-error).
     let dir = dir_with(&[("other.conf", r#"workflow w { run_cmd "true" }"#)]);
-    // The run bootstraps `~/.afkd/` first (ADR-0020 §3), even with an explicit
+    // The run bootstraps `~/.config/afkd/` first (ADR-0020 §3), even with an explicit
     // `[PATH]`; pin HOME at the temp dir so the seeding is deterministic and never
     // touches the developer's real `$HOME`.
     cmd_in(&dir)
         .env("HOME", dir.path())
         .env_remove("AFKD_HOME")
+        .env_remove("XDG_CONFIG_HOME")
+        .env_remove("XDG_STATE_HOME")
+        .env_remove("XDG_DATA_HOME")
         .arg("other.conf")
         .assert()
         .code(1)
@@ -1848,12 +1994,15 @@ fn run_with_an_explicit_missing_path_reports_read_error() {
     // default path does — naming the explicit file, proving the positional is what was
     // opened.
     let dir = empty_dir();
-    // The run bootstraps `~/.afkd/` first (ADR-0020 §3); pin HOME at the temp dir so
+    // The run bootstraps `~/.config/afkd/` first (ADR-0020 §3); pin HOME at the temp dir so
     // the seeding never touches the developer's real `$HOME`. The explicit missing
     // `[PATH]` still drives the fault after the (successful) bootstrap.
     cmd_in(&dir)
         .env("HOME", dir.path())
         .env_remove("AFKD_HOME")
+        .env_remove("XDG_CONFIG_HOME")
+        .env_remove("XDG_STATE_HOME")
+        .env_remove("XDG_DATA_HOME")
         .arg("nope.conf")
         .assert()
         .code(1)
@@ -1865,7 +2014,7 @@ fn run_with_an_explicit_missing_path_reports_read_error() {
 #[test]
 fn run_bootstraps_a_fresh_home_seeding_config_and_no_skills() {
     // ADR-0020 §3/§4, ADR-0062 amendment/§13: a bare `afkd` against a temp `$HOME` with
-    // no pre-existing `~/.afkd` seeds the embedded config template BEFORE loading (and
+    // no pre-existing config dir seeds the embedded config template BEFORE loading (and
     // before the supervisor arms) — and creates NEITHER the user `skills/` tier (§13:
     // it would only ever be empty) NOR a `skills_system` tier (that reconcile
     // apparatus is retired; bundled skills are sourced from the binary). We pin HOME at a fresh temp dir (never the developer's
@@ -1873,8 +2022,8 @@ fn run_bootstraps_a_fresh_home_seeding_config_and_no_skills() {
     // just-seeded default config. We spawn it, wait for the config to appear, then kill
     // it (the seeding precedes any load or supervise).
     let home = empty_home();
-    let conf = home.path().join(".afkd").join("afkd.conf");
-    let skills = home.path().join(".afkd").join("skills");
+    let conf = config_dir_in(home.path()).join("afkd.conf");
+    let skills = config_dir_in(home.path()).join("skills");
     assert!(!conf.exists(), "the home starts fresh (no config)");
 
     // Null the child's stdout/stderr — we only assert on the seeded files on disk, so
@@ -1884,6 +2033,9 @@ fn run_bootstraps_a_fresh_home_seeding_config_and_no_skills() {
             .current_dir(home.path())
             .env("HOME", home.path())
             .env_remove("AFKD_HOME")
+            .env_remove("XDG_CONFIG_HOME")
+            .env_remove("XDG_STATE_HOME")
+            .env_remove("XDG_DATA_HOME")
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
@@ -1908,21 +2060,32 @@ fn run_bootstraps_a_fresh_home_seeding_config_and_no_skills() {
          proves the bootstrap ran, so this is not vacuous"
     );
     assert!(
-        !home.path().join(".afkd").join("skills_system").exists(),
+        !config_dir_in(home.path()).join("skills_system").exists(),
         "the retired skills_system tier is not created"
+    );
+    // ADR-0075: the retired dotfolder is created nowhere, and the daemon's own
+    // state + data families landed in their XDG homes rather than beside the config.
+    assert!(
+        !home.path().join(".afkd").exists(),
+        "the retired dotfolder is created nowhere"
+    );
+    assert!(
+        state_dir_in(home.path()).join("lock").is_file(),
+        "the run lock lands in the state dir"
     );
 }
 
 #[test]
 fn run_bootstraps_the_afkd_home_with_home_removed() {
-    // ADR-0020 §9: the `$HOME`-less escape hatch — the case that used to WRONGLY exit
-    // 1. With `$HOME` REMOVED but `$AFKD_HOME` set at a fresh temp dir, a bare `afkd`
-    // (no `[PATH]`) bootstraps `<AFKD_HOME>/.afkd/...` then loads the seeded
-    // default. We spawn, poll for the seeded config, then kill it (the seeding precedes
-    // any supervise). Output is nulled; we assert only on the on-disk seed.
+    // ADR-0075: the `$HOME`-less escape hatch. With `$HOME` REMOVED but `$AFKD_HOME` set
+    // at a fresh temp dir, a bare `afkd` (no `[PATH]`) bootstraps `<AFKD_HOME>/afkd.conf`
+    // — flat, no `.afkd` and no `afkd` leaf — then loads the seeded default, and every
+    // other family collapses into that same directory. We spawn, poll for the seeded
+    // config, then kill it (the seeding precedes any supervise). Output is nulled; we
+    // assert only on the on-disk seed.
     let home = empty_home();
-    let conf = home.path().join(".afkd").join("afkd.conf");
-    let skills = home.path().join(".afkd").join("skills");
+    let conf = home.path().join("afkd.conf");
+    let skills = home.path().join("skills");
     assert!(!conf.exists(), "the home starts fresh (no config)");
 
     let _daemon = Daemon::new(
@@ -1947,7 +2110,12 @@ fn run_bootstraps_the_afkd_home_with_home_removed() {
 
     assert!(
         seeded,
-        "run seeded `$AFKD_HOME/.afkd` even with `$HOME` removed (the §9 escape hatch)"
+        "run seeded `$AFKD_HOME/afkd.conf` even with `$HOME` removed (the escape hatch)"
+    );
+    // Used verbatim: no dot-directory and no XDG leaf are nested inside `$AFKD_HOME`.
+    assert!(
+        !home.path().join(".afkd").exists() && !home.path().join(".config").exists(),
+        "$AFKD_HOME is afkd's directory itself — nothing is nested inside it"
     );
     assert!(
         !skills.exists(),
@@ -1955,7 +2123,7 @@ fn run_bootstraps_the_afkd_home_with_home_removed() {
          proves the bootstrap ran, so this is not vacuous"
     );
     assert!(
-        !home.path().join(".afkd").join("skills_system").exists(),
+        !home.path().join("skills_system").exists(),
         "the retired skills_system tier is not created"
     );
 }
@@ -1983,14 +2151,14 @@ fn surplus_positionals_are_a_usage_refusal() {
 /// reaches the TUI on a fault.
 ///
 /// The fault config is the **default** one (no `[PATH]`), so it is seeded under a
-/// controlled home at `<home>/.afkd/`: the main `afkd.conf` is the default the
+/// controlled home at `<home>/.config/afkd/`: the main `afkd.conf` is the default the
 /// command resolves (ADR-0020 §2), and any sibling files (e.g. an `include` target)
 /// sit beside it so include resolution — relative to the main file's directory —
 /// still finds them.
 fn assert_run_fault(config_files: &[(&str, &str)], reason: &str) {
     let home = TempDir::new().expect("tempdir");
-    let conf_dir = home.path().join(".afkd");
-    std::fs::create_dir_all(&conf_dir).expect("mk .afkd");
+    let conf_dir = config_dir_in(home.path());
+    std::fs::create_dir_all(&conf_dir).expect("mk the config dir");
     for (name, content) in config_files {
         std::fs::write(conf_dir.join(name), content).expect("write seed file");
     }
@@ -2004,7 +2172,7 @@ fn assert_run_fault(config_files: &[(&str, &str)], reason: &str) {
 
 #[test]
 fn run_on_a_fresh_home_bootstraps_instead_of_read_erroring() {
-    // ADR-0020 §3: the run (and ONLY the run) seeds `~/.afkd/afkd.conf` BEFORE
+    // ADR-0020 §3: the run (and ONLY the run) seeds `~/.config/afkd/afkd.conf` BEFORE
     // loading, so a no-`[PATH]` bare `afkd` on a never-run home no longer read-errors the
     // way `validate`/`doctor` still do (they are read-only and do not bootstrap — see
     // the `*_with_missing_config_reports_read_error` tests). It bootstraps the default
@@ -2018,6 +2186,9 @@ fn run_on_a_fresh_home_bootstraps_instead_of_read_erroring() {
             .current_dir(home.path())
             .env("HOME", home.path())
             .env_remove("AFKD_HOME")
+            .env_remove("XDG_CONFIG_HOME")
+            .env_remove("XDG_STATE_HOME")
+            .env_remove("XDG_DATA_HOME")
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
@@ -2025,7 +2196,7 @@ fn run_on_a_fresh_home_bootstraps_instead_of_read_erroring() {
     );
 
     // Give the bootstrap time to seed the default config (top of the run).
-    let conf = home.path().join(".afkd").join("afkd.conf");
+    let conf = config_dir_in(home.path()).join("afkd.conf");
     let mut seeded = false;
     for _ in 0..50 {
         if conf.is_file() {
@@ -2213,12 +2384,12 @@ fn run_with_include_cycle_is_reported() {
     );
 }
 
-// --- ADR-0020 §2: the default config is the $HOME-derived ~/.afkd/afkd.conf --
+// --- ADR-0020 §2 / ADR-0075: the default config is ~/.config/afkd/afkd.conf ---
 
 #[test]
 fn no_path_validate_resolves_the_home_default_config() {
     // The load-bearing ADR-0020 §2 behaviour: with no `[PATH]`, `validate` resolves
-    // `$HOME/.afkd/afkd.conf` — NOT a CWD-relative file. We seed the config under
+    // `$HOME/.config/afkd/afkd.conf` — NOT a CWD-relative file. We seed the config under
     // a controlled home and run from an UNRELATED CWD, so a pass proves the default
     // came from `$HOME`, not the working directory. The confirmation echoes the full
     // resolved home path (and a stray CWD `afkd.conf` would be ignored).
@@ -2229,6 +2400,9 @@ fn no_path_validate_resolves_the_home_default_config() {
         .current_dir(elsewhere.path())
         .env("HOME", home.path())
         .env_remove("AFKD_HOME")
+        .env_remove("XDG_CONFIG_HOME")
+        .env_remove("XDG_STATE_HOME")
+        .env_remove("XDG_DATA_HOME")
         .arg("validate")
         .assert()
         .code(0)
@@ -2238,10 +2412,11 @@ fn no_path_validate_resolves_the_home_default_config() {
 
 #[test]
 fn no_path_command_with_home_unset_fails_exit_1_naming_home() {
-    // ADR-0020 §2/§9: with NEITHER home anchor set (`cmd_in` removes `$AFKD_HOME`,
-    // and we remove `$HOME`) the default cannot be formed. The structured `HomeUnset`
-    // fault flows through the same config banner the other faults use ⇒ exit 1, with a
-    // message naming BOTH vars so the operator knows what to set. (We also clear the
+    // ADR-0020 §2/§7, ADR-0075: with NO anchor set at all (`cmd_in` removes `$AFKD_HOME`
+    // and the three `$XDG_*_HOME`, and we remove `$HOME`) the default cannot be formed.
+    // The structured `HomeUnset` fault flows through the same config banner the other
+    // faults use ⇒ exit 1, with a message naming the vars so the operator knows what to
+    // set — and naming the directory it failed to resolve. (We also clear the
     // CWD so there is no relative `afkd.conf` to mask the point — the default no
     // longer falls back to a relative path.)
     cmd_in(&empty_dir())
@@ -2250,14 +2425,20 @@ fn no_path_command_with_home_unset_fails_exit_1_naming_home() {
         .assert()
         .code(1)
         .stderr(predicate::str::contains("Could not load configuration:"))
-        .stderr(predicate::str::contains("$AFKD_HOME"))
-        .stderr(predicate::str::contains("$HOME"));
+        .stderr(predicate::str::contains(
+            "$AFKD_HOME (afkd's own directory)",
+        ))
+        .stderr(predicate::str::contains("$XDG_CONFIG_HOME"))
+        .stderr(predicate::str::contains("$HOME"))
+        .stderr(predicate::str::contains(
+            "afkd's config directory (~/.config/afkd)",
+        ));
 }
 
 #[test]
 fn validate_with_explicit_path_still_works_with_home_unset() {
     // `validate` does NOT bootstrap (read-only diagnostic), so an explicit `[PATH]`
-    // needs no home anchor: with BOTH `$AFKD_HOME` and `$HOME` removed the file is
+    // needs no anchor: with every anchor removed the file is
     // read + validated verbatim (exit 0). This is `validate`'s read path — distinct
     // from `run`, which ALWAYS bootstraps and so requires a home even with an explicit
     // path (see `run_with_explicit_path_and_no_home_anchor_fails_exit_1`).
@@ -2273,6 +2454,9 @@ fn validate_with_explicit_path_still_works_with_home_unset() {
         .current_dir(dir.path())
         .env_remove("HOME")
         .env_remove("AFKD_HOME")
+        .env_remove("XDG_CONFIG_HOME")
+        .env_remove("XDG_STATE_HOME")
+        .env_remove("XDG_DATA_HOME")
         .arg("validate")
         .arg(&explicit_str)
         .assert()
@@ -2284,8 +2468,8 @@ fn validate_with_explicit_path_still_works_with_home_unset() {
 fn run_with_explicit_path_and_no_home_anchor_fails_exit_1() {
     // ADR-0020 §9: `afkd` ALWAYS bootstraps the resolved home BEFORE loading, even with
     // an explicit `[PATH]` (the positional overrides only WHICH file is loaded, not
-    // whether a home is seeded). So with NEITHER `$AFKD_HOME` nor `$HOME` set, the
-    // bootstrap's `HomeUnset` aborts the run at exit 1 — naming both vars — BEFORE the
+    // whether a config directory is seeded). So with NO anchor set at all, the
+    // bootstrap's `HomeUnset` aborts the run at exit 1 — naming the vars — BEFORE the
     // explicit file is ever loaded.
     let dir = dir_with(&[("other.conf", r#"service s { trigger interval { } }"#)]);
     let explicit = dir.path().join("other.conf").display().to_string();
@@ -2294,18 +2478,27 @@ fn run_with_explicit_path_and_no_home_anchor_fails_exit_1() {
         .current_dir(dir.path())
         .env_remove("HOME")
         .env_remove("AFKD_HOME")
+        .env_remove("XDG_CONFIG_HOME")
+        .env_remove("XDG_STATE_HOME")
+        .env_remove("XDG_DATA_HOME")
         .arg(&explicit)
         .assert()
         .code(1)
         .stderr(predicate::str::contains("Could not load configuration:"))
-        .stderr(predicate::str::contains("$AFKD_HOME"))
-        .stderr(predicate::str::contains("$HOME"));
+        .stderr(predicate::str::contains(
+            "$AFKD_HOME (afkd's own directory)",
+        ))
+        .stderr(predicate::str::contains("$XDG_CONFIG_HOME"))
+        .stderr(predicate::str::contains("$HOME"))
+        .stderr(predicate::str::contains(
+            "afkd's config directory (~/.config/afkd)",
+        ));
 }
 
 #[test]
 fn run_with_explicit_path_and_afkd_home_bootstraps_then_loads() {
-    // ADR-0020 §9: the `$HOME`-less escape hatch. With `$HOME` removed but
-    // `$AFKD_HOME` set, `afkd` bootstraps THAT home, then loads the explicit `[PATH]`.
+    // ADR-0075: the `$HOME`-less escape hatch. With `$HOME` removed but
+    // `$AFKD_HOME` set, `afkd` bootstraps THAT directory, then loads the explicit `[PATH]`.
     // The named file is service-less, so the run short-circuits to the no-service refusal
     // (exit 1) AFTER a successful bootstrap — proving both the seed and the load ran.
     let afkd_home = TempDir::new().expect("tempdir");
@@ -2322,47 +2515,51 @@ fn run_with_explicit_path_and_afkd_home_bootstraps_then_loads() {
         .stderr(predicate::str::contains(
             "No runnable service is configured.",
         ));
-    // The bootstrap seeded the `$AFKD_HOME` home (config template present).
+    // The bootstrap seeded the `$AFKD_HOME` directory (config template present), flat.
     assert!(
-        afkd_home.path().join(".afkd").join("afkd.conf").is_file(),
-        "run seeded the $AFKD_HOME home before loading the explicit path"
+        afkd_home.path().join("afkd.conf").is_file(),
+        "run seeded the $AFKD_HOME directory before loading the explicit path"
     );
 }
 
 #[test]
 fn no_path_validate_resolves_the_afkd_home_default_config() {
-    // ADR-0020 §9: with `$HOME` removed and `$AFKD_HOME` set, the no-`[PATH]` default
-    // resolves `$AFKD_HOME/.afkd/afkd.conf` — the override anchors the default.
-    // Seed the config under the override home and run from an UNRELATED CWD, proving the
-    // default came from `$AFKD_HOME`, not the working directory.
-    let home = home_with_config(r#"service s { trigger interval { } run { } }"#);
+    // ADR-0075: with `$HOME` removed and `$AFKD_HOME` set, the no-`[PATH]` default
+    // resolves `$AFKD_HOME/afkd.conf` — used verbatim, so the override anchors the
+    // default with no leaf at all. Seed the config flat under the override directory and
+    // run from an UNRELATED CWD, proving the default came from `$AFKD_HOME`, not the
+    // working directory.
+    let home = afkd_home_with_config(r#"service s { trigger interval { } run { } }"#);
     let elsewhere = empty_dir();
     cmd_with_afkd_home(&home)
         .current_dir(elsewhere.path())
         .arg("validate")
         .assert()
         .code(0)
-        .stdout(predicate::str::contains(default_conf_in(&home)))
+        .stdout(predicate::str::contains(flat_conf_in(&home)))
         .stdout(predicate::str::contains("valid"));
 }
 
 #[test]
 fn afkd_home_overrides_home_when_both_set() {
-    // ADR-0020 §9: when BOTH vars are set, `$AFKD_HOME` wins. Seed a VALID default
-    // under the override home and an INVALID one under `$HOME`; a clean validate of the
-    // override's path (exit 0, echoing the override's `afkd.conf`) proves `$HOME` was
-    // ignored — had `$HOME` won, the invalid config would have exit-1'd.
-    let override_home = home_with_config(r#"service s { trigger interval { } run { } }"#);
+    // ADR-0075: when BOTH vars are set, `$AFKD_HOME` wins outright. Seed a VALID default
+    // **flat** under the override directory and an INVALID one under `$HOME`'s config dir;
+    // a clean validate of the override's path (exit 0, echoing the override's `afkd.conf`)
+    // proves `$HOME` was ignored — had `$HOME` won, the invalid config would have exit-1'd.
+    let override_home = afkd_home_with_config(r#"service s { trigger interval { } run { } }"#);
     let home = home_with_config(r#"service s { trigger bogus { } }"#);
     Command::cargo_bin("afkd")
         .expect("binary builds")
         .current_dir(home.path())
         .env("AFKD_HOME", override_home.path())
         .env("HOME", home.path())
+        .env_remove("XDG_CONFIG_HOME")
+        .env_remove("XDG_STATE_HOME")
+        .env_remove("XDG_DATA_HOME")
         .arg("validate")
         .assert()
         .code(0)
-        .stdout(predicate::str::contains(default_conf_in(&override_home)))
+        .stdout(predicate::str::contains(flat_conf_in(&override_home)))
         .stdout(predicate::str::contains("valid"));
 }
 

@@ -138,8 +138,9 @@ mod tests {
         // Both inputs name the SAME directory — the engine stages under
         // `<scratch>/<staging-subdir>` — so the two branches must agree. A realistic
         // stamped run dir under a `::`-namespaced service.
-        let scratch =
-            PathBuf::from("/home/u/.afkd/runs/afkd__selfdev/260813-210913-card-1OW0pvbF-1");
+        let scratch = PathBuf::from(
+            "/home/u/.local/share/afkd/runs/afkd__selfdev/260813-210913-card-1OW0pvbF-1",
+        );
         let staged = scratch.join(SKILL_STAGING_SUBDIR);
 
         let with_skills = task_at(Path::new("/repo"))

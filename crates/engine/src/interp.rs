@@ -2486,16 +2486,16 @@ mod tests {
 
     #[test]
     fn run_cmd_preserves_literal_home_afkd_path() {
-        // Regression: a user-written `~/.afkd/afkd.conf` must reach the command
+        // Regression: a user-written `~/.config/afkd/afkd.conf` must reach the command
         // runner intact — the old scratch sugar mangled it to `~//scratch/run1/…`.
         let p = Parts::new();
         p.commands.push(CommandStatus::ok());
         p.run(&[Step::RunCmd {
-            cmd: "echo ~/.afkd/afkd.conf".into(),
+            cmd: "echo ~/.config/afkd/afkd.conf".into(),
             timeout: None,
             detached: false,
         }]);
-        assert_eq!(p.commands.seen(), vec!["echo ~/.afkd/afkd.conf"]);
+        assert_eq!(p.commands.seen(), vec!["echo ~/.config/afkd/afkd.conf"]);
     }
 
     /// A `run_cmd` with **no** timeout is never raced — the command runs
@@ -5629,7 +5629,8 @@ mod tests {
 
     /// A realistic per-run scratch dir: the stamped, namespaced run directory afkd
     /// actually mints (`afkd::selfdev` — note the `::` in the service name).
-    const RUN_DIR: &str = "/home/u/.afkd/runs/afkd::selfdev/260721-073711-card-RpIanT60-1";
+    const RUN_DIR: &str =
+        "/home/u/.local/share/afkd/runs/afkd::selfdev/260721-073711-card-RpIanT60-1";
 
     /// A context shaped like a real fire's: `scratch_dir` set to a stamped run dir, so
     /// `run_context_map` yields `scratch_dir`=`RUN_DIR` and `name`=its leaf. The

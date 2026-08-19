@@ -2477,7 +2477,7 @@ mod tests {
     fn a_backward_reference_across_an_include_resolves() {
         // The rule is about *merged order*, not file identity: a const in a file
         // `include`d **before** the use is backward in merged order, so it resolves —
-        // the `~/.afkd` "consts first, then include the services" pattern keeps working.
+        // the config dir's "consts first, then include the services" pattern keeps working.
         let loader = MemoryLoader::new()
             .with(
                 "main.conf",

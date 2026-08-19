@@ -27,7 +27,7 @@ use afkd_engine::trace::{NodeKind, NodeStatus, OutSize, TraceEvent, TraceNode};
 use afkd_tui::{render_offline, TraceTree};
 use serde::Deserialize;
 
-use crate::{home_dir, RUNS_SUBDIR};
+use crate::paths::{anchor_unset, data_dir, Family, RUNS_LEAF};
 
 /// The fixed per-run trace filename (ADR-0068), mirroring `afkd_system::service`'s reserved
 /// name — the sibling of `run.log` inside each run's scratch dir. `pub(crate)` so the
@@ -42,8 +42,9 @@ pub const TRACE_RENDER_WIDTH: usize = 100;
 /// Why an offline `trace.jsonl` read could not be turned into a tree.
 #[derive(Debug)]
 pub enum TraceReadError {
-    /// A `<service>/<run>` argument was given but no home anchor is set (`$AFKD_HOME` /
-    /// `$HOME`), so the default `~/.afkd/runs` base cannot be formed.
+    /// A `<service>/<run>` argument was given but no anchor is set (`$AFKD_HOME` /
+    /// `$XDG_DATA_HOME` / `$HOME`), so the default `~/.local/share/afkd/runs` base
+    /// cannot be formed.
     HomeUnset,
     /// The resolved `trace.jsonl` does not exist (no such run, or the fire opened no node
     /// so left no file).
@@ -57,8 +58,9 @@ impl fmt::Display for TraceReadError {
         match self {
             TraceReadError::HomeUnset => write!(
                 f,
-                "neither $AFKD_HOME nor $HOME is set to a non-empty path; cannot resolve a \
-                 run under the default ~/.afkd/runs (pass a path to the trace.jsonl instead)"
+                "{} to resolve a run under its {RUNS_LEAF}/ (pass a path to the \
+                 trace.jsonl instead)",
+                anchor_unset(Family::Data)
             ),
             TraceReadError::NotFound(path) => {
                 write!(f, "no trace found at {}", path.display())
@@ -72,10 +74,10 @@ impl std::error::Error for TraceReadError {}
 
 /// Resolve, read, fold, and render a completed run's tree from its `trace.jsonl`, returning
 /// the rendered lines. `arg` is resolved by [`resolve_target`] (a file, a run dir, or
-/// a `<service>/<run>` under `~/.afkd/runs`); malformed lines are dropped, and the fold's
-/// loss rules render whatever parsed without panicking.
+/// a `<service>/<run>` under `~/.local/share/afkd/runs`); malformed lines are dropped, and
+/// the fold's loss rules render whatever parsed without panicking.
 pub fn render_run_tree(arg: &str, pane_w: usize) -> Result<Vec<String>, TraceReadError> {
-    let path = resolve_target(arg, home_dir().as_deref())?;
+    let path = resolve_target(arg, data_dir().as_deref())?;
     // Read here (not via `read_trace_events`) so a genuine read fault surfaces as `Io`
     // rather than degrading to an empty tree — the offline reader reports the miss, where
     // the best-effort backfill silently yields nothing.
@@ -113,7 +115,7 @@ fn events_from_body(body: &str) -> Vec<TraceEvent> {
     body.lines().filter_map(trace_line_to_engine).collect()
 }
 
-/// A pure seam — the env read (`home_dir()`) lives in the caller, mirroring
+/// A pure seam — the env read (`data_dir()`) lives in the caller, mirroring
 /// [`crate::runs_base`], so the resolution is deterministically testable.
 ///
 /// The service is named as the user knows it, so its segment is encoded by
@@ -121,7 +123,7 @@ fn events_from_body(body: &str) -> Vec<TraceEvent> {
 /// writer minted. Only the part before the **last** `/` is encoded — a blanket replace would
 /// mangle an absolute path that legitimately contains `::`, which the file/dir branches above
 /// must keep resolving verbatim.
-fn resolve_target(arg: &str, home: Option<&Path>) -> Result<PathBuf, TraceReadError> {
+fn resolve_target(arg: &str, data: Option<&Path>) -> Result<PathBuf, TraceReadError> {
     let raw = Path::new(arg);
     if raw.is_file() {
         return Ok(raw.to_path_buf());
@@ -129,12 +131,12 @@ fn resolve_target(arg: &str, home: Option<&Path>) -> Result<PathBuf, TraceReadEr
     if raw.is_dir() {
         return Ok(raw.join(TRACE_FILE));
     }
-    let home = home.ok_or(TraceReadError::HomeUnset)?;
+    let data = data.ok_or(TraceReadError::HomeUnset)?;
     let qualified = match arg.rsplit_once('/') {
         Some((service, run)) => Path::new(&afkd_config::name_segment(service)).join(run),
         None => PathBuf::from(afkd_config::name_segment(arg)),
     };
-    let path = home.join(RUNS_SUBDIR).join(qualified).join(TRACE_FILE);
+    let path = data.join(RUNS_LEAF).join(qualified).join(TRACE_FILE);
     if path.is_file() {
         Ok(path)
     } else {
@@ -756,7 +758,7 @@ mod tests {
         let home = tempfile::tempdir().expect("tempdir");
         let run_dir = home
             .path()
-            .join(RUNS_SUBDIR)
+            .join(RUNS_LEAF)
             .join("a__b__c")
             .join("260721-171415-card-4uXsZDD0-1");
         std::fs::create_dir_all(&run_dir).expect("mkdir run");
@@ -770,7 +772,7 @@ mod tests {
         // A flat name is unaffected, and only the segment before the **last** `/` is encoded.
         let flat = home
             .path()
-            .join(RUNS_SUBDIR)
+            .join(RUNS_LEAF)
             .join("prune_runs")
             .join("260721-171415-m");
         std::fs::create_dir_all(&flat).expect("mkdir flat run");

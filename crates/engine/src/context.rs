@@ -479,8 +479,8 @@ mod tests {
         // written (no scratch substitution anywhere in the string).
         let c = ctx();
         assert_eq!(
-            c.resolve_path("/home/u/.afkd/afkd.conf"),
-            Path::new("/home/u/.afkd/afkd.conf")
+            c.resolve_path("/home/u/.config/afkd/afkd.conf"),
+            Path::new("/home/u/.config/afkd/afkd.conf")
         );
     }
 

@@ -276,7 +276,7 @@ fn dir_for_pipeline(forge: &Loopback) -> tempfile::TempDir {
         root = dir.path().display(),
         base = forge.base_url(),
     );
-    std::fs::write(dir.path().join(".afkd").join("afkd.conf"), config).expect("write config");
+    std::fs::write(main_conf(dir.path()), config).expect("write config");
     dir
 }
 

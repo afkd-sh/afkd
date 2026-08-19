@@ -359,7 +359,7 @@ fn claude_worker_factory(
 /// type is still known, then box it — mapping a bad setting to a configuration
 /// error.
 ///
-/// It resolves the per-home session map itself (`~/.afkd/codex-sessions.json`), the
+/// It resolves the session map itself (`~/.local/state/afkd/codex-sessions.json`), the
 /// same "the factory reaches a crate-level per-home fact" shape [`claim_tracker`]
 /// uses, because the [`WorkerFactory`] fn-pointer signature takes no extra argument.
 /// The call is unconditional: a home that will not resolve degrades to "every

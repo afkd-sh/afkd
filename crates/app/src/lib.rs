@@ -67,12 +67,12 @@ mod unpack;
 pub use unpack::{unpack_skills, UnpackReport, UnpackSkillsError};
 
 mod paths;
-pub use paths::{default_config_path, DefaultConfigPathError};
-// The home/config-path vocabulary moved to the sibling `paths` module; the staying
-// callers (`skill_prep_for`) and `mod tests` keep naming these three by bare name.
-// `CONFIG_FILENAME` is reached only from `paths` and `bootstrap`, so it is not
-// imported here.
-use paths::{home_dir, AFKD_HOME_SUBDIR, SKILLS_SUBDIR_LEAF};
+pub use paths::{default_config_path, DefaultConfigPathError, Family};
+// afkd's directory vocabulary moved to the sibling `paths` module; the staying caller
+// (`skill_prep_for`) and `mod tests` keep naming this one by bare name. The three
+// per-family resolvers are reached as `paths::config_dir()` etc., so the family a call
+// site belongs to is visible where it is used.
+use paths::SKILLS_SUBDIR_LEAF;
 
 mod factories;
 // The vendor factory-wiring concern moved to the sibling `factories` module; the
@@ -165,22 +165,21 @@ pub const DEFAULT_WORKER_KIND: &str = afkd_claude::WORKER_KIND;
 /// the spelling lives in one place rather than being repeated inline.
 const PROJECT_SKILLS_SUBDIR: &str = ".afkd/skills";
 
-/// The `.afkd/runs` leaf appended to the *default* runs anchor (ADR-0050 §2/§6b): the
-/// persistent `<anchor>/.afkd/runs/<service-name>/` under which each fire's per-run dir
-/// (which holds its `run.log`) is created. The default anchor is the afkd home (so runs
-/// collect under `<home>/.afkd/runs/` rather than scattering across each service's
-/// `work_dir`); a top-level `runs_dir` directive overrides the whole base wholesale
-/// (used verbatim, without this leaf) — see [`runs_base`]. In the default case
-/// `.afkd/runs` is a named peer of `.afkd/worktrees/` (`WORKTREE_DIR`, ADR-0019),
-/// covered by the same `.afkd/` ignore line. Replaces the old ephemeral
-/// `temp_dir()/afkd/<service>` anchor so a finished run's workspace and transcript
-/// survive on disk.
-const RUNS_SUBDIR: &str = ".afkd/runs";
+/// The `.afkd/runs` leaf appended to the **project root** — the anchor-less fallback
+/// of [`runs_base`] (ADR-0050 §2/§6b), used only when an explicit `[PATH]` config is
+/// loaded with no `$AFKD_HOME`/`$XDG_*`/`$HOME` set at all, so runs stay functional
+/// rather than scattering into the CWD. A named peer of `.afkd/worktrees/`
+/// ([`afkd_system::WORKTREE_DIR`], ADR-0019), covered by the same `.afkd/` ignore
+/// line, and part of that *project*-relative namespace — deliberately **not** shared
+/// with the default anchor's [`paths::RUNS_LEAF`], which moved to afkd's data
+/// directory with the rest of afkd's own files (ADR-0075). The two spell different
+/// roots; giving them one constant is what let them drift together before.
+const PROJECT_RUNS_SUBDIR: &str = ".afkd/runs";
 
 /// The `afkd/runs` leaf appended to the **OS temp dir** for a `persist_runs false`
 /// service's *ephemeral* per-service scratch base — the pre-ADR-0050 anchor, restored
 /// for the opt-out only (see [`ephemeral_scratch_root`]). Deliberately un-dotted and
-/// distinct from [`RUNS_SUBDIR`]: nothing under temp is a project tree, so there is no
+/// distinct from [`PROJECT_RUNS_SUBDIR`]: nothing under temp is a project tree, so there is no
 /// `.afkd/` ignore line to align with.
 const TEMP_RUNS_SUBDIR: &str = "afkd/runs";
 
@@ -1705,8 +1704,9 @@ fn build_service(
     // build stays as hermetic as it is today; the system side does the statting.
     for agent in *agents {
         for skill in &agent.skills {
-            // The two physical roots COINCIDE when the service's `work_dir` is the afkd
-            // home (both resolve to `<home>/.afkd/skills`) — a common enough layout.
+            // The two physical roots COINCIDE when the service's `work_dir` is afkd's
+            // config directory (both resolve to `<config dir>/skills`) — a layout the
+            // shipped default config itself produces.
             // Dedupe so the not-ready reason names each tier once instead of listing the
             // same path twice. Resolution is unaffected: first-hit-wins cannot notice an
             // exact duplicate being removed.
@@ -1852,7 +1852,7 @@ fn build_service(
     .with_persist_runs(service.persist_runs)
     // …and, for that same opt-out, move its LIVE scratch off the persistent tree
     // entirely: an opted-out keyless service mints each run under the OS temp dir, so
-    // `<home>/.afkd/runs/<service>/` is never created for it (a faulted run is relocated
+    // `<data dir>/runs/<service>/` is never created for it (a faulted run is relocated
     // back onto the persistent tree by the runner's teardown). Only the keyless path —
     // a `CallerPrepared` vendor trigger mints and owns its own dir, which neither the
     // reap nor this redirect governs.
@@ -1976,24 +1976,25 @@ fn wrap_service_sandbox(sandbox: &Option<String>, body: &[Step]) -> Vec<Step> {
 }
 
 /// The central base every service's run tree hangs under, before the per-service
-/// segment (ADR-0050 §2/§6b). A pure seam — the env read (`home_dir()`) lives in
-/// [`scratch_root`], so this stays deterministically testable:
+/// segment (ADR-0050 §2/§6b). A pure seam — the env read (`paths::data_dir()`) lives
+/// in [`scratch_root`], so this stays deterministically testable:
 /// 1. An explicit `runs_dir "<path>"` directive wins, used **verbatim** (already
 ///    const-substituted, so `@{HOME}` is resolved) — every service's runs relocate
 ///    wholesale under it.
-/// 2. Otherwise the afkd `home` anchor's `.afkd/runs` (the default): runs collect
-///    under one central `<home>/.afkd/runs/` instead of scattering across each
+/// 2. Otherwise afkd's `data` directory's `runs` (the default, ADR-0075): runs
+///    collect under one central `<data dir>/runs/` instead of scattering across each
 ///    service's `work_dir`.
-/// 3. With **no** home anchor (an explicit `[PATH]` config with `$HOME`/`$AFKD_HOME`
-///    unset — never hit on the default-config path, which faults `HomeUnset` first),
-///    fall back to the legacy `service_root/.afkd/runs` so runs stay functional.
-fn runs_base(config: &Config, home: Option<&Path>, service_root: &Path) -> PathBuf {
+/// 3. With **no** anchor at all (an explicit `[PATH]` config with `$AFKD_HOME`,
+///    `$XDG_DATA_HOME` and `$HOME` all unset — never hit on the default-config path,
+///    which faults `HomeUnset` first), fall back to the project-relative
+///    `service_root/.afkd/runs` (ADR-0019) so runs stay functional.
+fn runs_base(config: &Config, data: Option<&Path>, service_root: &Path) -> PathBuf {
     if let Some(setting) = &config.runs_dir {
         PathBuf::from(&setting.value)
-    } else if let Some(home) = home {
-        home.join(RUNS_SUBDIR)
+    } else if let Some(data) = data {
+        data.join(paths::RUNS_LEAF)
     } else {
-        service_root.join(RUNS_SUBDIR)
+        service_root.join(PROJECT_RUNS_SUBDIR)
     }
 }
 
@@ -2009,12 +2010,12 @@ fn runs_base(config: &Config, home: Option<&Path>, service_root: &Path) -> PathB
 /// [`ephemeral_scratch_root`] instead, and this stays the destination its *faulted* runs
 /// are relocated onto — the persistent place a human looks for a failure.
 fn scratch_root(config: &Config, service: &Service) -> std::path::PathBuf {
-    runs_base(config, home_dir().as_deref(), &service.root).join(name_segment(&service.name))
+    runs_base(config, paths::data_dir().as_deref(), &service.root).join(name_segment(&service.name))
 }
 
 /// The **ephemeral** per-service scratch base a `persist_runs false` service's keyless
 /// runs are minted under: `<temp>/afkd/runs/<service>` — the pre-ADR-0050 anchor, so an
-/// opted-out service's live scratch rides the temp dir's tmpfs and `<home>/.afkd/runs/`
+/// opted-out service's live scratch rides the temp dir's tmpfs and `<data dir>/runs/`
 /// is never created for it at all. `temp` is a parameter, not an `env::temp_dir()` read
 /// (the same pure-seam convention `runs_base` and `tracefile` follow — the env read lives
 /// in the one caller), so this is deterministically testable.
@@ -2039,12 +2040,12 @@ fn ephemeral_scratch_root(temp: &Path, service: &Service) -> std::path::PathBuf 
 /// shadows a later):
 /// 1. `<service root>/.afkd/skills` — a project-local dir afkd *searches* (not
 ///    afkd-owned committed content — ADR-0019 §4).
-/// 2. `<home>/.afkd/skills` — the user's tier, machine-local, where `<home>` is the
-///    [`home_dir`] anchor (`$AFKD_HOME` if set, else `$HOME`; ADR-0020 §9). The
+/// 2. `<config dir>/skills` — the user's tier, machine-local, where the config dir is
+///    [`paths::config_dir`]'s (`~/.config/afkd` by default; ADR-0075). The
 ///    bootstrap does **not** create it (ADR-0062 §13) — it exists only once the user
 ///    (or `afkd unpack-skills`) puts something there, and an absent root is simply
 ///    skipped, exactly like root 1. Overrides dropped here win over the bundled
-///    default. Omitted if no home anchor is set.
+///    default. Omitted if no anchor is set at all.
 ///
 /// Beneath both, the compiled-in bundled skills are attached as the **lowest-precedence
 /// virtual root** (ADR-0062 amendment): [`bootstrap::embedded_skills`] is consulted only
@@ -2064,11 +2065,10 @@ fn ephemeral_scratch_root(temp: &Path, service: &Service) -> std::path::PathBuf 
 /// `.claude/` (ADR-0019 §2/§5).
 fn skill_prep_for(service: &Service) -> afkd_engine::skills::SkillPrep {
     let mut roots: Vec<PathBuf> = vec![service.root.join(PROJECT_SKILLS_SUBDIR)];
-    if let Some(home) = home_dir() {
-        let afkd_home = home.join(AFKD_HOME_SUBDIR);
+    if let Some(config_dir) = paths::config_dir() {
         // Root 2 (user tier): precedence project → user, so a project-local skill
-        // shadows a user one. Home-anchored, so omitted with no anchor.
-        roots.push(afkd_home.join(SKILLS_SUBDIR_LEAF));
+        // shadows a user one. Anchor-derived, so omitted with no anchor.
+        roots.push(config_dir.join(SKILLS_SUBDIR_LEAF));
     }
     let mut staging_subdirs: HashMap<String, PathBuf> = HashMap::new();
     // The vendor providers' skill-staging declarations (ADR-0017 Revision §2): the
@@ -2260,15 +2260,16 @@ impl Outcome {
     }
 }
 
-/// A held single-instance lock: an advisory exclusive `flock` on the per-**home**
-/// run-lock file `~/.afkd/lock`, released when this guard is dropped (or the
+/// A held single-instance lock: an advisory exclusive `flock` on the run-lock file
+/// `~/.local/state/afkd/lock`, released when this guard is dropped (or the
 /// process exits and its fds close — so a crash releases it too). The file also
 /// carries the holder's **pid**, written on acquire, so a rival's refusal and
 /// `afkd status` can name the running process.
 ///
-/// The lock keys on the afkd **home** (ADR-0059, per the operator's choice): only
-/// one `afkd` supervises a given `~/.afkd` at a time, whatever config it loads, so a
-/// second `afkd` in that home refuses. It guards the headless daemon path in
+/// The lock keys on afkd's **state directory** (ADR-0059, per the operator's choice;
+/// ADR-0075): only one `afkd` supervises a given `~/.local/state/afkd` at a time,
+/// whatever config it loads, so a second `afkd` on that directory refuses. It guards
+/// the headless daemon path in
 /// particular: unattended there is no TUI to reveal a running supervisor, two would
 /// double-fire every trigger and race the same forge claim, and the per-home status
 /// snapshot + claim journal (ADR-0059) assume a single writer.
@@ -2288,8 +2289,8 @@ impl InstanceLock {
 /// Why an [`InstanceLock`] could not be acquired.
 #[derive(Debug)]
 pub enum InstanceLockError {
-    /// Another `afkd` already holds the home run-lock — a supervisor is already
-    /// running in this home. Carries the lock path and the holder's pid (if it could
+    /// Another `afkd` already holds the run-lock — a supervisor is already running on
+    /// this state directory. Carries the lock path and the holder's pid (if it could
     /// be read) for the operator message.
     AlreadyRunning {
         /// The run-lock path the rival holds.
@@ -2297,8 +2298,8 @@ pub enum InstanceLockError {
         /// The holder's pid, read from the lock file (`None` if unreadable/blank).
         pid: Option<u32>,
     },
-    /// No home anchor is set (neither `$AFKD_HOME` nor `$HOME`), so the home run-lock
-    /// path cannot be formed.
+    /// No anchor is set (neither `$AFKD_HOME`, nor `$XDG_STATE_HOME`, nor `$HOME`), so
+    /// afkd's state directory — and with it the run-lock path — cannot be formed.
     HomeUnset,
     /// The lock file could not be created or locked (a permissions / I/O fault).
     Io(std::io::Error),
@@ -2314,15 +2315,14 @@ impl std::fmt::Display for InstanceLockError {
                 };
                 write!(
                     f,
-                    "another afkd is already running in this home{who} (lock held on {}); \
-                     stop it first",
+                    "another afkd is already running on this state directory{who} \
+                     (lock held on {}); stop it first",
                     path.display()
                 )
             }
-            InstanceLockError::HomeUnset => write!(
-                f,
-                "neither $AFKD_HOME nor $HOME is set; cannot locate the afkd home to lock"
-            ),
+            InstanceLockError::HomeUnset => {
+                write!(f, "{} to lock", paths::anchor_unset(paths::Family::State))
+            }
             InstanceLockError::Io(err) => {
                 write!(f, "could not acquire the single-instance lock: {err}")
             }
@@ -2332,8 +2332,8 @@ impl std::fmt::Display for InstanceLockError {
 
 impl std::error::Error for InstanceLockError {}
 
-/// Acquire the per-home single-instance run-lock (ADR-0058/0059). Locks
-/// `~/.afkd/lock` with an advisory `flock` held for the process lifetime, and
+/// Acquire the single-instance run-lock (ADR-0058/0059). Locks
+/// `~/.local/state/afkd/lock` with an advisory `flock` held for the process lifetime, and
 /// writes this process's pid into it. A crash releases the `flock` (the kernel
 /// closes the fd), so there is nothing to clean up on the next start; the stale pid
 /// bytes are harmless (the `flock`, not the bytes, is the source of truth).
@@ -2342,13 +2342,15 @@ impl std::error::Error for InstanceLockError {}
 /// [`InstanceLockError::AlreadyRunning`] — carrying the running pid — when another
 /// `afkd` holds it.
 pub fn acquire_instance_lock() -> Result<InstanceLock, InstanceLockError> {
-    let home = paths::afkd_home_dir().map_err(|_| InstanceLockError::HomeUnset)?;
-    acquire_instance_lock_at(&home)
+    let state = paths::state_dir().ok_or(InstanceLockError::HomeUnset)?;
+    acquire_instance_lock_at(&state)
 }
 
-/// The env-free core of [`acquire_instance_lock`]: lock `<home>/lock`. Split so
-/// the lock semantics are unit-testable against a temp home without mutating the
-/// process environment.
+/// The env-free core of [`acquire_instance_lock`]: lock `<state dir>/lock`. Split so
+/// the lock semantics are unit-testable against a temp directory without mutating the
+/// process environment. Its `create_dir_all` is also what brings afkd's state
+/// directory into existence before the socket binds and the first `status.json` lands
+/// (ADR-0075) — nothing else creates that family.
 fn acquire_instance_lock_at(home: &Path) -> Result<InstanceLock, InstanceLockError> {
     use std::io::Write;
 
@@ -2382,16 +2384,16 @@ fn acquire_instance_lock_at(home: &Path) -> Result<InstanceLock, InstanceLockErr
     }
 }
 
-/// The pid of the `afkd` currently supervising this home, or `None` if none is
+/// The pid of the `afkd` currently supervising this state directory, or `None` if none is
 /// running (ADR-0059) — the liveness probe `afkd status` uses. Opens the run-lock
 /// **non-destructively** and tries the `flock`: if it acquires (then immediately
 /// releases), no daemon holds it → `None`; if it would block, a daemon is live →
 /// `Some(pid)` read from the file. A missing lock file / unset home is also `None`.
 pub fn running_instance_pid() -> Option<u32> {
-    running_instance_pid_at(&paths::afkd_home_dir().ok()?)
+    running_instance_pid_at(&paths::state_dir()?)
 }
 
-/// The env-free core of [`running_instance_pid`]: probe `<home>/lock`.
+/// The env-free core of [`running_instance_pid`]: probe `<state dir>/lock`.
 fn running_instance_pid_at(home: &Path) -> Option<u32> {
     let lock_path = home.join(paths::RUN_LOCK_FILENAME);
     let file = std::fs::OpenOptions::new()
@@ -2416,26 +2418,35 @@ fn read_lock_pid(lock_path: &Path) -> Option<u32> {
     std::fs::read_to_string(lock_path).ok()?.trim().parse().ok()
 }
 
-/// The per-home status-snapshot path, `~/.afkd/status.json` (ADR-0059).
+/// The status-snapshot path, `~/.local/state/afkd/status.json` (ADR-0059/0075).
 pub fn status_file_path() -> Result<PathBuf, DefaultConfigPathError> {
-    Ok(paths::afkd_home_dir()?.join(paths::STATUS_FILENAME))
+    Ok(state_dir_or_unset()?.join(paths::STATUS_FILENAME))
 }
 
-/// The per-home claim-journal path, `~/.afkd/claims.json` (ADR-0059).
+/// The claim-journal path, `~/.local/state/afkd/claims.json` (ADR-0059/0075).
 pub(crate) fn claim_journal_path() -> Result<PathBuf, DefaultConfigPathError> {
-    Ok(paths::afkd_home_dir()?.join(paths::CLAIM_JOURNAL_FILENAME))
+    Ok(state_dir_or_unset()?.join(paths::CLAIM_JOURNAL_FILENAME))
 }
 
-/// The per-home codex session-map path, `~/.afkd/codex-sessions.json` (ADR-0067) — the
-/// codex worker's key → conversation-id map, resolved by its factory.
+/// The codex session-map path, `~/.local/state/afkd/codex-sessions.json` (ADR-0067) —
+/// the codex worker's key → conversation-id map, resolved by its factory.
 pub(crate) fn codex_sessions_path() -> Result<PathBuf, DefaultConfigPathError> {
-    Ok(paths::afkd_home_dir()?.join(paths::CODEX_SESSIONS_FILENAME))
+    Ok(state_dir_or_unset()?.join(paths::CODEX_SESSIONS_FILENAME))
 }
 
-/// The per-home control-socket path, `~/.afkd/afkd.sock` (ADR-0060 §4). `pub` so the
-/// `afkd top` client card can resolve the same default local endpoint the daemon binds.
+/// The control-socket path, `~/.local/state/afkd/sock` (ADR-0060 §4, amended by
+/// ADR-0075). `pub` so the `afkd top` client card can resolve the same default local
+/// endpoint the daemon binds.
 pub fn socket_path() -> Result<PathBuf, DefaultConfigPathError> {
-    Ok(paths::afkd_home_dir()?.join(paths::SOCKET_FILENAME))
+    Ok(state_dir_or_unset()?.join(paths::SOCKET_FILENAME))
+}
+
+/// afkd's state directory, or the structured `HomeUnset` fault naming it — the shared
+/// `.ok_or(…)` the four state-file resolvers above would otherwise each repeat.
+fn state_dir_or_unset() -> Result<PathBuf, DefaultConfigPathError> {
+    paths::state_dir().ok_or(DefaultConfigPathError::HomeUnset {
+        family: paths::Family::State,
+    })
 }
 
 /// Repo-wide proptest sample count: every `proptest!` block in this crate draws this
@@ -2875,8 +2886,8 @@ mod tests {
         // a strict superset for those files — load + validate + per-service trigger
         // kind — without leaving duplicated, drifting assertions. Hermetic: it only
         // reads in-repo files via CARGO_MANIFEST_DIR and constructs/drops config
-        // models; `load`/`validate` do no network, no spawn, no `~/.afkd`, no
-        // filesystem mutation.
+        // models; `load`/`validate` do no network, no spawn, no afkd-directory reads,
+        // no filesystem mutation.
 
         // (1) Total coverage: the directory and the manifest must name the SAME
         // set of `.conf` files. A new config slipped in untested, or a renamed /
@@ -2997,7 +3008,7 @@ mod tests {
     #[test]
     fn default_config_template_parses_and_validates() {
         // The embedded `assets/default-config.conf` is the commented template
-        // afkd seeds into ~/.afkd/afkd.conf on first run (ADR-0020 §5). Its
+        // afkd seeds into ~/.config/afkd/afkd.conf on first run (ADR-0020 §5). Its
         // one ACTIVE service is the harmless `welcome` echo; the rest is a
         // commented walkthrough. This guard proves the active config parses AND
         // validates structurally through the SAME load + build_services path the
@@ -3551,26 +3562,29 @@ mod tests {
         );
     }
 
-    /// ADR-0050 §2/§6b: with **no** `runs_dir` directive, [`runs_base`] anchors
-    /// on the afkd `home`'s `.afkd/runs`, so a service resolves to
-    /// `<home>/.afkd/runs/<service>` — the central default, not the service `work_dir`.
-    /// Pure over an explicit `home`, so no env is touched.
+    /// ADR-0050 §2/§6b (ADR-0075): with **no** `runs_dir` directive, [`runs_base`]
+    /// anchors on afkd's **data** directory's `runs`, so a service resolves to
+    /// `<data dir>/runs/<service>` — the central default, not the service `work_dir`,
+    /// and with no dot-directory. Pure over an explicit data dir, so no env is touched.
     #[test]
-    fn runs_base_defaults_to_home_dot_afkd_runs() {
+    fn runs_base_defaults_to_the_data_dir_runs() {
         let config = load_src("service alpha {\n  work_dir \"/srv/shared\"\n  trigger none\n  run { run_cmd \"true\" }\n}\n");
-        let home = std::path::Path::new("/home/u");
-        let base = runs_base(&config, Some(home), &config.services[0].root);
+        let data = std::path::Path::new("/home/u/.local/share/afkd");
+        let base = runs_base(&config, Some(data), &config.services[0].root);
         assert_eq!(
             base.join(&config.services[0].name),
-            std::path::Path::new("/home/u/.afkd/runs/alpha")
+            std::path::Path::new("/home/u/.local/share/afkd/runs/alpha")
         );
     }
 
-    /// With no `runs_dir` **and** no home anchor (an explicit `[PATH]`
-    /// config with `$HOME`/`$AFKD_HOME` unset), [`runs_base`] falls back to the legacy
-    /// `service_root/.afkd/runs` so runs stay functional.
+    /// With no `runs_dir` **and** no anchor at all (an
+    /// explicit `[PATH]` config with `$AFKD_HOME`/`$XDG_DATA_HOME`/`$HOME` unset),
+    /// [`runs_base`] falls back to the project-relative `service_root/.afkd/runs` — the
+    /// per-project namespace, which keeps its dot-directory and does NOT move with
+    /// afkd's own files. The split constants (`PROJECT_RUNS_SUBDIR` vs `RUNS_LEAF`) are
+    /// what stop these two drifting back together.
     #[test]
-    fn runs_base_falls_back_to_service_root_without_home() {
+    fn runs_base_falls_back_to_the_project_namespace_without_an_anchor() {
         let config = load_src("service alpha {\n  work_dir \"/srv/shared\"\n  trigger none\n  run { run_cmd \"true\" }\n}\n");
         let base = runs_base(&config, None, &config.services[0].root);
         assert_eq!(base, std::path::Path::new("/srv/shared/.afkd/runs"));
@@ -3578,10 +3592,10 @@ mod tests {
 
     /// ADR-0050 §2/§6b: a `runs_dir "<path>"` directive relocates **every**
     /// service's run tree wholesale under `<path>` (the value used verbatim, no
-    /// `.afkd/runs` leaf), and two services sharing a `work_dir` get **distinct**
+    /// `runs` leaf), and two services sharing a `work_dir` get **distinct**
     /// `<path>/<service>/` parents — the structural cross-service isolation that keeps
-    /// them from colliding on an identical run name. The explicit base beats the home
-    /// anchor, so the passed `home` is irrelevant.
+    /// them from colliding on an identical run name. The explicit base beats the data
+    /// anchor, so the passed data dir is irrelevant.
     #[test]
     fn runs_dir_relocates_every_service_and_stays_per_service() {
         let config = load_src(
@@ -4839,13 +4853,13 @@ mod tests {
 
     #[test]
     fn skill_prep_resolves_a_bundled_skill_via_the_user_home_root() {
-        // ADR-0017 §5: the user tier `~/.afkd/skills` (root 2) resolves a skill
-        // planted there. Drive the REAL `skill_prep_for` against a temp `$HOME` with
-        // a `trello` tree under `~/.afkd/skills`, so this proves resolution finds an
+        // ADR-0017 §5, ADR-0075: the user tier `~/.config/afkd/skills` (root 2)
+        // resolves a skill planted there. Drive the REAL `skill_prep_for` against a temp
+        // `$HOME` with a `trello` tree under it, so this proves resolution finds an
         // override there (a physical root, shadowing the bundled embed).
         let _guard = ENV_LOCK.lock().expect("env lock");
         let tmp = tempfile::tempdir().expect("tempdir");
-        let user_skill = tmp.path().join(".afkd").join("skills").join("trello");
+        let user_skill = user_skills_in(tmp.path()).join("trello");
         std::fs::create_dir_all(&user_skill).expect("seed user skill dir");
         let src = repo_bundled_skill_dir();
         std::fs::copy(src.join("SKILL.md"), user_skill.join("SKILL.md")).expect("copy SKILL.md");
@@ -4875,15 +4889,15 @@ mod tests {
 
     #[test]
     fn skill_prep_root_2_derives_from_afkd_home_when_set() {
-        // ADR-0020 §9: root 2 (`<home>/.afkd/skills`) follows the `home_dir` anchor,
-        // so when `$AFKD_HOME` is set it is `$AFKD_HOME/.afkd/skills` — the
-        // `$HOME`-less escape hatch reaches an override skill there. Plant the skill
+        // ADR-0075: root 2 (`<config dir>/skills`) follows the config anchor, so when
+        // `$AFKD_HOME` is set — naming afkd's directory ITSELF, flat — it is
+        // `$AFKD_HOME/skills`, with no `.afkd` and no `afkd` leaf. Plant the skill
         // under an `$AFKD_HOME` temp dir, point `$HOME` at a DIFFERENT (unseeded) dir,
         // and prove resolution finds it via the override tier.
         let _guard = ENV_LOCK.lock().expect("env lock");
         let afkd_home = tempfile::tempdir().expect("tempdir");
         let other_home = tempfile::tempdir().expect("tempdir");
-        let user_skill = afkd_home.path().join(".afkd").join("skills").join("trello");
+        let user_skill = afkd_home.path().join(SKILLS_SUBDIR_LEAF).join("trello");
         std::fs::create_dir_all(&user_skill).expect("seed user skill dir");
         let src = repo_bundled_skill_dir();
         std::fs::copy(src.join("SKILL.md"), user_skill.join("SKILL.md")).expect("copy SKILL.md");
@@ -4913,8 +4927,9 @@ mod tests {
     #[test]
     fn skill_prep_precedence_project_root_shadows_user_root() {
         // ADR-0020 §6: precedence is preserved with root 3 gone — a project-local
-        // skill (root 1, `<service root>/.afkd/skills`) of the same name shadows the
-        // user's (root 2, `~/.afkd/skills`). Plant the SAME skill name under both
+        // skill (root 1, `<service root>/.afkd/skills` — ADR-0019's namespace, which
+        // does NOT move) of the same name shadows the user's (root 2,
+        // `~/.config/afkd/skills`). Plant the SAME skill name under both
         // roots and assert `skill_prep_for` resolves it from the PROJECT dir.
         let _guard = ENV_LOCK.lock().expect("env lock");
         let tmp = tempfile::tempdir().expect("tempdir");
@@ -4922,7 +4937,7 @@ mod tests {
         let project = tmp.path().join("project");
 
         // Same skill name under each root, distinguishable by its dir path.
-        let user_skill = home.join(".afkd").join("skills").join("dup").join("skill");
+        let user_skill = user_skills_in(&home).join("dup").join("skill");
         let project_skill = project
             .join(".afkd")
             .join("skills")
@@ -4965,9 +4980,9 @@ mod tests {
         use afkd_engine::skills::SkillSource;
         let _guard = ENV_LOCK.lock().expect("env lock");
         let tmp = tempfile::tempdir().expect("tempdir");
-        bootstrap_into(tmp.path()).expect("bootstrap the temp home");
+        bootstrap_into(&config_dir_in(tmp.path())).expect("bootstrap the temp config dir");
         assert!(
-            !tmp.path().join(".afkd").join("skills").exists(),
+            !user_skills_in(tmp.path()).exists(),
             "the user tier is absent even after a bootstrap"
         );
 
@@ -4994,7 +5009,7 @@ mod tests {
 
     #[test]
     fn skill_prep_precedence_override_shadows_the_embed() {
-        // ADR-0062 amendment: an override in root 2 (`~/.afkd/skills`) always wins over
+        // ADR-0062 amendment: an override in root 2 (`~/.config/afkd/skills`) always wins over
         // the bundled embed. Plant a `trello` skill under the user tier — hand-created,
         // which since ADR-0062 §13 is the only way that tier comes to exist — and
         // assert `skill_prep_for` resolves it from the OVERRIDE (a physical `Root`),
@@ -5002,7 +5017,7 @@ mod tests {
         use afkd_engine::skills::SkillSource;
         let _guard = ENV_LOCK.lock().expect("env lock");
         let tmp = tempfile::tempdir().expect("tempdir");
-        let override_skill = tmp.path().join(".afkd").join("skills").join("trello");
+        let override_skill = user_skills_in(tmp.path()).join("trello");
         std::fs::create_dir_all(&override_skill).expect("seed override skill dir");
         std::fs::write(
             override_skill.join("SKILL.md"),
@@ -5922,14 +5937,15 @@ mod tests {
     #[test]
     fn an_unbundled_skill_in_the_user_root_warns_but_passes_doctor() {
         // A name absent
-        // from the embed but present in `$AFKD_HOME/skills` WARNS in `validate` (which
+        // from the embed but present in the user tier `$AFKD_HOME/skills` (the flat
+        // override, ADR-0075) WARNS in `validate` (which
         // may not stat, so it cannot know better) and PASSES `doctor` (which may, and
         // does). A change that hard-errors in `validate` cannot pass this test. The
         // user-root half also pins hermeticity's second tier: the planted root is
         // reachable and still does not silence the warning.
         let _guard = ENV_LOCK.lock().expect("env lock");
         let home = tempfile::tempdir().expect("tempdir");
-        let planted = home.path().join(".afkd/skills/team/helper");
+        let planted = home.path().join("skills/team/helper");
         std::fs::create_dir_all(&planted).expect("skill dir");
         std::fs::write(planted.join("SKILL.md"), "---\nname: helper\n---\n")
             .expect("write SKILL.md");
@@ -5963,25 +5979,27 @@ mod tests {
 
     #[test]
     fn a_skill_requirement_names_each_distinct_tier_once() {
-        // The two physical roots COINCIDE when a service's `work_dir` IS the afkd home
-        // — both resolve to `<home>/.afkd/skills` — a layout the shipped default config
-        // itself produces. The declared candidates dedupe, so the not-ready reason names
-        // each tier once rather than listing the same path twice; with distinct roots
-        // both are still named, because a reader has to know where to put the skill.
+        // The two physical roots COINCIDE when `$AFKD_HOME` is pointed at a service's
+        // OWN project `.afkd/` directory — the flat override (ADR-0075) landing on
+        // ADR-0019's namespace, so root 1 (`<work_dir>/.afkd/skills`) and root 2
+        // (`<config dir>/skills`) are one path. The declared candidates dedupe, so the
+        // not-ready reason names each tier once rather than listing the same path twice;
+        // with distinct roots both are still named, because a reader has to know where
+        // to put the skill.
         let _guard = ENV_LOCK.lock().expect("env lock");
-        let home = tempfile::tempdir().expect("tempdir");
-        let coincident = unbundled_skill_src(home.path());
+        let work = tempfile::tempdir().expect("tempdir");
+        let afkd_home = work.path().join(".afkd");
+        let coincident = unbundled_skill_src(work.path());
         let elsewhere = tempfile::tempdir().expect("tempdir");
         let distinct = unbundled_skill_src(elsewhere.path());
 
-        let prior = swap_afkd_home(Some(&home.path().display().to_string()), None);
+        let prior = swap_afkd_home(Some(&afkd_home.display().to_string()), None);
         let coincident = skill_findings(&gather_for(&coincident));
         let distinct = skill_findings(&gather_for(&distinct));
         restore_home(prior);
 
-        let manifest = home
-            .path()
-            .join(".afkd/skills/trello/commenting/SKILL.md")
+        let manifest = afkd_home
+            .join("skills/trello/commenting/SKILL.md")
             .display()
             .to_string();
         assert_eq!(
@@ -6389,18 +6407,41 @@ from . import helper
         }
     }
 
-    /// Serialises the `$HOME`-mutating tests below: `std::env::set_var`/`remove_var`
+    /// Serialises the anchor-mutating tests below: `std::env::set_var`/`remove_var`
     /// are process-global, so a test that swaps `HOME` to drive `default_config_path`
     /// must not run concurrently with another doing the same. (Mirrors xtask's
-    /// `ENV_LOCK`; other tests in this binary that read `home_dir` via
+    /// `ENV_LOCK`; other tests in this binary that read the anchors via
     /// `skill_prep_for` do not depend on root 2's contents, so they are unaffected.)
     static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-    /// The saved prior state of BOTH home-anchor vars (ADR-0020 §9), so a test that
+    /// Every variable [`paths::config_dir`] & co. read (ADR-0075). A test that touches
+    /// one must save and clear **all five**, or a developer with `$XDG_STATE_HOME`
+    /// exported gets a different answer than CI does.
+    const ANCHOR_VARS: [&str; 5] = [
+        "AFKD_HOME",
+        "XDG_CONFIG_HOME",
+        "XDG_STATE_HOME",
+        "XDG_DATA_HOME",
+        "HOME",
+    ];
+
+    /// afkd's **config** directory under a temp `$HOME` — `<home>/.config/afkd`
+    /// (ADR-0075). Spelled once here so the fixtures below do not each re-derive the
+    /// layout, and so a family move is one edit rather than thirty.
+    fn config_dir_in(home: &Path) -> PathBuf {
+        home.join(".config").join("afkd")
+    }
+
+    /// The user skills tier (search root 2) under a temp `$HOME` —
+    /// `<home>/.config/afkd/skills` (ADR-0017 §5, ADR-0075).
+    fn user_skills_in(home: &Path) -> PathBuf {
+        config_dir_in(home).join(SKILLS_SUBDIR_LEAF)
+    }
+
+    /// The saved prior state of ALL FIVE anchor vars (ADR-0075), so a test that
     /// mutates them under `ENV_LOCK` can restore the global env exactly afterwards.
     struct HomeEnv {
-        afkd_home: Option<std::ffi::OsString>,
-        home: Option<std::ffi::OsString>,
+        prior: Vec<(&'static str, Option<std::ffi::OsString>)>,
     }
 
     /// Set one env var to `val` (or remove it when `None`).
@@ -6411,160 +6452,408 @@ from . import helper
         }
     }
 
-    /// Point `$HOME` at `val` (or remove it when `None`) AND **always remove**
-    /// `$AFKD_HOME`, so a stray override in the developer's environment cannot
-    /// perturb a `$HOME`-based assertion. Returns the prior state of both vars for
-    /// [`restore_home`]. (For the override case use [`swap_afkd_home`].)
-    fn swap_home(val: Option<&str>) -> HomeEnv {
+    /// Save all five anchors, **clear** all five, then apply `set` — so every test
+    /// below starts from a known-empty environment rather than the developer's. Returns
+    /// the prior state for [`restore_home`].
+    fn swap_anchors(set: &[(&str, &str)]) -> HomeEnv {
         let prior = HomeEnv {
-            afkd_home: std::env::var_os("AFKD_HOME"),
-            home: std::env::var_os("HOME"),
+            prior: ANCHOR_VARS
+                .iter()
+                .map(|var| (*var, std::env::var_os(var)))
+                .collect(),
         };
-        set_or_remove("AFKD_HOME", None);
-        set_or_remove("HOME", val);
+        for var in ANCHOR_VARS {
+            set_or_remove(var, None);
+        }
+        for (var, val) in set {
+            set_or_remove(var, Some(val));
+        }
         prior
     }
 
-    /// Set `$AFKD_HOME` to `afkd` and `$HOME` to `home` (each removed when
-    /// `None`), returning the prior state of both for [`restore_home`]. Used by the
-    /// precedence tests that exercise the override winning over (or falling back to)
-    /// `$HOME`.
+    /// Point `$HOME` at `val` (or leave it unset when `None`) with every other anchor
+    /// cleared, so a stray `$AFKD_HOME`/`$XDG_*` in the developer's environment cannot
+    /// perturb a `$HOME`-based assertion. (For the override case use
+    /// [`swap_afkd_home`].)
+    fn swap_home(val: Option<&str>) -> HomeEnv {
+        swap_anchors(&val.map(|v| ("HOME", v)).into_iter().collect::<Vec<_>>())
+    }
+
+    /// Set `$AFKD_HOME` to `afkd` and `$HOME` to `home` (each left unset when `None`),
+    /// every other anchor cleared. Used by the precedence tests that exercise the
+    /// override winning over (or falling back to) `$HOME`.
     fn swap_afkd_home(afkd: Option<&str>, home: Option<&str>) -> HomeEnv {
-        let prior = HomeEnv {
-            afkd_home: std::env::var_os("AFKD_HOME"),
-            home: std::env::var_os("HOME"),
-        };
-        set_or_remove("AFKD_HOME", afkd);
-        set_or_remove("HOME", home);
-        prior
+        let set: Vec<(&str, &str)> = afkd
+            .map(|v| ("AFKD_HOME", v))
+            .into_iter()
+            .chain(home.map(|v| ("HOME", v)))
+            .collect();
+        swap_anchors(&set)
     }
 
     fn restore_home(prior: HomeEnv) {
-        match prior.afkd_home {
-            Some(v) => unsafe { std::env::set_var("AFKD_HOME", v) },
-            None => unsafe { std::env::remove_var("AFKD_HOME") },
-        }
-        match prior.home {
-            Some(v) => unsafe { std::env::set_var("HOME", v) },
-            None => unsafe { std::env::remove_var("HOME") },
+        for (var, val) in prior.prior {
+            match val {
+                Some(v) => unsafe { std::env::set_var(var, v) },
+                None => unsafe { std::env::remove_var(var) },
+            }
         }
     }
 
-    // --- ADR-0020 §9: the `home_dir()` anchor precedence (AFKD_HOME > HOME) ----
+    // --- ADR-0075: the three per-family anchors and their four-step precedence --
+
+    /// All three of afkd's directories at once, for the tests below: a family that
+    /// wrongly falls through to another anchor shows up as a *changed sibling*, not
+    /// just a wrong self, which is what keeps these assertions non-vacuous.
+    fn all_families() -> (Option<PathBuf>, Option<PathBuf>, Option<PathBuf>) {
+        (paths::config_dir(), paths::state_dir(), paths::data_dir())
+    }
 
     #[test]
-    fn home_dir_afkd_home_wins_over_home() {
-        // ADR-0020 §9: `$AFKD_HOME` is the explicit override and wins when both are
-        // set, so a `$HOME`-less deploy (or one that just wants a different home) can
-        // name its own anchor.
+    fn families_default_to_the_xdg_home_relative_dirs() {
+        // ADR-0075 step 3: with only `$HOME` set, each family takes the XDG spec's own
+        // default with afkd's leaf appended — and no `.afkd` anywhere.
         let _guard = ENV_LOCK.lock().expect("env lock");
-        let prior = swap_afkd_home(Some("/var/lib/afkd"), Some("/home/tester"));
-        let got = home_dir();
+        let prior = swap_home(Some("/home/tester"));
+        let (config, state, data) = all_families();
         restore_home(prior);
-        assert_eq!(got, Some(PathBuf::from("/var/lib/afkd")));
+        assert_eq!(config, Some(PathBuf::from("/home/tester/.config/afkd")));
+        assert_eq!(state, Some(PathBuf::from("/home/tester/.local/state/afkd")));
+        assert_eq!(data, Some(PathBuf::from("/home/tester/.local/share/afkd")));
     }
 
     #[test]
-    fn home_dir_falls_back_to_home_when_afkd_home_empty() {
-        // ADR-0020 §9: an empty/whitespace-only `$AFKD_HOME` counts as UNSET, so the
-        // anchor falls back to `$HOME` (the override does not shadow with a blank).
+    fn afkd_home_collapses_all_three_families_verbatim() {
+        // ADR-0075 step 1: `$AFKD_HOME` names afkd's directory ITSELF, so all
+        // three families collapse into it — used verbatim, with no `afkd` leaf and no
+        // nested dot-directory. This is the flat shape the packaged unit and the
+        // parallel e2e suite rely on.
+        let _guard = ENV_LOCK.lock().expect("env lock");
+        let prior = swap_afkd_home(Some("/srv/x"), None);
+        let (config, state, data) = all_families();
+        restore_home(prior);
+        assert_eq!(config, Some(PathBuf::from("/srv/x")));
+        assert_eq!(state, Some(PathBuf::from("/srv/x")));
+        assert_eq!(data, Some(PathBuf::from("/srv/x")));
+    }
+
+    #[test]
+    fn afkd_home_wins_over_xdg_and_home() {
+        // ADR-0075 step 1: with all five vars set, `$AFKD_HOME` wins outright —
+        // over each family's own `$XDG_*_HOME` as well as over `$HOME`.
+        let _guard = ENV_LOCK.lock().expect("env lock");
+        let prior = swap_anchors(&[
+            ("AFKD_HOME", "/srv/x"),
+            ("XDG_CONFIG_HOME", "/xdg/c"),
+            ("XDG_STATE_HOME", "/xdg/s"),
+            ("XDG_DATA_HOME", "/xdg/d"),
+            ("HOME", "/home/tester"),
+        ]);
+        let (config, state, data) = all_families();
+        restore_home(prior);
+        assert_eq!(config, Some(PathBuf::from("/srv/x")));
+        assert_eq!(state, Some(PathBuf::from("/srv/x")));
+        assert_eq!(data, Some(PathBuf::from("/srv/x")));
+    }
+
+    #[test]
+    fn afkd_home_relative_counts_as_unset() {
+        // ADR-0075 step 1: the override must be ABSOLUTE. A relative value is no anchor
+        // — it falls through to `$HOME` rather than minting a tree in the CWD (the same
+        // defensive rule the blank check applies, and what the XDG vars require).
+        let _guard = ENV_LOCK.lock().expect("env lock");
+        let prior = swap_afkd_home(Some("relative/afkd"), Some("/home/tester"));
+        let (config, state, data) = all_families();
+        restore_home(prior);
+        assert_eq!(config, Some(PathBuf::from("/home/tester/.config/afkd")));
+        assert_eq!(state, Some(PathBuf::from("/home/tester/.local/state/afkd")));
+        assert_eq!(data, Some(PathBuf::from("/home/tester/.local/share/afkd")));
+    }
+
+    #[test]
+    fn afkd_home_blank_falls_back_to_home() {
+        // ADR-0075: an empty/whitespace-only `$AFKD_HOME` counts as UNSET, so the
+        // anchor falls back (the override does not shadow with a blank).
         let _guard = ENV_LOCK.lock().expect("env lock");
         let prior = swap_afkd_home(Some("   "), Some("/home/tester"));
-        let got = home_dir();
+        let (config, _, _) = all_families();
         restore_home(prior);
-        assert_eq!(got, Some(PathBuf::from("/home/tester")));
+        assert_eq!(config, Some(PathBuf::from("/home/tester/.config/afkd")));
     }
 
     #[test]
-    fn home_dir_is_none_when_home_empty_and_no_afkd_home() {
-        // ADR-0020 §9: an empty/whitespace-only `$HOME` with no `$AFKD_HOME` is no
-        // anchor at all — `None`, NOT a relative `.afkd/` dropped into the CWD (the
-        // known empty-`$HOME` bug this slice also fixes).
+    fn xdg_config_home_relocates_only_the_config_family() {
+        // ADR-0075 step 2: each `$XDG_*_HOME` moves ITS OWN family (appending the
+        // `afkd` leaf) and leaves the other two `$HOME`-derived. Asserting the siblings
+        // did NOT move is what would catch a resolver reading one var for all three.
+        let _guard = ENV_LOCK.lock().expect("env lock");
+        let prior = swap_anchors(&[("XDG_CONFIG_HOME", "/xdg/c"), ("HOME", "/home/tester")]);
+        let (config, state, data) = all_families();
+        restore_home(prior);
+        assert_eq!(config, Some(PathBuf::from("/xdg/c/afkd")));
+        assert_eq!(state, Some(PathBuf::from("/home/tester/.local/state/afkd")));
+        assert_eq!(data, Some(PathBuf::from("/home/tester/.local/share/afkd")));
+    }
+
+    #[test]
+    fn xdg_state_home_relocates_only_the_state_family() {
+        let _guard = ENV_LOCK.lock().expect("env lock");
+        let prior = swap_anchors(&[("XDG_STATE_HOME", "/xdg/s"), ("HOME", "/home/tester")]);
+        let (config, state, data) = all_families();
+        restore_home(prior);
+        assert_eq!(config, Some(PathBuf::from("/home/tester/.config/afkd")));
+        assert_eq!(state, Some(PathBuf::from("/xdg/s/afkd")));
+        assert_eq!(data, Some(PathBuf::from("/home/tester/.local/share/afkd")));
+    }
+
+    #[test]
+    fn xdg_data_home_relocates_only_the_data_family() {
+        let _guard = ENV_LOCK.lock().expect("env lock");
+        let prior = swap_anchors(&[("XDG_DATA_HOME", "/xdg/d"), ("HOME", "/home/tester")]);
+        let (config, state, data) = all_families();
+        restore_home(prior);
+        assert_eq!(config, Some(PathBuf::from("/home/tester/.config/afkd")));
+        assert_eq!(state, Some(PathBuf::from("/home/tester/.local/state/afkd")));
+        assert_eq!(data, Some(PathBuf::from("/xdg/d/afkd")));
+    }
+
+    #[test]
+    fn xdg_var_relative_counts_as_unset() {
+        // ADR-0075 step 2: the XDG spec requires an absolute value; a relative one
+        // is ignored exactly as an unset one is, so the family falls back to `$HOME`.
+        let _guard = ENV_LOCK.lock().expect("env lock");
+        let prior = swap_anchors(&[("XDG_STATE_HOME", "xdg/s"), ("HOME", "/home/tester")]);
+        let (_, state, _) = all_families();
+        restore_home(prior);
+        assert_eq!(state, Some(PathBuf::from("/home/tester/.local/state/afkd")));
+    }
+
+    #[test]
+    fn xdg_var_blank_counts_as_unset() {
+        // ADR-0075: blank is unset, for the XDG vars exactly as for the other two.
+        let _guard = ENV_LOCK.lock().expect("env lock");
+        let prior = swap_anchors(&[("XDG_DATA_HOME", "  \t "), ("HOME", "/home/tester")]);
+        let (_, _, data) = all_families();
+        restore_home(prior);
+        assert_eq!(data, Some(PathBuf::from("/home/tester/.local/share/afkd")));
+    }
+
+    #[test]
+    fn every_family_is_none_when_home_is_blank_and_nothing_else_is_set() {
+        // ADR-0075 step 4: an empty/whitespace-only `$HOME` with no other anchor is no
+        // anchor at all — `None`, NOT a relative tree dropped into the CWD.
         let _guard = ENV_LOCK.lock().expect("env lock");
         let prior = swap_afkd_home(None, Some(""));
-        let got = home_dir();
+        let got = all_families();
         restore_home(prior);
-        assert_eq!(got, None);
+        assert_eq!(got, (None, None, None));
     }
 
     #[test]
-    fn home_dir_is_none_when_both_unset() {
-        // ADR-0020 §9: neither anchor set ⇒ no home ⇒ `None` (the fatal case the
-        // bootstrap/default-config turn into a structured `HomeUnset`).
+    fn every_family_is_none_when_no_anchor_is_set() {
+        // ADR-0075 step 4: nothing set ⇒ no directory ⇒ `None` for all three (the fatal
+        // case the bootstrap/default-config/lock turn into a structured `HomeUnset`).
         let _guard = ENV_LOCK.lock().expect("env lock");
-        let prior = swap_afkd_home(None, None);
-        let got = home_dir();
+        let prior = swap_anchors(&[]);
+        let got = all_families();
         restore_home(prior);
-        assert_eq!(got, None);
+        assert_eq!(got, (None, None, None));
     }
 
     #[test]
-    fn default_config_path_is_home_dot_afkd_afkd_conf() {
-        // ADR-0020 §2: with `$HOME` set (and no override), the default resolves to the
-        // absolute `$HOME/.afkd/afkd.conf` — built from the shared `.afkd`/filename
-        // constants, so the spelling is asserted end-to-end here. `swap_home` also
-        // clears any stray `$AFKD_HOME` so the developer's env cannot perturb it.
+    fn default_config_path_is_the_config_dir_afkd_conf() {
+        // ADR-0075: with `$HOME` set (and nothing else), the default resolves to the
+        // absolute `$HOME/.config/afkd/afkd.conf` — the config family, `afkd.conf`
+        // keeping its stem. `swap_home` clears the other four so the developer's env
+        // cannot perturb it.
         let _guard = ENV_LOCK.lock().expect("env lock");
         let prior = swap_home(Some("/home/tester"));
         let got = default_config_path().expect("HOME set ⇒ a default path");
         restore_home(prior);
-        assert_eq!(got, PathBuf::from("/home/tester/.afkd/afkd.conf"));
+        assert_eq!(got, PathBuf::from("/home/tester/.config/afkd/afkd.conf"));
+    }
+
+    #[test]
+    fn default_config_path_uses_xdg_config_home_when_set() {
+        // ADR-0075 step 2: `$XDG_CONFIG_HOME` relocates the main config, leaf included.
+        let _guard = ENV_LOCK.lock().expect("env lock");
+        let prior = swap_anchors(&[("XDG_CONFIG_HOME", "/xdg/c"), ("HOME", "/home/tester")]);
+        let got = default_config_path().expect("XDG_CONFIG_HOME set ⇒ a default path");
+        restore_home(prior);
+        assert_eq!(got, PathBuf::from("/xdg/c/afkd/afkd.conf"));
     }
 
     #[test]
     fn default_config_path_uses_afkd_home_when_set() {
-        // ADR-0020 §9: when `$AFKD_HOME` is set it anchors the default config —
-        // `$AFKD_HOME/.afkd/afkd.conf` — overriding `$HOME` entirely.
+        // ADR-0075 step 1: `$AFKD_HOME` anchors the default config **verbatim** —
+        // `$AFKD_HOME/afkd.conf`, no `.afkd` and no `afkd` leaf — overriding `$HOME`.
         let _guard = ENV_LOCK.lock().expect("env lock");
         let prior = swap_afkd_home(Some("/var/lib/afkd"), Some("/home/tester"));
         let got = default_config_path().expect("AFKD_HOME set ⇒ a default path");
         restore_home(prior);
-        assert_eq!(got, PathBuf::from("/var/lib/afkd/.afkd/afkd.conf"));
+        assert_eq!(got, PathBuf::from("/var/lib/afkd/afkd.conf"));
     }
 
     #[test]
-    fn default_config_path_errors_when_home_is_unset() {
-        // ADR-0020 §2/§7: `$HOME` unset ⇒ no home to anchor the default ⇒ the
-        // app-owned, structured `DefaultConfigPathError::HomeUnset` fault (which the CLI
-        // renders through the config banner ⇒ exit 1), never a silent relative
+    fn every_state_file_resolves_under_the_state_dir() {
+        // ADR-0059/0065/0067, ADR-0075: all six per-daemon state leaves resolve under
+        // afkd's **state** directory and nowhere else. Two of them (`claims.json`,
+        // `codex-sessions.json`) are only materialised by a real forge claim / codex
+        // conversation, so this is where their *placement* is pinned — the e2e suite
+        // observes the four that always land.
+        let _guard = ENV_LOCK.lock().expect("env lock");
+        let prior = swap_home(Some("/home/tester"));
+        let resolved = vec![
+            ("lock", acquire_state_leaf(paths::RUN_LOCK_FILENAME)),
+            ("status.json", status_file_path().ok()),
+            ("claims.json", claim_journal_path().ok()),
+            ("codex-sessions.json", codex_sessions_path().ok()),
+            ("sock", socket_path().ok()),
+            ("daemon.log", acquire_state_leaf(paths::DAEMON_LOG_FILENAME)),
+        ];
+        restore_home(prior);
+        for (leaf, path) in resolved {
+            assert_eq!(
+                path,
+                Some(PathBuf::from("/home/tester/.local/state/afkd").join(leaf)),
+                "`{leaf}` must resolve under the state directory"
+            );
+        }
+    }
+
+    /// The state-dir path of a leaf whose resolver is not a standalone `pub fn` (the run
+    /// lock's and the daemon log's are joined at their use site), so the test above can
+    /// assert all six through one shape.
+    fn acquire_state_leaf(leaf: &str) -> Option<PathBuf> {
+        Some(paths::state_dir()?.join(leaf))
+    }
+
+    #[test]
+    fn default_config_path_errors_when_no_anchor_is_set() {
+        // ADR-0020 §2/§7, ADR-0075 step 4: no anchor ⇒ nothing to anchor the default ⇒
+        // the app-owned, structured `DefaultConfigPathError::HomeUnset` fault (which the
+        // CLI renders through the config banner ⇒ exit 1), never a silent relative
         // fall-back. The fault lives here in the app, not the `$HOME`-blind config core.
         let _guard = ENV_LOCK.lock().expect("env lock");
         let prior = swap_home(None);
-        let err = default_config_path().expect_err("HOME unset ⇒ an error");
+        let err = default_config_path().expect_err("no anchor ⇒ an error");
         restore_home(prior);
-        assert!(matches!(err, DefaultConfigPathError::HomeUnset), "{err:?}");
-        // The message names BOTH home-anchor vars (ADR-0020 §9) so the operator knows
-        // what to set, and the path literal is built from the shared `.afkd`/filename
-        // constants.
+        assert!(
+            matches!(
+                err,
+                DefaultConfigPathError::HomeUnset {
+                    family: Family::Config
+                }
+            ),
+            "{err:?}"
+        );
+        // The message names all three anchors for that family (ADR-0075) so the operator
+        // knows what to set, and names the directory that could not be resolved.
         let message = err.to_string();
         assert!(message.contains("$AFKD_HOME"), "{message}");
+        assert!(message.contains("$XDG_CONFIG_HOME"), "{message}");
         assert!(message.contains("$HOME"), "{message}");
         assert!(
-            message.contains(".afkd/afkd.conf"),
-            "the default-path literal, built from AFKD_HOME_SUBDIR/CONFIG_FILENAME: {message}"
+            message.contains("afkd's config directory (~/.config/afkd)"),
+            "names the directory it failed to resolve: {message}"
         );
+    }
+
+    #[test]
+    fn every_home_unset_fault_names_its_directory_and_afkd_home_as_afkds_own() {
+        // All five `HomeUnset` faults render the SAME opening — the
+        // three anchors for their family, `$AFKD_HOME` described as afkd's own
+        // directory (never as a `$HOME` replacement), and the directory that could not
+        // be resolved — plus their own one-clause tail. Asserted on the rendered
+        // message, since that is what the operator reads on the config banner.
+        let rendered: Vec<(&str, String, &str, &str)> = vec![
+            (
+                "default config",
+                DefaultConfigPathError::HomeUnset {
+                    family: Family::Config,
+                }
+                .to_string(),
+                "$XDG_CONFIG_HOME",
+                "afkd's config directory (~/.config/afkd)",
+            ),
+            (
+                "bootstrap",
+                BootstrapError::HomeUnset.to_string(),
+                "$XDG_CONFIG_HOME",
+                "afkd's config directory (~/.config/afkd)",
+            ),
+            (
+                "unpack-skills",
+                UnpackSkillsError::HomeUnset.to_string(),
+                "$XDG_CONFIG_HOME",
+                "afkd's config directory (~/.config/afkd)",
+            ),
+            (
+                "instance lock",
+                InstanceLockError::HomeUnset.to_string(),
+                "$XDG_STATE_HOME",
+                "afkd's state directory (~/.local/state/afkd)",
+            ),
+            (
+                "trace",
+                TraceReadError::HomeUnset.to_string(),
+                "$XDG_DATA_HOME",
+                "afkd's data directory (~/.local/share/afkd)",
+            ),
+        ];
+        for (what, message, xdg_var, directory) in rendered {
+            assert!(
+                message.contains("$AFKD_HOME (afkd's own directory)"),
+                "{what}: $AFKD_HOME must read as afkd's OWN directory, not a $HOME \
+                 replacement: {message}"
+            );
+            assert!(message.contains(xdg_var), "{what}: {message}");
+            assert!(message.contains("$HOME"), "{what}: {message}");
+            assert!(
+                message.contains(directory),
+                "{what}: names the directory it failed to resolve: {message}"
+            );
+            // No trace of the retired dotfolder survives in an operator-facing
+            // message (ADR-0075).
+            assert!(!message.contains(".afkd"), "{what}: {message}");
+        }
+        // Each still says what afkd was about to do, so the five are distinguishable.
+        assert!(BootstrapError::HomeUnset
+            .to_string()
+            .ends_with(" to seed it"));
+        assert!(InstanceLockError::HomeUnset
+            .to_string()
+            .ends_with(" to lock"));
+        assert!(UnpackSkillsError::HomeUnset
+            .to_string()
+            .ends_with(" to unpack the bundled skills into its skills/"));
+        assert!(TraceReadError::HomeUnset
+            .to_string()
+            .contains(" to resolve a run under its runs/"));
     }
 
     // --- ADR-0020 §3/§4: the first-run bootstrap --------------------------------
 
     use std::os::unix::fs::PermissionsExt;
 
-    /// The seeded `.afkd` paths beneath a bootstrapped home, for assertions
-    /// (ADR-0062 amendment: the config — the persistent `skills_system` reconcile
-    /// tier is retired, and the user `skills/` tier is not created either, §13).
+    /// The seeded paths beneath a bootstrapped temp `$HOME`, for assertions
+    /// (ADR-0062 amendment, ADR-0075: the config — the persistent `skills_system`
+    /// reconcile tier is retired, and the user `skills/` tier is not created either,
+    /// §13). All three hang off the **config** family; nothing here touches the state
+    /// or data directories, which the bootstrap must not create.
     struct AfkdPaths {
-        afkd: PathBuf,
-        /// The user tier `~/.afkd/skills` — never created by the bootstrap.
+        config_dir: PathBuf,
+        /// The user tier `~/.config/afkd/skills` — never created by the bootstrap.
         skills: PathBuf,
         config: PathBuf,
     }
 
     fn afkd_paths(home: &Path) -> AfkdPaths {
-        let afkd = home.join(".afkd");
-        let skills = afkd.join("skills");
-        let config = afkd.join("afkd.conf");
+        let config_dir = config_dir_in(home);
+        let skills = config_dir.join(SKILLS_SUBDIR_LEAF);
+        let config = config_dir.join("afkd.conf");
         AfkdPaths {
-            afkd,
+            config_dir,
             skills,
             config,
         }
@@ -6572,24 +6861,32 @@ from . import helper
 
     #[test]
     fn bootstrap_into_fresh_home_seeds_config_and_no_skills_tier() {
-        // ADR-0062 §13: a fresh home gets the `.afkd` tree and the embedded config
-        // template — but NOT the user `skills/` tier (a permanently-empty dir until
-        // something puts content there), and no `skills_system` tier or marker (that
-        // reconcile apparatus is retired; bundled skills come from the binary).
+        // ADR-0062 §13, ADR-0075: a fresh home gets the config directory and the
+        // embedded config template — but NOT the user `skills/` tier (a
+        // permanently-empty dir until something puts content there), no `skills_system`
+        // tier or marker (that reconcile apparatus is retired; bundled skills come from
+        // the binary), and no state/data directories (their own writers make those).
         let home = tempfile::TempDir::new().expect("tempdir");
-        bootstrap_into(home.path()).expect("fresh bootstrap succeeds");
-
         let p = afkd_paths(home.path());
-        assert!(p.afkd.is_dir(), "the ~/.afkd/ tree exists");
+        bootstrap_into(&p.config_dir).expect("fresh bootstrap succeeds");
+
+        assert!(p.config_dir.is_dir(), "the ~/.config/afkd/ tree exists");
         assert!(
             !p.skills.exists(),
-            "the ~/.afkd/skills/ tier is not created by the bootstrap"
+            "the ~/.config/afkd/skills/ tier is not created by the bootstrap"
         );
         // No system tier is created any more.
         assert!(
-            !p.afkd.join("skills_system").exists(),
+            !p.config_dir.join("skills_system").exists(),
             "the retired skills_system tier is not created"
         );
+        // Nor either of the other two families — the bootstrap seeds config only.
+        for other in [".local/state/afkd", ".local/share/afkd", ".afkd"] {
+            assert!(
+                !home.path().join(other).exists(),
+                "the bootstrap creates only the config family, not {other}"
+            );
+        }
 
         // The seeded config is the embedded template, and it parses + validates
         // (the same structural pass `validate` makes).
@@ -6608,12 +6905,12 @@ from . import helper
         // the config is untouched and the `skills/` tier stays absent (it is never
         // created, let alone seeded).
         let home = tempfile::TempDir::new().expect("tempdir");
-        bootstrap_into(home.path()).expect("first bootstrap");
-
         let p = afkd_paths(home.path());
+        bootstrap_into(&p.config_dir).expect("first bootstrap");
+
         let config_before = std::fs::read_to_string(&p.config).expect("read config");
 
-        bootstrap_into(home.path()).expect("second bootstrap is a no-op");
+        bootstrap_into(&p.config_dir).expect("second bootstrap is a no-op");
 
         assert!(p.config.is_file());
         assert_eq!(
@@ -6629,18 +6926,18 @@ from . import helper
 
     #[test]
     fn bootstrap_does_not_recreate_a_deleted_skills_tier() {
-        // ADR-0062 §13: the user's `rm -rf ~/.afkd/skills` sticks. Bootstrap, plant a
-        // tier the way `afkd unpack-skills`/the user would, delete it, bootstrap
+        // ADR-0062 §13: the user's `rm -rf ~/.config/afkd/skills` sticks. Bootstrap,
+        // plant a tier the way `afkd unpack-skills`/the user would, delete it, bootstrap
         // again — it stays gone (and the config is still there, proving the second
         // bootstrap really ran rather than the assertion passing vacuously).
         let home = tempfile::TempDir::new().expect("tempdir");
-        bootstrap_into(home.path()).expect("first bootstrap");
-
         let p = afkd_paths(home.path());
+        bootstrap_into(&p.config_dir).expect("first bootstrap");
+
         std::fs::create_dir_all(p.skills.join("mine")).expect("plant a tier");
         std::fs::remove_dir_all(&p.skills).expect("the user deletes the tier");
 
-        bootstrap_into(home.path()).expect("second bootstrap");
+        bootstrap_into(&p.config_dir).expect("second bootstrap");
         assert!(
             !p.skills.exists(),
             "a deleted skills tier is not silently recreated"
@@ -6654,11 +6951,11 @@ from . import helper
         // untouched (never clobbered on start).
         let home = tempfile::TempDir::new().expect("tempdir");
         let p = afkd_paths(home.path());
-        std::fs::create_dir_all(&p.afkd).expect("mk .afkd");
+        std::fs::create_dir_all(&p.config_dir).expect("mk the config dir");
         let sentinel = "# my own edited config\n";
         std::fs::write(&p.config, sentinel).expect("pre-write config");
 
-        bootstrap_into(home.path()).expect("bootstrap over an existing config");
+        bootstrap_into(&p.config_dir).expect("bootstrap over an existing config");
         assert_eq!(
             std::fs::read_to_string(&p.config).expect("read config"),
             sentinel,
@@ -6669,7 +6966,7 @@ from . import helper
     #[test]
     fn bootstrap_never_writes_the_user_skills_tier() {
         // ADR-0062 §3: bootstrap never seeds or overwrites the override tier
-        // (`~/.afkd/skills`) — a hand-made tier is now the only way it comes to exist
+        // (`~/.config/afkd/skills`) — a hand-made tier is now the only way it comes to exist
         // (§13). A user file planted there is byte-identical afterwards, and bootstrap
         // adds nothing else under it (only the planted dir).
         let home = tempfile::TempDir::new().expect("tempdir");
@@ -6679,7 +6976,7 @@ from . import helper
         let sentinel = mine.join("SKILL.md");
         std::fs::write(&sentinel, "do not touch").expect("pre-write sentinel");
 
-        bootstrap_into(home.path()).expect("bootstrap over an existing user skill dir");
+        bootstrap_into(&p.config_dir).expect("bootstrap over an existing user skill dir");
         assert!(sentinel.is_file(), "the user's file survives");
         assert_eq!(
             std::fs::read_to_string(&sentinel).expect("read sentinel"),
@@ -6701,17 +6998,19 @@ from . import helper
     #[test]
     fn bootstrap_io_failure_surfaces_the_offending_path() {
         // ADR-0020 §3: a genuine I/O failure aborts with a structured `BootstrapError`
-        // carrying the path. Here the home's `.afkd` slot is blocked by a *file*, so
-        // `create_dir_all(<home>/.afkd)` fails with a path-bearing error.
+        // carrying the path. Here the config dir's slot is blocked by a *file*, so
+        // `create_dir_all(<config dir>)` fails with a path-bearing error.
         let home = tempfile::TempDir::new().expect("tempdir");
-        std::fs::write(home.path().join(".afkd"), "i am a file, not a dir")
-            .expect("block .afkd with a file");
+        let p = afkd_paths(home.path());
+        std::fs::create_dir_all(home.path().join(".config")).expect("mk ~/.config");
+        std::fs::write(&p.config_dir, "i am a file, not a dir")
+            .expect("block the config dir with a file");
 
-        let err = bootstrap_into(home.path()).expect_err("bootstrap must fail");
+        let err = bootstrap_into(&p.config_dir).expect_err("bootstrap must fail");
         match err {
             BootstrapError::Io { path, .. } => {
                 assert!(
-                    path.starts_with(home.path().join(".afkd")),
+                    path.starts_with(&p.config_dir),
                     "the error names the offending path: {}",
                     path.display()
                 );
@@ -6725,33 +7024,35 @@ from . import helper
         // The `Io` variant's Display carries the offending path so the operator sees
         // exactly what could not be written.
         let err = BootstrapError::Io {
-            path: PathBuf::from("/some/where/.afkd"),
+            path: PathBuf::from("/some/where/.config/afkd"),
             source: std::io::Error::other("boom"),
         };
         let message = err.to_string();
-        assert!(message.contains("/some/where/.afkd"), "{message}");
+        assert!(message.contains("/some/where/.config/afkd"), "{message}");
         assert!(message.contains("boom"), "{message}");
     }
 
     #[test]
-    fn bootstrap_home_errors_when_home_is_unset() {
-        // ADR-0020 §2/§3: the public wrapper resolves the real `$HOME`; unset ⇒ the
-        // structured `BootstrapError::HomeUnset` (rendered through the config banner).
+    fn bootstrap_home_errors_when_no_anchor_is_set() {
+        // ADR-0020 §2/§3, ADR-0075: the public wrapper resolves the real config dir; no
+        // anchor ⇒ the structured `BootstrapError::HomeUnset` (rendered through the
+        // config banner).
         let _guard = ENV_LOCK.lock().expect("env lock");
         let prior = swap_home(None);
-        let err = bootstrap_home().expect_err("HOME unset ⇒ an error");
+        let err = bootstrap_home().expect_err("no anchor ⇒ an error");
         restore_home(prior);
         assert!(matches!(err, BootstrapError::HomeUnset), "{err:?}");
         let message = err.to_string();
         assert!(message.contains("$AFKD_HOME"), "{message}");
+        assert!(message.contains("$XDG_CONFIG_HOME"), "{message}");
         assert!(message.contains("$HOME"), "{message}");
     }
 
     #[test]
     fn bootstrap_home_wrapper_seeds_the_real_home() {
-        // ADR-0020 §3: the thin wrapper resolves `$HOME` and delegates to
-        // `bootstrap_into` — pointed at a temp `$HOME` it seeds the config there,
-        // proving the real-`$HOME` shim is wired (never the developer's home).
+        // ADR-0020 §3, ADR-0075: the thin wrapper resolves `$HOME` and delegates to
+        // `bootstrap_into` — pointed at a temp `$HOME` it seeds `~/.config/afkd/afkd.conf`
+        // there, proving the real-`$HOME` shim is wired (never the developer's home).
         let _guard = ENV_LOCK.lock().expect("env lock");
         let home = tempfile::TempDir::new().expect("tempdir");
         let prior = swap_home(home.path().to_str());
@@ -6759,34 +7060,38 @@ from . import helper
         restore_home(prior);
         result.expect("bootstrap_home seeds the (temp) real home");
         assert!(
-            home.path().join(".afkd").join("afkd.conf").is_file(),
-            "the wrapper seeded the temp $HOME"
+            config_dir_in(home.path()).join("afkd.conf").is_file(),
+            "the wrapper seeded the temp $HOME's config dir"
+        );
+        assert!(
+            !home.path().join(".afkd").exists(),
+            "no dotfolder is created anywhere"
         );
     }
 
     #[test]
     fn bootstrap_home_seeds_the_afkd_home_override() {
-        // ADR-0020 §9: the wrapper resolves through `home_dir`, so `$AFKD_HOME`
-        // (winning over `$HOME`) is the seeded home — the `$HOME`-less escape hatch.
-        // Point `$AFKD_HOME` at one temp dir and `$HOME` at a DIFFERENT one, then
-        // prove ONLY the override is seeded.
+        // ADR-0075: the wrapper resolves through `config_dir`, so `$AFKD_HOME` (winning
+        // over `$HOME`) is the seeded directory — flat, with no leaf. Point `$AFKD_HOME`
+        // at one temp dir and `$HOME` at a DIFFERENT one, then prove ONLY the override
+        // is seeded.
         let _guard = ENV_LOCK.lock().expect("env lock");
         let override_home = tempfile::TempDir::new().expect("tempdir");
         let other_home = tempfile::TempDir::new().expect("tempdir");
         let prior = swap_afkd_home(override_home.path().to_str(), other_home.path().to_str());
         let result = bootstrap_home();
         restore_home(prior);
-        result.expect("bootstrap_home seeds the AFKD_HOME-resolved home");
+        result.expect("bootstrap_home seeds the AFKD_HOME-resolved directory");
         assert!(
-            override_home
-                .path()
-                .join(".afkd")
-                .join("afkd.conf")
-                .is_file(),
-            "the override home ($AFKD_HOME) was seeded"
+            override_home.path().join("afkd.conf").is_file(),
+            "the override directory ($AFKD_HOME) was seeded, flat"
         );
         assert!(
-            !other_home.path().join(".afkd").exists(),
+            !override_home.path().join(".afkd").exists(),
+            "no dot-directory is nested inside $AFKD_HOME"
+        );
+        assert!(
+            !config_dir_in(other_home.path()).exists(),
             "$HOME was NOT seeded when the override wins"
         );
     }
@@ -6795,7 +7100,7 @@ from . import helper
 
     #[test]
     fn unpack_skills_writes_every_bundled_skill_into_a_fresh_tier() {
-        // Into an absent `~/.afkd/skills`, `unpack_skills` writes every bundled skill —
+        // Into an absent `~/.config/afkd/skills`, `unpack_skills` writes every bundled skill —
         // manifest present, helper scripts executable (§4) — and reports the dest +
         // count. This is the explicit ownership path that replaced the reconcile tier.
         let _guard = ENV_LOCK.lock().expect("env lock");
@@ -6805,7 +7110,7 @@ from . import helper
         restore_home(prior);
 
         let report = report.expect("unpack into a fresh home succeeds");
-        let skills = home.path().join(".afkd").join("skills");
+        let skills = user_skills_in(home.path());
         assert_eq!(report.dest, skills);
         assert_eq!(
             report.count,
@@ -6833,22 +7138,19 @@ from . import helper
 
     #[test]
     fn unpack_skills_accepts_an_existing_empty_tier() {
-        // An empty `~/.afkd/skills` (one the user made, or left behind after clearing
-        // it out) is a valid target — git-clone semantics only refuse a NON-empty dir.
+        // An empty `~/.config/afkd/skills` (one the user made, or left behind after
+        // clearing it out) is a valid target — git-clone semantics only refuse a
+        // NON-empty dir.
         let _guard = ENV_LOCK.lock().expect("env lock");
         let home = tempfile::TempDir::new().expect("tempdir");
-        std::fs::create_dir_all(home.path().join(".afkd").join("skills"))
-            .expect("pre-create empty skills tier");
+        std::fs::create_dir_all(user_skills_in(home.path())).expect("pre-create empty skills tier");
         let prior = swap_home(home.path().to_str());
         let report = unpack_skills();
         restore_home(prior);
 
         let report = report.expect("unpack into an empty tier succeeds");
         assert!(report.count > 0);
-        assert!(home
-            .path()
-            .join(".afkd")
-            .join("skills")
+        assert!(user_skills_in(home.path())
             .join("trello")
             .join("SKILL.md")
             .is_file());
@@ -6856,11 +7158,11 @@ from . import helper
 
     #[test]
     fn unpack_skills_refuses_a_non_empty_tier() {
-        // git-clone semantics: a `~/.afkd/skills` holding any entry is refused with
-        // `TargetNotEmpty`, and the pre-existing content is left untouched.
+        // git-clone semantics: a `~/.config/afkd/skills` holding any entry is refused
+        // with `TargetNotEmpty`, and the pre-existing content is left untouched.
         let _guard = ENV_LOCK.lock().expect("env lock");
         let home = tempfile::TempDir::new().expect("tempdir");
-        let skills = home.path().join(".afkd").join("skills");
+        let skills = user_skills_in(home.path());
         std::fs::create_dir_all(&skills).expect("mk skills");
         let mine = skills.join("mine.txt");
         std::fs::write(&mine, "do not touch").expect("plant a user file");

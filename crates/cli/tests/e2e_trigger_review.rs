@@ -113,7 +113,7 @@ fn dir_for_review(
 ) -> tempfile::TempDir {
     let dir = dir_with_config("placeholder");
     std::fs::write(
-        dir.path().join(".afkd").join("afkd.conf"),
+        main_conf(dir.path()),
         build(dir.path(), forge, lifecycle, on_trigger),
     )
     .expect("write review config");

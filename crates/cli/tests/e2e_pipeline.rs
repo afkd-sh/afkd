@@ -133,7 +133,7 @@ fn pipeline_config(dir: &Path, forge: &Loopback, lifecycle: &str, body: &str) ->
 fn dir_for_pipeline(forge: &Loopback, lifecycle: &str, body: &str) -> tempfile::TempDir {
     let dir = dir_with_config("placeholder");
     std::fs::write(
-        dir.path().join(".afkd").join("afkd.conf"),
+        main_conf(dir.path()),
         pipeline_config(dir.path(), forge, lifecycle, body),
     )
     .expect("write pipeline config");

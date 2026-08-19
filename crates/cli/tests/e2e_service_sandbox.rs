@@ -225,8 +225,8 @@ fn service_sandbox_property_confines_init_run_and_cleanup() {
     }
 
     let home = tempfile::TempDir::new().expect("home dir");
-    let afkd = home.path().join(".afkd");
-    std::fs::create_dir_all(&afkd).expect("mk .afkd");
+    let afkd = config_dir(home.path());
+    std::fs::create_dir_all(&afkd).expect("mk the config dir");
     // The service working dir (granted read-write, structurally) — absolute so the
     // confiner can bind it.
     let work = home.path().join("work");
@@ -386,7 +386,7 @@ fn service_sandbox_empty_bodies_mint_no_run_dir_and_narrate_no_sbox_scope() {
 
     // The arm and the stop each called `run_body` for a body the property no longer
     // wraps, so the service segment was never created at all.
-    let runs = dir.path().join(".afkd").join("runs");
+    let runs = runs_root(dir.path());
     assert!(
         !runs.join("boxed_none").exists(),
         "a sandboxed service with empty lifecycle bodies mints no run dir; it holds {:?}",

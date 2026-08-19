@@ -1,4 +1,4 @@
-//! The per-home **session key → codex thread id** map, `~/.afkd/codex-sessions.json`.
+//! The **session key → codex thread id** map, `~/.local/state/afkd/codex-sessions.json`.
 //!
 //! Codex mints its own conversation ids and, unlike claude, cannot be told one — so
 //! resuming a conversation across fires means afkd remembering the id it saw. That

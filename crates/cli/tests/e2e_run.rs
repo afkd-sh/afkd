@@ -556,8 +556,8 @@ fn in_sandbox_confines_commands_two_run_workflow_levels_deep() {
     }
 
     let home = tempfile::TempDir::new().expect("home dir");
-    let afkd = home.path().join(".afkd");
-    std::fs::create_dir_all(&afkd).expect("mk .afkd");
+    let afkd = config_dir(home.path());
+    std::fs::create_dir_all(&afkd).expect("mk the config dir");
     // The service working dir (granted read-write, structurally) — absolute so the
     // confiner can bind it, and the cwd where the confined phase writes land.
     let work = home.path().join("work");
@@ -808,8 +808,8 @@ fn times_loop_wraps_in_sandbox_each_iteration() {
     }
 
     let home = tempfile::TempDir::new().expect("home dir");
-    let afkd = home.path().join(".afkd");
-    std::fs::create_dir_all(&afkd).expect("mk .afkd");
+    let afkd = config_dir(home.path());
+    std::fs::create_dir_all(&afkd).expect("mk the config dir");
     // The service working dir (granted read-write, structurally) — absolute so the
     // confiner can bind it, and the cwd where the confined per-iteration writes land.
     let work = home.path().join("work");
@@ -953,8 +953,8 @@ fn in_parallel_branches_are_sandboxes_two_distinct_policies() {
     }
 
     let home = tempfile::TempDir::new().expect("home dir");
-    let afkd = home.path().join(".afkd");
-    std::fs::create_dir_all(&afkd).expect("mk .afkd");
+    let afkd = config_dir(home.path());
+    std::fs::create_dir_all(&afkd).expect("mk the config dir");
     // The service working dir — absolute so the confiner can bind it, and the cwd
     // where the post-block `done.marker` lands.
     let work = home.path().join("work");
@@ -1096,7 +1096,7 @@ fn starts_with_civil_stamp(line: &str) -> bool {
 
 /// T-H — **the per-run file log is reachable on the real run path** (ADR-0050 §4, as
 /// amended). A keyless `interval` fire writes its transcript to the `run.log` inside its
-/// run dir under `<work_dir>/.afkd/runs/<service>/`, stamped, containing the child's
+/// run dir under `<data dir>/runs/<service>/`, stamped, containing the child's
 /// stdout. This is the assertion the seam-level tests could not make: they wired
 /// `with_run_log(Some(..))` by hand, which is exactly how the tee shipped dead (minted
 /// only on the headless path ADR-0024 had already removed). Existential on purpose —
@@ -1121,12 +1121,12 @@ fn a_real_run_writes_a_stamped_per_run_file_log() {
     let out = run_observing(dir.path(), DONE);
     assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
 
-    // `work_dir` defaults to `.` and the child's cwd is `dir`, so the run's artifacts
-    // land at `<dir>/.afkd/runs/worker/`.
+    // `$HOME` is pinned to `dir`, so the run's artifacts land at
+    // `<dir>/.local/share/afkd/runs/worker/` (ADR-0075).
     let logs = run_logs(dir.path(), "worker");
     assert!(
         !logs.is_empty(),
-        "a real run left no `run.log` under `.afkd/runs/worker/`"
+        "a real run left no `run.log` under the data dir's `runs/worker/`"
     );
 
     // Some fire's transcript holds the child's stdout: the tee reached the run path.
@@ -1263,16 +1263,17 @@ fn a_real_run_writes_a_parsed_trace_jsonl_beside_the_run_log() {
     );
 }
 
-/// ADR-0050: a top-level `runs_dir "<path>"` relocates the whole run tree —
-/// `run.log` and the per-run scratch dir alike — under `<path>/<service>/`, with the
-/// exported `AFKD_SCRATCH_DIR` pointing there, and **nothing** left under the
-/// service's `work_dir/.afkd/runs`. The relocated `run.log` is written by the
-/// headless run-path tee, so this observes through the keyless [`run_observing`].
+/// ADR-0050: a top-level `runs_dir "<path>"` relocates the whole run tree — `run.log`
+/// and the per-run scratch dir alike — under `<path>/<service>/`, with the exported
+/// `AFKD_SCRATCH_DIR` pointing there, and **nothing** left under the service's
+/// `work_dir/.afkd/runs` nor the data dir's `runs`. The relocated `run.log` is
+/// written by the headless run-path tee, so this observes through the keyless
+/// [`run_observing`].
 #[test]
 fn runs_dir_relocates_the_whole_run_tree_out_of_work_dir() {
     let home = tempfile::TempDir::new().expect("home dir");
-    let afkd = home.path().join(".afkd");
-    std::fs::create_dir_all(&afkd).expect("mk .afkd");
+    let afkd = config_dir(home.path());
+    std::fs::create_dir_all(&afkd).expect("mk the config dir");
     // The service working dir (an absolute path, the run's cwd) and the central runs
     // root — three distinct trees so `work_dir/.afkd/runs` never coincides with the
     // relocated root.
@@ -1340,22 +1341,23 @@ fn runs_dir_relocates_the_whole_run_tree_out_of_work_dir() {
         service_root.display()
     );
 
-    // Nothing was written under the service `work_dir/.afkd/runs` (nor the home
-    // default `.afkd/runs`) — the run tree moved wholesale.
+    // Nothing was written under the service `work_dir/.afkd/runs` (the ADR-0019
+    // project namespace, which keeps its dot-directory) nor under the default
+    // `<data dir>/runs` — the run tree moved wholesale.
     assert!(
         !work.join(".afkd").join("runs").exists(),
         "no run tree under work_dir/.afkd/runs"
     );
     assert!(
-        !afkd.join("runs").exists(),
-        "no run tree under the home default .afkd/runs"
+        !runs_root(home.path()).exists(),
+        "no run tree under the default <data dir>/runs"
     );
 }
 
 /// The first-run bootstrap never touches the user `skills` tier on a real `run`
 /// (ADR-0062 amendment), through `main.rs`'s `bootstrap_home`: after a graceful quit a
-/// user file pre-planted under `~/.afkd/skills` survives untouched in the tier the user
-/// made, and NO persistent `~/.afkd/skills_system` tier is created (bundled skills are
+/// user file pre-planted under `~/.config/afkd/skills` survives untouched in the tier the
+/// user made, and NO persistent `skills_system` tier is created (bundled skills are
 /// sourced from the binary, not reconciled to disk).
 #[test]
 fn run_spares_a_user_file_in_a_hand_made_skills_tier() {
@@ -1374,9 +1376,7 @@ fn run_spares_a_user_file_in_a_hand_made_skills_tier() {
     );
 
     // Pre-plant a user override under `skills/` — bootstrap must never touch it.
-    let user_file = dir
-        .path()
-        .join(".afkd")
+    let user_file = config_dir(dir.path())
         .join("skills")
         .join("mine")
         .join("SKILL.md");
@@ -1388,13 +1388,13 @@ fn run_spares_a_user_file_in_a_hand_made_skills_tier() {
 
     // The retired system tier is never created.
     assert!(
-        !dir.path().join(".afkd").join("skills_system").exists(),
+        !config_dir(dir.path()).join("skills_system").exists(),
         "no persistent skills_system tier is created"
     );
 
     // The tier the USER made is still there and their file is byte-identical.
     assert!(
-        dir.path().join(".afkd").join("skills").is_dir(),
+        config_dir(dir.path()).join("skills").is_dir(),
         "the hand-made override tier survives"
     );
     assert_eq!(
@@ -1405,7 +1405,7 @@ fn run_spares_a_user_file_in_a_hand_made_skills_tier() {
 }
 
 /// The counterpart with **nothing** planted (ADR-0062 §13): a real `run` through
-/// `main.rs`'s `bootstrap_home` leaves `~/.afkd/skills` **absent**. The service names
+/// `main.rs`'s `bootstrap_home` leaves `~/.config/afkd/skills` **absent**. The service names
 /// the bundled `trello` skill, so this also proves resolution tolerates the missing
 /// user root — the run reaches its fire and drains cleanly rather than erroring on the
 /// absent tier. The completed fire (the `DONE` sentinel `run_observing` waits for) and
@@ -1427,7 +1427,7 @@ fn run_does_not_create_the_skills_tier() {
         }
         "#,
     );
-    let skills = dir.path().join(".afkd").join("skills");
+    let skills = config_dir(dir.path()).join("skills");
     assert!(!skills.exists(), "the home starts with no skills tier");
 
     let out = run_observing(dir.path(), DONE);
@@ -1435,11 +1435,11 @@ fn run_does_not_create_the_skills_tier() {
 
     assert!(
         !skills.exists(),
-        "a real run does not create `~/.afkd/skills`; stderr=\n{}",
+        "a real run does not create `~/.config/afkd/skills`; stderr=\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
     assert!(
-        !dir.path().join(".afkd").join("skills_system").exists(),
+        !config_dir(dir.path()).join("skills_system").exists(),
         "no persistent skills_system tier is created"
     );
 }
