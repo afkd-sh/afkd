@@ -12,6 +12,11 @@
 //! one [`instance_name`] rule a fixed `instances N` expands with, so a grown pool and a
 //! declared one agree name for name.
 //!
+//! The invariant is a **live** pool's. Stopping the base parks the pool: it mints nothing
+//! more, and every ephemeral retires on its own cool-down, the last one included — there
+//! is nothing left to keep a spare warm for, and stopping the service has to stop the
+//! work.
+//!
 //! [`Autoscale`] is a [`Reporter`] **decorator**: it wraps the broadcasting observer, so
 //! it sees every engine event, forwards each untouched, and folds the ones it cares about
 //! into a per-pool table. Growing and retiring then ride the seams that already exist —
@@ -100,8 +105,11 @@ struct Pool {
     /// The authored service's name — copy 0, and the pool's identity.
     base: String,
     /// The live members by index (`0` is the base). A member appears when it **arms**,
-    /// so an `autostart false` or operator-parked base leaves the pool inert with no
-    /// special case, and disappears when it drops.
+    /// so an `autostart false` or operator-parked base parks the pool with no special
+    /// case — it mints nothing, and sheds what it has — and disappears when it drops.
+    /// A member arms whoever started it, so a copy the reload adopted from an
+    /// `instances N → auto` change, or one an operator restarted by hand, is an
+    /// ordinary member and drains with the rest when the base parks.
     members: BTreeMap<usize, Member>,
     /// Every index the pool must not mint onto: its members', plus any index whose name
     /// is live but **unowned** — a force-abandoned ex-member whose thread is leaked, or a
@@ -194,12 +202,16 @@ fn instance_index(base: &str, name: &str) -> Option<usize> {
 /// 2. A reload-forced drain (`retire_all`) ⇒ retire the next ephemeral, idleness and
 ///    cool-down ignored — the recipe those copies run no longer exists. Gated on
 ///    `retiring`.
-/// 3. A base that is absent (never armed, or parked/stopped by the operator) ⇒ nothing.
-///    The controller never arms, stops or retires the base: an `autostart false` pool
-///    stays parked, and stopping the base parks the pool.
-/// 4. Too many mints have crashed ⇒ nothing, and terminally so for this pool: at the
+/// 3. A base that is absent (never armed, or parked/stopped by the operator), retiring or
+///    crashed ⇒ **no mint**. The pool is parked: it is out of service, so it grows for
+///    nobody. It still sheds, though — see rule 6. The controller never arms, stops or
+///    retires the base itself: an `autostart false` pool stays parked until the operator's
+///    `s`, and stopping the base parks the pool rather than dropping it.
+/// 4. Too many mints have crashed ⇒ no mint, and terminally so for this pool: at the
 ///    limit no further mint is issued, so no mint can arm to clear the run. Only a reload
-///    that drops and re-creates the pool starts it over. The base keeps running.
+///    that drops and re-creates the pool starts it over. The base keeps running. A *live*
+///    pool freezes whole here — capacity it can never mint back must not be shed — but a
+///    **parked** one has no capacity to keep, so it drains through rule 6 like any other.
 /// 5. **No member idle** and room under the ceiling ⇒ mint at the lowest free index.
 ///    This is the invariant: the pool grows the instant its last spare is taken. Gated on
 ///    `minting`; a `Retiring` member still counts against the ceiling, so a pool that
@@ -207,6 +219,11 @@ fn instance_index(base: &str, name: &str) -> Option<usize> {
 /// 6. **More than one member idle** and the longest-idle *ephemeral* has cooled past
 ///    `cool_down` ⇒ retire it. "More than one" is what keeps the last spare warm
 ///    forever, and "ephemeral" is what keeps the base out of it. Gated on `retiring`.
+///    A **parked** pool drops the "more than one": the warm spare is kept for a live
+///    base to hand work to, and a parked pool has nothing to be warm for, so it sheds
+///    every cooled copy down to and including the last — stopping the base stops the
+///    work. Still one at a time, still on the clocks: a copy that is `Busy` when its
+///    base parks finishes its fire and goes when it next reads idle.
 /// 7. Otherwise nothing.
 fn decide(pool: &Pool, now: Instant, cool_down: Duration) -> Option<Action> {
     if pool.retire_all {
@@ -220,11 +237,13 @@ fn decide(pool: &Pool, now: Instant, cool_down: Duration) -> Option<Action> {
             .find(|(_, m)| matches!(m, Member::Idle { .. } | Member::Busy))
             .map(|(k, _)| Action::Retire(k));
     }
-    match pool.members.get(&0) {
-        Some(Member::Idle { .. } | Member::Busy) => {}
-        _ => return None,
-    }
-    if pool.mint_crashes >= MINT_CRASH_LIMIT {
+    // The base is what puts the pool **in service**: absent, retiring or crashed, the
+    // pool is parked, and both gates below are gates on the *mint* alone.
+    let base_live = matches!(
+        pool.members.get(&0),
+        Some(Member::Idle { .. } | Member::Busy)
+    );
+    if base_live && pool.mint_crashes >= MINT_CRASH_LIMIT {
         return None;
     }
     let idle: Vec<(usize, Instant)> = pool
@@ -241,6 +260,9 @@ fn decide(pool: &Pool, now: Instant, cool_down: Duration) -> Option<Action> {
         })
         .collect();
     if idle.is_empty() {
+        if !base_live {
+            return None;
+        }
         if pool.minting.is_some() {
             return None;
         }
@@ -253,18 +275,18 @@ fn decide(pool: &Pool, now: Instant, cool_down: Duration) -> Option<Action> {
             .find(|k| !pool.taken.contains(k))
             .map(Action::Spawn);
     }
-    if idle.len() > 1 {
-        if pool.retiring.is_some() {
-            return None;
-        }
-        return idle
-            .into_iter()
-            .filter(|(k, _)| *k > 0)
-            .min_by_key(|(_, since)| *since)
-            .filter(|(_, since)| now.duration_since(*since) >= cool_down)
-            .map(|(k, _)| Action::Retire(k));
+    // The warm spare, kept for a live base only: a parked pool sheds its last copy too.
+    if base_live && idle.len() <= 1 {
+        return None;
     }
-    None
+    if pool.retiring.is_some() {
+        return None;
+    }
+    idle.into_iter()
+        .filter(|(k, _)| *k > 0)
+        .min_by_key(|(_, since)| *since)
+        .filter(|(_, since)| now.duration_since(*since) >= cool_down)
+        .map(|(k, _)| Action::Retire(k))
 }
 
 /// Every service name in dashboard order: config order, with each live ephemeral spliced
@@ -896,7 +918,8 @@ impl Reporter for Autoscale {
         };
         self.narrate_give_up(&base, gave_up);
         // The base is left alone on both edges — the operator's `s` recovers it, and the
-        // pool is inert until then (rule 3). Draining likewise: a shutdown's cards stay.
+        // pool is parked until then: no mint (rule 3), and its ephemerals retire on their
+        // own clocks (rule 6). Draining likewise: a shutdown's cards stay.
         if settled && index > 0 && !self.draining.load(Ordering::SeqCst) {
             self.drop_member(service, "pool copy crashed");
         }
@@ -1114,6 +1137,17 @@ mod tests {
         Member::Idle { since: now - ago }
     }
 
+    /// Every shape a **parked** base takes: gone from the table (never armed, or stopped
+    /// by the operator), on its way out, and crashed on `init`. `None` is the absent one.
+    const PARKED_BASES: [Option<Member>; 3] = [None, Some(Member::Retiring), Some(Member::Crashed)];
+
+    /// A pool whose base is `base` (absent when `None`), plus `ephemerals`.
+    fn parked_pool(base: Option<Member>, ephemerals: &[(usize, Member)]) -> Pool {
+        let mut members: Vec<(usize, Member)> = base.map(|m| (0, m)).into_iter().collect();
+        members.extend_from_slice(ephemerals);
+        pool_with(&members)
+    }
+
     // --- The decision function, one test per rule -------------------------
 
     #[test]
@@ -1314,21 +1348,110 @@ mod tests {
     }
 
     #[test]
-    fn a_parked_base_decides_nothing() {
-        // A base that never armed (`autostart false`), one the operator stopped (the
-        // member is gone), and one stuck retiring or crashed: the pool is inert, and the
-        // controller never arms the base itself.
+    fn a_parked_base_mints_nothing() {
+        // Rule 3 is a **mint** gate. A base that never armed (`autostart false`), one the
+        // operator stopped (the member is gone), and one stuck retiring or crashed all
+        // refuse to grow — whatever the clock says, whether the pool is working flat out
+        // or sitting on spares it is about to shed. The controller never arms the base.
         let now = Instant::now();
-        assert_eq!(
-            decide(&Pool::new("bosse".into()), now, TEST_COOL_DOWN),
-            None
-        );
-        for state in [Member::Retiring, Member::Crashed] {
-            let pool = pool_with(&[(0, state), (1, Member::Busy)]);
+        for offset in [Duration::ZERO, TEST_COOL_DOWN, TEST_COOL_DOWN * 100] {
+            let at = now + offset;
             assert_eq!(
-                decide(&pool, now, TEST_COOL_DOWN),
+                decide(&Pool::new("bosse".into()), at, TEST_COOL_DOWN),
                 None,
-                "a base that is {state:?} parks the pool",
+                "a pool that never armed at all, at {offset:?}",
+            );
+            for base in PARKED_BASES {
+                // Every copy busy — the one shape that grows a live pool.
+                let busy = parked_pool(base, &[(1, Member::Busy), (2, Member::Busy)]);
+                assert_eq!(
+                    decide(&busy, at, TEST_COOL_DOWN),
+                    None,
+                    "a {base:?} base mints nothing at {offset:?}",
+                );
+                // And with cooled spares, where the pool now *does* decide something, it
+                // is never a mint.
+                let cooled = parked_pool(
+                    base,
+                    &[
+                        (1, idle_for(now, TEST_COOL_DOWN)),
+                        (2, idle_for(now, TEST_COOL_DOWN * 2)),
+                    ],
+                );
+                assert!(
+                    !matches!(decide(&cooled, at, TEST_COOL_DOWN), Some(Action::Spawn(_))),
+                    "a {base:?} base mints nothing while shedding, at {offset:?}",
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_parked_base_retires_its_ephemerals_including_the_last_one() {
+        // The card: a parked pool is out of service, so it sheds every copy rather than
+        // leaving them polling their board forever. On their cool-downs, one at a time,
+        // and down to the last one — the warm spare exists for a *live* pool.
+        let now = Instant::now();
+        let just_under = TEST_COOL_DOWN - Duration::from_millis(1);
+        for base in PARKED_BASES {
+            // The cool-down still rules: a parked pool sheds on the clocks, not at once.
+            let warm = parked_pool(
+                base,
+                &[
+                    (1, idle_for(now, just_under)),
+                    (2, idle_for(now, Duration::ZERO)),
+                ],
+            );
+            assert_eq!(
+                decide(&warm, now, TEST_COOL_DOWN),
+                None,
+                "a {base:?} base still waits out the cool-down",
+            );
+
+            // The coldest goes first, and here that is the *higher* index — so the
+            // ordering is proved rather than inherited from the map's key order.
+            let cooled = parked_pool(
+                base,
+                &[
+                    (1, idle_for(now, TEST_COOL_DOWN)),
+                    (2, idle_for(now, TEST_COOL_DOWN * 2)),
+                ],
+            );
+            assert_eq!(
+                decide(&cooled, now, TEST_COOL_DOWN),
+                Some(Action::Retire(2)),
+                "a {base:?} base sheds its coldest copy",
+            );
+
+            // The clause the live pool would refuse: with one copy left it still goes.
+            let last = parked_pool(base, &[(1, idle_for(now, TEST_COOL_DOWN))]);
+            assert_eq!(
+                decide(&last, now, TEST_COOL_DOWN),
+                Some(Action::Retire(1)),
+                "a {base:?} base has nothing to keep a spare warm for",
+            );
+
+            // One at a time survives: a retire already on the wire blocks the next.
+            let mut draining = parked_pool(
+                base,
+                &[(1, idle_for(now, TEST_COOL_DOWN)), (2, Member::Retiring)],
+            );
+            draining.retiring = Some(2);
+            assert_eq!(
+                decide(&draining, now, TEST_COOL_DOWN),
+                None,
+                "a {base:?} base drains one copy at a time",
+            );
+
+            // Rule 4 guards the mint too: a pool that has spent its mint patience and is
+            // then parked has no capacity left to protect, so it must still drain — or
+            // the bug survives in exactly that corner.
+            let mut crash_limited = parked_pool(base, &[(1, idle_for(now, TEST_COOL_DOWN))]);
+            crash_limited.mint_crashes = MINT_CRASH_LIMIT;
+            assert_eq!(
+                decide(&crash_limited, now, TEST_COOL_DOWN),
+                Some(Action::Retire(1)),
+                "a crash-limited {base:?} pool drains rather than freezing",
             );
         }
     }
@@ -1591,6 +1714,88 @@ mod tests {
         h.autoscale.fire_started("bosse+1");
         h.autoscale.tick();
         assert_eq!(h.drain(), Vec::<String>::new(), "a parked pool never grows");
+
+        // A copy that is working when its base parks is never killed mid-unit, however
+        // long the clock has run past the cool-down: busy is busy.
+        h.clock.advance(TEST_COOL_DOWN * 2);
+        h.autoscale.tick();
+        assert_eq!(
+            h.drain(),
+            Vec::<String>::new(),
+            "a busy copy finishes its fire"
+        );
+
+        // Its fire ends and its idle spell starts here, so the next tick is still early.
+        h.autoscale.fire_ok("bosse+1", Duration::ZERO);
+        h.autoscale.tick();
+        assert_eq!(h.drain(), Vec::<String>::new(), "the idle clock restarted");
+
+        // And once it has read idle for the whole cool-down, it retires on its own clock
+        // — the sentence this test's own comment has always made.
+        h.clock.advance(TEST_COOL_DOWN);
+        h.autoscale.tick();
+        assert_eq!(h.drain(), vec!["Stop:bosse+1".to_string()]);
+    }
+
+    #[test]
+    fn stopping_the_base_drains_its_pool_one_copy_per_tick() {
+        // The operator's end state: one stopped base and nothing left polling. Two copies
+        // armed a minute apart, the base stopped, then the clock run past the cool-down —
+        // the pool sheds the colder copy first, one per tick, down to the last one, and
+        // the base is never stopped, removed or un-carded on the way.
+        let h = Harness::new(POOLED);
+        h.autoscale.service_armed("bosse");
+        h.autoscale.service_armed("bosse+1");
+        h.clock.advance(Duration::from_secs(60));
+        h.autoscale.service_armed("bosse+2");
+        let _ = h.drain();
+
+        h.autoscale.service_paused("bosse", true);
+        assert_eq!(
+            h.drain(),
+            Vec::<String>::new(),
+            "the base is never stopped, removed or un-carded",
+        );
+
+        h.clock.advance(TEST_COOL_DOWN);
+        h.autoscale.tick();
+        assert_eq!(
+            h.drain(),
+            vec!["Stop:bosse+1".to_string()],
+            "the copy that has idled longest goes first",
+        );
+        h.autoscale.tick();
+        assert_eq!(h.drain(), Vec::<String>::new(), "one copy at a time");
+
+        // Its terminal edge drops it and frees its index, exactly as an ordinary retire's
+        // second half does.
+        h.autoscale.service_paused("bosse+1", true);
+        assert_eq!(h.drain(), vec!["Remove:bosse+1".to_string()]);
+
+        // A minute more, so the last copy is strictly past its cool-down rather than
+        // sitting on the inclusive boundary — that boundary is `a_second_idle_copy_is_
+        // retired_only_after_the_cool_down`'s business.
+        h.clock.advance(Duration::from_secs(60));
+        h.autoscale.tick();
+        assert_eq!(
+            h.drain(),
+            vec!["Stop:bosse+2".to_string()],
+            "including the last copy: a parked pool keeps no spare warm",
+        );
+        h.autoscale.service_paused("bosse+2", true);
+        assert_eq!(h.drain(), vec!["Remove:bosse+2".to_string()]);
+
+        h.autoscale.tick();
+        assert_eq!(h.drain(), Vec::<String>::new(), "and then it is done");
+        assert!(
+            h.members("bosse").is_empty(),
+            "nothing is left polling: {:?}",
+            h.members("bosse"),
+        );
+        assert!(
+            h.autoscale.pools().contains_key("bosse"),
+            "the pool itself stays, ready for the operator's `s`",
+        );
     }
 
     #[test]
@@ -2401,6 +2606,151 @@ mod tests {
 
         release(&hold);
         drain_to_eof(ready_end);
+        run.inbox.raise();
+        let _ = run.handle.join();
+    }
+
+    /// On the real supervisor: an operator stops a pool that has
+    /// grown two copies, and the copies must **stop too**. Master parks the pool whole —
+    /// every copy stays armed, polling its board and claiming units for the rest of the
+    /// daemon's life — so stopping the service does not stop the work.
+    ///
+    /// Deterministic on the same terms as the test above: `every "1h"` plus
+    /// [`ServiceControl::Fire`], so nothing fires on its own and no stray `fire_ok` resets
+    /// an idle clock between an `advance` and a `tick`. The two copies are given strictly
+    /// different idle stamps (`bosse+2` is fired a minute later), so the shed order is
+    /// proved rather than resting on a tie-break.
+    #[test]
+    fn stopping_the_base_drains_its_pool_over_a_real_supervisor() {
+        let home = tempfile::TempDir::new().unwrap();
+        let work = home.path().to_path_buf();
+        // One wedge per copy the test wants to hold busy; instance 2 gets none, so its
+        // fires return at once.
+        let (ready, hold) = (work.join("ready-0"), work.join("hold-0"));
+        let (ready1, hold1) = (work.join("ready-1"), work.join("hold-1"));
+        mkfifo(&ready);
+        mkfifo(&hold);
+        let run = PoolRun::start(
+            &format!(
+                r#"
+                runs_dir "{work}/runs"
+                service bosse {{
+                  instances auto
+                  work_dir "{work}"
+                  trigger interval {{ every "1h" }}
+                  init {{ run_cmd "touch init-$AFKD_INSTANCE.marker" }}
+                  run {{
+                    if run_cmd "test -p hold-$AFKD_INSTANCE" {{
+                      run_cmd "exec 3>ready-$AFKD_INSTANCE && read _ < hold-$AFKD_INSTANCE"
+                    }}
+                  }}
+                  cleanup {{ run_cmd "touch cleanup-$AFKD_INSTANCE.marker" }}
+                }}
+                "#,
+                work = work.display(),
+            ),
+            home,
+        );
+        run.wait_for("armed:bosse");
+
+        // Grow the pool to base + two copies, each mint decided while every live member
+        // is provably busy on a FIFO.
+        run.control.send(ServiceControl::Fire {
+            name: "bosse".into(),
+        });
+        let ready_end = std::fs::File::open(&ready).expect("open the base's ready FIFO");
+        run.autoscale.tick();
+        run.wait_for("armed:bosse+1");
+        mkfifo(&ready1);
+        mkfifo(&hold1);
+        run.control.send(ServiceControl::Fire {
+            name: "bosse+1".into(),
+        });
+        let ready1_end = std::fs::File::open(&ready1).expect("open the copy's ready FIFO");
+        run.autoscale.tick();
+        run.wait_for("armed:bosse+2");
+
+        // Everyone falls idle, `bosse+1` a minute before `bosse+2`.
+        release(&hold1);
+        run.wait_for("fire_ok:bosse+1");
+        drain_to_eof(ready1_end);
+        run.clock.advance(Duration::from_secs(60));
+        run.control.send(ServiceControl::Fire {
+            name: "bosse+2".into(),
+        });
+        run.wait_for("fire_ok:bosse+2");
+        release(&hold);
+        run.wait_for("fire_ok:bosse");
+        drain_to_eof(ready_end);
+
+        // The operator stops the service. The base parks — and that is all master does.
+        run.control.send(ServiceControl::Stop("bosse".into()));
+        run.wait_for("paused:bosse:true");
+        run.clock.advance(TEST_COOL_DOWN);
+
+        // The colder copy goes first, cooperatively: its `cleanup` ran, and it is out of
+        // `afkd status` and out of the supervisor's table.
+        run.autoscale.tick();
+        run.wait_for("paused:bosse+1:true");
+        assert!(
+            run.home.path().join("cleanup-1.marker").exists(),
+            "the retiring copy ran its cleanup before it parked",
+        );
+        run.wait_until("the colder copy to leave `afkd status`", |run| {
+            !run.status_names().contains(&"bosse+1".to_string())
+        });
+
+        // And then the last one — the copy a live pool would have kept warm forever.
+        run.autoscale.tick();
+        run.wait_for("paused:bosse+2:true");
+        assert!(
+            run.home.path().join("cleanup-2.marker").exists(),
+            "the last copy ran its cleanup too",
+        );
+        run.wait_until("the last copy to leave `afkd status`", |run| {
+            !run.status_names().contains(&"bosse+2".to_string())
+        });
+        assert!(
+            run.autoscale.pools()["bosse"].members.is_empty(),
+            "nothing is left polling: {:?}",
+            run.autoscale.pools()["bosse"].members,
+        );
+
+        // The base itself was never stopped by the controller, never removed and never
+        // un-carded: it is still in `afkd status`, and an operator's `s` re-arms it — a
+        // removed entry could not.
+        assert!(
+            run.status_names().contains(&"bosse".to_string()),
+            "the base keeps its status row: {:?}",
+            run.status_names(),
+        );
+        run.control.send(ServiceControl::Start {
+            name: "bosse".into(),
+            recipe: None,
+        });
+        run.wait_until("the base to re-arm", |run| {
+            run.events
+                .snapshot()
+                .iter()
+                .filter(|e| *e == "armed:bosse")
+                .count()
+                == 2
+        });
+
+        let log = run.daemon_log();
+        for copy in ["bosse+1", "bosse+2"] {
+            assert!(
+                log.contains(&format!(
+                    "service {copy}: retiring (idle past the cool-down)"
+                )),
+                "the retire is narrated with its reason: {log}",
+            );
+            assert!(
+                log.contains(&format!("service {copy}: dropped (pool retired)")),
+                "the drop is narrated: {log}",
+            );
+        }
+
         run.inbox.raise();
         let _ = run.handle.join();
     }
