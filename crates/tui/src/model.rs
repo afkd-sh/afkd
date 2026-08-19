@@ -399,14 +399,27 @@ pub struct CardModel {
     /// which is overloaded (last step entered *or* last failure reason) and so cannot
     /// honestly stand in for a fault-only record.
     pub last_error: Option<String>,
-    /// Cumulative wall time of **completed** fires this session (ADR-0030): the
-    /// engine-measured `elapsed` carried on each completion event is added in
-    /// [`complete_fire`](DashboardModel::complete_fire).
+    /// Cumulative wall time of **completed** runs, both verdicts (ADR-0030): seeded from the
+    /// daemon's own run history at attach (`top::seed_from_snapshot`, so a fresh client reads
+    /// the whole history on its first frame rather than a zero) and extended live by the
+    /// engine-measured `elapsed` each completion event carries
+    /// ([`complete_fire`](DashboardModel::complete_fire)).
     /// This is the persistent fold; a still-in-flight fire's elapsed time is *not* stored
     /// here (it folds in only on completion). The `i` info view adds the live in-flight
     /// remainder (`now - in_flight_since`) at render time so its "total run time" line is
     /// honest for a busy service (see [`crate::infoview::info_view`]).
     pub busy_total: Duration,
+    /// The **successful** half of [`busy_total`](Self::busy_total): the cumulative wall time of
+    /// the runs that did *not* fault, seeded and extended the same two ways. It is the
+    /// numerator of the info view's `Avg run time`, whose denominator is
+    /// [`fires`](Self::fires) − [`fail`](Self::fail) — a failed run's wall time still counts as
+    /// time the service really spent running, but must not drag "how long a run usually takes".
+    ///
+    /// Inherits `busy_total`'s guard asymmetry: [`fires`](Self::fires)/[`fail`](Self::fail) bump
+    /// *outside* the `in_flight_since.is_some()` guard while both cumulative durations fold
+    /// *inside* it, so a stray completion with no recorded start moves the denominator and not
+    /// the numerator. Pre-existing, recorded here because this field inherits it.
+    pub ok_busy_total: Duration,
     /// The service's bounded scrollback of recent log lines (ADR-0027): the `o` log
     /// view reads this. Fed one line per captured prefixed output / fault line,
     /// drop-oldest.
@@ -619,6 +632,7 @@ impl CardModel {
             in_flight_since: None,
             last_error: None,
             busy_total: Duration::ZERO,
+            ok_busy_total: Duration::ZERO,
             log: LogRing::default(),
             // Disarmed until a busy service's backfill arms it with the tail it pushed.
             log_seam: LogSeam::default(),
@@ -4179,8 +4193,10 @@ impl DashboardModel {
     }
 
     /// Mark the in-flight fire as finished: fold the **engine-measured** `duration`
-    /// carried on the completion event into `busy_total` (the cumulative completed-fire
-    /// runtime the info view reports, ADR-0030), record it as the `last_fire` (its
+    /// carried on the completion event into `busy_total` (and, for an `Ok` outcome only,
+    /// into the `ok_busy_total` the info view's `Avg run time` averages — a failed run's
+    /// wall time is real runtime but not how long a run *usually* takes), record it as the
+    /// `last_fire` (its
     /// instant, `outcome`, and duration — the info view's `Last run` row, ADR-0034), and
     /// clear the in-flight marker. `at` is the completion instant (already carried by the
     /// `FireOk`/`FireFailed` arms) and stays the `last_fire.at`; `duration` is the
@@ -4192,6 +4208,9 @@ impl DashboardModel {
     fn complete_fire(card: &mut CardModel, at: Instant, outcome: FireOutcome, duration: Duration) {
         if card.in_flight_since.is_some() {
             card.busy_total += duration;
+            if outcome == FireOutcome::Ok {
+                card.ok_busy_total += duration;
+            }
             card.last_fire = Some(LastFire {
                 at,
                 outcome,

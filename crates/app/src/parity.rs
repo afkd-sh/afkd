@@ -70,6 +70,13 @@
 //!     set **in the same order** (the spliced pool order is what puts the copy beside its base)
 //!     and the same group rollups, over the shared group fixture.
 //!
+//! 14. [`the_local_and_remote_run_history_seeds_read_the_same_wire_value`] — the run-history
+//!     twin of criterion 9: `Runs`/`Failures`/`Total run time`/`Avg run time` are four numbers
+//!     the daemon produces once (boot-seeded off its run dirs) and both transports consume
+//!     from the snapshot alone. A local client additionally runs the disk backfill on top, so
+//!     the two paths must land on the same four card counters over one disk — else the page
+//!     would read one history locally and another remotely.
+//!
 //! The fixture ([`parity_events`]) is deliberately realistic/adversarial (multi-line and
 //! unicode/long labels, an empty and a rich detail, a guard/zero-output node, an open and a
 //! closed-with-cost node) — the inputs that actually break things. It lives in `app` because
@@ -494,6 +501,36 @@ fn fire_events() -> Vec<TraceEvent> {
     ]
 }
 
+/// One **completed run**'s events as a sandboxed service persists them: an `in_sandbox` scope
+/// root (id 1) wrapping one `cmd` work node (id 2), the root closing with `status` after
+/// `elapsed_ms`. The shape the run-history fold reads a verdict and a wall time off — the root's
+/// close — with a work node under it so the dir reads as a fire at all, and a child close whose
+/// own elapsed differs, so a fold that summed every close rather than the roots would read
+/// differently. Shared by [`crate::backfill`]'s and [`crate::host`]'s run-history tests and by
+/// criterion 14 below, so no two of them can disagree about what a run on disk looks like.
+pub(crate) fn run_history_events(status: NodeStatus, elapsed_ms: u64) -> Vec<TraceEvent> {
+    vec![
+        opened(1, None, NodeKind::Sandbox, "lunchbox::sandbox", ""),
+        opened(
+            2,
+            Some(1),
+            NodeKind::Cmd,
+            "cd /srv/lunchbox; \\\n    ./bin/digest --since 昨日 🚀",
+            "",
+        ),
+        closed(
+            2,
+            NodeStatus::Ok,
+            7,
+            Some(OutSize::Lines(12)),
+            None,
+            None,
+            None,
+        ),
+        closed(1, status, elapsed_ms, None, None, None, None),
+    ]
+}
+
 /// The run dir `home/runs/service/run`, created.
 pub(crate) fn run_dir(home: &std::path::Path, service: &str, run: &str) -> std::path::PathBuf {
     let dir = home.join(RUNS_LEAF).join(service).join(run);
@@ -533,6 +570,10 @@ fn service_state_busy(service: &str, busy_ms: u64) -> ServiceState {
         next_ms: None,
         last_activity_ms: None,
         state_ms: None,
+        runs_total: 0,
+        run_failures_total: 0,
+        run_time_total_ms: 0,
+        ok_run_time_total_ms: 0,
     }
 }
 
@@ -1156,6 +1197,10 @@ pub(crate) fn orphan_group_snapshot() -> Vec<ServiceState> {
             next_ms: None,
             last_activity_ms: None,
             state_ms: None,
+            runs_total: 0,
+            run_failures_total: 0,
+            run_time_total_ms: 0,
+            ok_run_time_total_ms: 0,
         }
     };
     vec![
@@ -1360,7 +1405,7 @@ fn a_pool_spawn_folds_like_a_reload_add_on_both_surfaces() {
     };
 
     let (spawn, spawn_repaint) = fold(Frame::Meta(Meta::Spawned {
-        service: copy.clone(),
+        service: Box::new(copy.clone()),
         order: order.clone(),
     }));
     let (reload, _) = fold(Frame::Meta(Meta::Reloaded {
@@ -1566,6 +1611,130 @@ fn the_local_and_remote_activity_seeds_read_the_same_wire_value() {
             "a blank wire value stays blank on the {label} path, over a trace-bearing disk",
         );
     }
+}
+
+#[test]
+fn the_local_and_remote_run_history_seeds_read_the_same_wire_value() {
+    // Criterion 14: the four run-history counters are produced once, by the daemon, off its own
+    // run dirs — and consumed identically by both transports. A **remote** client seeds from the
+    // snapshot alone (`seed_from_snapshot`); a **local** one runs that same seed and then the
+    // on-attach disk backfill on top, which must not hold a second opinion about how many runs
+    // there were or how long they took. Every seam here is the **real** function, over one disk
+    // carrying the adversarial shape: an ok run, a failed run, a dir killed mid-fire (an open
+    // root), a lone `sandbox` lifecycle wrapper, and an abandoned trace-less arming dir that is
+    // the newest by mtime — all under a namespaced `ns::name` service.
+    use std::time::Duration;
+
+    const SERVICE: &str = "lunchbox::develop";
+    let target = crate::top::Target::Uds("/tmp/s".into());
+
+    let home = tempfile::tempdir().expect("tempdir");
+    let plant = |run: &str, events: &[TraceEvent], mtime: u64| {
+        let dir = run_dir(home.path(), "lunchbox__develop", run);
+        write_trace_jsonl(&dir, events);
+        set_mtime(&dir, mtime);
+    };
+    plant(
+        "260819-093015-card-70qVKLzs-1",
+        &run_history_events(NodeStatus::Ok, 90_000),
+        1_000,
+    );
+    plant(
+        "260819-101500-card-70qVKLzs-2",
+        &run_history_events(NodeStatus::Failed, 60_000),
+        2_000,
+    );
+    // Killed mid-fire: the root never closed, so it is no run at all.
+    plant(
+        "260819-110000-card-70qVKLzs-3",
+        &run_history_events(NodeStatus::Ok, 30_000)[..2],
+        3_000,
+    );
+    // A reload's empty `init` under `in_sandbox`: a lone scope wrapper, not a run.
+    plant(
+        "260819-110500",
+        &[
+            opened(1, None, NodeKind::Sandbox, "lunchbox::sandbox", ""),
+            closed(1, NodeStatus::Ok, 12, None, None, None, None),
+        ],
+        4_000,
+    );
+    // The arming dir the daemon minted at its last restart: no trace at all, newest by mtime.
+    let arming = run_dir(home.path(), "lunchbox__develop", "260819-111500");
+    std::fs::write(arming.join(RUN_LOG_FILE), b"").expect("empty run.log");
+    set_mtime(&arming, 5_000);
+
+    // The wire value the daemon crosses for this service — produced by the **real** boot seed
+    // over that disk, not hand-written, so the numbers below are the ones a daemon would send.
+    let runs_base = home.path().join(RUNS_LEAF);
+    let seed = [service_state(SERVICE)];
+    let folded = crate::backfill::run_history_seed(Some(&runs_base), &seed)
+        .remove(SERVICE)
+        .expect("the disk carries a run history");
+    assert_eq!(
+        (
+            folded.runs_total,
+            folded.run_failures_total,
+            folded.run_time_total_ms,
+            folded.ok_run_time_total_ms,
+        ),
+        (2, 1, 150_000, 90_000),
+        "two countable runs: one ok 90s, one failed 60s — the mid-fire, lifecycle and arming \
+         dirs contribute nothing",
+    );
+    let wire = ServiceState {
+        runs_total: folded.runs_total,
+        run_failures_total: folded.run_failures_total,
+        run_time_total_ms: folded.run_time_total_ms,
+        ok_run_time_total_ms: folded.ok_run_time_total_ms,
+        ..service_state(SERVICE)
+    };
+
+    // Remote: the snapshot seed alone — a TCP client has no disk of its own.
+    let remote = crate::top::seed_from_snapshot(
+        std::slice::from_ref(&wire),
+        "9.9.9",
+        &target,
+        None,
+        0,
+        None,
+    );
+    // Local: the same seed, then the real on-attach backfill over the disk above.
+    let mut local = crate::top::seed_from_snapshot(
+        std::slice::from_ref(&wire),
+        "9.9.9",
+        &target,
+        None,
+        0,
+        None,
+    );
+    backfill_latest_runs(&mut local, std::slice::from_ref(&wire), Some(home.path()));
+
+    // The local client really did read that disk — so its agreement below is parity, not a
+    // backfill that silently did nothing.
+    assert!(
+        !card_trace(&local, SERVICE).is_empty(),
+        "the local backfill folded the planted runs",
+    );
+
+    let counters = |model: &DashboardModel| {
+        let card = model
+            .cards
+            .iter()
+            .find(|c| c.name == SERVICE)
+            .expect("card");
+        (card.fires, card.fail, card.busy_total, card.ok_busy_total)
+    };
+    assert_eq!(
+        counters(&local),
+        counters(&remote),
+        "one wire value, one run history on both transports",
+    );
+    assert_eq!(
+        counters(&remote),
+        (2, 1, Duration::from_secs(150), Duration::from_secs(90),),
+        "…and it is the daemon's folded history, not a client-session zero",
+    );
 }
 
 /// The shared fixture ([`parity_events`]) with every id shifted by `offset` — one run of the

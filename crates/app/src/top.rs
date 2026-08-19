@@ -1787,6 +1787,21 @@ pub(crate) fn seed_from_snapshot(
             card.tokens_total = svc.tokens;
             card.cost_total = svc.cost;
             card.turns_total = svc.turns;
+            // Seed the run history the same way and for the same reason: the daemon folds it
+            // off its own run dirs at boot and keeps it current, so the info view's `Runs`,
+            // `Failures`, `Stats`, `Total run time` and `Avg run time` read the whole history
+            // on the first frame after attach — on **both** transports, since a TCP client
+            // runs no local backfill — instead of the zeros a client-session fold starts at.
+            // Re-derived fresh on every re-attach, so a reconnect re-stamps to the daemon's
+            // now-larger totals rather than resetting or double-counting; the live
+            // `FireOk`/`FireFailed` fold (`model.rs`) adds post-attach runs on top, and the
+            // daemon only broadcasts a completion *after* the client registered (host
+            // `emit_guarded`'s lock), so a fire crossing the attach instant counts once. The
+            // ok-run *count* needs no field of its own: it is `fires - fail`.
+            card.fires = svc.runs_total;
+            card.fail = svc.run_failures_total;
+            card.busy_total = Duration::from_millis(svc.run_time_total_ms);
+            card.ok_busy_total = Duration::from_millis(svc.ok_run_time_total_ms);
             // Anchor the next-fire deadline on the client's own monotonic clock: the wire
             // carried the remaining `next_ms`, so `now + next_ms` re-anchors it locally and
             // the `Next` cell counts down skew-free (ADR-0070 §2) — re-derived fresh on each
@@ -2450,6 +2465,10 @@ mod tests {
                     cost: 0.0,
                     turns: 0,
                     poisoned: false,
+                    runs_total: 0,
+                    run_failures_total: 0,
+                    run_time_total_ms: 0,
+                    ok_run_time_total_ms: 0,
                 }],
                 changed: vec![ServiceState {
                     name: "web".into(),
@@ -2472,6 +2491,10 @@ mod tests {
                     cost: 0.0,
                     turns: 0,
                     poisoned: false,
+                    runs_total: 0,
+                    run_failures_total: 0,
+                    run_time_total_ms: 0,
+                    ok_run_time_total_ms: 0,
                 }],
                 orphaned: vec!["gone".into()],
                 adopted: Vec::new(),
@@ -3325,6 +3348,10 @@ mod tests {
             cost: 0.0,
             turns: 0,
             poisoned: false,
+            runs_total: 0,
+            run_failures_total: 0,
+            run_time_total_ms: 0,
+            ok_run_time_total_ms: 0,
         };
         let frames = vec![
             Frame::Event(Event::ServiceCrashed {
@@ -3426,6 +3453,10 @@ mod tests {
             cost: 0.0,
             turns: 0,
             poisoned: false,
+            runs_total: 0,
+            run_failures_total: 0,
+            run_time_total_ms: 0,
+            ok_run_time_total_ms: 0,
         }
     }
 
@@ -3821,6 +3852,10 @@ mod tests {
             cost: 0.0,
             turns: 0,
             poisoned: false,
+            runs_total: 0,
+            run_failures_total: 0,
+            run_time_total_ms: 0,
+            ok_run_time_total_ms: 0,
         }];
         let model = seed_from_snapshot(
             &services,
@@ -3860,6 +3895,10 @@ mod tests {
                 cost: 0.0,
                 turns: 0,
                 poisoned: false,
+                runs_total: 0,
+                run_failures_total: 0,
+                run_time_total_ms: 0,
+                ok_run_time_total_ms: 0,
             },
             ServiceState {
                 name: "worker".into(),
@@ -3882,6 +3921,10 @@ mod tests {
                 cost: 0.0,
                 turns: 0,
                 poisoned: false,
+                runs_total: 0,
+                run_failures_total: 0,
+                run_time_total_ms: 0,
+                ok_run_time_total_ms: 0,
             },
         ];
         let model = seed_from_snapshot(
@@ -4353,6 +4396,10 @@ mod tests {
                 cost: 0.0,
                 turns: 0,
                 poisoned: false,
+                runs_total: 0,
+                run_failures_total: 0,
+                run_time_total_ms: 0,
+                ok_run_time_total_ms: 0,
             },
             ServiceState {
                 name: "tick".into(),
@@ -4375,6 +4422,10 @@ mod tests {
                 cost: 0.0,
                 turns: 0,
                 poisoned: false,
+                runs_total: 0,
+                run_failures_total: 0,
+                run_time_total_ms: 0,
+                ok_run_time_total_ms: 0,
             },
         ];
         let model = seed_from_snapshot(
@@ -4452,6 +4503,10 @@ mod tests {
                 cost: 0.0,
                 turns: 0,
                 poisoned: false,
+                runs_total: 0,
+                run_failures_total: 0,
+                run_time_total_ms: 0,
+                ok_run_time_total_ms: 0,
             },
             ServiceState {
                 name: "healthy".into(),
@@ -4474,6 +4529,10 @@ mod tests {
                 cost: 0.0,
                 turns: 0,
                 poisoned: false,
+                runs_total: 0,
+                run_failures_total: 0,
+                run_time_total_ms: 0,
+                ok_run_time_total_ms: 0,
             },
         ];
         let model = seed_from_snapshot(
@@ -4522,6 +4581,10 @@ mod tests {
                 cost: 0.0,
                 turns: 0,
                 poisoned: false,
+                runs_total: 0,
+                run_failures_total: 0,
+                run_time_total_ms: 0,
+                ok_run_time_total_ms: 0,
             },
             ServiceState {
                 name: "healthy".into(),
@@ -4544,6 +4607,10 @@ mod tests {
                 cost: 0.0,
                 turns: 0,
                 poisoned: false,
+                runs_total: 0,
+                run_failures_total: 0,
+                run_time_total_ms: 0,
+                ok_run_time_total_ms: 0,
             },
         ];
         let model = seed_from_snapshot(
@@ -4588,6 +4655,10 @@ mod tests {
             cost: 0.0,
             turns: 0,
             poisoned: false,
+            runs_total: 0,
+            run_failures_total: 0,
+            run_time_total_ms: 0,
+            ok_run_time_total_ms: 0,
         }];
         const UPTIME: Duration = Duration::from_secs(12 * 3600);
         const DRAIN: Duration = Duration::from_secs(3 * 3600);
@@ -4680,6 +4751,10 @@ mod tests {
             cost: 0.0,
             turns: 0,
             poisoned: false,
+            runs_total: 0,
+            run_failures_total: 0,
+            run_time_total_ms: 0,
+            ok_run_time_total_ms: 0,
         }
     }
 
@@ -4803,6 +4878,10 @@ mod tests {
             cost,
             turns,
             poisoned: false,
+            runs_total: 0,
+            run_failures_total: 0,
+            run_time_total_ms: 0,
+            ok_run_time_total_ms: 0,
         }
     }
 
@@ -4866,6 +4945,151 @@ mod tests {
             (model.total_cost() - 0.50).abs() < 1e-9,
             "cost likewise re-seeds, not resets; got {}",
             model.total_cost()
+        );
+    }
+
+    /// One seed service carrying a folded **run history** — the four wire counters the info
+    /// view's `Runs`/`Failures`/`Stats`/`Total run time`/`Avg run time` all read.
+    fn history_seed_service(
+        name: &str,
+        runs_total: u64,
+        run_failures_total: u64,
+        run_time_total_ms: u64,
+        ok_run_time_total_ms: u64,
+    ) -> ServiceState {
+        ServiceState {
+            runs_total,
+            run_failures_total,
+            run_time_total_ms,
+            ok_run_time_total_ms,
+            ..usage_seed_service(name, 0, 0.0, 0)
+        }
+    }
+
+    #[test]
+    fn seed_from_snapshot_seeds_the_daemons_run_history_per_service() {
+        // A client attaching to a daemon that has been firing for days reads
+        // the whole history immediately — before any post-attach fire completes — because the
+        // four wire counters land on the card the info view derives every run row from. This is
+        // also the *only* seed a TCP attach runs, which is why it carries all four rather than
+        // leaving `Total run time` to the local disk backfill.
+        let services = vec![
+            history_seed_service("web", 659, 36, 4_920_000, 4_380_000),
+            history_seed_service("worker", 0, 0, 0, 0),
+        ];
+        let model = seed_from_snapshot(
+            &services,
+            "9.9.9",
+            &Target::Uds("/tmp/sock".into()),
+            None,
+            0,
+            None,
+        );
+        let web = &model.cards[0];
+        assert_eq!((web.fires, web.fail), (659, 36));
+        assert_eq!(web.busy_total, Duration::from_secs(4_920));
+        assert_eq!(web.ok_busy_total, Duration::from_secs(4_380));
+        // A service with no history on the wire seeds the zeros its placeholders render from.
+        let worker = &model.cards[1];
+        assert_eq!((worker.fires, worker.fail), (0, 0));
+        assert_eq!(worker.busy_total, Duration::ZERO);
+        assert_eq!(worker.ok_busy_total, Duration::ZERO);
+    }
+
+    #[test]
+    fn an_older_daemons_snapshot_seeds_no_history_and_still_accumulates_live() {
+        // The four fields are `#[serde(default)]`, so an older daemon's
+        // snapshot decodes with none of them and the card degrades to today's client-session
+        // numbers — zero at attach, then accumulating from the live fold exactly as before.
+        let wire: ServiceState = crate::proto::from_line(
+            r#"{"name":"web","state":"armed","busy_ms":0,"tokens":0,"cost":0.0,"turns":0}"#,
+        )
+        .expect("an older daemon's entry still decodes");
+        let mut model = seed_from_snapshot(
+            std::slice::from_ref(&wire),
+            "9.9.9",
+            &Target::Uds("/tmp/sock".into()),
+            None,
+            0,
+            None,
+        );
+        assert_eq!(
+            (
+                model.cards[0].fires,
+                model.cards[0].fail,
+                model.cards[0].busy_total,
+                model.cards[0].ok_busy_total,
+            ),
+            (0, 0, Duration::ZERO, Duration::ZERO),
+            "no fields on the wire ⇒ the client-session zero, no fault",
+        );
+
+        let at = Instant::now();
+        model.apply(
+            ServiceEvent::FireStarted {
+                service: "web".into(),
+            },
+            at,
+        );
+        model.apply(
+            ServiceEvent::FireOk {
+                service: "web".into(),
+                elapsed: Duration::from_secs(45),
+            },
+            at,
+        );
+        assert_eq!(model.cards[0].fires, 1, "live fires still count from zero");
+        assert_eq!(model.cards[0].ok_busy_total, Duration::from_secs(45));
+    }
+
+    #[test]
+    fn a_reconnect_restamps_the_run_history_and_live_fires_stack_on_it() {
+        // `seed_from_snapshot` IS the reconnect reseed path (the `tokens` argument, applied
+        // to the run counters). Seed at 5 runs, reconnect at the daemon's now-larger 9: the card
+        // reads 9 — not 5 (a stale seed) and not 14 (a double count). Then a post-attach fire
+        // stacks *on top of* the seed rather than replacing it, which is what makes the count
+        // exactly-once across the attach instant: the daemon only broadcasts a completion after
+        // the client registered.
+        let target = Target::Uds("/tmp/sock".into());
+        let first = vec![history_seed_service("web", 5, 1, 300_000, 240_000)];
+        let model = seed_from_snapshot(&first, "9.9.9", &target, None, 0, None);
+        assert_eq!(model.cards[0].fires, 5, "the initial attach reads 5");
+
+        let second = vec![history_seed_service("web", 9, 2, 600_000, 480_000)];
+        let mut model = seed_from_snapshot(&second, "9.9.9", &target, None, 0, None);
+        assert_eq!(
+            (
+                model.cards[0].fires,
+                model.cards[0].fail,
+                model.cards[0].busy_total,
+                model.cards[0].ok_busy_total,
+            ),
+            (9, 2, Duration::from_secs(600), Duration::from_secs(480)),
+            "a reconnect re-stamps to the daemon's now-larger totals, not 0 and not the sum",
+        );
+
+        let at = Instant::now();
+        model.apply(
+            ServiceEvent::FireStarted {
+                service: "web".into(),
+            },
+            at,
+        );
+        model.apply(
+            ServiceEvent::FireOk {
+                service: "web".into(),
+                elapsed: Duration::from_secs(60),
+            },
+            at,
+        );
+        assert_eq!(
+            (
+                model.cards[0].fires,
+                model.cards[0].busy_total,
+                model.cards[0].ok_busy_total,
+            ),
+            (10, Duration::from_secs(660), Duration::from_secs(540)),
+            "the live fold stacks on the seed rather than replacing it",
         );
     }
 
@@ -6267,10 +6491,10 @@ mod tests {
     fn a_reconnect_snapshot_seeds_a_plain_crashed_service_with_fail_zero() {
         // Durability leg of the orange-diamond AC: a service that crashed while the client was
         // disconnected must come back `Crashed` — and, since a crash is an init fault, not a fire
-        // failure — with `fail == 0`. That state (and only that state) crosses the wire: the icon
-        // predicate reads `fail > 0 || Crashed`, so the crash leg has to ride the badge, because
-        // `ServiceState` carries no `fail` field to seed the counter from. The freshly-attached
-        // client then renders 🔸 (asserted in the tui crate's `card_icon` 2×2).
+        // failure — with `fail == 0`. The crash leg has to ride the badge: the icon predicate
+        // reads `fail > 0 || Crashed`, and the wire's fault counter is the *run* history
+        // (`run_failures_total`), which a crash leaves at zero because it left no run dir. The
+        // freshly-attached client then renders 🔸 (asserted in the tui crate's `card_icon` 2×2).
         let mut svc = usage_seed_service("web", 0, 0.0, 0);
         svc.state = "crashed".into();
         let model = seed_from_snapshot(
@@ -6568,6 +6792,10 @@ mod tests {
             cost: 0.0,
             turns: 0,
             poisoned: false,
+            runs_total: 0,
+            run_failures_total: 0,
+            run_time_total_ms: 0,
+            ok_run_time_total_ms: 0,
         }];
         let seed = classify_snapshot(Ok(Frame::Meta(Meta::Snapshot {
             services: services.clone(),
@@ -6845,6 +7073,10 @@ mod tests {
             cost: 0.0,
             turns: 0,
             poisoned: false,
+            runs_total: 0,
+            run_failures_total: 0,
+            run_time_total_ms: 0,
+            ok_run_time_total_ms: 0,
         }];
         let tcp = crate::host::TcpEndpoint {
             listen: "127.0.0.1:0".parse().unwrap(),

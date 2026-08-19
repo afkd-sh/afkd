@@ -874,6 +874,13 @@ pub(crate) fn service_state(
         // A boot/added service is never poisoned; the poison bit is folded onto the entry
         // by the host's `service_abandoned` reporter when a service is force-abandoned.
         poisoned: false,
+        // The run history is disk state, not a config seed: `SocketHost::start` stamps each
+        // entry from the service's own run dirs (`backfill::run_history_seed`) and the live
+        // fire fold extends it from there. The seed carries zeros.
+        runs_total: 0,
+        run_failures_total: 0,
+        run_time_total_ms: 0,
+        ok_run_time_total_ms: 0,
     }
 }
 
@@ -1762,6 +1769,10 @@ mod tests {
             cost: 0.0,
             turns: 0,
             poisoned: false,
+            runs_total: 0,
+            run_failures_total: 0,
+            run_time_total_ms: 0,
+            ok_run_time_total_ms: 0,
         };
         let recoloured = ServiceState {
             icon: "🚀".into(),
@@ -1816,6 +1827,10 @@ mod tests {
             cost: 0.0,
             turns: 0,
             poisoned: false,
+            runs_total: 0,
+            run_failures_total: 0,
+            run_time_total_ms: 0,
+            ok_run_time_total_ms: 0,
         };
         let moved = ServiceState {
             queue: "ops::light".into(),

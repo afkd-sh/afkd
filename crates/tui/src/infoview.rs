@@ -126,21 +126,31 @@ pub(crate) fn info_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) ->
     };
 
     // **Activity** — the timing rows (`Started`/`Last run`, ADR-0034) projected from the
-    // wall-clock anchor, plus the running total that folds the live in-flight tail.
+    // wall-clock anchor, plus the two run-time totals: the typical run (`Avg run time`) and the
+    // running total that folds the live in-flight tail. The average sits *with* the timings it
+    // belongs to rather than compressed into the Usage box's `Stats` cell, and both route
+    // through the one `format_elapsed`, so the two durations are spelled identically at every
+    // tier. Both read the daemon's whole run history (seeded on attach), so the page cannot
+    // show a lifetime average above a session `Total run time` of `0s`.
     let activity = Section {
         header: "Activity".to_string(),
         rows: vec![
             Row::Field(("Started".to_string(), started_phrase(card, model, now))),
             Row::Field(("Last run".to_string(), last_fire_phrase(card, model, now))),
+            Row::Field((
+                "Avg run time".to_string(),
+                avg_run_phrase(card.fires, card.fail, card.ok_busy_total),
+            )),
             Row::Field(("Total run time".to_string(), format_elapsed(total_run_time))),
         ],
     };
 
-    // **Usage** — the session counters (runs, tokens, cost) plus one derived `Stats` row the
-    // flat view lacked: the ok/fail success rate and the completed-fire average run time, both
-    // cheap folds of the existing counters. The four short scalars pair two-up (`Runs`/`Tokens`,
-    // then `Cost`/`Stats`) so the section reads as a laid-out card and reclaims two body rows.
-    // A never-fired (or non-agent) service reads a calm `0` / `$0.00` / `n/a`.
+    // **Usage** — the counters (runs, tokens, cost) plus one derived `Stats` row the flat view
+    // lacked: the ok/fail success rate, a cheap fold of the existing counters. The average run
+    // time it used to share this cell with has its own Activity row above, where the timings
+    // live. The four short scalars pair two-up (`Runs`/`Tokens`, then `Cost`/`Stats`) so the
+    // section reads as a laid-out card and reclaims two body rows. A never-fired (or non-agent)
+    // service reads a calm `0` / `$0.00` / `n/a`.
     let usage = Section {
         header: "Usage".to_string(),
         rows: vec![
@@ -150,10 +160,7 @@ pub(crate) fn info_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) ->
             ]),
             Row::Pair([
                 ("Cost".to_string(), format!("${:.2}", card.cost_total)),
-                (
-                    "Stats".to_string(),
-                    stats_phrase(card.fires, card.fail, card.busy_total),
-                ),
+                ("Stats".to_string(), stats_phrase(card.fires, card.fail)),
             ]),
         ],
     };
@@ -329,22 +336,39 @@ fn next_run_phrase(card: &CardModel, model: &DashboardModel, now: Instant) -> St
     }
 }
 
-/// The derived `Stats` row value: two cheap folds of the existing counters on one line —
-/// the ok/fail **success rate** and the **average** completed-fire run time — as
-/// `"<pct>% ok · <avg> avg"` (e.g. `"75% ok · 4s avg"`). A never-fired service reads a calm
-/// `"n/a"` (no fires to derive from). The two stats share the completed-fire domain: the rate
-/// is `(fires - fail) * 100 / fires` (`fail` never exceeds `fires` — every fault is a fire — so
-/// the subtraction cannot underflow), and the average is `busy_total / fires` formatted like
-/// `Total run time`. Completed-fire average only — a still-in-flight fire's live tail is *not*
-/// counted here (it lives on `Total run time`). The two derivations ride one row so the grouped
-/// page stays inside the 80×24 body budget.
-fn stats_phrase(fires: u64, fail: u64, busy_total: Duration) -> String {
+/// The derived `Stats` row value: the ok/fail **success rate** over the daemon's whole run
+/// history as `"<pct>% ok"` (e.g. `"75% ok"`). A service with no run on record reads a calm
+/// `"n/a"` — no runs to derive from. The rate is `(runs - failures) * 100 / runs`, both sides
+/// seeded off the wire; `saturating_sub` because a peer's counters are not an invariant this
+/// client can enforce, so an impossible `failures > runs` reads `0% ok` rather than panicking.
+/// The average run time this cell used to carry lives on its own Activity row
+/// ([`avg_run_phrase`]), beside the timings it belongs with.
+fn stats_phrase(fires: u64, fail: u64) -> String {
     if fires == 0 {
         return "n/a".to_string();
     }
-    let pct = (fires - fail) * 100 / fires;
-    let avg = format_elapsed(busy_total / fires as u32);
-    format!("{pct}% ok · {avg} avg")
+    let pct = fires.saturating_sub(fail) * 100 / fires;
+    format!("{pct}% ok")
+}
+
+/// The `Avg run time` row value: the **mean wall time of a successful run** over the daemon's
+/// whole run history — `ok_busy_total / (fires - fail)` — formatted through the same
+/// [`format_elapsed`] as `Total run time`, so the two durations are spelled identically at
+/// every tier.
+///
+/// So a service whose every recorded run failed reads `"n/a"`, never a misleading `0s` — as
+/// does one with no runs at all. `saturating_sub` for the same reason [`stats_phrase`] uses it:
+/// both sides arrive off the wire, and an impossible `fail > fires` must read `"n/a"`, not
+/// panic. Completed runs only — a still-in-flight fire's live tail is not counted here (it
+/// lives on `Total run time`).
+fn avg_run_phrase(fires: u64, fail: u64, ok_busy_total: Duration) -> String {
+    let ok = fires.saturating_sub(fail);
+    if ok == 0 {
+        return "n/a".to_string();
+    }
+    // The divisor arrives off the wire, so clamp rather than `as u32`: a count past `u32::MAX`
+    // cannot happen on a real daemon, but a truncating cast could wrap one to a zero divisor.
+    format_elapsed(ok_busy_total / u32::try_from(ok).unwrap_or(u32::MAX))
 }
 
 /// The sandbox/scope label for the info view's `sandbox` row (bonus context): whether
@@ -702,18 +726,13 @@ mod tests {
         assert_eq!(row_value(&v, "Next run"), "none");
     }
 
-    #[test]
-    fn usage_stats_row_derives_success_rate_and_avg_run_time() {
-        // AC (a derived stat the flat view lacked): the `Stats` row folds the ok/fail success
-        // rate and the completed-fire average run time. Drive four fires — three ok, one failed —
-        // with realistic multi-unit durations so the average exercises `format_elapsed`, not a
-        // single trivial second.
-        let mut m = five();
-        let t = m.started;
-        // Three ok fires of 90s / 30s / 60s and one failed fire of 60s → 4 runs, 1 fail,
-        // busy_total 240s ⇒ 75% ok, 60s average = "1m".
-        let mut at = t;
-        for (ok, secs) in [(true, 90u64), (true, 30), (false, 60), (true, 60)] {
+    /// Drive `fires` through `m`'s `deploy_stage` card as real `FireStarted` +
+    /// `FireOk`/`FireFailed` events — the live path a client folds — returning the instant
+    /// after the last one. `(ok, secs)` per fire, so a caller writes the *sample*, not the
+    /// counters it should produce.
+    fn drive_fires(m: &mut DashboardModel, fires: &[(bool, u64)]) -> Instant {
+        let mut at = m.started;
+        for &(ok, secs) in fires {
             m.apply(
                 ServiceEvent::FireStarted {
                     service: "deploy_stage".into(),
@@ -735,9 +754,26 @@ mod tests {
             m.apply(ev, at + Duration::from_secs(secs));
             at += Duration::from_secs(secs + 1);
         }
+        at
+    }
+
+    /// The realistic run sample both the stats and the average are asserted over: three
+    /// successful runs of 90s / 30s / 60s and one **failed** run of 120s. Every figure it
+    /// produces is discriminating — the failed run's 120s is deliberately *not* the ok mean, so
+    /// a derivation that wrongly averages it in renders a different string (see
+    /// [`avg_run_time_row_averages_successful_runs_only`]).
+    const MIXED_FIRES: [(bool, u64); 4] = [(true, 90), (true, 30), (false, 120), (true, 60)];
+
+    #[test]
+    fn usage_stats_row_derives_the_success_rate() {
+        // AC (a derived stat the flat view lacked): the `Stats` row folds the ok/fail success
+        // rate — and only that; the average run time it used to share the cell with now has its
+        // own Activity row.
+        let mut m = five();
+        let at = drive_fires(&mut m, &MIXED_FIRES);
         open_info(&mut m);
         let v = info_view_stock(&m, at).unwrap();
-        assert_eq!(row_value(&v, "Stats"), "75% ok · 1m avg");
+        assert_eq!(row_value(&v, "Stats"), "75% ok");
         // A never-fired service reads a calm `n/a` (nothing to derive).
         let mut clean = five();
         open_info(&mut clean);
@@ -746,46 +782,150 @@ mod tests {
     }
 
     #[test]
+    fn avg_run_time_row_averages_successful_runs_only() {
+        //
+        // The 120s is chosen so all four candidate derivations render *differently*, i.e. the
+        // expected `"1m"` is discriminating rather than a coincidence:
+        //   ok_busy_total / (fires − fail) = 180s/3 → "1m"     ← correct
+        //   busy_total    / fires          = 300s/4 → "1m 15s" ← "average every run"
+        //   busy_total    / (fires − fail) = 300s/3 → "1m 40s"
+        //   ok_busy_total / fires          = 180s/4 → "45s"
+        // Driven through the real `FireOk`/`FireFailed` fold, so this also exercises
+        // `complete_fire`'s live `ok_busy_total` accumulation, not just the render.
+        let mut m = five();
+        let at = drive_fires(&mut m, &MIXED_FIRES);
+        open_info(&mut m);
+        let v = info_view_stock(&m, at).unwrap();
+        assert_eq!(row_value(&v, "Runs"), "4");
+        assert_eq!(row_value(&v, "Failures"), "1");
+        assert_eq!(
+            row_value(&v, "Total run time"),
+            "5m",
+            "the failed run's 120s still counts as time the service spent running",
+        );
+        assert_eq!(
+            row_value(&v, "Avg run time"),
+            "1m",
+            "…but not toward how long a run usually takes: 180s over 3 ok runs",
+        );
+    }
+
+    #[test]
+    fn avg_run_time_reads_n_a_with_no_successful_run_on_record() {
+        // `n/a`, never a misleading `0s` — for a service whose every recorded run failed
+        // (the average has no sample, though `Runs`/`Failures`/`Total run time` are all real),
+        // and for one that has never run at all.
+        let mut failed_only = five();
+        let at = drive_fires(&mut failed_only, &[(false, 90), (false, 30), (false, 240)]);
+        open_info(&mut failed_only);
+        let v = info_view_stock(&failed_only, at).unwrap();
+        assert_eq!(row_value(&v, "Runs"), "3");
+        assert_eq!(row_value(&v, "Failures"), "3");
+        assert_eq!(row_value(&v, "Total run time"), "6m");
+        assert_eq!(row_value(&v, "Avg run time"), "n/a");
+        assert_eq!(row_value(&v, "Stats"), "0% ok");
+
+        let mut never = five();
+        open_info(&mut never);
+        let v = info_view_stock(&never, never.started).unwrap();
+        assert_eq!(row_value(&v, "Avg run time"), "n/a");
+        assert_eq!(row_value(&v, "Stats"), "n/a");
+        assert_eq!(row_value(&v, "Total run time"), "0s");
+    }
+
+    #[test]
+    fn a_hostile_wire_counter_cannot_underflow_the_derived_rows() {
+        // Both sides of `(runs − failures)` now arrive off the wire, and a peer's numbers
+        // are not an invariant this client can enforce — so an impossible `fail > fires` must
+        // render calmly rather than panic on the subtraction or the division.
+        let mut m = five();
+        m.cards[0].fires = 3;
+        m.cards[0].fail = 7;
+        m.cards[0].busy_total = Duration::from_secs(600);
+        m.cards[0].ok_busy_total = Duration::from_secs(120);
+        open_info(&mut m);
+        let v = info_view_stock(&m, m.started).unwrap();
+        assert_eq!(row_value(&v, "Stats"), "0% ok");
+        assert_eq!(row_value(&v, "Avg run time"), "n/a");
+    }
+
+    #[test]
+    fn avg_run_time_is_spelled_exactly_like_total_run_time_at_every_tier() {
+        // `Avg run time` and `Total run time` are the same duration vocabulary —
+        // both `layout::format_elapsed` — so the page never spells one run's length two ways.
+        // Asserted by driving *both* rows off one shared value at each tier (a single ok run of
+        // that length makes the average equal the total), not two hand-written strings.
+        for secs in [45u64, 62, 134, 3_600, 14_580, 86_400, 273_600] {
+            let mut m = five();
+            let at = drive_fires(&mut m, &[(true, secs)]);
+            open_info(&mut m);
+            let v = info_view_stock(&m, at).unwrap();
+            assert_eq!(
+                row_value(&v, "Avg run time"),
+                row_value(&v, "Total run time"),
+                "one ok run of {secs}s: the two duration rows must spell it identically",
+            );
+        }
+    }
+
+    #[test]
+    fn avg_run_time_matches_the_run_trees_took_cell_on_their_shared_band() {
+        // The run tree's `TOOK` rail spells the *same* datum — a run's wall time
+        // — so the two surfaces must agree wherever they can. They share the `[60s, 24h)` band,
+        // where both pick the same two units and route through `layout::format_two_units`; the
+        // bound is not invented here, it is the one the repo's own
+        // `format_took_and_format_elapsed_agree_on_the_composite_form` (`treeview.rs`) already
+        // pins.
+        for secs in [60u64, 61, 742, 3_600, 3_661, 40_000, 86_399] {
+            let mut m = five();
+            let at = drive_fires(&mut m, &[(true, secs)]);
+            open_info(&mut m);
+            let v = info_view_stock(&m, at).unwrap();
+            assert_eq!(
+                row_value(&v, "Avg run time"),
+                crate::treeview::format_took(Duration::from_secs(secs)),
+                "one ok run of {secs}s, inside the shared band",
+            );
+        }
+        // Outside it the two diverge **by design**, each documented on its own surface: the rail
+        // is `{:.1}s` below a minute (a step's sub-second precision matters in a tree) and caps
+        // at hours above a day, where `format_elapsed` rolls to days. Pinned as inequalities so
+        // a future change to either surface surfaces here rather than being absorbed silently.
+        for secs in [47u64, 86_400, 273_600] {
+            let mut m = five();
+            let at = drive_fires(&mut m, &[(true, secs)]);
+            open_info(&mut m);
+            let v = info_view_stock(&m, at).unwrap();
+            assert_ne!(
+                row_value(&v, "Avg run time"),
+                crate::treeview::format_took(Duration::from_secs(secs)),
+                "the documented per-surface bands still differ at {secs}s",
+            );
+        }
+    }
+
+    #[test]
     fn restart_leaves_the_cumulative_usage_counters_untouched() {
         // The warning-diamond fix resets the icon's per-arm `faulted_since_arm` flag on restart,
-        // but the info view's `Runs`/`Failures`/`Stats` read the **cumulative** `fires`/`fail`
-        // window and must survive a re-arm unchanged — else a 4-run/1-fail service, restarted,
-        // would render `Runs 4 · Failures 0 · Stats 100% ok`, a user-visible lie. Drive a realistic
-        // mix (four fires, one failed, multi-unit durations), snapshot the three rows, re-arm, and
-        // assert they are identical.
+        // but the info view's `Runs`/`Failures`/`Stats`/`Avg run time` read the **cumulative**
+        // `fires`/`fail` window and must survive a re-arm unchanged — else a 4-run/1-fail service,
+        // restarted, would render `Runs 4 · Failures 0 · Stats 100% ok`, a user-visible lie. Drive
+        // the realistic mixed sample, snapshot the four rows, re-arm, and assert they are
+        // identical.
         let mut m = five();
-        let t = m.started;
-        let mut at = t;
-        for (ok, secs) in [(true, 90u64), (true, 30), (false, 60), (true, 60)] {
-            m.apply(
-                ServiceEvent::FireStarted {
-                    service: "deploy_stage".into(),
-                },
-                at,
-            );
-            let ev = if ok {
-                ServiceEvent::FireOk {
-                    service: "deploy_stage".into(),
-                    elapsed: Duration::from_secs(secs),
-                }
-            } else {
-                ServiceEvent::FireFailed {
-                    service: "deploy_stage".into(),
-                    reason: "boom".into(),
-                    elapsed: Duration::from_secs(secs),
-                }
-            };
-            m.apply(ev, at + Duration::from_secs(secs));
-            at += Duration::from_secs(secs + 1);
-        }
+        let at = drive_fires(&mut m, &MIXED_FIRES);
         open_info(&mut m);
         let v = info_view_stock(&m, at).unwrap();
         let before = (
             row_value(&v, "Runs"),
             row_value(&v, "Failures"),
             row_value(&v, "Stats"),
+            row_value(&v, "Avg run time"),
         );
-        assert_eq!(before, ("4".into(), "1".into(), "75% ok · 1m avg".into()));
+        assert_eq!(
+            before,
+            ("4".into(), "1".into(), "75% ok".into(), "1m".into()),
+        );
         // The failed fire lit the per-arm flag; a restart re-arms the service and clears it.
         assert!(m.cards[0].faulted_since_arm);
         m.apply(
@@ -804,6 +944,7 @@ mod tests {
             row_value(&v, "Runs"),
             row_value(&v, "Failures"),
             row_value(&v, "Stats"),
+            row_value(&v, "Avg run time"),
         );
         assert_eq!(after, before, "restart must not rewrite the usage history");
     }
@@ -834,6 +975,7 @@ mod tests {
                 // Activity
                 "Started",
                 "Last run",
+                "Avg run time",
                 "Total run time",
                 // Usage
                 "Runs",

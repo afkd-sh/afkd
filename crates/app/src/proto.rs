@@ -535,8 +535,12 @@ pub enum Meta {
     /// ignores it (§3 skew) — no [`PROTO_VERSION`] bump.
     Spawned {
         /// The minted copy, with the full seed metadata a card needs — the same wire
-        /// struct the attach snapshot and a reload's `added` carry.
-        service: ServiceState,
+        /// struct the attach snapshot and a reload's `added` carry. **Boxed**: this is the
+        /// only variant carrying a whole [`ServiceState`] by value, and a `Frame` sized to
+        /// it would make every frame — including the per-event `Trace`/`Log` ones — pay for
+        /// the rarest. The indirection is transparent on the wire (a `Box<T>` serializes as
+        /// its `T`), so the frame's spelling is unchanged.
+        service: Box<ServiceState>,
         /// Every card's name in post-mint order (config order with the pool's live
         /// copies spliced in after their base), which the consumers normalize against.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -829,6 +833,40 @@ pub struct ServiceState {
     /// (ADR-0060 §3).
     #[serde(default)]
     pub poisoned: bool,
+    /// The service's **completed runs on record**, both verdicts — the daemon's own run
+    /// history, boot-seeded from its run dirs ([`backfill::run_history_seed`](crate::backfill))
+    /// and extended live by each finished fire, so it spans every daemon generation the run
+    /// pruning still keeps rather than this client's session. Lets a fresh attach read a real
+    /// `Runs`/`Stats`/`Avg run time` on its first frame instead of the zeros a client-session
+    /// fold starts at. Carried as a **counter**, never a pre-divided average (the
+    /// [`last_activity_ms`](Self::last_activity_ms) posture: the client keeps every figure
+    /// live as post-attach fires land). `#[serde(default)]` so an older daemon's snapshot (no
+    /// field) still decodes to `0` — the client then degrades to its own session numbers;
+    /// additive, so no `PROTO_VERSION` bump (ADR-0060 §3).
+    #[serde(default)]
+    pub runs_total: u64,
+    /// How many of [`runs_total`](Self::runs_total) faulted — the `Failures`/success-rate half
+    /// of the same history, counted the *card's* way (a failed run is a run), so
+    /// `run_failures_total <= runs_total` holds and the rate cannot underflow.
+    /// `#[serde(default)]` so an older daemon's snapshot decodes to `0`; additive, so no
+    /// `PROTO_VERSION` bump (ADR-0060 §3).
+    #[serde(default)]
+    pub run_failures_total: u64,
+    /// The cumulative wall time of every run in [`runs_total`](Self::runs_total), failed ones
+    /// included — the info view's `Total run time`. Named for the run history, never to be
+    /// confused with [`busy_ms`](Self::busy_ms), which is the **in-flight** fire's elapsed.
+    /// `#[serde(default)]` so an older daemon's snapshot decodes to `0`; additive, so no
+    /// `PROTO_VERSION` bump (ADR-0060 §3).
+    #[serde(default)]
+    pub run_time_total_ms: u64,
+    /// The cumulative wall time of the **successful** runs only — the numerator of the info
+    /// view's `Avg run time`, whose denominator is `runs_total - run_failures_total`. A failed
+    /// run's wall time still counts toward [`run_time_total_ms`](Self::run_time_total_ms) (the
+    /// service really did spend it running) but must not drag "how long a run usually takes",
+    /// so the two totals are carried apart. `#[serde(default)]` so an older daemon's snapshot
+    /// decodes to `0`; additive, so no `PROTO_VERSION` bump (ADR-0060 §3).
+    #[serde(default)]
+    pub ok_run_time_total_ms: u64,
 }
 
 /// Which standard stream a [`Log`] line came from (ADR-0063 §1). A proto-local
@@ -1311,7 +1349,7 @@ mod tests {
             ..bare
         };
         let spawned = Frame::Meta(Meta::Spawned {
-            service: service.clone(),
+            service: Box::new(service.clone()),
             order: vec![
                 "媒体::ingest".to_string(),
                 "媒体::ingest+1".to_string(),
@@ -1607,6 +1645,10 @@ mod tests {
                     cost: 0.0,
                     turns: 0,
                     poisoned: false,
+                    runs_total: 0,
+                    run_failures_total: 0,
+                    run_time_total_ms: 0,
+                    ok_run_time_total_ms: 0,
                 },
                 ServiceState {
                     name: "worker".into(),
@@ -1629,6 +1671,10 @@ mod tests {
                     cost: 0.0,
                     turns: 0,
                     poisoned: false,
+                    runs_total: 0,
+                    run_failures_total: 0,
+                    run_time_total_ms: 0,
+                    ok_run_time_total_ms: 0,
                 },
             ],
             quitting_ms: None,
@@ -1677,6 +1723,10 @@ mod tests {
                 cost: 0.0,
                 turns: 0,
                 poisoned: false,
+                runs_total: 0,
+                run_failures_total: 0,
+                run_time_total_ms: 0,
+                ok_run_time_total_ms: 0,
             }],
             changed: vec![ServiceState {
                 name: "api".into(),
@@ -1699,6 +1749,10 @@ mod tests {
                 cost: 0.0,
                 turns: 0,
                 poisoned: false,
+                runs_total: 0,
+                run_failures_total: 0,
+                run_time_total_ms: 0,
+                ok_run_time_total_ms: 0,
             }],
             orphaned: vec!["worker".into()],
             adopted: vec!["cron".into()],
@@ -1742,7 +1796,10 @@ mod tests {
         // The on-wire spelling of a full `ServiceState`-bearing snapshot is locked
         // exactly, so the seed field names (`trigger_label`/`trigger_detail`/`trigger_fields`/
         // `confined`/`busy_ms`/`group`/`icon`/`queue`/`orphan`/`stale`/`is_poller`/`tokens`/
-        // `cost`/`turns`/`poisoned`) — which a client seeds its dashboard from — cannot drift.
+        // `cost`/`turns`/`poisoned`/`runs_total`/`run_failures_total`/`run_time_total_ms`/
+        // `ok_run_time_total_ms`) — which a client seeds its dashboard from — cannot drift. The
+        // four run-history counters are spelled apart from the in-flight `busy_ms` beside them,
+        // so no reader can confuse a cumulative with the current fire's elapsed.
         // A lane-less service still spells `"queue":""` (the `group`/`icon` posture: no
         // `skip_serializing_if`), which is what the empty value below pins.
         let line = to_line(&Frame::Meta(Meta::Snapshot {
@@ -1767,6 +1824,10 @@ mod tests {
                 cost: 0.05,
                 turns: 3,
                 poisoned: false,
+                runs_total: 41,
+                run_failures_total: 3,
+                run_time_total_ms: 9_512_000,
+                ok_run_time_total_ms: 8_930_000,
             }],
             quitting_ms: None,
             uptime_ms: 3_600_000,
@@ -1774,7 +1835,7 @@ mod tests {
         }));
         assert_eq!(
             line,
-            r#"{"type":"meta","meta":"snapshot","services":[{"name":"web","state":"busy","trigger_label":"Every 30s","trigger_detail":"interval · every 30s","trigger_fields":[["every","30s"]],"confined":true,"busy_ms":4200,"group":"web.conf","icon":"🔹","queue":"","orphan":true,"stale":false,"is_poller":false,"tokens":20078,"cost":0.05,"turns":3,"poisoned":false}],"uptime_ms":3600000}"#
+            r#"{"type":"meta","meta":"snapshot","services":[{"name":"web","state":"busy","trigger_label":"Every 30s","trigger_detail":"interval · every 30s","trigger_fields":[["every","30s"]],"confined":true,"busy_ms":4200,"group":"web.conf","icon":"🔹","queue":"","orphan":true,"stale":false,"is_poller":false,"tokens":20078,"cost":0.05,"turns":3,"poisoned":false,"runs_total":41,"run_failures_total":3,"run_time_total_ms":9512000,"ok_run_time_total_ms":8930000}],"uptime_ms":3600000}"#
         );
         // The daemon uptime crosses the wire as a **duration** (`uptime_ms`), never a
         // wall-clock start timestamp — so a client can never subtract a daemon wall-time from
@@ -1836,6 +1897,10 @@ mod tests {
                 cost: 0.0,
                 turns: 0,
                 poisoned: false,
+                runs_total: 0,
+                run_failures_total: 0,
+                run_time_total_ms: 0,
+                ok_run_time_total_ms: 0,
             }],
             quitting_ms: None,
             uptime_ms: 0,
@@ -1876,6 +1941,10 @@ mod tests {
                 cost: 0.0,
                 turns: 0,
                 poisoned: false,
+                runs_total: 0,
+                run_failures_total: 0,
+                run_time_total_ms: 0,
+                ok_run_time_total_ms: 0,
             }],
             quitting_ms: None,
             uptime_ms: 0,
@@ -1922,6 +1991,10 @@ mod tests {
                 cost: 0.0,
                 turns: 0,
                 poisoned: false,
+                runs_total: 0,
+                run_failures_total: 0,
+                run_time_total_ms: 0,
+                ok_run_time_total_ms: 0,
             }],
             quitting_ms: None,
             uptime_ms: 0,
@@ -2057,8 +2130,10 @@ mod tests {
         // A bare `{name,state}` service entry from a pre-D1 daemon still decodes; the
         // seed fields default (empty strings, an empty `trigger_fields` vec so the info view
         // degrades to the flat trigger line, `false`, `busy_ms` `0`, `group` `""`,
-        // `orphan` `false`, and the cumulative usage `tokens`/`cost`/`turns` all `0` —
-        // today's degraded-but-not-broken client behaviour) — the additive
+        // `orphan` `false`, the cumulative usage `tokens`/`cost`/`turns` and the run-history
+        // counters `runs_total`/`run_failures_total`/`run_time_total_ms`/`ok_run_time_total_ms`
+        // all `0` — a client then falls back to its own session fold and the info view's
+        // `Avg run time`/`Stats` read `n/a`, today's degraded-but-not-broken behaviour) — the additive
         // `#[serde(default)]` forward-compat rule, missing-field direction. A snapshot line
         // with no top-level `uptime_ms` likewise
         // decodes `0`, so the header falls back to the attach instant (no crash) — the same
@@ -2089,6 +2164,10 @@ mod tests {
                     cost: 0.0,
                     turns: 0,
                     poisoned: false,
+                    runs_total: 0,
+                    run_failures_total: 0,
+                    run_time_total_ms: 0,
+                    ok_run_time_total_ms: 0,
                 }],
                 quitting_ms: None,
                 uptime_ms: 0,

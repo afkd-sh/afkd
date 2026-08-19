@@ -9335,6 +9335,14 @@ mod tests {
     /// share, so all three read one realistic (URL + spaced list value) render, not a canned
     /// fixture per assertion.
     fn structured_trigger_info_lines(w: u16, h: u16) -> Vec<String> {
+        structured_trigger_info_lines_for(w, h, &[(true, 4)])
+    }
+
+    /// [`structured_trigger_info_lines`] over an explicit run sample: `(ok, secs)` per completed
+    /// fire, driven through the real `FireOk`/`FireFailed` fold, so a caller can paint the page
+    /// with the run history it needs (a multi-minute mixed sample for the `Avg run time` row)
+    /// rather than the one short ok fire the shared fixture drives.
+    fn structured_trigger_info_lines_for(w: u16, h: u16, fires: &[(bool, u64)]) -> Vec<String> {
         use crate::event::ServiceEvent;
         use crate::model::UiIntent;
         use ratatui::backend::TestBackend;
@@ -9350,22 +9358,34 @@ mod tests {
             ("poll_interval".into(), "30s".into()),
         ];
         let svc = m.cards[0].name.clone();
-        m.apply(
-            ServiceEvent::FireStarted {
-                service: svc.clone(),
-            },
-            m.started,
-        );
-        m.apply(
-            ServiceEvent::FireOk {
-                service: svc,
-                elapsed: std::time::Duration::from_secs(4),
-            },
-            m.started + std::time::Duration::from_secs(4),
-        );
+        let mut at = m.started;
+        for &(ok, secs) in fires {
+            m.apply(
+                ServiceEvent::FireStarted {
+                    service: svc.clone(),
+                },
+                at,
+            );
+            let elapsed = std::time::Duration::from_secs(secs);
+            m.apply(
+                if ok {
+                    ServiceEvent::FireOk {
+                        service: svc.clone(),
+                        elapsed,
+                    }
+                } else {
+                    ServiceEvent::FireFailed {
+                        service: svc.clone(),
+                        reason: "boom".into(),
+                        elapsed,
+                    }
+                },
+                at + elapsed,
+            );
+            at += elapsed;
+        }
         m.apply_intent(UiIntent::InfoToggle);
-        let view = info_view(&m, m.started + std::time::Duration::from_secs(4), stock())
-            .expect("the info view is open");
+        let view = info_view(&m, at, stock()).expect("the info view is open");
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
         terminal
             .draw(|frame| render_info(frame, &view, false))
@@ -9581,6 +9601,52 @@ mod tests {
             cost.contains("Stats"),
             "Cost and Stats pair on one line: {cost:?}"
         );
+    }
+
+    #[test]
+    fn info_view_paints_avg_run_time_above_total_run_time() {
+        // The new Activity row, painted: `Avg run time` renders inside the Activity panel,
+        // directly above `Total run time`, with its value intact and the panel un-clipped — at
+        // both layouts, the two-column grid a normal terminal gets (120 wide) and the
+        // single-column stack a narrow one falls back to (80 wide). Driven over a realistic mixed
+        // sample — three ok runs of 90/30/60s and a failed one of 120s — so the painted average
+        // is the discriminating `1m` (180s over 3 ok runs) beside a `5m` total, not a placeholder.
+        //
+        // The heights are the smallest each layout fits in: the whole page needs ~26 body lines,
+        // which two columns hold at h=24 but a single column does not (a pre-existing overflow —
+        // at 80x24 today's page already clips the tail of Activity and Health, with or without
+        // this row).
+        for (w, h) in [(120u16, 24u16), (80, 30)] {
+            let lines = structured_trigger_info_lines_for(
+                w,
+                h,
+                &[(true, 90), (true, 30), (false, 120), (true, 60)],
+            );
+            let row_of = |needle: &str| {
+                lines
+                    .iter()
+                    .position(|l| l.contains(needle))
+                    .unwrap_or_else(|| panic!("a {needle} line renders at {w}x{h}: {lines:?}"))
+            };
+            let (activity, avg, total) = (
+                row_of("Activity"),
+                row_of("Avg run time"),
+                row_of("Total run time"),
+            );
+            assert!(
+                activity < avg && avg + 1 == total,
+                "at {w}x{h} Avg run time sits inside the Activity panel, directly above \
+                 Total run time: {lines:?}",
+            );
+            assert!(
+                lines[avg].contains("1m") && lines[total].contains("5m"),
+                "at {w}x{h} both values paint intact: {lines:?}",
+            );
+            assert!(
+                lines[total + 1].contains('└'),
+                "at {w}x{h} the Activity panel closes below Total run time: {lines:?}",
+            );
+        }
     }
 
     /// The five section headers, in display order — the drift-checked set the grid tests scan

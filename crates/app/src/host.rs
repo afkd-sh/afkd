@@ -539,11 +539,28 @@ impl SocketHost {
         // one filesystem walk this map costs can never end up inside the registry lock the
         // log/trace fan-out takes (the same discipline the served backfill states below).
         let last_activity_at = boot_activity_seed(runs_base.as_deref(), seed, boot);
+        // …and, off the same dirs and in the same pre-`Inner` window, each service's whole
+        // **run history** (`Runs`/`Failures`/`Total run time`/`Avg run time`): the counters a
+        // client attaching to a just-booted daemon must read on its first frame, since none of
+        // them can be recovered from a client-session fold. Stamped onto the seed copy that
+        // becomes `Inner::services`, whence the attach snapshot's `..s.clone()` carries it out;
+        // every fire of *this* daemon generation is folded live instead (`emit_guarded`), so
+        // nothing is counted twice.
+        let history = backfill::run_history_seed(runs_base.as_deref(), seed);
+        let mut services = seed.to_vec();
+        for entry in &mut services {
+            if let Some(folded) = history.get(&entry.name) {
+                entry.runs_total = folded.runs_total;
+                entry.run_failures_total = folded.run_failures_total;
+                entry.run_time_total_ms = folded.run_time_total_ms;
+                entry.ok_run_time_total_ms = folded.ok_run_time_total_ms;
+            }
+        }
         // Kept for the TCP bind narration below — `daemon_log` itself moves into `Inner`.
         let tcp_log = daemon_log.clone();
         let shared: Shared = Arc::new(Mutex::new(Inner {
             clients: Vec::new(),
-            services: seed.to_vec(),
+            services,
             fire_started_at: HashMap::new(),
             next_fire_at: HashMap::new(),
             last_activity_at,
@@ -767,7 +784,7 @@ impl SocketHost {
                 .state_entered_at
                 .insert(svc.name.clone(), Instant::now());
             match inner.services.iter_mut().find(|s| s.name == svc.name) {
-                Some(entry) => *entry = svc,
+                Some(entry) => *entry = carry_run_history(entry, svc),
                 None => inner.services.push(svc),
             }
         }
@@ -853,7 +870,7 @@ impl SocketHost {
         let line: Arc<str> = format!(
             "{}\n",
             proto::to_line(&Frame::Meta(Meta::Spawned {
-                service: service.clone(),
+                service: Box::new(service.clone()),
                 order: order.clone(),
             }))
         )
@@ -863,7 +880,7 @@ impl SocketHost {
             .state_entered_at
             .insert(service.name.clone(), Instant::now());
         match inner.services.iter_mut().find(|s| s.name == service.name) {
-            Some(entry) => *entry = service,
+            Some(entry) => *entry = carry_run_history(entry, service),
             None => inner.services.push(service),
         }
         if !order.is_empty() {
@@ -995,6 +1012,16 @@ impl BroadcastReporter {
             )),
             _ => None,
         };
+        // The same extraction for a **completed fire**, whose `(succeeded, elapsed_ms)` extends
+        // the boot-seeded run history ([`backfill::run_history_seed`]) from this generation on.
+        // Same lock, same entry, so the usage fold's exactly-once argument carries over verbatim:
+        // a concurrent attach either sees this delta in the snapshot or receives the broadcast,
+        // never both and never neither.
+        let completed = match &event {
+            Event::FireOk { elapsed_ms, .. } => Some((true, *elapsed_ms)),
+            Event::FireFailed { elapsed_ms, .. } => Some((false, *elapsed_ms)),
+            _ => None,
+        };
         // A poisoned force-abandon rides `ServiceCrashed { poisoned: true }`: capture the bit
         // before `event` moves into the frame, so it can be made durable on the stored entry
         // (below) under the same lock that guards the attach snapshot — a reconnect then reads
@@ -1085,6 +1112,13 @@ impl BroadcastReporter {
                     cost: 0.0,
                     turns: 0,
                     poisoned: poison,
+                    // A husk names a service the boot seed never saw, so the boot run-history
+                    // scan never walked its dirs either: it starts at zero and the live fold
+                    // below counts its completed fires from here on.
+                    runs_total: 0,
+                    run_failures_total: 0,
+                    run_time_total_ms: 0,
+                    ok_run_time_total_ms: 0,
                 }),
             }
             // Track the in-flight fire's start so the snapshot can stamp its elapsed. A
@@ -1118,6 +1152,24 @@ impl BroadcastReporter {
                     inner.next_fire_at.remove(service);
                 }
                 _ => {}
+            }
+        }
+        // Fold the completed fire onto the entry, **after** the state block above — both fire
+        // events carry `state = Some("armed")`, and that block is what *appends* an entry for a
+        // service the boot seed never saw, so folding afterwards counts a husk's first completed
+        // fire instead of dropping it. Both verdicts bump the run count and the cumulative wall
+        // time (a failed run really did spend it running); only a failure bumps the fault count,
+        // and only a success feeds the average's numerator — so `failures ⊆ runs` and
+        // `ok_run_time ⊆ run_time` hold on this half exactly as they do on the boot seed's.
+        if let Some((succeeded, elapsed_ms)) = completed {
+            if let Some(entry) = inner.services.iter_mut().find(|s| s.name == service) {
+                entry.runs_total += 1;
+                entry.run_time_total_ms += elapsed_ms;
+                if succeeded {
+                    entry.ok_run_time_total_ms += elapsed_ms;
+                } else {
+                    entry.run_failures_total += 1;
+                }
             }
         }
         // Prune-on-failure: a full or disconnected client is dropped (best-effort).
@@ -2364,6 +2416,25 @@ fn prune_service(inner: &mut Inner, name: &str) {
     inner.state_entered_at.remove(name);
 }
 
+/// `fresh` — a reload-added or pool-spawned service's full seed metadata — carrying over the
+/// **run history** the registry entry it replaces already folded. The two upserts that mint a
+/// card (`added`, `spawned`) replace the stored entry wholesale, which is right for metadata
+/// (the new recipe wins) but would zero counters that are *history*, not config: a reload that
+/// re-adds a service would reintroduce exactly the reset-to-zero these counters exist to
+/// remove, and the next boot's seed is the only thing that would ever restore them.
+///
+/// Deliberately narrow: `tokens`/`cost`/`turns` keep their own reload reset (domain, not this one), so the asymmetry is a choice a reader can see rather than an
+/// oversight.
+fn carry_run_history(entry: &ServiceState, fresh: ServiceState) -> ServiceState {
+    ServiceState {
+        runs_total: entry.runs_total,
+        run_failures_total: entry.run_failures_total,
+        run_time_total_ms: entry.run_time_total_ms,
+        ok_run_time_total_ms: entry.ok_run_time_total_ms,
+        ..fresh
+    }
+}
+
 /// Pull `service`'s card from every attached client **and** from the seed registry, and
 /// narrate the drop with `reason`. The one drop path, two callers: the orphan-stopped
 /// edge inside [`BroadcastReporter`] and the `instances auto` retire
@@ -2402,6 +2473,39 @@ mod tests {
     use std::sync::mpsc::Receiver;
     use std::time::Instant;
 
+    /// A seed [`ServiceState`] for `name`: default metadata + the `stopped` coarse state,
+    /// mirroring how the old name-only seed presented. The one place the test hosts' seed
+    /// entries are spelled; tests needing real metadata override the fields they care about
+    /// through a `..service_state_seed(..)` spread.
+    fn service_state_seed(name: &str) -> ServiceState {
+        ServiceState {
+            name: name.to_string(),
+            state: "stopped".to_string(),
+            trigger_label: String::new(),
+            trigger_detail: String::new(),
+            trigger_fields: Vec::new(),
+            confined: false,
+            busy_ms: 0,
+            group: String::new(),
+            icon: String::new(),
+            queue: String::new(),
+            orphan: false,
+            stale: false,
+            next_ms: None,
+            last_activity_ms: None,
+            state_ms: None,
+            is_poller: false,
+            tokens: 0,
+            cost: 0.0,
+            turns: 0,
+            poisoned: false,
+            runs_total: 0,
+            run_failures_total: 0,
+            run_time_total_ms: 0,
+            ok_run_time_total_ms: 0,
+        }
+    }
+
     /// A started host in a fresh tempdir, seeded with `seed`. Returns the host, its
     /// socket path, the control receiver client commands land on, and the tempdir
     /// (kept alive for the socket's lifetime).
@@ -2430,33 +2534,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sock");
         let (sender, rx) = control_channel();
-        // Seed default metadata + the `stopped` coarse state, mirroring how the old
-        // name-only seed presented; tests needing real metadata build their own.
-        let states: Vec<ServiceState> = seed
-            .iter()
-            .map(|name| ServiceState {
-                name: name.to_string(),
-                state: "stopped".to_string(),
-                trigger_label: String::new(),
-                trigger_detail: String::new(),
-                trigger_fields: Vec::new(),
-                confined: false,
-                busy_ms: 0,
-                group: String::new(),
-                icon: String::new(),
-                queue: String::new(),
-                orphan: false,
-                stale: false,
-                next_ms: None,
-                last_activity_ms: None,
-                state_ms: None,
-                is_poller: false,
-                tokens: 0,
-                cost: 0.0,
-                turns: 0,
-                poisoned: false,
-            })
-            .collect();
+        let states: Vec<ServiceState> = seed.iter().map(|name| service_state_seed(name)).collect();
         // A no-op reload trigger: tests exercising the control mux do not observe reload;
         // the reload-routing test builds its host with a counting trigger of its own.
         let host = SocketHost::start(
@@ -2534,31 +2612,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sock");
         let (sender, rx) = control_channel();
-        let states: Vec<ServiceState> = seed
-            .iter()
-            .map(|name| ServiceState {
-                name: name.to_string(),
-                state: "stopped".to_string(),
-                trigger_label: String::new(),
-                trigger_detail: String::new(),
-                trigger_fields: Vec::new(),
-                confined: false,
-                busy_ms: 0,
-                group: String::new(),
-                icon: String::new(),
-                queue: String::new(),
-                orphan: false,
-                stale: false,
-                next_ms: None,
-                last_activity_ms: None,
-                state_ms: None,
-                is_poller: false,
-                tokens: 0,
-                cost: 0.0,
-                turns: 0,
-                poisoned: false,
-            })
-            .collect();
+        let states: Vec<ServiceState> = seed.iter().map(|name| service_state_seed(name)).collect();
         let tcp = TcpEndpoint {
             listen: "127.0.0.1:0".parse().unwrap(),
             auth,
@@ -2813,6 +2867,10 @@ mod tests {
             cost: 0.0,
             turns: 0,
             poisoned: false,
+            runs_total: 0,
+            run_failures_total: 0,
+            run_time_total_ms: 0,
+            ok_run_time_total_ms: 0,
         }];
         let host =
             SocketHost::start(&path, sender, Arc::new(|| {}), &seed, None, None, None).unwrap();
@@ -2871,6 +2929,10 @@ mod tests {
             cost: 0.0,
             turns: 0,
             poisoned: false,
+            runs_total: 0,
+            run_failures_total: 0,
+            run_time_total_ms: 0,
+            ok_run_time_total_ms: 0,
         }];
         let host =
             SocketHost::start(&path, sender, Arc::new(|| {}), &seed, None, None, None).unwrap();
@@ -3020,6 +3082,221 @@ mod tests {
         drop(host);
     }
 
+    /// Plant a service's run history on a fresh disk and return the runs base to start a host
+    /// with: one ok run of 90s, one failed run of 60s, and a dir killed mid-fire (an open root)
+    /// that must contribute nothing — the shape a daemon that has been firing for days leaves
+    /// behind for the *next* daemon to seed from. The shared `parity::run_history_events`
+    /// fixture, so the host's expectations cannot drift from the fold's own tests.
+    fn planted_history_runs_base(home: &tempfile::TempDir, service: &str) -> PathBuf {
+        use afkd_engine::trace::NodeStatus;
+        for (run, events, mtime) in [
+            (
+                "260819-093015-card-70qVKLzs-1",
+                crate::parity::run_history_events(NodeStatus::Ok, 90_000),
+                1_000,
+            ),
+            (
+                "260819-101500-card-70qVKLzs-2",
+                crate::parity::run_history_events(NodeStatus::Failed, 60_000),
+                2_000,
+            ),
+            (
+                "260819-110000-card-70qVKLzs-3",
+                crate::parity::run_history_events(NodeStatus::Ok, 30_000)[..2].to_vec(),
+                3_000,
+            ),
+        ] {
+            let dir = crate::parity::run_dir(home.path(), service, run);
+            crate::parity::write_trace_jsonl(&dir, &events);
+            crate::parity::set_mtime(&dir, mtime);
+        }
+        home.path().join(crate::paths::RUNS_LEAF)
+    }
+
+    /// Drive `client` through the handshake and return `service`'s entry from its snapshot.
+    fn attached_snapshot_entry(client: &mut TestClient, service: &str) -> ServiceState {
+        let _welcome: Handshake = client.read();
+        match client.read::<Frame>() {
+            Frame::Meta(Meta::Snapshot { services, .. }) => services
+                .into_iter()
+                .find(|s| s.name == service)
+                .expect("the service's snapshot entry"),
+            other => panic!("expected a snapshot, got {other:?}"),
+        }
+    }
+
+    /// The four run-history counters of a snapshot entry, in wire order.
+    fn run_history_of(entry: &ServiceState) -> (u64, u64, u64, u64) {
+        (
+            entry.runs_total,
+            entry.run_failures_total,
+            entry.run_time_total_ms,
+            entry.ok_run_time_total_ms,
+        )
+    }
+
+    #[test]
+    fn the_attach_snapshot_carries_the_boot_seeded_run_history() {
+        // A client attaching to a daemon whose service completed runs **before that daemon
+        // booted** reads the real history on its first frame, with no fire observed post-attach —
+        // on **both** transports, since a TCP attach runs no local backfill and so has the
+        // snapshot as its only source. One host, one disk, two attaches.
+        let home = tempfile::tempdir().unwrap();
+        let runs = planted_history_runs_base(&home, "web");
+        let (host, addr, _rx, dir) = started_tcp_runs("s3cret", &["web"], runs);
+
+        let mut uds = TestClient::connect(&dir.path().join("sock"));
+        uds.hello(PROTO_VERSION);
+        let local = attached_snapshot_entry(&mut uds, "web");
+
+        let mut tcp = TestClient::connect_tcp(addr);
+        tcp.hello_with_password(PROTO_VERSION, "s3cret");
+        let remote = attached_snapshot_entry(&mut tcp, "web");
+
+        assert_eq!(
+            run_history_of(&local),
+            run_history_of(&remote),
+            "one boot seed, the same history on both transports",
+        );
+        assert_eq!(
+            run_history_of(&local),
+            (2, 1, 150_000, 90_000),
+            "the ok 90s and the failed 60s run; the dir killed mid-fire counts for nothing",
+        );
+        drop(host);
+    }
+
+    #[test]
+    fn a_missing_runs_base_never_delays_or_faults_the_boot_seed() {
+        // The boot seed is best-effort and silent. A runs base that does not exist — and a
+        // daemon started with none at all — still binds, still serves a snapshot, and simply
+        // crosses zeros, which the client renders as its `n/a` placeholders.
+        let home = tempfile::tempdir().unwrap();
+        let (host, path, _rx, _dir) =
+            started_with_runs(&["web"], Some(home.path().join("no-such-runs")));
+        let mut client = TestClient::connect(&path);
+        client.hello(PROTO_VERSION);
+        assert_eq!(
+            run_history_of(&attached_snapshot_entry(&mut client, "web")),
+            (0, 0, 0, 0),
+            "an unreadable runs base degrades to zeros, not a refused attach",
+        );
+        drop(host);
+
+        let (host, path, _rx, _dir) = started(&["web"]);
+        let mut client = TestClient::connect(&path);
+        client.hello(PROTO_VERSION);
+        assert_eq!(
+            run_history_of(&attached_snapshot_entry(&mut client, "web")),
+            (0, 0, 0, 0),
+            "and so does no runs base at all (`validate`/`doctor`, or a relocated `runs_dir`)",
+        );
+        drop(host);
+    }
+
+    #[test]
+    fn a_fire_completing_before_the_attach_lands_in_the_snapshot_not_the_stream() {
+        // The live fold and the attach snapshot are guarded by the same
+        // lock, so a fire that completed *before* a client attached crosses in its snapshot and
+        // is **not** replayed as a frame — while one completing after lands as a frame on top.
+        // Counting both would double a run; counting neither would lose one.
+        let (host, path, _rx, _dir) = started(&["web"]);
+        let observer = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
+        observer.fire_started("web");
+        observer.fire_ok("web", Duration::from_secs(90));
+
+        let mut client = TestClient::connect(&path);
+        client.hello(PROTO_VERSION);
+        let entry = attached_snapshot_entry(&mut client, "web");
+        assert_eq!(
+            run_history_of(&entry),
+            (1, 0, 90_000, 90_000),
+            "the pre-attach fire is in the snapshot",
+        );
+
+        // A second, differently-timed fire completes now that the client is registered. Its
+        // frame — and only its frame — reaches the stream: had the pre-attach 90s fire also been
+        // replayed, this read would return that one instead.
+        observer.fire_started("web");
+        observer.fire_failed("web", "boom", Duration::from_secs(30));
+        loop {
+            match client.read::<Frame>() {
+                Frame::Event(Event::FireFailed { elapsed_ms, .. }) => {
+                    assert_eq!(elapsed_ms, 30_000, "the live frame is the post-attach fire");
+                    break;
+                }
+                Frame::Event(Event::FireOk { elapsed_ms, .. }) => {
+                    panic!("the pre-attach fire was replayed as a frame ({elapsed_ms}ms)")
+                }
+                // The `busy`/`armed` state edges around the fire are expected traffic.
+                _ => continue,
+            }
+        }
+
+        // The daemon's own totals now hold both runs exactly once, as a late attach reads them.
+        let mut late = TestClient::connect(&path);
+        late.hello(PROTO_VERSION);
+        assert_eq!(
+            run_history_of(&attached_snapshot_entry(&mut late, "web")),
+            (2, 1, 120_000, 90_000),
+            "each fire counted once: 2 runs, 1 fault, 120s total, 90s of it successful",
+        );
+        drop(host);
+    }
+
+    #[test]
+    fn a_reload_readd_and_a_pool_spawn_keep_the_run_history_on_the_entry() {
+        // Both are right to overwrite *metadata* — the new recipe wins — but the run history is
+        // history, not config, and zeroing it would reintroduce exactly the reset this change
+        // removes (the next boot's seed is the only thing that would ever bring it back).
+        let (host, path, _rx, _dir) = started(&["web"]);
+        let observer = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
+        observer.fire_started("web");
+        observer.fire_ok("web", Duration::from_secs(90));
+        observer.fire_started("web");
+        observer.fire_failed("web", "boom", Duration::from_secs(30));
+
+        let readded = ServiceState {
+            name: "web".into(),
+            state: "stopped".into(),
+            trigger_label: "Every 2h".into(),
+            ..service_state_seed("web")
+        };
+        host.broadcast_reload_result(
+            "Config reloaded: 1 added".to_string(),
+            vec![readded.clone()],
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        );
+
+        let mut client = TestClient::connect(&path);
+        client.hello(PROTO_VERSION);
+        let entry = attached_snapshot_entry(&mut client, "web");
+        assert_eq!(
+            run_history_of(&entry),
+            (2, 1, 120_000, 90_000),
+            "the re-add adopts the new recipe but keeps the folded history",
+        );
+        assert_eq!(
+            entry.trigger_label, "Every 2h",
+            "…and the metadata really was replaced, so this is not a no-op upsert",
+        );
+
+        host.broadcast_spawned(readded, Vec::new());
+        let mut after_spawn = TestClient::connect(&path);
+        after_spawn.hello(PROTO_VERSION);
+        assert_eq!(
+            run_history_of(&attached_snapshot_entry(&mut after_spawn, "web")),
+            (2, 1, 120_000, 90_000),
+            "the pool mint's wholesale upsert keeps it too",
+        );
+        drop(host);
+    }
+
     #[test]
     fn a_reload_outcome_fans_out_to_every_client() {
         // A reload outcome reaches every attached client as a `Meta::Reloaded` flash
@@ -3071,6 +3348,10 @@ mod tests {
             cost: 0.0,
             turns: 0,
             poisoned: false,
+            runs_total: 0,
+            run_failures_total: 0,
+            run_time_total_ms: 0,
+            ok_run_time_total_ms: 0,
         };
         host.broadcast_reload_result(
             "config reloaded (2 change(s) applied)".to_string(),
@@ -3153,6 +3434,10 @@ mod tests {
                 cost: 0.0,
                 turns: 0,
                 poisoned: false,
+                runs_total: 0,
+                run_failures_total: 0,
+                run_time_total_ms: 0,
+                ok_run_time_total_ms: 0,
             });
         }
         let full = ServiceState {
@@ -3176,6 +3461,10 @@ mod tests {
             cost: 0.0,
             turns: 0,
             poisoned: false,
+            runs_total: 0,
+            run_failures_total: 0,
+            run_time_total_ms: 0,
+            ok_run_time_total_ms: 0,
         };
         host.broadcast_reload_result(
             "config reloaded (1 change(s) applied)".to_string(),
@@ -3251,6 +3540,10 @@ mod tests {
             cost: 0.0,
             turns: 0,
             poisoned: false,
+            runs_total: 0,
+            run_failures_total: 0,
+            run_time_total_ms: 0,
+            ok_run_time_total_ms: 0,
         };
         host.broadcast_reload_result(
             "config reloaded (1 change(s) applied)".to_string(),
@@ -3335,6 +3628,10 @@ mod tests {
             cost: 0.0,
             turns: 0,
             poisoned: false,
+            runs_total: 0,
+            run_failures_total: 0,
+            run_time_total_ms: 0,
+            ok_run_time_total_ms: 0,
         };
         // Config order puts the added `lunchbox` service *between* the two seeded services;
         // `older::chore` was removed from the config but is still running, so it is orphaned
@@ -3407,6 +3704,10 @@ mod tests {
                 cost: 0.0,
                 turns: 0,
                 poisoned: false,
+                runs_total: 0,
+                run_failures_total: 0,
+                run_time_total_ms: 0,
+                ok_run_time_total_ms: 0,
             });
         }
 
@@ -3553,7 +3854,7 @@ mod tests {
                 service,
                 order: on_wire,
             }) => {
-                assert_eq!(service, copy, "the whole seed crosses, not a husk");
+                assert_eq!(*service, copy, "the whole seed crosses, not a husk");
                 assert_eq!(on_wire, order);
             }
             other => panic!("expected a Spawned frame, got {other:?}"),
@@ -4455,6 +4756,10 @@ mod tests {
             cost: 0.0,
             turns: 0,
             poisoned: false,
+            runs_total: 0,
+            run_failures_total: 0,
+            run_time_total_ms: 0,
+            ok_run_time_total_ms: 0,
         }];
         let host =
             SocketHost::start(&path, sender, Arc::new(|| {}), &seed, None, None, None).unwrap();
@@ -4544,6 +4849,10 @@ mod tests {
             cost: 0.0,
             turns: 0,
             poisoned: false,
+            runs_total: 0,
+            run_failures_total: 0,
+            run_time_total_ms: 0,
+            ok_run_time_total_ms: 0,
         };
         host.broadcast_reload_result(
             "Config reloaded".into(),
@@ -4731,6 +5040,10 @@ mod tests {
                 cost: 0.0,
                 turns: 0,
                 poisoned: false,
+                runs_total: 0,
+                run_failures_total: 0,
+                run_time_total_ms: 0,
+                ok_run_time_total_ms: 0,
             })
             .collect()
     }
@@ -5530,6 +5843,10 @@ mod tests {
             cost: 0.0,
             turns: 0,
             poisoned: false,
+            runs_total: 0,
+            run_failures_total: 0,
+            run_time_total_ms: 0,
+            ok_run_time_total_ms: 0,
         }];
         let host = SocketHost::start(&path, sender, trigger, &states, None, None, None).unwrap();
         let observer = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));

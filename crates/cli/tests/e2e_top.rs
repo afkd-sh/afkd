@@ -7413,6 +7413,151 @@ fn top_operator_x_stop_shows_stopping_then_settles_stopped() {
     detach_and_drain(tui, daemon);
 }
 
+/// The **run history** end to end: every run statistic on the info view is the
+/// *daemon's*, folded off its own run dirs at boot — so a client attaching to a daemon that
+/// booted seconds ago reads the history of runs that completed under an **earlier** daemon,
+/// with no fire observed post-attach. Three real fires land on disk under one daemon (two ok of
+/// ~1s and one failed, so the average has a failed sample to exclude); that daemon is drained,
+/// a **fresh** one is started over the same home, and a **fresh** client attaches cold and
+/// presses `i`. The service's trigger is `none`, so the second daemon fires nothing at all:
+/// every number on the page can only have come off disk.
+///
+/// Before this change the same page read `Runs 0`, `Total run time 0s` and `Stats n/a` — the
+/// client-session fold, reset by every attach — which is the reset this test would catch coming
+/// back.
+#[test]
+fn top_reads_the_daemons_run_history_after_a_restart() {
+    let dir = dir_with_config(
+        r#"
+        service grp::svc {
+          trigger none
+          run { run_cmd "sleep 1; test ! -f FAIL" }
+        }
+        "#,
+    );
+
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    // Force-fire three runs under the FIRST daemon. The namespaced service writes under the
+    // `__`-encoded segment (`grp::svc` → `grp__svc`); a run has landed once its dir carries a
+    // `trace.jsonl`, so the count of trace-bearing dirs is the settle signal (no sleeps).
+    let runs = runs_root(dir.path()).join("grp__svc");
+    let landed = || {
+        std::fs::read_dir(&runs)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|entry| entry.path().join("trace.jsonl").is_file())
+            .count()
+    };
+    let firing = attach_and_wait_for_board(dir.path());
+    assert!(
+        firing.wait_until(BUDGET, |s| s.contains("svc") && s.contains("Idle")),
+        "the svc row never armed Idle; last screen:\n{}",
+        firing.screen()
+    );
+    for run in 1..=3 {
+        // The third fire faults: its `sleep 1` still costs the service ~1s of real run time,
+        // which must reach `Total run time` and `Failures` but never `Avg run time`.
+        if run == 3 {
+            std::fs::write(dir.path().join("FAIL"), b"").expect("arm the failing fire");
+        }
+        firing.send(b"t");
+        // Two settles per fire, because the run dir is minted when the run *starts*: first the
+        // dir appears (the fire is under way), then the row falls back to `Idle` (it finished).
+        // Firing the next `t` while the service is still `Busy` would be dropped on the floor.
+        let deadline = std::time::Instant::now() + BUDGET;
+        while std::time::Instant::now() < deadline && landed() < run {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(
+            landed(),
+            run,
+            "fire {run} never persisted a run dir under {}",
+            runs.display(),
+        );
+        assert!(
+            firing.wait_until(BUDGET, |s| s
+                .lines()
+                .any(|l| l.contains("svc") && l.contains("Idle"))),
+            "fire {run} never settled back to Idle; last screen:\n{}",
+            firing.screen()
+        );
+    }
+    firing.send(b"q");
+    assert_eq!(
+        firing.wait_exit(BUDGET).status.code(),
+        Some(0),
+        "the firing client detaches with exit 0"
+    );
+
+    // Drain that daemon: its in-memory counters die with it, and the three runs are now nothing
+    // but directories on disk.
+    signal_child(&daemon, libc::SIGINT);
+    assert_eq!(
+        wait_or_kill(daemon, BUDGET).status.code(),
+        Some(0),
+        "the first daemon drains cleanly",
+    );
+
+    // A second daemon boots over the same home and seeds its run history from those dirs.
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the second daemon never bound its control socket"
+    );
+
+    let cold = attach_and_wait_for_board(dir.path());
+    cold.send(b"i");
+    assert!(
+        cold.wait_until(BUDGET, |s| s.contains("afkd › grp::svc")
+            && s.contains("Avg run time")),
+        "the info view never opened on the cold client; last screen:\n{}",
+        cold.screen()
+    );
+    let screen = cold.screen();
+    // The value of the info-view row labelled `label`, with the panel's box borders dropped —
+    // the rows render inside a bordered panel, so the trailing `│` is chrome, not value.
+    let row = |label: &str| -> String {
+        screen
+            .lines()
+            .find(|l| l.contains(label))
+            .unwrap_or_else(|| panic!("no {label} row; last screen:\n{screen}"))
+            .replace('│', " ")
+            .split_whitespace()
+            .skip(label.split_whitespace().count())
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    // `sleep 1` twice ⇒ `1s`; the pre-card page read `n/a` here.
+    assert_eq!(row("Avg run time"), "1s", "last screen:\n{screen}");
+    // …and the counters beside it come off the same history: the failed run raised `Runs` and
+    // `Failures`, and 3 runs of ~1s each land `Total run time` in the seconds band — never the
+    // `0` / `0s` / `n/a` a client-session fold shows on a fresh attach.
+    assert!(
+        row("Runs").starts_with('3'),
+        "Runs reads the daemon's history; last screen:\n{screen}"
+    );
+    assert!(
+        row("Failures").starts_with('1'),
+        "the failed run counted; last screen:\n{screen}"
+    );
+    assert!(
+        row("Stats").contains("66% ok"),
+        "the success rate is off the same history; last screen:\n{screen}"
+    );
+    assert!(
+        row("Total run time").ends_with('s') && !row("Total run time").starts_with('0'),
+        "the failed run's wall time counts toward the total; last screen:\n{screen}"
+    );
+
+    detach_and_drain(cold, daemon);
+}
+
 /// The per-service **info/detail view** over the wire (from `interactive_info_view_opens_and_
 /// renders_the_service_detail`): `i` is a client-**local** `UiIntent::InfoToggle` that flips
 /// into the detail pane — the labelled rows (`Total run time`, `Diagnostics (swallowed)`)

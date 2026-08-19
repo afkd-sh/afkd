@@ -42,15 +42,23 @@
 //! of the in-progress run's trailing lines folds once. A remote client's log pane therefore now
 //! seeds the same scrollback a local one does.
 //!
+//! **The daemon's two boot seeds live here as well** — [`newest_fire_run_dir`] (the
+//! `Last Activity` anchor) and [`run_history_seed`] (the run counters the info view's
+//! `Runs`/`Failures`/`Total run time`/`Avg run time` read, and which no client-session fold can
+//! recover) — because both walk the *same* run dirs through the *same* readers and the *same*
+//! one definition of a fire ([`is_fire_node`]). Keeping them beside the client-side window is
+//! what stops the daemon and a local client drifting on which dirs count as runs.
+//!
 //! All I/O is best-effort: a missing home / runs dir / file yields nothing and never panics.
 //! Only the default `<state dir>/runs` base is read (a custom `runs_dir` degrades silently to
 //! "no runs found"), mirroring [`tracefile::resolve_target`]'s default-runs behaviour.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 use afkd_engine::log::LogStream;
-use afkd_engine::trace::{NodeKind, TraceEvent};
+use afkd_engine::trace::{NodeKind, NodeStatus, TraceEvent};
 use afkd_tui::{
     sanitize_log_line, DashboardModel, LogLine, LOG_RING_CAPACITY, TRACE_TREE_CAPACITY,
 };
@@ -395,6 +403,155 @@ pub(crate) fn newest_fire_run_dir(service_runs: &Path) -> Option<PathBuf> {
         .find(|dir| is_fire_run_dir(dir))
 }
 
+/// One service's **run history** folded off its run dirs: the four counters the attach
+/// snapshot carries (`proto::ServiceState::runs_total` and its three siblings) and the info
+/// view derives `Runs`, `Failures`, `Total run time`, the success rate and `Avg run time`
+/// from. Counters, never a pre-divided average, so the client keeps every figure live as
+/// post-attach fires land on top.
+///
+/// `run_failures_total <= runs_total` and `ok_run_time_total_ms <= run_time_total_ms` hold by
+/// construction (every run bumps the totals, then exactly one of the two verdict halves), so
+/// the client's `(runs - failures)` derivations cannot underflow.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RunHistory {
+    /// Completed runs on record, both verdicts.
+    pub(crate) runs_total: u64,
+    /// How many of those faulted.
+    pub(crate) run_failures_total: u64,
+    /// Cumulative wall time of all completed runs.
+    pub(crate) run_time_total_ms: u64,
+    /// Cumulative wall time of the successful ones only.
+    pub(crate) ok_run_time_total_ms: u64,
+}
+
+/// Fold each seeded service's **whole run history on disk** into a [`RunHistory`] — the
+/// daemon's boot seed for the snapshot's run counters, the twin of
+/// [`boot_activity_seed`](crate::host) beside which it is called (from `SocketHost::start`,
+/// **before** `Inner` is built, so the I/O is structurally outside the registry lock the
+/// log/trace fan-out takes). It answers "how long does a run of this service usually take"
+/// on a client's *first* frame, for a daemon that has been up for seconds and a service that
+/// has been firing for days — a client-session fold cannot.
+///
+/// Read **once, here**: the live fold in `BroadcastReporter::emit_guarded` keeps the counters
+/// current from this boot on, so a week-old daemon never re-walks tens of MB of traces because
+/// someone pressed `i`. That is also why it cannot double count — `SocketHost::start` runs
+/// before anything arms, so every dir walked here belongs to an earlier daemon generation.
+///
+/// Per service it walks [`recent_run_dirs`] uncapped (a readdir + stat, no trace read) and
+/// reads each dir's trace **once** through the shared [`tracefile::read_trace_events`],
+/// dropped per dir so peak memory is one trace. What counts as a run is
+/// [`run_verdict`]. The window is therefore "every fire-shaped run dir still on disk" — run
+/// pruning caps it, and deleting run dirs legitimately resets the statistic.
+///
+/// **A non-empty `init`/`cleanup` counts as a run here, and nowhere else.** A lifecycle body
+/// goes through the same `context_for`/`install_trace` a fire does (`system::run_body`), so it
+/// mints a run dir whose trace holds work nodes and [`is_fire_node`] says *fire* — while the
+/// live half never sees it (`supervisor::run_service_lifecycle` emits no `fire_ok`/`fire_failed`
+/// edge), and nothing on disk names which body a run ran. Counting it is the deliberate cost of
+/// keeping **one** definition of a fire across both readers rather than forking a second: for a
+/// service declaring a non-empty `init` — re-run on every daemon reload — those short runs land
+/// in the seed's sample and pull `Avg run time` below the true fire mean. A disk-side
+/// discriminator would need new on-disk state; that is a follow-up, not a shim here.
+///
+/// Best-effort throughout, exactly like [`boot_activity_seed`](crate::host): no runs base (no
+/// home anchor, `validate`/`doctor`, unit tests), no service dir, no readable trace ⇒ **no
+/// key** ⇒ the wire carries zeros and the page reads its placeholders. Never a fault, never a
+/// delayed bind. A config-relocated `runs_dir` reads as "no history", the same way it already
+/// reads as "no runs found" for both backfill paths.
+pub(crate) fn run_history_seed(
+    runs_base: Option<&Path>,
+    seed: &[ServiceState],
+) -> HashMap<String, RunHistory> {
+    let Some(runs_base) = runs_base else {
+        return HashMap::new();
+    };
+    seed.iter()
+        .filter_map(|s| {
+            // The registry name stays qualified (`ns::name`); only the lookup path is encoded,
+            // so this lands on the exact dir `scratch_root` wrote (`afkd_config::name_segment`)
+            // — the same derivation both backfill readers and the activity seed use.
+            let service_runs = runs_base.join(afkd_config::name_segment(&s.name));
+            let mut history = RunHistory::default();
+            for dir in recent_run_dirs(&service_runs, usize::MAX) {
+                let Some((succeeded, elapsed_ms)) = run_verdict(&dir) else {
+                    continue;
+                };
+                history.runs_total += 1;
+                history.run_time_total_ms += elapsed_ms;
+                if succeeded {
+                    history.ok_run_time_total_ms += elapsed_ms;
+                } else {
+                    history.run_failures_total += 1;
+                }
+            }
+            // A service that folded nothing gets no key at all (the activity seed's posture),
+            // so the wire carries zeros rather than a fabricated "0 runs, 0ms" entry.
+            (history.runs_total > 0).then(|| (s.name.clone(), history))
+        })
+        .collect()
+}
+
+/// One run dir's `(succeeded, elapsed_ms)` — its verdict and wall time — or `None` when the dir
+/// records no countable run. The per-dir step of [`run_history_seed`]'s fold, reading the
+/// trace exactly once.
+///
+/// A run's spine is its **parent-less** nodes: a fire's top-level steps run with no trace
+/// parent, so a sandboxed service (the common case) opens exactly one root and an unsandboxed
+/// multi-step body opens one per top-level step. The wall time is their summed `elapsed_ms` —
+/// top-level steps run sequentially, so the sum is the body's span (exact for the single-root
+/// case; the inter-step overhead outside any root is sub-millisecond).
+///
+/// `None` — contributing **nothing at all**, not a zero-length run — when:
+/// - the trace holds no [fire node](is_fire_node): a lone `sandbox`/`worktree` lifecycle
+///   wrapper is not a run, on the one definition both fire readers share;
+/// - it opened no root, or **any** opened root never closed: a daemon killed mid-fire leaves
+///   an unclosed root whose span nothing on disk knows.
+///
+/// The verdict follows the root closes: `Failed`/`Killed` ⇒ a failed run (both come from a
+/// `Signal::Fault` — a `run_agent` deadline still faults), `Ok`/`Skipped` ⇒ a successful one
+/// (a false root guard closes `Skipped` while the fire proceeded, so the daemon reported
+/// `fire_ok` for it). That mapping is what makes the two halves of the fold — this seed and the
+/// live `fire_ok`/`fire_failed` extension — assign a run they *both* count the same verdict, so
+/// `failures ⊆ runs` holds on both and the success rate stays sound.
+fn run_verdict(dir: &Path) -> Option<(bool, u64)> {
+    let events = tracefile::read_trace_events(&dir.join(TRACE_FILE));
+    if !events.iter().any(is_fire_node) {
+        return None;
+    }
+    let mut roots: Vec<(u64, Option<(NodeStatus, u64)>)> = Vec::new();
+    for ev in &events {
+        match ev {
+            TraceEvent::Opened { node, .. } if node.parent.is_none() => {
+                roots.push((node.id, None));
+            }
+            TraceEvent::Closed {
+                id,
+                status,
+                elapsed_ms,
+                ..
+            } => {
+                if let Some((_, close)) = roots.iter_mut().find(|(root, _)| root == id) {
+                    *close = Some((*status, *elapsed_ms));
+                }
+            }
+            _ => {}
+        }
+    }
+    if roots.is_empty() {
+        return None;
+    }
+    let mut elapsed_ms = 0;
+    let mut succeeded = true;
+    for (_, close) in &roots {
+        // `?`: one unclosed root and the whole run is uncountable — the general form of the
+        // killed-mid-fire rule, which also covers a partially-closed multi-root run.
+        let (status, root_ms) = (*close)?;
+        elapsed_ms += root_ms;
+        succeeded &= !matches!(status, NodeStatus::Failed | NodeStatus::Killed);
+    }
+    Some((succeeded, elapsed_ms))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -447,6 +604,10 @@ mod tests {
             next_ms: None,
             last_activity_ms: None,
             state_ms: None,
+            runs_total: 0,
+            run_failures_total: 0,
+            run_time_total_ms: 0,
+            ok_run_time_total_ms: 0,
         }
     }
 
@@ -2079,6 +2240,318 @@ mod tests {
         assert!(
             !lines.iter().any(|l| l.contains("STALE-LEGACY")),
             "the legacy `::` dir's log is not tailed: {lines:?}",
+        );
+    }
+
+    /// The run history [`run_history_seed`] folds for `service` off `base`'s runs base — the
+    /// whole-map call the daemon makes, narrowed to the one service under test.
+    fn history_of(base: &Path, service: &str) -> RunHistory {
+        run_history_seed(Some(&base.join(RUNS_LEAF)), &[service_state(service, 0)])
+            .get(service)
+            .copied()
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn run_history_seed_counts_a_failed_run_outside_the_ok_total() {
+        // A failed run raises the run count, the fault count **and** the
+        // cumulative wall time — the service really did spend it running — but stays out of the
+        // total the average divides. Realistic multi-minute runs, and a namespaced service so the
+        // `::`->`__` encoding is exercised by the same call the daemon makes.
+        let scratch = tempfile::tempdir().expect("tempdir");
+        write_trace_run(
+            scratch.path(),
+            "lunchbox__develop",
+            "260819-093015-card-70qVKLzs-1",
+            &crate::parity::run_history_events(NodeStatus::Ok, 90_000),
+        );
+        write_trace_run(
+            scratch.path(),
+            "lunchbox__develop",
+            "260819-101500-card-70qVKLzs-2",
+            &crate::parity::run_history_events(NodeStatus::Failed, 60_000),
+        );
+
+        let history = history_of(scratch.path(), "lunchbox::develop");
+        assert_eq!(
+            history,
+            RunHistory {
+                runs_total: 2,
+                run_failures_total: 1,
+                run_time_total_ms: 150_000,
+                ok_run_time_total_ms: 90_000,
+            },
+        );
+    }
+
+    #[test]
+    fn run_history_seed_maps_every_terminal_status_to_a_verdict() {
+        // The verdict mapping, over the whole five-valued `NodeStatus` set the engine can close a
+        // root with: `Failed`/`Killed` are the two faults (a `run_agent` deadline `CutShort`
+        // still faults, so `Killed` is a failed run), while `Ok` and `Skipped` are runs the
+        // daemon reported `fire_ok` for — a false root guard closes `Skipped` and the fire
+        // proceeded. That agreement is what keeps `failures` a subset of `runs` on both halves of
+        // the fold. `Running` never reaches disk as a close, so the unclosed-root case below
+        // covers it instead.
+        for (status, failed) in [
+            (NodeStatus::Ok, false),
+            (NodeStatus::Skipped, false),
+            (NodeStatus::Failed, true),
+            (NodeStatus::Killed, true),
+        ] {
+            let scratch = tempfile::tempdir().expect("tempdir");
+            write_trace_run(
+                scratch.path(),
+                "digest",
+                "260819-093015",
+                &crate::parity::run_history_events(status, 45_000),
+            );
+            let history = history_of(scratch.path(), "digest");
+            assert_eq!(history.runs_total, 1, "{status:?} is a completed run");
+            assert_eq!(history.run_failures_total, u64::from(failed), "{status:?}");
+            assert_eq!(history.run_time_total_ms, 45_000, "{status:?}");
+            assert_eq!(
+                history.ok_run_time_total_ms,
+                if failed { 0 } else { 45_000 },
+                "{status:?} feeds the average only when it is not a fault",
+            );
+        }
+    }
+
+    #[test]
+    fn run_history_seed_skips_a_run_whose_root_never_closed() {
+        // A daemon killed mid-fire leaves an open root whose span nothing on disk
+        // knows, so the dir contributes **nothing at all** — not a zero-length run that would
+        // drag the average toward zero. Two shapes, both beside one good 90s run whose totals
+        // must be all that remains: an in-progress single-root run, and a *multi-root* run whose
+        // first top-level step closed and whose second is still open (the partially-closed case
+        // the summed-roots rule needs).
+        let scratch = tempfile::tempdir().expect("tempdir");
+        write_trace_run(
+            scratch.path(),
+            "digest",
+            "260819-093015",
+            &crate::parity::run_history_events(NodeStatus::Ok, 90_000),
+        );
+        write_trace_run(
+            scratch.path(),
+            "digest",
+            "260819-101500",
+            &in_progress_events(),
+        );
+        write_trace_run(
+            scratch.path(),
+            "digest",
+            "260819-110000",
+            &[
+                open_ev(1, None, "git fetch --all"),
+                close_ev(1),
+                open_ev(2, None, "cat wedge.fifo"), // a second top-level step, still running
+            ],
+        );
+
+        assert_eq!(
+            history_of(scratch.path(), "digest"),
+            RunHistory {
+                runs_total: 1,
+                run_failures_total: 0,
+                run_time_total_ms: 90_000,
+                ok_run_time_total_ms: 90_000,
+            },
+            "only the one closed run counts; neither open-rooted dir moves a counter",
+        );
+    }
+
+    #[test]
+    fn run_history_seed_sums_every_root_of_a_multi_root_run() {
+        // An unsandboxed service's top-level steps each open a parent-less node, so a run's wall
+        // time is their sum (they run sequentially) and the run is failed if **any** of them
+        // faulted — the general form of the single-root case a sandboxed service writes.
+        let scratch = tempfile::tempdir().expect("tempdir");
+        write_trace_run(
+            scratch.path(),
+            "digest",
+            "260819-093015",
+            &[
+                open_ev(1, None, "git fetch --all"),
+                TraceEvent::Closed {
+                    id: 1,
+                    status: NodeStatus::Ok,
+                    elapsed_ms: 20_000,
+                    out: None,
+                    cost: None,
+                    turns: None,
+                    tokens: None,
+                },
+                open_ev(2, None, "./bin/digest --since \u{6628}\u{65e5}"),
+                TraceEvent::Closed {
+                    id: 2,
+                    status: NodeStatus::Failed,
+                    elapsed_ms: 40_000,
+                    out: None,
+                    cost: None,
+                    turns: None,
+                    tokens: None,
+                },
+            ],
+        );
+
+        assert_eq!(
+            history_of(scratch.path(), "digest"),
+            RunHistory {
+                runs_total: 1,
+                run_failures_total: 1,
+                run_time_total_ms: 60_000,
+                ok_run_time_total_ms: 0,
+            },
+            "one run of 60s that faulted — not two runs, and not 20s of ok time",
+        );
+    }
+
+    #[test]
+    fn run_history_seed_skips_a_fire_less_lifecycle_dir() {
+        // A lone `sandbox`/`worktree` scope wrapper — what an **empty**
+        // `init`/`cleanup` persists on every daemon reload — is not a run, on the one
+        // [`is_fire_node`] definition both fire readers share. Neither wrapper kind may move a
+        // counter, and the neighbouring real run's totals must survive untouched.
+        let scratch = tempfile::tempdir().expect("tempdir");
+        write_trace_run(
+            scratch.path(),
+            "digest",
+            "260819-093015",
+            &crate::parity::run_history_events(NodeStatus::Ok, 90_000),
+        );
+        for (run, kind) in [
+            ("260819-101500", NodeKind::Sandbox),
+            ("260819-101501", NodeKind::Worktree),
+        ] {
+            write_trace_run(scratch.path(), "digest", run, &scope_wrapper_events(kind));
+        }
+
+        assert_eq!(
+            history_of(scratch.path(), "digest"),
+            RunHistory {
+                runs_total: 1,
+                run_failures_total: 0,
+                run_time_total_ms: 90_000,
+                ok_run_time_total_ms: 90_000,
+            },
+            "a lifecycle wrapper is not a run — not even a zero-length one",
+        );
+    }
+
+    #[test]
+    fn run_history_seed_counts_a_lifecycle_body_as_a_run() {
+        // A **known limitation**, pinned so the next reader finds the choice instead of
+        // re-deriving it: a *non-empty* `init`/`cleanup` body runs through the same
+        // `context_for`/`install_trace` a fire does, so it mints a run dir whose trace holds work
+        // nodes — indistinguishable on disk from a fire (same run-name grammar, same node kinds,
+        // no marker) — and `is_fire_node` says fire. So this seed counts it while the live
+        // `fire_ok`/`fire_failed` half never does, and for a service declaring a short `init`
+        // (re-run on every daemon reload) those runs pull `Avg run time` below the true fire
+        // mean.
+        //
+        // Accepted deliberately: the alternatives are worse inside this change's scope — a disk
+        // discriminator is new on-disk state, and a shape heuristic would mis-sort a one-step
+        // fire — so the fold keeps **one** definition of a fire across both readers. This test
+        // documents that consequence rather than desiring it; a future discriminator flips it.
+        let scratch = tempfile::tempdir().expect("tempdir");
+        write_trace_run(
+            scratch.path(),
+            "digest",
+            "260819-093015",
+            &cmd_under_scope_events(NodeKind::Sandbox),
+        );
+        assert_eq!(
+            history_of(scratch.path(), "digest").runs_total,
+            1,
+            "a non-empty lifecycle body reads as a run — the accepted cost of one shared \
+             `is_fire_node` definition",
+        );
+    }
+
+    #[test]
+    fn run_history_seed_holds_the_ratio_invariants_over_a_mixed_disk() {
+        // The client derives the success rate as `(runs - failures) / runs`
+        // and the average over `(runs - failures)`, so the seed must never produce a fault count
+        // above the run count or an ok-time above the total. Asserted over one disk carrying
+        // every shape at once — ok, failed, killed, skipped, mid-fire, empty lifecycle wrapper,
+        // non-empty lifecycle body — rather than a happy-path pair.
+        let scratch = tempfile::tempdir().expect("tempdir");
+        for (i, events) in [
+            crate::parity::run_history_events(NodeStatus::Ok, 240_000),
+            crate::parity::run_history_events(NodeStatus::Failed, 3_000),
+            crate::parity::run_history_events(NodeStatus::Killed, 900_000),
+            crate::parity::run_history_events(NodeStatus::Skipped, 15),
+            in_progress_events(),
+            scope_wrapper_events(NodeKind::Sandbox),
+            cmd_under_scope_events(NodeKind::Worktree),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            write_trace_run(
+                scratch.path(),
+                "digest",
+                &format!("260819-0930{i:02}"),
+                &events,
+            );
+        }
+
+        let history = history_of(scratch.path(), "digest");
+        assert!(
+            history.run_failures_total <= history.runs_total,
+            "the fault count cannot exceed the run count: {history:?}",
+        );
+        assert!(
+            history.ok_run_time_total_ms <= history.run_time_total_ms,
+            "the ok total cannot exceed the whole-history total: {history:?}",
+        );
+        // ...and the numbers themselves: four fires + the non-empty lifecycle body count; the
+        // mid-fire and the empty wrapper do not.
+        assert_eq!(history.runs_total, 5);
+        assert_eq!(
+            history.run_failures_total, 2,
+            "the failed and the killed run"
+        );
+        assert_eq!(history.run_time_total_ms, 1_143_015);
+        assert_eq!(history.ok_run_time_total_ms, 240_015);
+    }
+
+    #[test]
+    fn run_history_seed_is_best_effort_and_silent() {
+        // Every degraded input yields **no key** — the wire then carries zeros and the page
+        // reads its placeholders — and none of them faults or blocks a daemon start. No runs base
+        // (`validate`/`doctor`, no home anchor), a runs base that does not exist, a service with
+        // no dir of its own, a run dir whose `trace.jsonl` is garbage, and one whose trace stops
+        // mid-record (the half-written shape a killed writer leaves).
+        let scratch = tempfile::tempdir().expect("tempdir");
+        let seed = [service_state("digest", 0), service_state("ghost", 0)];
+        assert!(
+            run_history_seed(None, &seed).is_empty(),
+            "no runs base means no history at all",
+        );
+        assert!(
+            run_history_seed(Some(&scratch.path().join("nowhere")), &seed).is_empty(),
+            "a missing runs base yields no history, no fault",
+        );
+
+        let runs = scratch.path().join(RUNS_LEAF).join("digest");
+        for (run, bytes) in [
+            ("260819-1", "not json\n{\"ev\":\"opened\"\n"),
+            (
+                "260819-2",
+                "{\"ev\":\"opened\",\"id\":1,\"kind\":\"cmd\",\"label\":\"./bin/dige",
+            ),
+        ] {
+            std::fs::create_dir_all(runs.join(run)).expect("mkdir");
+            std::fs::write(runs.join(run).join(TRACE_FILE), bytes).expect("write trace");
+        }
+
+        let history = run_history_seed(Some(&scratch.path().join(RUNS_LEAF)), &seed);
+        assert!(
+            history.is_empty(),
+            "an unreadable trace records no run and no key: {history:?}",
         );
     }
 }
