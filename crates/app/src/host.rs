@@ -415,7 +415,7 @@ struct Inner {
     /// the codec's [`MAX_LINE`] cap on the inbound line, and *stored* (not accumulated), so
     /// an adversarial push costs one capped allocation.
     view_state: Option<proto::ViewState>,
-    /// The daemon's own `<data dir>/runs` base, when an anchor is set — the disk a **TCP**
+    /// The daemon's own `<state dir>/runs` base, when an anchor is set — the disk a **TCP**
     /// attach's run-tree backfill is served from (ADR-0068 decision 5's remote amendment).
     /// Injected at [`SocketHost::start`] rather than read from the environment here, so the
     /// env read stays in the caller (the convention `tracefile::resolve_target` sets) and the
@@ -509,7 +509,7 @@ impl SocketHost {
     /// UDS-only, the same best-effort posture the UDS host takes — no unauthenticated
     /// endpoint is ever exposed, so degrading is fail-closed-safe.
     ///
-    /// `runs_base` is the daemon's own `<data dir>/runs` (`None` off the daemon path): the disk a
+    /// `runs_base` is the daemon's own `<state dir>/runs` (`None` off the daemon path): the disk a
     /// **TCP** client's on-attach run-tree backfill is served from, since a remote client has no
     /// filesystem path of its own (ADR-0068 decision 5's remote amendment). It is also read
     /// **once, here** to boot-seed [`Inner::last_activity_at`] from each seeded service's last

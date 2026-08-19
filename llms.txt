@@ -64,18 +64,21 @@ sweep from firing for a transient `afkd`. Never write it into a hand-run command
 When `PATH` is omitted, afkd reads `~/.config/afkd/afkd.conf`. The run path creates
 and seeds that file on first use; `validate` and `doctor` do not.
 
-**Where afkd keeps its files.** Three XDG base directories (ADR-0075), each resolved
+**Where afkd keeps its files.** Two XDG base directories (ADR-0075), each resolved
 independently:
 
 ```
 config  $XDG_CONFIG_HOME/afkd  else ~/.config/afkd        afkd.conf, included fragments, skills/
 state   $XDG_STATE_HOME/afkd   else ~/.local/state/afkd   lock, sock, status.json, claims.json,
                                                           due.json, codex-sessions.json,
-                                                          daemon.log[.old]
-data    $XDG_DATA_HOME/afkd    else ~/.local/share/afkd   runs/<service>/<run>/…
+                                                          daemon.log[.old],
+                                                          runs/<service>/<run>/…
 ```
 
-`$AFKD_HOME`, set to an **absolute** path, collapses all three into that one directory,
+The run corpus is actions history, which the XDG spec files under state; `runs_dir`
+relocates it alone.
+
+`$AFKD_HOME`, set to an **absolute** path, collapses both into that one directory,
 used verbatim — it names afkd's own directory, not a `$HOME` stand-in — and wins over
 both `$XDG_*` and `$HOME`. A relative or blank value of any variable counts as unset.
 With no anchor at all, afkd reports which directory it could not resolve and exits 1.
@@ -365,7 +368,7 @@ foreach name dir host in sites {
 `runs_dir` is the process-wide setting. It takes a
 path (bare or quoted, with `@{HOME}` expansion) naming the central root every
 service's `<service>/<run-name>/` run tree — its `run.log` and scratch — is written
-under; it defaults to the data directory's `runs/`. Declaring it twice, anywhere in
+under; it defaults to the state directory's `runs/`. Declaring it twice, anywhere in
 the include tree, is an error.
 
 `top { … }` and `bind { … }` configure the daemon/client split (ADR-0060) rather

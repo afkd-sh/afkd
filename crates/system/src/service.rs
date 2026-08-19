@@ -308,7 +308,7 @@ impl ServiceRunner {
 
     /// Point a `persist_runs false` keyless service's per-run scratch at the **ephemeral**
     /// base `root` (`<temp>/afkd/runs/<service>`) instead of the persistent runs tree, so
-    /// the live scratch never lands under the central `<data dir>/runs/` at all. The wiring passes
+    /// the live scratch never lands under the central `<state dir>/runs/` at all. The wiring passes
     /// `Some` only for a `persist_runs false` service on the keyless path; `None` (the
     /// default) leaves every mint on `base.scratch_dir`, byte-for-byte today's behaviour.
     /// A faulted run is then relocated from here onto the persistent tree by
@@ -627,7 +627,7 @@ impl ServiceRunner {
     ///   [`ephemeral_scratch_root`](Self::with_ephemeral_scratch_root) the dir is sitting
     ///   in volatile temp, where it dies on reboot and is not where anyone looks, so it is
     ///   **relocated** onto `persistent_root` (the service's `runs_base` dir — `runs_dir`
-    ///   when configured, else `<data dir>/runs/<service>`) as `<persistent_root>/<stamp>`.
+    ///   when configured, else `<state dir>/runs/<service>`) as `<persistent_root>/<stamp>`.
     ///   Temp and the persistent tree are different devices by construction, so the move is
     ///   a recursive copy — [`copy_dir_all`] — then the same two-step delete of the source;
     ///   the delete runs **only** if the copy succeeded, so a failure leaves the run whole

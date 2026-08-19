@@ -726,13 +726,13 @@ mod tests {
             vec![level()],
             context_only(&[(
                 "scratch_dir",
-                "/home/u/.local/share/afkd/runs/build/260721-024129-A",
+                "/home/u/.local/state/afkd/runs/build/260721-024129-A",
             )]),
         );
         assert_eq!(
             a.fs,
             vec![fs_entry(
-                "/home/u/.local/share/afkd/runs/build/260721-024129-A",
+                "/home/u/.local/state/afkd/runs/build/260721-024129-A",
                 FsMode::ReadWrite
             )],
             "the literal ref is gone; the resolved scratch dir is bound rw"
@@ -742,13 +742,13 @@ mod tests {
             vec![level()],
             context_only(&[(
                 "scratch_dir",
-                "/home/u/.local/share/afkd/runs/build/260721-030000-B",
+                "/home/u/.local/state/afkd/runs/build/260721-030000-B",
             )]),
         );
         assert_eq!(
             b.fs,
             vec![fs_entry(
-                "/home/u/.local/share/afkd/runs/build/260721-030000-B",
+                "/home/u/.local/state/afkd/runs/build/260721-030000-B",
                 FsMode::ReadWrite
             )],
             "a second fire resolves to its own stamp, not the first"

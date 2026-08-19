@@ -5630,7 +5630,7 @@ mod tests {
     /// A realistic per-run scratch dir: the stamped, namespaced run directory afkd
     /// actually mints (`afkd::selfdev` — note the `::` in the service name).
     const RUN_DIR: &str =
-        "/home/u/.local/share/afkd/runs/afkd::selfdev/260721-073711-card-RpIanT60-1";
+        "/home/u/.local/state/afkd/runs/afkd::selfdev/260721-073711-card-RpIanT60-1";
 
     /// A context shaped like a real fire's: `scratch_dir` set to a stamped run dir, so
     /// `run_context_map` yields `scratch_dir`=`RUN_DIR` and `name`=its leaf. The

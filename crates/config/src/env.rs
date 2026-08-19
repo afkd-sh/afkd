@@ -175,7 +175,7 @@ mod tests {
         [
             (
                 "scratch_dir".to_string(),
-                "/home/u/.local/share/afkd/runs/afkd::selfdev/260721-073711-card-RpIanT60-1"
+                "/home/u/.local/state/afkd/runs/afkd::selfdev/260721-073711-card-RpIanT60-1"
                     .to_string(),
             ),
             (
@@ -192,7 +192,7 @@ mod tests {
         let raw = "@{run:scratch_dir}/résumé-of-@{run:name}/design.ok";
         assert_eq!(
             bind_run_context(raw, &run_context()).unwrap(),
-            "/home/u/.local/share/afkd/runs/afkd::selfdev/260721-073711-card-RpIanT60-1/\
+            "/home/u/.local/state/afkd/runs/afkd::selfdev/260721-073711-card-RpIanT60-1/\
              résumé-of-260721-073711-card-RpIanT60-1/design.ok"
         );
     }

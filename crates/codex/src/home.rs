@@ -139,7 +139,7 @@ mod tests {
         // `<scratch>/<staging-subdir>` — so the two branches must agree. A realistic
         // stamped run dir under a `::`-namespaced service.
         let scratch = PathBuf::from(
-            "/home/u/.local/share/afkd/runs/afkd__selfdev/260813-210913-card-1OW0pvbF-1",
+            "/home/u/.local/state/afkd/runs/afkd__selfdev/260813-210913-card-1OW0pvbF-1",
         );
         let staged = scratch.join(SKILL_STAGING_SUBDIR);
 

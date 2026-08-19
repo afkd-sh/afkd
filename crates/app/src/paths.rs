@@ -1,11 +1,11 @@
-//! afkd's directory vocabulary — which of afkd's three directories a file belongs
+//! afkd's directory vocabulary — which of afkd's two directories a file belongs
 //! to, and how the leaves beneath them are spelled.
 //!
-//! afkd owns three directories, one per XDG base-directory family (ADR-0075): the
-//! **config** dir the operator hand-edits ([`config_dir`]), the **state** dir afkd
-//! rewrites live ([`state_dir`]), and the **data** dir the run corpus grows in
-//! ([`data_dir`]). This module owns their resolution — the single place any of the
-//! five environment variables is read ([`family_dir`]) — plus the config filename
+//! afkd owns two directories, one per XDG base-directory family (ADR-0075): the
+//! **config** dir the operator hand-edits ([`config_dir`]) and the **state** dir afkd
+//! rewrites live ([`state_dir`]), which the run corpus grows under too. This module
+//! owns their resolution — the single place any of the four environment variables is
+//! read ([`family_dir`]) — plus the config filename
 //! ([`CONFIG_FILENAME`]), the user-skills leaf ([`SKILLS_SUBDIR_LEAF`]), the runs
 //! leaf ([`RUNS_LEAF`]), the state filenames, the `<config dir>/afkd.conf` default
 //! resolver ([`default_config_path`]), and the structured
@@ -24,9 +24,9 @@ use std::path::PathBuf;
 /// which names afkd's directory itself and is used verbatim.
 const AFKD_LEAF: &str = "afkd";
 
-/// One of afkd's three directories (ADR-0075) — which XDG base-directory family a
+/// One of afkd's two directories (ADR-0075) — which XDG base-directory family a
 /// path belongs to. Each has exactly one `$XDG_*_HOME` variable and one
-/// `$HOME`-relative default; [`family_dir`] resolves them all through one
+/// `$HOME`-relative default; [`family_dir`] resolves them both through one
 /// precedence, so no call site joins a leaf onto an anchor.
 ///
 /// `pub` because [`DefaultConfigPathError::HomeUnset`] carries one: a fault that
@@ -38,22 +38,19 @@ pub enum Family {
     /// (beyond the fill-missing config seed).
     Config,
     /// `~/.local/state/afkd` — the run lock, the control socket, `status.json`,
-    /// `claims.json`, `codex-sessions.json` and the daemon log. afkd's own,
-    /// machine-local, rewritten every few seconds.
+    /// `claims.json`, `codex-sessions.json`, the daemon log and the run corpus under
+    /// [`RUNS_LEAF`]. afkd's own, machine-local, rewritten every few seconds; the
+    /// corpus is the actions history the XDG spec files under this family too.
     State,
-    /// `~/.local/share/afkd` — `runs/<service>/<run>/…`. The run corpus: large,
-    /// append-only, the one directory that grows without bound.
-    Data,
 }
 
 impl Family {
     /// The XDG base-directory variable that relocates **this family only**
-    /// (ADR-0075): each moves its own family and leaves the other two where they are.
+    /// (ADR-0075): each moves its own family and leaves the other where it is.
     const fn xdg_var(self) -> &'static str {
         match self {
             Family::Config => "XDG_CONFIG_HOME",
             Family::State => "XDG_STATE_HOME",
-            Family::Data => "XDG_DATA_HOME",
         }
     }
 
@@ -64,7 +61,6 @@ impl Family {
         match self {
             Family::Config => ".config/afkd",
             Family::State => ".local/state/afkd",
-            Family::Data => ".local/share/afkd",
         }
     }
 }
@@ -76,7 +72,6 @@ impl std::fmt::Display for Family {
         let noun = match self {
             Family::Config => "config",
             Family::State => "state",
-            Family::Data => "data",
         };
         write!(f, "afkd's {noun} directory (~/{})", self.home_relative())
     }
@@ -88,7 +83,7 @@ impl std::fmt::Display for Family {
 /// `[PATH]`, the one case where the leaf really does travel without its directory.
 pub(crate) const CONFIG_FILENAME: &str = "afkd.conf";
 
-/// The failure to resolve one of afkd's three directories because no anchor is set
+/// The failure to resolve one of afkd's two directories because no anchor is set
 /// (ADR-0075).
 ///
 /// afkd's directories are resolved from `$AFKD_HOME`, the family's `$XDG_*_HOME`, or
@@ -113,7 +108,7 @@ pub enum DefaultConfigPathError {
     /// lets it).
     #[error("{}", anchor_unset(*family))]
     HomeUnset {
-        /// Which of afkd's three directories could not be resolved.
+        /// Which of afkd's two directories could not be resolved.
         family: Family,
     },
 }
@@ -127,7 +122,7 @@ pub enum DefaultConfigPathError {
 /// and one sentence about what afkd was about to do.
 ///
 /// `$AFKD_HOME` is described as **afkd's own directory**, not as a `$HOME`
-/// replacement: setting it puts all three families flat in that one directory.
+/// replacement: setting it puts both families flat in that one directory.
 pub(crate) fn anchor_unset(family: Family) -> String {
     format!(
         "no afkd directory anchor is set — neither $AFKD_HOME (afkd's own directory) nor \
@@ -163,25 +158,20 @@ pub(crate) fn config_dir() -> Option<PathBuf> {
 /// afkd's **state** directory, the absolute `~/.local/state/afkd` by default
 /// (ADR-0075): the per-home daemon runtime files — the run lock (ADR-0058), the
 /// control socket (ADR-0060), the status snapshot and claim journal (ADR-0059), the
-/// codex session map (ADR-0067) and the daemon log (ADR-0065). These are
-/// per-*directory*, not per-config: only one afkd supervises a given state dir at a
-/// time (the run lock), so they never collide.
+/// codex session map (ADR-0067) and the daemon log (ADR-0065) — plus the run corpus
+/// under [`RUNS_LEAF`]. These are per-*directory*, not per-config: only one afkd
+/// supervises a given state dir at a time (the run lock), so they never collide.
 pub(crate) fn state_dir() -> Option<PathBuf> {
     family_dir(Family::State)
 }
 
-/// afkd's **data** directory, the absolute `~/.local/share/afkd` by default
-/// (ADR-0075): the run corpus under [`RUNS_LEAF`]. Large and append-only, which is
-/// exactly why it is not in the state dir beside the files a backup wants.
-pub(crate) fn data_dir() -> Option<PathBuf> {
-    family_dir(Family::Data)
-}
-
-/// The `runs` leaf under afkd's **data** directory (ADR-0050 §2/§6b, ADR-0075): the
-/// persistent `<data dir>/runs/<service-name>/` under which each fire's per-run dir
-/// (which holds its `run.log`) is created, so runs collect centrally instead of
-/// scattering across each service's `work_dir`. A top-level `runs_dir` directive
-/// overrides the whole base wholesale (used verbatim, without this leaf) — see
+/// The `runs` leaf under afkd's **state** directory (ADR-0050 §2/§6b, ADR-0075
+/// corrected): the persistent `<state dir>/runs/<service-name>/` under which each
+/// fire's per-run dir (which holds its `run.log`) is created, so runs collect
+/// centrally instead of scattering across each service's `work_dir`. It is an
+/// actions history — the XDG spec's own example of state — and `runs_dir` is how it
+/// relocates alone: a top-level directive that overrides the whole base wholesale,
+/// used verbatim without this leaf — see
 /// [`crate::runs_base`]. Deliberately **not** shared with the project-relative
 /// [`crate::PROJECT_RUNS_SUBDIR`]: that is ADR-0019's per-project namespace and does
 /// not move with afkd's home.
@@ -259,10 +249,10 @@ pub(crate) const DAEMON_LOG_OLD_FILENAME: &str = "daemon.log.old";
 /// unpack-skills` writes the full bundled set into this tier on demand.
 pub(crate) const SKILLS_SUBDIR_LEAF: &str = "skills";
 
-/// Resolve one of afkd's three directories (ADR-0075) — the **single** place any of
-/// the five environment variables is read.
+/// Resolve one of afkd's two directories (ADR-0075) — the **single** place any of
+/// the four environment variables is read.
 ///
-/// Precedence, identical for all three families:
+/// Precedence, identical for both families:
 /// 1. `$AFKD_HOME` when set, non-blank and **absolute** → that path **verbatim**, for
 ///    every family: the collapse-everything-flat override, which is how the parallel
 ///    e2e suite runs several daemons under one uid and how the packaged unit gets one
@@ -276,7 +266,7 @@ pub(crate) const SKILLS_SUBDIR_LEAF: &str = "skills";
 ///
 /// A **relative** `$AFKD_HOME`/`$XDG_*_HOME` counts as **unset** and falls through: the
 /// XDG spec requires it, and it is the same defensive rule the blank check applies. An
-/// **empty or whitespace-only** value of any of the five likewise counts as unset (so a
+/// **empty or whitespace-only** value of any of the four likewise counts as unset (so a
 /// stray empty `$HOME` no longer drops a tree into the CWD). `$HOME` itself keeps only
 /// the blank rule — it is not required to be absolute, as before.
 fn family_dir(family: Family) -> Option<PathBuf> {

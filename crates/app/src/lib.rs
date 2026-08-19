@@ -1856,7 +1856,7 @@ fn build_service(
     .with_persist_runs(service.persist_runs)
     // …and, for that same opt-out, move its LIVE scratch off the persistent tree
     // entirely: an opted-out keyless service mints each run under the OS temp dir, so
-    // `<data dir>/runs/<service>/` is never created for it (a faulted run is relocated
+    // `<state dir>/runs/<service>/` is never created for it (a faulted run is relocated
     // back onto the persistent tree by the runner's teardown). Only the keyless path —
     // a `CallerPrepared` vendor trigger mints and owns its own dir, which neither the
     // reap nor this redirect governs.
@@ -1980,23 +1980,23 @@ fn wrap_service_sandbox(sandbox: &Option<String>, body: &[Step]) -> Vec<Step> {
 }
 
 /// The central base every service's run tree hangs under, before the per-service
-/// segment (ADR-0050 §2/§6b). A pure seam — the env read (`paths::data_dir()`) lives
+/// segment (ADR-0050 §2/§6b). A pure seam — the env read (`paths::state_dir()`) lives
 /// in [`scratch_root`], so this stays deterministically testable:
 /// 1. An explicit `runs_dir "<path>"` directive wins, used **verbatim** (already
 ///    const-substituted, so `@{HOME}` is resolved) — every service's runs relocate
 ///    wholesale under it.
-/// 2. Otherwise afkd's `data` directory's `runs` (the default, ADR-0075): runs
-///    collect under one central `<data dir>/runs/` instead of scattering across each
-///    service's `work_dir`.
+/// 2. Otherwise afkd's state directory's `runs` (the default, ADR-0075 corrected):
+///    runs collect under one central `<state dir>/runs/` instead of scattering across
+///    each service's `work_dir`.
 /// 3. With **no** anchor at all (an explicit `[PATH]` config with `$AFKD_HOME`,
-///    `$XDG_DATA_HOME` and `$HOME` all unset — never hit on the default-config path,
+///    `$XDG_STATE_HOME` and `$HOME` all unset — never hit on the default-config path,
 ///    which faults `HomeUnset` first), fall back to the project-relative
 ///    `service_root/.afkd/runs` (ADR-0019) so runs stay functional.
-fn runs_base(config: &Config, data: Option<&Path>, service_root: &Path) -> PathBuf {
+fn runs_base(config: &Config, state: Option<&Path>, service_root: &Path) -> PathBuf {
     if let Some(setting) = &config.runs_dir {
         PathBuf::from(&setting.value)
-    } else if let Some(data) = data {
-        data.join(paths::RUNS_LEAF)
+    } else if let Some(state) = state {
+        state.join(paths::RUNS_LEAF)
     } else {
         service_root.join(PROJECT_RUNS_SUBDIR)
     }
@@ -2014,12 +2014,13 @@ fn runs_base(config: &Config, data: Option<&Path>, service_root: &Path) -> PathB
 /// [`ephemeral_scratch_root`] instead, and this stays the destination its *faulted* runs
 /// are relocated onto — the persistent place a human looks for a failure.
 fn scratch_root(config: &Config, service: &Service) -> std::path::PathBuf {
-    runs_base(config, paths::data_dir().as_deref(), &service.root).join(name_segment(&service.name))
+    runs_base(config, paths::state_dir().as_deref(), &service.root)
+        .join(name_segment(&service.name))
 }
 
 /// The **ephemeral** per-service scratch base a `persist_runs false` service's keyless
 /// runs are minted under: `<temp>/afkd/runs/<service>` — the pre-ADR-0050 anchor, so an
-/// opted-out service's live scratch rides the temp dir's tmpfs and `<data dir>/runs/`
+/// opted-out service's live scratch rides the temp dir's tmpfs and `<state dir>/runs/`
 /// is never created for it at all. `temp` is a parameter, not an `env::temp_dir()` read
 /// (the same pure-seam convention `runs_base` and `tracefile` follow — the env read lives
 /// in the one caller), so this is deterministically testable.
@@ -3572,23 +3573,24 @@ mod tests {
         );
     }
 
-    /// ADR-0050 §2/§6b (ADR-0075): with **no** `runs_dir` directive, [`runs_base`]
-    /// anchors on afkd's **data** directory's `runs`, so a service resolves to
-    /// `<data dir>/runs/<service>` — the central default, not the service `work_dir`,
-    /// and with no dot-directory. Pure over an explicit data dir, so no env is touched.
+    /// ADR-0050 §2/§6b (ADR-0075 corrected): with **no** `runs_dir` directive,
+    /// [`runs_base`] anchors on afkd's **state** directory's `runs`, so a service
+    /// resolves to `<state dir>/runs/<service>` — the central default, not the service
+    /// `work_dir`, and with no dot-directory. Pure over an explicit state dir, so no env
+    /// is touched.
     #[test]
-    fn runs_base_defaults_to_the_data_dir_runs() {
+    fn runs_base_defaults_to_the_state_dir_runs() {
         let config = load_src("service alpha {\n  work_dir \"/srv/shared\"\n  trigger none\n  run { run_cmd \"true\" }\n}\n");
-        let data = std::path::Path::new("/home/u/.local/share/afkd");
-        let base = runs_base(&config, Some(data), &config.services[0].root);
+        let state = std::path::Path::new("/home/u/.local/state/afkd");
+        let base = runs_base(&config, Some(state), &config.services[0].root);
         assert_eq!(
             base.join(&config.services[0].name),
-            std::path::Path::new("/home/u/.local/share/afkd/runs/alpha")
+            std::path::Path::new("/home/u/.local/state/afkd/runs/alpha")
         );
     }
 
     /// With no `runs_dir` **and** no anchor at all (an
-    /// explicit `[PATH]` config with `$AFKD_HOME`/`$XDG_DATA_HOME`/`$HOME` unset),
+    /// explicit `[PATH]` config with `$AFKD_HOME`/`$XDG_STATE_HOME`/`$HOME` unset),
     /// [`runs_base`] falls back to the project-relative `service_root/.afkd/runs` — the
     /// per-project namespace, which keeps its dot-directory and does NOT move with
     /// afkd's own files. The split constants (`PROJECT_RUNS_SUBDIR` vs `RUNS_LEAF`) are
@@ -3604,8 +3606,8 @@ mod tests {
     /// service's run tree wholesale under `<path>` (the value used verbatim, no
     /// `runs` leaf), and two services sharing a `work_dir` get **distinct**
     /// `<path>/<service>/` parents — the structural cross-service isolation that keeps
-    /// them from colliding on an identical run name. The explicit base beats the data
-    /// anchor, so the passed data dir is irrelevant.
+    /// them from colliding on an identical run name. The explicit base beats the state
+    /// anchor, so the passed state dir is irrelevant.
     #[test]
     fn runs_dir_relocates_every_service_and_stays_per_service() {
         let config = load_src(
@@ -6425,15 +6427,9 @@ from . import helper
     static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     /// Every variable [`paths::config_dir`] & co. read (ADR-0075). A test that touches
-    /// one must save and clear **all five**, or a developer with `$XDG_STATE_HOME`
+    /// one must save and clear **all four**, or a developer with `$XDG_STATE_HOME`
     /// exported gets a different answer than CI does.
-    const ANCHOR_VARS: [&str; 5] = [
-        "AFKD_HOME",
-        "XDG_CONFIG_HOME",
-        "XDG_STATE_HOME",
-        "XDG_DATA_HOME",
-        "HOME",
-    ];
+    const ANCHOR_VARS: [&str; 4] = ["AFKD_HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "HOME"];
 
     /// afkd's **config** directory under a temp `$HOME` — `<home>/.config/afkd`
     /// (ADR-0075). Spelled once here so the fixtures below do not each re-derive the
@@ -6448,7 +6444,7 @@ from . import helper
         config_dir_in(home).join(SKILLS_SUBDIR_LEAF)
     }
 
-    /// The saved prior state of ALL FIVE anchor vars (ADR-0075), so a test that
+    /// The saved prior state of ALL FOUR anchor vars (ADR-0075), so a test that
     /// mutates them under `ENV_LOCK` can restore the global env exactly afterwards.
     struct HomeEnv {
         prior: Vec<(&'static str, Option<std::ffi::OsString>)>,
@@ -6462,7 +6458,7 @@ from . import helper
         }
     }
 
-    /// Save all five anchors, **clear** all five, then apply `set` — so every test
+    /// Save all four anchors, **clear** all four, then apply `set` — so every test
     /// below starts from a known-empty environment rather than the developer's. Returns
     /// the prior state for [`restore_home`].
     fn swap_anchors(set: &[(&str, &str)]) -> HomeEnv {
@@ -6510,13 +6506,13 @@ from . import helper
         }
     }
 
-    // --- ADR-0075: the three per-family anchors and their four-step precedence --
+    // --- ADR-0075: the two per-family anchors and their four-step precedence ----
 
-    /// All three of afkd's directories at once, for the tests below: a family that
-    /// wrongly falls through to another anchor shows up as a *changed sibling*, not
-    /// just a wrong self, which is what keeps these assertions non-vacuous.
-    fn all_families() -> (Option<PathBuf>, Option<PathBuf>, Option<PathBuf>) {
-        (paths::config_dir(), paths::state_dir(), paths::data_dir())
+    /// Both of afkd's directories at once, for the tests below: a family that wrongly
+    /// falls through to another anchor shows up as a *changed sibling*, not just a
+    /// wrong self, which is what keeps these assertions non-vacuous.
+    fn all_families() -> (Option<PathBuf>, Option<PathBuf>) {
+        (paths::config_dir(), paths::state_dir())
     }
 
     #[test]
@@ -6525,45 +6521,41 @@ from . import helper
         // default with afkd's leaf appended — and no `.afkd` anywhere.
         let _guard = ENV_LOCK.lock().expect("env lock");
         let prior = swap_home(Some("/home/tester"));
-        let (config, state, data) = all_families();
+        let (config, state) = all_families();
         restore_home(prior);
         assert_eq!(config, Some(PathBuf::from("/home/tester/.config/afkd")));
         assert_eq!(state, Some(PathBuf::from("/home/tester/.local/state/afkd")));
-        assert_eq!(data, Some(PathBuf::from("/home/tester/.local/share/afkd")));
     }
 
     #[test]
-    fn afkd_home_collapses_all_three_families_verbatim() {
-        // ADR-0075 step 1: `$AFKD_HOME` names afkd's directory ITSELF, so all
-        // three families collapse into it — used verbatim, with no `afkd` leaf and no
+    fn afkd_home_collapses_both_families_verbatim() {
+        // ADR-0075 step 1: `$AFKD_HOME` names afkd's directory ITSELF, so both
+        // families collapse into it — used verbatim, with no `afkd` leaf and no
         // nested dot-directory. This is the flat shape the packaged unit and the
         // parallel e2e suite rely on.
         let _guard = ENV_LOCK.lock().expect("env lock");
         let prior = swap_afkd_home(Some("/srv/x"), None);
-        let (config, state, data) = all_families();
+        let (config, state) = all_families();
         restore_home(prior);
         assert_eq!(config, Some(PathBuf::from("/srv/x")));
         assert_eq!(state, Some(PathBuf::from("/srv/x")));
-        assert_eq!(data, Some(PathBuf::from("/srv/x")));
     }
 
     #[test]
     fn afkd_home_wins_over_xdg_and_home() {
-        // ADR-0075 step 1: with all five vars set, `$AFKD_HOME` wins outright —
+        // ADR-0075 step 1: with all four vars set, `$AFKD_HOME` wins outright —
         // over each family's own `$XDG_*_HOME` as well as over `$HOME`.
         let _guard = ENV_LOCK.lock().expect("env lock");
         let prior = swap_anchors(&[
             ("AFKD_HOME", "/srv/x"),
             ("XDG_CONFIG_HOME", "/xdg/c"),
             ("XDG_STATE_HOME", "/xdg/s"),
-            ("XDG_DATA_HOME", "/xdg/d"),
             ("HOME", "/home/tester"),
         ]);
-        let (config, state, data) = all_families();
+        let (config, state) = all_families();
         restore_home(prior);
         assert_eq!(config, Some(PathBuf::from("/srv/x")));
         assert_eq!(state, Some(PathBuf::from("/srv/x")));
-        assert_eq!(data, Some(PathBuf::from("/srv/x")));
     }
 
     #[test]
@@ -6573,11 +6565,10 @@ from . import helper
         // defensive rule the blank check applies, and what the XDG vars require).
         let _guard = ENV_LOCK.lock().expect("env lock");
         let prior = swap_afkd_home(Some("relative/afkd"), Some("/home/tester"));
-        let (config, state, data) = all_families();
+        let (config, state) = all_families();
         restore_home(prior);
         assert_eq!(config, Some(PathBuf::from("/home/tester/.config/afkd")));
         assert_eq!(state, Some(PathBuf::from("/home/tester/.local/state/afkd")));
-        assert_eq!(data, Some(PathBuf::from("/home/tester/.local/share/afkd")));
     }
 
     #[test]
@@ -6586,7 +6577,7 @@ from . import helper
         // anchor falls back (the override does not shadow with a blank).
         let _guard = ENV_LOCK.lock().expect("env lock");
         let prior = swap_afkd_home(Some("   "), Some("/home/tester"));
-        let (config, _, _) = all_families();
+        let (config, _) = all_families();
         restore_home(prior);
         assert_eq!(config, Some(PathBuf::from("/home/tester/.config/afkd")));
     }
@@ -6594,37 +6585,24 @@ from . import helper
     #[test]
     fn xdg_config_home_relocates_only_the_config_family() {
         // ADR-0075 step 2: each `$XDG_*_HOME` moves ITS OWN family (appending the
-        // `afkd` leaf) and leaves the other two `$HOME`-derived. Asserting the siblings
-        // did NOT move is what would catch a resolver reading one var for all three.
+        // `afkd` leaf) and leaves the other `$HOME`-derived. Asserting the sibling did
+        // NOT move is what would catch a resolver reading one var for both.
         let _guard = ENV_LOCK.lock().expect("env lock");
         let prior = swap_anchors(&[("XDG_CONFIG_HOME", "/xdg/c"), ("HOME", "/home/tester")]);
-        let (config, state, data) = all_families();
+        let (config, state) = all_families();
         restore_home(prior);
         assert_eq!(config, Some(PathBuf::from("/xdg/c/afkd")));
         assert_eq!(state, Some(PathBuf::from("/home/tester/.local/state/afkd")));
-        assert_eq!(data, Some(PathBuf::from("/home/tester/.local/share/afkd")));
     }
 
     #[test]
     fn xdg_state_home_relocates_only_the_state_family() {
         let _guard = ENV_LOCK.lock().expect("env lock");
         let prior = swap_anchors(&[("XDG_STATE_HOME", "/xdg/s"), ("HOME", "/home/tester")]);
-        let (config, state, data) = all_families();
+        let (config, state) = all_families();
         restore_home(prior);
         assert_eq!(config, Some(PathBuf::from("/home/tester/.config/afkd")));
         assert_eq!(state, Some(PathBuf::from("/xdg/s/afkd")));
-        assert_eq!(data, Some(PathBuf::from("/home/tester/.local/share/afkd")));
-    }
-
-    #[test]
-    fn xdg_data_home_relocates_only_the_data_family() {
-        let _guard = ENV_LOCK.lock().expect("env lock");
-        let prior = swap_anchors(&[("XDG_DATA_HOME", "/xdg/d"), ("HOME", "/home/tester")]);
-        let (config, state, data) = all_families();
-        restore_home(prior);
-        assert_eq!(config, Some(PathBuf::from("/home/tester/.config/afkd")));
-        assert_eq!(state, Some(PathBuf::from("/home/tester/.local/state/afkd")));
-        assert_eq!(data, Some(PathBuf::from("/xdg/d/afkd")));
     }
 
     #[test]
@@ -6633,7 +6611,7 @@ from . import helper
         // is ignored exactly as an unset one is, so the family falls back to `$HOME`.
         let _guard = ENV_LOCK.lock().expect("env lock");
         let prior = swap_anchors(&[("XDG_STATE_HOME", "xdg/s"), ("HOME", "/home/tester")]);
-        let (_, state, _) = all_families();
+        let (_, state) = all_families();
         restore_home(prior);
         assert_eq!(state, Some(PathBuf::from("/home/tester/.local/state/afkd")));
     }
@@ -6642,10 +6620,10 @@ from . import helper
     fn xdg_var_blank_counts_as_unset() {
         // ADR-0075: blank is unset, for the XDG vars exactly as for the other two.
         let _guard = ENV_LOCK.lock().expect("env lock");
-        let prior = swap_anchors(&[("XDG_DATA_HOME", "  \t "), ("HOME", "/home/tester")]);
-        let (_, _, data) = all_families();
+        let prior = swap_anchors(&[("XDG_STATE_HOME", "  \t "), ("HOME", "/home/tester")]);
+        let (_, state) = all_families();
         restore_home(prior);
-        assert_eq!(data, Some(PathBuf::from("/home/tester/.local/share/afkd")));
+        assert_eq!(state, Some(PathBuf::from("/home/tester/.local/state/afkd")));
     }
 
     #[test]
@@ -6656,25 +6634,25 @@ from . import helper
         let prior = swap_afkd_home(None, Some(""));
         let got = all_families();
         restore_home(prior);
-        assert_eq!(got, (None, None, None));
+        assert_eq!(got, (None, None));
     }
 
     #[test]
     fn every_family_is_none_when_no_anchor_is_set() {
-        // ADR-0075 step 4: nothing set ⇒ no directory ⇒ `None` for all three (the fatal
+        // ADR-0075 step 4: nothing set ⇒ no directory ⇒ `None` for both (the fatal
         // case the bootstrap/default-config/lock turn into a structured `HomeUnset`).
         let _guard = ENV_LOCK.lock().expect("env lock");
         let prior = swap_anchors(&[]);
         let got = all_families();
         restore_home(prior);
-        assert_eq!(got, (None, None, None));
+        assert_eq!(got, (None, None));
     }
 
     #[test]
     fn default_config_path_is_the_config_dir_afkd_conf() {
         // ADR-0075: with `$HOME` set (and nothing else), the default resolves to the
         // absolute `$HOME/.config/afkd/afkd.conf` — the config family, `afkd.conf`
-        // keeping its stem. `swap_home` clears the other four so the developer's env
+        // keeping its stem. `swap_home` clears the other three so the developer's env
         // cannot perturb it.
         let _guard = ENV_LOCK.lock().expect("env lock");
         let prior = swap_home(Some("/home/tester"));
@@ -6710,7 +6688,9 @@ from . import helper
         // under afkd's **state** directory and nowhere else. Three of them (`claims.json`,
         // `codex-sessions.json`, `due.json`) are only materialised by a real forge claim /
         // codex conversation / `catch_up` timer, so this is where their *placement* is
-        // pinned — the e2e suite observes the four that always land.
+        // pinned — the e2e suite observes the four that always land. The run corpus is
+        // the eighth tenant of this directory; it hangs off `runs_base`, not a leaf
+        // resolver, so the two tests below pin it moving *with* these files.
         let _guard = ENV_LOCK.lock().expect("env lock");
         let prior = swap_home(Some("/home/tester"));
         let resolved = vec![
@@ -6737,6 +6717,63 @@ from . import helper
     /// assert all seven through one shape.
     fn acquire_state_leaf(leaf: &str) -> Option<PathBuf> {
         Some(paths::state_dir()?.join(leaf))
+    }
+
+    #[test]
+    fn xdg_state_home_moves_the_run_corpus_with_the_state_files() {
+        // ADR-0075 corrected: the corpus is state, so ONE anchor relocates the whole
+        // family — lock, socket, status, both journals, the codex map, the daemon log
+        // **and** `runs/` — together. Asserted in one test because "together" is the
+        // property; the config dir staying `$HOME`-derived is the sibling check that
+        // keeps it from passing on a resolver that reads one var for everything.
+        let _guard = ENV_LOCK.lock().expect("env lock");
+        let prior = swap_anchors(&[("XDG_STATE_HOME", "/xdg/s"), ("HOME", "/home/tester")]);
+        let leaves = vec![
+            ("lock", acquire_state_leaf(paths::RUN_LOCK_FILENAME)),
+            ("status.json", status_file_path().ok()),
+            ("claims.json", claim_journal_path().ok()),
+            ("due.json", due_journal_path().ok()),
+            ("codex-sessions.json", codex_sessions_path().ok()),
+            ("sock", socket_path().ok()),
+            ("daemon.log", acquire_state_leaf(paths::DAEMON_LOG_FILENAME)),
+        ];
+        let cfg = load_src("service alpha {\n  trigger none\n  run { run_cmd \"true\" }\n}\n");
+        let corpus = scratch_root(&cfg, &cfg.services[0]);
+        let config = paths::config_dir();
+        restore_home(prior);
+        for (leaf, path) in leaves {
+            assert_eq!(
+                path,
+                Some(PathBuf::from("/xdg/s/afkd").join(leaf)),
+                "`{leaf}` moves with $XDG_STATE_HOME"
+            );
+        }
+        assert_eq!(
+            corpus,
+            PathBuf::from("/xdg/s/afkd/runs/alpha"),
+            "the run corpus moves with the state files, not on its own anchor"
+        );
+        assert_eq!(
+            config,
+            Some(PathBuf::from("/home/tester/.config/afkd")),
+            "the config family stays put"
+        );
+    }
+
+    #[test]
+    fn afkd_home_puts_the_state_files_and_the_run_corpus_flat() {
+        // ADR-0075 step 1: `$AFKD_HOME` is afkd's directory itself, so the corpus
+        // lands flat beside the state files — `/srv/x/runs`, with no `afkd` leaf and no
+        // nested dot-directory. This is the shape the packaged unit's `StateDirectory`
+        // and the parallel e2e suite depend on.
+        let _guard = ENV_LOCK.lock().expect("env lock");
+        let prior = swap_afkd_home(Some("/srv/x"), Some("/home/tester"));
+        let cfg = load_src("service alpha {\n  trigger none\n  run { run_cmd \"true\" }\n}\n");
+        let sock = socket_path().ok();
+        let corpus = scratch_root(&cfg, &cfg.services[0]);
+        restore_home(prior);
+        assert_eq!(sock, Some(PathBuf::from("/srv/x/sock")));
+        assert_eq!(corpus, PathBuf::from("/srv/x/runs/alpha"));
     }
 
     #[test]
@@ -6808,8 +6845,8 @@ from . import helper
             (
                 "trace",
                 TraceReadError::HomeUnset.to_string(),
-                "$XDG_DATA_HOME",
-                "afkd's data directory (~/.local/share/afkd)",
+                "$XDG_STATE_HOME",
+                "afkd's state directory (~/.local/state/afkd)",
             ),
         ];
         for (what, message, xdg_var, directory) in rendered {
@@ -6851,7 +6888,7 @@ from . import helper
     /// (ADR-0062 amendment, ADR-0075: the config — the persistent `skills_system`
     /// reconcile tier is retired, and the user `skills/` tier is not created either,
     /// §13). All three hang off the **config** family; nothing here touches the state
-    /// or data directories, which the bootstrap must not create.
+    /// directory, which the bootstrap must not create.
     struct AfkdPaths {
         config_dir: PathBuf,
         /// The user tier `~/.config/afkd/skills` — never created by the bootstrap.
@@ -6876,7 +6913,7 @@ from . import helper
         // embedded config template — but NOT the user `skills/` tier (a
         // permanently-empty dir until something puts content there), no `skills_system`
         // tier or marker (that reconcile apparatus is retired; bundled skills come from
-        // the binary), and no state/data directories (their own writers make those).
+        // the binary), and no state directory (its own writers make that).
         let home = tempfile::TempDir::new().expect("tempdir");
         let p = afkd_paths(home.path());
         bootstrap_into(&p.config_dir).expect("fresh bootstrap succeeds");
@@ -6891,8 +6928,8 @@ from . import helper
             !p.config_dir.join("skills_system").exists(),
             "the retired skills_system tier is not created"
         );
-        // Nor either of the other two families — the bootstrap seeds config only.
-        for other in [".local/state/afkd", ".local/share/afkd", ".afkd"] {
+        // Nor the state family, nor the retired dotfolder — the bootstrap seeds config only.
+        for other in [".local/state/afkd", ".afkd"] {
             assert!(
                 !home.path().join(other).exists(),
                 "the bootstrap creates only the config family, not {other}"

@@ -11,8 +11,8 @@
 //!   only once something puts content in it (`afkd unpack-skills`, or the user by
 //!   hand), and resolution simply skips it while it is absent.
 //!
-//! It seeds the **config** family only: afkd's state and data directories are created by
-//! their own writers (the run lock's `create_dir_all`, the run-dir writer), so the
+//! It seeds the **config** family only: afkd's state directory is created by its own
+//! writers (the run lock's `create_dir_all`, the run-dir writer), so the
 //! bootstrap never leaves an empty directory behind (ADR-0075).
 //!
 //! **Bundled skills are sourced from the binary (ADR-0062 amendment).** The persistent

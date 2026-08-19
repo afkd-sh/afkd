@@ -72,9 +72,9 @@ pub(crate) enum Route {
     /// Render a completed run's tree from its persisted `trace.jsonl`, **offline** (no
     /// daemon, no socket; ADR-0068 decision 5). Takes **one optional** positional — a
     /// `trace.jsonl` path, a run directory, or a `<service>/<run>` under
-    /// `~/.local/share/afkd/runs`;
-    /// `None` prints a usage line and exits 2. Takes no `--log-format` (run-only) and
-    /// refuses a surplus second positional, like `validate`.
+    /// `~/.local/state/afkd/runs`; `None` prints a usage line and exits 2. Takes no
+    /// `--log-format` (run-only) and refuses a surplus second positional, like
+    /// `validate`.
     Trace(Option<String>),
     /// One or more switches (or a surplus positional) we do not recognize; refuse
     /// with the offenders.

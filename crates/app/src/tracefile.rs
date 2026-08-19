@@ -27,7 +27,7 @@ use afkd_engine::trace::{NodeKind, NodeStatus, OutSize, TraceEvent, TraceNode};
 use afkd_tui::{render_offline, TraceTree};
 use serde::Deserialize;
 
-use crate::paths::{anchor_unset, data_dir, Family, RUNS_LEAF};
+use crate::paths::{anchor_unset, state_dir, Family, RUNS_LEAF};
 
 /// The fixed per-run trace filename (ADR-0068), mirroring `afkd_system::service`'s reserved
 /// name — the sibling of `run.log` inside each run's scratch dir. `pub(crate)` so the
@@ -43,7 +43,7 @@ pub const TRACE_RENDER_WIDTH: usize = 100;
 #[derive(Debug)]
 pub enum TraceReadError {
     /// A `<service>/<run>` argument was given but no anchor is set (`$AFKD_HOME` /
-    /// `$XDG_DATA_HOME` / `$HOME`), so the default `~/.local/share/afkd/runs` base
+    /// `$XDG_STATE_HOME` / `$HOME`), so the default `~/.local/state/afkd/runs` base
     /// cannot be formed.
     HomeUnset,
     /// The resolved `trace.jsonl` does not exist (no such run, or the fire opened no node
@@ -60,7 +60,7 @@ impl fmt::Display for TraceReadError {
                 f,
                 "{} to resolve a run under its {RUNS_LEAF}/ (pass a path to the \
                  trace.jsonl instead)",
-                anchor_unset(Family::Data)
+                anchor_unset(Family::State)
             ),
             TraceReadError::NotFound(path) => {
                 write!(f, "no trace found at {}", path.display())
@@ -74,10 +74,10 @@ impl std::error::Error for TraceReadError {}
 
 /// Resolve, read, fold, and render a completed run's tree from its `trace.jsonl`, returning
 /// the rendered lines. `arg` is resolved by [`resolve_target`] (a file, a run dir, or
-/// a `<service>/<run>` under `~/.local/share/afkd/runs`); malformed lines are dropped, and
+/// a `<service>/<run>` under `~/.local/state/afkd/runs`); malformed lines are dropped, and
 /// the fold's loss rules render whatever parsed without panicking.
 pub fn render_run_tree(arg: &str, pane_w: usize) -> Result<Vec<String>, TraceReadError> {
-    let path = resolve_target(arg, data_dir().as_deref())?;
+    let path = resolve_target(arg, state_dir().as_deref())?;
     // Read here (not via `read_trace_events`) so a genuine read fault surfaces as `Io`
     // rather than degrading to an empty tree — the offline reader reports the miss, where
     // the best-effort backfill silently yields nothing.
@@ -115,7 +115,7 @@ fn events_from_body(body: &str) -> Vec<TraceEvent> {
     body.lines().filter_map(trace_line_to_engine).collect()
 }
 
-/// A pure seam — the env read (`data_dir()`) lives in the caller, mirroring
+/// A pure seam — the env read (`state_dir()`) lives in the caller, mirroring
 /// [`crate::runs_base`], so the resolution is deterministically testable.
 ///
 /// The service is named as the user knows it, so its segment is encoded by
@@ -123,7 +123,7 @@ fn events_from_body(body: &str) -> Vec<TraceEvent> {
 /// writer minted. Only the part before the **last** `/` is encoded — a blanket replace would
 /// mangle an absolute path that legitimately contains `::`, which the file/dir branches above
 /// must keep resolving verbatim.
-fn resolve_target(arg: &str, data: Option<&Path>) -> Result<PathBuf, TraceReadError> {
+fn resolve_target(arg: &str, state: Option<&Path>) -> Result<PathBuf, TraceReadError> {
     let raw = Path::new(arg);
     if raw.is_file() {
         return Ok(raw.to_path_buf());
@@ -131,12 +131,12 @@ fn resolve_target(arg: &str, data: Option<&Path>) -> Result<PathBuf, TraceReadEr
     if raw.is_dir() {
         return Ok(raw.join(TRACE_FILE));
     }
-    let data = data.ok_or(TraceReadError::HomeUnset)?;
+    let state = state.ok_or(TraceReadError::HomeUnset)?;
     let qualified = match arg.rsplit_once('/') {
         Some((service, run)) => Path::new(&afkd_config::name_segment(service)).join(run),
         None => PathBuf::from(afkd_config::name_segment(arg)),
     };
-    let path = data.join(RUNS_LEAF).join(qualified).join(TRACE_FILE);
+    let path = state.join(RUNS_LEAF).join(qualified).join(TRACE_FILE);
     if path.is_file() {
         Ok(path)
     } else {

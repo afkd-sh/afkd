@@ -1410,11 +1410,10 @@ fn log_format_json_emits_one_json_object_per_line() {
     assert_eq!(out.status.code(), Some(0), "SIGINT drains → exit 0");
 }
 
-/// With no `$AFKD_HOME` and no `$XDG_*_HOME` (every spawn helper clears all four), a
-/// bare `afkd` against a temp `$HOME` must put each file in the family it belongs to:
-/// the seeded config in `~/.config/afkd`, its live state leaves in
-/// `~/.local/state/afkd`, and the run corpus in `~/.local/share/afkd/runs/<service>/` —
-/// with the retired dotfolder created nowhere at all.
+/// With no `$AFKD_HOME` and no `$XDG_*_HOME` (every spawn helper clears all three), a bare
+/// `afkd` against a temp `$HOME` must put each file in the family it belongs to: the
+/// seeded config in `~/.config/afkd`, and its live state leaves **plus** the run corpus in
+/// `~/.local/state/afkd` — with the retired dotfolder created nowhere at all.
 ///
 /// Two of the six state leaves are conditional and so are witnessed elsewhere rather than
 /// faked here: `claims.json` needs a real forge claim
@@ -1422,14 +1421,19 @@ fn log_format_json_emits_one_json_object_per_line() {
 /// asserts it under `state_dir`) and `codex-sessions.json` needs a codex conversation
 /// (`app`'s `every_state_file_resolves_under_the_state_dir` pins its resolved path).
 ///
-/// One test covering all three families together is what makes it non-vacuous: a resolver
-/// that quietly collapsed two families would still pass three separate per-family
-/// assertions, but cannot pass the cross-family "these are three distinct directories,
-/// each holding exactly its own leaves" shape below.
+/// One test covering both families together is what makes it non-vacuous: a resolver that
+/// quietly collapsed them would still pass two separate per-family assertions, but cannot
+/// pass the cross-family "these are two distinct directories, each holding exactly its own
+/// leaves" shape below.
+///
+/// Then the loop is **closed**: the run the daemon just wrote is read back by a real
+/// `afkd trace <service>/<run>` under the same `$HOME`, so the writer and the resolver are
+/// observed agreeing on the state dir's `runs/` over one genuine fire — not over a planted
+/// fixture.
 ///
 /// The service is deliberately namespaced and non-ASCII (`räumungsort::bänke-café`) so the
-/// data family is exercised on the `::` → `__` segment encoding and a wide/unicode run
-/// path, not on a `foo` placeholder; the codex session map is materialised by a real codex
+/// corpus is exercised on the `::` → `__` segment encoding and a wide/unicode run path,
+/// not on a `foo` placeholder; the codex session map is materialised by a real codex
 /// agent declaration, and `claims.json` by the claim journal the daemon flushes at start.
 #[test]
 fn a_daemon_writes_its_state_and_runs_into_the_xdg_dirs() {
@@ -1448,7 +1452,7 @@ fn a_daemon_writes_its_state_and_runs_into_the_xdg_dirs() {
 
     let child = spawn_headless(dir.path(), &[]);
     // Wait for the socket (the state family's live leaf) and the fire's own marker, so both
-    // the state and data families have certainly been written before we look.
+    // families have certainly been written before we look.
     let bound = wait_for(&socket_path(dir.path()), Duration::from_secs(10));
     let fired = wait_for(&dir.path().join("done.marker"), Duration::from_secs(10));
     assert!(bound, "the daemon binds its socket under the state dir");
@@ -1478,7 +1482,7 @@ fn a_daemon_writes_its_state_and_runs_into_the_xdg_dirs() {
         String::from_utf8_lossy(&out.stderr)
     );
 
-    // Config family: the seeded main config, and nothing of the other two families.
+    // Config family: the seeded main config, and nothing of the state family.
     assert!(
         main_conf(dir.path()).is_file(),
         "the bootstrap seeded ~/.config/afkd/afkd.conf"
@@ -1502,20 +1506,67 @@ fn a_daemon_writes_its_state_and_runs_into_the_xdg_dirs() {
         );
     }
 
-    // Data family: the run corpus, under the `::` → `__` encoded service segment, and
-    // nowhere else. `run_logs` reads the same base, so a fold that missed the data dir
-    // would return nothing.
+    // …and the run corpus, the state family's eighth tenant, under the `::` → `__` encoded
+    // service segment and nowhere else. `run_logs` reads the same base, so a fold that
+    // missed the state dir would return nothing.
     let segment = "räumungsort__bänke-café";
+    assert_eq!(
+        runs_root(dir.path()),
+        state_dir(dir.path()).join("runs"),
+        "the corpus hangs off the state dir, not a family of its own"
+    );
     assert!(
         runs_root(dir.path()).join(segment).is_dir(),
-        "the run tree lands in ~/.local/share/afkd/runs/{segment}"
+        "the run tree lands in ~/.local/state/afkd/runs/{segment}"
     );
     let logs = run_logs(dir.path(), segment);
     assert!(
         logs.iter().any(|p| std::fs::read_to_string(p)
             .map(|body| body.contains("bänke — 全角"))
             .unwrap_or(false)),
-        "the fire's run.log is readable under the data dir; logs={logs:?}"
+        "the fire's run.log is readable under the state dir; logs={logs:?}"
+    );
+
+    // The resolver half: `afkd trace <service>/<run>` — spelled with the `::` the operator
+    // types, against the run dir the daemon just minted — finds that run under the SAME
+    // state anchor and renders its tree. A writer/resolver disagreement about the family
+    // would surface here as "no trace found", which is what makes this more than a second
+    // spelling of the assertion above.
+    //
+    // The guard re-fires every 100ms, so several run dirs exist; pick the one that actually
+    // ran the body (existentially, by its own transcript) rather than by index or order.
+    let did_work = logs
+        .iter()
+        .find(|p| {
+            std::fs::read_to_string(p)
+                .map(|body| body.contains("bänke — 全角"))
+                .unwrap_or(false)
+        })
+        .and_then(|p| p.parent())
+        .expect("the fire that ran the body left a run dir");
+    assert!(
+        run_traces(dir.path(), segment).contains(&did_work.join("trace.jsonl")),
+        "that run dir also holds its trace.jsonl under the state dir's runs/"
+    );
+    let run_name = did_work
+        .file_name()
+        .expect("the run dir has a name")
+        .to_string_lossy()
+        .into_owned();
+    let traced = run_subcommand_args(
+        dir.path(),
+        &["trace", &format!("räumungsort::bänke-café/{run_name}")],
+    );
+    let rendered = String::from_utf8_lossy(&traced.stdout);
+    assert_eq!(
+        traced.status.code(),
+        Some(0),
+        "`afkd trace {segment}/{run_name}` resolves under the state dir; stderr=\n{}",
+        String::from_utf8_lossy(&traced.stderr)
+    );
+    assert!(
+        rendered.contains("bänke — 全角"),
+        "the rendered tree carries the fire's own wide/unicode command:\n{rendered}"
     );
 
     // …and the retired dotfolder is created nowhere at all (ADR-0075: no fallback read,

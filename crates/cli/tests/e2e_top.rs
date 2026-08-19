@@ -203,9 +203,9 @@ fn footer_key_is_live(tui: &CapturedTui, needle: &str) -> Option<bool> {
 /// shape:
 ///
 /// 1. the bare `$HOME` default (`~/.local/state/afkd/sock`),
-/// 2. all three `$XDG_*_HOME` pointed at **distinct** temp dirs (so a resolver that read
-///    one var for every family would bind and look in different places), and
-/// 3. `$AFKD_HOME`, where the three families collapse flat into one directory.
+/// 2. both `$XDG_*_HOME` pointed at **distinct** temp dirs (so a resolver that read one
+///    var for every family would bind and look in different places), and
+/// 3. `$AFKD_HOME`, where both families collapse flat into one directory.
 ///
 /// Each leg asserts the socket landed at the path *that shape* predicts before attaching,
 /// so a pass cannot come from two sides agreeing on the wrong place.
@@ -219,14 +219,13 @@ fn top_attaches_in_all_three_layout_shapes() {
         "#;
 
     // Each shape: the extra env the daemon AND the client both run under, and the socket
-    // path that shape predicts. The XDG leg points the three vars at three distinct dirs
-    // and predicts the socket under the **state** one — the assertion a one-var resolver
+    // path that shape predicts. The XDG leg points the two vars at two distinct dirs and
+    // predicts the socket under the **state** one — the assertion a one-var resolver
     // fails.
     let bare = dir_with_config(config);
     let xdg_home = dir_with_config(config);
     let xdg_config = tempfile::TempDir::new().expect("xdg config home");
     let xdg_state = tempfile::TempDir::new().expect("xdg state home");
-    let xdg_data = tempfile::TempDir::new().expect("xdg data home");
     // The XDG leg's config must sit where `$XDG_CONFIG_HOME` points, not under `$HOME`.
     std::fs::create_dir_all(xdg_config.path().join("afkd")).expect("mk the xdg config dir");
     std::fs::write(xdg_config.path().join("afkd").join("afkd.conf"), config)
@@ -257,7 +256,6 @@ fn top_attaches_in_all_three_layout_shapes() {
             env: vec![
                 ("XDG_CONFIG_HOME", xdg_config.path().display().to_string()),
                 ("XDG_STATE_HOME", xdg_state.path().display().to_string()),
-                ("XDG_DATA_HOME", xdg_data.path().display().to_string()),
             ],
             socket: xdg_state.path().join("afkd").join("sock"),
         },
@@ -2789,7 +2787,7 @@ fn free_loopback_port() -> u16 {
 /// A client home holding **only** `top { password "s3cret" }` — no services, no runs. Two
 /// properties the TCP tests below rest on: the password comes from config rather than the
 /// no-echo TTY prompt (a `Challenge` would otherwise park the client), and the client's own
-/// `<data dir>/runs` is **empty**, so any run-tree node it renders can only have come from the
+/// `<state dir>/runs` is **empty**, so any run-tree node it renders can only have come from the
 /// daemon over the wire.
 fn tcp_client_home() -> tempfile::TempDir {
     dir_with_config("top {\n  password \"s3cret\"\n}\n")

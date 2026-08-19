@@ -1,7 +1,7 @@
 //! The on-attach run backfill (ADR-0068/ADR-0063): a **local** `afkd top` client reads the
-//! daemon's own persisted `<data dir>/runs/<service>/<run>/{trace.jsonl,run.log}` and folds each
-//! service's persisted runs into its card's run tree, activity peek, and log view **before**
-//! live events stream in.
+//! daemon's own persisted `<state dir>/runs/<service>/<run>/{trace.jsonl,run.log}` and folds each
+//! service's persisted runs into its card's run tree, activity peek, and log view **before** live
+//! events stream in.
 //!
 //! The daemon keeps no in-memory ring (ADR-0068 decision 5); the durable per-run files are
 //! the only source, so a run that fired while no client watched is still recoverable. This is
@@ -43,7 +43,7 @@
 //! seeds the same scrollback a local one does.
 //!
 //! All I/O is best-effort: a missing home / runs dir / file yields nothing and never panics.
-//! Only the default `<data dir>/runs` base is read (a custom `runs_dir` degrades silently to
+//! Only the default `<state dir>/runs` base is read (a custom `runs_dir` degrades silently to
 //! "no runs found"), mirroring [`tracefile::resolve_target`]'s default-runs behaviour.
 
 use std::path::{Path, PathBuf};
@@ -184,21 +184,21 @@ fn read_fire_run(dir: &Path) -> Option<FireRun> {
 }
 
 /// Fold each service's latest persisted run(s) into `model` from the daemon's
-/// `<data dir>/runs` on disk (ADR-0068/0075) — the tree **and** the log tail for every
+/// `<state dir>/runs` on disk (ADR-0068/0075) — the tree **and** the log tail for every
 /// service, busy included. Called on the initial local attach and every local
 /// reconnect, after `seed_from_snapshot` builds the empty cards and before the drive loop
 /// consumes any wire frame — so backfilled content precedes live content in both the tree
-/// (lower ids first) and the ring (older stamps first). `data` is afkd's data directory,
+/// (lower ids first) and the ring (older stamps first). `state` is afkd's state directory,
 /// `None` when no anchor is set at all, which backfills nothing.
 pub(crate) fn backfill_latest_runs(
     model: &mut DashboardModel,
     services: &[ServiceState],
-    data: Option<&Path>,
+    state: Option<&Path>,
 ) {
-    let Some(data) = data else {
+    let Some(state) = state else {
         return;
     };
-    let runs_base = data.join(RUNS_LEAF);
+    let runs_base = state.join(RUNS_LEAF);
     for svc in services {
         let busy = svc.busy_ms != 0;
         // The wire name stays qualified (`ns::name`); only the lookup path is encoded, so the
@@ -338,7 +338,7 @@ fn is_fire_run_dir(path: &Path) -> bool {
             .any(is_fire_node)
 }
 
-/// A service's **recent** run sub-directories under `<data dir>/runs/<service>/`, ordered
+/// A service's **recent** run sub-directories under `<state dir>/runs/<service>/`, ordered
 /// oldest→newest by the dir's modification time and capped to the newest `n`. Keys on mtime
 /// (tie-broken by name), *not* the run-name string: the run grammar's optional `-<ms>` conflict
 /// segment sits *before* the kind suffix (`afkd_engine::runname`), so within one second a
@@ -371,7 +371,7 @@ fn recent_run_dirs(service_runs: &Path, n: usize) -> Vec<PathBuf> {
     dirs.into_iter().map(|(_, _, path)| path).collect()
 }
 
-/// The newest run sub-directory under a service's `<data dir>/runs/<service>/` that recorded a real
+/// The newest run sub-directory under a service's `<state dir>/runs/<service>/` that recorded a real
 /// **fire** ([`is_fire_run_dir`]), walking newest→older, or `None` when the dir is missing / holds
 /// no fire — the daemon's boot **activity seed** anchor
 /// ([`host::boot_activity_seed`](crate::host)), whose [`recorded_activity_age`] it feeds. Shares
@@ -1484,7 +1484,7 @@ mod tests {
 
     #[test]
     fn the_real_two_generation_window_folds_the_newer_generation_intact() {
-        // Over the id ranges of one service's `<data dir>/runs/afkd__discuss/`: gen A's window survivors are its **high** ids
+        // Over the id ranges of one service's `<state dir>/runs/afkd__discuss/`: gen A's window survivors are its **high** ids
         // (115..206 / 207..227 / 228..266 — its low-id dirs having aged out), then today's gen B
         // (2..53 / 54..119 / 120..131 / 132..169 / 170..204, the last still firing). Each run is
         // the real nested shape (sandbox → workflow → agent → tool leaves), not a lone node, so

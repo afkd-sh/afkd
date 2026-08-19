@@ -345,7 +345,7 @@ fn legacy_afkd_prefixed_state_files_are_left_untouched_on_start() {
 /// The **vendor** half of ADR-0050 §4 (as amended): a `CallerPrepared` trigger's
 /// per-attempt `RunFileLog` finds a tee on the real run path too, so a claimed issue's
 /// attempt leaves a stamped `run.log` inside its attempt dir under
-/// `<data dir>/runs/worker/`. The keyless `PerRunSubdir` family is covered by
+/// `<state dir>/runs/worker/`. The keyless `PerRunSubdir` family is covered by
 /// `e2e_run`; both consumer families short-circuited on `run_log: None` before the tee
 /// was minted interactively, so both need an end-to-end witness. This service roots at
 /// an **absolute** `root`, the other spelling of the log's anchor. The tee rides the
@@ -361,7 +361,7 @@ fn gitea_run_writes_a_per_attempt_file_log() {
     let logs = run_logs(dir.path(), "worker");
     assert!(
         !logs.is_empty(),
-        "the claimed attempt left no `run.log` under `<data dir>/runs/worker/`"
+        "the claimed attempt left no `run.log` under `<state dir>/runs/worker/`"
     );
     // Existential, never positional: the trigger keeps polling, so a later attempt may
     // have minted a run dir of its own (its guarded body does no work) or be mid-write,
@@ -466,7 +466,7 @@ fn gitea_nested_run_workflow_writes_a_full_trace() {
     let traces = run_traces(dir.path(), "worker");
     assert!(
         !traces.is_empty(),
-        "the claimed attempt left no `trace.jsonl` under `<data dir>/runs/worker/` — the vendor trace seam is unarmed"
+        "the claimed attempt left no `trace.jsonl` under `<state dir>/runs/worker/` — the vendor trace seam is unarmed"
     );
 
     // Existential: a later empty-guard poll may mint its own (nodeless) run dir, and the
@@ -1100,7 +1100,7 @@ fn trello_min_age_holds_a_fresh_card_and_claims_the_settled_one_under_it() {
 ///
 /// The run name is minted once, at one site, and feeds several namespaces. Observed here
 /// through the real binary:
-///   - the per-run scratch dir `<data dir>/runs/worker/<stamp>-card-9Ywonlbz-1/`,
+///   - the per-run scratch dir `<state dir>/runs/worker/<stamp>-card-9Ywonlbz-1/`,
 ///   - its `run.log` (the dir the log sits in *is* the name),
 ///   - the `RunToken`, read back as the branch `in_worktree` cuts — the run itself
 ///     reports it, via `git rev-parse` inside the copy, into the real checkout.
@@ -1171,7 +1171,7 @@ fn trello_names_run_dir_and_worktree_branch_from_the_short_link() {
     let logs = run_logs(dir.path(), "worker");
     assert!(
         !logs.is_empty(),
-        "the claimed attempt left no `run.log` under `<data dir>/runs/worker/`"
+        "the claimed attempt left no `run.log` under `<state dir>/runs/worker/`"
     );
     // Existential, never positional: the trigger keeps polling, so a later attempt may
     // have minted a run dir of its own (its guarded body does no work).

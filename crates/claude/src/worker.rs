@@ -652,7 +652,7 @@ mod tests {
         // paths: a stamped central run dir with a `::`-namespaced service, and a
         // worktree backing store.
         let scratch = std::path::PathBuf::from(
-            "/home/u/.local/share/afkd/runs/afkd::selfdev/260721-070037-card-1",
+            "/home/u/.local/state/afkd/runs/afkd::selfdev/260721-070037-card-1",
         );
         let store = std::path::PathBuf::from("/home/u/git/afkd/.git");
         let task = WorkerTask::new("planner", "claude", "do it", "/home/u/git/afkd")

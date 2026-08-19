@@ -60,9 +60,9 @@ const README: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../RE
 const PLACEHOLDER: &str = "REPLACE_ME";
 
 /// The only `~`-anchored paths the manual may name — one per family it has to reach
-/// (ADR-0075). The main config and the operator's own second config are **config**-family
-/// files, hand-edited and `include`-d beside each other; the codex session map is
-/// afkd-rewritten **state**.
+/// (ADR-0075 as corrected). The main config and the operator's own second config are
+/// **config**-family files, hand-edited and `include`-d beside each other; the codex
+/// session map and the run corpus are afkd-rewritten **state**.
 const ALLOWED_HOME_PATHS: &[&str] = &[
     // Config family: the main config, the operator's own second config `include`-d beside
     // it, the user skills tier, and the directory itself (the layout table names it).
@@ -70,13 +70,12 @@ const ALLOWED_HOME_PATHS: &[&str] = &[
     "~/.config/afkd/afkd.conf",
     "~/.config/afkd/selfdev.conf",
     "~/.config/afkd/skills",
-    // State family: the directory and the three leaves the manual has to name by hand.
+    // State family: the directory — the run corpus's parent too, since the data family is
+    // retired (ADR-0075 corrected) — and the three leaves the manual names by hand.
     "~/.local/state/afkd",
     "~/.local/state/afkd/codex-sessions.json",
     "~/.local/state/afkd/daemon.log",
     "~/.local/state/afkd/due.json",
-    // Data family: the run corpus's directory.
-    "~/.local/share/afkd",
     // The operator's own codex config home, which the per-fire `CODEX_HOME` deliberately
     // replaces (§9) — vendor-owned, and unaffected by the split: the codex provider reads
     // the real `$HOME`, never afkd's anchors.
@@ -132,6 +131,15 @@ const HOME_ANCHORS: &[&str] = &["~/", "$HOME/", "<home>/", "<afkd-home>/", "/hom
 /// is now literally named `afkd`, so the stem is redundant and `afkd.conf` is the rule's
 /// last member).
 const RETIRED_SOCKET_LEAF: &str = "afkd.sock";
+
+/// The retired **data family**'s two spellings (ADR-0075 corrected 2026-08-19): the
+/// directory that no longer exists, and the variable no code path reads any more. Both
+/// needles in one guard, so "no `~/.local/share/afkd` survives" and "a tree-wide search
+/// for `$XDG_DATA_HOME` finds nothing" are discharged together — they are the same drift.
+///
+/// Deliberately literal, like [`RETIRED_SOCKET_LEAF`]: a regex wide enough to catch a
+/// novel spelling would start flagging the historical record's own prose about them.
+const RETIRED_DATA_FAMILY: &[&str] = &[".local/share/afkd", "XDG_DATA_HOME"];
 
 /// The test files that must still **spell** the retired socket leaf, because their whole
 /// job is to assert its *absence*: the two inverted `e2e_headless` guards ("the daemon
@@ -963,11 +971,30 @@ fn the_retired_socket_leaf_survives_only_in_the_record() {
 }
 
 #[test]
+fn the_retired_data_family_survives_only_in_the_record() {
+    // A one-shot tree-wide search at review time would not stop the next doc line from
+    // drifting back; this does.
+    //
+    // The carve-out is the same historical record the two guards above use: ADR-0075's own
+    // body has to keep the spellings to explain what it retired.
+    let hits = sweep_hits(&[], |line| {
+        RETIRED_DATA_FAMILY.iter().any(|n| line.contains(n))
+    });
+    assert!(
+        hits.is_empty(),
+        "the retired data family survives outside the historical record — the run corpus \
+         lives under the state dir now, and $XDG_DATA_HOME is read nowhere (ADR-0075 \
+         corrected):\n{}",
+        hits.join("\n")
+    );
+}
+
+#[test]
 fn the_sweep_guards_are_not_vacuous() {
-    // Both guards above are negatives over a tree that is currently clean, so they would
-    // pass just as happily with a broken walk or a needle that can never match. Point the
-    // same machinery at the carve-out — where the literals provably still live, by design —
-    // and require it to find them.
+    // All three guards above are negatives over a tree that is currently clean, so they
+    // would pass just as happily with a broken walk or a needle that can never match. Point
+    // the same machinery at the carve-out — where the literals provably still live, by
+    // design — and require it to find them.
     let root = std::fs::canonicalize(REPO_ROOT).expect("the repo root resolves");
     let adr =
         std::fs::read_to_string(root.join("docs/adr/0060-client-server-split-and-afkd-top.md"))
@@ -980,6 +1007,18 @@ fn the_sweep_guards_are_not_vacuous() {
         adr.lines().any(|l| !home_anchored_afkd_paths(l).is_empty()),
         "the historical record must still carry a home-anchored `.afkd` literal"
     );
+    // The data-family guard's needles must both still exist somewhere in the carve-out, or
+    // it is a negative over a needle nothing can ever match. ADR-0075's dated correction is
+    // where they live: it explains the retirement, so it has to spell what was retired.
+    let adr_0075 = std::fs::read_to_string(root.join("docs/adr/0075-xdg-base-directories.md"))
+        .expect("ADR-0075 is readable");
+    for needle in RETIRED_DATA_FAMILY {
+        assert!(
+            adr_0075.contains(needle),
+            "ADR-0075 must still spell {needle:?} — the correction explains the move rather \
+             than silently rewriting the record, and without it the guard is vacuous"
+        );
+    }
     // Each retired-leaf denier really denies: it names the leaf AND says it must not exist.
     for denier in RETIRED_LEAF_DENIERS {
         let body = std::fs::read_to_string(root.join(denier)).expect("a denier is readable");

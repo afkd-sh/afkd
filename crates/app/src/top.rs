@@ -157,7 +157,7 @@ impl Target {
     }
 
     /// Whether this endpoint shares the daemon's filesystem — the local UDS. Only a local
-    /// client can read the daemon's persisted `<data dir>/runs` to seed each service's run tree,
+    /// client can read the daemon's persisted `<state dir>/runs` to seed each service's run tree,
     /// activity peek, and log view on attach (ADR-0068/ADR-0063); a TCP client has no
     /// filesystem path, so it reads nothing itself.
     ///
@@ -580,7 +580,7 @@ pub fn run_top(endpoint: Option<String>) -> Result<Outcome, DefaultConfigPathErr
         crate::backfill::backfill_latest_runs(
             &mut model,
             &first.services,
-            crate::paths::data_dir().as_deref(),
+            crate::paths::state_dir().as_deref(),
         );
     }
     // The keymap that drives dispatch (keybindings slice 2): the loaded config's, or the
@@ -708,7 +708,7 @@ fn run_session(
                         crate::backfill::backfill_latest_runs(
                             model,
                             &attached.services,
-                            crate::paths::data_dir().as_deref(),
+                            crate::paths::state_dir().as_deref(),
                         );
                     }
                     conn = attached;

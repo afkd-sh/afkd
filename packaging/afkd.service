@@ -17,8 +17,8 @@ Type=simple
 
 # Edit for your host. AFKD_HOME names afkd's home — the directory *is* afkd's, used
 # verbatim, so its config, state files, control socket and run trees sit directly in it
-# rather than in a hidden dotfolder nested inside it (ADR-0075). It also collapses the
-# three XDG families into that one directory, which is what makes StateDirectory=afkd
+# rather than in a hidden dotfolder nested inside it (ADR-0075). It also collapses both
+# XDG families into that one directory, which is what makes StateDirectory=afkd
 # usable. Note it does NOT set $HOME: a deployment whose worker is codex still needs
 # HOME= too, because the codex provider reads the real $HOME for ~/.codex regardless of
 # afkd's own anchors. Put secrets (API keys, tokens) in the EnvironmentFile, not the

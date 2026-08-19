@@ -854,13 +854,13 @@ mod tests {
         let spec = SpawnSpec::new("true")
             .sandbox_context(BTreeMap::from([(
                 "scratch_dir".to_string(),
-                "/home/u/.local/share/afkd/runs/build/STAMP".to_string(),
+                "/home/u/.local/state/afkd/runs/build/STAMP".to_string(),
             )]))
             .envs([("AFKD_SCRATCH_DIR", "/tmp/bogus-override")]);
         let dirs = spec.spawn_dirs();
         assert_eq!(
             dirs.context.get("scratch_dir").map(String::as_str),
-            Some("/home/u/.local/share/afkd/runs/build/STAMP"),
+            Some("/home/u/.local/state/afkd/runs/build/STAMP"),
             "the composer receives the run context, not the child env"
         );
         assert!(

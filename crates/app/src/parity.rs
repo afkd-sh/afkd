@@ -673,7 +673,7 @@ fn fold_served_backfill(home: &std::path::Path, services: &[(&str, bool)]) -> Da
 
 #[test]
 fn remote_served_tree_equals_local_backfilled_tree() {
-    // Criterion 5: a **local** client reads the daemon's `<data dir>/runs` itself; a
+    // Criterion 5: a **local** client reads the daemon's `<state dir>/runs` itself; a
     // **remote** one cannot, so the daemon performs that read and serves the events over the
     // wire.
     //

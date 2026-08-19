@@ -1096,7 +1096,7 @@ fn starts_with_civil_stamp(line: &str) -> bool {
 
 /// T-H — **the per-run file log is reachable on the real run path** (ADR-0050 §4, as
 /// amended). A keyless `interval` fire writes its transcript to the `run.log` inside its
-/// run dir under `<data dir>/runs/<service>/`, stamped, containing the child's
+/// run dir under `<state dir>/runs/<service>/`, stamped, containing the child's
 /// stdout. This is the assertion the seam-level tests could not make: they wired
 /// `with_run_log(Some(..))` by hand, which is exactly how the tee shipped dead (minted
 /// only on the headless path ADR-0024 had already removed). Existential on purpose —
@@ -1122,11 +1122,11 @@ fn a_real_run_writes_a_stamped_per_run_file_log() {
     assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
 
     // `$HOME` is pinned to `dir`, so the run's artifacts land at
-    // `<dir>/.local/share/afkd/runs/worker/` (ADR-0075).
+    // `<dir>/.local/state/afkd/runs/worker/` (ADR-0075).
     let logs = run_logs(dir.path(), "worker");
     assert!(
         !logs.is_empty(),
-        "a real run left no `run.log` under the data dir's `runs/worker/`"
+        "a real run left no `run.log` under the state dir's `runs/worker/`"
     );
 
     // Some fire's transcript holds the child's stdout: the tee reached the run path.
@@ -1266,7 +1266,7 @@ fn a_real_run_writes_a_parsed_trace_jsonl_beside_the_run_log() {
 /// ADR-0050: a top-level `runs_dir "<path>"` relocates the whole run tree — `run.log`
 /// and the per-run scratch dir alike — under `<path>/<service>/`, with the exported
 /// `AFKD_SCRATCH_DIR` pointing there, and **nothing** left under the service's
-/// `work_dir/.afkd/runs` nor the data dir's `runs`. The relocated `run.log` is
+/// `work_dir/.afkd/runs` nor the state dir's `runs`. The relocated `run.log` is
 /// written by the headless run-path tee, so this observes through the keyless
 /// [`run_observing`].
 #[test]
@@ -1343,14 +1343,14 @@ fn runs_dir_relocates_the_whole_run_tree_out_of_work_dir() {
 
     // Nothing was written under the service `work_dir/.afkd/runs` (the ADR-0019
     // project namespace, which keeps its dot-directory) nor under the default
-    // `<data dir>/runs` — the run tree moved wholesale.
+    // `<state dir>/runs` — the run tree moved wholesale.
     assert!(
         !work.join(".afkd").join("runs").exists(),
         "no run tree under work_dir/.afkd/runs"
     );
     assert!(
         !runs_root(home.path()).exists(),
-        "no run tree under the default <data dir>/runs"
+        "no run tree under the default <state dir>/runs"
     );
 }
 
@@ -1584,7 +1584,7 @@ fn catch_up_makes_up_one_daily_instant_missed_while_the_daemon_was_down() {
     assert_eq!(
         run_dirs.len(),
         1,
-        "one missed instant makes up exactly one run; `<data dir>/runs/{CATCH_UP_SERVICE}` \
+        "one missed instant makes up exactly one run; `<state dir>/runs/{CATCH_UP_SERVICE}` \
          holds {run_dirs:?}",
     );
     // …and then the ordinary schedule resumes: the record is an hour out again, so the

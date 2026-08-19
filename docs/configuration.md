@@ -4,14 +4,14 @@ afkd is configured by one small declarative config file. By default that file
 is `~/.config/afkd/afkd.conf`, but any path can be passed positionally to the bare
 invocation, `validate`, or `doctor`.
 
-afkd keeps its files in the three XDG base directories (ADR-0075): the **config**
+afkd keeps its files in two XDG base directories (ADR-0075): the **config**
 directory (`$XDG_CONFIG_HOME/afkd`, else `~/.config/afkd`) holds `afkd.conf`, any
 fragments it `include`s, and your `skills/`; the **state** directory
 (`$XDG_STATE_HOME/afkd`, else `~/.local/state/afkd`) holds the run lock, the control
-socket, `status.json`, `claims.json`, `due.json`, `codex-sessions.json` and the daemon
-log; and the **data** directory (`$XDG_DATA_HOME/afkd`, else `~/.local/share/afkd`) holds
-`runs/`.
-Setting `$AFKD_HOME` to an absolute path collapses all three into that one directory,
+socket, `status.json`, `claims.json`, `due.json`, `codex-sessions.json`, the daemon
+log and the run corpus in `runs/` — a transcript history, which is what the XDG spec
+files under state. Use `runs_dir` below to put the corpus somewhere else on its own.
+Setting `$AFKD_HOME` to an absolute path collapses both into that one directory,
 used verbatim — it names afkd's own directory, not a `$HOME` stand-in — and wins over
 both `$XDG_*` and `$HOME`. A relative or blank value of any of them counts as unset.
 
@@ -62,7 +62,7 @@ Each fire's per-run directory — its `run.log` and scratch dir — is written u
 `<runs_dir>/<service>/<run-name>/`, so run traces collect in one place rather than
 scattering a `.afkd/runs/` dir across every service's `work_dir`. The path may be
 bare or quoted and honours `@{HOME}` expansion like a `work_dir`; when omitted it
-defaults to the data directory's `runs/`. Declaring it more than once — in one file or
+defaults to the state directory's `runs/`. Declaring it more than once — in one file or
 across an `include` — is a hard error.
 
 ---

@@ -80,19 +80,15 @@ pub(crate) fn config_dir(home: &Path) -> PathBuf {
 }
 
 /// afkd's state directory under a temp `$HOME` — lock, socket, `status.json`,
-/// `claims.json`, `due.json`, `codex-sessions.json`, `daemon.log[.old]`.
+/// `claims.json`, `due.json`, `codex-sessions.json`, `daemon.log[.old]` and the run
+/// corpus under `runs/`.
 pub(crate) fn state_dir(home: &Path) -> PathBuf {
     home.join(".local").join("state").join("afkd")
 }
 
-/// afkd's data directory under a temp `$HOME` — the run corpus's parent.
-pub(crate) fn data_dir(home: &Path) -> PathBuf {
-    home.join(".local").join("share").join("afkd")
-}
-
-/// The run corpus root under a temp `$HOME` — `<data dir>/runs`.
+/// The run corpus root under a temp `$HOME` — `<state dir>/runs`.
 pub(crate) fn runs_root(home: &Path) -> PathBuf {
-    data_dir(home).join("runs")
+    state_dir(home).join("runs")
 }
 
 /// The default main config under a temp `$HOME` — `<config dir>/afkd.conf`.
@@ -115,12 +111,11 @@ pub(crate) fn daemon_log(home: &Path) -> PathBuf {
 /// Without this a developer with `$AFKD_HOME` or any `$XDG_*_HOME` exported gets a
 /// suite that resolves — and writes — outside its temp dir, which is precisely the
 /// failure mode the single `.env_remove("AFKD_HOME")` guard used to prevent for one
-/// of the four. Every spawn helper in this module routes through it.
+/// of the three. Every spawn helper in this module routes through it.
 pub(crate) fn clear_layout_env(cmd: &mut Command) -> &mut Command {
     cmd.env_remove("AFKD_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .env_remove("XDG_STATE_HOME")
-        .env_remove("XDG_DATA_HOME")
 }
 
 /// Arm `PR_SET_PDEATHSIG(SIGKILL)` on `cmd` so the **kernel** SIGKILLs the spawned
@@ -695,12 +690,26 @@ pub(crate) fn run_subcommand(dir: &Path, sub: &str) -> Output {
 /// a worker CLI is absent and clears when a stub is present means running the *same*
 /// config twice under two different `PATH`s.
 pub(crate) fn run_subcommand_with_env(dir: &Path, sub: &str, extra_env: &[(&str, &str)]) -> Output {
+    run_subcommand_args_with_env(dir, &[sub], extra_env)
+}
+
+/// Like [`run_subcommand`], but with a whole `args` slice rather than one subcommand
+/// word — for a subcommand that carries a positional (`trace <service>/<run>`). Both
+/// spellings delegate to [`run_subcommand_args_with_env`], so the pinned `$HOME` and the
+/// cleared anchors are spelled exactly once.
+pub(crate) fn run_subcommand_args(dir: &Path, args: &[&str]) -> Output {
+    run_subcommand_args_with_env(dir, args, &[])
+}
+
+/// The one spawn every one-shot subcommand helper above routes through: `$HOME` pinned to
+/// `dir`, every other anchor cleared, `extra_env` applied on top.
+fn run_subcommand_args_with_env(dir: &Path, args: &[&str], extra_env: &[(&str, &str)]) -> Output {
     let mut cmd = Command::new(bin_path());
     clear_layout_env(&mut cmd)
         .current_dir(dir)
         .env("HOME", dir)
         .envs(extra_env.iter().copied())
-        .arg(sub)
+        .args(args)
         .output()
         .expect("run afkd subcommand")
 }
@@ -989,7 +998,7 @@ pub(crate) fn run_observing_with_args(dir: &Path, args: &[&str], sentinel: &str)
     run_observing_headless(dir, args, sentinel, libc::SIGINT)
 }
 
-/// The per-run transcripts a service left under `<root>/.local/share/afkd/runs/<service>/`
+/// The per-run transcripts a service left under `<root>/.local/state/afkd/runs/<service>/`
 /// (ADR-0050 §3): the `run.log` inside each run's scratch dir. Empty when the service
 /// never ran a body; every supervised run now writes it, headless or interactive (the
 /// tee rides the run path, not just `-i`).

@@ -348,15 +348,17 @@ afkd trace path/to/run/trace.jsonl  # or a path to the file / its run dir
 (or a path) renders a completed run's tree offline from its `trace.jsonl`. When `PATH`
 is omitted, afkd uses `~/.config/afkd/afkd.conf`.
 
-afkd splits its files across the three XDG base directories (ADR-0075):
+afkd splits its files across two XDG base directories (ADR-0075):
 
 | what | where | contents |
 |---|---|---|
 | config | `$XDG_CONFIG_HOME/afkd`, else `~/.config/afkd` | `afkd.conf`, any `include`d fragments, `skills/` |
-| state | `$XDG_STATE_HOME/afkd`, else `~/.local/state/afkd` | `lock`, `sock`, `status.json`, `claims.json`, `due.json`, `codex-sessions.json`, `daemon.log` |
-| data | `$XDG_DATA_HOME/afkd`, else `~/.local/share/afkd` | `runs/<service>/<run>/…` |
+| state | `$XDG_STATE_HOME/afkd`, else `~/.local/state/afkd` | `lock`, `sock`, `status.json`, `claims.json`, `due.json`, `codex-sessions.json`, `daemon.log`, `runs/<service>/<run>/…` |
 
-Setting **`$AFKD_HOME`** to an absolute path collapses all three into that one
+The run corpus is actions history, which is what the XDG spec files under state; to put
+it on another disk on its own, point [`runs_dir`](docs/configuration.md) at one.
+
+Setting **`$AFKD_HOME`** to an absolute path collapses both into that one
 directory, used verbatim — it names afkd's own directory, not a `$HOME` stand-in — and
 wins over both `$XDG_*` and `$HOME`. That is the knob the packaged unit and a
 several-daemons-under-one-uid test suite use.

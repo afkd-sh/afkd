@@ -376,7 +376,7 @@ mod tests {
         // the same by construction: the runner stamps the fact FROM the dir the context
         // carries. Over one realistic namespaced, stamped run dir, the two renderers agree.
         use crate::context::{RunContext, RunToken};
-        let run_dir = "/home/u/.local/share/afkd/runs/afkd::selfdev/260722-141802-card-IZBI0GeQ-1";
+        let run_dir = "/home/u/.local/state/afkd/runs/afkd::selfdev/260722-141802-card-IZBI0GeQ-1";
         let leaf = "260722-141802-card-IZBI0GeQ-1";
         let ctx = RunContext::new("/work", run_dir, RunToken::new(leaf));
         let facts = RunFacts {

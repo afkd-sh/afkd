@@ -35,24 +35,23 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 fn cmd_in(dir: &TempDir) -> Command {
     let mut c = Command::cargo_bin("afkd").expect("binary builds");
     c.current_dir(dir.path());
-    // ADR-0075: afkd resolves its directories from `$AFKD_HOME`, the three `$XDG_*_HOME`
+    // ADR-0075: afkd resolves its directories from `$AFKD_HOME`, the two `$XDG_*_HOME`
     // vars, then `$HOME`, so a stray value for ANY of them in the developer's environment
     // would silently redirect config resolution — and, worse, have the suite write outside
-    // its temp dirs. `cmd_in` pins all five off so no test reads the developer's real env;
+    // its temp dirs. `cmd_in` pins all four off so no test reads the developer's real env;
     // a caller needing a default config sets `$HOME`/`$AFKD_HOME` explicitly.
     clear_anchors(&mut c);
     c.env_remove("HOME");
     c
 }
 
-/// Clear every anchor except `$HOME` (ADR-0075) — the one place the five variables are
+/// Clear every anchor except `$HOME` (ADR-0075) — the one place the four variables are
 /// listed on the `cli.rs` side, mirroring `common::clear_layout_env` for the e2e suites.
 /// Every spawn in this file routes through it (or through a helper that does).
 fn clear_anchors(cmd: &mut Command) -> &mut Command {
     cmd.env_remove("AFKD_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .env_remove("XDG_STATE_HOME")
-        .env_remove("XDG_DATA_HOME")
 }
 
 /// afkd's **config** directory under a controlled `$HOME` — `<home>/.config/afkd`
@@ -61,14 +60,10 @@ fn config_dir_in(home: &Path) -> PathBuf {
     home.join(".config").join("afkd")
 }
 
-/// afkd's **state** directory under a controlled `$HOME` — `<home>/.local/state/afkd`.
+/// afkd's **state** directory under a controlled `$HOME` — `<home>/.local/state/afkd`,
+/// the run corpus's parent included (ADR-0075 corrected).
 fn state_dir_in(home: &Path) -> PathBuf {
     home.join(".local").join("state").join("afkd")
-}
-
-/// afkd's **data** directory under a controlled `$HOME` — `<home>/.local/share/afkd`.
-fn data_dir_in(home: &Path) -> PathBuf {
-    home.join(".local").join("share").join("afkd")
 }
 
 /// An empty directory — no configuration file present.
@@ -111,7 +106,7 @@ fn home_with_config(content: &str) -> TempDir {
 
 /// The `$AFKD_HOME` counterpart of [`home_with_config`]: a fresh temp dir whose **flat**
 /// `afkd.conf` holds `content` (ADR-0075 — the override names afkd's directory itself, so
-/// all three families collapse into it with no leaf and no dot-directory). Paired with
+/// both families collapse into it with no leaf and no dot-directory). Paired with
 /// [`cmd_with_afkd_home`].
 fn afkd_home_with_config(content: &str) -> TempDir {
     let home = TempDir::new().expect("tempdir");
@@ -157,9 +152,7 @@ fn cmd_with_afkd_home(home: &TempDir) -> Command {
     c.current_dir(home.path());
     c.env("AFKD_HOME", home.path());
     c.env_remove("HOME");
-    c.env_remove("XDG_CONFIG_HOME")
-        .env_remove("XDG_STATE_HOME")
-        .env_remove("XDG_DATA_HOME");
+    c.env_remove("XDG_CONFIG_HOME").env_remove("XDG_STATE_HOME");
     c
 }
 
@@ -249,7 +242,6 @@ fn spawn_bare(home: &TempDir, args: &[&str]) -> Daemon {
             .env_remove("AFKD_HOME")
             .env_remove("XDG_CONFIG_HOME")
             .env_remove("XDG_STATE_HOME")
-            .env_remove("XDG_DATA_HOME")
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -574,7 +566,6 @@ fn bare_path_runs_that_config() {
         .env_remove("AFKD_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .env_remove("XDG_STATE_HOME")
-        .env_remove("XDG_DATA_HOME")
         .arg("other.conf")
         .assert()
         .code(1)
@@ -734,7 +725,6 @@ fn validate_returns_immediately_without_polling() {
             .env_remove("AFKD_HOME")
             .env_remove("XDG_CONFIG_HOME")
             .env_remove("XDG_STATE_HOME")
-            .env_remove("XDG_DATA_HOME")
             .arg("validate")
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -935,7 +925,6 @@ fn doctor_prints_config_warnings_before_the_host_section() {
         .env_remove("AFKD_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .env_remove("XDG_STATE_HOME")
-        .env_remove("XDG_DATA_HOME")
         .env("PATH", empty.path())
         .output()
         .expect("run doctor under a shell");
@@ -1455,13 +1444,13 @@ fn trace_with_no_run_prints_usage_and_exits_2() {
 }
 
 #[test]
-fn trace_on_a_missing_run_exits_1_naming_the_data_dir() {
+fn trace_on_a_missing_run_exits_1_naming_the_state_dir() {
     // A `<service>/<run>` that resolves to no `trace.jsonl` is a not-found fault (exit 1),
     // rendered to stderr — not a panic. `$HOME` is a controlled empty home so the default
-    // base is deterministic, and the reported path is the ADR-0075 **data** dir's `runs/`
+    // base is deterministic, and the reported path is the ADR-0075 **state** dir's `runs/`
     // — the negative half of the positive read-back below.
     let home = empty_home();
-    let missing = data_dir_in(home.path())
+    let missing = state_dir_in(home.path())
         .join("runs")
         .join("no_such_service")
         .join("260101-000000")
@@ -1476,18 +1465,39 @@ fn trace_on_a_missing_run_exits_1_naming_the_data_dir() {
 }
 
 #[test]
-fn trace_resolves_a_service_run_under_the_data_dir() {
-    // ADR-0075: `afkd trace <service>/<run>` resolves under afkd's **data**
-    // directory's `runs/`, not beside the config or the state files. Plant the committed
-    // trace fixture at the path the run writer would have minted — under a **namespaced**
-    // service, so the `::` → `__` segment encoding is exercised on the way in — and read it
-    // back through the whole binary.
+fn trace_with_no_anchor_exits_1_naming_the_state_dir() {
+    // ADR-0075 corrected: with NO anchor at all — `cmd_in` clears every `$XDG_*_HOME`
+    // and `$AFKD_HOME` and removes `$HOME` — a `<service>/<run>` argument cannot be
+    // resolved to a base at all, so `trace` faults `HomeUnset` rather than reaching for a
+    // relative tree. The message must now name the **state** directory (the corpus's family
+    // since the data one was retired) and `$XDG_STATE_HOME`, on stderr, exit 1. Driven
+    // through the whole binary, which is where the operator actually reads it.
+    cmd_in(&empty_dir())
+        .arg("trace")
+        .arg("no_such_service/260101-000000")
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("no afkd directory anchor is set"))
+        .stderr(predicate::str::contains("$XDG_STATE_HOME"))
+        .stderr(predicate::str::contains(
+            "afkd's state directory (~/.local/state/afkd)",
+        ))
+        .stderr(predicate::str::contains("to resolve a run under its runs/"));
+}
+
+#[test]
+fn trace_resolves_a_service_run_under_the_state_dir() {
+    // ADR-0075 corrected: `afkd trace <service>/<run>` resolves under afkd's **state**
+    // directory's `runs/`, beside the daemon log rather than in a family of its own. Plant
+    // the committed trace fixture at the path the run writer would have minted — under a
+    // **namespaced** service, so the `::` → `__` segment encoding is exercised on the way
+    // in — and read it back through the whole binary.
     let home = empty_home();
-    let run_dir = data_dir_in(home.path())
+    let run_dir = state_dir_in(home.path())
         .join("runs")
         .join("räumungsort__bänke")
         .join("260819-013510-card-wxw3zjrN-1");
-    std::fs::create_dir_all(&run_dir).expect("mk the run dir under the data dir");
+    std::fs::create_dir_all(&run_dir).expect("mk the run dir under the state dir");
     let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests")
         .join("fixtures")
@@ -1539,7 +1549,6 @@ fn doctor_returns_immediately_without_polling() {
             .env_remove("AFKD_HOME")
             .env_remove("XDG_CONFIG_HOME")
             .env_remove("XDG_STATE_HOME")
-            .env_remove("XDG_DATA_HOME")
             .arg("doctor")
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -1659,7 +1668,6 @@ fn spawn_validate_with_stderr_on_pty(home: &TempDir, env: &[(&str, &str)]) -> (D
         .env_remove("AFKD_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .env_remove("XDG_STATE_HOME")
-        .env_remove("XDG_DATA_HOME")
         .env_remove("NO_COLOR")
         .envs(env.iter().copied())
         .arg("validate")
@@ -1978,7 +1986,6 @@ fn run_with_an_explicit_path_loads_that_file() {
         .env_remove("AFKD_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .env_remove("XDG_STATE_HOME")
-        .env_remove("XDG_DATA_HOME")
         .arg("other.conf")
         .assert()
         .code(1)
@@ -2002,7 +2009,6 @@ fn run_with_an_explicit_missing_path_reports_read_error() {
         .env_remove("AFKD_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .env_remove("XDG_STATE_HOME")
-        .env_remove("XDG_DATA_HOME")
         .arg("nope.conf")
         .assert()
         .code(1)
@@ -2035,7 +2041,6 @@ fn run_bootstraps_a_fresh_home_seeding_config_and_no_skills() {
             .env_remove("AFKD_HOME")
             .env_remove("XDG_CONFIG_HOME")
             .env_remove("XDG_STATE_HOME")
-            .env_remove("XDG_DATA_HOME")
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
@@ -2188,7 +2193,6 @@ fn run_on_a_fresh_home_bootstraps_instead_of_read_erroring() {
             .env_remove("AFKD_HOME")
             .env_remove("XDG_CONFIG_HOME")
             .env_remove("XDG_STATE_HOME")
-            .env_remove("XDG_DATA_HOME")
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
@@ -2402,7 +2406,6 @@ fn no_path_validate_resolves_the_home_default_config() {
         .env_remove("AFKD_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .env_remove("XDG_STATE_HOME")
-        .env_remove("XDG_DATA_HOME")
         .arg("validate")
         .assert()
         .code(0)
@@ -2456,7 +2459,6 @@ fn validate_with_explicit_path_still_works_with_home_unset() {
         .env_remove("AFKD_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .env_remove("XDG_STATE_HOME")
-        .env_remove("XDG_DATA_HOME")
         .arg("validate")
         .arg(&explicit_str)
         .assert()
@@ -2480,7 +2482,6 @@ fn run_with_explicit_path_and_no_home_anchor_fails_exit_1() {
         .env_remove("AFKD_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .env_remove("XDG_STATE_HOME")
-        .env_remove("XDG_DATA_HOME")
         .arg(&explicit)
         .assert()
         .code(1)
@@ -2555,7 +2556,6 @@ fn afkd_home_overrides_home_when_both_set() {
         .env("HOME", home.path())
         .env_remove("XDG_CONFIG_HOME")
         .env_remove("XDG_STATE_HOME")
-        .env_remove("XDG_DATA_HOME")
         .arg("validate")
         .assert()
         .code(0)
