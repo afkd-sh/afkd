@@ -334,6 +334,7 @@ fn error_category(err: &ConfigError) -> &'static str {
     match err {
         ConfigError::ReadMainConfig { .. } => "ReadMainConfig",
         ConfigError::ReadInclude { .. } => "ReadInclude",
+        ConfigError::IncludeGlobInDirectory { .. } => "IncludeGlobInDirectory",
         ConfigError::UnclosedBlock { .. } => "UnclosedBlock",
         ConfigError::UnexpectedBrace { .. } => "UnexpectedBrace",
         ConfigError::UnexpectedTopLevel { .. } => "UnexpectedTopLevel",

@@ -134,7 +134,7 @@ service fix_flaky {
 
 **Not a roadmap — every one of these fires now, each with a single-feature
 gallery config to copy from.** The [`examples/gallery/`](examples/gallery/) holds
-**27 focused, single-feature configs** (`01`–`27`), one per trigger and construct
+**28 focused, single-feature configs** (`01`–`28`), one per trigger and construct
 (`shared-agents.conf` is an include fragment, not a 28th):
 
 | Trigger        | Fires when…                                   | Copy from |
@@ -328,7 +328,7 @@ afkd trace path/to/run/trace.jsonl  # or a path to the file / its run dir
 - **[Glossary](docs/glossary.md)** — one canonical word per concept (service,
   trigger, fire, run, step, worker, claim, seam, daemon, client, …) and the
   deliberate overloads to not confuse them with.
-- **[`examples/gallery/`](examples/gallery/)** — 27 focused, single-feature
+- **[`examples/gallery/`](examples/gallery/)** — 28 focused, single-feature
   configs (`01`–`27`), one per trigger and construct, plus `shared-agents.conf`.
 - **[`examples/afkd.conf`](examples/afkd.conf)** /
   **[`examples/agents.conf`](examples/agents.conf)** — fuller,

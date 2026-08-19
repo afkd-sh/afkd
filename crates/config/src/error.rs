@@ -85,6 +85,21 @@ pub enum ConfigError {
         line: usize,
     },
 
+    /// An `include` target carries a `*`/`?` wildcard somewhere other than its final
+    /// path segment. Only the file name may be patterned: expansion is one directory
+    /// listing per directive, never a tree walk, so a wildcard in a directory name has
+    /// nothing to expand against. Reported instead of a silent mis-read, so the
+    /// directive says what is wrong rather than reporting a file that never existed.
+    /// Recoverable like [`Self::ReadInclude`]: the directive is skipped and the rest of
+    /// the tree still validates.
+    #[error("wildcard in a directory name: {pattern} (line {line})")]
+    IncludeGlobInDirectory {
+        /// The include target exactly as written, wildcards and all.
+        pattern: String,
+        /// Line of the `include` directive that carries it.
+        line: usize,
+    },
+
     /// A block was opened but never closed.
     #[error("unclosed block opened at line {line}")]
     UnclosedBlock {
@@ -1195,6 +1210,9 @@ impl ConfigError {
             | ConfigError::IncludeTooDeep { .. } => None,
             ConfigError::UnclosedBlock { line }
             | ConfigError::UnexpectedBrace { line }
+            // Unlike the path-located include faults above, this one locates at the
+            // directive: there is no resolved path to point at, only the pattern.
+            | ConfigError::IncludeGlobInDirectory { line, .. }
             | ConfigError::UnexpectedTopLevel { line, .. }
             | ConfigError::RemovedDirective { line, .. }
             | ConfigError::UnknownDefinitionKind { line, .. }
@@ -1296,6 +1314,9 @@ impl ConfigError {
             }
             ConfigError::ReadInclude { path, .. } => {
                 format!("Included file not found: {}", path.display())
+            }
+            ConfigError::IncludeGlobInDirectory { pattern, .. } => {
+                format!("Wildcard in a directory name: {pattern}")
             }
             ConfigError::UnclosedBlock { .. } => {
                 "Unclosed block opened here — cannot check the rest of the file".to_string()
@@ -1568,6 +1589,9 @@ impl ConfigError {
             ConfigError::ReadMainConfig { .. } => "Create it, or pass a path".to_string(),
             ConfigError::ReadInclude { .. } => {
                 "Path resolves relative to the including file".to_string()
+            }
+            ConfigError::IncludeGlobInDirectory { .. } => {
+                "Only the file name may use * or ?".to_string()
             }
             ConfigError::UnclosedBlock { .. } => "Add a matching }".to_string(),
             ConfigError::UnexpectedBrace { .. } => {
@@ -2743,6 +2767,7 @@ mod tests {
         match error {
             ConfigError::ReadMainConfig { .. } => "ReadMainConfig",
             ConfigError::ReadInclude { .. } => "ReadInclude",
+            ConfigError::IncludeGlobInDirectory { .. } => "IncludeGlobInDirectory",
             ConfigError::UnclosedBlock { .. } => "UnclosedBlock",
             ConfigError::UnexpectedBrace { .. } => "UnexpectedBrace",
             ConfigError::UnexpectedTopLevel { .. } => "UnexpectedTopLevel",
@@ -2820,7 +2845,7 @@ mod tests {
     }
 
     /// The number of [`ConfigError`] variants [`specimens`] must witness.
-    const VARIANT_COUNT: usize = 75;
+    const VARIANT_COUNT: usize = 76;
 
     /// The four **path-located** variants: [`ConfigError::line`] answers `None` and a
     /// [`Finding`](crate::Finding) renders their location as the bare path.
@@ -2849,6 +2874,10 @@ mod tests {
             },
             ConfigError::ReadInclude {
                 path: conf(),
+                line: 12,
+            },
+            ConfigError::IncludeGlobInDirectory {
+                pattern: "conf.*/媒体-*.conf".into(),
                 line: 12,
             },
             ConfigError::UnclosedBlock { line: 12 },

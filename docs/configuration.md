@@ -43,7 +43,7 @@ A config file is a flat list of definitions plus a couple of top-level directive
 | `workflow NAME { … }`| a reusable, named sequence of steps                          |
 | `sandbox NAME { … }`| a named confinement policy referenced by `in_sandbox`         |
 | `queue NAME`        | a named lane; services on it never run their jobs at the same time |
-| `include "file"`    | pull in another config file (path relative to the includer)   |
+| `include "file"`    | pull in another config file, or a `conf.d/*.conf` folder of them (path relative to the includer) |
 | `runs_dir <path>`   | the central root every service's run tree lives under          |
 | `const NAME value…` | name a value once and reference it everywhere with `@NAME`     |
 | `map NAME { … }`    | a keyed data table; one entry per line, first atom is the unique key |
@@ -64,6 +64,77 @@ scattering a `.afkd/runs/` dir across every service's `work_dir`. The path may b
 bare or quoted and honours `@{HOME}` expansion like a `work_dir`; when omitted it
 defaults to the state directory's `runs/`. Declaring it more than once — in one file or
 across an `include` — is a hard error.
+
+---
+
+## Including other files
+
+`include "agents.conf"` splices another config in at that exact point, as if its text
+had been written there. The target resolves **relative to the file the directive is
+written in**, never to the working directory, so a fragment beside the main config is
+named bare and one in a subdirectory is named by its relative path:
+
+```text
+~/.config/afkd/afkd.conf         include "agents.conf"
+~/.config/afkd/agents.conf       ← resolves here, beside the includer
+```
+
+### A folder of fragments
+
+When the target's **file name** carries a `*` or a `?`, it is a pattern: every matching
+file in that directory is spliced, at the directive's point of reference. That is the
+drop-in shape a config takes once it outgrows one file — adding a service means adding a
+file, with nothing to edit in the main config:
+
+```conf
+include "conf.d/*.conf"
+```
+
+```text
+~/.config/afkd/
+  afkd.conf          include "conf.d/*.conf"
+  conf.d/
+    10-agents.conf   ← spliced 1st
+    20-watch.conf    ← spliced 2nd
+    2-services.conf  ← spliced 3rd   (byte order: '1' sorts before '2')
+    .draft.conf      ← skipped, hidden
+    notes.md         ← skipped, does not match
+    nested/          ← skipped, not a file
+```
+
+Four rules govern it:
+
+- **The order is byte-wise ascending on the file name, not numeric.** `10-agents.conf`
+  sorts *before* `2-services.conf`, because `1` is less than `2` — the same rule systemd
+  and nginx drop-in directories follow, and the reason their fragments carry fixed-width
+  numeric prefixes. Name yours `10-`, `20-`, `30-` and the order reads the way it looks.
+  The order is fixed by afkd, never by the filesystem's own listing order.
+- **Only the file name may be patterned.** A `*` or `?` anywhere in the directory part —
+  `conf.*/x.conf` — is a hard error ("Wildcard in a directory name"), not a search:
+  expansion lists one directory and never walks a tree.
+- **A file whose name starts with `.` is never picked up**, whatever the pattern —
+  `*.conf`, `*.txt` or a bare `*`. So a `.draft.conf` can sit in the directory while you
+  work on it. Naming a dotted file literally still includes it.
+- **A pattern that matches nothing is a warning, not an error.** An empty drop-in
+  directory is a perfectly good starting state and still validates `✓ valid`, but a
+  typo'd pattern says so instead of doing nothing forever. A pattern whose *directory*
+  does not exist is the ordinary missing-include error.
+
+A bare `include "*.conf"` written beside its own siblings is fine: the including file
+matches its own pattern and is simply skipped.
+
+### Each file is spliced at most once
+
+However many paths reach it, a file is read and spliced **once**. Two fragments may both
+`include "shared-agents.conf"` without their shared definitions colliding with
+themselves — sharing a fragment from two places is the ordinary reason to have `include`
+at all. A genuine loop (`a.conf` including `b.conf` including `a.conf`) is still a hard
+error naming the chain.
+
+Every file is merged into one config before validation, so a name defined in an included
+file collides with the same name in the root file. `runs_dir` may still be declared only
+once across the whole graph. Config is read once at startup; a file dropped into
+`conf.d/` is picked up by the next reload (`ctrl-r`), with no restart.
 
 ---
 

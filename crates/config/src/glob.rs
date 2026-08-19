@@ -1,9 +1,10 @@
-//! A small, dependency-free glob matcher for the `watch` trigger's path filter
-//! (ADR-0016 §3 `glob`/`ignore`).
+//! A small, dependency-free glob matcher: the **one** pattern dialect the DSL has.
 //!
-//! Watch globs express *depth* (`*.md` = top level, `**/*.md` = any depth), which is
-//! the one reason `watch` has no `recursive` key (§3). The grammar this matches is
-//! the familiar shell-glob subset, evaluated against a `/`-separated relative path:
+//! Two callers share it, so a pattern means the same thing wherever it is written:
+//! the `watch` trigger's `glob`/`ignore` path filter (ADR-0016 §3), which matches a
+//! `/`-separated relative path, and `include` expansion ([`crate::resolve`]), which
+//! matches a single directory entry name. The grammar is the familiar shell-glob
+//! subset:
 //!
 //! - `?` — any single character except the path separator `/`.
 //! - `*` — any run of characters except `/` (a single path segment).
@@ -11,18 +12,20 @@
 //!   prefix or `/**/` also matches **zero** segments, so `**/*.md` matches both
 //!   `a.md` and `x/y/a.md`.
 //!
-//! It is pure and OS-free — it never touches the filesystem, only strings — so the
-//! whole `watch` filter is unit-testable with scripted [`PathEvent`]s and no real
-//! tree (the SoC the engine keeps for every effect).
+//! Watch globs use that depth axis (`*.md` = top level, `**/*.md` = any depth), which
+//! is the one reason `watch` has no `recursive` key (§3). An include pattern is
+//! matched against an entry *name*, which never holds a `/`, so `**` there simply
+//! degenerates to `*` — no special case, one matcher.
 //!
-//! [`PathEvent`]: crate::fswatch::PathEvent
+//! It is pure and OS-free — it never touches the filesystem, only strings — so both
+//! callers stay unit-testable with no real tree.
 
 /// Whether `path` (a `/`-separated relative path) matches the shell-style `pattern`.
 ///
 /// `*` and `?` stay within one path segment; `**` spans segments (and matches zero
 /// segments across a `/`). Matching is over Unicode scalar values; the pattern and
 /// path are compared as character slices.
-pub(crate) fn glob_matches(pattern: &str, path: &str) -> bool {
+pub fn glob_matches(pattern: &str, path: &str) -> bool {
     let pat: Vec<char> = pattern.chars().collect();
     let txt: Vec<char> = path.chars().collect();
     matches_from(&pat, &txt)

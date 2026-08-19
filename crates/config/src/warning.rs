@@ -57,6 +57,26 @@ pub enum ConfigWarning {
         /// [`crate::validate`]).
         file: PathBuf,
     },
+    /// A patterned `include` whose directory holds **no** matching file: the directive
+    /// splices nothing. Legal — an empty drop-in directory is a perfectly good starting
+    /// state, and afkd will not force a fragment into it — but a typo'd pattern is
+    /// otherwise invisible forever, so it earns a nudge. Fires on the *match*, not the
+    /// splice: entries that matched and were then skipped as already-spliced (the
+    /// ordinary `include "*.conf"` written beside its own siblings) are the normal case
+    /// and stay silent. A pattern whose *directory* cannot be listed at all is a
+    /// [`ReadInclude`](crate::ConfigError::ReadInclude) fault instead, not this.
+    ///
+    /// The one warning the **walk** raises rather than the semantic pass, so it is
+    /// carried out of [`crate::resolve`] ahead of the semantic findings.
+    EmptyIncludeGlob {
+        /// The include target exactly as written, wildcards and all.
+        pattern: String,
+        /// Line of the `include` directive.
+        line: usize,
+        /// The file the directive was written in (the *includer*, not the directory
+        /// searched) — stamped by the walk, which alone knows it.
+        file: PathBuf,
+    },
     /// A worker `model` value not in the provider's recognized-model set.
     /// Unlike an unknown `effort`/`permission_mode` (a hard [`crate::SettingsError`]),
     /// this is **non-fatal**: the value still forwards to `--model` verbatim (the
@@ -413,6 +433,7 @@ impl ConfigWarning {
         match self {
             ConfigWarning::SandboxWidening { file, line, .. }
             | ConfigWarning::EmptyWorkflow { file, line, .. }
+            | ConfigWarning::EmptyIncludeGlob { file, line, .. }
             | ConfigWarning::UnknownModel { file, line, .. }
             | ConfigWarning::MonthlyDayOvershoot { file, line, .. }
             | ConfigWarning::MonthlyOrdinalOvershoot { file, line, .. }
@@ -439,6 +460,7 @@ impl ConfigWarning {
         match &mut self {
             ConfigWarning::SandboxWidening { file, .. }
             | ConfigWarning::EmptyWorkflow { file, .. }
+            | ConfigWarning::EmptyIncludeGlob { file, .. }
             | ConfigWarning::UnknownModel { file, .. }
             | ConfigWarning::MonthlyDayOvershoot { file, .. }
             | ConfigWarning::MonthlyOrdinalOvershoot { file, .. }
@@ -465,6 +487,9 @@ impl ConfigWarning {
         match self {
             ConfigWarning::EmptyWorkflow { name, .. } => {
                 format!("Workflow `{name}` has no steps — invoking it does nothing")
+            }
+            ConfigWarning::EmptyIncludeGlob { pattern, .. } => {
+                format!("No file matches `{pattern}` — the include adds nothing")
             }
             ConfigWarning::SandboxWidening { .. } => self.widening_sentence(),
             ConfigWarning::UnknownModel { agent, model, .. } => format!(
@@ -572,6 +597,9 @@ impl ConfigWarning {
     pub fn card_fix(&self) -> String {
         match self {
             ConfigWarning::EmptyWorkflow { .. } => "Add a step, or delete the workflow".to_string(),
+            ConfigWarning::EmptyIncludeGlob { .. } => {
+                "Check the directory and the pattern, or drop the include".to_string()
+            }
             ConfigWarning::SandboxWidening { .. } => self.widening_fix(),
             ConfigWarning::UnknownModel { suggestion, .. } => match suggestion {
                 Some(s) => format!("Did you mean `{s}`?"),
@@ -860,6 +888,33 @@ mod tests {
             fs_disjoint.to_string(),
             "afkd.conf:5  Sandbox `loose` grants `/b`, which `strict` does not cover — \
              the meet drops it  → Add `/b` to `strict`, or drop it from `loose`",
+        );
+    }
+
+    /// The wording is an AC: the body quotes the pattern **as written** (directory part
+    /// included, so the reader can see where afkd looked) and says the directive is a
+    /// no-op; the fix names both the directory and the pattern, since either can be the
+    /// typo. Located at the *includer*, since a directory has no line.
+    #[test]
+    fn empty_include_glob_renders() {
+        let w = ConfigWarning::EmptyIncludeGlob {
+            pattern: "conf.d/*.conf".to_string(),
+            line: 3,
+            file: PathBuf::from("afkd.conf"),
+        };
+        assert_eq!(w.location(), "afkd.conf:3");
+        assert_eq!(
+            w.card_body(),
+            "No file matches `conf.d/*.conf` — the include adds nothing"
+        );
+        assert_eq!(
+            w.card_fix(),
+            "Check the directory and the pattern, or drop the include"
+        );
+        assert_eq!(
+            w.to_string(),
+            "afkd.conf:3  No file matches `conf.d/*.conf` — the include adds nothing  \
+             → Check the directory and the pattern, or drop the include",
         );
     }
 
@@ -1408,6 +1463,7 @@ mod tests {
         match warning {
             ConfigWarning::SandboxWidening { .. } => "SandboxWidening",
             ConfigWarning::EmptyWorkflow { .. } => "EmptyWorkflow",
+            ConfigWarning::EmptyIncludeGlob { .. } => "EmptyIncludeGlob",
             ConfigWarning::UnknownModel { .. } => "UnknownModel",
             ConfigWarning::MonthlyDayOvershoot { .. } => "MonthlyDayOvershoot",
             ConfigWarning::MonthlyOrdinalOvershoot { .. } => "MonthlyOrdinalOvershoot",
@@ -1423,7 +1479,7 @@ mod tests {
     }
 
     /// The number of [`ConfigWarning`] variants [`specimens`] must witness.
-    const WARNING_VARIANT_COUNT: usize = 13;
+    const WARNING_VARIANT_COUNT: usize = 14;
 
     /// One specimen per [`ConfigWarning`] variant, plus a second (or third) wherever an
     /// arm **branches internally** and words each branch differently: the three
@@ -1473,6 +1529,11 @@ mod tests {
             ConfigWarning::EmptyWorkflow {
                 name: "媒体-ingest".to_string(),
                 line: 4,
+                file: conf(),
+            },
+            ConfigWarning::EmptyIncludeGlob {
+                pattern: "conf.d/媒体-*.conf".to_string(),
+                line: 22,
                 file: conf(),
             },
             ConfigWarning::UnknownModel {

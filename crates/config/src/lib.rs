@@ -46,6 +46,7 @@ mod cursor;
 mod duration;
 mod env;
 mod error;
+mod glob;
 mod grammar;
 mod keymap;
 mod lexer;
@@ -71,6 +72,7 @@ pub use env::{
     ENV_SCRATCH_DIR,
 };
 pub use error::{ConfigError, GuardLead};
+pub use glob::glob_matches;
 pub use keymap::{KeyChord, KeyToken, Keymap, NamedKey, Scope};
 pub use loader::{normalize, resolve_include, FsLoader, MemoryLoader, SourceLoader};
 pub use model::{

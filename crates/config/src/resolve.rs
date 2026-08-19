@@ -4,13 +4,17 @@
 //! each file, hands its text to the pure [`crate::grammar`], and splices the
 //! returned file-local definitions into one merged — but still *unvalidated* —
 //! [`RawConfig`], following deferred `include` targets depth-first. It owns the
-//! include stack, cycle detection, and the include-depth bound; the merged
+//! include stack, cycle detection, the include-depth bound, the **once-only** rule
+//! (a file reached twice through different paths is spliced once), and the
+//! expansion of a **patterned** target against one directory listing; the merged
 //! result is handed to [`crate::validate`] for the semantic pass.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use crate::env::{EnvLookup, ProcessEnv};
 use crate::error::ConfigError;
+use crate::glob::glob_matches;
 use crate::grammar::{self, Item};
 use crate::lexer::lex;
 use crate::loader::{normalize, resolve_include, FsLoader, SourceLoader};
@@ -117,7 +121,9 @@ impl ConfigLoaderBuilder {
             loader,
             max_depth: self.max_depth,
             stack: Vec::new(),
+            visited: HashSet::new(),
             raw: RawConfig::default(),
+            warnings: Vec::new(),
         };
         walk.parse_file(&root, Origin::Root)?;
         // Expand every top-level `foreach` over the merged tree (ADR-0061 §7) **before**
@@ -129,7 +135,14 @@ impl ConfigLoaderBuilder {
         // semantic pass lowers it — the first-`Err` path returns the first const
         // fault (duplicate → cycle → undefined/not-scalar) before `validate` runs.
         crate::consts::resolve(&mut walk.raw, env)?;
-        validate::validate(walk.raw)
+        // The walk raises warnings of its own (an `include` pattern that matched
+        // nothing), and they come **first**: parse-phase notes precede semantic ones,
+        // the ordering `load_collecting` already states for errors. On any `?` path
+        // above they drop with the walk, as `load`'s doc comment documents.
+        let mut warnings = walk.warnings;
+        let (config, semantic) = validate::validate(walk.raw)?;
+        warnings.extend(semantic);
+        Ok((config, warnings))
     }
 
     /// Load the configuration in **collecting** mode: instead of the first fault,
@@ -164,6 +177,7 @@ impl ConfigLoaderBuilder {
             files: Vec::new(),
             raw: RawConfig::default(),
             errors: Vec::new(),
+            warnings: Vec::new(),
             stopped_early: false,
         };
         walk.parse_file(&root, Origin::Root);
@@ -199,15 +213,18 @@ impl ConfigLoaderBuilder {
         // semantic). The config lowers only when BOTH phases were clean.
         let semantic = validate::validate_collecting(walk.raw);
         let mut errors = walk.errors;
+        // The walk's own warnings lead, for the same reason its errors do.
+        let mut warnings = walk.warnings;
         let LoadOutcome {
             config: cfg,
             errors: semantic_errors,
-            warnings,
+            warnings: semantic_warnings,
             stopped_early: _,
             // The file list is the walk's to report; the semantic pass reads no files.
             files: _,
         } = semantic;
         errors.extend(semantic_errors);
+        warnings.extend(semantic_warnings);
         let cfg = if errors.is_empty() { cfg } else { None };
         LoadOutcome {
             config: cfg,
@@ -228,19 +245,25 @@ struct CollectingWalk<'a> {
     loader: &'a dyn SourceLoader,
     max_depth: usize,
     stack: Vec<PathBuf>,
-    /// Every file the walk read, in discovery order, deduplicated by [`normalize`].
-    /// Separate from `stack` because that one pops as the walk unwinds (it is the
-    /// ancestor chain for cycle detection), so no record of the closure survives it.
+    /// Every file the walk read, in discovery order, deduplicated by [`normalize`] —
+    /// and, by that same key, the **visited** set the once-only rule consults. Separate
+    /// from `stack` because that one pops as the walk unwinds (it is the ancestor chain
+    /// for cycle detection), so no record of the closure survives it.
     files: Vec<PathBuf>,
     raw: RawConfig,
     errors: Vec<Finding>,
+    /// Notes the *walk* raised (a patterned `include` that matched nothing) — the
+    /// parse-phase half of [`LoadOutcome::warnings`], carried ahead of the semantic
+    /// pass's.
+    warnings: Vec<ConfigWarning>,
     stopped_early: bool,
 }
 
 impl CollectingWalk<'_> {
     /// Read, lex, and recover-parse the file at `path`, folding its parse findings and
     /// splicing its definitions into the accumulating config. A fatal parse/walk fault
-    /// stops the walk (flag set); a missing include is recoverable (recorded, skipped).
+    /// stops the walk (flag set); a missing include is recoverable (recorded, skipped);
+    /// an already-spliced file is skipped silently.
     fn parse_file(&mut self, path: &Path, origin: Origin) {
         if self.stopped_early {
             return;
@@ -262,6 +285,13 @@ impl CollectingWalk<'_> {
                 },
             );
             self.stopped_early = true;
+            return;
+        }
+        // Once-only, **after** the two checks above: a file that is both an ancestor and
+        // already spliced is a genuine cycle and must report as one, so this gate may
+        // never run first. A diamond (spliced, not an ancestor) lands here and is
+        // skipped silently — a shared fragment is the ordinary reason to have `include`.
+        if self.files.contains(&key) {
             return;
         }
 
@@ -290,12 +320,12 @@ impl CollectingWalk<'_> {
             return;
         };
 
-        // The read succeeded, so this file is part of the checked closure. Every arm
-        // that reports a read failure, a cycle, or a depth overrun `return`s above
-        // this point, which is what keeps an unread file out of the list.
-        if !self.files.contains(&key) {
-            self.files.push(key.clone());
-        }
+        // The read succeeded, so this file is part of the checked closure — and, by the
+        // same token, spliced: `files` doubles as the visited set. Every arm that
+        // reports a read failure, a cycle, or a depth overrun `return`s above this
+        // point, which is what keeps an unread file out of the list and lets a broken
+        // include report once per directive rather than be swallowed after the first.
+        self.files.push(key.clone());
         self.stack.push(key);
         let tokens = lex(&text);
         let (parsed, errors, stopped) = grammar::parse_recovering(&tokens);
@@ -320,12 +350,59 @@ impl CollectingWalk<'_> {
                     if self.stopped_early {
                         break;
                     }
-                    let resolved = resolve_include(file, Path::new(&target));
-                    self.parse_file(&resolved, Origin::Include { line });
+                    match classify_target(file, &target, line) {
+                        // Stamped with the **including** file: a bad pattern has no
+                        // resolved path of its own, and the includer is where it is
+                        // written. Recoverable — the rest of the tree still validates.
+                        Err(error) => self.push(file, error),
+                        Ok(Target::File(resolved)) => {
+                            self.parse_file(&resolved, Origin::Include { line })
+                        }
+                        Ok(Target::Glob { dir, pattern }) => {
+                            self.splice_glob(&dir, &pattern, &target, line, file)
+                        }
+                    }
                 }
                 other => stamp_definition(&mut self.raw, other, file),
             }
         }
+    }
+
+    /// Expand a patterned `include` and splice each member at the directive's point of
+    /// reference: the collecting counterpart of [`Walk::splice_glob`], recording an
+    /// unlistable directory as a recoverable finding instead of `?`-propagating it.
+    fn splice_glob(&mut self, dir: &Path, pattern: &str, target: &str, line: usize, file: &Path) {
+        let Some(members) = expand_glob(self.loader, dir, pattern) else {
+            // An unlistable directory is the missing-include fault, stamped with the
+            // target path exactly as a missing literal include is — not the empty-match
+            // warning, which is about a directory that *was* read.
+            self.push(
+                dir,
+                ConfigError::ReadInclude {
+                    path: dir.to_path_buf(),
+                    line,
+                },
+            );
+            return;
+        };
+        if members.is_empty() {
+            self.warnings.push(empty_glob_warning(target, line, file));
+            return;
+        }
+        for member in members {
+            if self.already_in_play(&member) {
+                continue;
+            }
+            self.parse_file(&member, Origin::Include { line });
+        }
+    }
+
+    /// Whether an expansion member is already in play — on the include stack, or
+    /// already spliced. See [`Walk::already_in_play`] for why such a member is skipped
+    /// silently rather than reported.
+    fn already_in_play(&self, member: &Path) -> bool {
+        let key = normalize(member);
+        self.stack.contains(&key) || self.files.contains(&key)
     }
 
     /// Record `error` as a [`Finding`] stamped with the file it was found in.
@@ -354,13 +431,20 @@ struct Walk<'a> {
     loader: &'a dyn SourceLoader,
     max_depth: usize,
     stack: Vec<PathBuf>,
+    /// Every file already spliced, keyed by [`normalize`]. The **black** set of a
+    /// textbook DFS, to `stack`'s gray one: a file is spliced at most once however it
+    /// is reached, while the ancestor chain keeps cycle detection exact.
+    visited: HashSet<PathBuf>,
     raw: RawConfig,
+    /// Notes the *walk* raised (a patterned `include` that matched nothing), carried
+    /// ahead of the semantic pass's warnings on the `Ok` path.
+    warnings: Vec<ConfigWarning>,
 }
 
 impl Walk<'_> {
     /// Read, lex, and parse the file at `path`, splicing its definitions into
     /// the accumulating config and following its includes. `origin` selects the
-    /// read-error variant.
+    /// read-error variant. An already-spliced file is skipped silently.
     fn parse_file(&mut self, path: &Path, origin: Origin) -> Result<(), ConfigError> {
         let key = normalize(path);
         if self.stack.contains(&key) {
@@ -374,6 +458,13 @@ impl Walk<'_> {
                 limit: self.max_depth,
             });
         }
+        // Once-only, **after** the two checks above: a file that is both an ancestor and
+        // already spliced is a genuine cycle and must report as one, so this gate may
+        // never run first. A diamond (spliced, not an ancestor) lands here and is
+        // skipped silently.
+        if self.visited.contains(&key) {
+            return Ok(());
+        }
 
         let text = self.loader.read(path).ok_or_else(|| match origin {
             Origin::Root => ConfigError::ReadMainConfig {
@@ -385,6 +476,9 @@ impl Walk<'_> {
             },
         })?;
 
+        // Only a file that actually read is visited, so a broken include still reports
+        // once per directive rather than being swallowed after the first.
+        self.visited.insert(key.clone());
         self.stack.push(key);
         let tokens = lex(&text);
         let result = grammar::parse(&tokens).and_then(|parsed| self.splice(parsed, path));
@@ -394,19 +488,157 @@ impl Walk<'_> {
 
     /// Splice a parsed file's items into the merged config, in source order:
     /// definitions are appended; an `include` is resolved relative to the
-    /// referencing file and walked depth-first at its point of reference.
+    /// referencing file and walked depth-first at its point of reference, a
+    /// patterned target expanding to every matching file first.
     fn splice(&mut self, parsed: grammar::ParsedFile, file: &Path) -> Result<(), ConfigError> {
         let items = stamp_flat_signals(&mut self.raw, parsed, file);
         for item in items {
             match item {
-                Item::Include { target, line } => {
-                    let resolved = resolve_include(file, Path::new(&target));
-                    self.parse_file(&resolved, Origin::Include { line })?;
-                }
+                Item::Include { target, line } => match classify_target(file, &target, line)? {
+                    Target::File(resolved) => {
+                        self.parse_file(&resolved, Origin::Include { line })?
+                    }
+                    Target::Glob { dir, pattern } => {
+                        self.splice_glob(&dir, &pattern, &target, line, file)?
+                    }
+                },
                 other => stamp_definition(&mut self.raw, other, file),
             }
         }
         Ok(())
+    }
+
+    /// Expand a patterned `include` and splice each member at the directive's point of
+    /// reference, in expansion order. An unlistable directory is the missing-include
+    /// fault; a directory that lists but matches nothing is a warning, not a fault.
+    fn splice_glob(
+        &mut self,
+        dir: &Path,
+        pattern: &str,
+        target: &str,
+        line: usize,
+        file: &Path,
+    ) -> Result<(), ConfigError> {
+        let Some(members) = expand_glob(self.loader, dir, pattern) else {
+            return Err(ConfigError::ReadInclude {
+                path: dir.to_path_buf(),
+                line,
+            });
+        };
+        if members.is_empty() {
+            self.warnings.push(empty_glob_warning(target, line, file));
+            return Ok(());
+        }
+        for member in members {
+            if self.already_in_play(&member) {
+                continue;
+            }
+            self.parse_file(&member, Origin::Include { line })?;
+        }
+        Ok(())
+    }
+
+    /// Whether an expansion member is already in play — on the include stack, or
+    /// already spliced.
+    ///
+    /// Such a member is skipped **silently**, with no cycle fault and no warning: a
+    /// cycle diagnostic is for a file the author *named*, while a pattern means
+    /// "everything matching that is not already in play". It is what lets a bare
+    /// `include "*.conf"` do the obvious thing in the directory that also holds the
+    /// including file. An explicitly-named self-include still faults, since it never
+    /// reaches here.
+    fn already_in_play(&self, member: &Path) -> bool {
+        let key = normalize(member);
+        self.stack.contains(&key) || self.visited.contains(&key)
+    }
+}
+
+/// How an `include` target resolves: one named file, or a directory plus a name
+/// pattern its entries are matched against.
+enum Target {
+    /// A literal target: exactly this one file, resolved relative to the includer.
+    File(PathBuf),
+    /// A patterned target: every non-hidden file in `dir` whose name matches
+    /// `pattern`, in byte-ascending name order.
+    Glob {
+        /// The directory part, resolved relative to the includer exactly as a literal
+        /// target is (so `..` and an absolute target behave identically).
+        dir: PathBuf,
+        /// The final segment, matched against each entry *name*.
+        pattern: String,
+    },
+}
+
+/// Classify the `include` target `target` as written in `file`.
+///
+/// A target is **patterned** when its final path segment carries a `*` or a `?`; `[`
+/// and `]` are literal, since the matcher has no bracket class. A wildcard anywhere in
+/// the *directory* part is [`ConfigError::IncludeGlobInDirectory`] — checked
+/// unconditionally, so `a*/b.conf` faults rather than falling through to a literal read
+/// of a file that cannot exist. A target with no final segment (`""`, `"/"`, `".."`) is
+/// never patterned and keeps today's literal behaviour.
+fn classify_target(file: &Path, target: &str, line: usize) -> Result<Target, ConfigError> {
+    let (dir_part, name) = match target.rfind('/') {
+        Some(cut) => (&target[..=cut], &target[cut + 1..]),
+        None => ("", target),
+    };
+    if is_patterned(dir_part) {
+        return Err(ConfigError::IncludeGlobInDirectory {
+            pattern: target.to_string(),
+            line,
+        });
+    }
+    if !is_patterned(name) {
+        return Ok(Target::File(resolve_include(file, Path::new(target))));
+    }
+    // An empty directory part means "beside the includer" — `resolve_include` joins
+    // `.` onto the includer's own directory, which normalizes back to it.
+    let dir = resolve_include(
+        file,
+        Path::new(if dir_part.is_empty() { "." } else { dir_part }),
+    );
+    Ok(Target::Glob {
+        dir,
+        pattern: name.to_string(),
+    })
+}
+
+/// Whether `segment` carries a wildcard the matcher would act on.
+fn is_patterned(segment: &str) -> bool {
+    segment.contains(['*', '?'])
+}
+
+/// The paths in `dir` whose entry names match `pattern`, byte-ascending, or `None`
+/// when `dir` cannot be listed at all.
+///
+/// Sorting happens on the raw entry names **before** filtering, so the order is the
+/// loader's listing order nowhere and byte order everywhere: `10-x.conf` sorts before
+/// `2-x.conf`, the systemd/nginx convention. Hidden entries (a leading `.`) are never
+/// produced, for every pattern — a dotted fragment is included by naming it literally.
+/// A non-UTF-8 name is dropped too: the matcher is char-based, so such a name can never
+/// match a UTF-8 pattern anyway.
+fn expand_glob(loader: &dyn SourceLoader, dir: &Path, pattern: &str) -> Option<Vec<PathBuf>> {
+    let mut names = loader.list_dir(dir)?;
+    names.sort();
+    Some(
+        names
+            .iter()
+            .filter_map(|name| {
+                let name = name.to_str()?;
+                let hidden = name.starts_with('.');
+                (!hidden && glob_matches(pattern, name)).then(|| dir.join(name))
+            })
+            .collect(),
+    )
+}
+
+/// The note a patterned `include` that matched nothing raises, located at the
+/// directive in the file it is written in and quoting the target as written.
+fn empty_glob_warning(target: &str, line: usize, file: &Path) -> ConfigWarning {
+    ConfigWarning::EmptyIncludeGlob {
+        pattern: target.to_string(),
+        line,
+        file: file.to_path_buf(),
     }
 }
 
@@ -815,9 +1047,10 @@ mod tests {
 
     #[test]
     fn a_file_included_twice_is_listed_once() {
-        // A diamond (`main` → `a`, `b`; both → `leaf`) re-reads `leaf`, because the
-        // cycle `stack` pops as the walk unwinds. The visited set dedupes the listing by
-        // the same normalized key, keeping first-discovery order.
+        // A diamond (`main` → `a`, `b`; both → `leaf`) reaches `leaf` twice, because the
+        // cycle `stack` pops as the walk unwinds. `files` doubles as the visited set, so
+        // the second reach is skipped outright and the listing keeps first-discovery
+        // order.
         let loader = MemoryLoader::new()
             .with("main.conf", "include \"a.conf\"\ninclude \"b.conf\"\n")
             .with("a.conf", "include \"leaf.conf\"\n")
@@ -909,6 +1142,383 @@ mod tests {
             ConfigError::IncludeTooDeep { limit, .. } => assert_eq!(limit, 3),
             other => panic!("expected include-too-deep, got {other:?}"),
         }
+    }
+
+    // --- patterned includes and the once-only rule ------------------------------
+
+    /// The workflow names of a loaded config, in merged order — the cheapest read-back
+    /// of *what was spliced, and in which order*.
+    fn workflow_names(cfg: &Config) -> Vec<&str> {
+        cfg.workflows.iter().map(|w| w.name.as_str()).collect()
+    }
+
+    /// Load `root` through `loader`, returning the config or panicking with the fault.
+    fn load_root(loader: MemoryLoader, root: &str) -> Config {
+        ConfigLoader::builder()
+            .loader(loader)
+            .root(root)
+            .load()
+            .unwrap_or_else(|e| panic!("expected {root} to load, got {e:?}"))
+    }
+
+    #[test]
+    fn a_patterned_include_splices_every_match_at_its_reference_point() {
+        // The drop-in shape: a `conf.d/` of fragments spliced where the directive sits,
+        // resolved relative to the including file (which lives in `cfg/`, not `.`).
+        let loader = MemoryLoader::new()
+            .with(
+                "cfg/afkd.conf",
+                "workflow before { break }\ninclude \"conf.d/*.conf\"\nworkflow after { break }\n",
+            )
+            .with("cfg/conf.d/10-agents.conf", "workflow ten { break }\n")
+            .with("cfg/conf.d/20-watch.conf", "workflow twenty { break }\n")
+            // A fragment one level down is NOT reached: only the named directory is
+            // listed, never walked.
+            .with("cfg/conf.d/nested/deep.conf", "workflow deep { break }\n");
+        let cfg = load_root(loader, "cfg/afkd.conf");
+        assert_eq!(
+            workflow_names(&cfg),
+            ["before", "ten", "twenty", "after"],
+            "each match splices at the directive's point of reference"
+        );
+    }
+
+    #[test]
+    fn a_bare_star_and_a_non_conf_pattern_expand_alike() {
+        // The pattern is not `.conf`-flavoured: a bare `*` takes every non-hidden file,
+        // and `*.txt` takes the one whose name matches — same code path, same order.
+        let frags = || {
+            MemoryLoader::new()
+                .with("frags/a.txt", "workflow from_txt { break }\n")
+                .with("frags/b.conf", "workflow from_conf { break }\n")
+        };
+        let bare = frags().with("afkd.conf", "include \"frags/*\"\n");
+        assert_eq!(
+            workflow_names(&load_root(bare, "afkd.conf")),
+            ["from_txt", "from_conf"],
+        );
+        let txt = frags().with("afkd.conf", "include \"frags/*.txt\"\n");
+        assert_eq!(
+            workflow_names(&load_root(txt, "afkd.conf")),
+            ["from_txt"],
+            "a non-`.conf` pattern selects by name like any other"
+        );
+    }
+
+    #[test]
+    fn expansion_is_byte_ascending_not_insertion_or_numeric_order() {
+        // Registration order, byte order and numeric order all disagree. Byte order is
+        // the contract: `10-` before `2-`, the systemd/nginx convention (and the one
+        // thing a user gets wrong). `MemoryLoader` iterates its `HashMap` in hash order,
+        // so an unsorted expansion fails this rather than passing by luck.
+        let loader = MemoryLoader::new()
+            .with("afkd.conf", "include \"d/*.conf\"\n")
+            .with("d/20-b.conf", "workflow twenty { break }\n")
+            .with("d/2-c.conf", "workflow two { break }\n")
+            .with("d/10-a.conf", "workflow ten { break }\n");
+        assert_eq!(
+            workflow_names(&load_root(loader, "afkd.conf")),
+            // '1' < '2', and within the `2` prefix '-' (0x2d) < '0' (0x30).
+            ["ten", "two", "twenty"],
+        );
+    }
+
+    #[test]
+    fn a_hidden_entry_is_never_expanded_into() {
+        // The dotfile rule is flat: no pattern ever produces a `.`-leading entry, not
+        // even a bare `*`. Proven for both, since a `*.conf` pattern could plausibly be
+        // read as "the dot is part of the stem".
+        let frags = || {
+            MemoryLoader::new()
+                .with("d/kept.conf", "workflow kept { break }\n")
+                .with("d/.draft.conf", "workflow draft { break }\n")
+        };
+        for pattern in ["d/*.conf", "d/*"] {
+            let loader = frags().with("afkd.conf", format!("include \"{pattern}\"\n"));
+            assert_eq!(
+                workflow_names(&load_root(loader, "afkd.conf")),
+                ["kept"],
+                "`{pattern}` must not reach the hidden fragment"
+            );
+        }
+        // Naming it literally still works — that path goes nowhere near the matcher.
+        let literal = frags().with("afkd.conf", "include \"d/.draft.conf\"\n");
+        assert_eq!(workflow_names(&load_root(literal, "afkd.conf")), ["draft"],);
+    }
+
+    #[test]
+    fn a_wildcard_in_a_directory_segment_faults_and_the_walk_continues() {
+        // Only the file name may be patterned. A wildcard in a directory segment says
+        // so, located at the directive, instead of reporting a file that never existed.
+        let src = "include \"conf.*/x.conf\"\ninclude \"good.conf\"\ninclude \"missing.conf\"\n";
+        let loader = || {
+            MemoryLoader::new()
+                .with("afkd.conf", src)
+                .with("conf.d/x.conf", "workflow x { break }\n")
+                .with("good.conf", "workflow good { break }\n")
+        };
+        // The first-fault walk stops at it.
+        let err = ConfigLoader::builder()
+            .loader(loader())
+            .root("afkd.conf")
+            .load()
+            .unwrap_err();
+        match &err {
+            ConfigError::IncludeGlobInDirectory { pattern, line } => {
+                assert_eq!(pattern, "conf.*/x.conf", "the target as written");
+                assert_eq!(*line, 1);
+            }
+            other => panic!("expected a directory-wildcard fault, got {other:?}"),
+        }
+        // It is recoverable: the collecting walk records it at the includer's line and
+        // keeps going — the later good include splices, the later bad one also reports.
+        let outcome = ConfigLoader::builder()
+            .loader(loader())
+            .root("afkd.conf")
+            .load_collecting();
+        let finding = find_error(&outcome, |e| {
+            matches!(e, ConfigError::IncludeGlobInDirectory { .. })
+        });
+        assert_eq!(finding.file, std::path::Path::new("afkd.conf"));
+        assert_eq!(finding.error.line(), Some(1), "located at the directive");
+        assert!(!finding.error.is_fatal(), "recorded and skipped, not fatal");
+        assert!(!outcome.stopped_early);
+        assert_eq!(
+            checked(&outcome),
+            ["afkd.conf", "good.conf"],
+            "the walk carried on past the bad pattern"
+        );
+        assert!(
+            outcome
+                .errors
+                .iter()
+                .any(|f| matches!(f.error, ConfigError::ReadInclude { .. })),
+            "the later missing include still reports: {:?}",
+            outcome.errors
+        );
+    }
+
+    #[test]
+    fn a_pattern_matching_nothing_warns_and_still_loads() {
+        // The directory reads fine, it just holds nothing matching — legal (an empty
+        // drop-in directory is a fine starting state) but never silent.
+        let loader = MemoryLoader::new()
+            .with("afkd.conf", "workflow w { break }\ninclude \"d/*.conf\"\n")
+            .with("d/notes.md", "workflow ignored { break }\n");
+        let (cfg, warnings) = ConfigLoader::builder()
+            .loader(loader)
+            .root("afkd.conf")
+            .load_with_warnings()
+            .unwrap();
+        assert_eq!(workflow_names(&cfg), ["w"], "the include added nothing");
+        match warnings.as_slice() {
+            [ConfigWarning::EmptyIncludeGlob {
+                pattern,
+                line,
+                file,
+            }] => {
+                assert_eq!(pattern, "d/*.conf", "the target as written");
+                assert_eq!(*line, 2);
+                assert_eq!(file, std::path::Path::new("afkd.conf"), "the includer");
+            }
+            other => panic!("expected one empty-glob warning, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_pattern_under_a_missing_directory_reports_the_read_fault() {
+        // An *unlistable* directory is a different case from an empty match: it is the
+        // missing-include fault, against the directory path, exactly as a missing
+        // literal include is — and recoverable in collecting mode the same way.
+        let loader = || MemoryLoader::new().with("afkd.conf", "include \"absent/*.conf\"\n");
+        let err = ConfigLoader::builder()
+            .loader(loader())
+            .root("afkd.conf")
+            .load()
+            .unwrap_err();
+        match &err {
+            ConfigError::ReadInclude { path, line } => {
+                assert_eq!(path, std::path::Path::new("absent"));
+                assert_eq!(*line, 1);
+            }
+            other => panic!("expected a read fault, got {other:?}"),
+        }
+        let outcome = ConfigLoader::builder()
+            .loader(loader())
+            .root("afkd.conf")
+            .load_collecting();
+        assert!(outcome.warnings.is_empty(), "a fault, not the nudge");
+        let finding = find_error(&outcome, |e| matches!(e, ConfigError::ReadInclude { .. }));
+        assert_eq!(finding.file, std::path::Path::new("absent"));
+    }
+
+    #[test]
+    fn a_fragment_reached_twice_is_spliced_once() {
+        // Reached twice, spliced once.
+        let loader = MemoryLoader::new()
+            .with("main.conf", "include \"a.conf\"\ninclude \"b.conf\"\n")
+            .with("a.conf", "include \"shared.conf\"\n")
+            .with("b.conf", "include \"shared.conf\"\n")
+            .with(
+                "shared.conf",
+                "const HELPER \"/opt/helper\"\n\
+                 workflow helper { run_cmd \"@HELPER\" }\n\
+                 service shared_svc { trigger interval { every 1h } run { break } }\n",
+            );
+        let cfg = load_root(loader, "main.conf");
+        assert_eq!(workflow_names(&cfg), ["helper"]);
+        assert_eq!(cfg.services.len(), 1, "the service is spliced once");
+        assert_eq!(cfg.services[0].name, "shared_svc");
+    }
+
+    #[test]
+    fn a_cycle_still_faults_even_though_the_file_is_already_visited() {
+        // The check order is load-bearing: in `a → b → a`, `a` is BOTH an ancestor and
+        // already visited. The ancestor check must win, or afkd loses its cycle
+        // diagnostic entirely — under the reverse order the second reach of `a` is
+        // skipped as visited, the load returns `Ok`, and this test goes red on the
+        // `unwrap_err` rather than passing vacuously.
+        let loader = MemoryLoader::new()
+            .with("a.conf", "include \"b.conf\"\n")
+            .with("b.conf", "include \"a.conf\"\n");
+        let err = ConfigLoader::builder()
+            .loader(loader)
+            .root("a.conf")
+            .load()
+            .unwrap_err();
+        match err {
+            ConfigError::IncludeCycle { chain } => assert_eq!(
+                chain,
+                [
+                    std::path::PathBuf::from("a.conf"),
+                    std::path::PathBuf::from("b.conf"),
+                    std::path::PathBuf::from("a.conf"),
+                ],
+                "the chain names the loop"
+            ),
+            other => panic!("expected a cycle, got {other:?}"),
+        }
+        // An explicitly-named self-include is the degenerate case of the same thing.
+        let selfish = MemoryLoader::new().with("a.conf", "include \"a.conf\"\n");
+        assert!(matches!(
+            ConfigLoader::builder()
+                .loader(selfish)
+                .root("a.conf")
+                .load()
+                .unwrap_err(),
+            ConfigError::IncludeCycle { .. }
+        ));
+    }
+
+    #[test]
+    fn a_bare_pattern_skips_the_file_it_is_written_in() {
+        // "Include everything beside me" must do the obvious thing: the includer matches
+        // its own pattern and is skipped, not reported as a cycle — the author never
+        // named it.
+        let loader = MemoryLoader::new()
+            .with("cfg/main.conf", "include \"*.conf\"\n")
+            .with("cfg/other.conf", "workflow other { break }\n");
+        let cfg = load_root(loader, "cfg/main.conf");
+        assert_eq!(workflow_names(&cfg), ["other"]);
+
+        // And when the includer is the ONLY match: still no fault — and no warning
+        // either, since the pattern DID match; the member was merely already in play.
+        let alone = MemoryLoader::new().with("cfg/main.conf", "include \"*.conf\"\n");
+        let (cfg, warnings) = ConfigLoader::builder()
+            .loader(alone)
+            .root("cfg/main.conf")
+            .load_with_warnings()
+            .unwrap();
+        assert!(cfg.workflows.is_empty());
+        assert!(
+            warnings.is_empty(),
+            "the pattern matched; nothing was left to splice: {warnings:?}"
+        );
+    }
+
+    #[test]
+    fn an_expanded_chain_still_hits_the_depth_bound() {
+        // Expansion changes nothing about the depth bound: each member is walked exactly
+        // as a literal include, so a patterned chain overruns the same way a named one
+        // does (and reports the bound, not a cycle).
+        let mut loader = MemoryLoader::new();
+        for i in 0..6 {
+            loader = loader.with(
+                format!("d{i}/f.conf"),
+                format!("include \"../d{}/*.conf\"\n", i + 1),
+            );
+        }
+        let err = ConfigLoader::builder()
+            .loader(loader)
+            .root("d0/f.conf")
+            .max_depth(3)
+            .load()
+            .unwrap_err();
+        match err {
+            ConfigError::IncludeTooDeep { limit, .. } => assert_eq!(limit, 3),
+            other => panic!("expected include-too-deep, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_broken_include_reports_once_per_directive() {
+        // A file that failed to READ is never marked visited, so the second directive
+        // naming it reports too — the once-only rule dedupes splices, not diagnostics.
+        let loader = MemoryLoader::new().with(
+            "main.conf",
+            "include \"missing.conf\"\ninclude \"missing.conf\"\n",
+        );
+        let outcome = ConfigLoader::builder()
+            .loader(loader)
+            .root("main.conf")
+            .load_collecting();
+        let lines: Vec<usize> = outcome
+            .errors
+            .iter()
+            .filter_map(|f| match f.error {
+                ConfigError::ReadInclude { line, .. } => Some(line),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(lines, [1, 2], "one finding per directive");
+        assert_eq!(checked(&outcome), ["main.conf"]);
+    }
+
+    #[test]
+    fn walk_warnings_precede_semantic_ones_on_both_surfaces() {
+        // The walk is the only parse-phase warning source, and its notes lead — the
+        // ordering `load_collecting` already states for errors. One fixture, both
+        // loading surfaces, so the two cannot drift.
+        let loader = || {
+            MemoryLoader::new()
+                .with(
+                    "afkd.conf",
+                    "include \"d/*.conf\"\nbind {\n  listen \"198.51.100.4:7777\"\n  \
+                     password none\n}\n",
+                )
+                .with("d/notes.md", "workflow ignored { break }\n")
+        };
+        let expected = [
+            "afkd.conf:1  No file matches `d/*.conf` — the include adds nothing  \
+             → Check the directory and the pattern, or drop the include",
+            "afkd.conf:2  Unauthenticated TCP endpoint — `password none` waives the shared \
+             secret  → Restrict `listen` to a trusted address, or set a `password`",
+        ];
+        let (_cfg, warnings) = ConfigLoader::builder()
+            .loader(loader())
+            .root("afkd.conf")
+            .load_with_warnings()
+            .unwrap();
+        let rendered: Vec<String> = warnings.iter().map(|w| w.to_string()).collect();
+        assert_eq!(rendered, expected, "load_with_warnings");
+
+        let outcome = ConfigLoader::builder()
+            .loader(loader())
+            .root("afkd.conf")
+            .load_collecting();
+        assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
+        let rendered: Vec<String> = outcome.warnings.iter().map(|w| w.to_string()).collect();
+        assert_eq!(rendered, expected, "load_collecting");
     }
 
     // --- K. env & includes (file/loader level) ---------------------------------

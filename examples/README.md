@@ -50,11 +50,16 @@ Three kinds of example live here:
 | [`25-service-instances.conf`](gallery/25-service-instances.conf) | `instances N` + `AFKD_INSTANCE` — materialize N independent copies of one service definition; `instances auto` grows the pool on demand and retires an idle spare. |
 | [`26-file-guards.conf`](gallery/26-file-guards.conf) | `path_exists` / `is_dir` / `create_dir` — branch on on-disk state and make directories idempotently. |
 | [`27-config-reload.conf`](gallery/27-config-reload.conf) | `afkd_reload` — watch the config file and reload it in place; re-read + reconcile without draining and bouncing the process. |
+| [`28-drop-in-directory.conf`](gallery/28-drop-in-directory.conf) | `include "conf.d/*.conf"` — splice a whole folder of fragments, in byte-wise name order, each file at most once. |
 
 > **fragment note:** [`shared-agents.conf`](gallery/shared-agents.conf) is not a
 > numbered lesson but the include *fragment* that `12-include.conf` pulls in — it
 > defines a shared `agent` and declares no service, so it is meant to be
-> `include`d, not run on its own.
+> `include`d, not run on its own. The two files under
+> [`gallery/conf.d/`](gallery/conf.d/) are fragments of the same kind: nothing names
+> them, and `28-drop-in-directory.conf` splices the whole directory with one
+> patterned `include`. Their `10-`/`20-` prefixes fix the order — it is byte-wise,
+> so a `2-` prefix would sort *after* `10-`.
 
 > **`doctor` note:** there is no DSL keyword for host requirements. `afkd doctor`
 > *derives* its readiness probes from what a config uses — e.g. `06-sandbox.conf`

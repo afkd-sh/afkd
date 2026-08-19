@@ -2741,6 +2741,17 @@ mod tests {
             file: "gallery/27-config-reload.conf",
             disposition: Disposition::Standalone(&["fswatch"]),
         },
+        ExpectedConfig {
+            // The lesson declares no service of its own: both come from the
+            // `conf.d/` fragments its one patterned `include` expands, and the kinds
+            // below are therefore in **expansion** order — `10-backup.conf` before
+            // `20-report.conf`, byte-wise on the entry name. The fragments live one
+            // level down, so `discover_shipped_configs` (which walks `examples/` and
+            // `examples/gallery/` only) never sees them; this load covers them
+            // transitively, which is stronger than a `Fragment` row would be.
+            file: "gallery/28-drop-in-directory.conf",
+            disposition: Disposition::Standalone(&["daily", "interval"]),
+        },
     ];
 
     /// The `examples/` root, anchored at the crate so the walk is hermetic — the

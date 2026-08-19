@@ -89,8 +89,6 @@
 //! - [`fswatch`] — the [`fswatch::FsWatch`] **filesystem-watch** seam (ADR-0016 §6):
 //!   the engine's only file-change source, defined here and satisfied in `system`
 //!   over a vendor watch crate; yields OS-free [`fswatch::PathEvent`]s, faked in tests.
-//! - [`glob`] — the dependency-free shell-glob matcher the `watch` path filter uses
-//!   (ADR-0016 §3); pure, OS-free, unit-tested against strings.
 //! - [`watch`] — the [`watch::WatchTrigger`]: the pure glob/ignore/event
 //!   [`watch::WatchFilter`] plus the trailing-debounce state machine over the
 //!   [`fswatch::FsWatch`] source (ADR-0016 §3/§6).
@@ -113,7 +111,6 @@ pub mod duejournal;
 pub mod filesystem;
 pub mod fire;
 pub mod fswatch;
-pub mod glob;
 pub mod interp;
 pub mod interrupt;
 pub mod jitter;

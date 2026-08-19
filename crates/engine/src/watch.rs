@@ -48,11 +48,12 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use afkd_config::glob_matches;
+
 use crate::clock::{Clock, WaitOutcome};
 use crate::context::RunContext;
 use crate::fire::{FireGate, FireSlot};
 use crate::fswatch::{EventKind, FsWatch, PathEvent, WatchOutcome};
-use crate::glob::glob_matches;
 use crate::step::StepsRunner;
 use crate::sync::StopToken;
 use crate::trigger::DriveOutcome;

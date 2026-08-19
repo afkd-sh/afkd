@@ -114,6 +114,37 @@ with one defined in the root file.
 /srv/conf/agents/shared.conf   ← the target resolves here, beside the includer
 ```
 
+A file is spliced **at most once**, however many paths reach it, so two fragments
+may both include the same shared block without its definitions colliding with
+themselves. A genuine loop is still a hard error naming the chain.
+
+When the target's **file name** carries a `*` or a `?` it is a pattern, and every
+matching file in that directory is spliced at the directive's point of reference —
+the drop-in shape a config takes once it outgrows one file:
+
+```text
+/srv/conf/afkd.conf            contains: include "conf.d/*.conf"
+/srv/conf/conf.d/10-agents.conf   ← spliced 1st
+/srv/conf/conf.d/20-watch.conf    ← spliced 2nd
+/srv/conf/conf.d/2-services.conf  ← spliced 3rd  (byte order: '1' before '2')
+/srv/conf/conf.d/.draft.conf      ← skipped, hidden
+/srv/conf/conf.d/notes.md         ← skipped, does not match
+```
+
+- The order is **byte-wise ascending on the file name, never numeric**:
+  `10-agents.conf` sorts before `2-services.conf`. Use fixed-width prefixes
+  (`10-`, `20-`, `30-`), as systemd and nginx drop-in directories do.
+- Only the file name may be patterned. A wildcard in a directory segment
+  (`conf.*/x.conf`) is a hard error, not a search — expansion lists one directory
+  and never walks a tree.
+- A name starting with `.` is never picked up, whatever the pattern. Naming a
+  dotted file literally still includes it.
+- A pattern matching nothing is a **warning**, not an error: an empty drop-in
+  directory still validates. A pattern whose directory does not exist is the
+  ordinary missing-include error.
+- A bare `include "*.conf"` beside its own siblings is fine — the including file
+  matches its own pattern and is skipped, not reported as a loop.
+
 ### Reload
 
 Config is read once at startup. In the dashboard, `ctrl-r` re-reads and re-validates
@@ -356,7 +387,7 @@ foreach name dir host in sites {
 | `workflow NAME { … }`     | a reusable, named sequence of steps                     |
 | `sandbox NAME { … }`      | a named OS confinement policy                           |
 | `queue NAME`              | a named lane services take turns on (no braces)         |
-| `include "file"`          | splice another config file (relative to the includer)   |
+| `include "file"`          | splice another config file, or a `conf.d/*.conf` folder of them (relative to the includer) |
 | `const NAME value…`       | name a value once, reference it with `@NAME`            |
 | `map NAME { … }`          | a keyed table `foreach` stamps a family of blocks from  |
 | `foreach k v… in NAME { … }` | stamp a definition (or steps) once per `map` row     |
@@ -1785,7 +1816,8 @@ scratch dir (§3).
 ## 12. Further reading
 
 - `docs/configuration.md` — the same vocabulary with more rationale and prose.
-- `examples/gallery/` — 27 focused configs, each isolating one feature, plus a
-  `shared-agents.conf` fragment the include example splices.
+- `examples/gallery/` — 28 focused configs, each isolating one feature, plus a
+  `shared-agents.conf` fragment the include example splices and a `conf.d/` the
+  drop-in example expands.
 - `examples/afkd.conf`, `examples/agents.conf` — fuller reference configs.
 - `docs/adr/` — the design decisions behind every construct.
