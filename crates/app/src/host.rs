@@ -378,9 +378,10 @@ struct Inner {
     /// **Boot-seeded** from the run dirs ([`boot_activity_seed`], the sibling of the
     /// `state_entered_at` seed below): a service that ran before a restart and has not fired
     /// since reads its own last run's age, not the restart's. A live in-fire emit overwrites the
-    /// seed as usual. An entry for a reload-removed service is harmless residue (the snapshot
-    /// only reads entries for services still in `services`); a reload-*added* one has no seed
-    /// until its first fire (the seed runs once, at `start`).
+    /// seed as usual. An entry lives exactly as long as its name is in `services`: [`prune_service`]
+    /// drops it with the name, so a pool copy re-minted onto a **reused** index (ADR-0047) starts
+    /// blank rather than reading the retired copy's age. A reload-*added* service likewise has no
+    /// seed until its first fire (the seed runs once, at `start`).
     last_activity_at: HashMap<String, Instant>,
     /// When each service **entered its current coarse state**, keyed by name — stamped at
     /// boot for every seeded service (the seed's `starting`/`stopped` is entered when the
@@ -2403,17 +2404,19 @@ fn spawn_ack_watch(
         .ok();
 }
 
-/// Drop `name` from the seed registry — its entry and its state-dwell stamp — so a late
-/// attach / reconnect agrees with the live view rather than re-seeding a ghost row. The one
-/// prune both drop paths run (a reload's `dropped` verdict and an orphan's stop edge), so
-/// the two cannot drift.
+/// Drop `name` from the seed registry — its entry, its state-dwell stamp and its last-emit
+/// stamp — so a late attach / reconnect agrees with the live view rather than re-seeding a
+/// ghost row. The one prune both drop paths run (a reload's `dropped` verdict and an orphan's
+/// stop edge), so the two cannot drift. The activity stamp goes with the name because an
+/// `instances auto` index is **reused** (ADR-0047): leaving it behind would hand the next copy
+/// minted onto that name the retired copy's idle age.
 ///
-/// Deliberately leaves `last_activity_at` (documented harmless residue: the snapshot only
-/// reads entries for services still in `services`) and `fire_started_at`/`next_fire_at`
-/// (already cleared by `emit`'s `"stopped"` arm).
+/// Deliberately leaves `fire_started_at`/`next_fire_at` (already cleared by `emit`'s
+/// `"stopped"` arm).
 fn prune_service(inner: &mut Inner, name: &str) {
     inner.services.retain(|s| s.name != name);
     inner.state_entered_at.remove(name);
+    inner.last_activity_at.remove(name);
 }
 
 /// `fresh` — a reload-added or pool-spawned service's full seed metadata — carrying over the
@@ -4667,6 +4670,111 @@ mod tests {
             snapshot_last_activity_ms(&path, "quiet"),
             None,
             "a never-stamped service omits the field, leaving its card blank"
+        );
+        drop(host);
+    }
+
+    #[test]
+    fn a_re_minted_pool_copy_does_not_inherit_the_retired_copys_last_activity() {
+        // ADR-0047's pool names its copies by index and **reuses** a freed one, so a retired
+        // copy's last-emit stamp is a ghost the next copy minted onto that name would read:
+        // the card's operator watched a seconds-old `afkd::discuss+2` report the previous
+        // copy's `10m 54s` idle age. The retire drops the stamp with the registry entry, so
+        // the re-mint starts blank until its own first in-fire emit.
+        //
+        // The rewinds stay at 3s deliberately — a monotonic `Instant` cannot name a moment
+        // before the machine booted (the rule `a_snapshot_crosses_each_services_state_age`
+        // spells out), and `None` vs. *any* positive age proves the same thing.
+        let (host, path, _rx, _dir) = started(&["afkd::discuss"]);
+        let copy = ServiceState {
+            state: "idle".to_string(),
+            ..service_state_seed("afkd::discuss+2")
+        };
+        let order = vec!["afkd::discuss".to_string(), copy.name.clone()];
+        host.broadcast_spawned(copy.clone(), order.clone());
+        // Both the copy and its base have emitted from a fire, exactly as the broadcasting
+        // log/trace sinks stamp them.
+        {
+            let mut inner = lock(&host.shared);
+            let stamp = Instant::now()
+                .checked_sub(Duration::from_secs(3))
+                .expect("a monotonic clock at least 3s past boot");
+            inner.last_activity_at.insert(copy.name.clone(), stamp);
+            inner.last_activity_at.insert("afkd::discuss".into(), stamp);
+        }
+
+        // The retire — the real path (`drop_service` → `drop_card` → `prune_service`).
+        host.drop_service(&copy.name, "pool retired");
+        // Asserted at the seam, before any re-mint: the prune this fix owns is what clears
+        // the stamp, so moving the clear onto the mint path would still fail here.
+        assert!(
+            !lock(&host.shared).last_activity_at.contains_key(&copy.name),
+            "the retire drops the copy's last-emit stamp with its registry entry",
+        );
+
+        // The index comes back: the same name is minted again.
+        host.broadcast_spawned(copy.clone(), order.clone());
+        assert!(
+            registry_names(&host).contains(&copy.name),
+            "the re-mint really is back in the registry, so a blank cell is a card's blank",
+        );
+        assert_eq!(
+            snapshot_last_activity_ms(&path, &copy.name),
+            None,
+            "a fresh copy has never emitted; it must not read the retired copy's age",
+        );
+        // Name-scoped, not a clear: the base kept running throughout and keeps its age.
+        let base = snapshot_last_activity_ms(&path, "afkd::discuss").expect("the base was stamped");
+        assert!(
+            (3_000..=5_000).contains(&base),
+            "the base's own idle-since still crosses as ~3s; got {base}"
+        );
+        drop(host);
+    }
+
+    #[test]
+    fn a_reload_dropped_name_leaves_no_activity_stamp_behind() {
+        // The map's entry lifetime is the name's lifetime in the seed registry, on *every*
+        // drop path — so a reload's `dropped` verdict takes the stamp with it and the map
+        // cannot grow across reload churn. Only the departed name is affected.
+        use std::collections::BTreeSet;
+
+        let (host, path, _rx, _dir) = started(&["web", "worker"]);
+        {
+            let mut inner = lock(&host.shared);
+            let rewound = |secs| {
+                Instant::now()
+                    .checked_sub(Duration::from_secs(secs))
+                    .expect("a monotonic clock at least 5s past boot")
+            };
+            inner.last_activity_at.insert("web".into(), rewound(3));
+            inner.last_activity_at.insert("worker".into(), rewound(5));
+        }
+        host.broadcast_reload_result(
+            "Config reloaded: 1 dropped".to_string(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            vec!["worker".to_string()],
+            Vec::new(),
+            vec!["web".to_string()],
+        );
+
+        let stamped: BTreeSet<String> = lock(&host.shared)
+            .last_activity_at
+            .keys()
+            .cloned()
+            .collect();
+        assert_eq!(
+            stamped,
+            BTreeSet::from(["web".to_string()]),
+            "the reload pruned the departed name's stamp, and only it",
+        );
+        let ms = snapshot_last_activity_ms(&path, "web").expect("web was stamped");
+        assert!(
+            (3_000..=5_000).contains(&ms),
+            "the surviving service still crosses its real age; got {ms}"
         );
         drop(host);
     }
