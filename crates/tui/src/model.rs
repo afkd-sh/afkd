@@ -887,9 +887,9 @@ pub enum VisibleRow<'a> {
     /// A service row. Usually nested under a group; `last` marks the final visible child of
     /// its parent, so the renderer draws a `└─` connector instead of `├─`. At `depth == 0`
     /// (an un-namespaced service, ADR-0066 amendment) it has no parent group, so it carries
-    /// no connector but is indented by the group header's chevron lead-in
-    /// (`layout::TREE_TOP_LEVEL_INDENT`) so its icon shares the group-icon column; `last` is
-    /// then moot.
+    /// no connector — only the view-keyed lead (`layout::top_level_lead`): the group header's
+    /// chevron lead-in in the grouped tree, so its icon shares the group-icon column, and
+    /// nothing in the flat overview, which draws no group header. `last` is then moot.
     Service {
         /// The card this row renders.
         card: &'a CardModel,

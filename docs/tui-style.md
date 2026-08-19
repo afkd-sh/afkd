@@ -185,6 +185,17 @@ header row and the body cells resolve that edge through the **same**
 can never leave a label flushed one way and its values the other. Which
 formatter fills the two duration cells is §4.
 
+The `Service` cell's **left** edge is keyed on the view. In the **flat**
+overview every row is flush at the column's left edge — its status icon in the
+same screen column as the `Service` header's own `S` — because flat view draws no
+group headers and so reserves no column for one. In the **grouped** tree a row
+carries its tree lead-in: a group header its `⊟`/`⊞` chevron, a member its
+`├─`/`└─` connector after any ancestor guide columns, and an un-namespaced peer
+row a blank of the chevron's width (`layout::TREE_TOP_LEVEL_INDENT`) so its icon
+shares the group-icon column. One helper (`layout::top_level_lead`) resolves that
+lead from the view flag, and the row and its activity peek both read it, so the
+peek's `▏` bar always descends from the icon it hangs off.
+
 On a **narrow** terminal the list sheds whole columns right to left —
 `Next Run`, then `Last Activity`, then `Trigger` (`shell::visible_columns`) — so
 the columns that survive keep their full named width instead of every
@@ -198,9 +209,11 @@ it. The run view's pinned list-row header sheds identically (it is handed the
 same set).
 
 *Enforced by* `layout::tests::every_column_declares_its_edge` (the alignment map
-itself, keyed per variant so a new column must choose an edge) and
+itself, keyed per variant so a new column must choose an edge),
 `shell::tests::the_duration_columns_flush_right_at_every_rung` (the rendered
-cells, at the top rung and at the rung where `Next Run` is shed).
+cells, at the top rung and at the rung where `Next Run` is shed), and
+`shell::tests::flat_rows_flush_to_column_zero_while_grouped_keeps_the_lead_in`
+(both halves of the `Service` left edge, over one fixture at every ladder rung).
 
 ## 7. Cross-view footer / legend parity
 

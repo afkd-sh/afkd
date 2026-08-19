@@ -440,9 +440,11 @@ const INFO_COL_GUTTER: u16 = 2;
 const HEARTBEAT_CADENCE: Duration = Duration::from_secs(1);
 
 /// The `Service` name budget the narrow shed protects — the width the ladder *assumes* a real
-/// row needs before it will keep one more fixed column. 22 cells: 2 of group-member indent + 2
-/// for the wide status icon + 2 for the gap after it + a 16-cell `ns::leaf`, i.e. today's
-/// widest real row (`  🔷  lunchbox::digest`). Folded through [`column_reserve`] it puts the
+/// row needs before it will keep one more fixed column. 22 cells: 2 of the grouped tree's
+/// top-level lead-in (`layout::TREE_TOP_LEVEL_INDENT`, the widest of the two boards — the flat
+/// overview flushes to column 0) + 2 for the wide status icon + 2 for the gap after it + a
+/// 16-cell `ns::leaf`, i.e. today's widest real row (`  🔷  lunchbox::digest`, a grouped-board
+/// row). Folded through [`column_reserve`] it puts the
 /// [`visible_columns`] rungs at **90** (all five), **79** (no `Next Run`) and **63** (no
 /// `Last Activity`), below which only `Service`+`State` remain — and 90 is exactly the width
 /// at which the five-column layout stops truncating that name today, so no terminal that
@@ -2284,7 +2286,9 @@ fn peek_line_style(empty: bool, color: bool) -> Style {
 ///     service→peek→service boundary and the two can't drift into a second colour map — then the
 ///     body (`▏ …`) at [`peek_line_style`] (dim, +italic for the `empty` placeholder). The peek's
 ///     own dim, and the placeholder's italic, fall on the body alone.
-///   - otherwise (a **top-level** un-namespaced peek whose gutter leads straight with `▏ `, or a
+///   - otherwise (a **top-level** un-namespaced peek whose gutter leads straight with `▏ ` —
+///     the flat overview's, where the row spends no lead-in, and only for a **1-cell** icon,
+///     since a 2-cell one still reserves one space and so takes the two-span arm — or a
 ///     degenerate line with no body bar) ⇒ one span, today's single dim run — byte-identical, so
 ///     nothing changes for a guideless peek.
 ///
@@ -8360,8 +8364,6 @@ mod tests {
 
     #[test]
     fn the_duration_columns_flush_right_at_every_rung() {
-        use crate::layout::TREE_TOP_LEVEL_INDENT;
-
         // Both duration columns flush **right**, so their magnitudes stack on one
         // screen column the way the run tree's `TOOK` rail already does. Driven on the real
         // render over a fixture spanning every unit band (`12s` … `365d 23h`), the word `now`,
@@ -8450,22 +8452,18 @@ mod tests {
                      (color {color}): {trigger:?}",
                 );
                 // `Service` is content-fit, so it has no reserved span at all. Its cell starts
-                // at x 0 and its *content* two cells in — `TREE_TOP_LEVEL_INDENT`, the blank a
-                // depth-0 row spends where a group header draws its chevron (pre-existing, and
-                // nothing to do with alignment).
+                // at x 0 and — the board being flat, which draws no group header and so reserves
+                // no chevron column — so does its *content*: the row opens on its status icon
+                // (pre-existing geometry, nothing to do with alignment).
                 assert!(
                     column_span(buf, w, Column::Service).is_none(),
                     "the content-fit `Service` column reserves no width",
                 );
                 let row = row_text(buf, y, w);
-                assert!(
-                    row.starts_with(TREE_TOP_LEVEL_INDENT),
-                    "a depth-0 Service cell opens on its top-level indent at {w} cols: {row:?}",
-                );
-                let icon = glyph(buf, TREE_TOP_LEVEL_INDENT.width() as u16, y);
+                let icon = glyph(buf, 0, y);
                 assert!(
                     !icon.trim().is_empty(),
-                    "the status icon follows that indent at {w} cols: {row:?}",
+                    "a flat Service cell opens on its status icon at column 0, {w} cols: {row:?}",
                 );
             }
         }
@@ -8476,12 +8474,14 @@ mod tests {
         // `"Last Activity"` (13) and `"Next Run"` (8) exactly saturate their columns
         // ([`liveness_cell_fits_its_column`] / [`next_cell_fits_its_column`] pin the widths), so
         // routing the header through `column_alignment` cannot move a glyph — the on-screen
-        // change is provably **body**-only. The two literals were captured from the pre-change
-        // tree and must stay byte-identical. 90 is the ladder's top rung and 120 a roomy
-        // terminal; 86 is deliberately not used — `Next Run` is shed there.
+        // change is provably **body**-only. The two literals are captured from the render, never
+        // hand-edited; they last moved when the flat board dropped its top-level lead-in, which
+        // narrowed the content-fit `Service` column by two and grew the right pad by the same
+        // two. 90 is the ladder's top rung and 120 a roomy terminal; 86 is deliberately not used
+        // — `Next Run` is shed there.
         let (m, now) = duration_band_model();
-        let ninety = "Service       State                 Trigger            Last Activity   Next Run           ";
-        let one_twenty = "Service       State                 Trigger            Last Activity   Next Run                                         ";
+        let ninety = "Service     State                 Trigger            Last Activity   Next Run             ";
+        let one_twenty = "Service     State                 Trigger            Last Activity   Next Run                                           ";
         for (w, want) in [(90u16, ninety), (120u16, one_twenty)] {
             let terminal = render_list_buf_at(&m, now, w, 24, false);
             let buf = terminal.backend().buffer();
@@ -8511,7 +8511,7 @@ mod tests {
         // `row_cell` and the same `column_constraint` widths, so its age/countdown cells land
         // on the same screen columns as the list body's. One fixture, one predicate, both
         // surfaces — not two hand-written expected strings.
-        use crate::layout::{service_row, NameStyle, TREE_TOP_LEVEL_INDENT};
+        use crate::layout::{service_row, top_level_lead, NameStyle};
         let (w, h) = (90u16, 24u16);
         let mut m = one_service_model();
         let now = m.started + Duration::from_secs(3600);
@@ -8522,27 +8522,24 @@ mod tests {
         // The row the run view pins: the shared `service_row` seam with an **empty** connector
         // (a header sits at column 0, not under a group).
         let header_row = service_row(&m, &m.cards[0], "", NameStyle::Qualified, now);
-        // The row the *list* draws for the same card: `list_view`'s `depth == 0` arm spends
-        // `TREE_TOP_LEVEL_INDENT` before the icon.
-        let list_row = service_row(
-            &m,
-            &m.cards[0],
-            TREE_TOP_LEVEL_INDENT,
-            NameStyle::Qualified,
-            now,
-        );
+        // The row the *list* draws for the same card: `list_view`'s `depth == 0` arm spends the
+        // view-keyed `top_level_lead` before the icon — nothing on this flat board, the grouped
+        // tree's 2-cell chevron lead-in after a `v`.
+        let lead = top_level_lead(&m);
+        let list_row = service_row(&m, &m.cards[0], lead, NameStyle::Qualified, now);
         // The premise "the same screen columns" rides on, pinned before anything is compared:
-        // the content-fit `Service` column resolves to the same width on both surfaces here
-        // only because **both** floor at `SERVICE_COL_MIN` — the list row's content is 8 (2
-        // indent + 2 icon + 1 space + the 3-cell `svc`) and the header's 6. With a longer name
-        // the list sits 2 cells right of the header, and it is this line — naming the reason —
-        // that fails, not an opaque slice mismatch further down.
+        // the content-fit `Service` column resolves to the same width on both surfaces. Flat,
+        // that is by construction (the list row *is* the header row); grouped it would still
+        // hold for this fixture, both flooring at `SERVICE_COL_MIN` — the list row's content
+        // being 8 (2 lead-in + 2 icon + 1 space + the 3-cell `svc`) against the header's 6 — but
+        // a longer name in grouped view puts the two out of phase, and it is this line, naming
+        // the reason, that fails then, not an opaque slice mismatch further down.
         assert_eq!(
             service_col_width(service_cell_content_width(&list_row), w),
             service_col_width(service_cell_content_width(&header_row), w),
             "the `svc` fixture floors both surfaces' Service column at SERVICE_COL_MIN \
-             ({SERVICE_COL_MIN}): a longer name spends {TREE_TOP_LEVEL_INDENT:?} on the list row \
-             alone, putting the two out of phase",
+             ({SERVICE_COL_MIN}): a longer name spends {lead:?} on the list row alone, putting \
+             the two out of phase",
         );
 
         let list = render_list_buf_at(&m, now, w, h, false);
@@ -8642,18 +8639,19 @@ mod tests {
             "State begins one gap past the whole name budget: {:?}",
             header_line(terminal.backend().buffer(), w),
         );
-        // …and the name *fills* that budget: `avail` minus the row's own indent+icon prefix
-        // (`name_range` says where the name starts in the cell), derived rather than counted by
-        // hand and then pinned as a literal so a regression to a stub is unmistakable — the old
-        // five-column layout gave this row 6 cells and showed `h`.
+        // …and the name *fills* that budget: `avail` minus the row's own icon prefix
+        // (`name_range` says where the name starts in the cell — on the flat board that is the
+        // icon and its space, no lead-in), derived rather than counted by hand and then pinned
+        // as a literal so a regression to a stub is unmistakable — the old five-column layout
+        // gave this row 6 cells and showed `h`.
         let view = crate::layout::list_view(&m, now, stock());
         let row = &view.rows[0];
         let prefix_w = row.service[..row.name_range.start].width();
         let shown = &NAME[..avail as usize - prefix_w];
         assert_eq!(
             shown,
-            "lunchbox::dig",
-            "{avail} cells − the {prefix_w}-cell `  🔷 ` prefix = {} name chars",
+            "lunchbox::diges",
+            "{avail} cells − the {prefix_w}-cell `🔷 ` prefix = {} name chars",
             shown.len(),
         );
         assert!(
@@ -13563,21 +13561,18 @@ mod tests {
             "no selection marker `>` is drawn on the frame"
         );
 
-        // The selected `svc` row reserves no gutter of its own: its content starts at the
-        // top-level tree indent (`svc` is an un-namespaced card, so its icon aligns with the group
-        // headers' — tree structure, not a selection gutter), and column 0 still carries the
-        // selection bar — `REVERSED` at this `color=false` render — proving the bar reaches
-        // column 0 regardless.
-        use crate::layout::TREE_TOP_LEVEL_INDENT;
-        use unicode_width::UnicodeWidthStr;
+        // The selected `svc` row reserves no gutter of its own: on the flat board its content
+        // starts at column 0, the same column the `Service` header's `S` occupies, and that
+        // column also carries the selection bar — `REVERSED` at this `color=false` render —
+        // proving the bar reaches column 0 without displacing the content.
         let sy = (0..h)
             .find(|&y| row_text(buf, y, w).contains("svc"))
             .expect("the `svc` service row renders");
         assert_eq!(
             (0..w).find(|&x| glyph(buf, x, sy) != " "),
-            Some(UnicodeWidthStr::width(TREE_TOP_LEVEL_INDENT) as u16),
-            "the selected row's content starts at the top-level indent, with nothing extra \
-             reserved for the selection"
+            Some(0),
+            "the selected row's content starts at column 0, with nothing extra reserved for \
+             the selection"
         );
         assert!(
             cell_mod(buf, 0, sy).contains(Modifier::REVERSED),
@@ -13643,10 +13638,8 @@ mod tests {
         // The selection bar is a row *style*, not a width: a selected row and an unselected row
         // must start their Service content in the exact same column. `multi_service_model`
         // selects row 0 (`alpha`); `bravo`/`charlie` are unselected. Scan each row's first
-        // non-blank column and assert they coincide — at the top-level tree indent every one of
-        // these un-namespaced rows carries, with no *extra* per-row indent for the bar.
-        use crate::layout::TREE_TOP_LEVEL_INDENT;
-        use unicode_width::UnicodeWidthStr;
+        // non-blank column and assert they coincide — at column 0, where the flat board flushes
+        // every row, with no *extra* per-row indent for the bar.
         let (w, h) = (100u16, 24u16);
         let terminal = render_list_buf(&multi_service_model(), w, h, false);
         let buf = terminal.backend().buffer();
@@ -13662,9 +13655,8 @@ mod tests {
 
         let selected = origin("alpha");
         assert_eq!(
-            selected,
-            UnicodeWidthStr::width(TREE_TOP_LEVEL_INDENT) as u16,
-            "the selected row starts at the top-level tree indent, not a selection gutter"
+            selected, 0,
+            "the selected row starts at column 0, not past a selection gutter"
         );
         assert_eq!(
             origin("bravo"),
@@ -13675,6 +13667,150 @@ mod tests {
             origin("charlie"),
             selected,
             "every unselected row shares the same left origin"
+        );
+    }
+
+    #[test]
+    fn flat_rows_flush_to_column_zero_while_grouped_keeps_the_lead_in() {
+        // The flat overview draws no group header, so it reserves no column for one: every
+        // service row opens on its own icon at column 0 — the column the `Service` header's `S`
+        // occupies — while the *grouped* tree keeps the chevron lead-in that aligns an
+        // un-namespaced service with the group icons (ADR-0066). Both halves in one test, over
+        // one fixture, so a later "unify the two views" fails loudly whichever way it goes.
+        //
+        // `namespaced_fixture` is the adversarial board: two grouped services (one of them
+        // nested two levels), plus a bare, **orphan-marked** service whose name is wide-CJK, so
+        // the row that pays the most for a lead-in is the one measured.
+        use crate::layout::{card_icon, RowKind, TREE_CHEVRON_EXPANDED, TREE_TOP_LEVEL_INDENT};
+        use crate::model::UiIntent;
+        use unicode_width::UnicodeWidthStr;
+        let h = 14u16;
+        let mut m = namespaced_fixture();
+        m.select_initial();
+
+        // The first non-blank column of the first row spelling `needle`, and the glyph there.
+        // Rows are located by **name**, never by arithmetic on `y`: a title-band change moves
+        // the assertion instead of breaking it, and a failure names which service missed.
+        let origin = |buf: &ratatui::buffer::Buffer, w: u16, needle: &str| -> (u16, String) {
+            let y = (0..h)
+                .find(|&y| row_text(buf, y, w).contains(needle))
+                .unwrap_or_else(|| panic!("the `{needle}` row renders at {w} cols"));
+            let x = (0..w)
+                .find(|&x| glyph(buf, x, y) != " ")
+                .unwrap_or_else(|| panic!("the `{needle}` row has content at {w} cols"));
+            (x, glyph(buf, x, y))
+        };
+
+        // Flat, at every rung of the shed ladder — the honest reading of "every rendered width",
+        // since below 30 cols every `Length` clips together by design (`service_col_width`).
+        // The needles are prefixes the narrowest rung's clip cannot eat.
+        let view = crate::layout::list_view(&m, m.started, stock());
+        assert_eq!(
+            view.rows
+                .iter()
+                .filter(|r| matches!(r.kind, RowKind::Service { .. }))
+                .count(),
+            3,
+            "the flat board is three service rows — no header, no peek",
+        );
+        assert!(
+            view.rows
+                .iter()
+                .all(|r| matches!(r.kind, RowKind::Service { .. })),
+            "nothing but service rows renders flat",
+        );
+        for w in [40u16, 63, 79, 90, 120] {
+            let terminal = render_list_buf_at(&m, m.started, w, h, false);
+            let buf = terminal.backend().buffer();
+            assert_eq!(
+                header_x(buf, w, "Service"),
+                Some(0),
+                "the `Service` header starts at column 0 at {w} cols",
+            );
+            for (needle, name) in [
+                ("lunchbox::d", "lunchbox::digest"),
+                ("lunchbox::p", "lunchbox::promo::develop"),
+                ("harbour", "harbour::夜間_backup"),
+            ] {
+                let (x, painted) = origin(buf, w, needle);
+                assert_eq!(x, 0, "the `{name}` row opens at column 0 at {w} cols");
+                // …and what it opens *on* is that row's own icon, read off the model's row
+                // rather than typed in — the buffer tied to what `list_view` composed.
+                let row = view
+                    .rows
+                    .iter()
+                    .find(|r| r.name == name)
+                    .expect("the fixture's row");
+                assert_eq!(
+                    painted,
+                    row.service.chars().next().unwrap().to_string(),
+                    "the `{name}` row's column 0 carries its icon at {w} cols: {:?}",
+                    row.service,
+                );
+            }
+        }
+
+        // The flat frame at the top rung, held for the round-trip comparison below, and the
+        // cursor's identity while flat.
+        let w = 90u16;
+        let flat = render_list_buf_at(&m, m.started, w, h, false);
+        let before = m.selected_card().map(|c| c.name.clone());
+
+        // Grouped (`v`): the same fixture, the same widths' top rung — the tree's geometry is
+        // untouched. A group header and a member row open at column 0 on their own structure
+        // (chevron / connector), and the un-namespaced peer row steps in by the lead-in so its
+        // icon shares the group-icon column.
+        m.apply_intent(UiIntent::ViewToggle);
+        let terminal = render_list_buf_at(&m, m.started, w, h, false);
+        let buf = terminal.backend().buffer();
+        let hdr = (0..h)
+            .find(|&y| {
+                let row = row_text(buf, y, w);
+                row.contains("lunchbox") && row.contains(TREE_CHEVRON_EXPANDED)
+            })
+            .expect("the `lunchbox` group header renders");
+        assert_eq!(
+            (
+                (0..w).find(|&x| glyph(buf, x, hdr) != " "),
+                glyph(buf, 0, hdr)
+            ),
+            (Some(0), TREE_CHEVRON_EXPANDED.to_string()),
+            "the group header opens on its chevron at column 0: {:?}",
+            row_text(buf, hdr, w),
+        );
+        let (member_x, member) = origin(buf, w, "digest");
+        assert_eq!(
+            member_x, 0,
+            "a member row opens at column 0 on its connector"
+        );
+        assert!(
+            ['├', '└'].map(String::from).contains(&member),
+            "…and that glyph is a tree connector: {member:?}",
+        );
+        let (peer_x, peer) = origin(buf, w, "harbour");
+        assert_eq!(
+            peer_x as usize,
+            UnicodeWidthStr::width(TREE_TOP_LEVEL_INDENT),
+            "the un-namespaced peer row keeps the chevron lead-in",
+        );
+        assert_eq!(
+            peer,
+            card_icon(&m.cards[2]).to_string(),
+            "…and carries its icon there, in the group-icon column",
+        );
+
+        // A `v` round trip returns the flat board byte- *and* style-identical, cursor included.
+        m.apply_intent(UiIntent::ViewToggle);
+        let back = render_list_buf_at(&m, m.started, w, h, false);
+        assert_eq!(
+            flat.backend().buffer(),
+            back.backend().buffer(),
+            "a `v` round trip repaints the flat frame exactly",
+        );
+        assert_eq!(
+            m.selected_card().map(|c| c.name.clone()),
+            before,
+            "the selection rides the round trip",
         );
     }
 
@@ -14621,15 +14757,11 @@ mod tests {
             cell_mod(quit_buf, qx, qy).contains(Modifier::BOLD),
             "the drain frame's selected row bolds as the palette-independent second cue"
         );
-        // The drain row starts at the top-level tree indent its un-namespaced card carries — and
-        // nothing further in, so no stray *selection* gutter column reappears (selection is
-        // style-only).
-        use crate::layout::TREE_TOP_LEVEL_INDENT;
-        use unicode_width::UnicodeWidthStr;
+        // The drain row starts at column 0, where the flat board flushes every row — and nothing
+        // further in, so no stray *selection* gutter column reappears (selection is style-only).
         assert_eq!(
-            qx,
-            UnicodeWidthStr::width(TREE_TOP_LEVEL_INDENT) as u16,
-            "the drain frame's rows start at the tree indent (no leftover selection gutter)"
+            qx, 0,
+            "the drain frame's rows start at column 0 (no leftover selection gutter)"
         );
 
         // Moving the cursor mid-drain moves the bar: the long ASCII row takes it, the

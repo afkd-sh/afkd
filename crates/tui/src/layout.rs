@@ -79,14 +79,36 @@ pub(crate) const TREE_CHEVRON_COLLAPSED: &str = "⊞";
 /// sibling of [`TREE_CHEVRON_COLLAPSED`], shared by both trees.
 pub(crate) const TREE_CHEVRON_EXPANDED: &str = "⊟";
 
-/// The indent a **top-level** (bare, un-namespaced) list row spends before its icon: the chevron
-/// lead-in a group header spends before *its* icon (`⊟`/`⊞` + a space, two cells), rendered
-/// as pure blank because a top-level service has no subtree to collapse. Keeping the two
-/// widths equal is what puts an ungrouped service's 🔹 in the same column as a group's 📜, so
-/// every top-of-hierarchy icon shares one column; a grouped member then sits one step in at
-/// its 3-cell connector. Pinned to the chevron width by
+/// The indent a **top-level** (bare, un-namespaced) list row spends before its icon **in the
+/// grouped tree**: the chevron lead-in a group header spends before *its* icon (`⊟`/`⊞` + a
+/// space, two cells), rendered as pure blank because a top-level service has no subtree to
+/// collapse. Keeping the two widths equal is what puts an ungrouped service's 🔹 in the same
+/// column as a group's 📜, so every top-of-hierarchy icon shares one column; a grouped member
+/// then sits one step in at its 3-cell connector. Pinned to the chevron width by
 /// `top_level_indent_matches_the_group_chevron_lead_in`.
+///
+/// It is a reservation against a glyph *another row* draws, so the **flat** overview — which
+/// renders no group headers at all — spends none of it and flushes every row to column 0. That
+/// choice is read from the view flag in exactly one place, [`top_level_lead`].
 pub(crate) const TREE_TOP_LEVEL_INDENT: &str = "  ";
+
+/// The lead a **top-level** list row spends before its icon, keyed on the view: nothing in the
+/// flat overview, [`TREE_TOP_LEVEL_INDENT`] in the grouped tree. The two spellings differ
+/// because the indent is an *alignment reservation* against the group headers' chevron column
+/// (ADR-0066 amendment 2026-07-15) — flat view draws no group header, so there is no column to
+/// reserve and the row's icon sits under the `Service` header's own `S`.
+///
+/// One decision, one place: both the row ([`list_view`]'s `VisibleRow::Service` arm) and its
+/// activity peek ([`peek_gutter`]'s `lead`) read it, so a row and the peek hanging off it can
+/// never disagree. Keyed on the **view**, never on the content: a grouped board whose services
+/// all happen to be un-namespaced still spends the lead-in.
+pub(crate) fn top_level_lead(model: &DashboardModel) -> &'static str {
+    if model.is_flat() {
+        ""
+    } else {
+        TREE_TOP_LEVEL_INDENT
+    }
+}
 
 /// A nested-guide **bar** prefixing a tree row whose ancestor still has a sibling
 /// below it (`│  `, ADR-0068) — three display cells, matching a connector's width so the
@@ -656,12 +678,13 @@ pub fn list_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> ListVi
                 // prefix the name — `└─ ` for the last visible child of its parent, `├─ `
                 // otherwise. It is part of the flex Service cell, which grows to fill the
                 // leftover width, so it never clips. A **root** (bare, un-namespaced) row has no
-                // parent group, so it carries no connector — but it does carry
-                // [`TREE_TOP_LEVEL_INDENT`], the blank the chevron lead-in occupies on a
-                // group header, so its icon lands in the group-icon column: a peer of the group
-                // headers reads as one shared top column (ADR-0066 amendment).
+                // parent group, so it carries no connector — only the view-keyed
+                // [`top_level_lead`]: in the grouped tree the blank the chevron lead-in occupies
+                // on a group header, so its icon lands in the group-icon column and reads as a
+                // peer of the group headers (ADR-0066 amendment); in flat view, where no group
+                // header renders, nothing — the row flushes to column 0.
                 let connector = if depth == 0 {
-                    TREE_TOP_LEVEL_INDENT.to_string()
+                    top_level_lead(model).to_string()
                 } else {
                     crate::treeview::connector_prefix(guides, tree_connector(depth, last))
                 };
@@ -696,7 +719,7 @@ pub fn list_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> ListVi
                 // nested peek row then draws its `PEEK_INDENT_W`-per-level indent *after* it via
                 // the shared `connector_prefix`, so the peek nests without a second prefix
                 // builder.
-                let base = peek_gutter(guides, icon_width);
+                let base = peek_gutter(top_level_lead(model), guides, icon_width);
                 let gutter = match line {
                     Some(pl) => format!(
                         "{base}{}",
@@ -834,9 +857,10 @@ fn displayed_name(card: &CardModel, style: NameStyle) -> &str {
 /// header can never drift from the list row it mirrors (see `crate::parity`).
 ///
 /// `connector` is the tree-connector prefix the caller resolved (`└─ `/`├─ `, or `""` for the
-/// pinned header). It is *not* a "top-level means empty" rule: the list resolves a top-level
-/// (bare, un-namespaced) row to [`TREE_TOP_LEVEL_INDENT`] instead, so only the header renders flush at
-/// column 0. `style` is the second caller-supplied difference, the same shape as `connector`:
+/// pinned header). Only the **grouped** tree supplies a non-empty one for a top-level row (its
+/// [`TREE_TOP_LEVEL_INDENT`] chevron lead-in, via [`top_level_lead`]); in the flat overview the
+/// list row for a top-level service is *byte-identical* to the pinned header row for the same
+/// card. `style` is the second caller-supplied difference, the same shape as `connector`:
 /// how the name is *spelled* in the composed cell ([`NameStyle`]). Neither touches
 /// [`Row::name`], which stays the fully qualified identity every caller matches on.
 /// Everything else — the REAL badge (even during a drain, ADR-0026),
@@ -1372,9 +1396,11 @@ fn tree_guides(rows: &[VisibleRow<'_>]) -> Vec<Vec<Guide>> {
 /// icon's last cell, where every other tree guide hangs off its node. For a **grouped** member
 /// it leads with its [`tree_guides`] columns — one per ancestor plus the parent's own, each a
 /// `│  ` continuation while a sibling still follows below, else three blanks — while a
-/// **top-level** (bare, un-namespaced) service has no columns at all and leads with the
-/// same [`TREE_TOP_LEVEL_INDENT`] its service row carries (no group column exists to continue,
-/// but the peek must descend from the *indented* icon). After the guides it reserves the parent's icon
+/// **top-level** (bare, un-namespaced) service has no columns at all and leads with `lead`, the
+/// caller's view-keyed [`top_level_lead`] — the same lead its service row carries, so the peek
+/// descends from wherever that icon landed ([`TREE_TOP_LEVEL_INDENT`] in the grouped tree, empty
+/// in the flat overview). Only that arm spends `lead`; a grouped member's lead *is* its guide
+/// columns. After the guides it reserves the parent's icon
 /// width **minus one** — `icon_width − 1` spaces (the `▏ ` body bar already spans two cells and
 /// its `▏` lands the icon's last cell) — then the body bar, so the bar sits at
 /// `connector + (icon_width − 1)` = the icon's last-cell column on the service row above. With
@@ -1386,10 +1412,10 @@ fn tree_guides(rows: &[VisibleRow<'_>]) -> Vec<Vec<Guide>> {
 /// content sits that far left of it. Measured, not a blind `+N`, so a 1-cell custom icon reserves
 /// nothing and its bar lands right under the icon; `saturating_sub` guards the (prod-unreachable)
 /// zero-width icon. Built from the same tree glyph consts the service connectors use.
-fn peek_gutter(guides: &[Guide], icon_width: usize) -> String {
+fn peek_gutter(lead: &str, guides: &[Guide], icon_width: usize) -> String {
     let reserve = " ".repeat(icon_width.saturating_sub(1));
     if guides.is_empty() {
-        return format!("{TREE_TOP_LEVEL_INDENT}{reserve}{TREE_BODY_BAR}");
+        return format!("{lead}{reserve}{TREE_BODY_BAR}");
     }
     format!(
         "{}{reserve}{TREE_BODY_BAR}",
@@ -2513,8 +2539,9 @@ mod tests {
     #[test]
     fn a_top_level_service_renders_its_full_name() {
         // A bare, un-namespaced service has no group header above it to supply a
-        // namespace, so it renders its whole name after the top-level indent — including a
-        // long one and a wide-unicode one, neither of which carries a `::` to strip.
+        // namespace, so it renders its whole name — including a long one and a wide-unicode
+        // one, neither of which carries a `::` to strip — straight after its icon, the model
+        // being on the flat board, which spends no top-level lead-in.
         let mut m = DashboardModel::seed(
             "afkd.conf",
             Instant::now(),
@@ -2537,10 +2564,7 @@ mod tests {
         ]) {
             assert_eq!(
                 row.service,
-                format!(
-                    "{TREE_TOP_LEVEL_INDENT}{DEFAULT_ICON} {}{name}",
-                    reconcile_marker(false, false)
-                ),
+                format!("{DEFAULT_ICON} {}{name}", reconcile_marker(false, false)),
                 "a bare service renders its whole name unchanged"
             );
             assert_eq!(row.name, name);
@@ -3841,20 +3865,21 @@ mod tests {
 
     #[test]
     fn flat_rows_render_fully_qualified_names_with_no_group_row() {
-        // Every flat row is a bare top-level service cell — the top-level
-        // indent, the icon, and the **whole** `a::b::c` name, so the two `refine` services are
-        // told apart. No header, no chevron, no `📜`/`📦` group icon, no tree connector.
+        // Every flat row is a bare top-level service cell — the icon flush at
+        // the cell's own column 0 (flat view reserves nothing for a chevron it never draws) then
+        // the **whole** `a::b::c` name, so the two `refine` services are told apart. No header,
+        // no chevron, no `📜`/`📦` group icon, no tree connector.
         let m = flat_open();
         let v = view(&m, m.started);
         let cells: Vec<&str> = v.rows.iter().map(|r| r.service.as_str()).collect();
         assert_eq!(
             cells,
             [
-                "  🔹 lunchbox::refine",
-                "  🔹 lunchbox::promo",
-                "  🔹 internal::refine",
-                "  🔹 standalone",
-                "  🔹 ops::db::backup::夜間",
+                "🔹 lunchbox::refine",
+                "🔹 lunchbox::promo",
+                "🔹 internal::refine",
+                "🔹 standalone",
+                "🔹 ops::db::backup::夜間",
             ]
         );
         for row in &v.rows {
@@ -7872,12 +7897,13 @@ mod tests {
             .find(|r| matches!(r.kind, RowKind::Peek { .. }))
             .unwrap();
         // The name column is everything the service prefix reserves before its name — here
-        // `indent(2) + icon(2) + space(1)`: a top-level row, so the top-level indent stands in for
-        // a connector. The identity below holds only because the peek gutter carries that same
-        // indent.
+        // `icon(2) + space(1)`: a top-level row on the flat board the model boots to, so it
+        // spends no lead-in either. The identity below holds only because the peek gutter reads
+        // the same view-keyed lead the row does.
+        assert!(m.is_flat(), "the model boots flat, so the lead is empty");
         let name_col = UnicodeWidthStr::width(svc.service.as_str())
             - UnicodeWidthStr::width(svc.name.as_str());
-        let gutter = peek_gutter(&[], 2);
+        let gutter = peek_gutter("", &[], 2);
         assert!(
             peek.service.starts_with(&gutter),
             "the peek leads with the icon-reserving gutter: {:?}",
@@ -7914,48 +7940,69 @@ mod tests {
     }
 
     #[test]
-    fn top_level_peek_bar_sits_under_the_indented_icon() {
+    fn top_level_peek_bar_sits_under_the_service_icon_in_both_views() {
         // The service row and its peek row are read
         // as rendered strings and their columns derived, so this fails if only one of the two
-        // top-level arms (the `to_row` connector, the `peek_gutter` lead-in) carries the indent.
-        // Adversarial peek content: a wide-CJK label with a long detail, so the bar column is
-        // proven independent of what the peek line says.
+        // top-level arms (the `to_row` connector, the `peek_gutter` lead) reads the view-keyed
+        // lead — including the slip of wiring the call site as `peek_gutter("", …)`, which every
+        // direct-call gutter test would happily miss. Adversarial peek content: a wide-CJK label
+        // with a long detail, so the bar column is proven independent of what the peek line says.
         use unicode_width::UnicodeWidthStr;
-        let m = peeked_service_detail(
+        let mut m = peeked_service_detail(
             "日本語のラベル",
             "/home/marisa/Projects/afkd/crates/tui/src/layout.rs --check --very-long-flag",
         );
-        let v = list_view_stock(&m, Instant::now());
-        let svc = v
-            .rows
-            .iter()
-            .find(|r| matches!(r.kind, RowKind::Service { .. }))
-            .unwrap();
-        let peek = v
-            .rows
-            .iter()
-            .find(|r| matches!(r.kind, RowKind::Peek { .. }))
-            .unwrap();
-        let icon = card_icon(&m.cards[0]);
-        let icon_col = UnicodeWidthStr::width(
-            &svc.service[..svc.service.find(icon).expect("the row carries its icon")],
-        );
-        let icon_width = UnicodeWidthStr::width(icon);
-        let bar_col = UnicodeWidthStr::width(
-            &peek.service[..peek
-                .service
-                .find('▏')
-                .expect("the peek carries its body bar")],
-        );
+        // The icon column the service row lands on, having asserted the bar descends from its
+        // last cell — the identity that must hold in either view.
+        let icon_col = |m: &DashboardModel| {
+            let v = list_view_stock(m, Instant::now());
+            let svc = v
+                .rows
+                .iter()
+                .find(|r| matches!(r.kind, RowKind::Service { .. }))
+                .expect("the service row");
+            let peek = v
+                .rows
+                .iter()
+                .find(|r| matches!(r.kind, RowKind::Peek { .. }))
+                .expect("the peek row");
+            let icon = card_icon(&m.cards[0]);
+            let icon_col = UnicodeWidthStr::width(
+                &svc.service[..svc.service.find(icon).expect("the row carries its icon")],
+            );
+            let icon_width = UnicodeWidthStr::width(icon);
+            let bar_col = UnicodeWidthStr::width(
+                &peek.service[..peek
+                    .service
+                    .find('▏')
+                    .expect("the peek carries its body bar")],
+            );
+            assert_eq!(
+                bar_col,
+                icon_col + icon_width - 1,
+                "the peek bar hangs off the icon's last cell: {:?} under {:?}",
+                peek.service,
+                svc.service
+            );
+            icon_col
+        };
+        // Flat (the boot view): the row and its peek flush to column 0.
+        assert!(m.is_flat());
         assert_eq!(
-            bar_col,
-            icon_col + icon_width - 1,
-            "the peek bar hangs off the indented icon's last cell: {:?} under {:?}",
-            peek.service,
-            svc.service
+            icon_col(&m),
+            0,
+            "the flat row opens on its icon at column 0"
         );
-        // …and that shared column is the indented one, not column 0.
-        assert_eq!(icon_col, UnicodeWidthStr::width(TREE_TOP_LEVEL_INDENT));
+        // Grouped: the same card is a peer row of the group headers, so both step in by the
+        // chevron lead-in. `toggle_view` flips nothing but the view flag, so the open peek and
+        // the card's empty group survive the flip.
+        m.apply_intent(crate::model::UiIntent::ViewToggle);
+        assert!(!m.is_flat());
+        assert_eq!(
+            icon_col(&m),
+            UnicodeWidthStr::width(TREE_TOP_LEVEL_INDENT),
+            "the grouped peer row keeps the chevron lead-in"
+        );
     }
 
     #[test]
@@ -8128,56 +8175,72 @@ mod tests {
     fn peek_gutter_nests_under_grouped_and_top_level_services() {
         // For the default 2-cell diamond the gutter reserves just the icon's extra cell
         // past the guide (so the `▏` bar lands under the icon's **last** cell — the reconcile
-        // marker is no longer reserved): a top-level peek reads `"   ▏ "` (its service row's
-        // indent, then the icon's extra cell), a mid member `"│   ▏ "`, a last member `"    ▏ "`.
+        // marker is no longer reserved): a grouped board's top-level peek reads `"   ▏ "` (its
+        // service row's lead-in, then the icon's extra cell), a mid member `"│   ▏ "`, a last
+        // member `"    ▏ "`.
         assert_eq!(
-            peek_gutter(&[], 2),
+            peek_gutter(TREE_TOP_LEVEL_INDENT, &[], 2),
             format!("{TREE_TOP_LEVEL_INDENT} {TREE_BODY_BAR}")
         );
         assert_eq!(
-            peek_gutter(&[Guide::fixed(true)], 2),
+            peek_gutter(TREE_TOP_LEVEL_INDENT, &[Guide::fixed(true)], 2),
             format!("{TREE_GUIDE_BAR} {TREE_BODY_BAR}")
         );
         assert_eq!(
-            peek_gutter(&[Guide::fixed(false)], 2),
+            peek_gutter(TREE_TOP_LEVEL_INDENT, &[Guide::fixed(false)], 2),
             format!("{TREE_GUIDE_BLANK} {TREE_BODY_BAR}")
         );
+        // The flat overview spends no lead-in, so its peek starts one icon-reserve in: the bar
+        // lands at column 1, under the 2-cell icon's last cell.
+        assert_eq!(peek_gutter("", &[], 2), format!(" {TREE_BODY_BAR}"));
         // A 1-cell custom icon reserves nothing — the bar lands right under the 1-cell icon.
         assert_eq!(
-            peek_gutter(&[], 1),
+            peek_gutter(TREE_TOP_LEVEL_INDENT, &[], 1),
             format!("{TREE_TOP_LEVEL_INDENT}{TREE_BODY_BAR}")
         );
+        assert_eq!(peek_gutter("", &[], 1), TREE_BODY_BAR);
         assert_eq!(
-            peek_gutter(&[Guide::fixed(true)], 1),
+            peek_gutter(TREE_TOP_LEVEL_INDENT, &[Guide::fixed(true)], 1),
             format!("{TREE_GUIDE_BAR}{TREE_BODY_BAR}")
+        );
+        // A grouped member's lead **is** its guide columns, so the argument is inert there — the
+        // flat/grouped decision can only move a top-level row.
+        assert_eq!(
+            peek_gutter("", &[Guide::fixed(true)], 2),
+            peek_gutter(TREE_TOP_LEVEL_INDENT, &[Guide::fixed(true)], 2)
         );
     }
 
     #[test]
     fn peek_gutter_bar_aligns_under_service_icon() {
-        // The peek's `▏` body bar sits under the parent icon's **last** cell in all
-        // three variants at both icon widths — proven structurally (not hand-typed columns) off
+        // The peek's `▏` body bar sits under the parent icon's **last** cell in every
+        // variant — top-level under either view's lead, mid member, last member — at both icon
+        // widths, proven structurally (not hand-typed columns) off
         // the same width identity the service prefix uses: the icon's last cell is at
         // `connector + (icon_width − 1)`, with **no** reconcile-marker term (the peek gutter no
         // longer reserves it). The bar column is the width of the gutter text before the `▏`.
         use unicode_width::UnicodeWidthStr;
         for icon_width in [1, 2] {
-            // Top-level: no connector, but the service row's own indent — so the bar sits at
-            // `indent + (icon_width − 1)`, the same identity one term shorter than a member's.
-            let indent_w = UnicodeWidthStr::width(TREE_TOP_LEVEL_INDENT);
-            let top = peek_gutter(&[], icon_width);
-            let before_bar = top.split(TREE_BODY_BAR.trim_end()).next().unwrap();
-            assert_eq!(
-                UnicodeWidthStr::width(before_bar),
-                indent_w + icon_width - 1,
-                "top-level peek bar lands under the icon's last cell (icon_width={icon_width})"
-            );
+            // Top-level: no connector, only the service row's own view-keyed lead — so the bar
+            // sits at `lead + (icon_width − 1)`, the same identity one term shorter than a
+            // member's, in **both** views (flat's empty lead, grouped's chevron lead-in).
+            for lead in ["", TREE_TOP_LEVEL_INDENT] {
+                let lead_w = UnicodeWidthStr::width(lead);
+                let top = peek_gutter(lead, &[], icon_width);
+                let before_bar = top.split(TREE_BODY_BAR.trim_end()).next().unwrap();
+                assert_eq!(
+                    UnicodeWidthStr::width(before_bar),
+                    lead_w + icon_width - 1,
+                    "top-level peek bar lands under the icon's last cell \
+                     (lead={lead:?}, icon_width={icon_width})"
+                );
+            }
             // Grouped: a 3-cell connector precedes the icon, so the bar sits at
             // `connector + (icon_width − 1)`.
             let connector_w = UnicodeWidthStr::width(TREE_CONNECTOR_MID);
             assert_eq!(connector_w, UnicodeWidthStr::width(TREE_CONNECTOR_LAST));
             for last in [false, true] {
-                let g = peek_gutter(&[Guide::fixed(!last)], icon_width);
+                let g = peek_gutter(TREE_TOP_LEVEL_INDENT, &[Guide::fixed(!last)], icon_width);
                 let before_bar = g.split(TREE_BODY_BAR.trim_end()).next().unwrap();
                 assert_eq!(
                     UnicodeWidthStr::width(before_bar),
@@ -8200,8 +8263,8 @@ mod tests {
         let mut m = DashboardModel::seed(
             "afkd.conf",
             now,
-            // Empty group ⇒ top-level (bare, un-namespaced), so the list row carries no tree connector
-            // — only the top-level indent, which is the single permitted difference below.
+            // Empty group ⇒ top-level (bare, un-namespaced), and the model boots flat, so the
+            // list row carries no prefix at all — neither a tree connector nor a lead-in.
             vec![CardModel::seed("宽字符服务_afkd_selfdev", "Trello", false)],
         );
         let card = &mut m.cards[0];
@@ -8217,26 +8280,16 @@ mod tests {
             .expect("the service's list row");
         // The header row through the shared seam (empty connector — a header sits at column 0).
         let header = service_row(&m, &m.cards[0], "", NameStyle::Qualified, now);
-        // Parity holds **modulo the caller-supplied prefix**: the list indents a top-level row to
-        // the group-icon column while the pinned header stays flush at column 0, and that is the
-        // *only* thing allowed to differ — every other cell must still come out of the one shared
-        // builder, so re-prefixing the header reconstructs the list row exactly.
+        // Parity is now **exact**, with nothing to discount: the flat overview spends no lead-in
+        // either, so the list row for a top-level service is byte-identical to the pinned header
+        // row — every cell out of the one shared builder, including the composed `service` string
+        // and the `name_range` composed from its prefix.
         assert_eq!(
-            list_row.service,
-            format!("{TREE_TOP_LEVEL_INDENT}{}", header.service),
-            "the list row is the header row plus the top-level indent"
+            list_row.service, header.service,
+            "the list row's cell is the header row's cell, byte for byte"
         );
-        // The name region travels with the cell: re-prefixing shifts it by the indent's own
-        // length, which is itself the assertion that `name_range` is composed from the prefix
-        // rather than searched for after the fact.
-        let shift = TREE_TOP_LEVEL_INDENT.len();
-        let indented = Row {
-            service: format!("{TREE_TOP_LEVEL_INDENT}{}", header.service),
-            name_range: header.name_range.start + shift..header.name_range.end + shift,
-            ..header.clone()
-        };
         assert_eq!(
-            &indented, list_row,
+            &header, list_row,
             "the run-view header row equals the list row (one shared `service_row` seam)"
         );
         // The fixture is genuinely BUSY/rich, not the empty idle case, so the parity is meaningful.
