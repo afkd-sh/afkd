@@ -417,9 +417,10 @@ fn collapse_top(tops: Vec<Located<TopSetting>>, errors: &mut Vec<Finding>) -> Op
     Some(first.item)
 }
 
-/// Reject the first repeated single-instance block (a second `worker` in an
-/// agent or `trigger` in a service). The grammar reads past the duplicate and
-/// records it rather than silently overwriting the first, so the fault is a
+/// Reject the first repeated single-instance core property — any service key
+/// written twice in one service, or agent key twice in one agent, a scalar
+/// (`work_dir`) as much as a block (`env`). The grammar reads past the duplicate
+/// and records it rather than silently overwriting the first, so the fault is a
 /// semantic one surfaced here.
 fn reject_duplicate_blocks(
     duplicates: &[crate::grammar::DuplicateBlock],
@@ -3989,6 +3990,50 @@ queue ops::heavy
         match err {
             ConfigError::DuplicateEnvKey { name, .. } => assert_eq!(name, "FOO"),
             other => panic!("expected duplicate-env-key, got {other:?}"),
+        }
+    }
+
+    /// The two `env` duplicate rules are distinct and do not collide: a repeated
+    /// *binding name* inside one block stays a `DuplicateEnvKey` naming the
+    /// variable, while a repeated `env` **block** is a `DuplicateBlock` naming the
+    /// property — the second block used to delete the first's bindings in silence.
+    #[test]
+    fn a_repeated_env_name_is_a_key_fault_while_a_repeated_env_block_is_a_property_fault() {
+        let inside_one_block = load(
+            r#"
+            service media-ingest {
+              trigger interval { every "1h" }
+              env {
+                TOKEN "first"
+                MEDIA_LABEL "媒体 ✓ ingest"
+                TOKEN "second"
+              }
+              run { run_cmd "true" }
+            }
+            "#,
+        )
+        .unwrap_err();
+        match inside_one_block {
+            ConfigError::DuplicateEnvKey { name, .. } => assert_eq!(name, "TOKEN"),
+            other => panic!("expected DuplicateEnvKey, got {other:?}"),
+        }
+
+        let across_two_blocks = load(
+            r#"
+            service media-ingest {
+              trigger interval { every "1h" }
+              env { TOKEN "first" }
+              env { MEDIA_LABEL "媒体 ✓ ingest" }
+              run { run_cmd "true" }
+            }
+            "#,
+        )
+        .unwrap_err();
+        match across_two_blocks {
+            ConfigError::DuplicateBlock { keyword, name, .. } => {
+                assert_eq!((keyword.as_str(), name.as_str()), ("env", "media-ingest"));
+            }
+            other => panic!("expected DuplicateBlock, got {other:?}"),
         }
     }
 

@@ -426,7 +426,7 @@ A service is the unit of supervision. Recognized keys (any other is rejected):
 | Key            | Value                          | Notes                                          |
 |----------------|--------------------------------|------------------------------------------------|
 | `work_dir`     | `"<dir>"`                      | working directory; defaults to `.`             |
-| `trigger`      | `<kind> { … }`                 | exactly one; a second is a duplicate fault     |
+| `trigger`      | `<kind> { … }`                 | exactly one; required                          |
 | `init`         | `{ <steps> }`                  | runs once at service start                     |
 | `run`          | `{ <steps> }`                  | runs on every trigger fire                     |
 | `cleanup`      | `{ <steps> }`                  | runs once at service stop                      |
@@ -438,6 +438,13 @@ A service is the unit of supervision. Recognized keys (any other is rejected):
 | `sandbox`      | `NAME`                         | optional; confine the *whole* service under a top-level [`sandbox`](#sandboxes) policy — strict sugar over wrapping every lifecycle body in `in_sandbox NAME`. Absent ⇒ unconfined |
 | `queue`        | `NAME`                         | optional; put the service's `run` fires on a top-level [`queue`](#queues) lane, so no fire of it ever overlaps a fire of another service on that lane. `init`/`cleanup` are not on the lane. Absent ⇒ no lane |
 | `icon`         | `"<string>"`                   | optional service icon in `afkd top`, rendered `<icon> <name>`; interpolable; any string ≤ 8 display cells, no control chars. Absent ⇒ 🔹. Measured with `unicode-width`, so an ambiguous-width or VS16 glyph (e.g. `⚙️`) may render one cell off from the reserved column on a terminal that disagrees with the crate; the default 🔹 is VS16-free |
+
+**Every key above is single-instance.** Writing one twice in a service keeps the
+first occurrence and is a duplicate fault naming the property and both lines. That
+includes `env`: a second `env { … }` block neither merges with nor replaces the
+first, so extra bindings belong inside the one block. (A repeated binding *name*
+inside one block is its own fault.) The same rule covers the `agent` block's
+`timeout` and `worker`.
 
 The lifecycle trio `init` / `run` / `cleanup` each holds a step block (see
 [Workflow steps](#workflow-steps)). All are optional.

@@ -245,24 +245,25 @@ pub enum ConfigError {
         limit: usize,
     },
 
-    /// A single-instance block was declared twice in one definition: a second
-    /// `worker` in an agent or `trigger` in a service. A hard error rather than a
-    /// silent overwrite — duplicate configuration is far more likely a mistake
-    /// than an intent.
+    /// A single-instance core property was declared twice in one definition: any
+    /// service key written twice in a service, or any agent key twice in an agent
+    /// — a scalar (`work_dir "/srv"`) as much as a block (`env { … }`). A hard
+    /// error rather than a silent overwrite — duplicate configuration is far more
+    /// likely a mistake than an intent.
     #[error(
-        "duplicate {keyword} block in {owner} {name}: first at line {first_line}, \
+        "duplicate `{keyword}` in {owner} `{name}`: first at line {first_line}, \
          repeated at line {second_line}"
     )]
     DuplicateBlock {
-        /// The repeated block keyword (`worker` or `trigger`).
+        /// The repeated property keyword (`work_dir`, `env`, `worker`, …).
         keyword: String,
         /// The kind of definition it appeared in (`agent` or `service`).
         owner: String,
         /// Name of the owning definition.
         name: String,
-        /// Line of the first (kept) block.
+        /// Line of the first (kept) occurrence.
         first_line: usize,
-        /// Line of the repeated block.
+        /// Line of the repeat.
         second_line: usize,
     },
 
@@ -1367,7 +1368,7 @@ impl ConfigError {
                 first_line,
                 second_line,
             } => format!(
-                "`{owner}` `{name}` has two `{keyword}` blocks (first line {first_line}, \
+                "`{owner}` `{name}` sets `{keyword}` twice (first line {first_line}, \
                  repeat line {second_line})"
             ),
             ConfigError::DuplicateDefinition {
@@ -2574,6 +2575,49 @@ mod tests {
             bad_ns_hinted.fix_note(),
             "Did you mean `foo`? (No service is defined in namespace `far`)"
         );
+    }
+
+    /// `DuplicateBlock` now rides every repeated single-instance core property, so
+    /// its wording has to read for a **scalar** (`work_dir "/srv/媒体"`) as well as
+    /// for a **block** (`worker`) — the old "has two `work_dir` blocks" did not.
+    /// Both shapes are pinned here, `Display` and card body alike.
+    #[test]
+    fn duplicate_property_words_a_scalar_and_a_block_alike() {
+        let scalar = ConfigError::DuplicateBlock {
+            keyword: "work_dir".into(),
+            owner: "service".into(),
+            name: "媒体-ingest".into(),
+            first_line: 3,
+            second_line: 4,
+        };
+        assert_eq!(
+            scalar.to_string(),
+            "duplicate `work_dir` in service `媒体-ingest`: first at line 3, repeated at line 4"
+        );
+        assert_eq!(
+            scalar.card_message(),
+            "`service` `媒体-ingest` sets `work_dir` twice (first line 3, repeat line 4)"
+        );
+        assert_eq!(scalar.fix_note(), "Keep one");
+        assert_eq!(scalar.line(), Some(4));
+
+        let block = ConfigError::DuplicateBlock {
+            keyword: "worker".into(),
+            owner: "agent".into(),
+            name: "媒体-tagger".into(),
+            first_line: 12,
+            second_line: 19,
+        };
+        assert_eq!(
+            block.to_string(),
+            "duplicate `worker` in agent `媒体-tagger`: first at line 12, repeated at line 19"
+        );
+        assert_eq!(
+            block.card_message(),
+            "`agent` `媒体-tagger` sets `worker` twice (first line 12, repeat line 19)"
+        );
+        assert_eq!(block.fix_note(), "Keep one");
+        assert_eq!(block.line(), Some(19));
     }
 
     /// `InvalidStepProp`'s fix branches on the expected value kind so it never

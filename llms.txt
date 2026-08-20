@@ -546,8 +546,10 @@ service noop {
 | `instances`  | integer `1`–`10`, or `auto` | no | `1`                       |
 | `icon`       | string (interpolable) | no     | 🔹                            |
 
-A service with no `trigger`, or with no `run`, is rejected. A second `trigger` in
-one service is a duplicate fault.
+A service with no `trigger`, or with no `run`, is rejected. Every key above is
+single-instance: writing any of them twice in one service keeps the first and is a
+duplicate fault naming both lines — a second `env { … }` block does not merge with
+or replace the first, so extra bindings go inside the one block.
 
 **`work_dir` must be absolute if you write it at all.** Omitting the key inherits
 afkd's own working directory; writing a relative one — including `work_dir "."` —

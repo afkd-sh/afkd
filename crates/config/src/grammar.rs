@@ -26,10 +26,11 @@
 //! Each provider validates its own settings later (ADR-0006 §4/§6), so an unrecognized vendor key is a wiring-time configuration error, not
 //! a parse error.
 //!
-//! A repeated `worker` block in an agent or `trigger` block in a service is
-//! parse-recoverable (the grammar reads past the duplicate), so it too is
-//! recorded — as a [`DuplicateBlock`] — and rejected by [`crate::validate`]
-//! rather than silently overwriting the first.
+//! Every core property is **single-instance**: a repeated [`SERVICE_KEYS`] or
+//! [`AGENT_KEYS`] statement is parse-recoverable (the grammar reads past the
+//! duplicate), so it too is recorded — as a [`DuplicateBlock`] — and rejected by
+//! [`crate::validate`] rather than silently overwriting the first. The rule has one spelling, [`Parser::claim_key`], and it holds for a
+//! scalar (`work_dir "/srv"`) exactly as for a block (`env { … }`).
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -141,6 +142,12 @@ enum BagPos {
 /// *defines* a policy, `in_sandbox` (and now the service property, its sugar)
 /// *applies* it. The property is re-added at the **service level only**; `agent`/
 /// `run_agent`/`run_cmd` stay removed (ADR-0015 §3).
+///
+/// **Every key here is single-instance.** Writing one twice in a service keeps the
+/// first and records the repeat as a [`DuplicateBlock`] (see
+/// [`Parser::claim_key`]), so a second `env { … }` can never quietly delete the
+/// first block's bindings — the way to add bindings is more lines in the one
+/// block. A key added to this set gets that rule with it.
 pub(crate) const SERVICE_KEYS: &[&str] = &[
     "work_dir",
     "trigger",
@@ -167,7 +174,8 @@ pub(crate) const PASSWORD_NONE: &str = "none";
 /// `(key, word)` pair [`Parser::parse_settings_block_sentinel`] takes.
 pub(crate) const BIND_PASSWORD_SENTINEL: (&str, &str) = ("password", PASSWORD_NONE);
 /// Properties of an `agent` block. The agent level is a fixed-key core block; vendor settings nest inside its `worker` block, so any
-/// other key here is a recorded unknown property, not a setting.
+/// other key here is a recorded unknown property, not a setting. Both keys are
+/// single-instance, on the same rule as [`SERVICE_KEYS`].
 pub(crate) const AGENT_KEYS: &[&str] = &["timeout", "worker"];
 /// The override keys a `run_agent NAME { … }` block may carry (ADR-0007 §4.1/§6).
 /// `prompt`/`prompt_file` are the call-site prompt; `timeout` retunes the
@@ -280,13 +288,13 @@ pub(crate) struct MissingBlock {
     pub file: PathBuf,
 }
 
-/// A repeated single-instance block recorded by the grammar for
-/// [`crate::validate`] to reject: a second `worker` block in one agent or a
-/// second `trigger` block in one service. The agent's `worker` and the service's
-/// `trigger` each name a kind and nest that kind's settings, so the two share one
-/// shape — and one duplicate-detection record.
+/// A repeated single-instance core property recorded by the grammar for
+/// [`crate::validate`] to reject: any [`SERVICE_KEYS`] statement written twice in
+/// one service, or any [`AGENT_KEYS`] statement written twice in one agent. A
+/// scalar (`work_dir "/srv"`) and a block (`env { … }`) ride the same record —
+/// both name one property that the definition may set once.
 pub(crate) struct DuplicateBlock {
-    /// The repeated block keyword (`worker` or `trigger`).
+    /// The repeated property keyword (`work_dir`, `env`, `worker`, …).
     pub keyword: &'static str,
     /// The kind of definition it appeared in (`agent` or `service`).
     pub owner: &'static str,
@@ -767,7 +775,35 @@ impl<'t> Productions<'t> {
         skip_statement(&mut self.cur);
     }
 
-    /// Record a repeated single-instance block (`keyword`) in the `owner`
+    /// Claim a single-instance core property's one allowed occurrence, `saw`
+    /// holding the line the key was first written on.
+    ///
+    /// Returns `true` when this is the first occurrence — the caller then commits
+    /// its parsed value — and `false` on a repeat, which keeps the first value and
+    /// records a [`DuplicateBlock`] naming both lines for [`crate::validate`] to
+    /// reject. The one spelling of the rule behind every fixed-key property arm in
+    /// [`Self::parse_service_def`] and [`Self::parse_agent_def`].
+    fn claim_key(
+        &mut self,
+        saw: &mut Option<usize>,
+        keyword: &'static str,
+        owner: &'static str,
+        name: &str,
+        line: usize,
+    ) -> bool {
+        match *saw {
+            None => {
+                *saw = Some(line);
+                true
+            }
+            Some(first_line) => {
+                self.record_duplicate(keyword, owner, name, first_line, line);
+                false
+            }
+        }
+    }
+
+    /// Record a repeated single-instance property (`keyword`) in the `owner`
     /// definition `name`, keeping the first at `first_line` and reporting the
     /// repeat at `second_line`, for [`crate::validate`] to reject.
     fn record_duplicate(
@@ -1073,6 +1109,14 @@ impl<'t> Productions<'t> {
         })
     }
 
+    /// Parse a `service NAME { … }` body into a [`RawService`], every
+    /// [`SERVICE_KEYS`] entry lowered into a typed field.
+    ///
+    /// Each key is **single-instance**: the first occurrence wins and every repeat
+    /// is recorded through [`Self::claim_key`] as a [`DuplicateBlock`] for
+    /// `validate` to reject. A repeat's operand is still read and shape-checked
+    /// first — the tokens have to be consumed to keep parsing, and a statement whose
+    /// value never parsed reports the bad value rather than the duplicate.
     fn parse_service_def(&mut self, line: usize) -> Result<RawService, ConfigError> {
         let DefName { name, namespace } = expect_def_name(&mut self.cur, line)?;
         let open = expect_open_brace(&mut self.cur, line)?;
@@ -1095,27 +1139,35 @@ impl<'t> Productions<'t> {
         let mut stop_on_error = false;
         // ADR-0047: absent ⇒ `Fixed(1)`, a single service with no `+<i>` suffix.
         let mut instances = RawInstances::Fixed(1);
-        // ADR-0015 §2: the whole-service `sandbox NAME` sugar; absent ⇒ `None`. A
-        // second `sandbox` line is an unambiguous duplicate service key, recorded
-        // (like a repeated `trigger`) so `validate` rejects it as a `DuplicateBlock`.
+        // ADR-0015 §2: the whole-service `sandbox NAME` sugar; absent ⇒ `None`.
         let mut sandbox: Option<String> = None;
-        let mut saw_sandbox: Option<usize> = None;
         // The whole-service `queue NAME` lane; absent ⇒ `None`. Parsed exactly like
-        // `sandbox` above, plus the key's own line (`saw_queue` doubles as the
-        // presence flag and the `queue_line` stamp).
+        // `sandbox` above.
         let mut queue: Option<String> = None;
-        let mut saw_queue: Option<usize> = None;
         // The optional `icon STRING` — the service's `afkd top` icon; absent ⇒ `None`,
-        // which lowering defaults to 🔹. A second `icon` line is a duplicate service
-        // key, recorded like a repeated `sandbox`.
+        // which lowering defaults to 🔹.
         let mut icon: Option<String> = None;
-        let mut saw_icon: Option<usize> = None;
 
-        // Presence flags: `saw_work_dir` feeds `work_dir_line` (so `validate` can tell
-        // a declared `work_dir "."` from an absent key), and `saw_run` feeds the
-        // missing-`run` required-block check below.
+        // The claim flags: one per single-instance service key, each holding the line
+        // its key was first written on. `claim_key` reads them to keep the first
+        // occurrence and record every repeat as a `DuplicateBlock`; three carry a
+        // second duty besides — `saw_work_dir` feeds `work_dir_line` (so `validate`
+        // can tell a declared `work_dir "."` from an absent key), `saw_queue` feeds
+        // `queue_line`, and `saw_run` feeds the missing-`run` required-block check
+        // below. `trigger` keeps its own flag: it records against the parsed
+        // trigger's line, not the key's.
         let mut saw_work_dir: Option<usize> = None;
         let mut saw_run: Option<usize> = None;
+        let mut saw_init: Option<usize> = None;
+        let mut saw_cleanup: Option<usize> = None;
+        let mut saw_env: Option<usize> = None;
+        let mut saw_autostart: Option<usize> = None;
+        let mut saw_persist_runs: Option<usize> = None;
+        let mut saw_stop_on_error: Option<usize> = None;
+        let mut saw_sandbox: Option<usize> = None;
+        let mut saw_queue: Option<usize> = None;
+        let mut saw_instances: Option<usize> = None;
+        let mut saw_icon: Option<usize> = None;
 
         let mut first = true;
         loop {
@@ -1129,13 +1181,14 @@ impl<'t> Productions<'t> {
                     break;
                 }
                 TokKind::Word(w) => match w.as_str() {
-                    // The working location. A repeated `work_dir` takes the last
-                    // occurrence — the same posture as the other single-value keys
-                    // (`env`), no nested settings to lose.
+                    // The working location.
                     "work_dir" => {
                         self.cur.bump();
-                        root = PathBuf::from(read_value(&mut self.cur));
-                        saw_work_dir = Some(tok.line);
+                        let value = read_value(&mut self.cur);
+                        if self.claim_key(&mut saw_work_dir, "work_dir", "service", &name, tok.line)
+                        {
+                            root = PathBuf::from(value);
+                        }
                     }
                     "trigger" => {
                         self.cur.bump();
@@ -1168,34 +1221,46 @@ impl<'t> Productions<'t> {
                     // The lifecycle trio (ADR-0012 §2): each reads a trailing
                     // `{ body }` via `parse_steps`, the exact step-body grammar.
                     // The per-fire body is `run`; `init`/`cleanup` are once-per-lifetime.
-                    // Following the existing service single-block idiom (e.g. `env`),
-                    // a repeated block of the same spelling simply takes the last
-                    // occurrence — there is no nested settings to lose, so no
-                    // duplicate record is warranted.
+                    // A repeat's body is still parsed — so a malformed step inside it
+                    // surfaces its own fault — and then discarded by `claim_key`, which
+                    // keeps the first block and records the duplicate.
                     "run" => {
                         self.cur.bump();
                         let open = expect_open_brace(&mut self.cur, tok.line)?;
-                        on_trigger = self.parse_steps(open, &owner)?;
-                        saw_run = Some(tok.line);
+                        let steps = self.parse_steps(open, &owner)?;
+                        if self.claim_key(&mut saw_run, "run", "service", &name, tok.line) {
+                            on_trigger = steps;
+                        }
                     }
                     "init" => {
                         self.cur.bump();
                         let open = expect_open_brace(&mut self.cur, tok.line)?;
-                        init = self.parse_steps(open, &owner)?;
+                        let steps = self.parse_steps(open, &owner)?;
+                        if self.claim_key(&mut saw_init, "init", "service", &name, tok.line) {
+                            init = steps;
+                        }
                     }
                     "cleanup" => {
                         self.cur.bump();
                         let open = expect_open_brace(&mut self.cur, tok.line)?;
-                        cleanup = self.parse_steps(open, &owner)?;
+                        let steps = self.parse_steps(open, &owner)?;
+                        if self.claim_key(&mut saw_cleanup, "cleanup", "service", &name, tok.line) {
+                            cleanup = steps;
+                        }
                     }
                     // The service-level `env { … }` baseline (ADR-0023): a binding
                     // block (literals + `pass` passthroughs), not the vendor-blind
-                    // settings tree. Following the service single-block idiom, a
-                    // repeated block here simply takes the last occurrence.
+                    // settings tree. Single-instance like every other core property —
+                    // a second block would silently delete the first block's bindings,
+                    // so it is a duplicate fault; the way to add bindings is more lines
+                    // inside the one block.
                     "env" => {
                         self.cur.bump();
                         let open = expect_open_brace(&mut self.cur, tok.line)?;
-                        env = self.parse_env_bindings(open)?;
+                        let bindings = self.parse_env_bindings(open)?;
+                        if self.claim_key(&mut saw_env, "env", "service", &name, tok.line) {
+                            env = bindings;
+                        }
                     }
                     // ADR-0043: the boot-arming flag, a boolean read through the
                     // shared `parse_bool`. The value is read via `read_opt_value`, so
@@ -1207,7 +1272,17 @@ impl<'t> Productions<'t> {
                         self.cur.bump();
                         let raw = read_opt_value(&mut self.cur);
                         match raw.as_deref().and_then(crate::settings::parse_bool) {
-                            Some(b) => autostart = b,
+                            Some(b) => {
+                                if self.claim_key(
+                                    &mut saw_autostart,
+                                    "autostart",
+                                    "service",
+                                    &name,
+                                    tok.line,
+                                ) {
+                                    autostart = b;
+                                }
+                            }
                             None => {
                                 return Err(ConfigError::InvalidServiceProp {
                                     prop: "autostart",
@@ -1225,7 +1300,17 @@ impl<'t> Productions<'t> {
                         self.cur.bump();
                         let raw = read_opt_value(&mut self.cur);
                         match raw.as_deref().and_then(crate::settings::parse_bool) {
-                            Some(b) => persist_runs = b,
+                            Some(b) => {
+                                if self.claim_key(
+                                    &mut saw_persist_runs,
+                                    "persist_runs",
+                                    "service",
+                                    &name,
+                                    tok.line,
+                                ) {
+                                    persist_runs = b;
+                                }
+                            }
                             None => {
                                 return Err(ConfigError::InvalidServiceProp {
                                     prop: "persist_runs",
@@ -1243,7 +1328,17 @@ impl<'t> Productions<'t> {
                         self.cur.bump();
                         let raw = read_opt_value(&mut self.cur);
                         match raw.as_deref().and_then(crate::settings::parse_bool) {
-                            Some(b) => stop_on_error = b,
+                            Some(b) => {
+                                if self.claim_key(
+                                    &mut saw_stop_on_error,
+                                    "stop_on_error",
+                                    "service",
+                                    &name,
+                                    tok.line,
+                                ) {
+                                    stop_on_error = b;
+                                }
+                            }
                             None => {
                                 return Err(ConfigError::InvalidServiceProp {
                                     prop: "stop_on_error",
@@ -1257,9 +1352,7 @@ impl<'t> Productions<'t> {
                     // read through `read_opt_value`, so a bare or quoted value is
                     // accepted; only a truly-absent operand (newline/`;`/`}`/EOF)
                     // yields `None` and is rejected — a hard `InvalidServiceProp`,
-                    // matching the `autostart` scalar idiom. A second `sandbox` line
-                    // is recorded as a duplicate (like a repeated `trigger`), turned
-                    // into a `DuplicateBlock` by `validate`'s `reject_duplicate_blocks`.
+                    // matching the `autostart` scalar idiom.
                     "sandbox" => {
                         self.cur.bump();
                         let raw = read_opt_value(&mut self.cur);
@@ -1270,22 +1363,15 @@ impl<'t> Productions<'t> {
                                 line: tok.line,
                             });
                         };
-                        match saw_sandbox {
-                            None => {
-                                sandbox = Some(value);
-                                saw_sandbox = Some(tok.line);
-                            }
-                            Some(first_line) => self.record_duplicate(
-                                "sandbox", "service", &name, first_line, tok.line,
-                            ),
+                        if self.claim_key(&mut saw_sandbox, "sandbox", "service", &name, tok.line) {
+                            sandbox = Some(value);
                         }
                     }
                     // The whole-service `queue NAME` lane — a NAME read through
                     // `read_opt_value` exactly as the `sandbox` arm above reads its
-                    // operand, with the same absent-operand `InvalidServiceProp` and
-                    // the same second-line duplicate recording. The name is resolved
-                    // against the declared queues by `validate`, which stamps the
-                    // canonical qualified name back onto the lowered service.
+                    // operand, with the same absent-operand `InvalidServiceProp`. The
+                    // name is resolved against the declared queues by `validate`, which
+                    // stamps the canonical qualified name back onto the lowered service.
                     "queue" => {
                         self.cur.bump();
                         let raw = read_opt_value(&mut self.cur);
@@ -1296,22 +1382,15 @@ impl<'t> Productions<'t> {
                                 line: tok.line,
                             });
                         };
-                        match saw_queue {
-                            None => {
-                                queue = Some(value);
-                                saw_queue = Some(tok.line);
-                            }
-                            Some(first_line) => self
-                                .record_duplicate("queue", "service", &name, first_line, tok.line),
+                        if self.claim_key(&mut saw_queue, "queue", "service", &name, tok.line) {
+                            queue = Some(value);
                         }
                     }
                     // The whole-service `icon STRING` — a value read through
                     // `read_opt_value`, so a bare or quoted operand is accepted; only a
                     // truly-absent operand (newline/`;`/`}`/EOF) yields `None` and is
                     // rejected as a hard `InvalidServiceProp`, mirroring the `sandbox` arm
-                    // above. A second `icon` line is recorded as a duplicate, turned into
-                    // a `DuplicateBlock` by `validate`. The value's shape (width, control
-                    // chars) is `validate`'s job.
+                    // above. The value's shape (width, control chars) is `validate`'s job.
                     "icon" => {
                         self.cur.bump();
                         let raw = read_opt_value(&mut self.cur);
@@ -1322,13 +1401,8 @@ impl<'t> Productions<'t> {
                                 line: tok.line,
                             });
                         };
-                        match saw_icon {
-                            None => {
-                                icon = Some(value);
-                                saw_icon = Some(tok.line);
-                            }
-                            Some(first_line) => self
-                                .record_duplicate("icon", "service", &name, first_line, tok.line),
+                        if self.claim_key(&mut saw_icon, "icon", "service", &name, tok.line) {
+                            icon = Some(value);
                         }
                     }
                     // ADR-0047: the instance sizing — the word `auto`, or a whole
@@ -1343,10 +1417,10 @@ impl<'t> Productions<'t> {
                     "instances" => {
                         self.cur.bump();
                         let raw = read_opt_value(&mut self.cur);
-                        match raw.as_deref() {
-                            Some("auto") => instances = RawInstances::Auto,
+                        let parsed = match raw.as_deref() {
+                            Some("auto") => RawInstances::Auto,
                             other => match other.and_then(|v| v.parse::<usize>().ok()) {
-                                Some(n) => instances = RawInstances::Fixed(n),
+                                Some(n) => RawInstances::Fixed(n),
                                 None => {
                                     return Err(ConfigError::InvalidInstances {
                                         value: raw.unwrap_or_default(),
@@ -1354,6 +1428,15 @@ impl<'t> Productions<'t> {
                                     })
                                 }
                             },
+                        };
+                        if self.claim_key(
+                            &mut saw_instances,
+                            "instances",
+                            "service",
+                            &name,
+                            tok.line,
+                        ) {
+                            instances = parsed;
                         }
                     }
                     other => {
@@ -1542,6 +1625,10 @@ impl<'t> Productions<'t> {
         let mut skills: Vec<String> = Vec::new();
         let mut settings = SettingsTree::default();
         let mut worker_line: Option<usize> = None;
+        // The claim flag for the agent's one scalar property (see `claim_key`);
+        // `worker` keeps its own `worker_line`, which doubles as the missing-block
+        // flag below.
+        let mut saw_timeout: Option<usize> = None;
 
         let mut first = true;
         loop {
@@ -1560,10 +1647,13 @@ impl<'t> Productions<'t> {
                     self.cur.bump();
                     match key.as_str() {
                         "timeout" => {
-                            timeout = read_opt_value(&mut self.cur)
+                            let value = read_opt_value(&mut self.cur)
                                 .as_deref()
                                 .and_then(parse_duration)
                                 .unwrap_or(Duration::from_secs(3600));
+                            if self.claim_key(&mut saw_timeout, "timeout", "agent", &name, kline) {
+                                timeout = value;
+                            }
                         }
                         "worker" => {
                             let (kind, mut block) = self.parse_worker_block(kline)?;
@@ -3048,6 +3138,8 @@ mod tests {
     //! agent/trigger bodies are generic settings trees, so these tests use generic
     //! kinds and keys. Vendor-key validation lives in the provider crates.
 
+    use std::collections::BTreeSet;
+    use std::path::PathBuf;
     use std::time::Duration;
 
     use proptest::prelude::*;
@@ -3061,6 +3153,16 @@ mod tests {
             .loader(loader)
             .root("afkd.conf")
             .load()
+    }
+
+    /// The same file in **collecting** mode, for the tests that need every finding
+    /// rather than the first — the surface `afkd validate` drives.
+    fn load_collecting(src: &str) -> LoadOutcome {
+        let loader = MemoryLoader::new().with("afkd.conf", src);
+        ConfigLoader::builder()
+            .loader(loader)
+            .root("afkd.conf")
+            .load_collecting()
     }
 
     /// A `run_agent NAME` step carrying only a call-site `prompt` (no retuning).
@@ -5581,6 +5683,282 @@ service s {
             }
             other => panic!("expected DuplicateBlock, got {other:?}"),
         }
+    }
+
+    // --- every core property is single-instance ----------------------------------
+    //
+    // A repeated service/agent key used to keep the **last** occurrence in silence
+    // for nine of the thirteen service keys (and agent `timeout`), the exact
+    // opposite of the `trigger`/`sandbox`/`queue`/`icon` half, which faulted. The
+    // rule now has one spelling (`Parser::claim_key`) and holds for every key:
+    // first wins, every repeat is a `DuplicateBlock`.
+
+    /// The statement each service key is exercised with, paired with whatever
+    /// top-level declaration its operand resolves against. Realistic operands (an
+    /// absolute path, a wide-glyph icon, a non-empty step body) rather than
+    /// placeholders, so the table also stands in for the shapes the arms parse.
+    const SERVICE_KEY_CASES: &[(&str, &str, &str)] = &[
+        ("work_dir", "work_dir \"/srv/媒体\"", ""),
+        ("trigger", "trigger interval { every \"1h\" }", ""),
+        ("run", "run { run_cmd \"make ingest\" }", ""),
+        ("init", "init { run_cmd \"mkdir -p /srv/媒体\" }", ""),
+        ("cleanup", "cleanup { run_cmd \"make clean\" }", ""),
+        ("env", "env { MEDIA_ROOT \"/srv/媒体\" }", ""),
+        ("autostart", "autostart no", ""),
+        ("persist_runs", "persist_runs no", ""),
+        ("stop_on_error", "stop_on_error yes", ""),
+        (
+            "sandbox",
+            "sandbox tight",
+            "sandbox tight { read_write \"/srv/媒体\" }",
+        ),
+        ("queue", "queue heavy", "queue heavy"),
+        ("instances", "instances 4", ""),
+        ("icon", "icon \"🎬\"", ""),
+    ];
+
+    /// A service writing `stmt` twice, on lines 2 and 3, with whichever of
+    /// `trigger`/`run` the statement does not itself supply appended after them.
+    fn service_repeating(key: &str, stmt: &str, decls: &str) -> String {
+        let mut src = format!("service 媒体-ingest {{\n  {stmt}\n  {stmt}\n");
+        if key != "trigger" {
+            src.push_str("  trigger interval { every \"1h\" }\n");
+        }
+        if key != "run" {
+            src.push_str("  run { run_cmd \"true\" }\n");
+        }
+        src.push_str("}\n");
+        src.push_str(decls);
+        src.push('\n');
+        src
+    }
+
+    /// Every one of the thirteen service keys faults on its repeat, naming the
+    /// definition, the property, the line that first set it and the line that
+    /// repeated it. The set-equality guard makes a fourteenth key join the table.
+    #[test]
+    fn every_single_instance_service_key_faults_on_its_repeat() {
+        let covered: BTreeSet<&str> = SERVICE_KEY_CASES.iter().map(|(key, ..)| *key).collect();
+        assert_eq!(
+            covered,
+            super::SERVICE_KEYS.iter().copied().collect::<BTreeSet<_>>(),
+            "every service key is single-instance, so every one needs a case"
+        );
+        for (key, stmt, decls) in SERVICE_KEY_CASES {
+            let err = load(&service_repeating(key, stmt, decls)).unwrap_err();
+            match err {
+                ConfigError::DuplicateBlock {
+                    keyword,
+                    owner,
+                    name,
+                    first_line,
+                    second_line,
+                } => assert_eq!(
+                    (
+                        keyword.as_str(),
+                        owner.as_str(),
+                        name.as_str(),
+                        first_line,
+                        second_line
+                    ),
+                    (*key, "service", "媒体-ingest", 2, 3),
+                    "repeated `{key}`"
+                ),
+                other => panic!("expected DuplicateBlock for `{key}`, got {other:?}"),
+            }
+        }
+    }
+
+    /// Both agent keys fault on their repeat, on the same rule and with the same
+    /// drift guard — `timeout` used to take the last duration in silence.
+    #[test]
+    fn both_agent_keys_fault_on_their_repeat() {
+        let cases: &[(&str, &str)] = &[
+            ("timeout", "timeout 45m"),
+            ("worker", "worker claude { model \"claude-opus-5\" }"),
+        ];
+        let covered: BTreeSet<&str> = cases.iter().map(|(key, _)| *key).collect();
+        assert_eq!(
+            covered,
+            super::AGENT_KEYS.iter().copied().collect::<BTreeSet<_>>(),
+            "every agent key is single-instance, so every one needs a case"
+        );
+        for (key, stmt) in cases {
+            let mut src = format!("agent 媒体-tagger {{\n  {stmt}\n  {stmt}\n");
+            if *key != "worker" {
+                src.push_str("  worker claude { }\n");
+            }
+            src.push_str("}\n");
+            let err = load(&src).unwrap_err();
+            match err {
+                ConfigError::DuplicateBlock {
+                    keyword,
+                    owner,
+                    name,
+                    first_line,
+                    second_line,
+                } => assert_eq!(
+                    (
+                        keyword.as_str(),
+                        owner.as_str(),
+                        name.as_str(),
+                        first_line,
+                        second_line
+                    ),
+                    (*key, "agent", "媒体-tagger", 2, 3),
+                    "repeated `{key}`"
+                ),
+                other => panic!("expected DuplicateBlock for `{key}`, got {other:?}"),
+            }
+        }
+    }
+
+    /// The **first** occurrence is the one kept — which is what makes the
+    /// diagnostic's "first at line N" true — and every repeat is recorded against
+    /// it, so a key written three times yields two findings, not one.
+    #[test]
+    fn a_thrice_declared_property_keeps_the_first_and_records_each_repeat() {
+        let outcome = load_collecting(
+            "service 媒体-ingest {
+  work_dir \"/srv/first\"
+  work_dir \"/srv/second\"
+  work_dir \"/srv/third\"
+  trigger interval { every \"1h\" }
+  run { run_cmd \"true\" }
+}
+",
+        );
+        let lines: Vec<(usize, usize)> = outcome
+            .errors
+            .iter()
+            .filter_map(|f| match &f.error {
+                ConfigError::DuplicateBlock {
+                    keyword,
+                    first_line,
+                    second_line,
+                    ..
+                } if keyword == "work_dir" => Some((*first_line, *second_line)),
+                _ => None,
+            })
+            .collect();
+        // Both repeats point back at occurrence #1 — no dedupe, no chaining.
+        assert_eq!(lines, vec![(2, 3), (2, 4)]);
+        assert!(
+            outcome.config.is_none(),
+            "a duplicated property does not lower: {:?}",
+            outcome.errors
+        );
+    }
+
+    /// It is now a duplicate property fault; the sanctioned form is one block
+    /// with every binding in it.
+    #[test]
+    fn a_second_env_block_is_a_duplicate_not_a_silent_replacement() {
+        let err = load(
+            "service 媒体-ingest {
+  env { ALPHA \"1\" }
+  env { BETA \"2\" }
+  trigger interval { every \"1h\" }
+  run { run_cmd \"true\" }
+}
+",
+        )
+        .unwrap_err();
+        match err {
+            ConfigError::DuplicateBlock {
+                keyword,
+                first_line,
+                second_line,
+                ..
+            } => assert_eq!((keyword.as_str(), first_line, second_line), ("env", 2, 3)),
+            other => panic!("expected DuplicateBlock, got {other:?}"),
+        }
+        // The positive control: the same bindings written the sanctioned way load,
+        // in source order, values and all — a wide-glyph literal, a value carrying
+        // spaces, and an empty value.
+        let cfg = load(
+            "service 媒体-ingest {
+  env {
+    ALPHA \"1\"
+    MEDIA_LABEL \"媒体 ✓ ingest\"
+    EMPTY \"\"
+    BETA \"2\"
+  }
+  trigger interval { every \"1h\" }
+  run { run_cmd \"true\" }
+}
+",
+        )
+        .unwrap();
+        let bindings: Vec<(&str, &str)> = cfg.services[0]
+            .env
+            .iter()
+            .map(|b| (b.name.as_str(), b.value.as_str()))
+            .collect();
+        assert_eq!(
+            bindings,
+            vec![
+                ("ALPHA", "1"),
+                ("MEDIA_LABEL", "媒体 ✓ ingest"),
+                ("EMPTY", ""),
+                ("BETA", "2"),
+            ]
+        );
+    }
+
+    /// The no-regression half: a service declaring each of the thirteen keys
+    /// **once** lowers exactly as before — bare and quoted operands, an absolute
+    /// `work_dir`, non-empty lifecycle bodies, a resolved sandbox and queue.
+    #[test]
+    fn a_service_declaring_every_key_once_lowers_unchanged() {
+        let cfg = load(
+            "queue heavy
+sandbox tight { read_write \"/srv/媒体\" }
+service 媒体-ingest {
+  work_dir \"/srv/媒体\"
+  trigger interval { every \"1h\" }
+  init { run_cmd \"mkdir -p /srv/媒体\" }
+  run { run_cmd \"make ingest\" }
+  cleanup { run_cmd \"make clean\" }
+  env { MEDIA_ROOT \"/srv/媒体\" }
+  autostart no
+  persist_runs no
+  stop_on_error yes
+  sandbox tight
+  queue heavy
+  instances 2
+  icon \"🎬\"
+}
+",
+        )
+        .unwrap();
+        // `instances 2` mints copy 0 under the authored name plus a `+1` sibling; the
+        // authored copy carries the lowered fields.
+        let svc = &cfg.services[0];
+        assert_eq!(svc.name, "媒体-ingest");
+        assert_eq!(svc.root, PathBuf::from("/srv/媒体"));
+        assert_eq!(svc.init.len(), 1);
+        assert_eq!(svc.on_trigger.len(), 1);
+        assert_eq!(svc.cleanup.len(), 1);
+        assert_eq!(
+            svc.env
+                .iter()
+                .map(|b| (b.name.as_str(), b.value.as_str()))
+                .collect::<Vec<_>>(),
+            // The authored binding, plus the pair `instances` expansion injects.
+            vec![
+                ("MEDIA_ROOT", "/srv/媒体"),
+                ("AFKD_INSTANCE", "0"),
+                ("AFKD_INSTANCE_COUNT", "2"),
+            ]
+        );
+        assert!(!svc.autostart);
+        assert!(!svc.persist_runs);
+        assert!(svc.stop_on_error);
+        assert_eq!(svc.sandbox.as_deref(), Some("tight"));
+        assert_eq!(svc.queue.as_deref(), Some("heavy"));
+        assert_eq!(svc.icon, "🎬");
+        assert_eq!(cfg.services.len(), 2, "instances 2 mints one sibling");
     }
 
     // --- structural parse faults (one per oracle category) ---------------------
