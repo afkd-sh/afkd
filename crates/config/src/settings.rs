@@ -285,22 +285,29 @@ impl SettingsTree {
         }
     }
 
-    /// The list value of a setting. A genuine [`SettingsValue::List`] is returned
-    /// as-is; a lone [`SettingsValue::Scalar`] is treated as a one-element list;
-    /// anything else (absent, or a value-less flag/block-only entry) yields an
+    /// The list value of a setting: **every** occurrence of `key`, concatenated in
+    /// source order. A list key may therefore be written on several lines —
+    /// `read_write "/a"` then `read_write "/b"` reads exactly as
+    /// `read_write "/a" "/b"` — for every block that carries one.
+    ///
+    /// A genuine [`SettingsValue::List`] contributes its items; a lone
+    /// [`SettingsValue::Scalar`] contributes itself; anything else (a value-less
+    /// flag/block-only entry) contributes nothing, and an absent key yields an
     /// empty list.
+    ///
+    /// The scalar accessors stay **first-wins** ([`Self::find`]): a repeated
+    /// single-valued key still reads its first occurrence.
     pub fn list(&self, key: &str) -> Vec<String> {
-        match self.find(key) {
-            Some(SettingsEntry {
-                value: Some(SettingsValue::List(items)),
-                ..
-            }) => items.clone(),
-            Some(SettingsEntry {
-                value: Some(SettingsValue::Scalar(s)),
-                ..
-            }) => vec![s.clone()],
-            _ => Vec::new(),
+        let mut out = Vec::new();
+        for entry in self.entries.iter().filter(|e| e.key == key) {
+            match &entry.value {
+                Some(SettingsValue::List(items)) => out.extend(items.iter().cloned()),
+                Some(SettingsValue::Scalar(s)) => out.push(s.clone()),
+                // A value-less flag / block-only entry contributes nothing.
+                None => {}
+            }
         }
+        out
     }
 
     /// The nested block of a setting, if the key carries one. Returned regardless
@@ -416,7 +423,7 @@ impl SettingsTree {
         }
     }
 
-    /// Remove the entry named `key` and return its [list](Self::list) value,
+    /// Remove every entry named `key` and return their [list](Self::list) value,
     /// leaving the rest of the tree intact.
     ///
     /// This is how the grammar **promotes a generic list key out of the opaque
@@ -426,18 +433,14 @@ impl SettingsTree {
     /// vendor settings tree no longer carries it (ADR-0017 §3). A scalar value is
     /// read as a one-element list and a value-less / block-only entry as empty,
     /// matching [`list`](Self::list); an absent key yields an empty list and
-    /// changes nothing. Only the **first** entry of that key is removed (duplicate
-    /// keys are not a shape the uniform grammar produces for a list setting).
+    /// changes nothing. Written on **several lines**, every occurrence is removed
+    /// and their values concatenate in source order — so the promotion leaves no
+    /// leftover entry behind for a provider's `reject_unknown` to misreport as an
+    /// unknown setting.
     pub fn take_list(&mut self, key: &str) -> Vec<String> {
-        let Some(pos) = self.entries.iter().position(|e| e.key == key) else {
-            return Vec::new();
-        };
-        let removed = self.entries.remove(pos);
-        match removed.value {
-            Some(SettingsValue::List(items)) => items,
-            Some(SettingsValue::Scalar(s)) => vec![s],
-            _ => Vec::new(),
-        }
+        let out = self.list(key);
+        self.entries.retain(|e| e.key != key);
+        out
     }
 }
 
@@ -464,10 +467,14 @@ pub(crate) fn parse_bool(s: &str) -> Option<bool> {
 /// The merge is **key-wise**, in `base`'s source order with any override-only
 /// keys appended in `over`'s order:
 ///
-/// - A key present in `over` **replaces** `base`'s entry for scalars, lists, and
-///   flags — and **lists replace, they do not append** (`worker { skills b }`
-///   over `skills a b` yields just `[b]`; a future union form would be an
-///   explicit operator, never the default).
+/// - A key present in `over` **replaces** `base`'s entries for that key — for
+///   scalars, lists, and flags — and **lists replace, they do not append**
+///   (`worker { skills b }` over `skills a b` yields just `[b]`; a future union
+///   form would be an explicit operator, never the default). The rule is stated
+///   per **key**, not per entry: all of `over`'s occurrences of the key are
+///   emitted at the position of `base`'s first one, so an override written on
+///   several lines folds through [`SettingsTree::list`] just as it would in a
+///   definition, and `base`'s other occurrences of that key are dropped.
 /// - A key whose entry carries a **block in both** trees is merged
 ///   **recursively**, so a deep override touches only the inner keys it names.
 ///   When only one side carries a block (or the value-vs-block shapes differ),
@@ -482,12 +489,23 @@ pub(crate) fn parse_bool(s: &str) -> Option<bool> {
 /// effective variant wants to report (ADR-0007 §5.1).
 pub(crate) fn deep_merge(base: &SettingsTree, over: &SettingsTree) -> SettingsTree {
     let mut entries: Vec<SettingsEntry> = Vec::with_capacity(base.entries.len());
-    // Carry every base entry, merging in the override's entry of the same key.
-    for base_entry in &base.entries {
-        match over.find(&base_entry.key) {
-            None => entries.push(base_entry.clone()),
-            Some(over_entry) => entries.push(merge_entry(base_entry, over_entry)),
+    // Carry every base entry, merging in the override's entries of the same key.
+    for (i, base_entry) in base.entries.iter().enumerate() {
+        let mut over_hits = over.entries.iter().filter(|e| e.key == base_entry.key);
+        let Some(over_first) = over_hits.next() else {
+            entries.push(base_entry.clone());
+            continue;
+        };
+        // The override replaces the key wholesale, so only base's FIRST occurrence
+        // gets a merged slot — a later base occurrence of an overridden key is
+        // dropped, never merged a second time.
+        if base.entries[..i].iter().any(|e| e.key == base_entry.key) {
+            continue;
         }
+        entries.push(merge_entry(base_entry, over_first));
+        // The override's own further lines are carried as written, so a multi-line
+        // override folds in `list` exactly as it would in a definition.
+        entries.extend(over_hits.cloned());
     }
     // Append override-only keys (those base never had), in the override's order.
     for over_entry in &over.entries {
@@ -872,6 +890,116 @@ mod tests {
         assert_eq!(empty.len(), 1);
     }
 
+    #[test]
+    fn list_folds_every_occurrence_in_source_order() {
+        // A list key written on several lines reads as the concatenation of those
+        // lines: `read_write "/a"` then `read_write "/b"` is `read_write "/a" "/b"`.
+        // A value-less occurrence contributes nothing, and the fold keeps source
+        // order across the List / Scalar spellings alike.
+        let t = SettingsTree::from_entries(vec![
+            SettingsEntry {
+                key: "read_write".into(),
+                line: 3,
+                value: Some(SettingsValue::List(vec![
+                    "/srv/données".into(),
+                    "/srv/데이터".into(),
+                ])),
+                block: None,
+            },
+            SettingsEntry {
+                key: "network".into(),
+                line: 4,
+                value: Some(SettingsValue::Scalar("none".into())),
+                block: None,
+            },
+            SettingsEntry {
+                key: "read_write".into(),
+                line: 5,
+                value: Some(SettingsValue::Scalar("@{run:scratch_dir}".into())),
+                block: None,
+            },
+            // A value-less line of the same key: present, but contributes nothing.
+            SettingsEntry {
+                key: "read_write".into(),
+                line: 6,
+                value: None,
+                block: None,
+            },
+            SettingsEntry {
+                key: "read_write".into(),
+                line: 7,
+                value: Some(SettingsValue::List(vec![
+                    "/var/lib/very/long/path/with spaces/and-dashes".into(),
+                ])),
+                block: None,
+            },
+        ]);
+        assert_eq!(
+            t.list("read_write"),
+            vec![
+                "/srv/données".to_string(),
+                "/srv/데이터".to_string(),
+                "@{run:scratch_dir}".to_string(),
+                "/var/lib/very/long/path/with spaces/and-dashes".to_string(),
+            ]
+        );
+        // An absent key is still empty, and a key with a single occurrence reads
+        // exactly as it always did — no repeat, no change.
+        assert!(t.list("read_only").is_empty());
+        assert_eq!(t.list("network"), vec!["none".to_string()]);
+        // The scalar side of a folded key stays first-wins.
+        assert_eq!(t.line_of("read_write"), 3);
+    }
+
+    #[test]
+    fn take_list_drains_every_occurrence() {
+        // The promotion out of the opaque settings takes *every* line of the key,
+        // so nothing is left behind for a provider's `reject_unknown` to misreport
+        // as an unknown setting. The surrounding entries keep their order and lines.
+        let mut t = SettingsTree::from_entries(vec![
+            SettingsEntry {
+                key: "model".into(),
+                line: 2,
+                value: Some(SettingsValue::Scalar("opus".into())),
+                block: None,
+            },
+            SettingsEntry {
+                key: "skills".into(),
+                line: 3,
+                value: Some(SettingsValue::List(vec![
+                    "code/review".into(),
+                    "git/commit".into(),
+                ])),
+                block: None,
+            },
+            SettingsEntry {
+                key: "allowed_tools".into(),
+                line: 4,
+                value: Some(SettingsValue::Scalar("Bash(git *)".into())),
+                block: None,
+            },
+            SettingsEntry {
+                key: "skills".into(),
+                line: 5,
+                value: Some(SettingsValue::Scalar("docs/adr".into())),
+                block: None,
+            },
+        ]);
+        assert_eq!(
+            t.take_list("skills"),
+            vec!["code/review", "git/commit", "docs/adr"]
+        );
+        // No occurrence survives the drain.
+        assert!(t.list("skills").is_empty());
+        assert!(!t.has("skills"));
+        let rest: Vec<(&str, usize)> = t
+            .entries()
+            .iter()
+            .map(|e| (e.key.as_str(), e.line))
+            .collect();
+        assert_eq!(rest, vec![("model", 2), ("allowed_tools", 4)]);
+    }
+
     // --- deep_merge (ADR-0007 §5) ------------------------------------------
 
     /// Build an entry carrying a scalar value.
@@ -977,6 +1105,63 @@ mod tests {
     }
 
     #[test]
+    fn an_override_replaces_a_duplicated_base_key_once() {
+        // The replace rule is per KEY, not per entry: an override that names a key
+        // the definition wrote on two lines replaces both with its own single line
+        // — the override's value must not be cloned once per base occurrence.
+        let base = SettingsTree::from_entries(vec![
+            list("allowed_tools", &["Bash(git *)"]),
+            list("skills", &["code/review"]),
+            list("allowed_tools", &["Read"]),
+            list("skills", &["docs/adr"]),
+        ]);
+        let over = SettingsTree::from_entries(vec![SettingsEntry {
+            key: "allowed_tools".into(),
+            line: 42,
+            value: Some(SettingsValue::List(vec!["Edit(src/**)".into()])),
+            block: None,
+        }]);
+        let merged = deep_merge(&base, &over);
+        assert_eq!(
+            merged.list("allowed_tools"),
+            vec!["Edit(src/**)".to_string()]
+        );
+        // A key the override never mentions keeps both of its base lines and folds.
+        assert_eq!(
+            merged.list("skills"),
+            vec!["code/review".to_string(), "docs/adr".to_string()]
+        );
+        // The merged entry still carries the override's line.
+        assert_eq!(merged.line_of("allowed_tools"), 42);
+    }
+
+    #[test]
+    fn an_override_written_on_several_lines_folds_over_a_base_key() {
+        let over = SettingsTree::from_entries(vec![
+            list("allowed_tools", &["Bash(git *)"]),
+            scalar("model", "opus"),
+            list("allowed_tools", &["Edit(src/**)", "Read"]),
+        ]);
+        let expected = vec![
+            "Bash(git *)".to_string(),
+            "Edit(src/**)".to_string(),
+            "Read".to_string(),
+        ];
+        let with_base = deep_merge(
+            &SettingsTree::from_entries(vec![list("allowed_tools", &["WebFetch"])]),
+            &over,
+        );
+        assert_eq!(with_base.list("allowed_tools"), expected);
+        // …and the same override text reads the same way when the definition never
+        // declared the key, so the reading does not depend on the base's shape.
+        let without_base = deep_merge(
+            &SettingsTree::from_entries(vec![scalar("model", "opus")]),
+            &over,
+        );
+        assert_eq!(without_base.list("allowed_tools"), expected);
+    }
+
+    #[test]
     fn deep_merge_with_empty_override_is_the_definition() {
         let base = SettingsTree::from_entries(vec![scalar("model", "opus")]);
         let merged = deep_merge(&base, &SettingsTree::default());
@@ -986,9 +1171,11 @@ mod tests {
     #[test]
     fn duplicate_keys_read_find_first() {
         // G76 (read half): the tree preserves *both* entries of a duplicated key
-        // (nothing is collapsed), and every value accessor is find-first — the
+        // (nothing is collapsed), and every *scalar* accessor is find-first — the
         // FIRST occurrence wins. This is the read counterpart to the grammar
-        // recording a duplicate bool prop rather than rejecting it.
+        // recording a duplicate bool prop rather than rejecting it. The *list*
+        // accessors are the exception: they fold every occurrence, since a list key
+        // may legally be written on several lines.
         let t = SettingsTree::from_entries(vec![
             SettingsEntry {
                 key: "force".into(),
@@ -1011,6 +1198,17 @@ mod tests {
             1,
             "line_of reports the first occurrence"
         );
+        // …while the list accessors fold both occurrences, in source order.
+        assert_eq!(
+            t.list("force"),
+            vec!["true".to_string(), "false".to_string()]
+        );
+        let mut drained = t;
+        assert_eq!(
+            drained.take_list("force"),
+            vec!["true".to_string(), "false".to_string()]
+        );
+        assert!(drained.is_empty(), "take_list drains every occurrence");
     }
 
     #[test]

@@ -342,6 +342,36 @@ mod tests {
         assert_eq!(cfg.disallowed_tools, vec!["Bash(rm *)", "WebFetch"]);
     }
 
+    /// A tool-permission list written on **several lines** folds into one
+    /// permission set, in source order — the same rule as a trigger's `paths` or a
+    /// sandbox's `read_write`, since every generic list key reads through the one
+    /// shared accessor. No warning, no unknown-setting fault for the repeat.
+    #[test]
+    fn a_repeated_tool_list_folds_into_one_permission_set() {
+        let agent = agent_with(vec![
+            list("allowed_tools", &["Bash(git *)", "Read"], 8),
+            scalar("model", "opus"),
+            list("allowed_tools", &["Edit(src/**)", "Bash(cargo test *)"], 10),
+            scalar("disallowed_tools", "Bash(rm *)"),
+            list("disallowed_tools", &["WebFetch", "WebSearch"], 12),
+        ]);
+        let (cfg, warnings) = validate(&agent).expect("valid");
+        assert_eq!(
+            cfg.allowed_tools,
+            vec!["Bash(git *)", "Read", "Edit(src/**)", "Bash(cargo test *)"]
+        );
+        assert_eq!(
+            cfg.disallowed_tools,
+            vec!["Bash(rm *)", "WebFetch", "WebSearch"]
+        );
+        // A key written once in the same block is untouched by the fold.
+        assert!(cfg.tools.is_empty());
+        assert!(
+            warnings.is_empty(),
+            "a repeated list key is silent: {warnings:?}"
+        );
+    }
+
     #[test]
     fn reads_the_session_key_as_a_scalar() {
         // A `session "<key>"` scalar reads to `Some(<key>)` verbatim (its

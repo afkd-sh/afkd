@@ -1946,8 +1946,9 @@ fn walk_for_widening(
 }
 
 /// Summarize one sandbox definition's policy tree into a [`PolicySummary`], reading
-/// the same axes `afkd-sandbox`'s `LevelPolicy::validate` does (the FIRST entry per
-/// key, via `opt_scalar`/`list`), so the lint sees exactly what the meet will.
+/// the same axes `afkd-sandbox`'s `LevelPolicy::validate` does, through the same
+/// `opt_scalar`/`list` accessors — so the lint sees exactly what the meet will,
+/// including every line of a path list written on several lines.
 fn summarize_policy(sb: &Sandbox) -> PolicySummary {
     let network = sb
         .policy

@@ -1432,6 +1432,26 @@ mod tests {
         assert_eq!(err.key, "between");
     }
 
+    /// `between` is a **window**, not a sequence, so the fold turns a repeated line
+    /// from today's silence (the second one vanished) into the existing
+    /// wrong-cardinality fault, reported at the key's first occurrence. The
+    /// sibling cardinality card will catch the repeat earlier and by name; until
+    /// then the operator at least learns.
+    #[test]
+    fn a_repeated_window_folds_into_a_cardinality_fault() {
+        let mut morning = list("between", &["09:00", "13:00"]);
+        morning.line = 12;
+        let mut evening = list("between", &["19:00", "23:00"]);
+        evening.line = 13;
+        let err = hourly_config(&tree(vec![scalar("at", ":15"), morning, evening])).unwrap_err();
+        assert_eq!(err.key, "between");
+        assert_eq!(
+            err.problem,
+            "`between` expects two `HH:MM` times (start and end)"
+        );
+        assert_eq!(err.line, 12, "reported at the key's first occurrence");
+    }
+
     #[test]
     fn hourly_rejects_an_unknown_key() {
         let err =
@@ -1556,6 +1576,40 @@ mod tests {
         assert_eq!(cfg.debounce, std::time::Duration::from_millis(1500));
         let cfg = fswatch_config(&tree(vec![scalar("paths", "content")])).expect("valid");
         assert_eq!(cfg.debounce, WatchConfig::DEFAULT_DEBOUNCE);
+    }
+
+    /// A list key written on **several lines** inside one block reads as the
+    /// concatenation of those lines, in source order — the non-sandbox shape
+    /// where a second watched root could be parsed, kept in the tree, and then never
+    /// watched.
+    #[test]
+    fn a_watch_folds_paths_and_globs_written_on_several_lines() {
+        let cfg = fswatch_config(&tree(vec![
+            list("paths", &["/srv/données/content", "/srv/데이터"]),
+            list("glob", &["**/*.md"]),
+            scalar("paths", "/var/lib/acme/a very long asset root/assets"),
+            list("events", &["create", "modify"]),
+            list("glob", &["**/*.scss", "**/*.träge"]),
+            scalar("debounce", "200ms"),
+        ]))
+        .expect("valid watch");
+        assert_eq!(
+            cfg.paths,
+            vec![
+                "/srv/données/content",
+                "/srv/데이터",
+                "/var/lib/acme/a very long asset root/assets",
+            ]
+        );
+        assert_eq!(cfg.glob, vec!["**/*.md", "**/*.scss", "**/*.träge"]);
+        // The repeated lines are not unknown keys, and the block's other settings
+        // read exactly as they do without a repeat.
+        assert_eq!(
+            cfg.events,
+            vec![EventKindToken::Create, EventKindToken::Modify]
+        );
+        assert_eq!(cfg.debounce, std::time::Duration::from_millis(200));
+        assert!(cfg.ignore.is_empty());
     }
 
     #[test]

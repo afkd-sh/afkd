@@ -1123,6 +1123,54 @@ mod tests {
         assert_eq!(merged.scalar("effort").unwrap(), "high");
     }
 
+    /// A call site may write a list key on several lines too: `effective_settings`
+    /// carries **every** one of the override's occurrences, in source order, so the
+    /// vendor reading `list("allowed_tools")` downstream sees both rules. The
+    /// definition's own atoms are still replaced wholesale (ADR-0007 §5), and the
+    /// reading does not depend on whether the definition declared the key at all.
+    #[test]
+    fn effective_settings_folds_a_multi_line_override() {
+        let over = AgentOverride {
+            worker: tree(vec![
+                SettingsEntry {
+                    key: "allowed_tools".into(),
+                    line: 12,
+                    value: Some(SettingsValue::List(vec![
+                        "Bash(git *)".into(),
+                        "Read".into(),
+                    ])),
+                    block: None,
+                },
+                scalar_entry("model", "opus"),
+                SettingsEntry {
+                    key: "allowed_tools".into(),
+                    line: 14,
+                    value: Some(SettingsValue::Scalar("Edit(src/**)".into())),
+                    block: None,
+                },
+            ]),
+            ..Default::default()
+        };
+        let expected = vec![
+            "Bash(git *)".to_string(),
+            "Read".to_string(),
+            "Edit(src/**)".to_string(),
+        ];
+        let declared = tree(vec![
+            scalar_entry("allowed_tools", "WebFetch"),
+            scalar_entry("effort", "high"),
+        ]);
+        let merged = over.effective_settings(&declared);
+        assert_eq!(merged.list("allowed_tools"), expected);
+        assert_eq!(merged.scalar("effort").unwrap(), "high");
+        // …and the same override over a definition that never named the key.
+        let undeclared = tree(vec![scalar_entry("effort", "high")]);
+        assert_eq!(
+            over.effective_settings(&undeclared).list("allowed_tools"),
+            expected
+        );
+    }
+
     /// `effective_timeout` is the override's when present, else the definition's.
     #[test]
     fn effective_timeout_prefers_the_override_then_falls_back() {

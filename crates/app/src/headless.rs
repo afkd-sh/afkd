@@ -2084,6 +2084,16 @@ mod tests {
         // schedule.
         assert_eq!(label_of(r#"daily { at "09:00" "17:00" }"#), "Daily ×2");
         assert_eq!(label_of(r#"hourly { at ":00" ":30" }"#), "Hourly ×2");
+        // …and `at` written on two LINES is the same schedule as the one-line form,
+        // since a list key folds in source order — so the count is 2, not the 1 the
+        // dropped second line used to leave behind.
+        assert_eq!(
+            label_of(
+                r#"daily { at "09:00"
+                          at "17:00" }"#
+            ),
+            "Daily ×2"
+        );
         assert_eq!(
             label_of(r#"monthly { day "first-mon"; at "09:15" "13:15" "17:15" }"#),
             "Monthly ×3"

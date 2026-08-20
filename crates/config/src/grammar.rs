@@ -5302,6 +5302,45 @@ mod tests {
     }
 
     #[test]
+    fn a_repeated_skills_line_promotes_every_entry() {
+        // A list key may be written on several lines, so the promotion into the
+        // typed core field takes them all — and leaves nothing behind for the
+        // vendor's `reject_unknown` to misreport as an unknown `skills` setting.
+        let cfg = load(
+            r#"agent a { worker test-worker { model opus
+                                              skills "code/review"
+                                              skills "git/commit" "docs/adr" } }"#,
+        )
+        .unwrap();
+        let agent = &cfg.agents[0];
+        assert_eq!(agent.skills, vec!["code/review", "git/commit", "docs/adr"]);
+        assert!(agent.settings.list("skills").is_empty());
+        assert!(!agent.settings.has("skills"), "no occurrence survives");
+        assert_eq!(agent.settings.scalar("model").unwrap(), "opus");
+
+        // The same at the call site, where `skills` promotes into the typed
+        // override field: both lines land there, and the opaque override tree that
+        // deep-merges onto the definition carries no `skills` at all.
+        let cfg = load(
+            r#"agent a { worker test-worker { skills "code/review" } }
+               workflow w { run_agent a { worker { skills "x/one"
+                                                   skills "y/two" } } }"#,
+        )
+        .unwrap();
+        let Step::RunAgent { over, .. } = &cfg.workflows[0].steps[0] else {
+            panic!(
+                "expected a run_agent step, got {:?}",
+                cfg.workflows[0].steps[0]
+            );
+        };
+        assert_eq!(
+            over.skills.as_deref(),
+            Some(["x/one".to_string(), "y/two".to_string()].as_slice())
+        );
+        assert!(!over.worker.has("skills"));
+    }
+
+    #[test]
     fn value_and_block_coexist_without_a_fold() {
         // `move_to "Done" { at top }` keeps its scalar value AND its block as
         // separate parts — the old `to` fold is gone (ADR-0007 §2.3).

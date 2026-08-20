@@ -1015,11 +1015,11 @@ fn doctor_confines_a_sandbox_that_names_the_run_scratch_dir() {
     // exited 3. It now composes against a stand-in context (ADR-0014 §7), so the backend
     // is asked the real question.
     //
-    // The fixture names the deferred path where it is actually READ (a repeated directive
-    // in a block keeps only the first occurrence): the one-line list form on the sole
-    // `read_write` line, plus a composite `@{run:scratch_dir}/plugins` carve-out. A
-    // second, literal-only sandbox rides along so the row wording is proven for BOTH
-    // shapes through the real renderer, on namespaced names like a real config's.
+    // The fixture uses the one-line list form on the sole `read_write` line, plus a
+    // composite `@{run:scratch_dir}/plugins` carve-out. A second, literal-only sandbox
+    // rides along so the row wording is proven for BOTH shapes through the real
+    // renderer, on namespaced names like a real config's. (The two-line spelling of
+    // the same grant is covered by `doctor_confines_the_shipped_example_sandboxes`.)
     let home = TempDir::new().expect("tempdir");
     let conf = config_dir_in(home.path()).join("afkd.conf");
     std::fs::create_dir_all(conf.parent().expect("has parent")).expect("mk the config dir");
@@ -1128,6 +1128,63 @@ fn doctor_confines_a_sandbox_that_names_the_run_scratch_dir() {
         assert!(
             row("ops::scratch").contains("no confinement backend"),
             "{combined}"
+        );
+    }
+}
+
+/// The three shipped examples whose `sandbox repo-only` writes `read_write` on two
+/// lines — a literal tree, then the per-run scratch dir. The same set the in-src
+/// `every_two_line_sandbox_example_grants_both_lines` asserts the composition for,
+/// so both halves of the criterion cover the same files.
+const TWO_LINE_SANDBOX_EXAMPLES: [&str; 3] = [
+    "afkd.conf",
+    "gallery/06-sandbox.conf",
+    "gallery/24-constants.conf",
+];
+
+#[test]
+fn doctor_confines_the_shipped_example_sandboxes() {
+    // Their scratch line used to be inert; now that a list key folds, all three
+    // compose a real `@{run:scratch_dir}` grant — and `doctor` must still report
+    // them confinable, against the stand-in run context (ADR-0014 §7).
+    //
+    // The ROW is the assertion, never the exit code: `examples/afkd.conf` exits 3 on
+    // unrelated checks (a `codex` not on PATH, unbundled skills). Nor is the spacing
+    // matched — the check-name column is padded to the longest name in *that* config.
+    let examples = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples");
+    for file in TWO_LINE_SANDBOX_EXAMPLES {
+        let home = empty_home();
+        // A pinned, empty `TMPDIR`: the stand-in scratch dir is derived from it.
+        let tmp = TempDir::new().expect("tempdir for TMPDIR");
+        let output = cmd_with_home(&home)
+            .env("TMPDIR", tmp.path())
+            .arg("doctor")
+            .arg(format!("{examples}/{file}"))
+            .output()
+            .expect("run doctor");
+        let combined = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let row = combined
+            .lines()
+            .find(|l| l.contains("sandbox") && l.contains("repo-only"))
+            .unwrap_or_else(|| panic!("{file}: a row for repo-only: {combined}"))
+            .to_string();
+        if common::bwrap_available() {
+            assert!(
+                row.ends_with("→ confinable on this host (run paths checked against a stand-in)"),
+                "{file}: the folded scratch grant still composes and confines: {row}"
+            );
+        } else {
+            // No confinement backend here: fail-closed, exactly as the sibling
+            // `doctor_confines_a_sandbox_that_names_the_run_scratch_dir` asserts.
+            assert!(row.contains("no confinement backend"), "{file}: {combined}");
+        }
+        assert!(
+            !combined.contains("could not be composed"),
+            "{file}: the deferred path must compose against the stand-in: {combined}"
         );
     }
 }
@@ -1365,6 +1422,35 @@ fn validate_is_silent_for_a_bundled_skill_name() {
         .code(0)
         .stdout(predicate::str::contains(": valid"))
         .stderr(predicate::str::contains("⚠").not());
+}
+
+#[test]
+fn validate_accepts_a_worker_that_repeats_skills() {
+    // The operator-visible half of the `take_list` drain: `skills` written on two
+    // lines used to promote only the first, leaving the second entry in the vendor
+    // tree — where claude's `reject_unknown` faulted it as an *unknown* setting, at
+    // the second line, for a legal repeat. Both bundled names now promote, so the
+    // config is valid and silent.
+    cmd_with_home(&home_with_config(
+        r#"agent bot {
+             worker claude {
+               model opus
+               skills "trello"
+               skills "gitea"
+             }
+           }
+           service s {
+             work_dir "/tmp"
+             trigger interval { every 1h }
+             run { run_agent bot { prompt "x" } }
+           }"#,
+    ))
+    .arg("validate")
+    .assert()
+    .code(0)
+    .stdout(predicate::str::contains(": valid"))
+    .stderr(predicate::str::contains("unknown setting `skills`").not())
+    .stderr(predicate::str::contains("⚠").not());
 }
 
 #[test]

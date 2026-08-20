@@ -3027,6 +3027,35 @@ mod tests {
         assert_eq!(config.keymap, afkd_config::Keymap::default());
     }
 
+    /// The three shipped examples that write `read_write` on **two lines** — a
+    /// literal tree, then the per-run scratch dir — behave as their inline comments
+    /// say: both lines reach the policy, in source order. The first atom is the
+    /// **const-resolved** value (the const pass rewrites `@{REPO}`/`@{ROOT}` at
+    /// load) while `@{run:scratch_dir}` stays a literal ref for the composer to
+    /// late-bind (ADR-0011 §4.3). Table-driven, so a fourth example with the shape
+    /// is one line.
+    #[test]
+    fn every_two_line_sandbox_example_grants_both_lines() {
+        for (file, first) in [
+            ("afkd.conf", "/home/user/Projects/acme"),
+            ("gallery/06-sandbox.conf", "/path/to/repo"),
+            ("gallery/24-constants.conf", "/home/user/Projects/acme"),
+        ] {
+            let path = format!("{EXAMPLES_ROOT}/{file}");
+            let config = load(&path).unwrap_or_else(|e| panic!("{file} parses: {e:?}"));
+            let sandbox = config
+                .sandboxes
+                .iter()
+                .find(|sb| sb.name == "repo-only")
+                .unwrap_or_else(|| panic!("{file} defines `sandbox repo-only`"));
+            assert_eq!(
+                sandbox.policy.list("read_write"),
+                vec![first.to_string(), "@{run:scratch_dir}".to_string()],
+                "{file}: both read_write lines reach the policy, in source order",
+            );
+        }
+    }
+
     #[test]
     fn default_config_template_parses_and_validates() {
         // The embedded `assets/default-config.conf` is the commented template

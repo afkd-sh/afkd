@@ -25,6 +25,14 @@ construction**: the config layer names no model, tool, or backend and reads no
 secret. The body of a `trigger`, `worker`, or `sandbox` block is a generic
 settings tree that the matching provider validates and interprets later.
 
+A **list-valued key may be written on several lines inside one block**, and the
+lines fold in source order — `read_write "/a"` then `read_write "/b"` reads exactly
+as `read_write "/a" "/b"`. That holds for every list key in the DSL (`paths`,
+`glob`, `events`, `at`, `days`, `tools`, `skills`, `read_only`/`read_write`, …), so
+a long list can be split one-per-line with a comment on each. A key that takes a
+**single** value (`network`, `model`, `debounce`) is not a list: written twice, the
+first occurrence wins.
+
 > **Verify before you depend on it.** `afkd validate <conf>` loads and
 > constructs the config offline; `afkd doctor <conf>` adds a host-readiness
 > probe. Use them to catch typos — unknown keys are rejected with a

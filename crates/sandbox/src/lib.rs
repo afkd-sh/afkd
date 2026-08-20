@@ -437,8 +437,11 @@ fn find_scalar<'t>(
 
 /// Read a path-list key (`read_only`/`read_write`) as a list of string paths
 /// (ADR-0011 §4.2). A lone scalar reads as a one-element list; an absent key as an
-/// empty list. A present-but-value-less entry (a bare flag / block-only) is a
-/// non-string-path fault (§6).
+/// empty list; a key written on **several lines** as the concatenation of those
+/// lines, in source order (`SettingsTree::list`). A present-but-value-less entry (a
+/// bare flag / block-only) is a non-string-path fault (§6) — reported at the key's
+/// first occurrence, and only when **no** occurrence of the key carries a usable
+/// value, since a value-less line beside a valued one simply contributes nothing.
 fn string_list(tree: &SettingsTree, key: &str) -> Result<Vec<String>, PolicyError> {
     match tree.entries().iter().find(|e| e.key == key) {
         None => Ok(Vec::new()),
@@ -844,6 +847,128 @@ mod tests {
             context_only(&[("scratch_dir", "/runs/svc/STAMP")]),
         );
         assert_eq!(rp.fs, vec![fs_entry("/repo", FsMode::ReadWrite)]);
+    }
+
+    #[test]
+    fn a_level_folds_read_write_declared_on_several_lines() {
+        // A level's fs declarations are gathered **in source order** across every
+        // line of the key (ADR-0011 §4.2), so the two-line shape the shipped
+        // examples use — a literal tree plus the per-run scratch dir — grants both.
+        // Order between the lines is immaterial to the resulting map, but the
+        // presence of the second line is not: dropping it (config C) composes a
+        // strictly smaller grant.
+        let ctx = || context_only(&[("scratch_dir", "/home/u/.local/state/afkd/runs/build/STAMP")]);
+        let literal = "/srv/déploiement/acme repo";
+        let scratch_bound = fs_entry(
+            "/home/u/.local/state/afkd/runs/build/STAMP",
+            FsMode::ReadWrite,
+        );
+
+        // A — the literal first, the scratch dir on the following line.
+        let a = compose_with_dirs(
+            vec![attach(vec![
+                ("network", scalar("none"), 1),
+                ("read_write", scalar(literal), 2),
+                ("read_write", scalar("@{run:scratch_dir}"), 3),
+            ])],
+            ctx(),
+        );
+        // B — the same two lines, written the other way round.
+        let b = compose_with_dirs(
+            vec![attach(vec![
+                ("network", scalar("none"), 1),
+                ("read_write", scalar("@{run:scratch_dir}"), 2),
+                ("read_write", scalar(literal), 3),
+            ])],
+            ctx(),
+        );
+        // C — the literal alone, the scratch line never written.
+        let c = compose_with_dirs(
+            vec![attach(vec![
+                ("network", scalar("none"), 1),
+                ("read_write", scalar(literal), 2),
+            ])],
+            ctx(),
+        );
+
+        assert_eq!(a.fs, b.fs, "both lines are read whichever comes first");
+        assert!(
+            a.fs.contains(&fs_entry(literal, FsMode::ReadWrite)),
+            "{:?}",
+            a.fs
+        );
+        assert!(a.fs.contains(&scratch_bound), "{:?}", a.fs);
+        // A and C are no longer indistinguishable: C grants strictly less.
+        assert_ne!(a.fs, c.fs);
+        assert!(!c.fs.contains(&scratch_bound), "{:?}", c.fs);
+        assert!(c.fs.contains(&fs_entry(literal, FsMode::ReadWrite)));
+
+        // The same fold for `read_only`, and for a mixed pair of both keys — both
+        // lists reach `resolve_level_fs` whole, as its doc comment always assumed.
+        let mixed = compose_with_dirs(
+            vec![attach(vec![
+                ("read_only", scalar("/usr"), 1),
+                ("read_write", list(&[literal, "/var/tmp/acme"]), 2),
+                ("read_only", list(&["/etc/ssl", "/nix/store"]), 3),
+                ("read_write", scalar("@{run:scratch_dir}"), 4),
+            ])],
+            ctx(),
+        );
+        for expected in [
+            fs_entry("/usr", FsMode::ReadOnly),
+            fs_entry("/etc/ssl", FsMode::ReadOnly),
+            fs_entry("/nix/store", FsMode::ReadOnly),
+            fs_entry(literal, FsMode::ReadWrite),
+            fs_entry("/var/tmp/acme", FsMode::ReadWrite),
+            scratch_bound.clone(),
+        ] {
+            assert!(
+                mixed.fs.contains(&expected),
+                "{expected:?} in {:?}",
+                mixed.fs
+            );
+        }
+    }
+
+    #[test]
+    fn a_path_key_faults_only_when_no_occurrence_carries_a_value() {
+        // `string_list`'s "expects one or more path values" arm reads the *folded*
+        // list: a value-less line beside a valued one contributes nothing and is
+        // absorbed, while a key whose every occurrence is value-less still faults,
+        // reported at its first occurrence.
+        let value_less = |line: usize| SettingsEntry {
+            key: "read_write".into(),
+            line,
+            value: None,
+            block: None,
+        };
+        let rescued = compose_ok(vec![SandboxPolicy::new(SettingsTree::from_entries(vec![
+            value_less(2),
+            SettingsEntry {
+                key: "read_write".into(),
+                line: 3,
+                value: Some(scalar("/srv/déploiement")),
+                block: None,
+            },
+        ]))]);
+        assert!(rescued
+            .fs
+            .contains(&fs_entry("/srv/déploiement", FsMode::ReadWrite)));
+
+        let err = compose(
+            &SandboxStack(vec![SandboxPolicy::new(SettingsTree::from_entries(vec![
+                value_less(2),
+                value_less(3),
+            ]))]),
+            &SpawnDirs::default(),
+        )
+        .expect_err("no occurrence carries a usable value");
+        assert!(
+            err.message().contains("one or more path values"),
+            "{}",
+            err.message()
+        );
+        assert_eq!(err.line(), 2, "reported at the key's first occurrence");
     }
 
     // --- the declaration-side "did this name a run path" query ---------------
