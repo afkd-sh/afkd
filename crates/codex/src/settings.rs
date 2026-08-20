@@ -27,6 +27,12 @@ pub(crate) const EFFORTS: [&str; 5] = ["minimal", "low", "medium", "high", "xhig
 /// "did you mean …?" hint via [`SettingsTree::reject_unknown`].
 const ALLOWED_KEYS: &[&str] = &["effort", "model", "session"];
 
+/// The subset of [`ALLOWED_KEYS`] a `worker codex { … }` block may write **more than
+/// once**: **none**. All three keys are single-valued, so a repeat is a fault rather
+/// than a silently-dropped second line. Declared rather than inlined at the call site —
+/// like [`DURATION_KEYS`], "repeats nothing" is a thing a provider *says*.
+const REPEATABLE_KEYS: &[&str] = &[];
+
 /// The subset of [`ALLOWED_KEYS`] this worker reads as a **duration** (ADR-0028
 /// amendment): **none**. An agent's `timeout` is a typed core field, never carried in
 /// the opaque settings tree, and no codex flag afkd emits takes a duration. Declared
@@ -78,7 +84,7 @@ pub struct CodexAgentConfig {
 /// name with no recognition list at all.
 pub fn validate(agent: &Agent) -> Result<CodexAgentConfig, SettingsError> {
     let s = &agent.settings;
-    s.reject_unknown(ALLOWED_KEYS)?;
+    s.reject_unknown(ALLOWED_KEYS, REPEATABLE_KEYS)?;
     Ok(CodexAgentConfig {
         // The model passes through verbatim — the CLI accepts an open set, and afkd
         // keeps no codex model catalog (see the field doc).

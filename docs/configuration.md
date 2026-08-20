@@ -30,8 +30,16 @@ lines fold in source order — `read_write "/a"` then `read_write "/b"` reads ex
 as `read_write "/a" "/b"`. That holds for every list key in the DSL (`paths`,
 `glob`, `events`, `at`, `days`, `tools`, `skills`, `read_only`/`read_write`, …), so
 a long list can be split one-per-line with a comment on each. A key that takes a
-**single** value (`network`, `model`, `debounce`) is not a list: written twice, the
-first occurrence wins.
+**single** value (`network`, `model`, `debounce`, `every`, `between`) is not a
+list: written twice it is a **load error** naming the key, the repeated line, and
+the line that already set it — never a silently-kept first occurrence. So the one
+rule about cardinality reads both ways: a list key may be split across lines, and a
+single-valued key must appear at most once.
+
+The exception is a forge lifecycle body (`on_claim`/`on_done`/`on_fail`/
+`on_needs_input`), which is a **sequence of actions** rather than a set of
+settings: every key there may repeat, so two `label_add` lines add two labels and
+two `comment` lines post two comments, in source order.
 
 > **Verify before you depend on it.** `afkd validate <conf>` loads and
 > constructs the config offline; `afkd doctor <conf>` adds a host-readiness

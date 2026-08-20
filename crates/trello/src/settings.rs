@@ -212,6 +212,12 @@ const ALLOWED_KEYS: &[&str] = &[
     "on_fail",
 ];
 
+/// The subset of [`ALLOWED_KEYS`] a `trigger trello { … }` block may write **more than
+/// once**: the two filter lists it reads as sequences. Every other key is single-valued
+/// — one board, one credential, one poll interval, one `on_done` — so a repeat is a
+/// fault rather than a silently-dropped second line.
+const REPEATABLE_KEYS: &[&str] = &["without_label", "discuss_with"];
+
 /// The subset of [`ALLOWED_KEYS`] this provider reads as a **duration** (ADR-0028
 /// amendment): the reload compares those by value rather than by spelling, so
 /// `poll_interval "60s"` and `poll_interval "1m"` are the same trigger. Every other key
@@ -231,6 +237,13 @@ const LIFECYCLE_KEYS: &[&str] = &[
     "comment",
 ];
 
+/// Every lifecycle key may be written **more than once**: an `on_*` body is a
+/// *sequence* of actions, one per entry, so two `add_label` lines add two labels and
+/// two `comment` lines post two comments (the folded one-line form is rejected by
+/// `label_name`). A const alias of [`LIFECYCLE_KEYS`], so the fact stays true when a
+/// new action joins the vocabulary.
+const LIFECYCLE_REPEATABLE_KEYS: &[&str] = LIFECYCLE_KEYS;
+
 /// This provider's full settings vocabulary — the sorted union of the trigger's
 /// [`ALLOWED_KEYS`] and the `on_*` block's [`LIFECYCLE_KEYS`]. The one queryable
 /// surface tooling needs to prove the grammar highlights every Trello key (the VS
@@ -244,7 +257,7 @@ pub fn settings_keys() -> Vec<&'static str> {
 
 /// Validate `settings` into a [`BoardConfig`], or report the first bad setting.
 pub fn board_config(settings: &SettingsTree) -> Result<BoardConfig, SettingsError> {
-    settings.reject_unknown(ALLOWED_KEYS)?;
+    settings.reject_unknown(ALLOWED_KEYS, REPEATABLE_KEYS)?;
     let board_address = settings.opt_scalar("board").unwrap_or_default().to_string();
     let board_id = derive_board_id(&board_address);
     let cfg = BoardConfig {
@@ -320,7 +333,7 @@ fn parse_actions(
     let Some(tree) = block else {
         return Ok(Vec::new());
     };
-    tree.reject_unknown(LIFECYCLE_KEYS)?;
+    tree.reject_unknown(LIFECYCLE_KEYS, LIFECYCLE_REPEATABLE_KEYS)?;
     let mut actions = Vec::with_capacity(tree.entries().len());
     for entry in tree.entries() {
         let action = match entry.key.as_str() {
@@ -735,6 +748,69 @@ mod tests {
         assert_eq!(err.key, "add_label");
         assert_eq!(err.line, 9);
         assert!(err.problem.contains("label name"), "{}", err.problem);
+    }
+
+    /// Every lifecycle key is a **sequence** element, so an `on_done` body may
+    /// repeat one: two `add_label` lines add two labels and two `comment` lines post
+    /// two comments, in source order. The folded one-line form is not an option —
+    /// `label_name` rejects it — so repeating the line is the only spelling there is.
+    #[test]
+    fn on_done_performs_two_add_labels_in_source_order() {
+        let cfg = board_config(&SettingsTree::from_entries(
+            [
+                creds(),
+                vec![block(
+                    "on_done",
+                    vec![
+                        scalar("add_label", "shipped"),
+                        scalar("add_label", "reviewed ✅"),
+                        scalar("comment", "landed by @{run:name}"),
+                        scalar("comment", "see the run log"),
+                        flag("mark_complete"),
+                    ],
+                )],
+            ]
+            .concat(),
+        ))
+        .expect("a repeated lifecycle action is legal");
+        assert_eq!(
+            cfg.on_done,
+            vec![
+                LifecycleAction::AddLabel {
+                    name: "shipped".into(),
+                },
+                LifecycleAction::AddLabel {
+                    name: "reviewed ✅".into(),
+                },
+                LifecycleAction::Comment("landed by @{run:name}".into()),
+                LifecycleAction::Comment("see the run log".into()),
+                LifecycleAction::MarkComplete,
+            ]
+        );
+    }
+
+    /// The trigger block's own cardinality: `board` is single-valued, so a second
+    /// `board` line is a load error naming the key and both lines — not a trigger
+    /// that silently polls the first board.
+    #[test]
+    fn a_repeated_board_is_rejected() {
+        let mut first = scalar("board", "https://trello.com/b/BID/backlog");
+        first.line = 4;
+        let mut second = scalar("board", "https://trello.com/b/OTHER/inbox");
+        second.line = 8;
+        let err = board_config(&SettingsTree::from_entries(vec![
+            first,
+            scalar("api_key", "k"),
+            scalar("token", "t"),
+            second,
+        ]))
+        .expect_err("a repeated board is a load error");
+        assert_eq!(err.key, "board");
+        assert_eq!(err.line, 8, "the repeat's line — the one to delete");
+        assert_eq!(
+            err.problem,
+            "setting `board` is set more than once (line 4 already set it); keep one"
+        );
     }
 
     #[test]

@@ -82,6 +82,12 @@ const ALLOWED_KEYS: &[&str] = &[
     "session",
 ];
 
+/// The subset of [`ALLOWED_KEYS`] a `worker claude { … }` block may write **more than
+/// once**: the three tool-permission lists (ADR-0013), which the block reads as
+/// sequences and which therefore concatenate in source order. `model`/`effort`/
+/// `permission_mode`/`session` are single-valued, so a second line of one is a fault.
+const REPEATABLE_KEYS: &[&str] = &["tools", "allowed_tools", "disallowed_tools"];
+
 /// The subset of [`ALLOWED_KEYS`] this worker reads as a **duration** (ADR-0028
 /// amendment): **none**. An agent's `timeout` is a typed core field, never carried in the
 /// opaque settings tree, and no Claude flag takes a duration. Declared rather than omitted —
@@ -154,7 +160,7 @@ pub struct ClaudeAgentConfig {
 /// wiring seam stamps it (`ConfigWarning::with_source_file`).
 pub fn validate(agent: &Agent) -> Result<(ClaudeAgentConfig, Vec<ConfigWarning>), SettingsError> {
     let s = &agent.settings;
-    s.reject_unknown(ALLOWED_KEYS)?;
+    s.reject_unknown(ALLOWED_KEYS, REPEATABLE_KEYS)?;
     let mut warnings = Vec::new();
     // `model` passes through verbatim (unchanged); recognition is *additive* — an
     // unknown value forwards as-is and only pushes a nudge, never short-circuits.
@@ -369,6 +375,33 @@ mod tests {
         assert!(
             warnings.is_empty(),
             "a repeated list key is silent: {warnings:?}"
+        );
+    }
+
+    /// The other side of the same rule: `model` is single-valued and therefore not
+    /// in [`REPEATABLE_KEYS`], so a second `model` line is a load error naming the
+    /// key, the line to delete, and the line that already set it — rather than an
+    /// agent that silently runs the first model. Written among the tool lists that
+    /// legally repeat, so the fault has to be found by cardinality, not by position.
+    #[test]
+    fn a_repeated_model_is_rejected() {
+        let mut first = scalar("model", "opus");
+        first.line = 8;
+        let mut second = scalar("model", "sonnet");
+        second.line = 11;
+        let err = validate(&agent_with(vec![
+            list("allowed_tools", &["Bash(git *)", "Read"], 7),
+            first,
+            list("allowed_tools", &["Edit(src/**)"], 9),
+            scalar("effort", "high"),
+            second,
+        ]))
+        .expect_err("a repeated model is a load error");
+        assert_eq!(err.key, "model");
+        assert_eq!(err.line, 11, "the repeat's line — the one to delete");
+        assert_eq!(
+            err.problem,
+            "setting `model` is set more than once (line 8 already set it); keep one"
         );
     }
 

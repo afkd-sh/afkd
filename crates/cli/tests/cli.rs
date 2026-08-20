@@ -1454,6 +1454,37 @@ fn validate_accepts_a_worker_that_repeats_skills() {
 }
 
 #[test]
+fn validate_rejects_a_setting_set_twice() {
+    // The operator-visible half of the cardinality rule, through the WHOLE binary:
+    // `model opus` then `model sonnet` used to load clean and silently run opus.
+    // It is now a hard fault reported in the same `path:line` shape as an unknown
+    // setting — the line to delete (4), naming the line that already set it (3).
+    // The `skills` repeat above stays valid: that key IS declared repeatable.
+    cmd_with_home(&home_with_config(
+        "agent bot {\n\
+         \x20 worker claude {\n\
+         \x20   model opus\n\
+         \x20   model sonnet\n\
+         \x20   allowed_tools \"Bash(git *)\"\n\
+         \x20 }\n\
+         }\n\
+         service s {\n\
+         \x20 work_dir \"/tmp\"\n\
+         \x20 trigger interval { every 1h }\n\
+         \x20 run { run_agent bot { prompt \"x\" } }\n\
+         }\n",
+    ))
+    .arg("validate")
+    .assert()
+    .failure()
+    .stderr(predicate::str::contains("model"))
+    .stderr(predicate::str::contains(
+        "is set more than once (line 3 already set it); keep one",
+    ))
+    .stderr(predicate::str::contains("afkd.conf:4"));
+}
+
+#[test]
 fn doctor_fails_an_unresolvable_skill() {
     // The `doctor` half of the pair, end-to-end: the same typo is a HARD failure here
     // — statting the machine is precisely doctor's job — rendered as its own named

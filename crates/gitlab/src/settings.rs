@@ -114,6 +114,15 @@ const ALLOWED_MR_KEYS: &[&str] = &[
     "on_fail",
 ];
 
+/// The subset of [`ALLOWED_ISSUE_KEYS`] an issue trigger's block may write **more than
+/// once**: **none**. Every key is single-valued — one repo, one token, one `on_done` —
+/// so a repeat is a fault rather than a silently-dropped second line.
+const REPEATABLE_ISSUE_KEYS: &[&str] = &[];
+
+/// The subset of [`ALLOWED_MR_KEYS`] an MR-review trigger's block may write **more than
+/// once**: **none**. The MR trigger reads no key as a sequence.
+const REPEATABLE_MR_KEYS: &[&str] = &[];
+
 /// The subset of both key sets this provider reads as a **duration** (ADR-0028 amendment):
 /// the reload compares those by value rather than by spelling, so `poll_interval "60s"` and
 /// `poll_interval "1m"` are the same trigger. Every other key stays an opaque scalar whose
@@ -129,6 +138,13 @@ const LIFECYCLE_KEYS: &[&str] = &[
     "close",
     "comment",
 ];
+
+/// Every lifecycle key may be written **more than once**: an `on_*` body is a
+/// *sequence* of actions, one per entry, so two `label_add` lines add two labels and
+/// two `comment` lines post two comments (the folded one-line form is rejected by
+/// `label_name`). A const alias of [`LIFECYCLE_KEYS`], so the fact stays true when a
+/// new action joins the vocabulary.
+const LIFECYCLE_REPEATABLE_KEYS: &[&str] = LIFECYCLE_KEYS;
 
 /// This provider's full settings vocabulary — the sorted union of the issue and
 /// MR-review key sets and the `on_*` block's [`LIFECYCLE_KEYS`]. The one queryable
@@ -149,7 +165,7 @@ pub fn settings_keys() -> Vec<&'static str> {
 /// Validate `settings` into a [`GitlabConfig`] for the **issue** trigger, or report
 /// the first bad setting. Allows `source_label`; rejects `author_me`.
 pub fn issue_config(settings: &SettingsTree) -> Result<GitlabConfig, SettingsError> {
-    settings.reject_unknown(ALLOWED_ISSUE_KEYS)?;
+    settings.reject_unknown(ALLOWED_ISSUE_KEYS, REPEATABLE_ISSUE_KEYS)?;
     let mut cfg = shared_config(settings)?;
     cfg.source_label = settings
         .opt_scalar("source_label")
@@ -162,7 +178,7 @@ pub fn issue_config(settings: &SettingsTree) -> Result<GitlabConfig, SettingsErr
 /// report the first bad setting. Allows the `author_me` flag; rejects
 /// `source_label`.
 pub fn mr_review_config(settings: &SettingsTree) -> Result<GitlabConfig, SettingsError> {
-    settings.reject_unknown(ALLOWED_MR_KEYS)?;
+    settings.reject_unknown(ALLOWED_MR_KEYS, REPEATABLE_MR_KEYS)?;
     let mut cfg = shared_config(settings)?;
     cfg.author_me = settings.has("author_me");
     Ok(cfg)
@@ -239,7 +255,7 @@ fn parse_actions(
     let Some(tree) = block else {
         return Ok(Vec::new());
     };
-    tree.reject_unknown(LIFECYCLE_KEYS)?;
+    tree.reject_unknown(LIFECYCLE_KEYS, LIFECYCLE_REPEATABLE_KEYS)?;
     let mut actions = Vec::with_capacity(tree.entries().len());
     for entry in tree.entries() {
         let action = match entry.key.as_str() {

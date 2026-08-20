@@ -27,13 +27,29 @@ use crate::suggest;
 /// rejected with a "did you mean …?" hint (ADR-0004 §3 strictness).
 pub(crate) const DAILY_KEYS: &[&str] = &["at", "days", "timezone", "catch_up"];
 
+/// The `daily` keys that may be written more than once: the two lists it reads as
+/// sequences. `timezone`/`catch_up` are single-valued, so a repeat is a fault.
+pub(crate) const DAILY_REPEATABLE_KEYS: &[&str] = &["at", "days"];
+
 /// The settings keys an `hourly` trigger recognizes (ADR-0016 §3).
 pub(crate) const HOURLY_KEYS: &[&str] = &["at", "between", "days", "timezone", "catch_up"];
+
+/// The `hourly` keys that may be written more than once — **not** `between`.
+/// `between` is read through `list` like `at`/`days`, but it is a two-bound *window*,
+/// not a sequence: [`parse_between`] accepts exactly two `"HH:MM"` bounds, so a second
+/// `between` line can never compose a legal window. Declaring it single-instance earns
+/// the repeat the "set more than once" diagnostic naming both lines, instead of
+/// `parse_between`'s complaint about four times.
+pub(crate) const HOURLY_REPEATABLE_KEYS: &[&str] = &["at", "days"];
 
 /// The settings keys a `monthly` trigger recognizes (ADR-0048); mirrors `daily`
 /// with the weekday `days` swapped for a day-of-month `day` list, whose vocabulary
 /// ADR-0054 widened with `<ordinal>-<weekday>` tokens.
 pub(crate) const MONTHLY_KEYS: &[&str] = &["day", "at", "timezone", "catch_up"];
+
+/// The `monthly` keys that may be written more than once: the day-of-month and
+/// time-of-day lists, mirroring [`DAILY_REPEATABLE_KEYS`].
+pub(crate) const MONTHLY_REPEATABLE_KEYS: &[&str] = &["at", "day"];
 
 /// The settings keys an `interval` trigger recognizes: the `every` gap and the
 /// `catch_up` boolean the four **time** kinds share.
@@ -46,20 +62,38 @@ pub(crate) const MONTHLY_KEYS: &[&str] = &["day", "at", "timezone", "catch_up"];
 /// did-you-mean hint, like every other kind.
 pub(crate) const INTERVAL_KEYS: &[&str] = &["every", "catch_up"];
 
+/// The `interval` keys that may be written more than once: **none**. Both keys are
+/// single-valued, so `every 1h; every 5m` is a fault rather than an hourly service
+/// that silently ignored the second line.
+pub(crate) const INTERVAL_REPEATABLE_KEYS: &[&str] = &[];
+
 /// The settings keys a `fswatch` trigger recognizes (ADR-0016 §3). Note there is **no
 /// `recursive` key** — depth is the `glob`'s job (`*.md` vs `**/*.md`).
 pub(crate) const FSWATCH_KEYS: &[&str] = &["paths", "events", "glob", "ignore", "debounce"];
+
+/// The `fswatch` keys that may be written more than once: the four lists it reads as
+/// sequences. `debounce` is a single window, so a repeat is a fault.
+pub(crate) const FSWATCH_REPEATABLE_KEYS: &[&str] = &["paths", "events", "glob", "ignore"];
 
 /// The settings keys a `none` trigger recognizes: **none**. A `none` service has no
 /// native trigger source — it fires only on the operator's `t` key, so it carries no
 /// schedule and no settings; an empty block is valid and any key inside is rejected.
 pub(crate) const NONE_KEYS: &[&str] = &[];
 
+/// The `none` keys that may be written more than once: vacuously **none**, since it
+/// recognizes no key at all. Declared rather than inlined so every kind states its
+/// cardinality beside its vocabulary.
+pub(crate) const NONE_REPEATABLE_KEYS: &[&str] = &[];
+
 /// The settings keys a `webhook` trigger recognizes (ADR-0055): the secret `id` (the
 /// capability-URL path segment that both routes and authenticates the request) and the
 /// optional `listen` address the shared server binds. There is **no `token`/`secret`
 /// key** — the `id` *is* the secret; afkd generates nothing.
 pub(crate) const WEBHOOK_KEYS: &[&str] = &["id", "listen"];
+
+/// The `webhook` keys that may be written more than once: **none**. One secret `id`,
+/// one bind address — a second line of either is a fault, not an override.
+pub(crate) const WEBHOOK_REPEATABLE_KEYS: &[&str] = &[];
 
 /// The `interval` trigger's duration-typed keys, declared for the
 /// [`SettingsSchema`](crate::SettingsSchema) seam (ADR-0028 amendment). `interval` has no
@@ -282,7 +316,7 @@ impl WatchConfig {
 /// (default `500ms`). **Hermetic**: no path is touched — the absent-root check lives
 /// at arm time (ADR-0016 §9), not in this load-time validate.
 pub fn fswatch_config(settings: &SettingsTree) -> Result<WatchConfig, SettingsError> {
-    settings.reject_unknown(FSWATCH_KEYS)?;
+    settings.reject_unknown(FSWATCH_KEYS, FSWATCH_REPEATABLE_KEYS)?;
     let paths = settings.list("paths");
     require_non_empty(&paths, "paths", settings.block_line())?;
     // Presence, not shape: `opt_scalar` reads a list- or block-shaped `debounce` as
@@ -309,7 +343,7 @@ pub fn fswatch_config(settings: &SettingsTree) -> Result<WatchConfig, SettingsEr
 /// keeps the strictness uniform with the other kinds. With zero valid keys there is no
 /// candidate to suggest, so the rejection carries no "did you mean?" hint.
 pub fn none_config(settings: &SettingsTree) -> Result<(), SettingsError> {
-    settings.reject_unknown(NONE_KEYS)
+    settings.reject_unknown(NONE_KEYS, NONE_REPEATABLE_KEYS)
 }
 
 /// Validate an `interval` trigger's settings: purely the reject-unknown seam, since its
@@ -318,7 +352,7 @@ pub fn none_config(settings: &SettingsTree) -> Result<(), SettingsError> {
 /// with the other kinds (ADR-0069: the old silent-ignore leniency is removed, not aliased),
 /// so a misspelled `evry`/`catch_upp` is a load error with a "did you mean …?" hint.
 pub fn interval_config(settings: &SettingsTree) -> Result<(), SettingsError> {
-    settings.reject_unknown(INTERVAL_KEYS)
+    settings.reject_unknown(INTERVAL_KEYS, INTERVAL_REPEATABLE_KEYS)
 }
 
 /// A validated `webhook` trigger configuration (ADR-0055): a service fires when an
@@ -368,7 +402,7 @@ impl WebhookConfig {
 /// it still works — it earns the app factory's weak-id warning. **Hermetic**: no socket
 /// is touched (the bind and its default live in the system adapter).
 pub fn webhook_config(settings: &SettingsTree) -> Result<WebhookConfig, SettingsError> {
-    settings.reject_unknown(WEBHOOK_KEYS)?;
+    settings.reject_unknown(WEBHOOK_KEYS, WEBHOOK_REPEATABLE_KEYS)?;
     let id = settings
         .scalar("id")
         .map_err(|_| {
@@ -434,7 +468,7 @@ fn parse_events(settings: &SettingsTree) -> Result<Vec<EventKindToken>, Settings
 /// `"HH:MM"` time of day; `days` is an optional weekday flag-list; `timezone` is an
 /// optional opaque string.
 pub fn daily_config(settings: &SettingsTree) -> Result<DailyConfig, SettingsError> {
-    settings.reject_unknown(DAILY_KEYS)?;
+    settings.reject_unknown(DAILY_KEYS, DAILY_REPEATABLE_KEYS)?;
     let at = parse_times_of_day(settings, "at")?;
     require_non_empty(&at, "at", settings.block_line())?;
     Ok(DailyConfig {
@@ -452,7 +486,7 @@ pub fn daily_config(settings: &SettingsTree) -> Result<DailyConfig, SettingsErro
 /// a `":MM"` minute past the hour; `between` is an optional `"HH:MM" "HH:MM"`
 /// window; `days`/`timezone` as for `daily`.
 pub fn hourly_config(settings: &SettingsTree) -> Result<HourlyConfig, SettingsError> {
-    settings.reject_unknown(HOURLY_KEYS)?;
+    settings.reject_unknown(HOURLY_KEYS, HOURLY_REPEATABLE_KEYS)?;
     let at = parse_minutes_past_hour(settings, "at")?;
     require_non_empty(&at, "at", settings.block_line())?;
     Ok(HourlyConfig {
@@ -474,7 +508,7 @@ pub fn hourly_config(settings: &SettingsTree) -> Result<HourlyConfig, SettingsEr
 /// required and non-empty (a `monthly` with no fire time, or no day-of-month, can never
 /// fire — a fault, not a default).
 pub fn monthly_config(settings: &SettingsTree) -> Result<MonthlyConfig, SettingsError> {
-    settings.reject_unknown(MONTHLY_KEYS)?;
+    settings.reject_unknown(MONTHLY_KEYS, MONTHLY_REPEATABLE_KEYS)?;
     let at = parse_times_of_day(settings, "at")?;
     require_non_empty(&at, "at", settings.block_line())?;
     let DayTokens {
@@ -912,6 +946,27 @@ mod tests {
             err.problem.contains("did you mean `every`"),
             "the hint names the real key; got {}",
             err.problem
+        );
+    }
+
+    /// `interval` declares **no** repeatable key, so the card's `every 1h; every 5m`
+    /// is a load error rather than a service that silently fires hourly. The fault
+    /// names the key, the repeat's line, and the line that already set it.
+    #[test]
+    fn a_repeated_every_is_rejected() {
+        let mut hourly = scalar("every", "1h");
+        hourly.line = 7;
+        let mut catch_up = scalar("catch_up", "yes");
+        catch_up.line = 8;
+        let mut five_minutely = scalar("every", "5m");
+        five_minutely.line = 9;
+        let err = interval_config(&tree(vec![hourly, catch_up, five_minutely]))
+            .expect_err("a repeated `every` is a load error");
+        assert_eq!(err.key, "every");
+        assert_eq!(err.line, 9, "the repeat's line — the one to delete");
+        assert_eq!(
+            err.problem,
+            "setting `every` is set more than once (line 7 already set it); keep one"
         );
     }
 
@@ -1432,13 +1487,12 @@ mod tests {
         assert_eq!(err.key, "between");
     }
 
-    /// `between` is a **window**, not a sequence, so the fold turns a repeated line
-    /// from today's silence (the second one vanished) into the existing
-    /// wrong-cardinality fault, reported at the key's first occurrence. The
-    /// sibling cardinality card will catch the repeat earlier and by name; until
-    /// then the operator at least learns.
+    /// `between` is a **window**, not a sequence: two windows can never compose one
+    /// legal window, so it is left out of [`HOURLY_REPEATABLE_KEYS`] and a repeat is
+    /// caught by name, at the line to delete — rather than surfacing downstream as
+    /// `parse_between` complaining that four times are not two.
     #[test]
-    fn a_repeated_window_folds_into_a_cardinality_fault() {
+    fn a_repeated_between_is_rejected() {
         let mut morning = list("between", &["09:00", "13:00"]);
         morning.line = 12;
         let mut evening = list("between", &["19:00", "23:00"]);
@@ -1447,9 +1501,26 @@ mod tests {
         assert_eq!(err.key, "between");
         assert_eq!(
             err.problem,
-            "`between` expects two `HH:MM` times (start and end)"
+            "setting `between` is set more than once (line 12 already set it); keep one"
         );
-        assert_eq!(err.line, 12, "reported at the key's first occurrence");
+        assert_eq!(err.line, 13, "the repeat's line — the one to delete");
+    }
+
+    /// The other side of `hourly`'s cardinality: `at` and `days` **are** sequences,
+    /// so an operator may split them across lines and every occurrence is read.
+    #[test]
+    fn a_repeated_at_is_still_read() {
+        let mut opening = list("at", &[":00", ":15"]);
+        opening.line = 12;
+        let mut closing = scalar("at", ":45");
+        closing.line = 13;
+        let mut weekdays = scalar("days", "mon");
+        weekdays.line = 14;
+        let mut weekend = list("days", &["sat", "sun"]);
+        weekend.line = 15;
+        let cfg = hourly_config(&tree(vec![opening, closing, weekdays, weekend])).unwrap();
+        assert_eq!(cfg.at, vec![0, 15, 45]);
+        assert_eq!(cfg.days, vec![0, 5, 6]);
     }
 
     #[test]

@@ -66,6 +66,13 @@ const KEY_READ_WRITE: &str = "read_write";
 /// **removed** from the DSL, so it is now just another unknown key here.
 const ALLOWED_KEYS: &[&str] = &[KEY_NETWORK, KEY_READ_ONLY, KEY_READ_WRITE];
 
+/// The intent keys an attachment may declare **more than once**: the two fs grants
+/// (ADR-0011 §4.2), which are declaration lists a level accumulates in source order.
+/// `network` is a single mode (§4.1), so a second `network` line is a fault — it can
+/// only ever have meant an override, and silently keeping the first would leave the
+/// tighter of the two unapplied.
+const REPEATABLE_KEYS: &[&str] = &[KEY_READ_ONLY, KEY_READ_WRITE];
+
 /// This crate's full sandbox-policy vocabulary — the sorted [`ALLOWED_KEYS`] (the
 /// `network`/`read_only`/`read_write` intent keys). The sandbox block is parsed by
 /// the config layer's *generic* settings tree, so the authority for these keys lives
@@ -392,8 +399,9 @@ struct LevelPolicy {
 impl LevelPolicy {
     /// Validate an attachment's opaque tree and lift it (ADR-0011 §4).
     fn validate(tree: &SettingsTree) -> Result<Self, PolicyError> {
-        // Unknown keys (incl. the removed `enforcement`, §5) are a load-time fault.
-        tree.reject_unknown(ALLOWED_KEYS)
+        // Unknown keys (incl. the removed `enforcement`, §5) and a repeated
+        // single-valued key are load-time faults.
+        tree.reject_unknown(ALLOWED_KEYS, REPEATABLE_KEYS)
             .map_err(|e| PolicyError::new(e.problem, e.line))?;
 
         // network: present ⇒ parse ∈ {none,loopback,host}; absent ⇒ axis unset.
@@ -1431,6 +1439,51 @@ mod tests {
             err.message()
         );
         assert_eq!(err.line(), 3);
+    }
+
+    #[test]
+    fn a_repeated_network_is_a_policy_error() {
+        // `network` is a single mode (§4.1), so it is NOT in `REPEATABLE_KEYS`: a
+        // second line can only ever have meant an override, and find-first would
+        // keep `none` and leave the OPEN `host` unapplied in silence. The fault
+        // names the key, the line to delete, and the line that already set it.
+        let err = compose(
+            &SandboxStack(vec![attach(vec![
+                ("read_only", scalar("/usr/lib/afkd/skills"), 2),
+                ("network", scalar("none"), 3),
+                ("read_write", scalar("@{run:scratch_dir}"), 4),
+                ("network", scalar("host"), 6),
+            ])]),
+            &SpawnDirs::default(),
+        )
+        .expect_err("a repeated network is a load-time fault");
+        assert_eq!(
+            err.message(),
+            "setting `network` is set more than once (line 3 already set it); keep one"
+        );
+        assert_eq!(err.line(), 6, "the repeat's line — the one to delete");
+    }
+
+    #[test]
+    fn a_repeated_read_write_still_composes() {
+        // The declared half of the same rule on the same block: the fs grants ARE
+        // declaration lists (§4.2), so an operator may split them one per line and
+        // every grant lands in the composed policy — including a wide/unicode path.
+        let rp = compose_ok(vec![attach(vec![
+            ("read_only", scalar("/usr/lib/afkd/skills"), 2),
+            ("network", scalar("none"), 3),
+            ("read_write", scalar("/srv/afkd/runs"), 4),
+            ("read_write", scalar("/home/dev/Ünïcødé 空間/📦"), 5),
+        ])]);
+        assert_eq!(rp.network, NetworkMode::None);
+        assert_eq!(
+            rp.fs,
+            vec![
+                fs_entry("/home/dev/Ünïcødé 空間/📦", FsMode::ReadWrite),
+                fs_entry("/srv/afkd/runs", FsMode::ReadWrite),
+                fs_entry("/usr/lib/afkd/skills", FsMode::ReadOnly),
+            ]
+        );
     }
 
     #[test]

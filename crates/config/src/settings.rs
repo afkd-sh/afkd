@@ -295,8 +295,10 @@ impl SettingsTree {
     /// flag/block-only entry) contributes nothing, and an absent key yields an
     /// empty list.
     ///
-    /// The scalar accessors stay **first-wins** ([`Self::find`]): a repeated
-    /// single-valued key still reads its first occurrence.
+    /// The scalar accessors stay **first-wins** ([`Self::find`]), which is sound
+    /// rather than lossy: a block that reached them declared its cardinality at
+    /// [`Self::reject_unknown`], so a key repeated there is one the block reads as a
+    /// sequence — anything else already faulted at load.
     pub fn list(&self, key: &str) -> Vec<String> {
         let mut out = Vec::new();
         for entry in self.entries.iter().filter(|e| e.key == key) {
@@ -389,7 +391,30 @@ impl SettingsTree {
     /// ADR-0004 §3 strictness, relocated from the grammar to provider validation.
     /// Reuses the crate's `suggest::nearest` helper so providers inherit the same
     /// typo diagnostics the grammar gives core keys.
-    pub fn reject_unknown(&self, allowed: &[&str]) -> Result<(), SettingsError> {
+    ///
+    /// Then reject any key written **more than once** that is not in `repeatable`:
+    /// a block declares its cardinality beside its vocabulary, because the scalar
+    /// accessors are first-wins ([`Self::find`]) and would otherwise drop the
+    /// repeat in silence. `repeatable` is the keys this block reads as a
+    /// **sequence** — through [`list`](Self::list)/[`take_list`](Self::take_list),
+    /// or every key of a forge lifecycle body, where each entry is one action.
+    ///
+    /// It is deliberately *not* "every key that goes through `list`": `hourly`'s
+    /// `between` is read as a list but is a two-bound *window*, so a second
+    /// `between` line can never compose a legal one and wants this fault by name
+    /// rather than a downstream complaint about four times.
+    ///
+    /// Both passes report the first fault in source order, the unknown-key pass
+    /// first — so a repeated *unknown* key reads as "unknown setting".
+    pub fn reject_unknown(
+        &self,
+        allowed: &[&str],
+        repeatable: &[&str],
+    ) -> Result<(), SettingsError> {
+        debug_assert!(
+            repeatable.iter().all(|k| allowed.contains(k)),
+            "repeatable keys must be a subset of the allowed keys: {repeatable:?} ⊄ {allowed:?}"
+        );
         for entry in &self.entries {
             if !allowed.contains(&entry.key.as_str()) {
                 let hint = suggest::nearest(&entry.key, allowed)
@@ -400,6 +425,26 @@ impl SettingsTree {
                     line: entry.line,
                     problem: format!("unknown setting `{}`{hint}", entry.key),
                 });
+            }
+        }
+        // A block holds a handful of entries, so a linear scan of what we have seen
+        // matches the `allowed.contains` style above and allocates no map.
+        let mut seen: Vec<(&str, usize)> = Vec::with_capacity(self.entries.len());
+        for entry in &self.entries {
+            let key = entry.key.as_str();
+            if let Some((_, first)) = seen.iter().find(|(k, _)| *k == key) {
+                if !repeatable.contains(&key) {
+                    return Err(SettingsError {
+                        key: entry.key.clone(),
+                        line: entry.line,
+                        problem: format!(
+                            "setting `{key}` is set more than once \
+                             (line {first} already set it); keep one"
+                        ),
+                    });
+                }
+            } else {
+                seen.push((key, entry.line));
             }
         }
         Ok(())
@@ -1169,46 +1214,201 @@ mod tests {
     }
 
     #[test]
-    fn duplicate_keys_read_find_first() {
-        // G76 (read half): the tree preserves *both* entries of a duplicated key
-        // (nothing is collapsed), and every *scalar* accessor is find-first — the
-        // FIRST occurrence wins. This is the read counterpart to the grammar
-        // recording a duplicate bool prop rather than rejecting it. The *list*
-        // accessors are the exception: they fold every occurrence, since a list key
-        // may legally be written on several lines.
+    fn duplicate_keys_read_find_first_only_where_the_block_declared_it() {
+        // G76 (read half), as amended by the cardinality rule: a repeated key is
+        // legal only where the block *declared* it repeatable, and there the tree
+        // preserves both entries (nothing is collapsed) — the list accessors fold
+        // every occurrence, while the scalar accessors stay find-first. A key the
+        // block did NOT declare repeatable never reaches those accessors: it is a
+        // load-time fault, so find-first is sound rather than lossy.
         let t = SettingsTree::from_entries(vec![
-            SettingsEntry {
-                key: "force".into(),
-                line: 1,
-                value: Some(SettingsValue::Scalar("true".into())),
-                block: None,
-            },
-            SettingsEntry {
-                key: "force".into(),
-                line: 2,
-                value: Some(SettingsValue::Scalar("false".into())),
-                block: None,
-            },
+            entry_at("read_write", 4, scalar_value("@{run:scratch_dir}")),
+            entry_at("read_write", 5, scalar_value("/srv/data")),
         ]);
+        assert!(t
+            .reject_unknown(&["network", "read_write"], &["read_write"])
+            .is_ok());
         assert_eq!(t.len(), 2, "both duplicate entries are kept");
-        assert!(t.bool("force").unwrap(), "bool reads the first occurrence");
-        assert_eq!(t.opt_scalar("force"), Some("true"));
         assert_eq!(
-            t.line_of("force"),
-            1,
+            t.opt_scalar("read_write"),
+            Some("@{run:scratch_dir}"),
+            "the scalar accessors stay find-first"
+        );
+        assert_eq!(
+            t.line_of("read_write"),
+            4,
             "line_of reports the first occurrence"
         );
         // …while the list accessors fold both occurrences, in source order.
         assert_eq!(
-            t.list("force"),
-            vec!["true".to_string(), "false".to_string()]
+            t.list("read_write"),
+            vec!["@{run:scratch_dir}".to_string(), "/srv/data".to_string()]
         );
-        let mut drained = t;
+        let mut drained = t.clone();
         assert_eq!(
-            drained.take_list("force"),
-            vec!["true".to_string(), "false".to_string()]
+            drained.take_list("read_write"),
+            vec!["@{run:scratch_dir}".to_string(), "/srv/data".to_string()]
         );
         assert!(drained.is_empty(), "take_list drains every occurrence");
+        // The very same tree, with the key left *undeclared*, is rejected.
+        let err = t
+            .reject_unknown(&["network", "read_write"], &[])
+            .unwrap_err();
+        assert_eq!(err.key, "read_write");
+        assert_eq!(err.line, 5);
+    }
+
+    /// Build an entry at an explicit source line — the new-fault tests are about
+    /// *which* line each diagnostic names, so they cannot use the line-`0` helpers.
+    fn entry_at(key: &str, line: usize, value: Option<SettingsValue>) -> SettingsEntry {
+        SettingsEntry {
+            key: key.to_string(),
+            line,
+            value,
+            block: None,
+        }
+    }
+
+    /// A one-atom inline value.
+    fn scalar_value(v: &str) -> Option<SettingsValue> {
+        Some(SettingsValue::Scalar(v.to_string()))
+    }
+
+    /// A realistic sandbox-policy body: several distinct keys around the repeat, so
+    /// the duplicate has to be found among neighbours rather than as the only entry.
+    /// The fs grants carry the paths that actually turn up — a `@{run:…}` reference,
+    /// a wide/unicode directory name, a long nested path.
+    fn policy_body(second_network_line: usize) -> SettingsTree {
+        SettingsTree::from_entries_at(
+            vec![
+                entry_at("read_only", 2, scalar_value("/usr/lib/afkd/skills")),
+                entry_at("network", 3, scalar_value("none")),
+                entry_at("read_write", 4, scalar_value("@{run:scratch_dir}")),
+                entry_at("read_write", 5, scalar_value("/home/dev/Ünïcødé 空間/📦")),
+                entry_at("network", second_network_line, scalar_value("host")),
+            ],
+            1,
+        )
+    }
+
+    #[test]
+    fn reject_unknown_faults_a_repeated_single_valued_key() {
+        // `network` is set on line 3 and again on line 6. Keeping the first would
+        // leave the OPEN one unapplied in silence; the fault names the key, the line
+        // to delete, and the line that already set it.
+        let err = policy_body(6)
+            .reject_unknown(
+                &["network", "read_only", "read_write"],
+                &["read_only", "read_write"],
+            )
+            .unwrap_err();
+        assert_eq!(err.key, "network");
+        assert_eq!(err.line, 6, "the repeat's line — the one to delete");
+        assert_eq!(
+            err.problem,
+            "setting `network` is set more than once (line 3 already set it); keep one"
+        );
+    }
+
+    #[test]
+    fn reject_unknown_allows_a_declared_repeatable_key() {
+        // The declared half of the either/or: the same body without the second
+        // `network` loads, and *every* occurrence of the repeated grant is read.
+        let t = SettingsTree::from_entries_at(
+            vec![
+                entry_at("read_only", 2, scalar_value("/usr/lib/afkd/skills")),
+                entry_at("network", 3, scalar_value("none")),
+                entry_at("read_write", 4, scalar_value("@{run:scratch_dir}")),
+                entry_at("read_write", 5, scalar_value("/home/dev/Ünïcødé 空間/📦")),
+            ],
+            1,
+        );
+        assert!(t
+            .reject_unknown(
+                &["network", "read_only", "read_write"],
+                &["read_only", "read_write"],
+            )
+            .is_ok());
+        assert_eq!(
+            t.list("read_write"),
+            vec![
+                "@{run:scratch_dir}".to_string(),
+                "/home/dev/Ünïcødé 空間/📦".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn reject_unknown_reports_the_first_repeat_of_three() {
+        // Three occurrences report the SECOND against the FIRST and stop there —
+        // the same first-fault-wins shape as the unknown-key pass.
+        let mut entries = policy_body(6).entries().to_vec();
+        entries.push(entry_at("network", 9, scalar_value("loopback")));
+        let err = SettingsTree::from_entries(entries)
+            .reject_unknown(
+                &["network", "read_only", "read_write"],
+                &["read_only", "read_write"],
+            )
+            .unwrap_err();
+        assert_eq!(err.line, 6, "the second occurrence, not the third");
+        assert!(
+            err.problem.contains("(line 3 already set it)"),
+            "reported against the first occurrence, got: {}",
+            err.problem
+        );
+    }
+
+    #[test]
+    fn reject_unknown_prefers_an_unknown_key_over_a_duplicate() {
+        // Pass order: the unknown-key pass runs fully first, so an unknown key
+        // anywhere preempts a duplicate anywhere — including a repeat that appears
+        // EARLIER in the block than the typo.
+        let mut entries = policy_body(6).entries().to_vec();
+        entries.push(entry_at("netwrok", 7, scalar_value("none")));
+        let err = SettingsTree::from_entries(entries)
+            .reject_unknown(
+                &["network", "read_only", "read_write"],
+                &["read_only", "read_write"],
+            )
+            .unwrap_err();
+        assert_eq!(err.key, "netwrok");
+        assert!(
+            err.problem.contains("unknown setting")
+                && err.problem.contains("did you mean `network`?"),
+            "the typo diagnostic wins, got: {}",
+            err.problem
+        );
+    }
+
+    #[test]
+    fn reject_unknown_ignores_a_repeat_inside_a_nested_block() {
+        // Cardinality is per block: the pass walks this tree's own entries, so a
+        // nested `on_done { … }` body is judged by its own `reject_unknown` call
+        // (with the lifecycle vocabulary), never by the enclosing block's.
+        let inner = SettingsTree::from_entries(vec![
+            entry_at("label_add", 4, scalar_value("shipped")),
+            entry_at("label_add", 5, scalar_value("reviewed")),
+        ]);
+        let t = SettingsTree::from_entries(vec![
+            entry_at("repo", 2, scalar_value("afkd/afkd")),
+            SettingsEntry {
+                key: "on_done".to_string(),
+                line: 3,
+                value: None,
+                block: Some(inner),
+            },
+        ]);
+        assert!(t.reject_unknown(&["repo", "on_done"], &[]).is_ok());
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "repeatable keys must be a subset")]
+    fn repeatable_keys_must_be_allowed_keys() {
+        // The guard that catches a typo in a `REPEATABLE_KEYS` declaration, which
+        // would otherwise make a legal repeat fault. Every provider's own tests
+        // exercise it for free against their real declarations.
+        let _ = SettingsTree::default().reject_unknown(&["network"], &["netwrok"]);
     }
 
     #[test]
@@ -1234,7 +1434,7 @@ mod tests {
     #[test]
     fn settings_reject_unknown_offers_a_hint() {
         let t = tree(vec![("modle", Some(SettingsValue::Scalar("opus".into())))]);
-        let err = t.reject_unknown(&["model", "effort"]).unwrap_err();
+        let err = t.reject_unknown(&["model", "effort"], &[]).unwrap_err();
         assert_eq!(err.key, "modle");
         assert!(err.problem.contains("unknown setting"));
         assert!(
@@ -1244,6 +1444,6 @@ mod tests {
         );
         // A known key set passes.
         let ok = tree(vec![("model", None)]);
-        assert!(ok.reject_unknown(&["model", "effort"]).is_ok());
+        assert!(ok.reject_unknown(&["model", "effort"], &[]).is_ok());
     }
 }
