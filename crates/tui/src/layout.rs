@@ -1684,9 +1684,9 @@ fn footer(
             hints.extend(
                 [
                     keys.hint_pair(act::LIST_FIRST, act::LIST_LAST, "first/last"),
-                    // The label names the view the key would switch *to* (the `z zoom`/`split`
-                    // precedent, `docs/tui-style.md` §7), so it reads as a destination rather
-                    // than a state.
+                    // The label names the view the key would switch *to* (the run view's
+                    // `Tab tree`/`Tab log` precedent, `docs/tui-style.md` §7), so it reads as a
+                    // destination rather than a state.
                     keys.hint(
                         act::LIST_VIEW,
                         if model.is_flat() { "grouped" } else { "flat" },

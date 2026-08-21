@@ -758,13 +758,14 @@ impl Shell {
         Ok(())
     }
 
-    /// Redraw the combined **run view** (ADR-0071): a pinned list-row header over a run-tree
-    /// pane (top ~half) and a log pane (bottom ~half), both live, one [`Pane`] focused. The
+    /// Redraw the combined **run view** (ADR-0071): a pinned list-row header over exactly one
+    /// full-screen pane — the log or the tree, whichever [`Pane`] is focused (ADR-0076). The
     /// pane geometries come from the terminal size through the pure [`split_geometry`]; each
     /// pane's viewport height + the log content width are stamped onto the model (so both
     /// scroll clamps / the physical-row eviction stay right) **before** the pure builders read
-    /// them. The civil clock arrives **held and heartbeat-quantized** from [`draw`](Self::draw)
-    /// and is threaded into both builders and the header — the civil twin of the quantized
+    /// them — both panes' views are built every frame, even the hidden one. The civil clock
+    /// arrives **held and heartbeat-quantized** from [`draw`](Self::draw) and is threaded
+    /// into both builders and the header — the civil twin of the quantized
     /// render-clock hand-off, so nav keypresses never advance a timer. Falls back to the
     /// list if the service vanished (a stable seed never lets that happen).
     fn draw_split(
@@ -782,20 +783,14 @@ impl Shell {
             Pane::Tree => model.ui.tree_scroll().is_following(),
             Pane::Log => model.ui.log_scroll().is_following(),
         };
-        let maximized = model.run_maximized();
         let keys = Keys::from(&self.keymap);
-        let footer = treeview::split_footer(focus, following, maximized, keys);
+        let footer = treeview::split_footer(focus, following, keys);
         let footer_h = footer_rows(&footer, size.width, size.height).len() as u16;
 
-        // The four bands' geometry, computed once from the terminal size (which equals
-        // `frame.area()`, so the viewport stamps here match what `render_split` draws). A
-        // maximized pane owns the whole body; the hidden pane's viewport naturally stamps 0.
-        let geom = split_geometry(
-            Rect::new(0, 0, size.width, size.height),
-            footer_h,
-            maximized,
-            focus,
-        );
+        // The three bands' geometry, computed once from the terminal size (which equals
+        // `frame.area()`, so the viewport stamps here match what `render_split` draws). The
+        // shown pane owns the whole body; the hidden pane's viewport naturally stamps 0.
+        let geom = split_geometry(Rect::new(0, 0, size.width, size.height), footer_h, focus);
         model.set_tree_viewport(geom.tree_body_h);
         model.set_log_viewport(geom.log_body_h);
         // The physical-row eviction math in `apply_log` needs the log content width (ADR-0042).
@@ -839,7 +834,6 @@ impl Shell {
                 &log,
                 &footer,
                 focus,
-                maximized,
                 color,
             );
             render_overlays(frame, overlay, color, keys);
@@ -1340,21 +1334,20 @@ fn peek_floor_offset(rows: &[Row], selected: usize, body_rows: usize) -> Option<
     Some((tail + 1).saturating_sub(body_rows).min(selected))
 }
 
-/// The height of a run-view pane's title band (ADR-0071): a fixed `Tree`/`Log` label styled
-/// bold (focused) or dim (unfocused) on the first row, a blank spacer on the second — the
-/// same `title + spacer` band ([`TITLE_ROWS`]) every pinned title in the app uses, so the two
-/// panes' bodies align on a uniform offset and read as sibling sections.
+/// The height of a run-view pane's title band (ADR-0071): a fixed `Tree`/`Log` label on the
+/// first row, a blank spacer on the second — the same `title + spacer` band ([`TITLE_ROWS`])
+/// every pinned title in the app uses, so a pane's body sits at the same offset under the
+/// header as every other view's does.
 const PANE_TITLE_ROWS: u16 = TITLE_ROWS;
 
-/// The resolved geometry of the combined run view's four bands (ADR-0071), computed once
-/// from the terminal `area` + the wrapped `footer_h`, so the viewport stamps
+/// The resolved geometry of the combined run view's bands (ADR-0071), computed once from the
+/// terminal `area` + the wrapped `footer_h`, so the viewport stamps
 /// ([`draw_split`](Shell::draw_split)) and the render layout ([`render_split`]) read one
-/// source — the `draw_split` "measure the geometry you draw" discipline. The body
-/// between the header band ([`TITLE_ROWS`]) and the pinned footer splits 50/50 into the tree
-/// pane over the log pane; each pane reserves a single [`PANE_TITLE_ROWS`] title row, leaving
-/// `*_body_h` rows for its content and `*_content_w` cols after the 1-col scrollbar gutter.
-/// Every quantity saturates, so a tiny terminal floors a pane to 0 rows rather than
-/// underflowing.
+/// source — the `draw_split` "measure the geometry you draw" discipline. The whole body
+/// between the header band ([`TITLE_ROWS`]) and the pinned footer goes to the **shown** pane
+/// (ADR-0076); it reserves a single [`PANE_TITLE_ROWS`] title band, leaving `*_body_h` rows
+/// for its content and `*_content_w` cols after the 1-col scrollbar gutter. Every quantity
+/// saturates, so a tiny terminal floors a pane to 0 rows rather than underflowing.
 #[derive(Debug, Clone, Copy)]
 struct SplitGeometry {
     /// The pinned list-row header band (title + blank spacer, [`TITLE_ROWS`] tall).
@@ -1375,17 +1368,14 @@ struct SplitGeometry {
     log_content_w: usize,
 }
 
-/// Lay the combined run view out into its four bands (ADR-0071): header · tree pane · log
-/// pane · footer, the two panes an even 50/50 split of the body. **Pure** — a `ratatui`
-/// `Layout` over the given `area`, unit-tested without a terminal (the split's geometry twin
-/// of [`tree_content_width`]).
+/// Lay the combined run view out into its bands (ADR-0071/ADR-0076): header · the one shown
+/// pane · footer. **Pure** — a `ratatui` `Layout` over the given `area`, unit-tested without a
+/// terminal (the run view's geometry twin of [`tree_content_width`]).
 ///
-/// When `maximized` (slice B, `z`), the whole body band goes to the **focused** pane and the
-/// other pane gets a zero-**height** rect that keeps the full **width** — so the hidden pane's
-/// stamped `content_w` stays real (its builder can't hit a width-0 wrap edge) while its
-/// `*_body_h` falls to 0 through the existing `saturating_sub`. The header/footer bands and
-/// the split-mode 50/50 layout are unchanged.
-fn split_geometry(area: Rect, footer_h: u16, maximized: bool, focus: Pane) -> SplitGeometry {
+/// The whole body band goes to `focus` and the hidden pane gets a zero-**height** rect that
+/// keeps the full **width** — so its stamped `content_w` stays real (its builder can't hit a
+/// width-0 wrap edge) while its `*_body_h` falls to 0 through the existing `saturating_sub`.
+fn split_geometry(area: Rect, footer_h: u16, focus: Pane) -> SplitGeometry {
     let bands = Layout::vertical([
         Constraint::Length(TITLE_ROWS),
         Constraint::Min(0),
@@ -1393,17 +1383,11 @@ fn split_geometry(area: Rect, footer_h: u16, maximized: bool, focus: Pane) -> Sp
     ])
     .split(area);
     let body = bands[1];
-    let (tree, log) = if maximized {
-        // The focused pane owns the whole body; the other collapses to zero height (full width).
-        let empty = Rect::new(body.x, body.y, body.width, 0);
-        match focus {
-            Pane::Tree => (body, empty),
-            Pane::Log => (empty, body),
-        }
-    } else {
-        let panes =
-            Layout::vertical([Constraint::Ratio(1, 2), Constraint::Ratio(1, 2)]).split(body);
-        (panes[0], panes[1])
+    // The shown pane owns the whole body; the other collapses to zero height (full width).
+    let empty = Rect::new(body.x, body.y, body.width, 0);
+    let (tree, log) = match focus {
+        Pane::Tree => (body, empty),
+        Pane::Log => (empty, body),
     };
     SplitGeometry {
         header: bands[0],
@@ -1417,18 +1401,14 @@ fn split_geometry(area: Rect, footer_h: u16, maximized: bool, focus: Pane) -> Sp
     }
 }
 
-/// A run-view pane's fixed title (`Tree`/`Log`, ADR-0071), the focus affordance: **BOLD**
-/// when the pane owns the keys, **DIM** otherwise. Modifier-based — the mark survives
-/// `NO_COLOR` (the AC), so which pane the scroll/nav keys drive is always legible.
-fn pane_title(label: &str, focused: bool) -> Paragraph<'static> {
-    let modifier = if focused {
-        Modifier::BOLD
-    } else {
-        Modifier::DIM
-    };
+/// A run-view pane's fixed title (`Tree`/`Log · …`, ADR-0071) — with one pane on screen
+/// (ADR-0076) it is the only thing saying which pane you are in, so it is always **BOLD**:
+/// there is no second title left to contrast a dim one against. Modifier-based, so the mark
+/// survives `NO_COLOR`.
+fn pane_title(label: &str) -> Paragraph<'static> {
     Paragraph::new(Line::from(Span::styled(
         label.to_string(),
-        Style::default().add_modifier(modifier),
+        Style::default().add_modifier(Modifier::BOLD),
     )))
 }
 
@@ -1457,18 +1437,17 @@ fn render_scrollbar(frame: &mut ratatui::Frame, scrollbar: Option<Scrollbar>, ba
 }
 
 /// The body+scrollbar logic is byte-identical to the retired standalone `render_log`; only
-/// the footer is gone (the split renders one) and the title is a fixed focus-styled label
-/// rather than the `afkd › svc` line (the header row already names the service). The log
-/// lines are neutral text (no per-line hue), so — unlike the tree pane — this pane needs no
-/// `color`.
-fn render_log_pane(frame: &mut ratatui::Frame, view: &LogView, area: Rect, focused: bool) {
+/// the footer is gone (the run view renders one) and the title is a fixed label rather than
+/// the `afkd › svc` line (the header row already names the service). The log lines are
+/// neutral text (no per-line hue), so — unlike the tree pane — this pane needs no `color`.
+fn render_log_pane(frame: &mut ratatui::Frame, view: &LogView, area: Rect) {
     let chunks =
         Layout::vertical([Constraint::Length(PANE_TITLE_ROWS), Constraint::Min(0)]).split(area);
     let label = match &view.scope {
         Some(node) => format!("Log · {node}"),
         None => "Log · all".to_string(),
     };
-    frame.render_widget(pane_title(&label, focused), chunks[0]);
+    frame.render_widget(pane_title(&label), chunks[0]);
     let body = chunks[1];
 
     // Split the body into the line content and a 1-col scrollbar gutter on the right.
@@ -1693,16 +1672,10 @@ fn section_body_lines(
 /// split renders the one footer, not the pane. Each row is one full-width `Line` so the rail
 /// sits flush-right *after* the budget-truncated label the pure layer produced; per-cell hues
 /// (`ST` the only colour) come from [`status_style`] (ST) and [`rail_cell_style`] (OUT/TOOK).
-fn render_tree_pane(
-    frame: &mut ratatui::Frame,
-    view: &TreeView,
-    area: Rect,
-    color: bool,
-    focused: bool,
-) {
+fn render_tree_pane(frame: &mut ratatui::Frame, view: &TreeView, area: Rect, color: bool) {
     let chunks =
         Layout::vertical([Constraint::Length(PANE_TITLE_ROWS), Constraint::Min(0)]).split(area);
-    frame.render_widget(pane_title("Tree", focused), chunks[0]);
+    frame.render_widget(pane_title("Tree"), chunks[0]);
     let body = chunks[1];
 
     // Split the body into the row content and a 1-col scrollbar gutter on the right,
@@ -1757,11 +1730,11 @@ fn render_split_header(
     frame.render_widget(table, area);
 }
 
-/// Render the whole combined **run view** (ADR-0071) — the shell's split-draw entry: the
-/// four bands ([`split_geometry`]) laid out and delegated to [`render_split_header`], the two
-/// pane renderers ([`render_tree_pane`]/[`render_log_pane`], each told whether it is
-/// `focused`), and the single focus-aware footer ([`treeview::split_footer`], wrapped by the
-/// shared [`footer_rows`]). No pane draws its own footer — the split owns the one legend.
+/// Render the whole combined **run view** (ADR-0071/ADR-0076) — the shell's run-draw entry:
+/// the bands ([`split_geometry`]) laid out and delegated to [`render_split_header`], the
+/// **one** shown pane ([`render_tree_pane`]/[`render_log_pane`]), and the single focus-aware
+/// footer ([`treeview::split_footer`], wrapped by the shared [`footer_rows`]). No pane draws
+/// its own footer — the run view owns the one legend.
 #[allow(clippy::too_many_arguments)]
 fn render_split(
     frame: &mut ratatui::Frame,
@@ -1771,22 +1744,18 @@ fn render_split(
     log: &LogView,
     footer: &[Hint],
     focus: Pane,
-    maximized: bool,
     color: bool,
 ) {
     let area = frame.area();
     let footer_lines = footer_rows(footer, area.width, area.height);
-    let geom = split_geometry(area, footer_lines.len() as u16, maximized, focus);
+    let geom = split_geometry(area, footer_lines.len() as u16, focus);
 
     render_split_header(frame, header_row, cols, geom.header, color);
-    // When maximized, only the focused pane is drawn (the other's rect is zero-height); split
-    // mode draws both. The unfocused pane's zero-height rect would render nothing anyway, but
-    // skipping it keeps the intent explicit.
-    if !maximized || focus == Pane::Tree {
-        render_tree_pane(frame, tree, geom.tree, color, focus == Pane::Tree);
-    }
-    if !maximized || focus == Pane::Log {
-        render_log_pane(frame, log, geom.log, focus == Pane::Log);
+    // Exactly one pane is drawn; the other's rect is zero-height and would render nothing
+    // anyway, but matching on `focus` keeps the intent explicit.
+    match focus {
+        Pane::Tree => render_tree_pane(frame, tree, geom.tree, color),
+        Pane::Log => render_log_pane(frame, log, geom.log),
     }
 
     let dim = Style::default().add_modifier(Modifier::DIM);
@@ -2707,8 +2676,8 @@ fn footer_rows(footer: &[Hint], width: u16, term_h: u16) -> Vec<Vec<Hint>> {
 /// order is header · notes · help, but the *ranking* under a squeeze is different: the note
 /// rows go first (bottom-up), then the help row. The way **in** to the hotkeys outranks the
 /// explanation of why a key is missing — so on a list selection, which carries no header, the
-/// `? help` row is last standing; only a header the run view still carries (its `maximized`
-/// tag) outranks it. Classifying by the row's single hint is total here — the hide shape is
+/// `? help` row is last standing; only a header an arm still carries (a confirmed filter's
+/// needle) outranks it. Classifying by the row's single hint is total here — the hide shape is
 /// built from exactly those three kinds.
 fn shed_hidden(mut rows: Vec<Vec<Hint>>, cap: usize) -> Vec<Vec<Hint>> {
     while rows.len() > cap {
@@ -3102,12 +3071,11 @@ fn overview_control(action: &str) -> Control {
     }
 }
 
-/// The [`Control`] a resolved `output` frame action emits (ADR-0071): focus/zoom/scope are
-/// live whichever pane has focus; `back` leaves the whole run view for the list.
+/// The [`Control`] a resolved `output` frame action emits (ADR-0071): focus/scope are
+/// live whichever pane is shown; `back` leaves the whole run view for the list.
 fn output_frame_control(action: &str) -> Control {
     match action {
         "focus_next" => Control::Intent(UiIntent::RunFocusToggle),
-        "zoom" => Control::Intent(UiIntent::RunZoomToggle),
         "scope" => Control::Intent(UiIntent::RunScopeToggle),
         "back" => Control::Intent(UiIntent::TreeExit),
         _ => Control::Continue,
@@ -3204,11 +3172,11 @@ fn translate_info_key(keymap: &Keymap, key: KeyEvent) -> Control {
 }
 
 /// Combined run-view keys (ADR-0071): the `global` keys first (quit/reload/help), then the
-/// `output` frame (focus/zoom/scope/back), then the **focused** pane
+/// `output` frame (focus/scope/back), then the **shown** pane
 /// ([`Scope::OutputTree`] when `tree_focused`, else [`Scope::OutputLog`]). Frame-before-pane
 /// preserves today's ordering; a valid keymap cannot collide the two, since the `output`
 /// frame folds into both pane contexts at load-validate time. The pane guards in the model
-/// make an intent a no-op unless its pane is focused, so a stray key can never cross panes.
+/// make an intent a no-op unless its pane is shown, so a stray key can never cross panes.
 fn translate_split_key(keymap: &Keymap, tree_focused: bool, key: KeyEvent) -> Control {
     let Some(chord) = chord_of(key) else {
         return Control::Continue;
@@ -3922,10 +3890,11 @@ mod tests {
         assert_eq!(treeview(key('q')), Control::Quit);
         assert_eq!(treeview(ctrl('c')), Control::Quit);
         assert_eq!(treeview(ctrl('r')), Control::Reload);
-        // `z` maximizes/zooms the focused pane (ADR-0071 slice B).
-        assert_eq!(treeview(key('z')), Control::Intent(UiIntent::RunZoomToggle));
-        // `s` scopes the log pane to the tree cursor's node (ADR-0071 slice C) — a shared
-        // cross-pane key, so it fires under the tree focus too.
+        // `z` is unbound since the zoom mode was retired (ADR-0076) — inert, like the `E`/`C`/
+        // `A` retired keys above, not re-bound to anything.
+        assert_eq!(treeview(key('z')), Control::Continue);
+        // `s` scopes the log to the tree cursor's node (ADR-0071 slice C) — a shared frame key,
+        // so it fires under the tree focus too (and from there also shows the log).
         assert_eq!(
             treeview(key('s')),
             Control::Intent(UiIntent::RunScopeToggle)
@@ -5438,9 +5407,7 @@ mod tests {
         unmatched.apply_intent(crate::model::UiIntent::FilterConfirm);
         footers.push(crate::layout::list_view(&unmatched, unmatched.started, stock()).footer);
         for focus in [Pane::Tree, Pane::Log] {
-            for maximized in [false, true] {
-                footers.push(treeview::split_footer(focus, true, maximized, stock()));
-            }
+            footers.push(treeview::split_footer(focus, true, stock()));
         }
         for footer in &footers {
             for h in [6u16, 7, 8, 24, 40] {
@@ -5629,25 +5596,30 @@ mod tests {
     }
 
     #[test]
-    fn the_split_footer_takes_the_grid_on_both_panes() {
-        // The run view's footer grids on either focus, with the nav category spilling into a
-        // sibling column — and a zoomed pane's `maximized` tag alone on the header row.
+    fn the_run_footer_takes_the_grid_header_less_on_both_panes() {
+        // The run view's footer grids on either shown pane, with the nav category
+        // spilling into a sibling column — and, now the `· maximized` tag is gone (ADR-0076),
+        // it composes no `Hint::bare` at all, so it contributes **no** grid header row. Every
+        // painted row carries a hotkey; the confirmed filter's needle is the surviving example
+        // of that header row (`the_confirmed_filter_needle_is_the_grids_header_row`).
         let (w, h) = (80u16, 24u16);
         for focus in [Pane::Tree, Pane::Log] {
-            let footer = treeview::split_footer(focus, true, false, stock());
+            let footer = treeview::split_footer(focus, true, stock());
+            let rows = footer_rows(&footer, w, h);
             assert_eq!(
-                footer_rows(&footer, w, h),
+                rows,
                 legend::grid_rows(&footer, w as usize)
-                    .unwrap_or_else(|| panic!("the {focus:?} split footer grids at 80")),
+                    .unwrap_or_else(|| panic!("the {focus:?} run footer grids at 80")),
             );
-            let zoomed = treeview::split_footer(focus, true, true, stock());
-            let rows = footer_rows(&zoomed, w, h);
+            // Measured off the built footer at 80x24: the tree's wider nav cells and its
+            // longer `s node output` need three rows where the log already fits two.
+            let want = if focus == Pane::Tree { 3 } else { 2 };
+            assert_eq!(rows.len(), want, "no header row on {focus:?}: {rows:?}");
             assert_eq!(
-                crate::legend::render_text(&rows[0]),
-                "maximized",
-                "the zoom tag is the header row on {focus:?}: {rows:?}",
+                hotkey_rows(&rows),
+                rows.len(),
+                "no row is a bare tag on {focus:?}: {rows:?}",
             );
-            assert_eq!(rows.len(), 4, "header + three grid rows: {rows:?}");
         }
     }
 
@@ -7016,7 +6988,7 @@ mod tests {
         // AC "applies to the run view": the log-focus split footer wraps at 80 cols with
         // `q quit` still visible on some row (the wrap keeps every `keys label` hint intact).
         let (w, h) = (80u16, 24u16);
-        let footer = treeview::split_footer(Pane::Log, true, false, stock());
+        let footer = treeview::split_footer(Pane::Log, true, stock());
         let rows = footer_rows(&footer, w, h);
         assert!(
             rows.len() >= 2,
@@ -12146,9 +12118,10 @@ mod tests {
                 tokens: None,
             },
         );
-        // Open the tree view (svc is boot-selected at row 0).
+        // Open the run view (svc is boot-selected at row 0) and `Tab` to the tree pane.
         m.apply_intent(UiIntent::TreeOpen);
-        assert!(m.is_tree_view(), "`e` opened the run-tree view");
+        m.apply_intent(UiIntent::RunFocusToggle);
+        assert!(m.is_tree_view(), "`o` then `Tab` shows the run tree");
         // Stamp the viewport the follow resolver reads (the shell does this each frame); the
         // frontier is the newest node, so an unstamped (height-1) viewport would scroll the
         // root off.
@@ -12157,7 +12130,7 @@ mod tests {
         let view = treeview::tree_view(&m, 20, stamp, 60).expect("a tree view in the tree mode");
         let mut terminal = Terminal::new(TestBackend::new(60, 24)).unwrap();
         terminal
-            .draw(|frame| render_tree_pane(frame, &view, frame.area(), true, true))
+            .draw(|frame| render_tree_pane(frame, &view, frame.area(), true))
             .unwrap();
         let buf = terminal.backend().buffer();
         let screen = whole_buf(buf, 60, 24);
@@ -12244,7 +12217,7 @@ mod tests {
         let view = treeview::tree_view(&m, 20, stamp, 70).expect("a tree view");
         let mut terminal = Terminal::new(TestBackend::new(70, 24)).unwrap();
         terminal
-            .draw(|frame| render_tree_pane(frame, &view, frame.area(), true, true))
+            .draw(|frame| render_tree_pane(frame, &view, frame.area(), true))
             .unwrap();
         let screen = whole_buf(terminal.backend().buffer(), 70, 24);
         assert!(
@@ -12295,6 +12268,7 @@ mod tests {
         m.apply_trace("svc", open(2, Some(1), NodeKind::Agent, "builder"));
         m.apply_trace("svc", open(3, Some(2), NodeKind::Tool, "Bash-the-tool"));
         m.apply_intent(UiIntent::TreeOpen);
+        m.apply_intent(UiIntent::RunFocusToggle); // Tab to the tree pane
 
         let render = |m: &DashboardModel| {
             // Stamp the viewport as `draw_tree` does, so the follow resolver reads the same
@@ -12305,7 +12279,7 @@ mod tests {
             let view = treeview::tree_view(&m, 20, stamp, 60).expect("a tree view");
             let mut terminal = Terminal::new(TestBackend::new(60, 24)).unwrap();
             terminal
-                .draw(|frame| render_tree_pane(frame, &view, frame.area(), true, true))
+                .draw(|frame| render_tree_pane(frame, &view, frame.area(), true))
                 .unwrap();
             whole_buf(terminal.backend().buffer(), 60, 24)
         };
@@ -12367,6 +12341,7 @@ mod tests {
             m.apply_trace("svc", open(c, Some(1), format!("child-{c}")));
         }
         m.apply_intent(UiIntent::TreeOpen);
+        m.apply_intent(UiIntent::RunFocusToggle); // Tab to the tree pane
         let (w, h) = (60u16, 24u16);
         // Stamp the viewport like `draw_tree` would, so a later manual move re-clamps against
         // the same height (one-frame-lag, as in production).
@@ -12378,7 +12353,6 @@ mod tests {
             crate::legend::render_text(&treeview::split_footer(
                 Pane::Tree,
                 m.ui.tree_scroll().is_following(),
-                m.run_maximized(),
                 stock(),
             ))
         };
@@ -12419,8 +12393,9 @@ mod tests {
     }
 
     /// Seed a one-service model, fold each `(kind, id, parent, label)` node as an `Opened`
-    /// then a `Closed` (`Ok`, `elapsed_ms`, `Lines`/cost per kind), and open the run-tree
-    /// view — the shared fixture for the metadata-rail render tests.
+    /// then a `Closed` (`Ok`, `elapsed_ms`, `Lines`/cost per kind), open the run view and
+    /// `Tab` to the **tree** pane (the run view lands on the log, ADR-0076) — the shared
+    /// fixture for the metadata-rail render tests.
     fn tree_model(
         nodes: &[(afkd_engine::trace::NodeKind, u64, Option<u64>, &str)],
     ) -> DashboardModel {
@@ -12468,6 +12443,7 @@ mod tests {
             );
         }
         m.apply_intent(UiIntent::TreeOpen);
+        m.apply_intent(UiIntent::RunFocusToggle); // Tab to the tree pane
         m
     }
 
@@ -12536,7 +12512,7 @@ mod tests {
         // Render the tree **pane** full-frame, focused — the pane title band is `TITLE_ROWS`
         // tall (label + spacer), so the body still starts at y=2 like the old full-screen tree.
         terminal
-            .draw(|frame| render_tree_pane(frame, &view, frame.area(), color, true))
+            .draw(|frame| render_tree_pane(frame, &view, frame.area(), color))
             .unwrap();
         terminal
     }
@@ -13130,7 +13106,7 @@ mod tests {
         let view = sample_log_view();
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
         terminal
-            .draw(|frame| render_log_pane(frame, &view, frame.area(), true))
+            .draw(|frame| render_log_pane(frame, &view, frame.area()))
             .unwrap();
         assert!(
             !edges_have_box_glyph(terminal.backend().buffer(), w, h),
@@ -13993,7 +13969,7 @@ mod tests {
         let log = sample_log_view();
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
         terminal
-            .draw(|frame| render_log_pane(frame, &log, frame.area(), true))
+            .draw(|frame| render_log_pane(frame, &log, frame.area()))
             .unwrap();
         assert!(
             whole(terminal.backend().buffer(), w, h).contains("Log"),
@@ -14057,7 +14033,7 @@ mod tests {
         let log = sample_log_view();
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
         terminal
-            .draw(|frame| render_log_pane(frame, &log, frame.area(), true))
+            .draw(|frame| render_log_pane(frame, &log, frame.area()))
             .unwrap();
         let buf = terminal.backend().buffer();
         assert!(
@@ -14137,7 +14113,7 @@ mod tests {
         };
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
         terminal
-            .draw(|frame| render_log_pane(frame, &view, frame.area(), true))
+            .draw(|frame| render_log_pane(frame, &view, frame.area()))
             .unwrap();
         let buf = terminal.backend().buffer();
 
@@ -14212,7 +14188,7 @@ mod tests {
             log_view(&m, m.started, log_body_height(h, 1), log_content_width(w)).expect("log view");
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
         terminal
-            .draw(|frame| render_log_pane(frame, &view, frame.area(), true))
+            .draw(|frame| render_log_pane(frame, &view, frame.area()))
             .unwrap();
         let buf = terminal.backend().buffer();
 
@@ -14849,13 +14825,13 @@ mod tests {
         );
     }
 
-    /// A BUSY run-view fixture (ADR-0071 render tests): a multi-node run tree over a streaming
-    /// multi-line log for one busy service, opened in the run view with the given `focus`.
+    /// A BUSY run-view fixture (ADR-0071/ADR-0076 render tests): a multi-node run tree and a
+    /// streaming multi-line log for one busy service, opened in the run view showing `focus`.
     fn split_fixture(focus: Pane) -> DashboardModel {
         use crate::logsink::LogLine;
         use afkd_engine::log::LogStream;
         use afkd_engine::trace::NodeKind::{Cmd, Workflow};
-        // A three-node tree (a root workflow + two command children) — the run tree the top
+        // A three-node tree (a root workflow + two command children) — the run tree the tree
         // pane shows.
         let mut m = tree_model(&[
             (Workflow, 1, None, "afkd_selfdev run"),
@@ -14865,7 +14841,7 @@ mod tests {
         // The service is mid-fire: a running `▶ Busy` badge with a live elapsed for the header.
         m.cards[0].badge = Badge::Busy;
         m.cards[0].in_flight_since = Some(Instant::now() - Duration::from_secs(712));
-        // A streaming multi-line log — the bottom pane's content (long + wide + unicode lines,
+        // A streaming multi-line log — the log pane's content (long + wide + unicode lines,
         // the inputs that break a naive render, not a single `foo`).
         for i in 0..40u32 {
             m.apply_log(LogLine {
@@ -14876,14 +14852,37 @@ mod tests {
                 node: Some(2),
             });
         }
+        // `tree_model` already `Tab`bed to the tree, so it is the *log* fixture that flips
+        // back — to where `o` actually lands (ADR-0076).
         if focus == Pane::Log {
             m.apply_intent(UiIntent::RunFocusToggle);
         }
         m
     }
 
+    /// The run view's `focus`-aware footer for `m` — the one [`Shell::draw_split`] composes,
+    /// so a test's geometry and its needles read the same source the render does.
+    fn run_footer_of(m: &crate::model::DashboardModel) -> Vec<Hint> {
+        let focus = m.run_focus().expect("the run view is open");
+        let following = match focus {
+            Pane::Tree => m.ui.tree_scroll().is_following(),
+            Pane::Log => m.ui.log_scroll().is_following(),
+        };
+        treeview::split_footer(focus, following, stock())
+    }
+
+    /// The bands [`render_split_buf`] draws into at `w`×`h` — the shown pane owns the body.
+    fn split_geom(m: &crate::model::DashboardModel, w: u16, h: u16) -> SplitGeometry {
+        let footer_h = footer_rows(&run_footer_of(m), w, h).len() as u16;
+        split_geometry(
+            Rect::new(0, 0, w, h),
+            footer_h,
+            m.run_focus().expect("the run view is open"),
+        )
+    }
+
     /// Render the combined run view full-frame via [`render_split`], mirroring
-    /// [`Shell::draw_split`]'s geometry + viewport stamps — the split render-test harness.
+    /// [`Shell::draw_split`]'s geometry + viewport stamps — the run-view render-test harness.
     fn render_split_buf(
         m: &crate::model::DashboardModel,
         w: u16,
@@ -14893,14 +14892,8 @@ mod tests {
         use ratatui::backend::TestBackend;
         let mut m = m.clone();
         let focus = m.run_focus().expect("the run view is open");
-        let following = match focus {
-            Pane::Tree => m.ui.tree_scroll().is_following(),
-            Pane::Log => m.ui.log_scroll().is_following(),
-        };
-        let maximized = m.run_maximized();
-        let footer = treeview::split_footer(focus, following, maximized, stock());
-        let footer_h = footer_rows(&footer, w, h).len() as u16;
-        let geom = split_geometry(Rect::new(0, 0, w, h), footer_h, maximized, focus);
+        let footer = run_footer_of(&m);
+        let geom = split_geom(&m, w, h);
         m.set_tree_viewport(geom.tree_body_h);
         m.set_log_viewport(geom.log_body_h);
         m.set_log_content_width(geom.log_content_w);
@@ -14913,86 +14906,135 @@ mod tests {
         let cols: Vec<Column> = visible_columns(w).collect();
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
         terminal
-            .draw(|frame| {
-                render_split(
-                    frame, &header, &cols, &tree, &log, &footer, focus, maximized, color,
-                )
-            })
+            .draw(|frame| render_split(frame, &header, &cols, &tree, &log, &footer, focus, color))
             .unwrap();
         terminal
     }
 
     #[test]
-    fn the_split_shows_the_header_the_tree_and_the_log_together() {
-        // AC (ADR-0071): `o` opens ONE view — a list-row header, the run tree in the top half,
-        // the log in the bottom half — all live at once at a realistic size, on a BUSY service.
+    fn the_output_view_shows_the_header_and_one_full_screen_pane() {
+        // ADR-0076: `o` opens ONE view showing ONE pane — a pinned list-row
+        // header over the full-screen **log**, then `Tab` over the full-screen **tree** — at a
+        // realistic size, on a BUSY service with wide/unicode streamed lines. The other pane is
+        // absent from the buffer entirely, and each pane comes back at the offset it left.
         let (w, h) = (120u16, 40u16);
-        let m = split_fixture(Pane::Tree);
+        let mut m = split_fixture(Pane::Log);
+        let body_h =
+            |m: &DashboardModel| h - TITLE_ROWS - footer_rows(&run_footer_of(m), w, h).len() as u16;
+        let screen = |m: &DashboardModel| {
+            whole_buf(render_split_buf(m, w, h, true).backend().buffer(), w, h)
+        };
+
+        // --- On entry: the log fills the body, the tree is nowhere on screen. ---
         let term = render_split_buf(&m, w, h, true);
         let buf = term.backend().buffer();
         // The header (row 0) is the service's list row: name + the running `Busy` badge + age.
         let header = row_text(buf, 0, w);
         assert!(
-            header.contains("svc"),
-            "header names the service: {header:?}"
+            header.contains("svc") && header.contains("Busy"),
+            "the header names the service and its badge: {header:?}"
+        );
+        let geom = split_geom(&m, w, h);
+        assert_eq!(
+            geom.log.height,
+            body_h(&m),
+            "the log pane owns the whole body band"
+        );
+        assert_eq!(geom.tree.height, 0, "the hidden tree band is zero-height");
+        assert_eq!(
+            geom.tree.width, geom.log.width,
+            "the hidden pane keeps its full width, so its stamped content_w stays real"
+        );
+        let whole = whole_buf(buf, w, h);
+        assert!(
+            whole.contains("Log · all") && whole.contains("compiling crate"),
+            "the log pane title and its streamed lines render: {whole}"
         );
         assert!(
-            header.contains("Busy"),
-            "header shows the Busy badge: {header:?}"
+            !whole.contains("Tree") && !whole.contains("afkd_selfdev run"),
+            "no tree pane title or node row is on screen: {whole}"
         );
-        // Compute the two panes' vertical extents so we can prove each pane's content lands in
-        // its own half (the tree above, the log below).
-        let footer_h = footer_rows(
-            &treeview::split_footer(Pane::Tree, true, false, stock()),
-            w,
-            h,
-        )
-        .len() as u16;
-        let geom = split_geometry(Rect::new(0, 0, w, h), footer_h, false, Pane::Tree);
-        let band = |rect: Rect| -> String {
-            (rect.y..rect.y + rect.height)
+        // The header row and the one footer stay pinned, naming the log's own nav keys
+        // plus the two destination-naming frame keys.
+        let footer_band = |m: &DashboardModel, buf: &ratatui::buffer::Buffer| -> String {
+            let f = split_geom(m, w, h).footer;
+            (f.y..f.y + f.height)
                 .map(|y| row_text(buf, y, w))
                 .collect::<Vec<_>>()
                 .join("\n")
         };
-        let tree_band = band(geom.tree);
-        let log_band = band(geom.log);
+        let log_footer = footer_band(&m, buf);
         assert!(
-            tree_band.contains("Tree"),
-            "the tree pane title: {tree_band}"
+            log_footer.contains("scroll")
+                && log_footer.contains("Tab tree")
+                && log_footer.contains("s scope")
+                && log_footer.contains("o/Esc back"),
+            "the log footer: {log_footer}"
+        );
+
+        // Freeze the log off its tail so the round trip has a non-default offset to preserve.
+        for _ in 0..4 {
+            m.apply_intent(UiIntent::LogScrollUp);
+        }
+        let frozen = screen(&m);
+        assert!(
+            !m.ui.log_scroll().is_following(),
+            "the log is frozen mid-scroll"
+        );
+
+        // --- Tab: the tree fills the body, the log is gone. ---
+        m.apply_intent(UiIntent::RunFocusToggle);
+        let term = render_split_buf(&m, w, h, true);
+        let buf = term.backend().buffer();
+        let geom = split_geom(&m, w, h);
+        assert_eq!(
+            geom.tree.height,
+            body_h(&m),
+            "the tree pane owns the whole body band"
+        );
+        assert_eq!(geom.log.height, 0, "the hidden log band is zero-height");
+        let whole = whole_buf(buf, w, h);
+        assert!(
+            whole.contains("Tree") && whole.contains("afkd_selfdev run"),
+            "the tree pane title and a node row render full-height: {whole}"
         );
         assert!(
-            tree_band.contains("afkd_selfdev run"),
-            "a tree node row shows in the top half: {tree_band}"
-        );
-        assert!(log_band.contains("Log"), "the log pane title: {log_band}");
-        assert!(
-            log_band.contains("compiling crate"),
-            "a streamed log line shows in the bottom half: {log_band}"
-        );
-        // The tree node is NOT in the log band and a log line is NOT in the tree band — the two
-        // panes are genuinely separate regions, not one overpainted block.
-        assert!(
-            !log_band.contains("afkd_selfdev run"),
-            "the tree node stays in the top half"
+            !whole.contains("Log ·") && !whole.contains("compiling crate"),
+            "the log pane is gone from the screen: {whole}"
         );
         assert!(
-            !tree_band.contains("compiling crate"),
-            "the log line stays in the bottom half"
+            row_text(buf, 0, w).contains("svc"),
+            "the header row stays pinned under the tree pane"
         );
-        // The focus-aware footer is on screen.
+        let tree_footer = footer_band(&m, buf);
         assert!(
-            band(geom.footer).contains("Tab switch"),
-            "the footer renders"
+            tree_footer.contains("collapse/expand")
+                && tree_footer.contains("Tab log")
+                && tree_footer.contains("s node output")
+                && tree_footer.contains("o/Esc back"),
+            "the tree footer: {tree_footer}"
+        );
+
+        // --- Tab back: the log returns at the offset it left. This is the render-level half
+        // of the scroll-survival property (the pure-model half is
+        // `both_panes_keep_independent_scroll_across_focus_toggles`): while the tree was shown
+        // the log's viewport stamped 0 every frame, and a 0-row viewport must not move the
+        // stored `LogScroll` value. ---
+        m.apply_intent(UiIntent::RunFocusToggle);
+        assert_eq!(
+            screen(&m),
+            frozen,
+            "the log comes back at the same frozen offset"
         );
     }
 
     #[test]
-    fn scoping_the_log_pane_filters_to_the_cursor_node_and_titles_it() {
-        // ADR-0071 slice C: `s` scopes the log pane to the tree cursor node's own
-        // output while BOTH panes stay visible, and the pane title names the scope (`Log ·
-        // <node>` vs `Log · all`). Drive it on a busy two-leaf service: scope onto node 2 and
-        // read the screen — node 2's lines show, node 3's do not, and the tree pane is intact.
+    fn s_from_the_tree_lands_on_the_log_scoped_to_the_cursor_node_and_titles_it() {
+        // ADR-0071 slice C, ADR-0076: with the tree shown, `s` scopes the log to the tree
+        // cursor node's own output **and** swaps to it — one keystroke to the node-scoped log —
+        // and the pane title names the scope (`Log · <node>` vs `Log · all`). Driven on a busy
+        // two-leaf service whose node 2 carries 40 wide/unicode lines: scope onto node 2 and
+        // read the screen — node 2's lines show, node 3's do not.
         use crate::logsink::LogLine;
         use afkd_engine::log::LogStream;
         let (w, h) = (120u16, 40u16);
@@ -15005,35 +15047,18 @@ mod tests {
             line: "linking the release binary — a node-three-only line".into(),
             node: Some(3),
         });
-
-        let bands = |m: &crate::model::DashboardModel| {
-            let term = render_split_buf(m, w, h, true);
-            let buf = term.backend().buffer().clone();
-            let footer_h = footer_rows(
-                &treeview::split_footer(Pane::Tree, true, false, stock()),
-                w,
-                h,
-            )
-            .len() as u16;
-            let geom = split_geometry(Rect::new(0, 0, w, h), footer_h, false, Pane::Tree);
-            let band = |rect: Rect| -> String {
-                (rect.y..rect.y + rect.height)
-                    .map(|y| row_text(&buf, y, w))
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            };
-            (band(geom.tree), band(geom.log))
+        let screen = |m: &DashboardModel| {
+            whole_buf(render_split_buf(m, w, h, true).backend().buffer(), w, h)
         };
 
-        // Unscoped: the log pane title reads `Log · all` and shows the busy tail.
-        let (_, log_all) = bands(&m);
-        assert!(log_all.contains("Log · all"), "unscoped title: {log_all}");
+        // The tree is the shown pane, so the log — unscoped behind it — is off screen.
+        let tree_shown = screen(&m);
         assert!(
-            log_all.contains("compiling crate"),
-            "the whole-service log shows: {log_all}"
+            tree_shown.contains("Tree") && !tree_shown.contains("Log ·"),
+            "the tree is the shown pane: {tree_shown}"
         );
 
-        // Move the cursor onto node 2 and scope the log to it.
+        // Move the cursor onto node 2 (tree keys apply here) and press `s`.
         m.apply_intent(UiIntent::TreeCursorDown);
         m.apply_intent(UiIntent::RunScopeToggle);
         assert_eq!(
@@ -15041,34 +15066,71 @@ mod tests {
             Some(2),
             "scoped to the cursor node (node 2)"
         );
+        assert_eq!(
+            m.run_focus(),
+            Some(Pane::Log),
+            "and the same keystroke swapped to the log"
+        );
 
-        let (tree_band, log_band) = bands(&m);
-        // The title names the scoped node (its `node_line` label).
+        let scoped = screen(&m);
+        // The title names the scoped node (its `node_line` label) …
         assert!(
-            log_band.contains("Log · tools/bcx build"),
-            "the pane title names the scoped node: {log_band}"
+            scoped.contains("Log · tools/bcx build"),
+            "the pane title names the scoped node: {scoped}"
         );
-        // Node 2's own lines fill the scoped log pane; node 3's line is filtered out.
+        // … node 2's own lines fill the scoped log pane, and node 3's line is filtered out.
         assert!(
-            log_band.contains("compiling crate"),
-            "node 2's output shows in the scoped log: {log_band}"
+            scoped.contains("compiling crate"),
+            "node 2's output shows in the scoped log: {scoped}"
         );
         assert!(
-            !log_band.contains("linking the release binary"),
-            "node 3's line is excluded from the node-2 scope: {log_band}"
+            !scoped.contains("linking the release binary"),
+            "node 3's line is excluded from the node-2 scope: {scoped}"
         );
-        // Both panes remain visible — the tree pane still shows the run tree beside the scoped log.
+        // The tree is no longer on screen — one pane at a time.
         assert!(
-            tree_band.contains("Tree") && tree_band.contains("afkd_selfdev run"),
-            "the tree pane stays visible beside the scoped log: {tree_band}"
+            !scoped.contains("afkd_selfdev run"),
+            "the tree pane gave the body to the log: {scoped}"
+        );
+
+        // A second `s`, now on the log, un-scopes **in place**: the title goes back to
+        // `Log · all`, node 3's line returns, and the log is still the shown pane.
+        m.apply_intent(UiIntent::RunScopeToggle);
+        let unscoped = screen(&m);
+        assert_eq!(
+            m.run_focus(),
+            Some(Pane::Log),
+            "s on the log stays on the log"
+        );
+        assert!(
+            unscoped.contains("Log · all") && unscoped.contains("linking the release binary"),
+            "the whole-service log is back: {unscoped}"
+        );
+
+        // `Tab` to the tree, move the cursor onto node 3, `s` — the log
+        // arrives scoped to the node the cursor moved to.
+        m.apply_intent(UiIntent::RunFocusToggle);
+        m.apply_intent(UiIntent::TreeCursorDown);
+        m.apply_intent(UiIntent::TreeCursorDown);
+        m.apply_intent(UiIntent::RunScopeToggle);
+        let node_three = screen(&m);
+        assert!(
+            node_three.contains("Log · cargo test")
+                && node_three.contains("linking the release binary"),
+            "the log re-scoped to the node the cursor moved to: {node_three}"
+        );
+        assert!(
+            !node_three.contains("compiling crate"),
+            "node 2's lines are excluded from the node-3 scope: {node_three}"
         );
     }
 
     #[test]
-    fn the_focused_pane_title_is_bold_and_the_other_dim() {
-        // AC (ADR-0071): the focused pane is visibly marked — its `Tree`/`Log` title is BOLD,
-        // the other DIM. A modifier-based affordance, so it survives NO_COLOR (asserted with
-        // `color=false`). Proven for each focus.
+    fn the_shown_panes_title_is_bold_and_the_other_pane_is_absent() {
+        // ADR-0076: the shown pane's `Tree`/`Log · …` title is BOLD — with one pane
+        // on screen it is the only thing naming which pane you are in — and the other pane's
+        // title is not in the buffer at all. A modifier-based affordance, so it survives
+        // NO_COLOR (asserted with `color=false`). Proven for each shown pane.
         let (w, h) = (120u16, 40u16);
         let title_modifier = |m: &crate::model::DashboardModel, label: &str| -> Modifier {
             let term = render_split_buf(m, w, h, false);
@@ -15080,155 +15142,28 @@ mod tests {
                 .expect("the pane title renders");
             buf.cell((x, y)).unwrap().modifier
         };
-        // Tree focus: the `Tree` title is bold, the `Log` title dim.
-        let tree_focused = split_fixture(Pane::Tree);
+        let screen = |m: &DashboardModel| {
+            whole_buf(render_split_buf(m, w, h, false).backend().buffer(), w, h)
+        };
+        // Tree shown: the `Tree` title is bold, and no `Log ·` title exists to be dim.
+        let tree_shown = split_fixture(Pane::Tree);
         assert!(
-            title_modifier(&tree_focused, "Tree").contains(Modifier::BOLD),
-            "the focused tree pane title is bold"
-        );
-        assert!(
-            title_modifier(&tree_focused, "Log").contains(Modifier::DIM),
-            "the unfocused log pane title is dim"
-        );
-        // Log focus: the affordance flips.
-        let log_focused = split_fixture(Pane::Log);
-        assert!(
-            title_modifier(&log_focused, "Log").contains(Modifier::BOLD),
-            "the focused log pane title is bold"
+            title_modifier(&tree_shown, "Tree").contains(Modifier::BOLD),
+            "the shown tree pane title is bold"
         );
         assert!(
-            title_modifier(&log_focused, "Tree").contains(Modifier::DIM),
-            "the unfocused tree pane title is dim"
+            !screen(&tree_shown).contains("Log ·"),
+            "the hidden log pane draws no title"
         );
-    }
-
-    #[test]
-    fn zoom_expands_the_focused_tree_to_full_body_and_hides_the_log() {
-        // AC (ADR-0071 slice B): with the tree focused, `z` maximizes it to the full body
-        // height and hides the log. Header + footer stay pinned; only the body split collapses.
-        let (w, h) = (120u16, 40u16);
-        let mut m = split_fixture(Pane::Tree);
-        m.apply_intent(UiIntent::RunZoomToggle);
-        assert!(m.run_maximized(), "z maximized the tree pane");
-        let term = render_split_buf(&m, w, h, true);
-        let buf = term.backend().buffer();
-        // The header (row 0) and footer stay pinned.
+        // Log shown: the affordance flips.
+        let log_shown = split_fixture(Pane::Log);
         assert!(
-            row_text(buf, 0, w).contains("svc"),
-            "the header row stays pinned when maximized: {:?}",
-            row_text(buf, 0, w)
-        );
-        let whole = whole_buf(buf, w, h);
-        assert!(
-            whole.contains("z split") && whole.contains("maximized"),
-            "the footer reflects the maximized mode: {whole:?}"
-        );
-        // The tree owns the whole body; the log pane's title + its lines are gone.
-        assert!(whole.contains("Tree"), "the tree pane title renders");
-        assert!(
-            whole.contains("afkd_selfdev run"),
-            "a tree node row renders full-height: {whole:?}"
+            title_modifier(&log_shown, "Log · all").contains(Modifier::BOLD),
+            "the shown log pane title is bold"
         );
         assert!(
-            !whole.contains("compiling crate"),
-            "the hidden log's lines are gone: {whole:?}"
+            !screen(&log_shown).contains("Tree"),
+            "the hidden tree pane draws no title"
         );
-        // Geometry: the tree band spans the whole body, the log band is zero-height.
-        let footer_h = footer_rows(
-            &treeview::split_footer(Pane::Tree, true, true, stock()),
-            w,
-            h,
-        )
-        .len() as u16;
-        let geom = split_geometry(Rect::new(0, 0, w, h), footer_h, true, Pane::Tree);
-        assert_eq!(geom.log.height, 0, "the hidden log band is zero-height");
-        assert_eq!(
-            geom.tree.height,
-            h - TITLE_ROWS - footer_h,
-            "the tree pane fills the whole body band"
-        );
-        assert_eq!(
-            geom.log.width, geom.tree.width,
-            "the hidden pane keeps width"
-        );
-    }
-
-    #[test]
-    fn zoom_expands_the_focused_log_to_full_body_and_hides_the_tree() {
-        // AC (ADR-0071 slice B): the symmetric case — log focused, `z` maximizes the log and
-        // hides the tree.
-        let (w, h) = (120u16, 40u16);
-        let mut m = split_fixture(Pane::Log);
-        m.apply_intent(UiIntent::RunZoomToggle);
-        assert!(m.run_maximized(), "z maximized the log pane");
-        let term = render_split_buf(&m, w, h, true);
-        let buf = term.backend().buffer();
-        assert!(
-            row_text(buf, 0, w).contains("svc"),
-            "the header row stays pinned when maximized"
-        );
-        let whole = whole_buf(buf, w, h);
-        assert!(whole.contains("Log"), "the log pane title renders");
-        assert!(
-            whole.contains("compiling crate"),
-            "the log lines render full-height: {whole:?}"
-        );
-        assert!(
-            !whole.contains("afkd_selfdev run"),
-            "the hidden tree's node rows are gone: {whole:?}"
-        );
-        let footer_h = footer_rows(
-            &treeview::split_footer(Pane::Log, true, true, stock()),
-            w,
-            h,
-        )
-        .len() as u16;
-        let geom = split_geometry(Rect::new(0, 0, w, h), footer_h, true, Pane::Log);
-        assert_eq!(geom.tree.height, 0, "the hidden tree band is zero-height");
-        assert_eq!(
-            geom.log.height,
-            h - TITLE_ROWS - footer_h,
-            "the log pane fills the whole body band"
-        );
-    }
-
-    #[test]
-    fn un_zoom_restores_the_even_split() {
-        // AC (ADR-0071 slice B): toggling zoom off returns to the 50/50 split — both pane
-        // titles and both panes' content show again, guarding the round trip.
-        let (w, h) = (120u16, 40u16);
-        let mut m = split_fixture(Pane::Tree);
-        m.apply_intent(UiIntent::RunZoomToggle);
-        m.apply_intent(UiIntent::RunZoomToggle);
-        assert!(!m.run_maximized(), "z again returned to the split");
-        let whole = whole_buf(render_split_buf(&m, w, h, true).backend().buffer(), w, h);
-        assert!(whole.contains("Tree"), "the tree pane returns: {whole:?}");
-        assert!(whole.contains("Log"), "the log pane returns: {whole:?}");
-        assert!(
-            whole.contains("afkd_selfdev run") && whole.contains("compiling crate"),
-            "both panes' content shows again: {whole:?}"
-        );
-        assert!(whole.contains("z zoom"), "the footer advertises zoom again");
-    }
-
-    #[test]
-    fn z_in_the_split_view_toggles_zoom_under_either_focus() {
-        // AC (ADR-0071 slice B): `z` maps to `RunZoomToggle` in the run view under either
-        // focus, and is inert in the list / info views (which never bind it).
-        let km = Keymap::default();
-        for tree_focused in [true, false] {
-            assert!(matches!(
-                translate_split_key(&km, tree_focused, key('z')),
-                Control::Intent(UiIntent::RunZoomToggle)
-            ));
-        }
-        assert!(matches!(
-            translate_list_key(&km, key('z')),
-            Control::Continue
-        ));
-        assert!(matches!(
-            translate_info_key(&km, key('z')),
-            Control::Continue
-        ));
     }
 }

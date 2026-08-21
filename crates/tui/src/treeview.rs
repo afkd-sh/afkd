@@ -958,43 +958,48 @@ pub(crate) fn tree_nav_hints(following: bool, keys: Keys<'_>) -> Vec<Hint> {
     .collect()
 }
 
-/// The combined run-view footer (ADR-0071): the **focused** pane's nav-key hints
+/// The combined run-view footer (ADR-0071/ADR-0076): the **shown** pane's nav-key hints
 /// ([`Pane::Tree`] → [`tree_nav_hints`], [`Pane::Log`] → [`crate::logview::log_nav_hints`])
-/// then `Tab switch`, the `z` zoom toggle, and the shared `o/Esc back · ? help · q quit` tail.
-/// One focus-aware footer for the split (the panes render no footer of their own). `following`
-/// is the **focused** pane's own follow state. `maximized` (slice B) relabels the zoom key
-/// `z split` and appends a bare `maximized` indicator; split mode advertises `z zoom`. The
-/// `z` label change mirrors the `f follow ●/○` state-in-label pattern, and the bare
-/// `maximized` word sidesteps the glyph-family single-source rule (like the `(esc)`
-/// affordance). Bracket-free and `NO_COLOR`-safe — keys whiten structurally via the [`Hint`]
+/// then the two frame keys and the shared `o/Esc back · ? help · q quit` tail. One footer for
+/// the whole view (the pane renders no footer of its own). `following` is the shown pane's own
+/// follow state. Bracket-free and `NO_COLOR`-safe — keys whiten structurally via the [`Hint`]
 /// enum.
 ///
+/// Both frame keys name their **destination**, the ADR-0066 §2 / `docs/tui-style.md` §7
+/// pattern: `Tab tree` while the log is shown, `Tab log` while the tree is shown; `s node
+/// output` on the tree (the key goes somewhere), plain `s scope` on the log (it toggles in
+/// place, and the live scope is in that pane's own title).
+///
 /// Two [`Hint::Break`] markers cut it into the categories the shell's column grid lays out
-/// ([`crate::legend::grid_rows`]): the focused pane's nav keys · `switch`/`zoom`/`scope` ·
-/// the globals. The `maximized` tag stays the trailing `Bare` it is, and rides the grid's
-/// header row.
-pub(crate) fn split_footer(
-    focus: Pane,
-    following: bool,
-    maximized: bool,
-    keys: Keys<'_>,
-) -> Vec<Hint> {
+/// ([`crate::legend::grid_rows`]): the shown pane's nav keys · the frame · the globals. The
+/// footer composes no [`Hint::bare`] at all, so it contributes no grid header row.
+pub(crate) fn split_footer(focus: Pane, following: bool, keys: Keys<'_>) -> Vec<Hint> {
     let mut hints = match focus {
         Pane::Tree => tree_nav_hints(following, keys),
         Pane::Log => crate::logview::log_nav_hints(following, keys),
     };
-    // Category seams (`Hint::Break`) for the shell's column grid: navigate the focused pane ·
+    // Category seams (`Hint::Break`) for the shell's column grid: navigate the shown pane ·
     // the frame · the daemon. The nav category is five hints, so it spills into a second
     // column beside itself.
     hints.push(Hint::Break);
-    hints.extend(keys.hint(act::RUN_FOCUS_NEXT, "switch"));
-    // The zoom key's label carries the mode (mirrors `f follow ●/○`): `zoom` when split, `split`
-    // when maximized (the key that undoes it).
-    hints.extend(keys.hint(act::RUN_ZOOM, if maximized { "split" } else { "zoom" }));
-    // The cross-pane `s` scopes the log pane to the tree cursor's node / back to the whole
-    // service (ADR-0071 slice C). Stateless here — the *current* scope lives in the log pane's
-    // title (`Log · <node>` vs `Log · all`), like the `f`/`z` state-in-label pattern's sibling.
-    hints.extend(keys.hint(act::RUN_SCOPE, "scope"));
+    // `Tab` swaps which pane is on screen, so its label names the pane it lands on.
+    hints.extend(keys.hint(
+        act::RUN_FOCUS_NEXT,
+        match focus {
+            Pane::Tree => "log",
+            Pane::Log => "tree",
+        },
+    ));
+    // `s` scopes the log to the tree cursor's node (ADR-0071 slice C). From the tree it also
+    // shows the log, so it names that destination; on the log it toggles in place and the
+    // *current* scope lives in the pane's own title (`Log · <node>` vs `Log · all`).
+    hints.extend(keys.hint(
+        act::RUN_SCOPE,
+        match focus {
+            Pane::Tree => "node output",
+            Pane::Log => "scope",
+        },
+    ));
     hints.push(Hint::Break);
     hints.extend(
         [
@@ -1005,11 +1010,6 @@ pub(crate) fn split_footer(
         .into_iter()
         .flatten(),
     );
-    // A trailing bare `· maximized` status tag when a pane is zoomed (glued to `q quit`; it
-    // carries its own connector spacing, like the filter `(esc)` affordance).
-    if maximized {
-        hints.push(Hint::bare(" · maximized"));
-    }
     hints
 }
 
@@ -1807,19 +1807,22 @@ mod tests {
     }
 
     #[test]
-    fn split_footer_names_the_focused_panes_keys_unbracketed() {
-        let tree = crate::legend::render_text(&split_footer(Pane::Tree, false, false, stock()));
+    fn split_footer_names_the_shown_panes_keys_unbracketed() {
+        // ADR-0071/ADR-0076: the run-view footer lists the **shown** pane's nav keys plus
+        // a switch key and a scope key that each name where they go, then the shared
+        // `o/Esc back · ? help · q quit` tail — each a `Hint::Key` the shell whitens
+        // structurally, so no bracket survives.
+        let tree = crate::legend::render_text(&split_footer(Pane::Tree, false, stock()));
         for needle in [
             "j/k move",
             "Enter toggle",
             "h/l collapse/expand",
             "g/G top/frontier",
             "f follow",
-            "Tab switch",
-            "z zoom",
-            // ADR-0071 slice C: the cross-pane log-scope key, stateless in the footer (the live
-            // scope lives in the log pane's title).
-            "s scope",
+            // Both frame keys name their destination: from the tree, `Tab` goes to the log and
+            // `s` shows the cursor node's output (also on the log).
+            "Tab log",
+            "s node output",
             "o/Esc back",
             "? help",
             "q quit",
@@ -1835,22 +1838,24 @@ mod tests {
             !tree.contains("Ctrl+U/D"),
             "tree footer drops the half-page key: {tree}"
         );
-        // The log-focus footer names the log nav keys (scroll/page) + the same shared tail.
-        let log = crate::legend::render_text(&split_footer(Pane::Log, false, false, stock()));
+        // The log footer names the log nav keys (scroll/page) + the same shared tail. `Tab`
+        // names the tree; `s` toggles in place here, so it is the plain stateless `s scope`
+        // (the live scope lives in the log pane's own title).
+        let log = crate::legend::render_text(&split_footer(Pane::Log, false, stock()));
         for needle in [
             "scroll",
             // Half-page paging stays on the log pane — long, scrollable output is where it pays.
             "Ctrl+U/D ½page",
             "PgUp/PgDn page",
-            "Tab switch",
-            "z zoom",
+            "Tab tree",
             "s scope",
             "o/Esc back",
             "q quit",
         ] {
             assert!(log.contains(needle), "log footer names {needle:?}: {log}");
         }
-        // Neither carries the other pane's distinctive nav vocab (focus-appropriate).
+        // Neither carries the other pane's distinctive nav vocab (pane-appropriate), and
+        // neither names its own pane as the switch key's destination.
         assert!(
             !tree.contains("scroll"),
             "tree footer omits log nav: {tree}"
@@ -1859,32 +1864,38 @@ mod tests {
             !log.contains("collapse/expand"),
             "log footer omits tree nav: {log}"
         );
+        assert!(
+            !tree.contains("Tab tree") && !log.contains("Tab log"),
+            "the switch key names where it goes, not where you are: {tree} / {log}"
+        );
+        // No surface says zoom, split or maximized.
+        for f in [&tree, &log] {
+            for dead in ["zoom", "split", "maximiz"] {
+                assert!(!f.contains(dead), "the footer never says {dead:?}: {f}");
+            }
+        }
         for f in [&tree, &log] {
             assert!(!f.contains('['), "no bracket survives: {f}");
             // The two-space hint join is load-bearing (`legend::wrap_hints` breaks on it).
             assert!(f.contains("  "), "hints are two-space joined: {f}");
         }
-        // Drift guard: both focus footers' named/modifier keys stay canonical Title-case, in
-        // both the split and maximized modes.
+        // Drift guard: both panes' footers keep canonical Title-case named/modifier keys.
         for focus in [Pane::Tree, Pane::Log] {
             for following in [false, true] {
-                for maximized in [false, true] {
-                    crate::legend::assert_canonical_key_glyphs(&split_footer(
-                        focus,
-                        following,
-                        maximized,
-                        stock(),
-                    ));
-                }
+                crate::legend::assert_canonical_key_glyphs(&split_footer(
+                    focus,
+                    following,
+                    stock(),
+                ));
             }
         }
     }
 
     #[test]
     fn the_split_footer_marks_its_category_seams() {
-        // The run view cuts the same way the list arm does: navigate the focused pane · the
-        // frame · the daemon. The seams are what the shell's column grid lays out, so they are
-        // asserted on the pure footer, per focus and per zoom state.
+        // The run view cuts the same way the list arm does — navigate the shown pane ·
+        // the frame · the daemon. The seams are what the shell's column grid lays out, so they
+        // are asserted on the pure footer, per shown pane.
         let categories = |footer: &[Hint]| -> Vec<String> {
             footer
                 .split(|h| matches!(h, Hint::Break))
@@ -1892,21 +1903,22 @@ mod tests {
                 .collect()
         };
         assert_eq!(
-            categories(&split_footer(Pane::Tree, false, false, stock())),
+            categories(&split_footer(Pane::Tree, false, stock())),
             [
                 "j/k move  Enter toggle  h/l collapse/expand  g/G top/frontier  f follow ○",
-                "Tab switch  z zoom  s scope",
+                "Tab log  s node output",
                 "o/Esc back  ? help  q quit",
             ]
         );
-        // The zoomed log focus: the nav category tracks the focused pane, `z` names the key
-        // that undoes the zoom, and the `maximized` tag stays glued to the last global.
+        // The log, following: the nav category tracks the shown pane and both frame keys flip
+        // to their own destinations. Nothing trails the last global — the run footer composes
+        // no `Hint::bare`, so it contributes no grid header row.
         assert_eq!(
-            categories(&split_footer(Pane::Log, true, true, stock())),
+            categories(&split_footer(Pane::Log, true, stock())),
             [
                 "k/j or ↑↓ scroll  Ctrl+U/D ½page  PgUp/PgDn page  g/G top/bot  f follow ●",
-                "Tab switch  z split  s scope",
-                "o/Esc back  ? help  q quit · maximized",
+                "Tab tree  s scope",
+                "o/Esc back  ? help  q quit",
             ]
         );
     }
@@ -1917,12 +1929,8 @@ mod tests {
         // both footer glyphs — the toggle cell and the multi-spelling back cell, which
         // teaches every bound alternative.
         let keymap = keymap_of("keys { output { back w esc\ntree { toggle v } } }");
-        let footer = crate::legend::render_text(&split_footer(
-            Pane::Tree,
-            false,
-            false,
-            Keys::from(&keymap),
-        ));
+        let footer =
+            crate::legend::render_text(&split_footer(Pane::Tree, false, Keys::from(&keymap)));
         assert!(
             footer.contains("v toggle") && footer.contains("w/Esc back"),
             "the bound keys are shown: {footer}"
@@ -1935,65 +1943,33 @@ mod tests {
 
     #[test]
     fn no_split_footer_glyph_survives_a_total_rebind() {
-        // Over the whole branch matrix — both panes × follow × zoom —
-        // no key character in the footer may still be a hardcoded default.
+        // Over the whole branch matrix — both panes × follow — no key
+        // character in the footer may still be a hardcoded default.
         let keymap = total_rebind();
         let keys = Keys::from(&keymap);
         for focus in [Pane::Tree, Pane::Log] {
             for following in [false, true] {
-                for maximized in [false, true] {
-                    assert_no_literal_key_survives(&split_footer(
-                        focus, following, maximized, keys,
-                    ));
-                }
+                assert_no_literal_key_survives(&split_footer(focus, following, keys));
             }
         }
     }
 
     #[test]
-    fn split_footer_advertises_zoom_when_split_and_split_plus_maximized_when_maximized() {
-        // AC (ADR-0071 slice B): the footer reflects the mode. Split advertises `z zoom` and no
-        // `maximized` marker; maximized relabels the key `z split` and appends the bare
-        // `maximized` indicator. Proven for both focuses (the zoom hint is focus-independent).
-        for focus in [Pane::Tree, Pane::Log] {
-            let split = crate::legend::render_text(&split_footer(focus, false, false, stock()));
-            assert!(split.contains("z zoom"), "split advertises zoom: {split}");
-            assert!(
-                !split.contains("maximized"),
-                "split has no maximized marker: {split}"
-            );
-            let maxed = crate::legend::render_text(&split_footer(focus, false, true, stock()));
-            assert!(
-                maxed.contains("z split"),
-                "maximized advertises the back-to-split key: {maxed}"
-            );
-            assert!(
-                maxed.contains("maximized"),
-                "maximized names the mode: {maxed}"
-            );
-            assert!(
-                !maxed.contains("z zoom"),
-                "maximized drops the zoom label: {maxed}"
-            );
-        }
-    }
-
-    #[test]
-    fn split_footer_shows_the_focused_panes_follow_indicator() {
+    fn split_footer_shows_the_shown_panes_follow_indicator() {
         assert!(
-            split_footer(Pane::Tree, true, false, stock()).contains(&Hint::key("f", "follow ●")),
+            split_footer(Pane::Tree, true, stock()).contains(&Hint::key("f", "follow ●")),
             "tree engaged"
         );
         assert!(
-            split_footer(Pane::Tree, false, false, stock()).contains(&Hint::key("f", "follow ○")),
+            split_footer(Pane::Tree, false, stock()).contains(&Hint::key("f", "follow ○")),
             "tree disengaged"
         );
         assert!(
-            split_footer(Pane::Log, true, false, stock()).contains(&Hint::key("f", "follow ●")),
+            split_footer(Pane::Log, true, stock()).contains(&Hint::key("f", "follow ●")),
             "log engaged"
         );
         assert!(
-            split_footer(Pane::Log, false, false, stock()).contains(&Hint::key("f", "follow ○")),
+            split_footer(Pane::Log, false, stock()).contains(&Hint::key("f", "follow ○")),
             "log disengaged"
         );
     }

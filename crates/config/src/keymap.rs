@@ -37,7 +37,7 @@ use crate::warning::ConfigWarning;
 /// key maps to two different actions **in one context**.
 ///
 /// The [`Scope::Output`] frame has no context of its own: its actions
-/// (`focus_next`/`zoom`/`scope`/`back`) are live whichever pane has focus, so they
+/// (`focus_next`/`scope`/`back`) are live whichever pane is shown, so they
 /// fold into **both** [`Ctx::OutputTree`] and [`Ctx::OutputLog`]. The two panes
 /// never share a context (focus is mutually exclusive), which is exactly why the
 /// stock default — `k`/`up` bound under both panes — is collision-free.
@@ -60,8 +60,8 @@ pub enum Scope {
     Global,
     /// The service overview list.
     Overview,
-    /// The split output view's frame (focus/zoom/scope/back) — active whichever
-    /// pane has focus.
+    /// The output view's frame (focus/scope/back) — active whichever
+    /// pane is shown.
     Output,
     /// The output view's tree pane (active while the tree has focus).
     OutputTree,
@@ -273,7 +273,6 @@ const DEFAULT_KEYS: &[(Scope, &str, &str)] = &[
     (Scope::Overview, "filter_clear", "esc"),
     // output frame
     (Scope::Output, "focus_next", "tab"),
-    (Scope::Output, "zoom", "z"),
     (Scope::Output, "scope", "s"),
     (Scope::Output, "back", "o esc"),
     // output.tree

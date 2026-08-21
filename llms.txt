@@ -157,7 +157,7 @@ idle service — including one whose trigger is `none`. In the service tree, `en
 (tool/narration events) inline beneath it, each carrying the run tree's OUT/TOOK/ST rail
 (result glyph, duration, output/cost) so the peek mirrors the `o` tree — or a dim-italic
 `empty` placeholder when nothing has been captured yet — an ambient glance, distinct from
-`o` (the split run view: the run tree over the log's full scrollback).
+`o` (the run view: one full-screen pane, the log or the run tree, `Tab` swaps them).
 
 ---
 
@@ -440,9 +440,9 @@ blocks, and `output` has two sub-blocks of its own, `tree` and `log`:
 |----------------------|----------------------------------------------------------|
 | `global { … }`       | every view                                               |
 | `overview { … }`     | the service list                                         |
-| `output { … }`       | the split run view's frame, whichever pane has focus      |
-| `output { tree { … } }` | the run-tree pane, while it has focus                  |
-| `output { log { … } }`  | the log pane, while it has focus                       |
+| `output { … }`       | the run view's frame, whichever pane is shown            |
+| `output { tree { … } }` | the run-tree pane, while it is shown                   |
+| `output { log { … } }`  | the log pane, while it is shown                        |
 | `info { … }`         | the service info view                                    |
 | `confirm { … }`      | the confirm modal                                        |
 
@@ -469,7 +469,7 @@ The legal actions, with their stock bindings:
 | `overview`    | `service_fire`        | `t`            | fire it now                 |
 | `overview`    | `service_restart`     | `r`            | restart it                  |
 | `overview`    | `service_peek`        | `enter` `space`| peek its recent activity, or fold a group |
-| `overview`    | `show_output`         | `o`            | open the split run view     |
+| `overview`    | `show_output`         | `o`            | open the run view on the log |
 | `overview`    | `show_info`           | `i`            | open the info view          |
 | `overview`    | `group_collapse`      | `h` `left`     | collapse the group          |
 | `overview`    | `group_expand`        | `l` `right`    | expand it                   |
@@ -480,9 +480,8 @@ The legal actions, with their stock bindings:
 | `overview`    | `first` / `last`      | `g` / `G`      | jump to the ends            |
 | `overview`    | `filter`              | `/`            | start filter typing         |
 | `overview`    | `filter_clear`        | `esc`          | clear an active filter      |
-| `output`      | `focus_next`          | `tab`          | switch focus between the panes |
-| `output`      | `zoom`                | `z`            | zoom the focused pane, or back to the split |
-| `output`      | `scope`               | `s`            | scope the log to the tree cursor's node, or back to all |
+| `output`      | `focus_next`          | `tab`          | switch the run view between the log and the tree |
+| `output`      | `scope`               | `s`            | scope the log to the tree cursor's node and show it |
 | `output`      | `back`                | `o` `esc`      | leave the run view          |
 | `output.tree` | `up` / `down`         | `k` `up` / `j` `down` | move the tree cursor |
 | `output.tree` | `toggle`              | `enter` `space`| fold/unfold the node under the cursor |
@@ -516,7 +515,7 @@ keys {
     show_info                     # no value at all: `i` now opens nothing
   }
   output {
-    zoom w
+    focus_next w
     tree { follow_frontier ctrl-g }
     log  { half_up ctrl-b ; half_down ctrl-f }
   }

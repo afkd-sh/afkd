@@ -252,7 +252,7 @@ A local `afkd top` **seeds each service's run tree, activity peek, and log view 
 its latest persisted run** on attach — so a run that fired while nothing was watching,
 and a closed-and-reopened `afkd top`, still show the most recent run (not an empty
 board). Live events extend all three from there. The rich keybinding surface — a
-list view, a split run view, filters, follow-mode, and per-node log scoping — is
+list view, a full-screen run view, filters, follow-mode, and per-node log scoping — is
 [in full below](#tui-keybindings) and every key is rebindable.
 
 ---
@@ -406,7 +406,7 @@ In the service list, plus the keys that work everywhere:
 | `s` / `x`   | Start / stop the selected service                  |
 | `t`         | Force one run of an idle service now (the only way to fire a `none` service) |
 | `r`         | Restart the selected service                       |
-| `o`         | Open the selected service's split run view         |
+| `o`         | Open the selected service's run view (on the log)  |
 | `i`         | Open the info / detail view (`i` / `Esc` back)     |
 | `Ctrl-R`    | Cold-reload the config to adopt changes            |
 | `?`         | Toggle the help overlay                            |
@@ -415,21 +415,20 @@ In the service list, plus the keys that work everywhere:
 While a confirm modal is up it owns the keyboard: `y` accepts, `n` or `Esc`
 dismisses.
 
-In the split run view (`o` from the list, `o` / `Esc` back). The frame keys work
-whichever pane has focus; the rest act on the focused one:
+In the run view (`o` from the list, `o` / `Esc` back). The frame keys work whichever
+pane is shown; the rest act on that pane:
 
 | Key         | Action                                             |
 |-------------|----------------------------------------------------|
-| `Tab`       | Switch focus between the tree and log panes        |
-| `z`         | Maximize the focused pane to full height (`z` again re-splits) |
-| `s`         | Scope the log to the tree cursor's node (`s` again shows the whole service log) |
+| `Tab`       | Switch between the log and the tree                |
+| `s`         | Tree: scope the log to the node under the cursor and show it · Log: un-scope back to the whole service |
 | `j` / `k` (or `↓` / `↑`) | Move the tree cursor · scroll the log a line |
 | `Enter` / `Space` | Tree: collapse / expand the node             |
 | `h` / `←` · `l` / `→` | Tree: collapse / expand the node         |
 | `H` / `L`   | Tree: collapse / expand the whole tree             |
 | `g`         | Tree: jump to the first node · Log: jump to the top |
 | `G`         | Tree: jump to the frontier and follow · Log: jump to the bottom and follow |
-| `f`         | Toggle follow mode in the focused pane             |
+| `f`         | Toggle follow mode in the shown pane               |
 | `Ctrl-U` / `Ctrl-D` | Log: scroll half a page                    |
 | `PageUp` / `PageDown` | Log: scroll a page                       |
 
@@ -469,19 +468,18 @@ node has them) right-flushes on a fixed right column, aligned with the `o` tree 
 peek reads as a compact slice of it. The result glyph is always shown, and a running node's
 duration ticks on the heartbeat. A service with no captured activity yet (e.g. just after attach) shows a
 single dim-italic `empty` placeholder instead. It is the ambient glance: for the full
-picture, `o` opens the split run view.
+picture, `o` opens the run view.
 
-The per-service run view is **one** split screen (`o` to enter from the list, `o` / `Esc`
-to leave): the selected service's own list row pinned as a header, the collapsible run
-**tree** in the top half, the flat **log** in the bottom half, and a single footer. Both
-panes are live at once; exactly one has **focus**, and `Tab` flips it — the footer swaps to
-that pane's legend. `z` maximizes the focused pane to the full body height and `z` again
-returns to the even split; `s` scopes the log to the tree cursor's node (its title reads
-`Log · <node>` instead of `Log · all`) and tracks the cursor as it moves, until `s`
-un-scopes.
+The per-service run view shows **one** full-screen pane at a time (`o` to enter from the
+list, `o` / `Esc` to leave): the selected service's own list row pinned as a header, then
+either the flat **log** or the collapsible run **tree** filling the whole body, and a single
+footer. `o` lands on the log; `Tab` swaps to the tree and back — the footer swaps to that
+pane's legend, and each pane keeps its own scroll position. `s` on the tree scopes the log to
+the node under the cursor **and** shows it (its title reads `Log · <node>` instead of
+`Log · all`); the scope tracks the cursor as it moves, and `s` on the log un-scopes.
 
 Each pane **follows the live frontier**: as a run opens nodes the tree auto-scrolls to keep
-the deepest active node in view, and the log tails. `f` toggles follow in the focused pane,
+the deepest active node in view, and the log tails. `f` toggles follow in the shown pane,
 `G` jumps to the frontier (tree) or the tail (log) and follows, any manual move
 (`j` / `k` / `g`) disengages, and a `●` / `○` in the footer shows the state. When a pane's
 content is taller than the pane a 1-column `░` track / `█` thumb scrollbar rides its right

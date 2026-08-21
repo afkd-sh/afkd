@@ -1,8 +1,9 @@
 # TUI style contract
 
 The single "one thing to read" before you touch an `afkd top` render surface
-(list / run (the combined tree+log split, [ADR-0071](adr/0071-split-run-view.md)) /
-info / footer / help / modal / flash). It states the
+(list / run (the combined tree+log view, [ADR-0071](adr/0071-split-run-view.md) and
+[ADR-0076](adr/0076-one-pane-output-view.md)) / info / footer / help / modal /
+flash). It states the
 rule per style dimension and points at *where it is enforced* — a colocated
 `#[cfg(test)]` drift guard, not review discipline. Add a surface, copy the
 nearest guard.
@@ -220,19 +221,20 @@ cells, at the top rung and at the rung where `Next Run` is shed), and
 Every footer (list / run / info) and the help overlay share one wrap
 source (`legend::wrap_hints` / the shell's `hint_line`) and the same key
 spellings, lowercase hint labels, and structural whitening — no per-surface
-re-implementation. The combined run view (ADR-0071) renders **one** focus-aware
-footer (`treeview::split_footer`) — the focused pane's nav hints plus a shared
-`Tab`/`z`/`s`/back/help/quit tail — not a footer per pane. The `z` zoom key encodes its
-mode in the label (`zoom` split / `split` maximized, like `f follow ●/○`) with a
-trailing bare `· maximized` tag when a pane is zoomed (slice B). The `s scope` key is
-**stateless** in the footer — the live scope lives in the log pane's own title
-(`Log · <node>` when scoped to the tree cursor's node, `Log · all` whole-service),
-so cursor movement re-titles the pane rather than the footer (slice C).
+re-implementation. The combined run view (ADR-0071/ADR-0076) shows one
+pane at a time and renders **one** footer for it (`treeview::split_footer`) — the shown
+pane's nav hints plus a shared `Tab`/`s`/back/help/quit tail. Both frame keys name their
+**destination**, never a mode word: `Tab tree` while the log is shown and `Tab log` while
+the tree is, and `s node output` on the tree (the key lands you on the log). Only on the
+log, where `s` toggles in place, is it the plain `s scope` — **stateless** in the footer,
+because the live scope lives in the log pane's own title (`Log · <node>` when scoped to the
+tree cursor's node, `Log · all` whole-service), so cursor movement re-titles the pane rather
+than the footer (slice C).
 
 **A footer that carries categories renders as a column grid.** `layout::footer` and
 `treeview::split_footer` mark their category seams with a zero-width `Hint::Break` — *act on
 this service · inspect it · move around the list · the daemon* on the list, *navigate the
-focused pane · the frame · the daemon* on the run view, cut along the keymap scopes — and
+shown pane · the frame · the daemon* on the run view, cut along the keymap scopes — and
 `legend::grid_rows` runs each category **down** a short column of at most `GRID_ROWS` (3),
 the columns side by side. The grouping is spatial, so it costs no words: no labels, no
 rules, no box-drawing, no hue. The seam is a **4-space gutter**, against the ordinary 2
@@ -242,8 +244,7 @@ column whatever the state: the cells and their order are a constant of the *arm*
 their weight tracks the gate (§5) — a `Starting` card's four operator cells are all there,
 all dim, so nothing right of them slides when the daemon moves the card. Only an arm that
 composes no such category at all (the no-selection arm acts on nothing) leaves the column
-out. The affordance —
-a confirmed filter's needle, the run view's `· maximized` tag, its leading ` · ` shed — is the
+out. The affordance — a confirmed filter's needle, its leading ` · ` shed — is the
 **header row** above the grid; a `Hint::Note` (the poison `✕` line) takes a full-width row
 **under** it. No categorised footer opens with a `Bare`, so nothing else rides that row. The
 gutters are constants but the **row count falls as the terminal widens** — `grid_rows` is a ladder

@@ -1830,9 +1830,9 @@ the parser does not know is an error.
 |----------------|---------------------------------------------------------------|
 | `global`       | every view                                                    |
 | `overview`     | the service list                                              |
-| `output`       | the split output view's frame, whichever pane has focus       |
-| `output.tree`  | the output view's tree pane, while it has focus               |
-| `output.log`   | the output view's log pane, while it has focus                |
+| `output`       | the output view's frame, whichever pane is shown              |
+| `output.tree`  | the output view's tree pane, while it is shown                |
+| `output.log`   | the output view's log pane, while it is shown                 |
 | `info`         | the service info view                                         |
 | `confirm`      | the yes/no modal                                              |
 
@@ -1852,7 +1852,7 @@ is an error. The full table, with the stock chord each action ships with:
 | `overview` | `service_fire` | `t` | force one run now |
 | `overview` | `service_restart` | `r` | stop, then re-arm |
 | `overview` | `service_peek` | `enter space` | on a group, collapse/expand it; on a service, peek its recent activity |
-| `overview` | `show_output` | `o` | open the split output view |
+| `overview` | `show_output` | `o` | open the output view on the log |
 | `overview` | `show_info` | `i` | open the service info view |
 | `overview` | `group_collapse` | `h left` | collapse the group at the cursor |
 | `overview` | `group_expand` | `l right` | expand it |
@@ -1863,9 +1863,8 @@ is an error. The full table, with the stock chord each action ships with:
 | `overview` | `first` / `last` | `g` / `G` | jump to the first / last row |
 | `overview` | `filter` | `"/"` | start filtering the list |
 | `overview` | `filter_clear` | `esc` | clear the filter |
-| `output` | `focus_next` | `tab` | switch focus between the tree and log panes |
-| `output` | `zoom` | `z` | maximize the focused pane |
-| `output` | `scope` | `s` | scope the log to the tree cursor's node |
+| `output` | `focus_next` | `tab` | switch the output view between the log and the tree |
+| `output` | `scope` | `s` | scope the log to the tree cursor's node and show it |
 | `output` | `back` | `o esc` | return to the overview |
 | `output.tree` | `up` / `down` | `k up` / `j down` | move the tree cursor |
 | `output.tree` | `toggle` | `enter space` | collapse/expand the node |

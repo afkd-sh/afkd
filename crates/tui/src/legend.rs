@@ -475,8 +475,8 @@ pub(crate) fn grid_rows(hints: &[Hint], width: usize) -> Option<Vec<Vec<Hint>>> 
 /// The categorised footer with its hotkeys **hidden**: the shape a terminal too narrow for
 /// even the [`GRID_ROWS`] rung — or too short for any rung — paints instead of reflowing to a
 /// fourth row or truncating a flat wrap mid-legend. Three things survive, in painted order:
-/// the header row (a confirmed filter still shows its needle, a zoomed run view still says
-/// `maximized`), then one row per [`Hint::Note`] in source order (the poisoned card's ✕
+/// the header row (a confirmed filter still shows its needle), then one row per
+/// [`Hint::Note`] in source order (the poisoned card's ✕
 /// recovery line), then one row holding the help hint alone — so the way *into* the hotkeys
 /// is never lost, at the effective keymap's own glyph.
 ///
@@ -688,18 +688,19 @@ mod tests {
             ));
         }
         for focus in [Pane::Tree, Pane::Log] {
-            for maximized in [false, true] {
-                let w3 = if focus == Pane::Tree { 65 } else { 57 };
-                let w2 = if focus == Pane::Tree { 90 } else { 89 };
-                // The zoomed pane's ` · maximized` tag is a header `Bare`, not a cell — but
-                // its `split`/`zoom` label swap costs the one-row rung a column.
-                let w1 = if maximized { 135 } else { 134 };
-                arms.push((
-                    format!("run {focus:?} maximized={maximized}"),
-                    crate::treeview::split_footer(focus, false, maximized, stock()),
-                    [w3, w2, w1],
-                ));
-            }
+            // The tree's nav cells are wider (`h/l collapse/expand`) and its frame category
+            // carries the longer `s node output`, so every rung needs more columns than the
+            // log's.
+            let edges = if focus == Pane::Tree {
+                [68, 84, 129]
+            } else {
+                [55, 78, 124]
+            };
+            arms.push((
+                format!("run {focus:?}"),
+                crate::treeview::split_footer(focus, false, stock()),
+                edges,
+            ));
         }
         arms
     }
@@ -888,7 +889,7 @@ mod tests {
                 m.apply_intent(UiIntent::FilterConfirm);
             }),
             group_footer(),
-            crate::treeview::split_footer(Pane::Log, true, true, stock()),
+            crate::treeview::split_footer(Pane::Log, true, stock()),
         ] {
             assert!(
                 footer.iter().any(|h| matches!(h, Hint::Break)),
@@ -1302,52 +1303,57 @@ mod tests {
         // The run view's nav category is five hints, one more than a column holds, so it
         // continues in a sibling column at the ordinary 2-space gap — the 4-space gutter is
         // reserved for the seam to the *next* category.
-        let split = crate::treeview::split_footer(Pane::Log, false, false, stock());
+        let split = crate::treeview::split_footer(Pane::Log, false, stock());
         assert_eq!(
-            grid_text(&split, 80),
+            grid_text(&split, 70),
             [
-                "k/j or ↑↓ scroll  g/G top/bot    Tab switch    o/Esc back",
-                "Ctrl+U/D ½page    f follow ○     z zoom        ? help",
-                "PgUp/PgDn page                   s scope       q quit",
+                "k/j or ↑↓ scroll  g/G top/bot    Tab tree    o/Esc back",
+                "Ctrl+U/D ½page    f follow ○     s scope     ? help",
+                "PgUp/PgDn page                               q quit",
             ]
         );
         // Read the two gaps off the widest row rather than the strings: `k/j or ↑↓ scroll` (16,
         // its column's widest) is followed by the intra-category gap, `g/G top/bot` (11, its
         // column's widest) by the category seam.
-        let rows = grid_rows(&split, 80).expect("the log-focus grid fits 80");
+        let rows = grid_rows(&split, 70).expect("the log grid fits 70");
         let offsets = cell_offsets(&rows[0]);
         assert_eq!(offsets[1].1 - (offsets[0].1 + 16), COLUMN_GAP);
         assert_eq!(offsets[2].1 - (offsets[1].1 + 11), CATEGORY_GUTTER);
         // On the two-row rung the same category spills *twice* — three columns of two — and
         // both spill seams stay the ordinary gap, with the category gutter still reserved for
-        // the seam to `Tab switch`.
+        // the seam to `Tab tree`.
         assert_eq!(
-            grid_text(&split, 89),
+            grid_text(&split, 78),
             [
-                "k/j or ↑↓ scroll  PgUp/PgDn page  f follow ○    Tab switch  s scope    o/Esc back  q quit",
-                "Ctrl+U/D ½page    g/G top/bot                   z zoom                 ? help",
+                "k/j or ↑↓ scroll  PgUp/PgDn page  f follow ○    Tab tree    o/Esc back  q quit",
+                "Ctrl+U/D ½page    g/G top/bot                   s scope     ? help",
             ]
         );
-        let two_row = grid_rows(&split, 89).expect("the log-focus grid takes two rows at 89");
+        let two_row = grid_rows(&split, 78).expect("the log grid takes two rows at 78");
         let offsets = cell_offsets(&two_row[0]);
         // `k/j or ↑↓ scroll` (16), `PgUp/PgDn page` (14) and `f follow ○` (10) are their
         // columns' widest cells, so each gap reads straight off the offsets.
         assert_eq!(offsets[1].1 - (offsets[0].1 + 16), COLUMN_GAP);
         assert_eq!(offsets[2].1 - (offsets[1].1 + 14), COLUMN_GAP);
         assert_eq!(offsets[3].1 - (offsets[2].1 + 10), CATEGORY_GUTTER);
-        // The tree pane's nav category spills the same way, and a zoomed pane's `maximized`
-        // tag is the header row, its leading ` · ` connector shed.
+        // The tree pane's nav category spills the same way, and its footer opens straight on a
+        // hotkey row — the run footer composes no `Hint::bare`, so there is no header row (the
+        // confirmed filter's needle is the surviving example of that row).
+        let tree = crate::treeview::split_footer(Pane::Tree, false, stock());
         assert_eq!(
-            grid_text(
-                &crate::treeview::split_footer(Pane::Tree, false, true, stock()),
-                80
-            ),
+            grid_text(&tree, 80),
             [
-                "maximized",
-                "j/k move             g/G top/frontier    Tab switch    o/Esc back",
-                "Enter toggle         f follow ○          z split       ? help",
-                "h/l collapse/expand                      s scope       q quit",
+                "j/k move             g/G top/frontier    Tab log          o/Esc back",
+                "Enter toggle         f follow ○          s node output    ? help",
+                "h/l collapse/expand                                       q quit",
             ]
+        );
+        assert!(
+            !matches!(
+                grid_rows(&tree, 80).expect("the tree grid fits 80")[0].first(),
+                Some(Hint::Bare(_))
+            ),
+            "the run footer grids header-less"
         );
     }
 
@@ -1406,7 +1412,7 @@ mod tests {
     #[test]
     fn hidden_rows_keeps_the_header_its_notes_and_the_help_key() {
         // The ceiling's shape, on every arm: the header row when there is one (a confirmed
-        // filter's needle, a zoomed run view's `maximized`), then the notes in source order,
+        // filter's needle), then the notes in source order,
         // then one row carrying the help hint alone — the way *into* the hotkeys — and no
         // other key at all. The header is the grid's own, so the two cannot compose a
         // different one.

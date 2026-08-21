@@ -400,12 +400,11 @@ mod tests {
     fn open_log(m: &mut DashboardModel, viewport: usize) {
         m.set_log_viewport(viewport);
         m.set_log_content_width(80);
-        // Open the combined run view (ADR-0071) and `Tab` to the log pane, so the log-nav
-        // intents these tests drive (`LogScrollUp`/`LogTop`/…) apply to the focused log pane.
+        // Open the combined run view (ADR-0071): it lands on the log pane (ADR-0076), so the
+        // log-nav intents these tests drive (`LogScrollUp`/`LogTop`/…) apply straight away.
         m.apply_intent(UiIntent::TreeOpen);
-        m.apply_intent(UiIntent::RunFocusToggle);
         assert!(matches!(m.ui.view(), ViewMode::Run { .. }));
-        assert!(m.is_log_view(), "the log pane is focused");
+        assert!(m.is_log_view(), "the run view opens on the log pane");
     }
 
     // ---- ADR-0042 pure render helpers ---------------------------------------

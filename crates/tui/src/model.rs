@@ -819,20 +819,14 @@ pub enum UiIntent {
     /// Leave the run view back to the list (`o`/`Esc` in the run view, ADR-0071); a no-op
     /// elsewhere.
     TreeExit,
-    /// Toggle which [`Pane`](crate::model::Pane) owns the run view's keys (`Tab`, ADR-0071):
-    /// flip focus between the tree pane and the log pane. A no-op outside the run view.
+    /// Swap which [`Pane`](crate::model::Pane) the run view **shows** (`Tab`, ADR-0076): flip
+    /// between the full-screen log and the full-screen tree. A no-op outside the run view.
     RunFocusToggle,
-    /// Toggle **zoom** in the run view (`z`, ADR-0071 slice B): maximize the focused
-    /// [`Pane`](crate::model::Pane) to the full body height (hiding the other pane), or return
-    /// to the even 50/50 split. The maximized pane follows focus, so `Tab` while zoomed swaps
-    /// which pane is shown full-height. A no-op outside the run view.
-    RunZoomToggle,
-    /// Toggle the run view's **log-pane scope** (`s`, ADR-0071 slice C): scope the log pane to
-    /// the tree cursor's own node output (both panes stay visible), or un-scope back to the
-    /// whole-service log. Scoping is live off the cursor — moving the tree cursor while scoped
-    /// makes the log pane follow. A shared cross-pane key (works under either focus); a no-op
-    /// outside the run view. Toggling either direction re-follows the log (`f`), so the new
-    /// scope tails its latest output.
+    /// Toggle the run view's **log scope** (`s`, ADR-0071 slice C, ADR-0076): from the tree it
+    /// scopes the log to the cursor's own node output **and** swaps to the log; from the log it
+    /// toggles that scope off/on in place. Scoping is live off the cursor — moving the tree
+    /// cursor re-scopes the log behind it. A no-op outside the run view. Either direction
+    /// re-follows the log (`f`), so the new scope tails its latest output.
     RunScopeToggle,
     /// Move the run-tree cursor one visible row up (`k`/`↑`); a no-op outside the tree.
     TreeCursorUp,
@@ -1053,22 +1047,23 @@ impl Filter {
     }
 }
 
-/// Which **pane** of the combined run view (ADR-0071) currently owns the keys: the run
-/// **tree** (top) or the flat **log** (bottom). One pane is focused at a time; `Tab`
-/// flips it. Both panes render live regardless of focus — the discriminator only steers
-/// which pane the scroll/nav keys drive and which title reads bold vs. dim.
+/// Which **pane** of the combined run view (ADR-0071) is **shown**, full-screen, and owns the
+/// keys: the run **tree** or the flat **log**. Exactly one pane is on screen at a time
+/// (ADR-0076); `Tab` swaps it. The pane that is not focused is not drawn at all — though its
+/// view is still built every frame, so its scroll clamp and the log's physical-row eviction
+/// stay honest behind the shown pane.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Pane {
-    /// The run-tree pane (top half).
+    /// The run-tree pane.
     Tree,
-    /// The flat-log pane (bottom half).
+    /// The flat-log pane.
     Log,
 }
 
 /// Which view the dashboard is showing: the service **list** (the default, ADR-0025), a
 /// single service's static **info** page (ADR-0030), or the combined **run** view
-/// (ADR-0071) — a pinned list-row header over a run-tree pane and a log pane, one
-/// [`Pane`] focused. `o` opens the run view from the list; `i` opens info. Pure state —
+/// (ADR-0071) — a pinned list-row header over one full-screen [`Pane`], the log or the
+/// tree (ADR-0076). `o` opens the run view from the list; `i` opens info. Pure state —
 /// the shell reads it to pick which renderable to draw and which key table to translate.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum ViewMode {
@@ -1080,14 +1075,14 @@ pub enum ViewMode {
         /// The service whose detail is shown.
         service: String,
     },
-    /// The combined **run** view for one service (ADR-0071): a list-row header over a
-    /// run-**tree** pane ([`TraceTree`](crate::tracetree::TraceTree), navigable/collapsible)
-    /// and a flat **log** pane, both live, with one [`Pane`] focused. Subsumes the old
+    /// The combined **run** view for one service (ADR-0071): a list-row header over exactly
+    /// one full-screen [`Pane`] (ADR-0076) — the flat **log** or the run **tree**
+    /// ([`TraceTree`](crate::tracetree::TraceTree), navigable/collapsible). Subsumes the old
     /// standalone tree (ADR-0068) and log (ADR-0027) views into two panes of one view.
     Run {
         /// The service whose run tree + log are shown.
         service: String,
-        /// Which pane currently owns the scroll/nav keys (`Tab` flips it).
+        /// Which pane is drawn and owns the scroll/nav keys (`Tab` swaps it).
         focus: Pane,
     },
 }
@@ -1636,17 +1631,6 @@ pub struct UiState {
     /// and is not tracked here. Per-session, client-side; cleared on every (re)enter of the
     /// tree view, like [`tree_overrides`](Self::tree_overrides).
     tree_body_expanded: BTreeSet<u64>,
-    /// Whether the run view's **focused** pane is maximized/zoomed to the full body height,
-    /// hiding the other pane (ADR-0071 slice B, `z`). A run-view layout field beside its
-    /// scroll siblings ([`tree_scroll`](Self::tree_scroll)/[`log_scroll`](Self::log_scroll))
-    /// — not enum payload, so the enum keeps carrying only `service`+`focus`. The maximized
-    /// pane is always the focused one, so this is a single bool (not "which pane"): `Tab`
-    /// keeps it set and swaps `focus`, so the shown pane swaps. Reset to split (`false`) on
-    /// every (re)enter of the run view ([`enter_run_view`](DashboardModel::enter_run_view)).
-    /// The stamped viewports are pure assignments and the scroll offset lives in the
-    /// `TreeScroll`/`LogScroll` value, so zoom/un-zoom only grows/shrinks a pane's viewport —
-    /// each pane keeps its own scroll position across the toggle with no save/restore.
-    run_maximized: bool,
     /// Whether the run view's **log pane** is scoped to the tree cursor's node (ADR-0071 slice
     /// C, `s`). When set, the log pane renders only the [`tree_cursor`](Self::tree_cursor)
     /// node's own output (the [`node_entries`](crate::logring::LogRing::node_entries) filter the
@@ -2693,23 +2677,17 @@ impl DashboardModel {
         self.ui.view.is_log()
     }
 
-    /// Whether the combined run view is open, regardless of focused [`Pane`] (ADR-0071).
+    /// Whether the combined run view is open, regardless of shown [`Pane`] (ADR-0071).
     /// The draw dispatch reads this to route to the split renderer, and the drive loop reads
-    /// it to know a streamed log line is on screen (the log pane renders under either focus).
+    /// it to know a streamed log line is on screen (the log pane may be the shown one, and the
+    /// tree's `OUT` cells move with the stream either way).
     pub fn is_run_view(&self) -> bool {
         self.ui.view.is_run()
     }
 
-    /// The focused [`Pane`] when the run view is open, else `None` (ADR-0071).
+    /// The shown/focused [`Pane`] when the run view is open, else `None` (ADR-0071).
     pub(crate) fn run_focus(&self) -> Option<Pane> {
         self.ui.view.run_focus()
-    }
-
-    /// Whether the run view's focused pane is maximized/zoomed to full body height (ADR-0071
-    /// slice B). The shell reads this to route the split geometry + footer + render to full-vs-
-    /// half. Always `false` outside the run view (the flag is reset on every (re)enter).
-    pub(crate) fn run_maximized(&self) -> bool {
-        self.ui.view.is_run() && self.ui.run_maximized
     }
 
     /// The card whose log is currently shown, if in the log view (ADR-0027).
@@ -2950,7 +2928,6 @@ impl DashboardModel {
             UiIntent::TreeOpen => self.enter_run_view(),
             UiIntent::TreeExit => self.exit_run_view(),
             UiIntent::RunFocusToggle => self.toggle_run_focus(),
-            UiIntent::RunZoomToggle => self.toggle_run_zoom(),
             UiIntent::RunScopeToggle => self.toggle_run_scope(),
             UiIntent::TreeCursorUp => {
                 if self.ui.view.is_tree() {
@@ -3167,24 +3144,23 @@ impl DashboardModel {
     }
 
     /// Open the combined **run view** for the **selected** service (`o`, ADR-0071): enter
-    /// `Run{selected, focus: Tree}` — the tree pane focused — reset the tree collapse
-    /// overrides + both panes' scroll (tree following the frontier, log following the tail),
-    /// and land the tree cursor on the first root. A no-op when nothing is selected.
-    /// The overrides are cleared on every (re)enter so the tree opens at its per-kind defaults
-    /// (agents collapsed, the skeleton expanded) and one service's node ids never bleed onto
-    /// another's tree (ids are per-service). The log opens fresh-following (ADR-0027) so it
-    /// tails the latest output beside the tree.
+    /// `Run{selected, focus: Log}` — the full-screen **log**, the tree ready behind it
+    /// (ADR-0076) — reset the tree collapse overrides + both panes' scroll (tree following the
+    /// frontier, log following the tail), and land the tree cursor on the first root. A no-op
+    /// when nothing is selected. The overrides are cleared on every (re)enter so the tree opens
+    /// at its per-kind defaults (agents collapsed, the skeleton expanded) and one service's
+    /// node ids never bleed onto another's tree (ids are per-service). The log opens
+    /// fresh-following (ADR-0027) so it tails the latest output the moment it is on screen.
     fn enter_run_view(&mut self) {
         if let Some(name) = self.selected_card().map(|c| c.name.clone()) {
             self.ui.view = ViewMode::Run {
                 service: name,
-                focus: Pane::Tree,
+                focus: Pane::Log,
             };
             self.ui.tree_overrides.clear();
             self.ui.tree_body_expanded.clear();
             self.ui.tree_scroll = TreeScroll::Following;
             self.ui.log_scroll = LogScroll::default();
-            self.ui.run_maximized = false;
             self.ui.log_scoped = false;
             self.ui.tree_cursor = self
                 .tree_card()
@@ -3198,9 +3174,10 @@ impl DashboardModel {
         self.ui.view = ViewMode::List;
     }
 
-    /// Flip which [`Pane`] owns the run view's keys (`Tab`, ADR-0071): tree ↔ log. Both
-    /// panes stay live and keep their own scroll state; only the focus discriminator moves.
-    /// A no-op outside the run view.
+    /// Swap which [`Pane`] the run view shows (`Tab`, ADR-0071/ADR-0076): tree ↔ log. Both
+    /// panes' views are still built every frame and each keeps its own scroll state; only the
+    /// focus discriminator — which pane is drawn and keyed — moves. A no-op outside the run
+    /// view.
     fn toggle_run_focus(&mut self) {
         if let ViewMode::Run { focus, .. } = &mut self.ui.view {
             *focus = match focus {
@@ -3210,29 +3187,26 @@ impl DashboardModel {
         }
     }
 
-    /// Toggle run-view **zoom** (`z`, ADR-0071 slice B): maximize the focused pane to the full
-    /// body height (hiding the other) or return to the even split. The maximized pane follows
-    /// [`focus`](Pane), so this is a single bool; a stray `z` outside the run view is inert
-    /// (mirrors [`toggle_run_focus`](Self::toggle_run_focus)). Touches no scroll state — the
-    /// hidden pane's offset is frozen and the shown pane's viewport re-clamps only on the next
-    /// nav op — so each pane keeps its own scroll position across the toggle.
-    fn toggle_run_zoom(&mut self) {
-        if self.ui.view.is_run() {
-            self.ui.run_maximized = !self.ui.run_maximized;
-        }
-    }
-
-    /// Toggle the run view's **log-pane scope** (`s`, ADR-0071 slice C): scope the log pane to
-    /// the tree cursor's node output, or un-scope back to the whole service. Mirrors
-    /// [`toggle_run_zoom`](Self::toggle_run_zoom)'s is-run guard (a stray `s` outside the run
-    /// view is inert). Re-follows the log either direction (resets [`log_scroll`](UiState) to
-    /// `Following`) so the new scope tails its latest output rather than a stale frozen offset
-    /// into a different physical-row space.
+    /// Drive the run view's **log scope** (`s`, ADR-0071 slice C, ADR-0076) — pane-dependent,
+    /// because with one pane on screen the key means two different things. A stray `s` outside
+    /// the run view is inert (the [`toggle_run_focus`](Self::toggle_run_focus) guard). Both
+    /// arms re-follow the log (reset [`log_scroll`](UiState) to `Following`) so the new scope
+    /// tails its latest output rather than a stale frozen offset into a different physical-row
+    /// space.
     fn toggle_run_scope(&mut self) {
-        if self.ui.view.is_run() {
-            self.ui.log_scoped = !self.ui.log_scoped;
-            self.ui.log_scroll = LogScroll::Following;
+        match self.ui.view.run_focus() {
+            // From the tree: "show me this node's output" — always scope on, then swap to the
+            // log. Setting rather than toggling is what keeps a second `s` from the tree from
+            // landing you on an *un*scoped log, which is never what the key means there.
+            Some(Pane::Tree) => {
+                self.ui.log_scoped = true;
+                self.toggle_run_focus();
+            }
+            // From the log: an in-place toggle of the scope the pane's own title names.
+            Some(Pane::Log) => self.ui.log_scoped = !self.ui.log_scoped,
+            None => return,
         }
+        self.ui.log_scroll = LogScroll::Following;
     }
 
     /// The node id the log pane is currently scoped to (ADR-0071 slice C), or `None` for the
@@ -4550,24 +4524,28 @@ mod tests {
     }
 
     #[test]
-    fn o_opens_the_run_view_tree_focused_and_esc_exits() {
-        // AC (ADR-0071): `TreeOpen` enters `Run{svc, focus: Tree}` — the tree pane focused,
-        // both panes live — with the tree cursor on the first root and the log fresh-following;
-        // `TreeExit` returns whole to the list.
+    fn o_opens_the_run_view_log_focused_and_esc_exits() {
+        // `TreeOpen` enters `Run{svc, focus: Log}` — the full-screen log,
+        // the tree ready behind it — with the tree cursor on the first root and the log
+        // fresh-following; `TreeExit` returns whole to the list.
         let mut m = model();
         topen(&mut m, "svc", 1, None, "greet");
         m.apply_intent(UiIntent::TreeOpen);
         assert!(m.is_run_view(), "the run view is open");
-        assert!(m.is_tree_view(), "the tree pane is focused by default");
-        assert!(!m.is_log_view(), "the log pane is not focused");
-        assert_eq!(m.run_focus(), Some(Pane::Tree));
+        assert!(m.is_log_view(), "the log pane is the one shown");
+        assert!(!m.is_tree_view(), "the tree pane is not shown");
+        assert_eq!(m.run_focus(), Some(Pane::Log));
         assert!(
-            matches!(m.ui.view(), ViewMode::Run { service, focus } if service == "svc" && *focus == Pane::Tree)
+            matches!(m.ui.view(), ViewMode::Run { service, focus } if service == "svc" && *focus == Pane::Log)
         );
         // Both pane builders resolve the same run service regardless of focus.
         assert_eq!(m.ui.view().tree_service(), Some("svc"));
         assert_eq!(m.ui.view().log_service(), Some("svc"));
-        assert_eq!(m.ui.tree_cursor, Some(1), "cursor lands on the first root");
+        assert_eq!(
+            m.ui.tree_cursor,
+            Some(1),
+            "the cursor lands on the first root behind the log"
+        );
         assert!(
             m.ui.log_scroll().is_following(),
             "the log pane opens fresh-following the tail"
@@ -4578,19 +4556,19 @@ mod tests {
     }
 
     #[test]
-    fn tab_toggles_pane_focus_in_the_run_view() {
-        // AC (ADR-0071): `RunFocusToggle` flips the focused pane tree ↔ log; both `tree_service`
-        // and `log_service` keep resolving the run service, so both panes stay live. A no-op
-        // outside the run view.
+    fn tab_swaps_the_shown_pane_in_the_run_view() {
+        // `RunFocusToggle` swaps the shown pane log → tree → log; both
+        // `tree_service` and `log_service` keep resolving the run service, so the hidden pane's
+        // builder still runs behind the shown one. A no-op outside the run view.
         let mut m = model();
         topen(&mut m, "svc", 1, None, "greet");
         m.apply_intent(UiIntent::RunFocusToggle);
         assert!(!m.is_run_view(), "RunFocusToggle is a no-op in the list");
         m.apply_intent(UiIntent::TreeOpen);
-        assert_eq!(m.run_focus(), Some(Pane::Tree));
+        assert_eq!(m.run_focus(), Some(Pane::Log), "o lands on the log");
         m.apply_intent(UiIntent::RunFocusToggle);
-        assert_eq!(m.run_focus(), Some(Pane::Log), "Tab focuses the log pane");
-        assert!(m.is_log_view() && !m.is_tree_view());
+        assert_eq!(m.run_focus(), Some(Pane::Tree), "Tab shows the tree pane");
+        assert!(m.is_tree_view() && !m.is_log_view());
         assert_eq!(
             m.ui.view().tree_service(),
             Some("svc"),
@@ -4598,11 +4576,7 @@ mod tests {
         );
         assert_eq!(m.ui.view().log_service(), Some("svc"), "log still resolves");
         m.apply_intent(UiIntent::RunFocusToggle);
-        assert_eq!(
-            m.run_focus(),
-            Some(Pane::Tree),
-            "Tab flips back to the tree"
-        );
+        assert_eq!(m.run_focus(), Some(Pane::Log), "Tab flips back to the log");
     }
 
     #[test]
@@ -4613,82 +4587,14 @@ mod tests {
         assert!(!m.is_run_view());
     }
 
-    #[test]
-    fn zoom_toggles_maximized_gated_to_the_run_view_and_reset_on_reentry() {
-        // AC (ADR-0071 slice B): `RunZoomToggle` flips maximized on/off inside the run view,
-        // is inert in the list, and every (re)entry opens un-maximized (split).
-        let mut m = model();
-        topen(&mut m, "svc", 1, None, "greet");
-        m.apply_intent(UiIntent::RunZoomToggle);
-        assert!(!m.run_maximized(), "zoom is a no-op in the list");
-        m.apply_intent(UiIntent::TreeOpen);
-        assert!(
-            !m.run_maximized(),
-            "the run view opens split (un-maximized)"
-        );
-        m.apply_intent(UiIntent::RunZoomToggle);
-        assert!(m.run_maximized(), "z maximizes the focused pane");
-        m.apply_intent(UiIntent::RunZoomToggle);
-        assert!(!m.run_maximized(), "z again returns to the split");
-        // Re-enter: a maximized run view resets to split on the next open.
-        m.apply_intent(UiIntent::RunZoomToggle);
-        assert!(m.run_maximized());
-        m.apply_intent(UiIntent::TreeExit);
-        m.apply_intent(UiIntent::TreeOpen);
-        assert!(!m.run_maximized(), "re-entry resets to split");
-    }
-
-    #[test]
-    fn zoom_toggle_preserves_each_panes_scroll_position() {
-        // AC (ADR-0071 slice B): the maximized pane keeps its own scroll position across the
-        // toggle.
-        let mut m = model();
-        m.set_log_content_width(80);
-        topen(&mut m, "svc", 1, None, "greet");
-        topen(&mut m, "svc", 2, Some(1), "tools/bcx");
-        topen(&mut m, "svc", 3, Some(2), "grandchild");
-        for i in 0..40 {
-            tpush(&mut m, "svc", Some(1), &format!("line {i}"));
-        }
-        m.set_log_viewport(5);
-        m.set_tree_viewport(3);
-        m.apply_intent(UiIntent::TreeOpen);
-        // Move the tree cursor off the first root (freezes tree follow), then flip to the log
-        // pane and scroll it (freezes log follow) so both panes hold a non-default scroll.
-        m.apply_intent(UiIntent::TreeCursorDown);
-        m.apply_intent(UiIntent::RunFocusToggle);
-        m.apply_intent(UiIntent::LogScrollUp);
-        let (tree_scroll, tree_cursor, log_scroll) = (
-            m.ui.tree_scroll().clone(),
-            m.ui.tree_cursor,
-            m.ui.log_scroll().clone(),
-        );
-        assert!(!log_scroll.is_following(), "the log is frozen mid-scroll");
-        assert!(
-            !tree_scroll.is_following(),
-            "the tree is frozen off-frontier"
-        );
-        // Zoom the (log-focused) pane full-height, then back to split.
-        m.apply_intent(UiIntent::RunZoomToggle);
-        assert!(m.run_maximized());
-        m.apply_intent(UiIntent::RunZoomToggle);
-        assert!(!m.run_maximized());
-        assert_eq!(
-            m.ui.tree_scroll(),
-            &tree_scroll,
-            "tree scroll survives zoom"
-        );
-        assert_eq!(m.ui.tree_cursor, tree_cursor, "tree cursor survives zoom");
-        assert_eq!(m.ui.log_scroll(), &log_scroll, "log scroll survives zoom");
-    }
-
     // ---- ADR-0071 slice C: cross-pane node→log scoping --------------------------
 
     /// Build a two-leaf run view (root `1` over leaves `2` and `3`) whose log ring carries
     /// distinct, adversarial lines per leaf — the fixture the scope tests drive. Node `2` gets
     /// long/wide/unicode lines, node `3` its own; a container line for `1` and a `None`-node
     /// line prove the exact-node filter (not a subtree union). Returns the model with the run
-    /// view open (tree pane focused, cursor on the root) and a wide viewport/width stamped.
+    /// view open and **Tab**bed to the tree (the cursor on the root, so the tree keys apply),
+    /// and a wide viewport/width stamped.
     fn scope_fixture() -> DashboardModel {
         let mut m = model();
         topen_kind(
@@ -4737,6 +4643,7 @@ mod tests {
         // A line owned by no node, and one on the container root — neither is a leaf's output.
         tpush(&mut m, "svc", None, "[svc] --- service-level narration ---");
         m.apply_intent(UiIntent::TreeOpen);
+        m.apply_intent(UiIntent::RunFocusToggle); // Tab to the tree pane
         m.set_log_viewport(20);
         m.set_log_content_width(120);
         m
@@ -4753,10 +4660,11 @@ mod tests {
 
     #[test]
     fn scoped_log_follows_the_tree_cursor_across_nodes() {
-        // With scoping on, the log pane renders only the tree cursor node's own output,
-        // and moving the cursor makes it follow — cursor on node 2 shows node 2's lines and not
-        // node 3's; moving to node 3 flips them. Both panes stay live (this asserts the log
-        // pane's content; the render test proves the tree pane stays visible beside it).
+        // `s` from the tree scopes the log to the cursor node **and**
+        // shows it in one keystroke; moving the cursor with the tree shown re-scopes the log
+        // *behind* it — cursor on node 2 shows node 2's lines and not node 3's, and moving to
+        // node 3 flips them. (This asserts the log pane's content; the shell render test proves
+        // which pane is on screen.)
         let mut m = scope_fixture();
         // Unscoped: the whole service log — every node's lines plus the un-noded narration.
         assert!(m.log_scope_node().is_none(), "opens unscoped (show-all)");
@@ -4767,10 +4675,15 @@ mod tests {
             "and the un-noded line"
         );
 
-        // Scope on. The cursor is on the root (node 1, a container with no own output) → an
-        // honest empty scoped view (`0–0/0`), not a subtree union of its children's lines.
+        // `s` from the tree. The cursor is on the root (node 1, a container with no own output)
+        // → an honest empty scoped view (`0–0/0`), not a subtree union of its children's lines.
         m.apply_intent(UiIntent::RunScopeToggle);
         assert_eq!(m.log_scope_node(), Some(1), "scoped live off the cursor");
+        assert_eq!(
+            m.run_focus(),
+            Some(Pane::Log),
+            "s from the tree lands on the log in one keystroke"
+        );
         let root = crate::logview::log_view(&m, m.started, 20, 120).unwrap();
         assert!(root.lines.is_empty(), "a container node scopes to no lines");
         assert!(
@@ -4779,7 +4692,9 @@ mod tests {
             root.title
         );
 
-        // Move the cursor onto node 2 → the log pane follows to node 2's own lines only.
+        // Tab back to the tree and move the cursor onto node 2 → the log re-scopes behind it,
+        // to node 2's own lines only, with no further `s`.
+        m.apply_intent(UiIntent::RunFocusToggle);
         m.apply_intent(UiIntent::TreeCursorDown);
         assert_eq!(m.log_scope_node(), Some(2));
         let n2 = log_lines(&m);
@@ -4794,7 +4709,7 @@ mod tests {
             "the un-noded line is excluded"
         );
 
-        // Move onto node 3 → the log pane flips to node 3's lines.
+        // Move onto node 3 (still on the tree) → the log flips to node 3's lines.
         m.apply_intent(UiIntent::TreeCursorDown);
         assert_eq!(m.log_scope_node(), Some(3));
         let n3 = log_lines(&m);
@@ -4807,32 +4722,45 @@ mod tests {
 
     #[test]
     fn scope_label_names_the_cursor_node_and_clears_when_unscoped() {
-        // The log pane's scope affordance (its title label) names the scoped node via the
-        // shared `node_line`, and is `None` (whole service) when unscoped.
+        // The log pane's scope affordance (its title label) names the scoped node via
+        // the shared `node_line`, and is `None` (whole service) when unscoped.
         let mut m = scope_fixture();
         assert_eq!(m.log_scope_label(), None, "unscoped → no scope label");
-        m.apply_intent(UiIntent::RunScopeToggle);
-        m.apply_intent(UiIntent::TreeCursorDown); // onto node 2
+        m.apply_intent(UiIntent::TreeCursorDown); // onto node 2, with the tree shown
+        m.apply_intent(UiIntent::RunScopeToggle); // scope it and show the log
         assert_eq!(
             m.log_scope_label().as_deref(),
             Some("cargo build --workspace --locked"),
             "the scope label is the cursor node's node_line",
         );
-        // Un-scope clears the label even though the cursor stays on node 2.
+        // A second `s` — now on the log — un-scopes **in place**: the label clears, the cursor
+        // stays on node 2, and the log is still the shown pane.
         m.apply_intent(UiIntent::RunScopeToggle);
+        assert_eq!(
+            m.run_focus(),
+            Some(Pane::Log),
+            "s on the log stays on the log"
+        );
+        assert_eq!(m.ui.tree_cursor, Some(2), "the cursor did not move");
         assert_eq!(m.log_scope_node(), None);
         assert_eq!(m.log_scope_label(), None, "un-scope drops the label");
     }
 
     #[test]
-    fn s_toggles_scope_off_back_to_the_whole_service_and_re_follows() {
-        // `s` on then `s` off returns the log pane to the full service log, and each toggle
+    fn s_scopes_from_the_tree_onto_the_log_then_toggles_off_in_place() {
+        // ADR-0076: `s` from the tree sets the scope **and** swaps to the log; `s` again —
+        // now on the log — toggles it off in place, back to the full service log. Each arm
         // re-follows (resets `log_scroll` to Following) so the new scope tails its latest output.
         let mut m = scope_fixture();
         m.apply_intent(UiIntent::TreeCursorDown); // cursor onto node 2 (still unscoped)
 
-        m.apply_intent(UiIntent::RunScopeToggle); // scope on
+        m.apply_intent(UiIntent::RunScopeToggle); // scope on, and show the log
         assert_eq!(m.log_scope_node(), Some(2));
+        assert_eq!(
+            m.run_focus(),
+            Some(Pane::Log),
+            "s from the tree shows the node's output"
+        );
         assert!(m.ui.log_scroll().is_following(), "scoping re-follows");
         let scoped = log_lines(&m);
         assert!(
@@ -4840,8 +4768,13 @@ mod tests {
             "scoped to node 2 only"
         );
 
-        m.apply_intent(UiIntent::RunScopeToggle); // scope off
+        m.apply_intent(UiIntent::RunScopeToggle); // scope off, in place
         assert_eq!(m.log_scope_node(), None);
+        assert_eq!(
+            m.run_focus(),
+            Some(Pane::Log),
+            "the in-place toggle does not swap the pane"
+        );
         assert!(
             m.ui.log_scroll().is_following(),
             "un-scoping re-follows too"
@@ -4857,20 +4790,24 @@ mod tests {
 
     #[test]
     fn scope_is_inert_outside_the_run_view_and_resets_on_reentry() {
-        // The `s` scope toggle mirrors `z` zoom: a no-op in the list, and every (re)enter of the
-        // run view opens unscoped (show-all).
+        // `s` is a no-op in the list (`run_focus()` is `None` there), and every (re)enter
+        // of the run view opens on the log, unscoped (show-all), with the cursor back on the
+        // first root.
         let mut m = scope_fixture();
         m.apply_intent(UiIntent::TreeExit); // back to the list
         m.apply_intent(UiIntent::RunScopeToggle);
         assert!(m.log_scope_node().is_none(), "scope is inert in the list");
         m.apply_intent(UiIntent::TreeOpen);
-        m.apply_intent(UiIntent::RunScopeToggle);
-        m.apply_intent(UiIntent::TreeCursorDown); // scope node 2
+        m.apply_intent(UiIntent::RunFocusToggle); // Tab to the tree pane
+        m.apply_intent(UiIntent::TreeCursorDown);
+        m.apply_intent(UiIntent::RunScopeToggle); // scope node 2
         assert_eq!(m.log_scope_node(), Some(2));
-        // Re-enter: the run view opens unscoped again.
+        // Re-enter: the run view opens on the log, unscoped, cursor back on the first root.
         m.apply_intent(UiIntent::TreeExit);
         m.apply_intent(UiIntent::TreeOpen);
+        assert_eq!(m.run_focus(), Some(Pane::Log), "re-entry opens on the log");
         assert!(m.log_scope_node().is_none(), "re-entry resets to show-all");
+        assert_eq!(m.ui.tree_cursor, Some(1), "the cursor is back on the root");
     }
 
     #[test]
@@ -4897,14 +4834,14 @@ mod tests {
         for i in 0..4 {
             tpush(&mut m, "svc", Some(2), &format!("[svc] n2 line {i}"));
         }
-        // Open, cursor onto node 2, scope on, then freeze the scoped view mid-buffer.
+        // Open, Tab to the tree, cursor onto node 2, scope on, then freeze the view mid-buffer.
         m.apply_intent(UiIntent::TreeOpen);
+        m.apply_intent(UiIntent::RunFocusToggle); // Tab to the tree pane
         m.apply_intent(UiIntent::TreeCursorDown); // cursor node 2
         assert_eq!(m.ui.tree_cursor, Some(2));
-        m.apply_intent(UiIntent::RunScopeToggle);
+        m.apply_intent(UiIntent::RunScopeToggle); // scopes, and shows the log
         m.set_log_viewport(2);
         m.set_log_content_width(80);
-        m.apply_intent(UiIntent::RunFocusToggle); // focus the log pane so scroll applies
         m.apply_intent(UiIntent::LogScrollUp); // freeze off the bottom
         assert!(
             !m.ui.log_scroll().is_following(),
@@ -5002,6 +4939,7 @@ mod tests {
         topen(&mut m, "svc", 2, Some(1), "child");
         topen(&mut m, "svc", 3, Some(2), "grandchild");
         m.apply_intent(UiIntent::TreeOpen);
+        m.apply_intent(UiIntent::RunFocusToggle); // Tab to the tree pane
         assert_eq!(m.tree_rows().len(), 3, "fully expanded: three rows");
         // The cursor sits on the root; collapse it.
         m.apply_intent(UiIntent::TreeToggleCollapse);
@@ -5026,6 +4964,7 @@ mod tests {
         topen(&mut m, "svc", 1, None, "root");
         topen(&mut m, "svc", 2, Some(1), "child");
         m.apply_intent(UiIntent::TreeOpen);
+        m.apply_intent(UiIntent::RunFocusToggle); // Tab to the tree pane
         m.apply_intent(UiIntent::TreeToggleCollapse); // collapse the root
         assert_eq!(m.tree_rows().len(), 1);
         // A fresh child folds in under the collapsed root while the view is open.
@@ -5046,6 +4985,7 @@ mod tests {
         topen(&mut m, "svc", 1, None, "fire-one");
         topen(&mut m, "svc", 2, None, "fire-two");
         m.apply_intent(UiIntent::TreeOpen); // cursor on root 1
+        m.apply_intent(UiIntent::RunFocusToggle); // Tab to the tree pane
         m.apply_intent(UiIntent::TreeCursorDown); // → root 2 (row 1)
         assert_eq!(m.ui.tree_cursor, Some(2));
         // Children open under the first root — rows insert above the cursor.
@@ -5069,6 +5009,7 @@ mod tests {
         topen(&mut m, "svc", 1, None, "root");
         topen(&mut m, "svc", 2, Some(1), "child");
         m.apply_intent(UiIntent::TreeOpen); // cursor root 1, expanded
+        m.apply_intent(UiIntent::RunFocusToggle); // Tab to the tree pane
         m.apply_intent(UiIntent::TreeExpand);
         assert_eq!(
             m.ui.tree_cursor,
@@ -5105,6 +5046,7 @@ mod tests {
         topen(&mut m, "svc", 2, Some(1), "child");
         topen(&mut m, "svc", 3, Some(2), "grandchild");
         m.apply_intent(UiIntent::TreeOpen);
+        m.apply_intent(UiIntent::RunFocusToggle); // Tab to the tree pane
         m.apply_intent(UiIntent::TreeCollapseAll);
         assert_eq!(m.ui.tree_overrides.get(&1), Some(&true));
         assert_eq!(m.ui.tree_overrides.get(&2), Some(&true));
@@ -5133,6 +5075,7 @@ mod tests {
         topen(&mut m, "svc", 2, Some(1), "a");
         topen(&mut m, "svc", 3, Some(1), "b");
         m.apply_intent(UiIntent::TreeOpen); // rows: 1, 2, 3; cursor on 1
+        m.apply_intent(UiIntent::RunFocusToggle); // Tab to the tree pane
         m.apply_intent(UiIntent::TreeCursorUp);
         assert_eq!(m.ui.tree_cursor, Some(1), "up clamps at the top");
         m.apply_intent(UiIntent::TreeFollowFrontier);
@@ -5177,7 +5120,8 @@ mod tests {
         // A sibling node's line must never leak under leaf 2.
         tpush(&mut m, "svc", Some(1), "container line");
         m.apply_intent(UiIntent::TreeOpen);
-        // No body until toggled (leaf 2 is Running, not failed).
+        m.apply_intent(UiIntent::RunFocusToggle); // Tab to the tree pane
+                                                  // No body until toggled (leaf 2 is Running, not failed).
         assert!(body_rows(&m).is_empty(), "no body before expand");
         // Cursor to leaf 2 and toggle its body.
         m.apply_intent(UiIntent::TreeCursorDown);
@@ -5229,6 +5173,7 @@ mod tests {
             tpush(&mut m, "svc", Some(2), &format!("line {i}"));
         }
         m.apply_intent(UiIntent::TreeOpen);
+        m.apply_intent(UiIntent::RunFocusToggle); // Tab to the tree pane
         m.apply_intent(UiIntent::TreeCursorDown);
         m.apply_intent(UiIntent::TreeToggleCollapse); // expand leaf 2's body
                                                       // 2 node rows + 3 body rows = 5 visible rows; the shell renders this same walk.
@@ -5283,6 +5228,7 @@ mod tests {
             topen(&mut m, "svc", c, Some(1), &format!("child-{c}"));
         }
         m.apply_intent(UiIntent::TreeOpen);
+        m.apply_intent(UiIntent::RunFocusToggle); // Tab to the tree pane
         m.set_tree_viewport(4);
         // `j` (down) once: follow disengages, the cursor sits near the top.
         m.apply_intent(UiIntent::TreeCursorDown);
@@ -5314,6 +5260,7 @@ mod tests {
             topen(&mut m, "svc", c, Some(1), &format!("child-{c}"));
         }
         m.apply_intent(UiIntent::TreeOpen);
+        m.apply_intent(UiIntent::RunFocusToggle); // Tab to the tree pane
         m.set_tree_viewport(4);
         m.apply_intent(UiIntent::TreeFirst); // a manual move → frozen
         assert!(!m.ui.tree_scroll().is_following());
@@ -5383,6 +5330,7 @@ mod tests {
             topen(&mut m, "svc", c, Some(1), &format!("child-{c}"));
         }
         m.apply_intent(UiIntent::TreeOpen);
+        m.apply_intent(UiIntent::RunFocusToggle); // Tab to the tree pane
         m.set_tree_viewport(4);
         let looked_at = m.tree_scroll_top(); // the resolved following anchor
         m.apply_intent(UiIntent::TreeFollowToggle);
@@ -5583,6 +5531,7 @@ mod tests {
             topen(&mut m, "svc", c, Some(1), &format!("child-{c}"));
         }
         m.apply_intent(UiIntent::TreeOpen);
+        m.apply_intent(UiIntent::RunFocusToggle); // Tab to the tree pane
         m.set_tree_viewport(4);
         // Fold the root to one row, then expand it — the cursor sits on the root throughout.
         m.apply_intent(UiIntent::TreeToggleCollapse);
@@ -5623,6 +5572,7 @@ mod tests {
             topen(&mut m, "svc", c, Some(4), &format!("child-{c}"));
         }
         m.apply_intent(UiIntent::TreeOpen);
+        m.apply_intent(UiIntent::RunFocusToggle); // Tab to the tree pane
         m.set_tree_viewport(4);
         // Step the cursor to the parent and collapse it, so its children are off-screen and
         // the parent sits at the bottom row of the viewport (rows: leaf-1, leaf-2, leaf-3,
@@ -5670,6 +5620,7 @@ mod tests {
             topen(&mut m, "svc", c, Some(6), &format!("child-{c}"));
         }
         m.apply_intent(UiIntent::TreeOpen);
+        m.apply_intent(UiIntent::RunFocusToggle); // Tab to the tree pane
         m.set_tree_viewport(4);
         // Scroll the parent down into a low viewport row (five leaves above it).
         for _ in 0..5 {
@@ -5703,7 +5654,8 @@ mod tests {
         tpush(&mut m, "svc", Some(3), "b-one");
         tpush(&mut m, "svc", Some(3), "b-two");
         m.apply_intent(UiIntent::TreeOpen);
-        // Expand node A's body (cursor 1 → 2).
+        m.apply_intent(UiIntent::RunFocusToggle); // Tab to the tree pane
+                                                  // Expand node A's body (cursor 1 → 2).
         m.apply_intent(UiIntent::TreeCursorDown);
         assert_eq!(m.ui.tree_cursor, Some(2));
         m.apply_intent(UiIntent::TreeToggleCollapse);
@@ -5720,9 +5672,9 @@ mod tests {
 
     #[test]
     fn tree_nav_drives_the_tree_cursor_and_the_log_nav_is_inert_under_tree_focus() {
-        // AC (ADR-0071): with the tree pane focused, `TreeCursorDown` moves the tree cursor,
+        // AC (ADR-0071): with the tree pane shown, `TreeCursorDown` moves the tree cursor,
         // and `LogScrollUp` is a no-op — its pane guard reads the (now pane-focus) `is_log()`,
-        // so a log key can't scroll the unfocused log pane.
+        // so a log key can't scroll the hidden log pane.
         let mut m = model();
         m.set_log_content_width(80);
         topen(&mut m, "svc", 1, None, "greet");
@@ -5731,7 +5683,8 @@ mod tests {
             tpush(&mut m, "svc", Some(1), &format!("line {i}"));
         }
         m.set_log_viewport(5);
-        m.apply_intent(UiIntent::TreeOpen); // tree pane focused
+        m.apply_intent(UiIntent::TreeOpen);
+        m.apply_intent(UiIntent::RunFocusToggle); // Tab to the tree pane
         assert_eq!(m.ui.tree_cursor, Some(1));
         m.apply_intent(UiIntent::TreeCursorDown);
         assert_eq!(
@@ -5748,8 +5701,8 @@ mod tests {
 
     #[test]
     fn log_nav_scrolls_the_log_and_the_tree_nav_is_inert_under_log_focus() {
-        // AC (ADR-0071): after `Tab` focuses the log pane, `LogScrollUp` scrolls the log
-        // (disengaging follow) and `TreeCursorDown` is a no-op — the tree cursor holds.
+        // AC (ADR-0071/ADR-0076): the run view opens on the log pane, so `LogScrollUp` scrolls
+        // the log (disengaging follow) and `TreeCursorDown` is a no-op — the tree cursor holds.
         let mut m = model();
         m.set_log_content_width(80);
         topen(&mut m, "svc", 1, None, "greet");
@@ -5758,8 +5711,7 @@ mod tests {
             tpush(&mut m, "svc", Some(1), &format!("line {i}"));
         }
         m.set_log_viewport(5);
-        m.apply_intent(UiIntent::TreeOpen);
-        m.apply_intent(UiIntent::RunFocusToggle); // log pane focused
+        m.apply_intent(UiIntent::TreeOpen); // lands on the log pane
         let cursor = m.ui.tree_cursor;
         m.apply_intent(UiIntent::LogScrollUp);
         assert!(
@@ -5784,19 +5736,19 @@ mod tests {
             tpush(&mut m, "svc", Some(1), &format!("line {i}"));
         }
         m.set_log_viewport(5);
+        // The run view opens on the log (ADR-0076): freeze it, then `Tab` to the tree (which
+        // is still following its frontier behind it).
         m.apply_intent(UiIntent::TreeOpen);
-        // Focus the log and freeze it, then flip back to the tree (still following its frontier).
-        m.apply_intent(UiIntent::RunFocusToggle);
         m.apply_intent(UiIntent::LogScrollUp);
         let frozen = m.ui.log_scroll().clone();
         assert!(matches!(frozen, LogScroll::Frozen { .. }), "the log froze");
-        m.apply_intent(UiIntent::RunFocusToggle); // back to the tree pane
+        m.apply_intent(UiIntent::RunFocusToggle); // Tab to the tree pane
         assert!(
             m.ui.tree_scroll().is_following(),
             "the tree keeps following its frontier"
         );
         assert_eq!(&frozen, m.ui.log_scroll(), "the frozen log scroll survives");
-        m.apply_intent(UiIntent::RunFocusToggle); // back to the log pane
+        m.apply_intent(UiIntent::RunFocusToggle); // Tab back to the log pane
         assert_eq!(&frozen, m.ui.log_scroll(), "still frozen where it was left");
     }
 
@@ -5808,10 +5760,12 @@ mod tests {
         topen(&mut m, "svc", 1, None, "root");
         topen(&mut m, "svc", 2, Some(1), "child");
         m.apply_intent(UiIntent::TreeOpen);
+        m.apply_intent(UiIntent::RunFocusToggle); // Tab to the tree pane
         m.apply_intent(UiIntent::TreeToggleCollapse);
         assert!(m.ui.tree_overrides.contains_key(&1));
         m.apply_intent(UiIntent::TreeExit);
         m.apply_intent(UiIntent::TreeOpen);
+        m.apply_intent(UiIntent::RunFocusToggle); // Tab to the tree pane
         assert!(
             m.ui.tree_overrides.is_empty(),
             "re-entering resets the collapse overrides"
@@ -5841,6 +5795,7 @@ mod tests {
         topen_kind(&mut m, "svc", 3, Some(2), NodeKind::Tool, "Bash");
         topen_kind(&mut m, "svc", 4, Some(2), NodeKind::Tool, "Edit");
         m.apply_intent(UiIntent::TreeOpen);
+        m.apply_intent(UiIntent::RunFocusToggle); // Tab to the tree pane
         assert_eq!(
             node_ids(&m),
             vec![1, 2],
@@ -5901,6 +5856,7 @@ mod tests {
         topen_kind(&mut m, "svc", 2, Some(1), NodeKind::Agent, "builder");
         topen_kind(&mut m, "svc", 3, Some(2), NodeKind::Tool, "Bash");
         m.apply_intent(UiIntent::TreeOpen);
+        m.apply_intent(UiIntent::RunFocusToggle); // Tab to the tree pane
         m.apply_intent(UiIntent::TreeCursorDown); // onto the agent
         m.apply_intent(UiIntent::TreeExpand); // open it
         assert_eq!(m.ui.tree_overrides.get(&2), Some(&false));
@@ -5919,6 +5875,7 @@ mod tests {
         topen_kind(&mut m, "svc", 2, Some(1), NodeKind::Workflow, "wf");
         topen_kind(&mut m, "svc", 3, Some(2), NodeKind::Agent, "agent");
         m.apply_intent(UiIntent::TreeOpen);
+        m.apply_intent(UiIntent::RunFocusToggle); // Tab to the tree pane
         m.apply_intent(UiIntent::TreeCursorDown); // onto the workflow
         m.apply_intent(UiIntent::TreeCollapse); // collapse it
         assert_eq!(m.ui.tree_overrides.get(&2), Some(&true));
@@ -5948,6 +5905,7 @@ mod tests {
         topen_kind(&mut m, "svc", 2, Some(1), NodeKind::Agent, "builder");
         topen_kind(&mut m, "svc", 3, Some(2), NodeKind::Tool, "Bash");
         m.apply_intent(UiIntent::TreeOpen);
+        m.apply_intent(UiIntent::RunFocusToggle); // Tab to the tree pane
         assert_eq!(
             node_ids(&m),
             vec![1, 2],
@@ -5980,6 +5938,7 @@ mod tests {
         topen_kind(&mut m, "svc", 2, Some(1), NodeKind::Agent, "builder");
         topen_kind(&mut m, "svc", 3, Some(2), NodeKind::Tool, "Bash");
         m.apply_intent(UiIntent::TreeOpen);
+        m.apply_intent(UiIntent::RunFocusToggle); // Tab to the tree pane
         m.apply_intent(UiIntent::TreeCursorDown);
         m.apply_intent(UiIntent::TreeExpand); // open the agent
         assert_eq!(m.tree_rows().len(), 3, "workflow + agent + tool");
@@ -10237,24 +10196,24 @@ mod tests {
         }
         m.set_log_viewport(viewport);
         m.set_log_content_width(80);
-        m.apply_intent(UiIntent::TreeOpen); // open the run view (tree pane focused)
-        m.apply_intent(UiIntent::RunFocusToggle); // focus the log pane so log nav applies
+        m.apply_intent(UiIntent::TreeOpen); // open the run view — it lands on the log pane
         m
     }
 
     #[test]
-    fn o_opens_the_run_view_and_tab_focuses_the_log_pane() {
-        // ADR-0071: `o` opens the combined run view (tree pane focused first); `Tab` focuses
-        // the log pane. `is_log_view()` now means "the log pane is focused", and
-        // `log_service()` resolves the run service under either focus.
+    fn o_opens_the_run_view_on_the_log_and_tab_shows_the_tree_pane() {
+        // ADR-0076: `o` opens the combined run view on the **log**; `Tab` swaps to
+        // the tree. `is_log_view()` means "the log pane is the shown one", and `log_service()`
+        // resolves the run service under either focus (the hidden pane still builds).
         let mut m = five(); // selection on row 0 = deploy_stage
         assert!(!m.is_run_view());
         m.apply_intent(UiIntent::TreeOpen);
         assert!(m.is_run_view());
-        assert!(!m.is_log_view(), "the tree pane is focused first");
+        assert!(m.is_log_view(), "the log pane is the one shown");
         assert_eq!(m.ui.view().log_service(), Some("deploy_stage"));
         m.apply_intent(UiIntent::RunFocusToggle);
-        assert!(m.is_log_view(), "Tab focuses the log pane");
+        assert!(!m.is_log_view(), "Tab shows the tree pane");
+        assert_eq!(m.ui.view().tree_service(), Some("deploy_stage"));
         // Leaving the run view returns whole to the list.
         m.apply_intent(UiIntent::TreeExit);
         assert!(!m.is_run_view());

@@ -5577,6 +5577,23 @@ service {name} {{ {quiet} }}
     }
 
     #[test]
+    fn the_retired_zoom_action_fails_to_load_naming_itself() {
+        // ADR-0076, under ADR-0069's no-backward-compat rule: the run view's `zoom`
+        // action is **removed**, not aliased and not silently ignored — so a config that still
+        // binds it under `output` fails to load with the existing unknown-action error, naming
+        // the retired action so the operator can find it. `focus_next` beside it still loads,
+        // proving the block itself is fine and only the one word is gone.
+        match load("keys { output { zoom z } }").unwrap_err() {
+            ConfigError::KeyUnknownAction { scope, action, .. } => {
+                assert_eq!(scope, "output");
+                assert_eq!(action, "zoom");
+            }
+            other => panic!("expected KeyUnknownAction, got {other:?}"),
+        }
+        assert!(load("keys { output { focus_next z } }").is_ok());
+    }
+
+    #[test]
     fn a_cross_block_steal_warns_and_the_loser_loses_the_key() {
         // AC: a cross-block key steal produces the new warning on the `✓` path, naming
         // both actions, and the loser really loses the key in the lowered map. Block 2

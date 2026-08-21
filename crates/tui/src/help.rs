@@ -46,7 +46,7 @@ pub(crate) fn help_lines(view: &ViewMode, flat: bool, keys: Keys<'_>) -> Vec<Hin
             // keys the model deliberately holds inert there — they are dropped rather than
             // listed, and the peek row sheds its "toggle group" half. The flat row itself
             // names the verb the key would do **next** (`Grouped view` while flat), the
-            // `z zoom`/`split` precedent in `docs/tui-style.md` §7.
+            // `Tab tree`/`Tab log` precedent in `docs/tui-style.md` §7.
             let group_rows = if flat {
                 Default::default()
             } else {
@@ -117,10 +117,11 @@ pub(crate) fn help_lines(view: &ViewMode, flat: bool, keys: Keys<'_>) -> Vec<Hin
         .into_iter()
         .flatten()
         .collect(),
-        // The combined run view (ADR-0071): the legend is scoped to the **focused** pane's
-        // nav keys — tree navigation under `Pane::Tree`, log scrolling under `Pane::Log` —
-        // then the shared cross-pane rows (`Tab` switches focus, `o`/`Esc` backs out). The
-        // header row already names the service, so the legend advertises keys only.
+        // The combined run view (ADR-0071/ADR-0076): the legend is scoped to the **shown**
+        // pane's nav keys — tree navigation under `Pane::Tree`, log scrolling under
+        // `Pane::Log` — then the shared frame rows (`Tab` swaps the shown pane, `o`/`Esc`
+        // backs out). The header row already names the service, so the legend advertises
+        // keys only.
         ViewMode::Run {
             focus: Pane::Tree, ..
         } => [
@@ -137,7 +138,7 @@ pub(crate) fn help_lines(view: &ViewMode, flat: bool, keys: Keys<'_>) -> Vec<Hin
             keys.hint(act::TREE_FOLLOW, "Toggle follow"),
         ]
         .into_iter()
-        .chain(run_shared_rows(keys))
+        .chain(run_shared_rows(Pane::Tree, keys))
         .flatten()
         .collect(),
         ViewMode::Run {
@@ -150,20 +151,24 @@ pub(crate) fn help_lines(view: &ViewMode, flat: bool, keys: Keys<'_>) -> Vec<Hin
             keys.hint(act::LOG_FOLLOW, "Toggle follow"),
         ]
         .into_iter()
-        .chain(run_shared_rows(keys))
+        .chain(run_shared_rows(Pane::Log, keys))
         .flatten()
         .collect(),
     }
 }
 
-/// The run view's cross-pane legend tail, shared by both pane legends: the focus switch,
-/// the zoom toggle, the log-scope key, then back/quit/help. Only the *focused* pane's nav
-/// rows differ, so the tail lives in one place.
-fn run_shared_rows(keys: Keys<'_>) -> [Option<Hint>; 6] {
+/// The run view's frame legend tail, shared by both pane legends: the pane switch, the
+/// log-scope key, then back/quit/help. Only the *shown* pane's nav rows differ, so the tail
+/// lives in one place — but the two frame rows still name their destination off `focus`, the
+/// way the footer's `Tab tree`/`Tab log` do (ADR-0076).
+fn run_shared_rows(focus: Pane, keys: Keys<'_>) -> [Option<Hint>; 5] {
+    let (switch, scope) = match focus {
+        Pane::Tree => ("Show the log", "Show this node's output"),
+        Pane::Log => ("Show the tree", "Scope log to node / all"),
+    };
     [
-        keys.hint(act::RUN_FOCUS_NEXT, "Switch focus (tree / log)"),
-        keys.hint(act::RUN_ZOOM, "Zoom pane / back to split"),
-        keys.hint(act::RUN_SCOPE, "Scope log to node / all"),
+        keys.hint(act::RUN_FOCUS_NEXT, switch),
+        keys.hint(act::RUN_SCOPE, scope),
         keys.hint_all(act::RUN_BACK, "Back to list"),
         keys.hint(act::QUIT, "Quit"),
         keys.hint(act::HELP, "Close help"),
@@ -316,7 +321,9 @@ mod tests {
             "Page up",
             "Top / bottom",
             "follow",
-            // ADR-0071 slice C: the log-pane scope key is advertised in the log legend too.
+            // The pane switch names the tree from here (the destination-naming pattern), and
+            // ADR-0071 slice C's scope key toggles in place, so it keeps its either-way label.
+            "Show the tree",
             "Scope log to node / all",
             "Esc",
             "?",
@@ -422,11 +429,12 @@ mod tests {
             // The bulk-fold key advertised as the semantic capital `H/L` (shifted twin of `h`/`l`).
             "H/L",
             "Top / frontier",
-            // The cross-pane focus switch (ADR-0071) and the whole-view back-out.
+            // The pane switch (ADR-0071/ADR-0076) and the whole-view back-out. Both frame
+            // rows name their destination, the way the footer's `Tab log`/`s node output` do.
             "Tab",
-            "Switch focus",
-            // ADR-0071 slice C: the cross-pane log-scope key.
-            "Scope log to node / all",
+            "Show the log",
+            // ADR-0071 slice C: the log-scope key, which from the tree also shows the log.
+            "Show this node's output",
             "Back to list",
             "Quit",
             "?",

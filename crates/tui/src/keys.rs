@@ -78,11 +78,9 @@ pub(crate) mod act {
     /// Clear an active filter.
     pub(crate) const LIST_FILTER_CLEAR: Action = (Scope::Overview, "filter_clear");
 
-    /// Switch focus between the run view's panes.
+    /// Swap which of the run view's panes is shown.
     pub(crate) const RUN_FOCUS_NEXT: Action = (Scope::Output, "focus_next");
-    /// Zoom the focused pane / back to the split.
-    pub(crate) const RUN_ZOOM: Action = (Scope::Output, "zoom");
-    /// Scope the log pane to the tree cursor's node / back to all.
+    /// Scope the log to the tree cursor's node / back to all.
     pub(crate) const RUN_SCOPE: Action = (Scope::Output, "scope");
     /// Leave the run view.
     pub(crate) const RUN_BACK: Action = (Scope::Output, "back");
@@ -163,7 +161,6 @@ pub(crate) mod act {
         LIST_FILTER,
         LIST_FILTER_CLEAR,
         RUN_FOCUS_NEXT,
-        RUN_ZOOM,
         RUN_SCOPE,
         RUN_BACK,
         TREE_UP,
