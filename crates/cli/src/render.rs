@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 const TAGLINE: &str = "Turn tasks from a configurable source into AI-driven changes.";
 
 /// Where to send users for more than the built-in help can say.
-const DOCS_URL: &str = "https://github.com/afkd-sh/afkd";
+const DOCS_URL: &str = "https://afkd.sh";
 
 /// Label-column width for the `COMMANDS`/`OPTIONS` two-column rows.
 const ITEM_WIDTH: usize = 17;
@@ -957,7 +957,7 @@ mod tests {
         assert!(text.contains("-h, --help"));
         assert!(text.contains("Print the version."));
         assert!(text.contains("EXAMPLES"));
-        assert!(text.contains("See https://github.com/afkd-sh/afkd for documentation."));
+        assert!(text.contains("See https://afkd.sh for documentation."));
     }
 
     #[test]

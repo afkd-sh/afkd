@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage.workspace = true
 description = "afkd GitHub issue+PR-review trigger provider: the engine::Triggers that claim issues and iterate the bot's own PRs over the GitHub REST API, with a mockable client seam keeping their claim/eligibility/watermark/lifecycle logic offline-testable. The only GitHub vendor."
 
 [lints]

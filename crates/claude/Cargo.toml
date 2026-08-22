@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage.workspace = true
 description = "afkd Claude worker provider: the real engine::Worker that spawns `claude` into a tracked process group and races its per-run deadline."
 
 [lints]

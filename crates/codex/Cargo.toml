@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage.workspace = true
 description = "afkd Codex worker provider: the engine::Worker that spawns `codex exec` into a tracked process group, decodes its JSONL event stream, and remembers each session's thread id."
 
 [lints]

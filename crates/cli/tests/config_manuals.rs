@@ -837,6 +837,31 @@ fn readme_points_at_llms_txt() {
     assert_eq!(hits, 1, "README.md must name llms.txt on exactly one line");
 }
 
+#[test]
+fn readme_names_the_official_site() {
+    // afkd.sh is afkd's one canonical public address, and the front door has to say
+    // so — today in the centered header block and as the first `## Where next`
+    // bullet. A lower bound rather than a count: the two homes are prose placement,
+    // and a third mention later is not drift. The site is afkd.sh, so no
+    // reader-facing file may point at afkd.ai.
+    let hits = README
+        .lines()
+        .filter(|l| l.contains("https://afkd.sh"))
+        .count();
+    assert!(
+        hits >= 1,
+        "README.md must name https://afkd.sh — the header block and `## Where next`"
+    );
+    assert!(
+        !README.contains("afkd.ai"),
+        "README.md must not name the afkd.ai domain"
+    );
+    assert!(
+        !LLMS_TXT.contains("afkd.ai"),
+        "llms.txt must not name the afkd.ai domain"
+    );
+}
+
 // --- ADR-0075: the layout sweep, kept swept ---------------------------------------
 
 /// Every readable file under `dir`, recursively, minus the [`SWEEP_EXEMPT`] prefixes —

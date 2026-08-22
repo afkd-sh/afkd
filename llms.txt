@@ -1825,3 +1825,6 @@ scratch dir (§3).
   drop-in example expands.
 - `examples/afkd.conf`, `examples/agents.conf` — fuller reference configs.
 - `docs/adr/` — the design decisions behind every construct.
+- `https://afkd.sh` — afkd's official site: this same material, published. It is
+  built from this checkout, so the checkout is the source of truth and nothing here
+  needs fetching; use the address when a link has to be public.

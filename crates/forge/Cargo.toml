@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage.workspace = true
 description = "afkd forge base layer: the vendor-blind unit-drive spine shared by the gitea/github/gitlab trigger providers (the poll/claim/attempt/lifecycle drive over a per-vendor `ForgeUnits` seam, the HTTP request/response spine, the per-run file log, run-name minting, poison-recovering lock, RFC-3339 decoding, and the fixed scratch/run filenames). Sits engine ◀ forge ◀ vendors ◀ app; only the claim/eligibility/endpoint vocabulary stays per-vendor."
 
 [lints]

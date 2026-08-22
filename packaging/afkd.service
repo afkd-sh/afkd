@@ -9,6 +9,7 @@
 
 [Unit]
 Description=afkd, self-running AI agent supervisor
+Documentation=https://afkd.sh
 After=network-online.target
 Wants=network-online.target
 

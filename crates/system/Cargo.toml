@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage.workspace = true
 description = "afkd generic effectful adapters: the real command/filesystem/git-worktree/clock/signal/process-group facilities behind the engine's concept seams, plus the ServiceRunner that bridges a trigger to the interpreter. Names no vendor."
 
 [lints]

@@ -36,9 +36,10 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.507"
+version = "0.1.509"
 edition = "2021"
 license = "MIT"
+homepage = "https://afkd.sh"
 repository = "https://github.com/afkd-sh/afkd"
 
 [workspace.lints.rust]

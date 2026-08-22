@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage.workspace = true
 description = "afkd bwrap confinement backend (ADR-0011 §6): the afkd_sandbox::Confiner implemented for bubblewrap. Translates an already-composed, already-validated ResolvedPolicy into a deny-by-default `bwrap` argv prefix (a pure LaunchPlan) — no composition, no I/O, no spawn. The only crate that names `bwrap`."
 
 [lints]

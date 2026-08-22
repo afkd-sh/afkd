@@ -13,6 +13,8 @@ glue, and no SDK wiring.
 ![Built with Rust](https://img.shields.io/badge/Built%20with-Rust-orange.svg)
 ![Platform: Linux](https://img.shields.io/badge/Platform-Linux-lightgrey.svg)
 
+**[afkd.sh](https://afkd.sh)** — the manual, published from this repo.
+
 *Linux-only (Bubblewrap) · built from source · Claude Code is the one wired vendor today · pre-1.0 (`0.1.x`) — expect rough edges.*
 
 </div>
@@ -317,6 +319,9 @@ afkd trace path/to/run/trace.jsonl  # or a path to the file / its run dir
 
 ## Where next
 
+- **[afkd.sh](https://afkd.sh)** — afkd's official site: the configuration
+  reference, the glossary and the gallery, published from this repo at build
+  time.
 - **[Configuration / DSL reference](docs/configuration.md)** — the complete
   vocabulary: services, lifecycle hooks, every trigger kind — time-based
   (`interval`, `daily`, `hourly`, `monthly`), filesystem (`fswatch`), inbound
