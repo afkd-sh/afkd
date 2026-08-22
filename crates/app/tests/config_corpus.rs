@@ -407,6 +407,7 @@ fn error_category(err: &ConfigError) -> &'static str {
         ConfigError::KeyUnknownAction { .. } => "KeyUnknownAction",
         ConfigError::KeyUnknownToken { .. } => "KeyUnknownToken",
         ConfigError::KeySequenceUnsupported { .. } => "KeySequenceUnsupported",
+        ConfigError::KeyCtrlUppercase { .. } => "KeyCtrlUppercase",
         ConfigError::KeyCollision { .. } => "KeyCollision",
     }
 }

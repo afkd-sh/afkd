@@ -5577,6 +5577,61 @@ service {name} {{ {quiet} }}
     }
 
     #[test]
+    fn a_ctrl_chord_with_a_capital_letter_is_a_hard_error_naming_the_lowercase_spelling() {
+        // AC: `quit ctrl-Q` fails to load at its own line, and the fix note hands the
+        // author `ctrl-q`. Without this the binding loaded clean and — merge being
+        // last-writer-wins over the whole chord list — took the stock `q ctrl-c` with
+        // it, leaving a dashboard that advertises `Ctrl+Q` and cannot be quit at all.
+        let src = "# a keys-only config\nkeys {\n  global {\n    quit ctrl-Q\n  }\n}\n";
+        match load(src).unwrap_err() {
+            ConfigError::KeyCtrlUppercase { ref chord, line } => {
+                assert_eq!(chord, "ctrl-Q");
+                assert_eq!(line, 4);
+            }
+            other => panic!("expected KeyCtrlUppercase, got {other:?}"),
+        }
+        assert_eq!(
+            load(src).unwrap_err().fix_note(),
+            "Write `ctrl-q` — the terminal cannot distinguish Ctrl+Shift"
+        );
+
+        // The lowercase spelling the fix names does load, in that same place.
+        assert_eq!(
+            keymap_of("keys { global { quit ctrl-q } }").chords(Scope::Global, "quit"),
+            &[chord("ctrl-q")]
+        );
+
+        // Neighbouring ctrl chords are untouched: a case-less key parses, and a
+        // `ctrl-<not-a-key>` still reports as the unknown token it always was.
+        keymap_of("keys { overview { service_stop ctrl-1\nservice_fire \"ctrl-?\" } }");
+        assert!(matches!(
+            load("keys { overview { service_stop ctrl-N } }").unwrap_err(),
+            ConfigError::KeyCtrlUppercase { .. }
+        ));
+        assert!(matches!(
+            load("keys { overview { service_stop ctrl-Enter } }").unwrap_err(),
+            ConfigError::KeyUnknownToken { .. }
+        ));
+
+        // A bare uppercase char is a different physical key, not a modifier spelling:
+        // it stays legal and keeps dispatching — including the two stock ones the
+        // rule must not catch.
+        assert_eq!(
+            keymap_of("keys { global { quit Q } }").action_for(Scope::Global, chord("Q")),
+            Some("quit")
+        );
+        let stock = Keymap::default();
+        assert_eq!(
+            stock.action_for(Scope::Overview, chord("H")),
+            Some("group_collapse_all")
+        );
+        assert_eq!(
+            stock.action_for(Scope::OutputTree, chord("G")),
+            Some("follow_frontier")
+        );
+    }
+
+    #[test]
     fn the_retired_zoom_action_fails_to_load_naming_itself() {
         // ADR-0076, under ADR-0069's no-backward-compat rule: the run view's `zoom`
         // action is **removed**, not aliased and not silently ignored — so a config that still

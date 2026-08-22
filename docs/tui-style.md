@@ -54,10 +54,11 @@ the facet inside it — the time or duration — stays verbatim from config.
 Keys whiten **structurally** via the `Hint` enum (`legend.rs`) — the key *is*
 the `keys` field, styled by the shell — with **no brackets** anywhere (the `[y]`
 modal holdout is retired). One canonical named/modifier-key vocabulary:
-`Ctrl+X` (letter uppercased), `Enter` / `Space` / `Esc` / `PgUp` / `PgDn`;
-literal single letters stay lowercase (case is semantic), with `g/G` and `H/L`
-the deliberate semantic-capital exceptions. Define the glyphs once; reference
-them from every surface.
+`Ctrl+X` (letter uppercased — and unambiguous, because the binding grammar admits
+only the lowercase spelling: `ctrl-U` is a load error), `Enter` / `Space` / `Esc` /
+`PgUp` / `PgDn`; literal single letters stay lowercase (case is semantic), with
+`g/G` and `H/L` the deliberate semantic-capital exceptions. Define the glyphs once;
+reference them from every surface.
 
 Every displayed key glyph is **sourced from the effective keymap** through
 `keys.rs` (`Keys::primary`/`all`/`pair`, keyed by an `act::` action const), so a

@@ -193,6 +193,12 @@ pub(crate) mod act {
 /// keys spelled out and Title-cased, arrows as arrows, `Ctrl+<X>` with the letter
 /// uppercased, and a printable char verbatim (its case is semantic — `g` and `G` are two
 /// keys). `legend::assert_canonical_key_glyphs` polices the resulting cells.
+///
+/// Uppercasing a chord's letter is **lossless**, not merely conventional: the binding
+/// grammar admits only the lowercase spelling ([`ConfigError::KeyCtrlUppercase`] refuses
+/// `ctrl-U`), so `Ctrl+R` can only ever have come from `ctrl-r`.
+///
+/// [`ConfigError::KeyCtrlUppercase`]: afkd_config::ConfigError::KeyCtrlUppercase
 fn glyph(chord: KeyChord) -> String {
     let key = match chord.key {
         KeyToken::Named(named) => named_glyph(named).to_string(),

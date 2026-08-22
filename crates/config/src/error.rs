@@ -1132,6 +1132,21 @@ pub enum ConfigError {
         line: usize,
     },
 
+    /// A `keys` binding spelled a `ctrl-` chord with an uppercase letter (`ctrl-U`).
+    /// It reads as Ctrl+Shift+u, which no terminal encodes distinctly — Ctrl+u and
+    /// Ctrl+Shift+u go down the wire as the same single byte — so the chord is a value
+    /// no keystroke can construct, yet it renders as the working `Ctrl+U` in the footer.
+    /// A hard error rather than a silent normalization to `ctrl-u`: the author asked for
+    /// something afkd cannot see, and binding a *different* chord would hide that.
+    /// Raised by [`crate::keymap`].
+    #[error("ctrl chord `{chord}` must spell its key lowercase (line {line})")]
+    KeyCtrlUppercase {
+        /// The offending atom, verbatim (`ctrl-U`).
+        chord: String,
+        /// Line of the binding the chord appears on.
+        line: usize,
+    },
+
     /// One physical key was bound to two different actions **in one `keys` block**,
     /// in one dispatch scope (keybindings slice 1) — an author contradiction in one
     /// place, so a hard error. A cross-*block* steal is a warning
@@ -1298,6 +1313,7 @@ impl ConfigError {
             | ConfigError::KeyUnknownAction { line, .. }
             | ConfigError::KeyUnknownToken { line, .. }
             | ConfigError::KeySequenceUnsupported { line, .. }
+            | ConfigError::KeyCtrlUppercase { line, .. }
             | ConfigError::KeyCollision { line, .. } => Some(*line),
         }
     }
@@ -1563,6 +1579,9 @@ impl ConfigError {
             ConfigError::KeyUnknownToken { token, .. } => format!("Unknown key token `{token}`"),
             ConfigError::KeySequenceUnsupported { atom, .. } => {
                 format!("Key sequence `{atom}` is not yet supported")
+            }
+            ConfigError::KeyCtrlUppercase { chord, .. } => {
+                format!("Ctrl chord `{chord}` must spell its key lowercase")
             }
             ConfigError::KeyCollision {
                 key,
@@ -1831,6 +1850,10 @@ impl ConfigError {
             ConfigError::KeySequenceUnsupported { .. } => {
                 "Bind a single key or one ctrl-<key> chord".to_string()
             }
+            ConfigError::KeyCtrlUppercase { chord, .. } => format!(
+                "Write `{}` — the terminal cannot distinguish Ctrl+Shift",
+                chord.to_ascii_lowercase()
+            ),
             ConfigError::KeyCollision { .. } => "Rebind one of the two actions".to_string(),
         }
     }
@@ -2575,6 +2598,27 @@ mod tests {
             bad_ns_hinted.fix_note(),
             "Did you mean `foo`? (No service is defined in namespace `far`)"
         );
+
+        // The unpressable ctrl chord. All four surfaces are pinned because the fix note
+        // is the whole point of the fault: it has to hand the author the lowercase
+        // spelling, derived from the atom rather than restated.
+        let ctrl_upper = ConfigError::KeyCtrlUppercase {
+            chord: "ctrl-Q".into(),
+            line: 12,
+        };
+        assert_eq!(
+            ctrl_upper.to_string(),
+            "ctrl chord `ctrl-Q` must spell its key lowercase (line 12)"
+        );
+        assert_eq!(
+            ctrl_upper.card_message(),
+            "Ctrl chord `ctrl-Q` must spell its key lowercase"
+        );
+        assert_eq!(
+            ctrl_upper.fix_note(),
+            "Write `ctrl-q` — the terminal cannot distinguish Ctrl+Shift"
+        );
+        assert_eq!(ctrl_upper.line(), Some(12));
     }
 
     /// `DuplicateBlock` now rides every repeated single-instance core property, so
@@ -2884,12 +2928,13 @@ mod tests {
             ConfigError::KeyUnknownAction { .. } => "KeyUnknownAction",
             ConfigError::KeyUnknownToken { .. } => "KeyUnknownToken",
             ConfigError::KeySequenceUnsupported { .. } => "KeySequenceUnsupported",
+            ConfigError::KeyCtrlUppercase { .. } => "KeyCtrlUppercase",
             ConfigError::KeyCollision { .. } => "KeyCollision",
         }
     }
 
     /// The number of [`ConfigError`] variants [`specimens`] must witness.
-    const VARIANT_COUNT: usize = 76;
+    const VARIANT_COUNT: usize = 77;
 
     /// The four **path-located** variants: [`ConfigError::line`] answers `None` and a
     /// [`Finding`](crate::Finding) renders their location as the bare path.
@@ -3366,12 +3411,16 @@ mod tests {
                 atom: "g g".into(),
                 line: 62,
             },
+            ConfigError::KeyCtrlUppercase {
+                chord: "ctrl-Q".into(),
+                line: 63,
+            },
             ConfigError::KeyCollision {
                 key: "ctrl-r".into(),
                 first: "reload".into(),
                 second: "service_restart".into(),
                 scope: "global".into(),
-                line: 63,
+                line: 64,
             },
         ]
     }

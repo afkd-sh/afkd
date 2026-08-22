@@ -454,8 +454,11 @@ ctrl-c` means either fires it. An action written with **no** value unbinds it.
 A chord is one key press: a named key (`up`, `down`, `left`, `right`, `enter`,
 `space`, `esc`, `tab`, `pageup`, `pagedown`, `backspace`), or a single printable
 ASCII character — case-sensitive, so `G` and `g` are different keys. Either may
-carry a `ctrl-` prefix (`ctrl-u`). Multi-key **sequences** are not supported: a
-space-containing atom like `"g g"` is a load error rather than a vim-style chord.
+carry a `ctrl-` prefix (`ctrl-u`), which spells its key lowercase: `ctrl-U` is a
+load error, because the terminal sends Ctrl+Shift+U as the very byte it sends for
+Ctrl+U, so no keystroke could ever match it. Multi-key **sequences** are not
+supported: a space-containing atom like `"g g"` is a load error rather than a
+vim-style chord.
 
 The legal actions, with their stock bindings:
 

@@ -1890,8 +1890,11 @@ per alternative, and **either** key fires the action:
   DSL would otherwise read as syntax (`help "?"`, `filter "/"`).
 - A named key is a bare word, from the closed set `up down left right enter
   space esc tab pageup pagedown backspace`.
-- `ctrl-` is the **only** modifier prefix (`half_up ctrl-u`). There is no
-  `shift-`: `H` and `L` are plain uppercase chars.
+- `ctrl-` is the **only** modifier prefix (`half_up ctrl-u`), and its key is
+  written **lowercase**: `ctrl-U` is a load error. Ctrl+Shift+letter cannot be
+  bound at all — the terminal sends it as the same byte as Ctrl+letter, so afkd
+  never sees the difference. There is no `shift-`: `H` and `L` are plain
+  uppercase chars.
 - Single-step only — one key or one chord per atom. A quoted sequence like
   `"g g"` is rejected.
 - An action written with **no** key at all (`overview { service_restart }`)
