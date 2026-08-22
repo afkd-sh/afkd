@@ -216,7 +216,7 @@ impl TrelloCardUnits {
         }))
     }
 
-    /// Whether card `card_id` passes the `discuss_with` claim gate. The boundary is
+    /// Whether `card` passes the `discuss_with` claim gate. The boundary is
     /// afkd's own last comment (keyed on `Comment.author`, so any comment afkd
     /// authored — a control marker, a reply, or the backstop — bounds it,
     /// independent of marker text). On first sight (afkd never commented) the card
@@ -226,8 +226,20 @@ impl TrelloCardUnits {
     /// a comment posted after that boundary is from an allowed, non-self author. The
     /// whole tail is scanned, not just the newest comment, so a disallowed author
     /// commenting after an allowed one cannot mask the still-unanswered allowed one.
-    fn discuss_tail_passes(&self, card_id: &str, gate: &DiscussGate) -> Result<bool, BoardError> {
-        let comments = self.board.card_comments(card_id)?;
+    ///
+    /// The comments come free with the poll when the board nested them
+    /// ([`Card::comments`]); only a card it named none for costs a round trip. Both
+    /// routes decode through the same parser, so the verdict does not depend on
+    /// which one supplied the list.
+    fn discuss_tail_passes(&self, card: &Card, gate: &DiscussGate) -> Result<bool, BoardError> {
+        let fetched;
+        let comments: &[Comment] = match &card.comments {
+            Some(nested) => nested,
+            None => {
+                fetched = self.board.card_comments(&card.id)?;
+                &fetched
+            }
+        };
         let Some(boundary) = comments
             .iter()
             .filter(|c| c.author == gate.self_id)
@@ -483,7 +495,7 @@ impl ForgeUnits for TrelloCardUnits {
                 }
             }
             if let Some(gate) = &discuss {
-                if !self.discuss_tail_passes(&card.id, gate)? {
+                if !self.discuss_tail_passes(&card, gate)? {
                     continue;
                 }
             }
@@ -1228,6 +1240,7 @@ mod tests {
             members: Vec::new(),
             labels: Vec::new(),
             created_at: Some(UNIX_EPOCH),
+            comments: None,
         };
         assert_eq!(task_text(&titled), "Fix");
         let full = Card {
@@ -1239,6 +1252,7 @@ mod tests {
             members: Vec::new(),
             labels: Vec::new(),
             created_at: Some(UNIX_EPOCH),
+            comments: None,
         };
         assert_eq!(task_text(&full), "Fix\n\ndo x");
     }
@@ -1368,6 +1382,7 @@ mod tests {
             members: Vec::new(),
             labels: Vec::new(),
             created_at: Some(UNIX_EPOCH),
+            comments: None,
         };
         // The realistic shape such a comment carries on a board in flight: the
         // prefix, then a multi-paragraph body around a fenced block, non-ASCII, and
@@ -1514,6 +1529,7 @@ mod tests {
             members: Vec::new(),
             labels: Vec::new(),
             created_at: Some(UNIX_EPOCH),
+            comments: None,
         };
         let comments = [
             comment("h1", "please use approach B", 100),
@@ -1620,6 +1636,7 @@ mod tests {
             members: Vec::new(),
             labels: Vec::new(),
             created_at: Some(UNIX_EPOCH),
+            comments: None,
         };
         // With no comments the brief is exactly the task text — no section.
         assert_eq!(brief_text(&card, &[], SELF_ID), task_text(&card));
@@ -1687,6 +1704,7 @@ mod tests {
             members: Vec::new(),
             labels: Vec::new(),
             created_at: Some(UNIX_EPOCH),
+            comments: None,
         };
         let comments = [
             comment("h1", "also handle empty input", 100),
@@ -1721,6 +1739,7 @@ mod tests {
             members: Vec::new(),
             labels: Vec::new(),
             created_at: Some(UNIX_EPOCH),
+            comments: None,
         };
         let comments = [
             comment("h1", "old note", 100),
@@ -1762,6 +1781,7 @@ mod tests {
             members: Vec::new(),
             labels: Vec::new(),
             created_at: Some(UNIX_EPOCH),
+            comments: None,
         };
         let comments = [
             comment("h1", "please use approach B", 100),
@@ -1803,6 +1823,7 @@ mod tests {
             members: Vec::new(),
             labels: Vec::new(),
             created_at: Some(UNIX_EPOCH),
+            comments: None,
         };
         let comments = [
             comment("claim1", &claim_text("me"), 100),
@@ -1869,6 +1890,7 @@ mod tests {
             members: Vec::new(),
             labels: Vec::new(),
             created_at: Some(UNIX_EPOCH),
+            comments: None,
         };
         let brief = brief_text(&card, &comments, SELF_ID);
         assert!(
@@ -3080,6 +3102,221 @@ mod tests {
         assert_eq!(h.board.resolve_count(), 0);
     }
 
+    // --- The nested-comment poll: `discuss_with` off the card list ---
+
+    /// A groomed thread as it really reads: multi-line with a blank line and
+    /// trailing spaces, CJK + an emoji + an em dash, and its own `**` markup.
+    const HUMAN_ASK: &str =
+        "please groom this\n\n  看起来不对 🚨 — the **bold** claim in §2 is wrong  ";
+
+    /// The shared fixture: one grooming board, seeded identically whether or not
+    /// the board nests each card's comments into the poll's own answer. Five cards
+    /// in list order, covering every `discuss_with` verdict —
+    ///
+    /// - `quiet`: afkd spoke last ⇒ no fire;
+    /// - `fresh`: no comments at all ⇒ first sight, fires;
+    /// - `answered`: an allowed author after afkd's last ⇒ fires;
+    /// - `stranger`: a *disallowed* author after afkd's last ⇒ no fire (its comment
+    ///   is the empty string, the body a naive "did anyone speak" test would miss);
+    /// - `tail`: allowed then disallowed after afkd's last ⇒ fires, because the whole
+    ///   tail is scanned rather than only its newest comment.
+    ///
+    /// `nest` is the only difference between the two boards, which is what makes the
+    /// parity assertion below about the nesting and nothing else.
+    fn groomable_board(nest: bool) -> Harness {
+        let discuss_alice = DiscussWith::Members(vec![MemberRef::Username("alice".into())]);
+        let h = Harness::new(discuss_cfg(discuss_alice), "me");
+        h.board.seed_board_member("alice", "ma");
+        h.board.seed_board_member("bob", "mb");
+        h.board.add_list("Up for Grabs");
+        h.board.add_list("In Progress");
+        h.board.add_list("Review");
+        for id in ["quiet", "fresh", "answered", "stranger", "tail"] {
+            h.board
+                .add_card("Up for Grabs", id, "Fix \"the\" café — 修复", "Body");
+            if nest {
+                h.board.nest_comments(id);
+            }
+        }
+        h.board
+            .seed_comment_by("quiet", "q-h", HUMAN_ASK, "ma", 100);
+        h.board
+            .seed_comment_by("quiet", "q-a", "groomed, see above", SELF_ID, 200);
+        h.board
+            .seed_comment_by("answered", "an-a", "groomed once", SELF_ID, 100);
+        h.board
+            .seed_comment_by("answered", "an-h", HUMAN_ASK, "ma", 300);
+        h.board
+            .seed_comment_by("stranger", "st-a", "groomed once", SELF_ID, 100);
+        h.board.seed_comment_by("stranger", "st-b", "", "mb", 300);
+        h.board
+            .seed_comment_by("tail", "t-a", "groomed once", SELF_ID, 100);
+        h.board
+            .seed_comment_by("tail", "t-alice", HUMAN_ASK, "ma", 200);
+        h.board
+            .seed_comment_by("tail", "t-bob", "+1 from me", "mb", 300);
+        h.board.set_clock(1000);
+        h
+    }
+
+    /// The cards `polls` successive polls claim, in order. Each claim leaves afkd
+    /// the last speaker on the card it took, so a card is claimed at most once and
+    /// the sequence walks the eligible cards in list order.
+    fn claim_sequence(h: &Harness, polls: usize) -> Vec<String> {
+        let clock = FakeClock::interrupting([Tick::Elapsed; 8]);
+        let stop = StopToken::new();
+        (0..polls)
+            .filter_map(|_| {
+                h.trigger
+                    .poll(&(), &clock, &stop)
+                    .expect("no fatal claim verdict")
+                    .map(|unit| unit.card.id)
+            })
+            .collect()
+    }
+
+    /// The board calls a poll made *before* it posted its claim — the scan's own
+    /// traffic, without the claim/settle/re-read every claim path pays regardless.
+    fn calls_before_the_claim(board: &MockBoard) -> Vec<&'static str> {
+        let calls = board.calls();
+        match calls.iter().position(|c| *c == "post comment") {
+            Some(at) => calls[..at].to_vec(),
+            None => calls,
+        }
+    }
+
+    /// The `discuss_with anyone` shape over a five-card list with afkd last on
+    /// every card, so the poll claims nothing and the call log is the scan's alone.
+    fn all_quiet_board(nest: bool) -> Harness {
+        let h = Harness::new(discuss_cfg(DiscussWith::Anyone), "me");
+        h.board.add_list("Up for Grabs");
+        for n in 1..=5 {
+            let id = format!("card{n}");
+            h.board.add_card("Up for Grabs", &id, "Fix 修复", "Body");
+            h.board
+                .seed_comment_by(&id, &format!("h{n}"), HUMAN_ASK, "human", 100);
+            h.board
+                .seed_comment_by(&id, &format!("a{n}"), "groomed", SELF_ID, 200);
+            if nest {
+                h.board.nest_comments(&id);
+            }
+        }
+        h.board.set_clock(1000);
+        h
+    }
+
+    #[test]
+    fn a_discuss_poll_over_a_nested_list_reads_no_card_comments() {
+        // The whole point of the nesting: a five-card `discuss_with` list costs the
+        // poll two board calls, not seven. The delta is asserted rather than a bare
+        // number — the same fixture without the nesting shows the five per-card
+        // reads it replaces.
+        let nested = all_quiet_board(true);
+        let plain = all_quiet_board(false);
+        for board in [&nested, &plain] {
+            assert!(
+                claim_sequence(board, 1).is_empty(),
+                "afkd spoke last on every card, so the poll claims nothing"
+            );
+        }
+
+        // Two round trips on the wire, not three: `discuss_with anyone` resolves
+        // only afkd's own identity, and the real `TrelloClient` memoizes
+        // `/members/me` in its `me` OnceLock — which the mock does not reproduce, so
+        // `resolve member` shows in the log but is paid once per client, not per
+        // poll.
+        assert_eq!(
+            nested.board.calls(),
+            ["resolve list", "list cards", "resolve member"],
+        );
+        assert_eq!(
+            plain.board.calls(),
+            [
+                "resolve list",
+                "list cards",
+                "resolve member",
+                "read comments",
+                "read comments",
+                "read comments",
+                "read comments",
+                "read comments",
+            ],
+            "without the nesting the tail gate pays one round trip per card"
+        );
+    }
+
+    #[test]
+    fn discuss_verdicts_are_identical_nested_and_unnested() {
+        // The parity that makes the nesting a shortcut rather than a second gate:
+        // both routes decode the same threads through the same parser, so the four
+        // verdicts — first sight fires, afkd-last does not, an allowed comment after
+        // afkd's last fires, a disallowed one does not — must land on the same cards
+        // in the same order.
+        let nested = claim_sequence(&groomable_board(true), 6);
+        let plain = claim_sequence(&groomable_board(false), 6);
+        assert_eq!(nested, plain, "the nesting must not change a verdict");
+        // And not vacuously: the sequence really exercises all four verdicts, with
+        // `quiet` and `stranger` never claimed.
+        assert_eq!(nested, ["fresh", "answered", "tail"]);
+    }
+
+    #[test]
+    fn a_card_without_nested_comments_still_pays_for_the_read() {
+        // A mixed list is the realistic case, since the board decides per card what
+        // it nests: only the card it named no comments for costs a round trip, and
+        // the verdict is the one the all-unnested board reaches.
+        let h = all_quiet_board(false);
+        h.board.nest_comments("card1");
+        // card2 stays unnested — the one read below is necessarily its.
+        h.board.nest_comments("card3");
+        h.board.nest_comments("card4");
+        h.board.nest_comments("card5");
+        h.board
+            .seed_comment_by("card5", "h5-late", HUMAN_ASK, "human", 300);
+
+        assert_eq!(claim_sequence(&h, 1), ["card5"]);
+        assert_eq!(
+            calls_before_the_claim(&h.board),
+            [
+                "resolve list",
+                "list cards",
+                "resolve member",
+                "read comments"
+            ],
+            "exactly one per-card read, for the one card the board did not nest"
+        );
+
+        // The same board with nothing nested claims the same card, off five reads.
+        let unnested = all_quiet_board(false);
+        unnested
+            .board
+            .seed_comment_by("card5", "h5-late", HUMAN_ASK, "human", 300);
+        assert_eq!(claim_sequence(&unnested, 1), ["card5"]);
+        assert_eq!(
+            calls_before_the_claim(&unnested.board)
+                .iter()
+                .filter(|c| **c == "read comments")
+                .count(),
+            5
+        );
+    }
+
+    #[test]
+    fn an_empty_nested_array_reads_as_first_sight_with_no_read() {
+        // The distinction the `Option` carries: a card the board nested *nothing*
+        // for (`Some(vec![])`) is a card nobody has commented on, so it is first
+        // sight — claimed, and without paying for a read to learn the thread is
+        // empty. The same card unnested (`None`) reaches the same verdict, having
+        // asked.
+        let h = groomable_board(true);
+        assert_eq!(claim_sequence(&h, 1), ["fresh"]);
+        assert!(
+            !calls_before_the_claim(&h.board).contains(&"read comments"),
+            "an empty nested array costs no read: {:?}",
+            h.board.calls()
+        );
+    }
+
     #[test]
     fn backstop_posts_when_agent_is_silent() {
         // On the `discuss_with` path a turn where the agent posts nothing ends with
@@ -3413,6 +3650,7 @@ mod tests {
                 members: Vec::new(),
                 labels: Vec::new(),
                 created_at: Some(UNIX_EPOCH),
+                comments: None,
             },
             claim_id: "myclaim".into(),
             comments: vec![],
@@ -3783,6 +4021,7 @@ mod tests {
             members: Vec::new(),
             labels: Vec::new(),
             created_at: Some(UNIX_EPOCH),
+            comments: None,
         };
         let (_, facts) = h.trigger.run_one_attempt(
             &runner,
@@ -3843,6 +4082,7 @@ mod tests {
             members: Vec::new(),
             labels: Vec::new(),
             created_at: Some(UNIX_EPOCH),
+            comments: None,
         };
         let other = Card {
             id: "card2".into(),
@@ -3956,6 +4196,7 @@ mod tests {
             members: Vec::new(),
             labels: Vec::new(),
             created_at: Some(UNIX_EPOCH),
+            comments: None,
         };
         let comments = vec![comment("h1", "also handle empty input", 100)];
         h.trigger.run_one_attempt(
@@ -4191,6 +4432,7 @@ mod tests {
             members: Vec::new(),
             labels: Vec::new(),
             created_at: Some(UNIX_EPOCH),
+            comments: None,
         }
     }
 
@@ -4396,6 +4638,7 @@ mod tests {
             members: Vec::new(),
             labels: Vec::new(),
             created_at: Some(UNIX_EPOCH),
+            comments: None,
         };
 
         assert!(!h.trigger.units().apply_actions(
@@ -4437,6 +4680,7 @@ mod tests {
             members: Vec::new(),
             labels: Vec::new(),
             created_at: Some(UNIX_EPOCH),
+            comments: None,
         };
 
         assert!(!h.trigger.units().apply_actions(
@@ -4499,6 +4743,7 @@ mod tests {
                 members: Vec::new(),
                 labels: Vec::new(),
                 created_at: Some(UNIX_EPOCH),
+                comments: None,
             },
             claim_id: "myclaim".into(),
             comments: vec![],

@@ -7,7 +7,7 @@
 //! field is length-bounded (a long configured comment 414s with no usable body),
 //! while the fixed-width ids the other writes carry cannot overflow and stay in
 //! the query.
-//! The vendor-blind plumbing underneath — the timeout-configured agent, URL
+//! The vendor-blind plumbing underneath — the shared pooled agent, URL
 //! construction, credential stamping, send-and-decode, and the RFC-3339 reader —
 //! is [`afkd_forge::http`]/[`afkd_forge::rfc3339`], shared with the three forge
 //! vendors; Trello is the caller whose credential rides the **URL** rather than a
@@ -20,9 +20,10 @@
 //! Errors are typed [`BoardError`]s tagged with the stage they struck; an HTTP
 //! failure never panics.
 
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use afkd_engine::log::LogSink;
 use afkd_forge::http::{
     Auth, HttpClient, HttpError, DEFAULT_CONNECT_TIMEOUT, DEFAULT_READ_TIMEOUT,
 };
@@ -55,7 +56,8 @@ impl HttpError for BoardError {
 /// A [`BoardClient`] backed by the public Trello REST API.
 pub struct TrelloClient {
     /// The shared spine, holding the base, the `key`+`token` credential and the
-    /// timeout-configured agent.
+    /// timeout budgets its requests ride (the agent behind them is the process-wide
+    /// pooled one, so every board client shares its connections).
     http: HttpClient<BoardError>,
     /// The id of the member the credentials authenticate as, memoized on first
     /// use. The credentials are fixed for the client's life, so the authed
@@ -113,6 +115,15 @@ impl TrelloClient {
             ),
             me: OnceLock::new(),
         }
+    }
+
+    /// Narrate every board call slower than `threshold` to `sink`, on the service's
+    /// non-error stream. Consuming, so the wiring site chains it onto the
+    /// constructor. Without it a slow board says nothing — which is the state the
+    /// stalled-poll card was diagnosed from.
+    pub fn with_slow_log(mut self, sink: Arc<dyn LogSink>, threshold: Duration) -> Self {
+        self.http = self.http.with_slow_log(sink, threshold);
+        self
     }
 
     /// The id of the member these credentials authenticate as (`GET /members/me`),
@@ -234,11 +245,21 @@ impl BoardClient for TrelloClient {
         // fan-out): `checklists=all&checkItems=all` folds them into each card
         // object, which `parse_cards` reads. Built off `request` (rather than the
         // bare `get`) for the extra pairs, mirroring `card_comments`.
+        //
+        // The comment actions nest the same way, and unconditionally: the
+        // `discuss_with` tail gate would otherwise cost one round trip *per card*,
+        // turning an N-card poll into N+2 requests. A service that does not groom
+        // pays a fraction of a second per poll for the wider body — less than the
+        // single connect the nesting removes — which is why this is not a flag on
+        // the `BoardClient` seam. 1000 is the cap Trello accepts (1001 is a 400).
         let req = self
             .http
             .request("GET", &format!("/lists/{list_id}/cards"))
             .query("checklists", "all")
-            .query("checkItems", "all");
+            .query("checkItems", "all")
+            .query("actions", "commentCard")
+            .query("actions_limit", "1000")
+            .query("action_memberCreator_fields", "fullName,username");
         let body = self.http.send(stage, req)?;
         parse_cards(stage, &body)
     }
@@ -252,7 +273,13 @@ impl BoardClient for TrelloClient {
             .query("filter", "commentCard")
             // Pin the creator fields the brief attributes with, so the resolution in
             // `action_to_comment` does not depend on Trello's default action shape.
-            .query("memberCreator_fields", "fullName,username");
+            .query("memberCreator_fields", "fullName,username")
+            // Trello's actions endpoint defaults to the newest **50**, so without
+            // this the claim-lock read, the feedback delta and the backstop diff
+            // all judge a long thread off a window — and disagree with the nested
+            // array `list_cards` asks 1000 of. Same cap, one meaning of "the card's
+            // comments".
+            .query("limit", "1000");
         let body = self.http.send(stage, req)?;
         parse_comments(stage, &body)
     }
@@ -544,6 +571,7 @@ pub(crate) fn parse_cards(stage: &'static str, body: &str) -> Result<Vec<Card>, 
                 checklists: parse_checklists(c),
                 members: parse_members_field(c),
                 labels: parse_labels_field(c),
+                comments: parse_nested_comments(c),
             })
         })
         .collect())
@@ -609,6 +637,21 @@ pub(crate) fn parse_labels_field(card: &Value) -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// Parse a card object's nested `actions` array (from the
+/// `actions=commentCard&actions_limit=…` fetch) into the card's comments.
+///
+/// The distinction the field carries is between "the board named the card's
+/// comments" and "it did not": an absent key — and, fail-safe, a key that is
+/// present but not an array — yields `None`, which puts the caller back on the
+/// per-card [`BoardClient::card_comments`] read; a present array yields `Some`,
+/// even when empty (a card nobody has commented on). Entries decode through the
+/// same [`action_to_comment`] the per-card route uses, so an unparseable one is
+/// dropped there rather than degrading the whole card.
+fn parse_nested_comments(card: &Value) -> Option<Vec<Comment>> {
+    let actions = card.get("actions")?.as_array()?;
+    Some(actions.iter().filter_map(action_to_comment).collect())
 }
 
 /// Parse a card object's nested `checklists` array (from the
@@ -1047,6 +1090,11 @@ mod tests {
         assert!(req.has_query("filter", "commentCard"));
         // The creator fields the display name resolves from are pinned explicitly.
         assert!(req.has_query("memberCreator_fields", "fullName,username"));
+        // And the window is pinned wide: Trello's actions endpoint defaults to the
+        // newest 50, so without this a long thread's claim lock, feedback delta and
+        // backstop diff would each judge off a truncation the nested route does not
+        // share.
+        assert!(req.has_query("limit", "1000"));
         assert!(req.has_query("key", "k"));
         assert!(req.has_query("token", "t"));
     }
@@ -1933,11 +1981,13 @@ mod tests {
     }
 
     #[test]
-    fn a_wedged_request_times_out_as_a_transport_error_within_the_read_budget() {
-        // AC#3 regression guard: a board call to a server that accepts but never
-        // responds must not park the thread forever. With a short read timeout it
-        // degrades to a `BoardError::Transport` (which the trigger's wind-down
-        // already releases the slot past), and does so well inside the budget.
+    fn a_wedged_request_times_out_as_a_transport_error_within_the_request_deadline() {
+        // A regression guard, on a *fresh* connect: a board call to a server that
+        // accepts but never responds must not park the thread forever. With short
+        // budgets it degrades to a `BoardError::Transport` (which the trigger's
+        // wind-down already releases the slot past), and does so well inside them.
+        // The socket is armed from the request deadline (connect + read = 1.2s here)
+        // rather than the read timeout alone, since the agent now sets one.
         let client = TrelloClient::with_base_timeouts(
             silent_base(),
             "k",
@@ -1949,7 +1999,7 @@ mod tests {
         let err = client.card_comments("CARD").unwrap_err();
         assert!(
             start.elapsed() < Duration::from_secs(2),
-            "should time out near the 200ms read budget, took {:?}",
+            "should time out near the 1.2s request deadline, took {:?}",
             start.elapsed()
         );
         assert!(
@@ -1964,69 +2014,70 @@ mod tests {
         );
     }
 
-    /// Bind a loopback port and serve two sequential connections: the first is
-    /// answered normally with a **keep-alive** reply (no `Connection: close`), so
-    /// the client is *offered* a poolable socket; the second is drained but never
-    /// answered, and the socket held open far past the assertion margin. A client
-    /// that reuses the first connection would go unbounded on the second read; a
-    /// client that opens a fresh, read-bounded connection times out instead. The
-    /// serving thread is detached and self-expires — the test never joins it.
-    fn pooled_then_silent_base() -> String {
+    /// Bind a loopback port and serve **one** connection twice: request #1 is
+    /// answered with a keep-alive `ok_json` reply (no `Connection: close`, exact
+    /// `Content-Length`), so ureq pools the socket once the body is drained; request
+    /// #2 is then read *off that same socket*, handed back over the channel, and
+    /// never answered — the socket held open far past the assertion margin.
+    ///
+    /// So the second call genuinely rides a recycled connection, which is the case
+    /// with no timeouts of its own: only the request deadline can end it. A second
+    /// dial-out is never accepted, so a client that declined to reuse would leave
+    /// the channel empty rather than passing vacuously. The serving thread is
+    /// detached and self-expires — the test never joins it.
+    fn recycled_then_silent_base() -> (String, mpsc::Receiver<Captured>) {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
         let port = listener.local_addr().unwrap().port();
+        let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
-            // Connection #1: read the request and answer with a keep-alive reply,
-            // so the client is offered a socket it *could* pool.
-            let (mut first, _) = listener.accept().expect("accept #1");
-            let _ = read_request(&first);
-            first.write_all(ok_json("[]").as_bytes()).expect("write #1");
-            first.flush().ok();
-            // Connection #2: with pooling disabled the client refuses to reuse #1
-            // and opens a fresh socket here. Drain its request, then sit silent —
-            // the client's read timeout must be what ends the call. The hold
-            // outlasts the assertion margin so a slow run fails as "too slow",
-            // never by racing this detached thread's socket drop. (Pre-fix, the
-            // client reuses #1 instead and this second accept never fires: request
-            // #2 sits unread on the pooled socket with no read timeout and the
-            // call hangs forever.)
-            if let Ok((mut second, _)) = listener.accept() {
-                let mut buf = [0u8; 1024];
-                let _ = second.read(&mut buf);
-                std::thread::sleep(Duration::from_secs(10));
-                drop(second);
+            let Ok((mut stream, _)) = listener.accept() else {
+                return;
+            };
+            // Request #1: answered keep-alive, so the socket returns to the pool.
+            let _ = read_request(&stream);
+            if stream.write_all(ok_json("[]").as_bytes()).is_err() {
+                return;
             }
-            drop(first);
+            stream.flush().ok();
+            // Request #2, on the recycled socket: captured (so the test can prove
+            // the reuse happened) and then never answered. The hold outlasts the
+            // assertion margin, so a slow run fails as "too slow" rather than by
+            // racing this detached thread's socket drop.
+            tx.send(read_request(&stream)).ok();
+            std::thread::sleep(Duration::from_secs(10));
+            drop(stream);
         });
-        format!("http://127.0.0.1:{port}")
+        (format!("http://127.0.0.1:{port}"), rx)
     }
 
     #[test]
-    fn a_recycled_connection_still_honours_the_read_timeout() {
+    fn a_recycled_connection_still_honours_the_request_deadline() {
         // The fresh-connect wedged test above only covers the *first* request on a
-        // socket. This is the pooled-reuse regression: ureq clears a pooled
-        // socket's read timeout on return-to-pool and only re-arms one for a fresh
-        // connect (or an overall deadline), so a *recycled* connection to a silent
-        // peer used to read unbounded and park the thread forever. Disabling
-        // pooling makes call #2 a fresh, read-bounded connect instead.
+        // socket. This is the pooled-reuse case the spine now has to hold: ureq
+        // clears a pooled socket's read/write timeouts on return-to-pool and
+        // re-arms them only for a fresh connect, so a recycled connection to a
+        // silent peer carries none of its own — the per-request deadline
+        // (`connect + read`) is the only thing that ends it.
+        let (base, second_request) = recycled_then_silent_base();
         let client = TrelloClient::with_base_timeouts(
-            pooled_then_silent_base(),
+            base,
             "k",
             "t",
             Duration::from_secs(1),
             Duration::from_millis(200),
         );
-        // Call #1 succeeds and (pre-fix) leaves a poolable keep-alive socket.
+        // Call #1 succeeds and leaves the keep-alive socket in the pool.
         assert!(
             client.card_comments("CARD").unwrap().is_empty(),
             "empty comment list expected"
         );
-        // Call #2 rides what would have been the recycled connection; it must
-        // still trip the read budget rather than block forever.
+        // Call #2 rides that recycled connection; it must trip the deadline rather
+        // than block forever.
         let start = std::time::Instant::now();
         let err = client.card_comments("CARD").unwrap_err();
         assert!(
             start.elapsed() < Duration::from_secs(2),
-            "recycled call should time out near the 200ms read budget, took {:?}",
+            "recycled call should time out near the 1.2s request deadline, took {:?}",
             start.elapsed()
         );
         assert!(
@@ -2039,6 +2090,13 @@ mod tests {
             ),
             "got {err:?}"
         );
+        // And it really was a reuse: the stub accepted one connection, and request
+        // #2 arrived on it. Without this the test would pass just as well against a
+        // client that opened a fresh socket and tripped the same deadline.
+        let second = second_request
+            .recv_timeout(Duration::from_secs(1))
+            .expect("request #2 must ride the pooled socket — the stub accepts once");
+        assert_eq!(second.path(), "/cards/CARD/actions");
     }
 
     #[test]
@@ -2248,6 +2306,75 @@ mod tests {
         assert_eq!(cards[3].short_link, "c4");
     }
 
+    /// The nested-comment decode, over the three shapes the board actually answers
+    /// with, and against the per-card route it replaces.
+    ///
+    /// The populated card carries what a groomed card's thread really looks like:
+    /// multi-line text with a blank line and trailing spaces, CJK + an emoji + an
+    /// em dash, a creator whose `fullName` is blank (so the `username` fallback
+    /// fires), one whose `memberCreator` is missing entirely (so the raw member id
+    /// stands in), an empty-string body, and an action with no `data.text` at all —
+    /// which is dropped rather than decoding as an empty comment.
+    #[test]
+    fn list_cards_nests_comments_and_distinguishes_absent_from_empty() {
+        let actions = r#"[
+            {"id":"5f0000000000000000000001","idMemberCreator":"m1",
+             "data":{"text":"first line\n\n  看起来不对 🚨 — the **bold** claim in §2 is wrong  "},
+             "memberCreator":{"fullName":"Ada Lovelace","username":"ada"}},
+            {"id":"5f0000000000000000000002","idMemberCreator":"m2",
+             "data":{"text":"naïve"},
+             "memberCreator":{"fullName":"   ","username":"bob-döner"}},
+            {"id":"5f0000000000000000000003","idMemberCreator":"m3","data":{"text":""}},
+            {"id":"5f0000000000000000000004","idMemberCreator":"m4","data":{}}
+        ]"#;
+        let body = format!(
+            r#"[{{"id":"c1","name":"Nested","actions":{actions}}},
+                {{"id":"c2","name":"Quiet","actions":[]}},
+                {{"id":"c3","name":"Unasked"}},
+                {{"id":"c4","name":"Odd","actions":"not-an-array"}}]"#
+        );
+        let cards = parse_cards("list cards", &body).unwrap();
+
+        // The board supplied a thread: `Some`, in the order it gave (newest first,
+        // which the tail gate does not depend on), minus the textless action.
+        let nested = cards[0].comments.as_ref().expect("c1 carries its comments");
+        assert_eq!(nested.len(), 3, "the action with no text is dropped");
+        // Every field the tail gate and the brief read survives the nesting — and
+        // reads *identically* to the per-card route over the same actions, which is
+        // the property that lets one replace the other.
+        let per_card = parse_comments("read comments", actions).unwrap();
+        assert_eq!(nested, &per_card, "both routes decode one thread alike");
+        assert_eq!(
+            nested[0].text, "first line\n\n  看起来不对 🚨 — the **bold** claim in §2 is wrong  ",
+            "the body is carried verbatim, blank line and trailing spaces included"
+        );
+        assert_eq!(nested[0].author, "m1");
+        assert_eq!(nested[0].author_name, "Ada Lovelace");
+        assert_eq!(
+            nested[1].author_name, "bob-döner",
+            "a blank fullName falls back to the username"
+        );
+        assert_eq!(
+            nested[2].author_name, "m3",
+            "no memberCreator at all falls back to the raw member id"
+        );
+        assert_eq!(nested[2].text, "", "an empty body is still a comment");
+        // The post time the `discuss_with` boundary keys on rides the action id.
+        assert_eq!(
+            nested[0].posted_at,
+            object_id_timestamp("5f0000000000000000000001").unwrap()
+        );
+
+        // A card nobody has commented on: `Some(vec![])` — the board *did* answer,
+        // so the tail gate reads it as first sight without paying for a read.
+        assert_eq!(cards[1].comments.as_deref(), Some(&[][..]));
+        // No `actions` key: the board named none, so the caller pays for the read.
+        assert_eq!(cards[2].comments, None);
+        // And a key of the wrong shape reads the same fail-safe way, rather than
+        // silently claiming the card has no comments.
+        assert_eq!(cards[3].comments, None);
+    }
+
     #[test]
     fn list_cards_sends_no_fields_param() {
         // The regression lock behind the intake gate costing nothing: `list_cards`
@@ -2269,6 +2396,12 @@ mod tests {
         );
         assert!(req.has_query("checklists", "all"));
         assert!(req.has_query("checkItems", "all"));
+        // The comment nesting rides the same fetch, so a `discuss_with` poll costs
+        // one request rather than one per card. Dropping any of these three silently
+        // puts the tail gate back on the per-card fan-out.
+        assert!(req.has_query("actions", "commentCard"));
+        assert!(req.has_query("actions_limit", "1000"));
+        assert!(req.has_query("action_memberCreator_fields", "fullName,username"));
     }
 
     #[test]

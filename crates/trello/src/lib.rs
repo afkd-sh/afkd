@@ -41,6 +41,10 @@ pub mod trigger;
 
 pub use board::{BoardClient, BoardError, Card, Comment};
 pub use client::TrelloClient;
+// The forge spine's slow-call threshold, re-exported so the wiring crate can name
+// it when it installs the sink on the client: `afkd-app` depends on this crate but
+// not on `afkd-forge`, and the constant belongs beside the timeouts it sits with.
+pub use afkd_forge::http::SLOW_CALL_THRESHOLD;
 pub use settings::{
     board_config, derive_board_id, settings_keys, BoardConfig, DiscussWith, LifecycleAction,
     ListPosition, MemberRef, DURATION_KEYS,

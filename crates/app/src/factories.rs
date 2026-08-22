@@ -785,7 +785,12 @@ fn trello_trigger_factory(
     let cfg = afkd_trello::board_config(settings)
         .map_err(|e| invalid_setting(afkd_trello::TRIGGER_KIND, e))?;
     let board =
-        TrelloClient::with_base(cfg.base_url.clone(), cfg.api_key.clone(), cfg.token.clone());
+        TrelloClient::with_base(cfg.base_url.clone(), cfg.api_key.clone(), cfg.token.clone())
+            // A board call that drags leaves one line in the service's scrollback
+            // naming the stage and the elapsed — on the non-error stream, since a
+            // slow board is not a fault. The spine hook is vendor-blind; Trello is
+            // the vendor whose polls stall, so it is the one wired.
+            .with_slow_log(Arc::clone(&ctx.sink), afkd_trello::SLOW_CALL_THRESHOLD);
     let owner = format!("afkd-{}", std::process::id());
     let trigger = TrelloTrigger::new(
         Box::new(board),

@@ -17,7 +17,8 @@
 //!   panic-payload renderer ([`panic_message`]), the feedback-section renderer
 //!   ([`render_feedback_section`]), and the fixed scratch/run filenames
 //!   ([`RUN_LOG_FILE`], [`TRACE_FILE`], [`TASK_FILE`], [`ISSUE_DIR`], [`NUMBER_FILE`]);
-//! - the **HTTP spine** off `client.rs` ([`http`]): the timeout-configured agent,
+//! - the **HTTP spine** off `client.rs` ([`http`]): the shared pooled agent (one
+//!   per timeout config, process-wide, with its own idle/age expiry),
 //!   absolute-URL construction off an already-resolved API root, auth-header
 //!   stamping, the send-and-decode path, the JSON extraction helpers and the
 //!   status/transport/decode error mapping — plus path-segment percent-encoding

@@ -1,7 +1,15 @@
 //! The vendor-blind HTTP request/response spine the forge clients share: one
-//! timeout-configured agent, absolute-URL construction off an already-resolved API
-//! root, credential stamping, the send-and-decode path, the JSON extraction
+//! **process-wide pooled agent**, absolute-URL construction off an already-resolved
+//! API root, credential stamping, the send-and-decode path, the JSON extraction
 //! helpers, and the status/transport/decode error mapping.
+//!
+//! The agent is shared rather than per-client ([`agent_for`]): ureq keys its
+//! connection pool on `scheme|hostname|port|proxy` and each request stamps its own
+//! credential, so a whole daemon's services — a dozen Trello triggers against one
+//! host — ride a handful of warm sockets instead of dialling out once per request.
+//! What ureq lacks is an idle expiry, so the spine rebuilds the agent past
+//! [`AGENT_MAX_IDLE`]/[`AGENT_MAX_AGE`] rather than handing out sockets a silently
+//! dead path has already lost.
 //!
 //! What the spine deliberately does *not* own is as load-bearing as what it does.
 //! It never resolves a host, never appends an API-version prefix and never trims a
@@ -22,20 +30,132 @@
 //! the secret. Keeping the reason URL-free is a rule the spine enforces once for
 //! every caller rather than one each caller has to remember.
 
+use std::collections::HashMap;
 use std::marker::PhantomData;
-use std::time::Duration;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
+use afkd_engine::log::{LogSink, LogStream};
 use serde_json::Value;
+
+use crate::lock;
 
 /// How long a forge call waits to establish a connection before giving up. A
 /// wedged socket must not park a unit thread forever (it would never reach the
 /// in-flight slot release), so even the "healthy" budget is finite.
-pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+///
+/// ureq halves the remaining budget per resolved address, so the first address
+/// still gets 2.5s against the ~0.04s a healthy connect costs — while a poll that
+/// lands on a black-holed CDN edge degrades to a fast transport error instead of a
+/// long silent wait, and the next poll re-resolves.
+pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// How long a forge call waits for the response (read/write) before giving up. A
 /// stalled response degrades to a transport error the trigger's wind-down already
 /// releases the slot past.
 pub const DEFAULT_READ_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Past this, a forge call is narrated to the caller's log sink (when one is
+/// installed via [`HttpClient::with_slow_log`]) — the visibility half of the
+/// stalled-poll story: a board that answers in twelve seconds says so, instead of
+/// the service sitting on `Checking` with nothing to read.
+pub const SLOW_CALL_THRESHOLD: Duration = Duration::from_secs(3);
+
+/// Idle longer than this and the pooled sockets are assumed stale: the peer, a NAT
+/// or the tunnel exit may have dropped them without ever sending a FIN.
+const AGENT_MAX_IDLE: Duration = Duration::from_secs(60);
+
+/// And never hand out one generation's sockets longer than this, however busy it
+/// is — the bound that actually bites on a daemon whose services keep the agent
+/// warm, where [`AGENT_MAX_IDLE`] never fires.
+const AGENT_MAX_AGE: Duration = Duration::from_secs(300);
+
+/// One generation of the shared agent: the agent itself plus the two instants the
+/// recycle rule reads.
+struct Generation {
+    agent: ureq::Agent,
+    created: Instant,
+    last_used: Instant,
+}
+
+impl Generation {
+    /// A fresh generation built for the `connect`/`read` budgets, born at `now`.
+    fn new(connect: Duration, read: Duration, now: Instant) -> Self {
+        Self {
+            agent: build_agent(connect, read),
+            created: now,
+            last_used: now,
+        }
+    }
+}
+
+/// The process-wide agent registry, keyed by the timeout pair a client was built
+/// with. Every production client passes the two defaults, so a daemon gets **one**
+/// agent (and one pool) across every service and vendor, while a test client on
+/// short timeouts gets its own.
+static AGENTS: OnceLock<Mutex<HashMap<(Duration, Duration), Generation>>> = OnceLock::new();
+
+/// Whether a generation must be rebuilt: idle past [`AGENT_MAX_IDLE`], or alive
+/// past [`AGENT_MAX_AGE`] however busy it has been.
+///
+/// A pure function of three instants, so the policy is testable without a clock.
+fn agent_expired(created: Instant, last_used: Instant, now: Instant) -> bool {
+    now.duration_since(last_used) > AGENT_MAX_IDLE || now.duration_since(created) > AGENT_MAX_AGE
+}
+
+/// The shared agent for the `connect`/`read` budgets, rebuilt past either expiry
+/// bound and stamped as used.
+///
+/// Asked **per request**, never held from construction: a clone retained by a
+/// dozen long-lived clients would keep the retired generation — and its pool —
+/// alive forever, and the expiry above would never take effect. The critical
+/// section is a hash lookup, two instant compares and an `Arc` clone; it is never
+/// held across I/O.
+fn agent_for(connect: Duration, read: Duration) -> ureq::Agent {
+    let mut table = lock(AGENTS.get_or_init(Default::default));
+    let now = Instant::now();
+    let generation = table
+        .entry((connect, read))
+        .or_insert_with(|| Generation::new(connect, read, now));
+    if agent_expired(generation.created, generation.last_used, now) {
+        *generation = Generation::new(connect, read, now);
+    }
+    generation.last_used = now;
+    generation.agent.clone()
+}
+
+/// Build one pooled, timeout-configured agent.
+///
+/// The `.timeout()` deadline is what makes pooling safe. ureq clears a socket's
+/// read/write timeouts when it returns to the pool and re-arms them only on a
+/// *fresh* connect, so a recycled connection carries none of its own; the response
+/// head is then read through a `DeadlineStream`, which re-arms the socket only when
+/// the request carries a deadline. With one set, a recycled read to a silent peer
+/// trips at `connect + read` from the request's start instead of parking the thread
+/// forever. It never shortens a connect: ureq prefers the explicit
+/// `timeout_connect` and only falls back to the deadline.
+///
+/// (One hole stays, deliberately: the request prelude is written to a recycled
+/// socket before any `DeadlineStream` exists, so that write carries no timeout. A
+/// sub-KB write only parks against a peer that accepted, advertised a zero window
+/// and never drained, and ureq 2 offers no seam to bound it.)
+fn build_agent(connect: Duration, read: Duration) -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .timeout_connect(connect)
+        .timeout_read(read)
+        .timeout_write(read)
+        .timeout(connect + read)
+        // ureq keeps one idle socket per host by default; a few services polling
+        // the same board at once each want a warm one. The 100 total is left alone.
+        .max_idle_connections_per_host(4)
+        .build()
+}
+
+/// A caller's log sink plus the elapsed a call must exceed to reach it.
+struct SlowLog {
+    sink: Arc<dyn LogSink>,
+    threshold: Duration,
+}
 
 /// The credential stamped on every request, in whichever of the two shapes the
 /// vendor's API takes. The caller names the pair(s), so the spine stamps a
@@ -114,13 +234,19 @@ pub trait HttpError: Sized {
 ///
 /// `PhantomData<fn() -> E>` (rather than `PhantomData<E>`) keeps the client
 /// `Send + Sync` unconditionally — each caller shares one client across its poll
-/// loop and the background unit threads it launches.
+/// loop and the background unit threads it launches. The [`LogSink`] behind the
+/// optional slow-call narration is `Send + Sync` for the same reason.
 pub struct HttpClient<E> {
     base: String,
     auth: Auth,
-    /// A timeout-configured agent: every call rides finite connect/read/write
-    /// budgets so a wedged forge request becomes an error rather than a hang.
-    agent: ureq::Agent,
+    /// The connect/read budgets this client's requests ride, and the key its
+    /// agent generation is registered under. The agent itself is **not** held:
+    /// [`agent_for`] is asked per request, so a generation can actually retire.
+    connect: Duration,
+    read: Duration,
+    /// Where a call that drags past its threshold is narrated, when the caller
+    /// installed a sink ([`with_slow_log`](Self::with_slow_log)).
+    slow_log: Option<SlowLog>,
     _err: PhantomData<fn() -> E>,
 }
 
@@ -128,26 +254,26 @@ impl<E: HttpError> HttpClient<E> {
     /// A client against an **already-resolved** API root `base` (nothing here trims
     /// or suffixes it), stamping `auth` on every request, with explicit
     /// connect/read timeouts. The `read` budget bounds the write side too.
+    ///
+    /// The timeouts also key the shared agent ([`agent_for`]), so two clients built
+    /// with the same pair pool their connections together.
     pub fn new(base: impl Into<String>, auth: Auth, connect: Duration, read: Duration) -> Self {
-        let agent = ureq::AgentBuilder::new()
-            .timeout_connect(connect)
-            .timeout_read(read)
-            .timeout_write(read)
-            // Disable connection pooling. ureq clears a pooled socket's read
-            // timeout in `Stream::reset` and only re-arms one for a fresh
-            // connect or an overall `.timeout()` deadline — so a *recycled*
-            // connection reads unbounded and one silent peer parks the thread
-            // forever. With no idle pool every call is a fresh connect, which
-            // arms `timeout_read` above, so the read budget holds on every
-            // request (and peer-closed sockets are dropped, not left CLOSE-WAIT).
-            .max_idle_connections(0)
-            .build();
         Self {
             base: base.into(),
             auth,
-            agent,
+            connect,
+            read,
+            slow_log: None,
             _err: PhantomData,
         }
+    }
+
+    /// Narrate every call that takes longer than `threshold` to `sink`, on
+    /// [`LogStream::Stdout`]. Consuming, so it chains onto the constructor at the
+    /// wiring site. Without it (the default) a slow call says nothing.
+    pub fn with_slow_log(mut self, sink: Arc<dyn LogSink>, threshold: Duration) -> Self {
+        self.slow_log = Some(SlowLog { sink, threshold });
+        self
     }
 
     /// The API root every request is built off, as the caller handed it over.
@@ -155,12 +281,34 @@ impl<E: HttpError> HttpClient<E> {
         &self.base
     }
 
+    /// Write one line naming `stage` and `elapsed` when the call dragged past the
+    /// installed threshold.
+    ///
+    /// Deliberately [`LogStream::Stdout`] and never a fault signal: a slow board is
+    /// not an error, and narrating it as one would mark the service's dashboard card
+    /// non-idle — the same line the drive's `Diagnostics` draws between `narrate`
+    /// and `diagnose`.
+    fn note_slow(&self, stage: &'static str, elapsed: Duration) {
+        let Some(slow) = &self.slow_log else {
+            return;
+        };
+        if elapsed < slow.threshold {
+            return;
+        }
+        let line = format!(
+            "afkd: slow forge call: {stage} took {:.1}s\n",
+            elapsed.as_secs_f64()
+        );
+        slow.sink.write_line(LogStream::Stdout, line.as_bytes());
+    }
+
     /// A `method` request for the base-relative `path`, with the credential already
     /// stamped — as a header, or as the leading query pairs. Handed back unexecuted
     /// so the caller appends its own `.query(k, v)` pairs (after the credential's)
     /// before passing it to [`send`](Self::send) or [`send_json`](Self::send_json).
     pub fn request(&self, method: &str, path: &str) -> ureq::Request {
-        let req = self.agent.request(method, &format!("{}{path}", self.base));
+        let agent = agent_for(self.connect, self.read);
+        let req = agent.request(method, &format!("{}{path}", self.base));
         match &self.auth {
             Auth::Header { name, value } => req.set(name, value),
             Auth::Query(pairs) => pairs.iter().fold(req, |req, (k, v)| req.query(k, v)),
@@ -174,8 +322,14 @@ impl<E: HttpError> HttpClient<E> {
 
     /// Execute a built request, mapping ureq's outcome onto an `E` and reading the
     /// body text. Kept generic over the verb so each endpoint reads as one call.
+    ///
+    /// The timing brackets the body read as well as the round trip, so a reply that
+    /// arrives promptly and then drains slowly still narrates as slow.
     pub fn send(&self, stage: &'static str, req: ureq::Request) -> Result<String, E> {
-        map_outcome(stage, req.call())
+        let started = Instant::now();
+        let out = map_outcome(stage, req.call());
+        self.note_slow(stage, started.elapsed());
+        out
     }
 
     /// Send a JSON `payload` as the request body with the right content type,
@@ -188,10 +342,13 @@ impl<E: HttpError> HttpClient<E> {
         req: ureq::Request,
         payload: &Value,
     ) -> Result<String, E> {
+        let started = Instant::now();
         let result = req
             .set("Content-Type", "application/json")
             .send_string(&payload.to_string());
-        map_outcome(stage, result)
+        let out = map_outcome(stage, result);
+        self.note_slow(stage, started.elapsed());
+        out
     }
 
     /// Execute a built request, letting the caller **judge** a non-success status
@@ -210,7 +367,8 @@ impl<E: HttpError> HttpClient<E> {
         req: ureq::Request,
         tolerate: impl Fn(u16, &str) -> bool,
     ) -> Result<String, E> {
-        match req.call() {
+        let started = Instant::now();
+        let out = match req.call() {
             Err(ureq::Error::Status(status, resp)) => {
                 // `map_outcome` discards a non-success body; this is the one path
                 // that needs it, so it reads the body itself. An unreadable body is
@@ -224,7 +382,9 @@ impl<E: HttpError> HttpClient<E> {
                 }
             }
             other => map_outcome(stage, other),
-        }
+        };
+        self.note_slow(stage, started.elapsed());
+        out
     }
 }
 
@@ -283,8 +443,11 @@ mod tests {
 
     use super::*;
     use crate::testutil::Forge;
+    use afkd_engine::testutil::RecordingSink;
     use std::fmt;
+    use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
+    use std::sync::mpsc;
 
     /// A stand-in for a caller's error enum: the same three staged variants every
     /// forge client carries, with a `Display` to assert a secret never reaches it.
@@ -704,6 +867,235 @@ mod tests {
                 .unwrap()
                 .len(),
             1
+        );
+    }
+
+    /// Read one request off `reader` (start line + headers; the calls below are all
+    /// bodiless GETs), returning its target. `None` once the peer hangs up.
+    fn read_target(reader: &mut impl BufRead) -> Option<String> {
+        let mut start = String::new();
+        if reader.read_line(&mut start).ok()? == 0 {
+            return None;
+        }
+        loop {
+            let mut line = String::new();
+            reader.read_line(&mut line).ok()?;
+            if line.trim_end().is_empty() {
+                break;
+            }
+        }
+        Some(start.trim_end().split(' ').nth(1)?.to_string())
+    }
+
+    /// One `200 OK` reply carrying `body`, **without** `Connection: close` — so a
+    /// client that pools is offered the socket back.
+    fn keep_alive(body: &str) -> String {
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: application/json\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
+    /// Bind a loopback port, accept **exactly one** connection, and answer
+    /// `bodies.len()` keep-alive replies down it, handing each request's target
+    /// back over the channel. A second dial-out is never accepted, so a client that
+    /// declines to reuse the socket surfaces as a failed `recv_timeout` rather than
+    /// as a hang. The thread holds the socket open past the assertions so the
+    /// pooled entry is not closed under the client mid-test.
+    fn one_accept_serving(bodies: Vec<&'static str>) -> (String, mpsc::Receiver<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let port = listener.local_addr().unwrap().port();
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let Ok((mut stream, _)) = listener.accept() else {
+                return;
+            };
+            let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
+            for body in bodies {
+                let Some(target) = read_target(&mut reader) else {
+                    return;
+                };
+                if stream.write_all(keep_alive(body).as_bytes()).is_err() {
+                    return;
+                }
+                stream.flush().ok();
+                tx.send(target).ok();
+            }
+            std::thread::sleep(Duration::from_secs(5));
+        });
+        (format!("http://127.0.0.1:{port}"), rx)
+    }
+
+    /// Two clients built **independently** against one base share a connection: the
+    /// agent is process-wide, keyed by the timeout pair, so the second client's
+    /// request rides the socket the first one warmed. The stub accepts once and
+    /// never again, so a per-client agent (or a disabled pool) would leave request
+    /// #2 unanswered.
+    #[test]
+    fn two_clients_against_one_base_share_a_pooled_socket() {
+        // A deliberately non-default timeout pair: this generation is this test's
+        // alone, so a neighbouring test's agent cannot answer for it either way.
+        let (connect, read) = (Duration::from_secs(2), Duration::from_secs(3));
+        let (base, requests) = one_accept_serving(vec!["[]", r#"{"id":"me1"}"#]);
+
+        let first: HttpClient<TestError> = HttpClient::new(
+            &base,
+            Auth::header("Authorization", "Bearer a"),
+            connect,
+            read,
+        );
+        assert_eq!(first.get("list cards", "/lists/L9/cards").unwrap(), "[]");
+
+        let second: HttpClient<TestError> = HttpClient::new(
+            &base,
+            // A *different* credential, to pin that sharing a socket does not share
+            // an identity: ureq's pool key carries no credential and each request
+            // stamps its own.
+            Auth::query(vec![("token".to_string(), "b".to_string())]),
+            connect,
+            read,
+        );
+        assert_eq!(
+            second.get("current user", "/members/me").unwrap(),
+            r#"{"id":"me1"}"#
+        );
+
+        // Both requests arrived, in order, on the one accepted connection.
+        let timeout = Duration::from_secs(5);
+        assert_eq!(
+            requests.recv_timeout(timeout).expect("request #1 served"),
+            "/lists/L9/cards"
+        );
+        assert_eq!(
+            requests.recv_timeout(timeout).expect(
+                "request #2 must ride the pooled socket — the stub accepts only one connection"
+            ),
+            "/members/me?token=b"
+        );
+    }
+
+    /// The recycle policy over synthetic instants: idle past [`AGENT_MAX_IDLE`]
+    /// recycles, age past [`AGENT_MAX_AGE`] recycles however busy the generation
+    /// is, and a young freshly-used one does not — each bound checked on both
+    /// sides. No clock, no sleeping.
+    #[test]
+    fn agent_expired_recycles_on_idle_or_age_but_not_a_busy_young_generation() {
+        // A base far enough ahead that every `ago` below is representable, whatever
+        // the host's uptime — `Instant::now() - 301s` is not, on a freshly booted
+        // machine.
+        let now = Instant::now() + Duration::from_secs(3600);
+        let ago = |d: Duration| now - d;
+        let second = Duration::from_secs(1);
+
+        // Idle: a generation nobody has touched, however young.
+        let idle = AGENT_MAX_IDLE + second;
+        assert!(
+            agent_expired(ago(idle), ago(idle), now),
+            "idle past the idle bound recycles"
+        );
+        let fresh_enough = AGENT_MAX_IDLE - second;
+        assert!(
+            !agent_expired(ago(fresh_enough), ago(fresh_enough), now),
+            "idle just inside the bound is kept"
+        );
+
+        // Age: a generation in constant use — the live bound on a busy daemon,
+        // where the idle rule never fires.
+        assert!(
+            agent_expired(ago(AGENT_MAX_AGE + second), now, now),
+            "age past the age bound recycles even a busy generation"
+        );
+        assert!(
+            !agent_expired(ago(AGENT_MAX_AGE - second), now, now),
+            "age just inside the bound is kept"
+        );
+
+        // And the common case: young, just used.
+        assert!(!agent_expired(ago(second), now, now));
+        assert!(!agent_expired(now, now, now));
+    }
+
+    /// Bind a loopback port and answer one request after `delay`, closing the
+    /// connection so the socket is never pooled. The detached thread self-expires.
+    fn delayed_base(delay: Duration) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
+                let _ = read_target(&mut reader);
+                std::thread::sleep(delay);
+                let reply = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nContent-Type: \
+                     application/json\r\nConnection: close\r\n\r\n[]";
+                let _ = stream.write_all(reply.as_bytes());
+                stream.flush().ok();
+            }
+        });
+        format!("http://127.0.0.1:{port}")
+    }
+
+    /// A call that drags past the installed threshold leaves exactly one line in
+    /// the caller's scrollback, naming the stage and the elapsed, on **stdout** —
+    /// a slow board is not a fault. A fast call over the same sink says nothing,
+    /// and a client with no sink installed (every vendor factory but Trello's)
+    /// says nothing however slow the call.
+    #[test]
+    fn a_slow_call_narrates_one_stdout_line_and_a_fast_one_narrates_none() {
+        let threshold = Duration::from_millis(200);
+        let sink = RecordingSink::shared();
+        let with_log = |base: &str| -> HttpClient<TestError> {
+            HttpClient::new(
+                base,
+                Auth::header("Authorization", "Bearer t"),
+                DEFAULT_CONNECT_TIMEOUT,
+                DEFAULT_READ_TIMEOUT,
+            )
+            .with_slow_log(Arc::clone(&sink) as Arc<dyn LogSink>, threshold)
+        };
+
+        let slow = with_log(&delayed_base(Duration::from_millis(600)));
+        assert_eq!(slow.get("list cards", "/lists/L9/cards").unwrap(), "[]");
+        let fast = with_log(&delayed_base(Duration::ZERO));
+        assert_eq!(
+            fast.get("read comments", "/cards/C1/actions").unwrap(),
+            "[]"
+        );
+
+        let records = sink.records();
+        assert_eq!(
+            records.len(),
+            1,
+            "only the slow call narrates: {:?}",
+            sink.trimmed()
+        );
+        assert_eq!(
+            records[0].stream,
+            LogStream::Stdout,
+            "a slow board is narrated, not diagnosed"
+        );
+        let line = String::from_utf8_lossy(&records[0].line).into_owned();
+        let elapsed = line
+            .strip_prefix("afkd: slow forge call: list cards took ")
+            .and_then(|rest| rest.strip_suffix("s\n"))
+            .and_then(|secs| secs.parse::<f64>().ok())
+            .unwrap_or_else(|| panic!("unexpected slow-call line: {line:?}"));
+        assert!(
+            elapsed >= 0.5,
+            "the line reports the real elapsed, got {elapsed}"
+        );
+
+        // The default: no sink, no narration, however long the call takes.
+        let quiet: HttpClient<TestError> = HttpClient::new(
+            delayed_base(Duration::from_millis(600)),
+            Auth::header("Authorization", "Bearer t"),
+            DEFAULT_CONNECT_TIMEOUT,
+            DEFAULT_READ_TIMEOUT,
+        );
+        assert_eq!(quiet.get("list cards", "/lists/L9/cards").unwrap(), "[]");
+        assert_eq!(
+            sink.records().len(),
+            1,
+            "an unwired client narrates nothing"
         );
     }
 

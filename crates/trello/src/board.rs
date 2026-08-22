@@ -46,6 +46,13 @@ pub struct Card {
     /// carried no such time — then the `min_age` gate pays for
     /// [`BoardClient::card_created_at`]. Read by that gate and by nothing else.
     pub created_at: Option<SystemTime>,
+    /// The card's comments, when the board supplied them free with the card list
+    /// (the `actions=commentCard` nesting `list_cards` asks for), newest first.
+    /// `None` when it named none, and then a caller that needs them pays for
+    /// [`BoardClient::card_comments`]. Read by the `discuss_with` tail gate and by
+    /// nothing else — the claim decision and the backstop keep their own reads,
+    /// since both must see the thread as it is *now* rather than as the poll saw it.
+    pub comments: Option<Vec<Comment>>,
 }
 
 /// One checklist on a card: a named group of check items.
@@ -341,6 +348,10 @@ mod mock {
         members: Vec<String>,
         labels: Vec<String>,
         comments: Vec<Comment>,
+        /// Whether `list_cards` projects this card's comments as [`Card::comments`]
+        /// — the board nesting them free with the poll. Off by default, so every
+        /// existing test stays on the per-card-read route.
+        nest_comments: bool,
         complete: bool,
         archived: bool,
         /// What `list_cards` projects as [`Card::created_at`] — the board dating
@@ -364,6 +375,7 @@ mod mock {
                 members: Vec::new(),
                 labels: Vec::new(),
                 comments: Vec::new(),
+                nest_comments: false,
                 complete: false,
                 archived: false,
                 created_at: Some(UNIX_EPOCH),
@@ -454,6 +466,9 @@ mod mock {
         /// How many times `card_created_at` has been called, so a test can pin that
         /// the `min_age` gate pays for the fallback only when the card is undated.
         created_at_reads: AtomicU64,
+        /// Every board call's stage name, in order — the request log a test reads
+        /// to pin what a poll costs, not just what it decided.
+        calls: Mutex<Vec<&'static str>>,
     }
 
     impl MockBoard {
@@ -567,6 +582,23 @@ mod mock {
             self.created_at_reads.load(Ordering::SeqCst)
         }
 
+        /// Every board call's stage name so far, in order — what a poll actually
+        /// asked the board for.
+        pub(crate) fn calls(&self) -> Vec<&'static str> {
+            lock(&self.calls).clone()
+        }
+
+        /// Make `list_cards` nest this card's comments into [`Card::comments`], the
+        /// way the real board does when the poll asks it to. Off by default, so a
+        /// test opts in per card — which is what lets one list mix a nested card
+        /// with one the board named no comments for.
+        pub(crate) fn nest_comments(&self, card: &str) {
+            lock(&self.cards)
+                .get_mut(card)
+                .expect("card exists")
+                .nest_comments = true;
+        }
+
         /// Seed a pre-existing comment on a card, posted `secs` seconds after the
         /// epoch (the explicit post time the claim lock reasons about), authored by
         /// the generic `"seed"` identity — the common case for the claim-lock tests,
@@ -652,6 +684,7 @@ mod mock {
         }
 
         fn guard(&self, stage: &'static str) -> Result<(), BoardError> {
+            lock(&self.calls).push(stage);
             if *lock(&self.panic_stage) == Some(stage) {
                 panic!("mock board panic at stage '{stage}'");
             }
@@ -700,6 +733,7 @@ mod mock {
                         members: c.members.clone(),
                         labels: c.labels.clone(),
                         created_at: c.created_at,
+                        comments: c.nest_comments.then(|| c.comments.clone()),
                     })
                 })
                 .collect())
