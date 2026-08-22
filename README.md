@@ -285,43 +285,28 @@ The daemon works while you're away from keyboard. Nine moods, one thesis:
 
 ## Quick start
 
-afkd is a Cargo workspace. Build the binary, then let it bootstrap your home
-config on first run:
+**[`docs/getting-started.md`](docs/getting-started.md) is the walkthrough**, and it
+is canonical — the install lines live there, not here, and it is the page
+[afkd.sh/docs](https://afkd.sh) opens on.
 
-```sh
-git clone https://github.com/afkd-sh/afkd afkd
-cd afkd
-cargo install --path crates/cli      # provides the `afkd` command
-afkd                                  # seeds ~/.config/afkd/afkd.conf, then supervises
-```
-
-The seeded config activates a single self-contained **`welcome`** service (the
-snippet above): an interval trigger that echoes a heartbeat once an hour. It
-touches no files, needs no credentials, and cannot fail — proof the supervisor is
-alive. Everything else in the seeded file is a commented walkthrough of every
-construct. Set `$AFKD_HOME` to relocate the config.
-
-Prefer a live dashboard over a log stream? Attach `afkd top` to a running daemon:
-
-```sh
-afkd top         # live TUI: per-service status, logs, start/stop, reload
-```
-
-To render an **older** run's tree after the fact, read it offline from the
-`trace.jsonl` every fire persists beside its `run.log` (no daemon needed):
-
-```sh
-afkd trace <service>/<run>          # e.g. afkd trace nightly/260714-093015
-afkd trace path/to/run/trace.jsonl  # or a path to the file / its run dir
-```
+In three sentences: afkd is a Cargo workspace, so clone it and
+`cargo install --path crates/cli`. Then run `afkd`, which seeds
+`~/.config/afkd/afkd.conf` on first run and starts supervising the one harmless
+`welcome` service it found there. `afkd top` in a second terminal watches it.
 
 ---
 
 ## Where next
 
-- **[afkd.sh](https://afkd.sh)** — afkd's official site: the configuration
-  reference, the glossary and the gallery, published from this repo at build
-  time.
+- **[afkd.sh](https://afkd.sh)** — afkd's official site: the whole manual below —
+  getting started, concepts, the configuration and CLI references, the glossary
+  and the gallery — published from this repo at build time.
+- **[Getting started](docs/getting-started.md)** — prerequisites, the install
+  lines, the first run, and how to check an edit before you trust it.
+- **[Concepts](docs/concepts.md)** — what a service, a trigger, a run, an agent
+  and a sandbox are, and how they fit together. Read before the grammar.
+- **[CLI reference](docs/cli.md)** — the six commands, the options, where afkd
+  keeps its files, and the exit codes.
 - **[Configuration / DSL reference](docs/configuration.md)** — the complete
   vocabulary: services, lifecycle hooks, every trigger kind — time-based
   (`interval`, `daily`, `hourly`, `monthly`), filesystem (`fswatch`), inbound
@@ -347,30 +332,12 @@ afkd trace path/to/run/trace.jsonl  # or a path to the file / its run dir
 
 ### CLI at a glance
 
-`afkd [PATH]` supervises (the default, and the only mode that bootstraps
-`~/.config/afkd/`); `afkd top` attaches the live TUI to a running daemon; `afkd validate
-[PATH]` and `afkd doctor [PATH]` check a config offline; `afkd trace <service>/<run>`
-(or a path) renders a completed run's tree offline from its `trace.jsonl`. When `PATH`
-is omitted, afkd uses `~/.config/afkd/afkd.conf`.
-
-afkd splits its files across two XDG base directories (ADR-0075):
-
-| what | where | contents |
-|---|---|---|
-| config | `$XDG_CONFIG_HOME/afkd`, else `~/.config/afkd` | `afkd.conf`, any `include`d fragments, `skills/` |
-| state | `$XDG_STATE_HOME/afkd`, else `~/.local/state/afkd` | `lock`, `sock`, `status.json`, `claims.json`, `due.json`, `codex-sessions.json`, `daemon.log`, `runs/<service>/<run>/…` |
-
-The run corpus is actions history, which is what the XDG spec files under state; to put
-it on another disk on its own, point [`runs_dir`](docs/configuration.md) at one.
-
-Setting **`$AFKD_HOME`** to an absolute path collapses both into that one
-directory, used verbatim — it names afkd's own directory, not a `$HOME` stand-in — and
-wins over both `$XDG_*` and `$HOME`. That is the knob the packaged unit and a
-several-daemons-under-one-uid test suite use.
-
-**Exit codes:** `0` success (a clean drain, including an `afkd_quit` self-update —
-the process manager relaunches it) · `1` failure (config, bootstrap, or runtime) ·
-`2` usage error · `3` host not ready (`doctor`) · `130` forced shutdown.
+**[`docs/cli.md`](docs/cli.md) is the CLI reference** — all six commands with
+their arguments and real output, the options, the two XDG directories afkd keeps
+its files in, `$AFKD_HOME`, and the exit codes. In one line: `afkd [PATH]`
+supervises (the default action, and the only mode that seeds a config);
+`afkd validate` / `afkd doctor` check one offline; `afkd status`, `afkd top` and
+`afkd trace` report on what a daemon did.
 
 ### Run on a server
 

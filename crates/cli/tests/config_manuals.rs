@@ -24,6 +24,13 @@
 //! 4. **No secrets, and no stray `~`-paths.** `llms.txt` only — it is the file an
 //!    LLM is handed wholesale.
 //!
+//! A fifth property covers the **CLI** manuals — `docs/cli.md` and the
+//! `docs/getting-started.md` / `docs/concepts.md` pages that invoke commands in passing
+//! ([`CLI_PAGES`]): every command word and every option they name is one the **real
+//! binary** accepts, and the exit codes `docs/cli.md` tabulates are exactly the ones a
+//! probe of that binary produces. Same oracle as property 1 — the binary, not a
+//! re-reading of `args.rs`.
+//!
 //! [`KEY_INVENTORY`] is a hand-mirrored list, not a live one: the key sets are
 //! private consts in five crates, and exporting them all for a docs test would be
 //! an invasive cross-crate API change. Each row names the file and const it
@@ -34,8 +41,12 @@ mod common;
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
+use std::time::Duration;
 
-use common::{dir_with_config, run_subcommand};
+use common::{
+    dir_with_config, run_subcommand, run_subcommand_args, run_subcommand_with_env,
+    spawn_headless_streaming, wait_for, DRAIN_NOTICE,
+};
 
 /// The repo-root manual, read at compile time.
 const LLMS_TXT: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../llms.txt"));
@@ -55,6 +66,32 @@ const MANUALS: &[(&str, &str)] = &[
 
 /// `README.md`, which must point a human at the manual.
 const README: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../README.md"));
+
+/// The CLI reference — the page that documents the command surface in full.
+const CLI_MD: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/cli.md"));
+
+/// The getting-started page — the site's front door, which drives the reader through a
+/// handful of real invocations.
+const GETTING_STARTED_MD: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../docs/getting-started.md"
+));
+
+/// The concepts page, which names commands in passing while explaining the pieces.
+const CONCEPTS_MD: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../docs/concepts.md"
+));
+
+/// The published pages that put words in an operator's shell. Every command word and
+/// option they name has to be one the binary accepts, and — taken together — they must
+/// name **every** command it has: a CLI page that silently drops `status` or
+/// `unpack-skills` re-creates the gap the pages exist to close.
+const CLI_PAGES: &[(&str, &str)] = &[
+    ("docs/cli.md", CLI_MD),
+    ("docs/getting-started.md", GETTING_STARTED_MD),
+    ("docs/concepts.md", CONCEPTS_MD),
+];
 
 /// The placeholder every credential value in the manual must use.
 const PLACEHOLDER: &str = "REPLACE_ME";
@@ -653,21 +690,27 @@ fn conf_snippets(doc: &str) -> Vec<(usize, String)> {
     out
 }
 
+/// Every single-backtick span interior on `line`, e.g. `` `run_cmd "<cmd>"` `` → `run_cmd
+/// "<cmd>"`. Splitting on backticks makes the odd-indexed pieces the span interiors; a
+/// line with an unbalanced backtick yields a trailing piece that is not a span, which
+/// every caller's own shape test rejects anyway.
+fn inline_code_spans(line: &str) -> Vec<&str> {
+    line.split('`')
+        .enumerate()
+        .filter_map(|(i, piece)| (i % 2 == 1).then_some(piece))
+        .collect()
+}
+
 /// Every single-backtick span in `line` whose whole content is a lowercase
 /// identifier, e.g. `` `work_dir` `` — the shape a parser key is written in.
 /// A span with a space, a quote, or a placeholder (`` `run_cmd "<cmd>"` ``) is not
 /// a key claim and is skipped.
 fn inline_code_tokens(line: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    // Split on backticks: odd-indexed pieces are span interiors. A line with an
-    // unbalanced backtick yields a trailing piece that is not a span, which the
-    // identifier test rejects anyway.
-    for (i, piece) in line.split('`').enumerate() {
-        if i % 2 == 1 && is_lower_ident(piece) {
-            out.push(piece.to_string());
-        }
-    }
-    out
+    inline_code_spans(line)
+        .into_iter()
+        .filter(|piece| is_lower_ident(piece))
+        .map(str::to_string)
+        .collect()
 }
 
 /// A `[a-z][a-z0-9_]*` token.
@@ -859,6 +902,414 @@ fn readme_names_the_official_site() {
     assert!(
         !LLMS_TXT.contains("afkd.ai"),
         "llms.txt must not name the afkd.ai domain"
+    );
+}
+
+// --- the CLI pages, kept true to the binary ---------------------------------------
+
+/// The invocation the CLI's own `--help` calls "the trailing value" in these probes: a
+/// harmless first positional for every flag, and the value `--log-format` needs.
+const PROBE_VALUE: &str = "console";
+
+/// The flag `docs/cli.md` shows being **refused**, quoted verbatim from a real refusal
+/// line. It sits inside a fenced transcript rather than a prose span, so the option scrape
+/// never sees it — but [`every_option_the_cli_pages_name_is_accepted`] still drives it, so
+/// the page's example is proved to be a real refusal rather than an invented one.
+const REFUSED_EXAMPLE_FLAG: &str = "--bogus";
+
+/// Every `afkd …` invocation a page writes **in code voice** — a fenced line whose first
+/// word is exactly `afkd`, or an inline span that starts one. Prose is deliberately out of
+/// scope: "afkd runs it", "afkd supervises the rest" and "afkd is a supervisor" are English
+/// sentences, not command claims, and a scrape that could not tell them apart would have to
+/// allowlist half the dictionary.
+fn afkd_invocations(doc: &str) -> Vec<(usize, String)> {
+    let mut out = Vec::new();
+    let mut in_fence = false;
+    for (idx, line) in doc.lines().enumerate() {
+        if line.trim_start().starts_with("```") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence {
+            let text = line.trim();
+            if text == "afkd" || text.starts_with("afkd ") {
+                out.push((idx + 1, text.to_string()));
+            }
+        } else {
+            for span in inline_code_spans(line) {
+                if span == "afkd" || span.starts_with("afkd ") {
+                    out.push((idx + 1, span.to_string()));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The command word of an `afkd …` invocation, or `None` when it names none.
+///
+/// `None` is the right answer for three real shapes: a bare `` `afkd` ``, the implicit
+/// run's `afkd [PATH]` (whose second word is metasyntax, not a command), and a console
+/// transcript's `afkd 0.1.509 · ● Running …` header. So the word is kept only when it is
+/// wholly `[a-z][a-z-]*` — which also rejects the `./validate` escape hatch and a
+/// positional such as `build_docs/260822-165218`.
+fn command_word(invocation: &str) -> Option<&str> {
+    let word = invocation.split_whitespace().nth(1)?;
+    let mut chars = word.chars();
+    let head_ok = matches!(chars.next(), Some(c) if c.is_ascii_lowercase());
+    (head_ok && chars.all(|c| c.is_ascii_lowercase() || c == '-')).then_some(word)
+}
+
+/// The command words the **binary's own** `--help` lists, read out of its `COMMANDS`
+/// section — the same left-column-of-the-row idiom `render.rs`'s unit tests use. Anchored
+/// on the header *line*, since the `USAGE` block above points at the section by name.
+fn help_command_words(help: &str) -> BTreeSet<String> {
+    let section = help
+        .split("\nCOMMANDS\n")
+        .nth(1)
+        .and_then(|s| s.split("\nOPTIONS\n").next())
+        .expect("the help screen has a COMMANDS section");
+    section
+        .lines()
+        .filter_map(|line| line.split_whitespace().next())
+        .map(str::to_string)
+        .collect()
+}
+
+/// Every option spelling a page names in **prose** — a `-x` or `--flag` token inside a
+/// backtick span. Fences are stripped first (the `prose_lines` device), which is what
+/// keeps `cargo install --path …` out of the afkd option universe: it is a fenced shell
+/// line belonging to another program, not a claim about afkd's flags.
+fn option_tokens(doc: &str) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for (_, line) in prose_lines(doc) {
+        for span in inline_code_spans(line) {
+            for word in span.split_whitespace() {
+                let stem = word.split('=').next().unwrap_or(word);
+                if is_option_token(stem) {
+                    out.insert(stem.to_string());
+                }
+            }
+        }
+    }
+    out
+}
+
+/// A `-x` / `--flag` token: one or two leading dashes, then a letter, then letters,
+/// digits and inner dashes (so `--log-format` and `unpack-skills` are told apart by the
+/// leading dash alone).
+fn is_option_token(word: &str) -> bool {
+    let Some(rest) = word
+        .strip_prefix("--")
+        .or_else(|| word.strip_prefix('-'))
+        .filter(|rest| !rest.starts_with('-'))
+    else {
+        return false;
+    };
+    let mut chars = rest.chars();
+    match chars.next() {
+        Some(c) if c.is_ascii_alphabetic() => {}
+        _ => return false,
+    }
+    chars.all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
+
+/// The body of a `## <heading>` section, up to the next `## ` heading.
+fn section(doc: &str, heading: &str) -> String {
+    doc.split(&format!("\n## {heading}\n"))
+        .nth(1)
+        .unwrap_or_else(|| panic!("no `## {heading}` section"))
+        .split("\n## ")
+        .next()
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// The first ```` ```text ```` block on `doc` containing `needle`, body only.
+fn text_block_containing(doc: &str, needle: &str) -> Option<String> {
+    let mut open: Option<Vec<&str>> = None;
+    for line in doc.lines() {
+        let trimmed = line.trim_end();
+        match &mut open {
+            None => {
+                if trimmed == "```text" {
+                    open = Some(Vec::new());
+                }
+            }
+            Some(body) => {
+                if trimmed == "```" {
+                    let text = body.join("\n");
+                    if text.contains(needle) {
+                        return Some(text);
+                    }
+                    open = None;
+                } else {
+                    body.push(line);
+                }
+            }
+        }
+    }
+    None
+}
+
+#[test]
+fn both_pages_show_the_same_run_tree_and_it_is_the_renderer_s_own_width() {
+    // `docs/concepts.md` ("a run is a tree") and `docs/cli.md` (`afkd trace`'s output)
+    // illustrate the *same* artifact, so the two must be one capture rather than two hand
+    // copies that drift apart. Byte parity over the whole block, plus the property that
+    // makes it a real dump: `render_run_tree` lays out to a fixed width, so every rail
+    // lands on the same column and a retyped or re-flowed copy cannot survive.
+    let of = |name: &str, doc: &str| {
+        text_block_containing(doc, "in_parallel")
+            .unwrap_or_else(|| panic!("{name} shows no `text` run tree"))
+    };
+    let cli = of("docs/cli.md", CLI_MD);
+    let concepts = of("docs/concepts.md", CONCEPTS_MD);
+    assert_eq!(
+        cli, concepts,
+        "the run tree on docs/cli.md and docs/concepts.md have drifted — they are one \
+         `afkd trace` capture, not two transcriptions"
+    );
+    let width = afkd_app::TRACE_RENDER_WIDTH;
+    for line in cli.lines() {
+        // Terminal columns, not chars: the tree's glyphs carry a zero-width VS15 and one
+        // of them (`🌀`) is double-width, so a `chars().count()` would call this ragged.
+        let columns = unicode_width::UnicodeWidthStr::width(line);
+        assert_eq!(
+            columns, width,
+            "a run-tree line lays out to {columns} columns, not the renderer's {width} — \
+             the block was re-flowed by hand:\n{line}"
+        );
+    }
+}
+
+#[test]
+fn every_command_word_the_cli_pages_name_is_a_real_command() {
+    // The binary is the oracle, exactly as `every_conf_snippet_passes_afkd_validate` uses
+    // it for config: scrape what the pages tell an operator to type, and hold it against
+    // the `COMMANDS` section the shipped `--help` prints.
+    //
+    // Two directions, both needed. Per page: no invented word, so `afkd serve` cannot
+    // reach the manual. Across the pages: their **union** is the whole command set, so a
+    // reference that quietly drops `status` or `unpack-skills` is red too.
+    let dir = dir_with_config("service noop { trigger none {}; run { run_cmd \"true\" } }\n");
+    let help = run_subcommand_args(dir.path(), &["--help"]);
+    assert_eq!(help.status.code(), Some(0), "`afkd --help` exits 0");
+    let real = help_command_words(&String::from_utf8_lossy(&help.stdout));
+    assert!(
+        real.len() >= 6,
+        "the help screen lists only {} commands — the scrape is not reaching COMMANDS: {real:?}",
+        real.len()
+    );
+
+    let mut named: BTreeSet<String> = BTreeSet::new();
+    for (name, doc) in CLI_PAGES {
+        let invocations = afkd_invocations(doc);
+        assert!(
+            !invocations.is_empty(),
+            "{name} writes no `afkd …` invocation at all — the scrape cannot pass vacuously"
+        );
+        for (line, invocation) in invocations {
+            let Some(word) = command_word(&invocation) else {
+                continue;
+            };
+            assert!(
+                real.contains(word),
+                "{name}:{line}: `{invocation}` names `{word}`, which is not one of the \
+                 binary's commands {real:?}"
+            );
+            named.insert(word.to_string());
+        }
+    }
+    assert_eq!(
+        named,
+        real,
+        "the CLI pages do not name every command the binary has (missing: {:?})",
+        real.difference(&named).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn every_option_the_cli_pages_name_is_accepted() {
+    // Each option spelling the pages print is handed to the real binary. `--help` routes
+    // to the help screen (exit 0) **only** when nothing else was unrecognized, so a flag
+    // afkd does not know refuses with exit 2 — which makes this one probe both a green
+    // and a red. The trailing `console` feeds `--log-format` its value and is a harmless
+    // first positional for everything else.
+    let dir = dir_with_config("service noop { trigger none {}; run { run_cmd \"true\" } }\n");
+    let probe = |flag: &str| {
+        run_subcommand_args(dir.path(), &["--help", flag, PROBE_VALUE])
+            .status
+            .code()
+    };
+
+    // The probe is proved to deny before it is trusted to accept — including the very
+    // refusal `docs/cli.md` shows in its transcript.
+    assert_eq!(
+        probe("--log-format"),
+        Some(0),
+        "a known flag routes to help"
+    );
+    for refused in [REFUSED_EXAMPLE_FLAG, "--serve", "-Z"] {
+        assert_eq!(
+            probe(refused),
+            Some(2),
+            "`{refused}` must refuse, or the probe below proves nothing"
+        );
+    }
+    assert!(
+        CLI_MD.contains(&format!(
+            "refusing unrecognized input: {REFUSED_EXAMPLE_FLAG}"
+        )),
+        "docs/cli.md no longer shows the refusal `{REFUSED_EXAMPLE_FLAG}` is driven for"
+    );
+
+    let mut names = BTreeSet::new();
+    for (name, doc) in CLI_PAGES {
+        for flag in option_tokens(doc) {
+            assert_eq!(
+                probe(&flag),
+                Some(0),
+                "{name} names `{flag}`, which the binary refuses"
+            );
+            names.insert(flag);
+        }
+    }
+    // …and the reference really does document the option surface, so the sweep above is
+    // not a loop over an empty set.
+    for expected in ["--log-format", "--managed", "--help", "--version"] {
+        assert!(
+            names.contains(expected),
+            "the CLI pages name no `{expected}` — they are supposed to document the options"
+        );
+    }
+}
+
+#[test]
+fn the_cli_page_tabulates_exactly_the_exit_codes_the_binary_returns() {
+    // Every code in `docs/cli.md`'s `## Exit codes` table is one a probe of the real binary
+    // produced, and every code a probe produced is in the table. Both directions, so
+    // neither an invented code nor a forgotten one survives.
+    let mut produced: BTreeSet<u8> = BTreeSet::new();
+    let mut record = |code: Option<i32>, what: &str| {
+        let code = code.unwrap_or_else(|| panic!("{what} was killed by a signal"));
+        produced.insert(u8::try_from(code).unwrap_or_else(|_| panic!("{what} exited {code}")));
+    };
+
+    // 0 — a valid config validates, and says so on stdout.
+    let good = dir_with_config(
+        "service nightly { work_dir \"/tmp\"; trigger interval { every 1h }\n\
+         run { run_cmd \"true\" } }\n",
+    );
+    let out = run_subcommand(good.path(), "validate");
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains(": valid"),
+        "the clean config did not print the valid verdict"
+    );
+    record(out.status.code(), "validate on a clean config");
+    record(
+        run_subcommand(good.path(), "doctor").status.code(),
+        "doctor on a clean config",
+    );
+    record(
+        run_subcommand_args(good.path(), &["--version"])
+            .status
+            .code(),
+        "--version",
+    );
+
+    // 1 — a config that does not construct, and a daemon that is not there.
+    let bad =
+        dir_with_config("service broken { trigger interval { every 1h }; autostart mabye }\n");
+    record(
+        run_subcommand(bad.path(), "validate").status.code(),
+        "validate on a broken config",
+    );
+    record(
+        run_subcommand(good.path(), "status").status.code(),
+        "status with no daemon",
+    );
+    record(
+        run_subcommand(good.path(), "top").status.code(),
+        "top with no daemon",
+    );
+
+    // 2 — usage: nothing to trace, and a switch nobody knows.
+    record(
+        run_subcommand(good.path(), "trace").status.code(),
+        "a bare trace",
+    );
+    record(
+        run_subcommand_args(good.path(), &["--bogus"]).status.code(),
+        "an unknown switch",
+    );
+
+    // 3 — the config is fine and the *host* is not: an empty `PATH` hides the worker CLI
+    // the agent needs, so `doctor` reports the gap rather than a config fault.
+    let needs_a_worker = dir_with_config(
+        "agent reviewer { worker claude { model opus } }\n\
+         service review { work_dir \"/tmp\"; trigger interval { every 1h }\n\
+         run { run_agent reviewer { prompt \"review\" } } }\n",
+    );
+    let empty_path = tempfile::TempDir::new().expect("tempdir");
+    let out = run_subcommand_with_env(
+        needs_a_worker.path(),
+        "doctor",
+        &[("PATH", &empty_path.path().display().to_string())],
+    );
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("not ready"),
+        "doctor on an unprovisioned host did not report the gap:\n{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    record(out.status.code(), "doctor on an unprovisioned host");
+
+    // 130 — the forced quit: a fire wedged in a long `sleep` cannot drain, so the second
+    // interrupt escalates (the `e2e_lifecycle` idiom, gated on the daemon's own notice so
+    // the two signals arrive as distinct events).
+    let wedged = dir_with_config(
+        r#"
+        service worker {
+          trigger interval { every 100ms }
+          run {
+            if run_cmd "test ! -f started.marker" {
+              run_cmd "touch started.marker"
+              run_cmd "sleep 30"
+            }
+          }
+        }
+        "#,
+    );
+    let child = spawn_headless_streaming(wedged.path(), &[]);
+    assert!(
+        wait_for(
+            &wedged.path().join("started.marker"),
+            Duration::from_secs(10)
+        ),
+        "the wedged fire started"
+    );
+    child.signal(libc::SIGINT);
+    assert!(
+        child.wait_for_stderr_line(DRAIN_NOTICE, Duration::from_secs(10)),
+        "the first interrupt began the graceful drain"
+    );
+    child.signal(libc::SIGINT);
+    record(
+        child.reap(Duration::from_secs(10)).status.code(),
+        "a forced quit",
+    );
+
+    // The table's own claim, read back as the codes it names in code voice.
+    let exit_codes = section(CLI_MD, "Exit codes");
+    let documented: BTreeSet<u8> = exit_codes
+        .lines()
+        .flat_map(inline_code_spans)
+        .filter_map(|span| span.parse().ok())
+        .collect();
+    assert_eq!(
+        documented, produced,
+        "docs/cli.md's `## Exit codes` table and the binary disagree — the table names \
+         {documented:?}, the probes produced {produced:?}"
     );
 }
 
