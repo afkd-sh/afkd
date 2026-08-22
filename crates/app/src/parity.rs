@@ -1906,7 +1906,7 @@ fn session_key_fixture() -> Vec<(&'static str, Option<&'static str>)> {
         ("digest", Some("card-1OW0pvbF")),
         ("digest", None),
         ("@{run:thread}", Some("デプロイ 案件 #12")),
-        ("review-@{run:thread}", Some("acme/afkd#472")),
+        ("review-@{run:thread}", Some("afkd-sh/afkd#472")),
         ("@{run:thread}", Some("")),
         ("@{run:thread}", None),
         ("groom-@{run:thread}", None),
