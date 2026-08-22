@@ -1961,7 +1961,7 @@ A local `afkd top` attaches over the per-home socket and needs neither block.
 - [`examples/agents.conf`](../examples/agents.conf) — named agents and worker knobs.
 - [`examples/keys.conf`](../examples/keys.conf) — every TUI action at its stock
   binding, as a copy-paste `keys` block.
-- [`examples/gallery/`](../examples/gallery/) — twenty-seven focused,
+- [`examples/gallery/`](../examples/gallery/) — twenty-eight focused,
   single-feature configs, plus the `shared-agents.conf` include fragment.
 - [Architecture Decision Records](adr/README.md) — the design rationale behind
   each construct.
