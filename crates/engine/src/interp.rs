@@ -915,6 +915,12 @@ impl<'a> Interpreter<'a> {
                 // for the agent's tool nodes. Drawing ids from this handle keeps them
                 // in the same per-service sequence the interpreter uses.
                 .with_trace(Some(ctx.trace.clone()), ctx.trace_node)
+                // Carry the fire's inbox onto the task (`crate::inbox`), beside the
+                // other per-fire seams: a trigger watching its claimed unit stamped a
+                // producing handle on the context, and a provider whose CLI accepts
+                // mid-run input delivers what arrives into the live conversation.
+                // Detached ⇒ nothing to collect, the pre-inbox behaviour.
+                .with_inbox(ctx.inbox.clone())
                 // Carry the pre-run thread onto the task (ADR-0067), exactly as
                 // `with_log_capture` mirrors its context field: `None` outside a
                 // claim-bearing fire; the claude `session` derivation resolves an

@@ -16,6 +16,7 @@ use std::path::PathBuf;
 
 use thiserror::Error;
 
+use crate::inbox::Inbox;
 use crate::log::CapturedOutput;
 use crate::sandbox::SandboxStack;
 use crate::trace::TraceHandle;
@@ -112,6 +113,15 @@ pub struct WorkerTask {
     /// that any tool node a provider projects should parent onto. `None` when `trace`
     /// is `None`, or when the run has no current node.
     pub trace_parent: Option<u64>,
+    /// The fire's **inbox** (`crate::inbox`): a source of messages that arrive while
+    /// this agent is already running, for the provider to deliver into the live
+    /// conversation. Carried per-fire beside `log_capture` and `trace` for the same
+    /// reason (one shared `Arc<dyn Worker>` cannot hold a per-service producer as a
+    /// field), and **vendor-blind**: the engine knows only that text may arrive: how a
+    /// provider hands it to its CLI mid-run, and whether it can at all, is the
+    /// provider's business. [Detached](crate::inbox::Inbox::detached) on every fire
+    /// with no watching trigger, which is the pre-inbox behaviour.
+    pub inbox: Inbox,
     /// The run's **stable claimed-unit thread id** (ADR-0067), carried per-fire from
     /// [`RunContext::thread`](crate::context::RunContext::thread). `None` outside a
     /// claim-bearing fire. Carried on the task for the same reason `log_capture` is —
@@ -153,6 +163,7 @@ impl WorkerTask {
             log_capture: None,
             trace: None,
             trace_parent: None,
+            inbox: Inbox::detached(),
             thread: None,
             service_name: None,
         }
@@ -246,6 +257,14 @@ impl WorkerTask {
     pub fn with_trace(mut self, trace: Option<TraceHandle>, parent: Option<u64>) -> Self {
         self.trace = trace;
         self.trace_parent = parent;
+        self
+    }
+
+    /// Set the fire's inbox (`crate::inbox`), carried from the context. Left
+    /// [detached](Inbox::detached) unless the interpreter's `run_agent` arm stamped
+    /// `ctx.inbox` onto the task.
+    pub fn with_inbox(mut self, inbox: Inbox) -> Self {
+        self.inbox = inbox;
         self
     }
 

@@ -37,11 +37,13 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use afkd_engine::clock::Clock;
 use afkd_engine::step::RunFacts;
 use afkd_engine::sync::StopToken;
 use afkd_forge::claim::is_claim;
+use afkd_forge::watch::WatchSpec;
 use afkd_forge::{ClaimFault, Diagnostics, ForgeUnits, SpineSettings, UnitOutcome, UnitTrigger};
 
 use crate::client::{GiteaClient, GiteaError, Issue, IssueComment, Repo};
@@ -79,6 +81,11 @@ pub struct Unit {
     /// the `discuss_with` backstop's last-speaker diff. Empty when the claim read no
     /// comments (the default path), where no backstop runs either.
     before_comments: Vec<u64>,
+    /// The login this issue was claimed as. Carried on the unit because the mid-run
+    /// watch (`crate::watch_issue`) needs it to tell afkd's own comments from a
+    /// human's, and the watch is opened from the spine, which holds no identity —
+    /// the claim did, so the claim records it.
+    claimed_as: String,
 }
 
 /// The `discuss_with` gate resolved for one poll: afkd's own login (the tail
@@ -119,7 +126,11 @@ impl DiscussGate {
 /// label, assignment, the awaiting-reply re-arm and the optional `discuss_with`
 /// tail), the claim, and the four lifecycle action lists.
 pub struct GiteaIssueUnits {
-    client: Box<dyn GiteaClient>,
+    /// `Arc`, not `Box`: the mid-run watch (`crate::watch_issue`) polls the same forge
+    /// from its own thread for the extent of a run, so the client is shared rather
+    /// than owned outright. Every existing call site reads through `&*self.client`
+    /// exactly as it did.
+    client: Arc<dyn GiteaClient>,
     target: Target,
     source_label: String,
     on_claim: Vec<LifecycleAction>,
@@ -265,6 +276,7 @@ impl ForgeUnits for GiteaIssueUnits {
     /// malformed `repo` degrades to an org-less, repo-less target that simply claims
     /// nothing.
     fn new(client: Box<dyn GiteaClient>, cfg: &GiteaConfig) -> Self {
+        let client: Arc<dyn GiteaClient> = Arc::from(client);
         let target = if !cfg.org.is_empty() {
             Target::Org(cfg.org.clone())
         } else {
@@ -292,6 +304,7 @@ impl ForgeUnits for GiteaIssueUnits {
             poll_interval: cfg.poll_interval,
             max_attempts: cfg.max_attempts,
             creds_env: creds_env(cfg),
+            watch_interval: cfg.follow_comments,
         }
     }
 
@@ -398,6 +411,7 @@ impl ForgeUnits for GiteaIssueUnits {
                             body: issue.body,
                             feedback,
                             before_comments,
+                            claimed_as: me.clone(),
                         }));
                     }
                     // Lost the race for this issue; try the next one.
@@ -462,6 +476,33 @@ impl ForgeUnits for GiteaIssueUnits {
                 unit.number.to_string(),
             ),
         ]
+    }
+
+    /// Open the mid-run watch over this claimed issue (`crate::watch_issue`): the
+    /// live re-read that lets a comment posted *after* the brief was written reach the
+    /// agent already working on it. `follow_comments` unset ⇒ `None`, and the spine
+    /// then runs no watcher at all.
+    ///
+    /// The watcher is seeded with the comment ids the claim already read, so the
+    /// thread the brief was built from is never re-delivered as though it were new.
+    fn watch_unit(
+        &self,
+        unit: &Unit,
+        scratch: &Path,
+        history: Arc<Mutex<Vec<String>>>,
+    ) -> Option<Box<dyn afkd_forge::watch::UnitWatcher>> {
+        Some(Box::new(crate::watch_issue::watcher(
+            Arc::clone(&self.client),
+            unit.repo.clone(),
+            unit.number,
+            unit.before_comments.clone(),
+            WatchSpec {
+                me: unit.claimed_as.clone(),
+                scratch,
+                history,
+                noun: "this issue",
+            },
+        )))
     }
 
     /// The clarification gate's read: a `needs-input` marker under the attempt's
@@ -697,6 +738,7 @@ mod tests {
             on_fail,
             on_needs_input: Vec::new(),
             discuss_with: None,
+            follow_comments: None,
         }
     }
 
@@ -803,6 +845,7 @@ mod tests {
             body: "B".into(),
             feedback: Vec::new(),
             before_comments: Vec::new(),
+            claimed_as: "afkd-bot".into(),
         }
     }
 
@@ -1894,7 +1937,7 @@ mod tests {
             .expect("re-claimed");
         let runner = ScriptRunner::new([Signal::Proceed]);
         h.trigger
-            .run_one_attempt(&runner, &StopToken::new(), &unit, 1);
+            .run_one_attempt(&runner, &StopToken::new(), &unit, 1, &Arc::default());
 
         let brief = std::fs::read_to_string(runner.seen()[0].scratch_dir.join(TASK_FILE)).unwrap();
         assert_eq!(
@@ -1935,7 +1978,7 @@ mod tests {
         assert!(unit.feedback.is_empty());
         let runner = ScriptRunner::new([Signal::Proceed]);
         h.trigger
-            .run_one_attempt(&runner, &StopToken::new(), &unit, 1);
+            .run_one_attempt(&runner, &StopToken::new(), &unit, 1, &Arc::default());
 
         let brief = std::fs::read_to_string(runner.seen()[0].scratch_dir.join(TASK_FILE)).unwrap();
         assert_eq!(brief, "Fix the flag\n\nIt is spelled wrong.");
@@ -2483,9 +2526,9 @@ mod tests {
     fn run_env_carries_number_creds_and_writes_the_scratch_number() {
         let h = Harness::new(cfg("acme/widgets", 1, vec![], vec![], vec![]), "me");
         let runner = ScriptRunner::new([Signal::Proceed]);
-        let (outcome, _facts) = h
-            .trigger
-            .run_one_attempt(&runner, &StopToken::new(), &unit(4), 1);
+        let (outcome, _facts) =
+            h.trigger
+                .run_one_attempt(&runner, &StopToken::new(), &unit(4), 1, &Arc::default());
         assert_eq!(outcome, UnitOutcome::Clean);
 
         let base = &runner.seen()[0];
@@ -2633,9 +2676,10 @@ mod tests {
             body: "   ".into(),
             feedback: Vec::new(),
             before_comments: Vec::new(),
+            claimed_as: "afkd-bot".into(),
         };
         h.trigger
-            .run_one_attempt(&runner, &StopToken::new(), &bare, 1);
+            .run_one_attempt(&runner, &StopToken::new(), &bare, 1, &Arc::default());
         let base = &runner.seen()[0];
         assert_eq!(
             std::fs::read_to_string(base.scratch_dir.join(TASK_FILE)).unwrap(),

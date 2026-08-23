@@ -63,6 +63,14 @@ pub enum SpawnStdio {
     /// buffered to exit) and stdin is untouched, so the only change versus
     /// [`SpawnStdio::Inherit`] is how stdout/stderr are presented.
     PipedStreaming,
+    /// All three streams piped: like [`SpawnStdio::PipedCapture`] but with stdin a
+    /// **pipe the caller writes** rather than `/dev/null` — the worker launch when
+    /// the fire carries an inbox, where the provider feeds its CLI further messages
+    /// mid-run and the child's exit is driven by that pipe closing rather than by
+    /// its own completion. A caller that takes this variant MUST close the stdin
+    /// handle: the child waits on EOF, so a dropped-but-unclosed pipe would hang it
+    /// past the run.
+    PipedDuplex,
 }
 
 /// A spawn request handed to the chokepoint: everything needed to **build** the
@@ -253,6 +261,12 @@ impl SpawnSpec {
                 // `Inherit` is rewiring stdout/stderr so the caller can stream +
                 // prefix each line.
                 command.stdout(Stdio::piped()).stderr(Stdio::piped());
+            }
+            SpawnStdio::PipedDuplex => {
+                command
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped());
             }
         }
         command

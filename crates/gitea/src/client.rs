@@ -1028,6 +1028,13 @@ mod mock {
             *lock(&self.fail_stage) = Some(stage);
         }
 
+        /// Clear a [`fail`](Self::fail), so the *next* call of that stage succeeds —
+        /// the one-shot outage a retrying reader (the mid-run watch) is tested against,
+        /// where "it failed and then recovered" is the whole point.
+        pub(crate) fn recover(&self) {
+            *lock(&self.fail_stage) = None;
+        }
+
         /// Make every call belonging to `stage` answer HTTP `status` — the
         /// **definite** failure a 4xx is, so the fatal/transient split is
         /// expressible against the same stage [`fail`](Self::fail) makes flaky.

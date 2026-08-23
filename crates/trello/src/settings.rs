@@ -157,6 +157,11 @@ pub struct BoardConfig {
     /// How often the board is polled; defaults to ten seconds. A `2m..3m` range is
     /// re-sampled each poll so multiple instances stop polling in lockstep.
     pub poll_interval: DurationSpec,
+    /// How often a claimed card is re-read **while its run is in flight**, so a comment
+    /// posted after the brief was written reaches the agent already working rather than
+    /// only the card's next fire. `None` — the unset key — runs no mid-run watch. A
+    /// range jitters, like `poll_interval`.
+    pub follow_comments: Option<DurationSpec>,
     /// Actions performed (in order) when work on a card begins.
     pub on_claim: Vec<LifecycleAction>,
     /// Actions performed when a card's work finishes successfully.
@@ -185,6 +190,7 @@ impl std::fmt::Debug for BoardConfig {
             .field("min_age", &self.min_age)
             .field("max_attempts", &self.max_attempts)
             .field("poll_interval", &self.poll_interval)
+            .field("follow_comments", &self.follow_comments)
             .field("on_claim", &self.on_claim)
             .field("on_done", &self.on_done)
             .field("on_fail", &self.on_fail)
@@ -205,6 +211,7 @@ const ALLOWED_KEYS: &[&str] = &[
     "without_label",
     "discuss_with",
     "min_age",
+    "follow_comments",
     "max_attempts",
     "poll_interval",
     "on_claim",
@@ -223,7 +230,7 @@ const REPEATABLE_KEYS: &[&str] = &["without_label", "discuss_with"];
 /// `poll_interval "60s"` and `poll_interval "1m"` are the same trigger. Every other key
 /// stays an opaque scalar whose spelling *is* its identity — a `pick_from` list named `1m`
 /// is not the list named `60s`.
-pub const DURATION_KEYS: &[&str] = &["poll_interval", "min_age"];
+pub const DURATION_KEYS: &[&str] = &["poll_interval", "min_age", "follow_comments"];
 
 /// The lifecycle actions a `on_*` block recognizes.
 const LIFECYCLE_KEYS: &[&str] = &[
@@ -285,6 +292,12 @@ pub fn board_config(settings: &SettingsTree) -> Result<BoardConfig, SettingsErro
             "poll_interval",
             DurationSpec::Fixed(Duration::from_secs(10)),
         )?,
+        // Unset ⇒ no mid-run watch, so a trigger costs exactly what it did before the
+        // seam existed.
+        follow_comments: settings
+            .has("follow_comments")
+            .then(|| settings.opt_duration_spec("follow_comments", DurationSpec::default()))
+            .transpose()?,
         // `on_claim` runs before any fire, so a `@{run:…}` reference is illegal there
         // (no run facts yet); the terminal moments receive the attempt's real facts.
         on_claim: parse_actions(settings.block("on_claim"), false)?,
@@ -614,7 +627,10 @@ mod tests {
     /// (ADR-0028 amendment).
     #[test]
     fn duration_keys_are_a_subset_of_the_allowed_keys() {
-        assert_eq!(DURATION_KEYS, ["poll_interval", "min_age"]);
+        assert_eq!(
+            DURATION_KEYS,
+            ["poll_interval", "min_age", "follow_comments"]
+        );
         assert!(DURATION_KEYS.iter().all(|k| ALLOWED_KEYS.contains(k)));
     }
     use afkd_config::SettingsValue;

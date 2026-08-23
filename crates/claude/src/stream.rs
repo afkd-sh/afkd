@@ -440,12 +440,55 @@ fn days_from_civil(year: i32, month: u8, day: u8) -> i64 {
 /// longer prints to the log (ADR-0035 amendment), but the raw bytes it is scanned
 /// from are still accumulated, so this keeps working unchanged.
 pub(crate) fn result_envelope(stdout: &str) -> Option<&str> {
-    stdout.lines().rev().find(|line| {
-        serde_json::from_str::<Value>(line.trim())
-            .ok()
-            .and_then(|v| v.get("type").and_then(Value::as_str).map(|t| t == "result"))
-            .unwrap_or(false)
-    })
+    stdout.lines().rev().find(|line| is_result_line(line))
+}
+
+/// Whether one `stream-json` line is a `{"type":"result"}` envelope — the same test
+/// [`result_envelope`] scans a whole stream with, factored out so the **live** drain
+/// can apply it per line as the bytes arrive.
+///
+/// A result marks the end of a *turn*, not necessarily of the run: under a streamed
+/// prompt ([`PromptDelivery::Streamed`](crate::args::PromptDelivery)) the CLI emits
+/// one and then waits for more input, so this is the signal that the agent has gone
+/// quiet and can be either spoken to again or released by closing its stdin.
+pub(crate) fn is_result_line(line: &str) -> bool {
+    // The byte prefilter is not a micro-optimisation: without it this parses a full
+    // JSON DOM for *every* line of the live stream, and the lines it costs most on are
+    // the big ones — a `tool_result` carrying a whole file read. A result envelope
+    // always spells this key, so a line lacking it cannot be one, and the parse below
+    // then runs about once per turn instead of once per event.
+    if !line.contains(RESULT_TYPE_KEY) {
+        return false;
+    }
+    serde_json::from_str::<Value>(line.trim())
+        .ok()
+        .and_then(|v| v.get("type").and_then(Value::as_str).map(|t| t == "result"))
+        .unwrap_or(false)
+}
+
+/// The `"type":"result"` needle [`is_result_line`] prefilters on. Serialized JSON from
+/// the CLI carries no space around the colon; a line that somehow did would fail the
+/// prefilter and be treated as a non-result, which costs a turn boundary, never
+/// correctness of the run's outcome (that is read from the accumulated bytes by
+/// [`result_envelope`], which does not prefilter).
+const RESULT_TYPE_KEY: &str = "\"type\":\"result\"";
+
+/// Encode one user message in the CLI's `stream-json` **input** framing: a single
+/// self-delimiting JSON line the CLI reads off stdin as a turn of conversation.
+///
+/// Built through `serde_json` rather than by formatting a template, so a message
+/// carrying quotes, newlines or non-ASCII (an issue comment is arbitrary human text)
+/// is escaped rather than corrupting the frame. The trailing newline is part of the
+/// value: the CLI reads line-delimited JSON, so a frame without it is never seen.
+pub(crate) fn user_message(text: &str) -> String {
+    let frame = serde_json::json!({
+        "type": "user",
+        "message": {
+            "role": "user",
+            "content": [{"type": "text", "text": text}],
+        },
+    });
+    format!("{frame}\n")
 }
 
 #[cfg(test)]

@@ -48,6 +48,11 @@ pub struct GitlabConfig {
     pub max_attempts: u32,
     /// How often the forge is polled; defaults to thirty seconds.
     pub poll_interval: DurationSpec,
+    /// How often a claimed issue/MR is re-read **while its run is in flight**, so a
+    /// note posted after the brief was written reaches the agent already working
+    /// rather than only the item's next fire. `None` — the unset key — runs no mid-run
+    /// watch. A range jitters, like `poll_interval`.
+    pub follow_comments: Option<DurationSpec>,
     /// Actions performed (in order) when work on a unit begins.
     pub on_claim: Vec<LifecycleAction>,
     /// Actions performed when a unit's work finishes successfully.
@@ -82,6 +87,7 @@ const ALLOWED_ISSUE_KEYS: &[&str] = &[
     "project",
     "token",
     "source_label",
+    "follow_comments",
     "max_attempts",
     "poll_interval",
     "on_claim",
@@ -96,6 +102,7 @@ const ALLOWED_MR_KEYS: &[&str] = &[
     "project",
     "token",
     "author_me",
+    "follow_comments",
     "max_attempts",
     "poll_interval",
     "on_claim",
@@ -116,7 +123,7 @@ const REPEATABLE_MR_KEYS: &[&str] = &[];
 /// the reload compares those by value rather than by spelling, so `poll_interval "60s"` and
 /// `poll_interval "1m"` are the same trigger. Every other key stays an opaque scalar whose
 /// spelling *is* its identity — a `source_label` named `1m` is not the label named `60s`.
-pub const DURATION_KEYS: &[&str] = &["poll_interval"];
+pub const DURATION_KEYS: &[&str] = &["poll_interval", "follow_comments"];
 
 /// This provider's full settings vocabulary — the sorted union of the issue and
 /// MR-review key sets and the `on_*` block's [`LIFECYCLE_KEYS`]. The one queryable
@@ -179,6 +186,12 @@ fn shared_config(settings: &SettingsTree) -> Result<GitlabConfig, SettingsError>
             "poll_interval",
             DurationSpec::Fixed(Duration::from_secs(30)),
         )?,
+        // Unset ⇒ no mid-run watch, so a trigger costs exactly what it did before the
+        // seam existed. Both kinds read it: an issue and an MR are both conversations.
+        follow_comments: settings
+            .has("follow_comments")
+            .then(|| settings.opt_duration_spec("follow_comments", DurationSpec::default()))
+            .transpose()?,
         // `on_claim` runs before any fire, so a `@{run:…}` reference is illegal there
         // (no run facts yet); the terminal moments receive the attempt's real facts.
         on_claim: parse_actions(settings.block("on_claim"), false)?,
@@ -219,7 +232,7 @@ mod tests {
     /// (ADR-0028 amendment).
     #[test]
     fn duration_keys_are_a_subset_of_both_allowed_key_sets() {
-        assert_eq!(DURATION_KEYS, ["poll_interval"]);
+        assert_eq!(DURATION_KEYS, ["poll_interval", "follow_comments"]);
         assert!(DURATION_KEYS.iter().all(|k| ALLOWED_ISSUE_KEYS.contains(k)));
         assert!(DURATION_KEYS.iter().all(|k| ALLOWED_MR_KEYS.contains(k)));
     }

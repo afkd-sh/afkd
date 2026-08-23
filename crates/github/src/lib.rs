@@ -40,6 +40,7 @@ pub mod common;
 pub mod settings;
 pub mod trigger_issue;
 pub mod trigger_pr;
+mod watch_unit;
 
 pub use client::{
     github_api_base, Github, GithubClient, GithubError, Issue, IssueComment, PullRequest, Repo,

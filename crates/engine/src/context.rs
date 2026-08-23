@@ -20,6 +20,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::control::ControlHandle;
+use crate::inbox::Inbox;
 use crate::log::{stdio_sink, CapturedOutput, LogSink, LogStream};
 use crate::report::ReportHandle;
 use crate::sandbox::{SandboxPolicy, SandboxStack};
@@ -178,6 +179,12 @@ pub struct RunContext {
     /// id here (via [`with_node`](Self::with_node)) before running the step's body, so a
     /// nested step reads it as its parent.
     pub trace_node: Option<u64>,
+    /// The run's **inbox** (`crate::inbox`): messages that arrive while the agent is
+    /// already running, for a provider to deliver into the live conversation rather
+    /// than leaving them for the next fire. Defaults to
+    /// [`Inbox::detached`] — nothing to collect, the pre-inbox behaviour — and is
+    /// stamped by a trigger that watches its unit for the extent of the run.
+    pub inbox: Inbox,
     /// The **stable claimed-unit thread id** (ADR-0067), readable *before* the run: the
     /// human-legible handle of the card/issue/PR/MR this fire claimed — stable across
     /// every fire of the same unit, distinct across units, and deliberately **not** the
@@ -210,6 +217,7 @@ impl std::fmt::Debug for RunContext {
             .field("narration", &"<narration>")
             .field("trace", &self.trace)
             .field("trace_node", &self.trace_node)
+            .field("inbox", &self.inbox)
             .field("thread", &self.thread)
             .finish()
     }
@@ -238,6 +246,7 @@ impl RunContext {
             narration: None,
             trace: TraceHandle::noop(),
             trace_node: None,
+            inbox: Inbox::detached(),
             thread: None,
         }
     }
@@ -291,6 +300,16 @@ impl RunContext {
     /// instrumented step. Left a no-op (no node observed) unless stamped.
     pub fn with_trace(mut self, trace: TraceHandle) -> Self {
         self.trace = trace;
+        self
+    }
+
+    /// A copy of this context carrying `inbox` as the run's mid-run message source
+    /// (`crate::inbox`) — the inbox sibling of [`with_trace`](Self::with_trace). A
+    /// trigger that watches its claimed unit for the extent of the run stamps the
+    /// producing handle here; left [detached](Inbox::detached) unless stamped, so a
+    /// fire with no watcher behaves exactly as it did before the seam existed.
+    pub fn with_inbox(mut self, inbox: Inbox) -> Self {
+        self.inbox = inbox;
         self
     }
 

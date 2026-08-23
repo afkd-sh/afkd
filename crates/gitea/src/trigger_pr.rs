@@ -23,11 +23,13 @@
 //! the [`MockClient`](crate::client::MockClient) and a fake clock.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use afkd_engine::clock::Clock;
 use afkd_engine::step::RunFacts;
 use afkd_engine::sync::StopToken;
+use afkd_forge::watch::WatchSpec;
 use afkd_forge::{
     feedback, ClaimFault, Diagnostics, ForgeUnits, SpineSettings, UnitOutcome, UnitTrigger,
 };
@@ -60,12 +62,21 @@ pub struct Unit {
     /// The human-feedback delta delivered in this run's brief (oldest-first),
     /// each item carrying its author so the brief reads as a thread with speakers.
     feedback: Vec<FeedbackItem>,
+    /// The login this PR was claimed as — what the mid-run watch tells afkd's own
+    /// comments from a human's by. Carried on the unit because the watch is opened
+    /// from the spine, which holds no identity; the claim did.
+    claimed_as: String,
+    /// The comment ids present at claim time: the mid-run watch's baseline, so the
+    /// thread the brief was built from is never re-delivered as though it were new.
+    before_comments: Vec<u64>,
 }
 
 /// The Gitea PR-review trigger's vendor half: the target, the `author_me` filter,
 /// the claim, and the three lifecycle action lists.
 pub struct GiteaPrUnits {
-    client: Box<dyn GiteaClient>,
+    /// `Arc`, not `Box`: the mid-run watch polls the same forge from its own thread
+    /// for the extent of a run, so the client is shared rather than owned outright.
+    client: Arc<dyn GiteaClient>,
     target: Target,
     /// Restrict to the bot's own PRs (the `author_me` flag).
     author_me: bool,
@@ -100,6 +111,7 @@ impl ForgeUnits for GiteaPrUnits {
     const VENDOR: &'static str = "gitea";
 
     fn new(client: Box<dyn GiteaClient>, cfg: &GiteaConfig) -> Self {
+        let client: Arc<dyn GiteaClient> = Arc::from(client);
         let target = if !cfg.org.is_empty() {
             Target::Org(cfg.org.clone())
         } else {
@@ -125,6 +137,7 @@ impl ForgeUnits for GiteaPrUnits {
             poll_interval: cfg.poll_interval,
             max_attempts: cfg.max_attempts,
             creds_env: creds_env(cfg),
+            watch_interval: cfg.follow_comments,
         }
     }
 
@@ -193,6 +206,8 @@ impl ForgeUnits for GiteaPrUnits {
                             claim_id,
                             head_branch: pr.head_branch,
                             feedback: feedback::delta(&comments, &reviews, me),
+                            claimed_as: me.clone(),
+                            before_comments: comments.iter().map(|c| c.id).collect(),
                         }));
                     }
                     // Lost the race for this PR; try the next one.
@@ -256,6 +271,29 @@ impl ForgeUnits for GiteaPrUnits {
                 unit.number.to_string(),
             ),
         ]
+    }
+
+    /// Open the mid-run watch over this claimed PR (`crate::watch_issue` — Gitea
+    /// models a PR as an issue, so its review thread is read through the same
+    /// endpoint). `follow_comments` unset ⇒ `None`, and the spine runs no watcher.
+    fn watch_unit(
+        &self,
+        unit: &Unit,
+        scratch: &Path,
+        history: Arc<Mutex<Vec<String>>>,
+    ) -> Option<Box<dyn afkd_forge::watch::UnitWatcher>> {
+        Some(Box::new(crate::watch_issue::watcher(
+            Arc::clone(&self.client),
+            unit.repo.clone(),
+            unit.number,
+            unit.before_comments.clone(),
+            WatchSpec {
+                me: unit.claimed_as.clone(),
+                scratch,
+                history,
+                noun: "this pull request",
+            },
+        )))
     }
 
     /// The terminal lifecycle. There is no `on_done close` here — a human's merge ends
@@ -333,6 +371,7 @@ mod tests {
             on_fail: vec![LifecycleAction::Unassign],
             on_needs_input: vec![],
             discuss_with: None,
+            follow_comments: None,
         }
     }
 
@@ -425,9 +464,11 @@ mod tests {
             claim_id: 1,
             head_branch: "feature/x".into(),
             feedback: afkd_forge::testutil::review_thread(),
+            claimed_as: "me".into(),
+            before_comments: Vec::new(),
         };
         h.trigger
-            .run_one_attempt(&runner, &StopToken::new(), &unit, 1);
+            .run_one_attempt(&runner, &StopToken::new(), &unit, 1, &Arc::default());
 
         let brief = std::fs::read_to_string(runner.seen()[0].scratch_dir.join(TASK_FILE)).unwrap();
         assert_eq!(brief, feedback::pr_brief(7, &unit.feedback));
@@ -568,9 +609,11 @@ mod tests {
                 author: "alice".into(),
                 body: "please rename the flag".into(),
             }],
+            claimed_as: "me".into(),
+            before_comments: Vec::new(),
         };
         h.trigger
-            .run_one_attempt(&runner, &StopToken::new(), &unit, 1);
+            .run_one_attempt(&runner, &StopToken::new(), &unit, 1, &Arc::default());
 
         let base = &runner.seen()[0];
         assert_eq!(
@@ -605,6 +648,8 @@ mod tests {
             claim_id: 1,
             head_branch: "feature/x".into(),
             feedback: vec![],
+            claimed_as: "me".into(),
+            before_comments: Vec::new(),
         };
 
         h.trigger.run_unit(&runner, &StopToken::new(), &unit, &me());
@@ -869,6 +914,8 @@ mod tests {
             claim_id: 1,
             head_branch: "feature/x".into(),
             feedback: vec![],
+            claimed_as: "me".into(),
+            before_comments: Vec::new(),
         };
 
         h.trigger.run_unit(&runner, &StopToken::new(), &unit, &me());

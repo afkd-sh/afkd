@@ -38,6 +38,7 @@ pub mod board;
 pub mod client;
 pub mod settings;
 pub mod trigger;
+mod watch_card;
 
 pub use board::{BoardClient, BoardError, Card, Comment};
 pub use client::TrelloClient;

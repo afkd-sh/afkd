@@ -35,6 +35,28 @@ pub(crate) struct SessionArgs {
     pub name: String,
 }
 
+/// How the run's prompt reaches the CLI, and with it whether the CLI can be spoken
+/// to again after it starts.
+///
+/// The two modes are exclusive: `--input-format stream-json` reads every user
+/// message off stdin, so a positional prompt has nowhere to go and the terminator
+/// that protects it is not emitted either.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PromptDelivery {
+    /// The prompt is the trailing positional argument, after a `--` terminator, and
+    /// the CLI's stdin is closed to it. The launch is a monologue: what the run was
+    /// told at spawn is everything it will ever hear. Every fire without an attached
+    /// [`Inbox`](afkd_engine::inbox::Inbox) takes this path, unchanged.
+    Positional,
+    /// The prompt is delivered as the first message on stdin, in the CLI's
+    /// `stream-json` input framing (`--input-format stream-json`), and the pipe stays
+    /// open. Further messages written to it are queued into the same conversation and
+    /// picked up at the running turn's next tool boundary; the session ends when the
+    /// pipe closes, not when the agent first falls silent. Taken only when the fire
+    /// carries an inbox, so a producer exists to write those messages.
+    Streamed,
+}
+
 /// Build the `claude` argument vector for a run.
 ///
 /// `max_turns` is deliberately absent: `claude` 2.1.168 has no `--max-turns`
@@ -52,6 +74,7 @@ pub(crate) fn build_args(
     add_dirs: &[std::path::PathBuf],
     skill_staging_dir: Option<&Path>,
     session: Option<&SessionArgs>,
+    delivery: PromptDelivery,
 ) -> Vec<String> {
     // `stream-json` emits one JSON event per line as the run proceeds (so the worker
     // can stream them live into the service log), while the terminal `result`
@@ -64,6 +87,15 @@ pub(crate) fn build_args(
         "stream-json".to_string(),
         "--verbose".to_string(),
     ];
+
+    // The input side of the same framing, emitted only for a `Streamed` prompt: it
+    // makes the CLI read user messages off stdin for as long as the pipe is open,
+    // which is what lets afkd speak to a run it has already started. Absent, the CLI
+    // takes the one positional prompt below and never reads stdin at all.
+    if delivery == PromptDelivery::Streamed {
+        args.push("--input-format".to_string());
+        args.push("stream-json".to_string());
+    }
 
     // Point the CLI at the staged skills plugin (ADR-0017 Revision §2): the engine
     // staged this agent's resolved skills, flat, under `<dir>/skills/` and the
@@ -133,11 +165,16 @@ pub(crate) fn build_args(
     // no prompt — it then errors "Input must be provided either through stdin or
     // as a prompt argument when using --print". The `--` makes the prompt
     // unambiguously positional regardless of what precedes it.
-    args.push("--".to_string());
-
-    // The prompt is the final positional argument, passed verbatim — safe
-    // unescaped because we spawn without a shell.
-    args.push(prompt.to_string());
+    // …but only on the positional path. Under `--input-format stream-json` the CLI
+    // rejects a positional prompt (input must come from stdin), so neither the
+    // terminator nor the prompt is emitted and the caller writes the prompt as the
+    // first stdin message instead.
+    if delivery == PromptDelivery::Positional {
+        args.push("--".to_string());
+        // The prompt is the final positional argument, passed verbatim — safe
+        // unescaped because we spawn without a shell.
+        args.push(prompt.to_string());
+    }
     args
 }
 
@@ -188,6 +225,7 @@ mod tests {
             &["/scratch/run1".into()],
             None,
             None,
+            PromptDelivery::Positional,
         );
         assert_eq!(
             args,
@@ -218,7 +256,14 @@ mod tests {
         // after the flag. Located by index rather than compared as a whole vector —
         // the flag order is `maps_validated_flags_with_prompt_last`'s to own.
         for mode in ["manual", "default"] {
-            let args = build_args(&cfg(None, None, Some(mode)), "go", &[], None, None);
+            let args = build_args(
+                &cfg(None, None, Some(mode)),
+                "go",
+                &[],
+                None,
+                None,
+                PromptDelivery::Positional,
+            );
             let flag_at = args
                 .iter()
                 .position(|a| a == "--permission-mode")
@@ -235,7 +280,14 @@ mod tests {
             .iter()
             .map(Into::into)
             .collect();
-        let args = build_args(&cfg(None, None, None), "do the thing", &dirs, None, None);
+        let args = build_args(
+            &cfg(None, None, None),
+            "do the thing",
+            &dirs,
+            None,
+            None,
+            PromptDelivery::Positional,
+        );
 
         let last = args.last().expect("non-empty");
         assert_eq!(last, "do the thing", "prompt must be the final element");
@@ -258,7 +310,14 @@ mod tests {
         // bare `json` output format, `--plugin-dir`, `--tools`/`--allowed-tools`/
         // `--disallowed-tools` and any session flag simultaneously, and it also
         // catches a flag nobody thought to write a negative assertion for.
-        let args = build_args(&cfg(None, None, None), "do the thing", &[], None, None);
+        let args = build_args(
+            &cfg(None, None, None),
+            "do the thing",
+            &[],
+            None,
+            None,
+            PromptDelivery::Positional,
+        );
         assert_eq!(
             args,
             vec![
@@ -277,7 +336,14 @@ mod tests {
         // ADR-0017 Revision §2: a staged plugin dir under scratch is pointed at with
         // `--plugin-dir <dir>`; it sits among the options, before the `--`/prompt.
         let staged = std::path::PathBuf::from("/scratch/run1/claude-plugin");
-        let args = build_args(&cfg(None, None, None), "go", &[], Some(&staged), None);
+        let args = build_args(
+            &cfg(None, None, None),
+            "go",
+            &[],
+            Some(&staged),
+            None,
+            PromptDelivery::Positional,
+        );
         let flag_at = args
             .iter()
             .position(|a| a == "--plugin-dir")
@@ -298,7 +364,7 @@ mod tests {
         c.tools = owned(&["Read", "Edit", "Bash"]);
         c.allowed_tools = owned(&["Bash(git *)", "Bash(cargo *)"]);
         c.disallowed_tools = owned(&["Bash(rm *)", "WebFetch"]);
-        let args = build_args(&c, "go", &[], None, None);
+        let args = build_args(&c, "go", &[], None, None, PromptDelivery::Positional);
         assert_eq!(
             args,
             vec![
@@ -338,7 +404,14 @@ mod tests {
         merged.tools = owned(&["Read", "Edit", "Bash"]);
         merged.allowed_tools = owned(&["Bash(git *)"]);
         merged.disallowed_tools = owned(&["Write", "Edit", "Bash"]); // override
-        let args = build_args(&merged, "review only", &[], None, None);
+        let args = build_args(
+            &merged,
+            "review only",
+            &[],
+            None,
+            None,
+            PromptDelivery::Positional,
+        );
 
         // The override value is what gets emitted.
         let deny_at = args.iter().position(|a| a == "--disallowed-tools").unwrap();
@@ -361,7 +434,14 @@ mod tests {
             id: "11111111-1111-1111-1111-111111111111".into(),
             name: "digest".into(),
         };
-        let args = build_args(&cfg(None, None, None), "go", &[], None, Some(&session));
+        let args = build_args(
+            &cfg(None, None, None),
+            "go",
+            &[],
+            None,
+            Some(&session),
+            PromptDelivery::Positional,
+        );
         let resume_at = args.iter().position(|a| a == "--resume").expect("--resume");
         assert_eq!(args[resume_at + 1], "11111111-1111-1111-1111-111111111111");
         assert!(!args.iter().any(|a| a == "-n"), "no -n on the resume path");
@@ -380,7 +460,14 @@ mod tests {
             id: "22222222-2222-2222-2222-222222222222".into(),
             name: "groom-card-42".into(),
         };
-        let args = build_args(&cfg(None, None, None), "go", &[], None, Some(&session));
+        let args = build_args(
+            &cfg(None, None, None),
+            "go",
+            &[],
+            None,
+            Some(&session),
+            PromptDelivery::Positional,
+        );
         assert!(args.windows(2).any(|w| w == ["-n", "groom-card-42"]));
         assert!(args
             .windows(2)

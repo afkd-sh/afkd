@@ -24,11 +24,13 @@
 //! single `repo`; a malformed `repo` degrades to a target that claims nothing.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use afkd_engine::clock::Clock;
 use afkd_engine::step::RunFacts;
 use afkd_engine::sync::StopToken;
+use afkd_forge::watch::WatchSpec;
 use afkd_forge::{ClaimFault, Diagnostics, ForgeUnits, SpineSettings, UnitOutcome, UnitTrigger};
 
 use crate::client::{GithubClient, GithubError, Issue, Repo};
@@ -48,12 +50,21 @@ pub struct Unit {
     claim_id: u64,
     title: String,
     body: String,
+    /// The login this unit was claimed as — what the mid-run watch tells afkd's own
+    /// comments from a human's by. Carried on the unit because the watch is opened
+    /// from the spine, which holds no identity; the claim did.
+    claimed_as: String,
+    /// The comment ids present at claim time: the mid-run watch's baseline, so the
+    /// thread the brief was built from is never re-delivered as though it were new.
+    before_comments: Vec<u64>,
 }
 
 /// The GitHub issue trigger's vendor half: the single-repo target, the source-label
 /// intake gate, the claim, and the three lifecycle action lists.
 pub struct GithubIssueUnits {
-    client: Box<dyn GithubClient>,
+    /// `Arc`, not `Box`: the mid-run watch polls the same forge from its own thread
+    /// for the extent of a run, so the client is shared rather than owned outright.
+    client: Arc<dyn GithubClient>,
     /// The single repository polled, or `None` when the `repo` setting was
     /// malformed (the trigger then claims nothing rather than panicking).
     repo: Option<Repo>,
@@ -92,6 +103,7 @@ impl ForgeUnits for GithubIssueUnits {
     const VENDOR: &'static str = "github";
 
     fn new(client: Box<dyn GithubClient>, cfg: &GithubConfig) -> Self {
+        let client: Arc<dyn GithubClient> = Arc::from(client);
         Self {
             client,
             repo: Repo::parse(&cfg.repo),
@@ -107,6 +119,7 @@ impl ForgeUnits for GithubIssueUnits {
             poll_interval: cfg.poll_interval,
             max_attempts: cfg.max_attempts,
             creds_env: creds_env(cfg),
+            watch_interval: cfg.follow_comments,
         }
     }
 
@@ -155,6 +168,10 @@ impl ForgeUnits for GithubIssueUnits {
                             claim_id,
                             title: issue.title,
                             body: issue.body,
+                            claimed_as: me.clone(),
+                            // The issue claim path reads no comments, so the watch
+                            // establishes its own baseline on its first poll.
+                            before_comments: Vec::new(),
                         }));
                     }
                     // Lost the race for this issue; try the next one.
@@ -216,6 +233,29 @@ impl ForgeUnits for GithubIssueUnits {
                 unit.number.to_string(),
             ),
         ]
+    }
+
+    /// Open the mid-run watch over this claimed unit (`crate::watch_unit`).
+    /// The spine calls this only when `follow_comments` is set, so there is no
+    /// gate here: a vendor answers whether it *can* watch, never whether it should.
+    fn watch_unit(
+        &self,
+        unit: &Unit,
+        scratch: &Path,
+        history: Arc<Mutex<Vec<String>>>,
+    ) -> Option<Box<dyn afkd_forge::watch::UnitWatcher>> {
+        Some(Box::new(crate::watch_unit::watcher(
+            Arc::clone(&self.client),
+            unit.repo.clone(),
+            unit.number,
+            unit.before_comments.clone(),
+            WatchSpec {
+                me: unit.claimed_as.clone(),
+                scratch,
+                history,
+                noun: "this issue",
+            },
+        )))
     }
 
     /// The terminal lifecycle: `on_done` (clean) or `on_fail` (exhausted). This
@@ -302,6 +342,7 @@ mod tests {
             on_claim,
             on_done,
             on_fail,
+            follow_comments: None,
         }
     }
 
@@ -397,6 +438,8 @@ mod tests {
             claim_id: 1,
             title: "T".into(),
             body: "B".into(),
+            claimed_as: "me".into(),
+            before_comments: Vec::new(),
         }
     }
 
@@ -736,9 +779,9 @@ mod tests {
     fn run_env_carries_number_creds_and_writes_the_scratch_number() {
         let h = Harness::new(cfg("acme/widgets", 1, vec![], vec![], vec![]), "me");
         let runner = ScriptRunner::new([Signal::Proceed]);
-        let (outcome, facts) = h
-            .trigger
-            .run_one_attempt(&runner, &StopToken::new(), &unit(4), 1);
+        let (outcome, facts) =
+            h.trigger
+                .run_one_attempt(&runner, &StopToken::new(), &unit(4), 1, &Arc::default());
         assert_eq!(outcome, UnitOutcome::Clean);
         assert_eq!(facts.outcome, Signal::Proceed);
 
@@ -783,12 +826,12 @@ mod tests {
         let h = Harness::new(cfg("acme/widgets", 1, vec![], vec![], vec![]), "me");
         let runner = ScriptRunner::new([Signal::Proceed, Signal::Proceed]);
         h.trigger
-            .run_one_attempt(&runner, &StopToken::new(), &unit(4), 1);
+            .run_one_attempt(&runner, &StopToken::new(), &unit(4), 1, &Arc::default());
         h.trigger
-            .run_one_attempt(&runner, &StopToken::new(), &unit(4), 2);
+            .run_one_attempt(&runner, &StopToken::new(), &unit(4), 2, &Arc::default());
         let other = ScriptRunner::new([Signal::Proceed]);
         h.trigger
-            .run_one_attempt(&other, &StopToken::new(), &unit(9), 1);
+            .run_one_attempt(&other, &StopToken::new(), &unit(9), 1, &Arc::default());
 
         let seen = runner.seen();
         assert_eq!(seen[0].thread.as_deref(), Some("acme/widgets#4"));
@@ -957,9 +1000,11 @@ mod tests {
             claim_id: 1,
             title: "Just a title".into(),
             body: "   ".into(),
+            claimed_as: "me".into(),
+            before_comments: Vec::new(),
         };
         h.trigger
-            .run_one_attempt(&runner, &StopToken::new(), &bare, 1);
+            .run_one_attempt(&runner, &StopToken::new(), &bare, 1, &Arc::default());
         let base = &runner.seen()[0];
         assert_eq!(
             std::fs::read_to_string(base.scratch_dir.join(TASK_FILE)).unwrap(),

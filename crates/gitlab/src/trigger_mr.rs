@@ -24,13 +24,15 @@
 //! the [`MockClient`](crate::client::MockClient) and a fake clock.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use afkd_engine::clock::Clock;
 use afkd_engine::step::RunFacts;
 use afkd_engine::sync::StopToken;
 use afkd_forge::claim::is_claim;
+use afkd_forge::watch::WatchSpec;
 use afkd_forge::{ClaimFault, Diagnostics, ForgeUnits, SpineSettings, UnitOutcome, UnitTrigger};
 
 use crate::client::{GitlabClient, GitlabError, ItemKind, Note, Project, User};
@@ -52,12 +54,21 @@ pub struct Unit {
     /// The human-feedback delta delivered in this run's brief (oldest-first),
     /// each item carrying its author so the brief reads as a thread with speakers.
     feedback: Vec<FeedbackItem>,
+    /// The username this item was claimed as — what the mid-run watch tells afkd's own
+    /// notes from a human's by. Carried on the unit because the watch is opened from
+    /// the spine, which holds no identity; the claim did.
+    claimed_as: String,
+    /// The note ids present at claim time: the mid-run watch's baseline, so the thread
+    /// the brief was built from is never re-delivered as though it were new.
+    before_notes: Vec<u64>,
 }
 
 /// The GitLab MR-review trigger's vendor half: the single-project target, the
 /// `author_me` filter, the claim, and the three lifecycle action lists.
 pub struct GitlabMrUnits {
-    client: Box<dyn GitlabClient>,
+    /// `Arc`, not `Box`: the mid-run watch polls the same forge from its own thread
+    /// for the extent of a run, so the client is shared rather than owned outright.
+    client: Arc<dyn GitlabClient>,
     project: Project,
     /// Restrict to the bot's own MRs (the `author_me` flag).
     author_me: bool,
@@ -81,6 +92,7 @@ impl ForgeUnits for GitlabMrUnits {
     const VENDOR: &'static str = "gitlab";
 
     fn new(client: Box<dyn GitlabClient>, cfg: &GitlabConfig) -> Self {
+        let client: Arc<dyn GitlabClient> = Arc::from(client);
         Self {
             client,
             project: Project::new(cfg.project.clone()),
@@ -96,6 +108,7 @@ impl ForgeUnits for GitlabMrUnits {
             poll_interval: cfg.poll_interval,
             max_attempts: cfg.max_attempts,
             creds_env: creds_env(cfg),
+            watch_interval: cfg.follow_comments,
         }
     }
 
@@ -160,6 +173,8 @@ impl ForgeUnits for GitlabMrUnits {
                         claim_id,
                         source_branch: mr.source_branch,
                         feedback: mr_feedback_delta(&notes, &me.username),
+                        claimed_as: me.username.clone(),
+                        before_notes: notes.iter().map(|n| n.id).collect(),
                     }));
                 }
                 // Lost the race for this MR; try the next one.
@@ -230,6 +245,30 @@ impl ForgeUnits for GitlabMrUnits {
                 unit.iid.to_string(),
             ),
         ]
+    }
+
+    /// Open the mid-run watch over this claimed item (`crate::watch_unit`).
+    /// The spine calls this only when `follow_comments` is set, so there is no
+    /// gate here: a vendor answers whether it *can* watch, never whether it should.
+    fn watch_unit(
+        &self,
+        unit: &Unit,
+        scratch: &Path,
+        history: Arc<Mutex<Vec<String>>>,
+    ) -> Option<Box<dyn afkd_forge::watch::UnitWatcher>> {
+        Some(Box::new(crate::watch_unit::watcher(
+            Arc::clone(&self.client),
+            self.project.clone(),
+            ItemKind::MergeRequest,
+            unit.iid,
+            unit.before_notes.clone(),
+            WatchSpec {
+                me: unit.claimed_as.clone(),
+                scratch,
+                history,
+                noun: "this merge request",
+            },
+        )))
     }
 
     /// The terminal lifecycle. There is no `on_done close` here — a human's merge ends
@@ -376,6 +415,7 @@ mod tests {
             ],
             on_done: vec![],
             on_fail: vec![LifecycleAction::Unassign],
+            follow_comments: None,
         }
     }
 
@@ -625,9 +665,11 @@ mod tests {
                     body: "disagree — the retry path already handles that, see !412".into(),
                 },
             ],
+            claimed_as: "me".into(),
+            before_notes: Vec::new(),
         };
         h.trigger
-            .run_one_attempt(&runner, &StopToken::new(), &unit, 1);
+            .run_one_attempt(&runner, &StopToken::new(), &unit, 1, &Arc::default());
 
         let brief = std::fs::read_to_string(runner.seen()[0].scratch_dir.join(TASK_FILE)).unwrap();
         assert_eq!(
@@ -708,9 +750,11 @@ mod tests {
                 author: "alice".into(),
                 body: "please rename the flag".into(),
             }],
+            claimed_as: "me".into(),
+            before_notes: Vec::new(),
         };
         h.trigger
-            .run_one_attempt(&runner, &StopToken::new(), &unit, 1);
+            .run_one_attempt(&runner, &StopToken::new(), &unit, 1, &Arc::default());
 
         let base = &runner.seen()[0];
         assert_eq!(
@@ -744,6 +788,8 @@ mod tests {
             claim_id: 1,
             source_branch: "feature/x".into(),
             feedback: vec![],
+            claimed_as: "me".into(),
+            before_notes: Vec::new(),
         };
 
         h.trigger.run_unit(&runner, &StopToken::new(), &unit, &me());
@@ -1081,6 +1127,8 @@ mod tests {
             claim_id: 1,
             source_branch: "feature/x".into(),
             feedback: vec![],
+            claimed_as: "me".into(),
+            before_notes: Vec::new(),
         };
 
         h.trigger.run_unit(&runner, &StopToken::new(), &unit, &me());

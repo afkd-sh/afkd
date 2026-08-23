@@ -111,6 +111,7 @@ pub mod duejournal;
 pub mod filesystem;
 pub mod fire;
 pub mod fswatch;
+pub mod inbox;
 pub mod interp;
 pub mod interrupt;
 pub mod jitter;
