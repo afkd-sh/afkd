@@ -912,7 +912,7 @@ trigger trello {
   board     "https://trello.com/b/REPLACE_ME/board"
   api_key   "REPLACE_ME"
   token     "REPLACE_ME"
-  pick_from "Up for Grabs"
+  pick_from "To Do"
 
   on_claim { move_to "In Progress" { at top } }
   on_done { move_to "Review"      { at top } }

@@ -177,7 +177,7 @@ but `work_dir "/srv/app" trigger interval { … }` on one line is not: the first
 statement ended with a value, so it needs a `;` or a newline before the next key.
 
 **Bare words and strings.** A value may be a bare word (`opus`, `1h`, `true`,
-`mon`) or a double-quoted string (`"/srv/app"`, `"Up for Grabs"`). Strings honour
+`mon`) or a double-quoted string (`"/srv/app"`, `"To Do"`). Strings honour
 `\"`, `\\`, `\n`, `\t`. Definition **names are bare words** — `service my_job` is
 fine, `service "my job"` is not parseable.
 
@@ -1067,7 +1067,7 @@ service board {
     board          "https://trello.com/b/REPLACE_ME/roadmap"
     api_key        "REPLACE_ME"
     token          "REPLACE_ME"
-    pick_from      "Up for Grabs"
+    pick_from      "To Do"
     require_member self
     require_label  "ready"
     without_label  "blocked" "needs-triage"
@@ -1758,7 +1758,7 @@ service roadmap {
     board          "https://trello.com/b/REPLACE_ME/roadmap"
     api_key        "REPLACE_ME"
     token          "REPLACE_ME"
-    pick_from      "Up for Grabs"
+    pick_from      "To Do"
     require_member self
     max_attempts   2
     poll_interval  30s
