@@ -32,10 +32,16 @@
 //!
 //! The socket is bound on the **first** [`WebhookSource::next_delivery`] — the arm point,
 //! reached only under the supervisor's drive loop, never by hermetic `validate`. A bind
-//! failure (port in use) is reported once through the [`LogSink`] (ADR-0027, exactly like
-//! [`LazyFsWatch`](crate::fswatch::LazyFsWatch)'s "cannot arm") and every call then drains,
-//! so those services never fire but the supervisor is not crashed. Each `next_delivery`
-//! blocks on its channel in short polls so a flipped [`StopToken`] drains promptly.
+//! failure (port in use) is reported once through the [`LogSink`] (ADR-0027) and every
+//! call then drains, so those services never fire but the supervisor is not crashed.
+//! Each `next_delivery` blocks on its channel in short polls so a flipped [`StopToken`]
+//! drains promptly.
+//!
+//! The lazy *bind* mirrors [`LazyFsWatch`](crate::fswatch::LazyFsWatch)'s lazy *arm*;
+//! what a failure does no longer matches. A file watcher that cannot arm now **faults**
+//! its service (the supervisor parks it `Crashed` with the reason, and a restart
+//! retries), while this silent drain is still webhook's behaviour — giving it the same
+//! fault park is its own change.
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -96,8 +102,9 @@ pub struct WebhookRegistry {
     /// The id → doorbell-channel map, matched constant-time by the accept thread.
     routes: Routes,
     /// The bound server, built on first `arm`. `None` = not yet armed; `Some(Some)` =
-    /// bound; `Some(None)` = the bind failed (every `next_delivery` then drains). Mirrors
-    /// [`LazyFsWatch`](crate::fswatch::LazyFsWatch)'s tri-state.
+    /// bound; `Some(None)` = the bind failed (every `next_delivery` then drains). The
+    /// file watcher used to hold the same tri-state and dropped it when its arm failure
+    /// became a fault; this one keeps it until webhook gets that park too.
     server: Mutex<Option<Option<Arc<WebhookServer>>>>,
     /// Where the arm-time "cannot bind" diagnostic goes (ADR-0027) — routed off the
     /// interactive alternate screen into the service scrollback, or to the console under

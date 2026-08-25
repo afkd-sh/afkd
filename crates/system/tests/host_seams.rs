@@ -52,17 +52,31 @@ fn events_during(dir: &std::path::Path, op: impl FnOnce()) -> Vec<PathEvent> {
     let source = SystemFsWatch::new(&[dir.to_path_buf()]).unwrap();
     let stop = StopToken::new();
     op();
-    std::fs::write(dir.join(SENTINEL), b"").unwrap();
+    let seen = drain_to_sentinel(&source, &stop, &dir.join(SENTINEL), || {});
+    stop.stop();
+    seen
+}
 
+/// Write `sentinel` (which must be **in scope** for `source`, or this blocks forever)
+/// after running `op`, and return every event drained up to it — asserting on the way
+/// that no returned batch is empty.
+fn drain_to_sentinel(
+    source: &SystemFsWatch,
+    stop: &StopToken,
+    sentinel: &std::path::Path,
+    op: impl FnOnce(),
+) -> Vec<PathEvent> {
+    op();
+    std::fs::write(sentinel, b"").unwrap();
     let mut seen = Vec::new();
-    while let WatchOutcome::Events(batch) = source.next_events(&stop) {
-        let last = batch.iter().any(|e| e.path.ends_with(SENTINEL));
+    while let WatchOutcome::Events(batch) = source.next_events(stop) {
+        assert!(!batch.is_empty(), "a returned batch is never empty");
+        let last = batch.iter().any(|e| e.path == sentinel);
         seen.extend(batch);
         if last {
             break;
         }
     }
-    stop.stop();
     seen
 }
 
@@ -150,6 +164,86 @@ fn system_fswatch_surfaces_an_atomic_rename_save_as_a_modify() {
     assert!(
         saw(&events, "save.txt.tmp", EventKind::Delete),
         "the temp that was renamed away surfaces as a delete: {events:?}"
+    );
+}
+
+/// A `paths` entry naming a file inside a directory that is **also** watched must add
+/// no second OS watch — and crucially must not downgrade the directory's recursion.
+/// `notify`'s recursive watch registers every existing sub-directory with
+/// `is_recursive = true`, and that flag is what it consults to watch a **newly created**
+/// one; re-watching any of those paths non-recursively re-inserts it with the flag off,
+/// and the new sub-tree is silently lost. This is the only thing that would catch that
+/// regression, so it is driven against the real kernel.
+///
+/// The file root is **nested** (`<dir>/djup/älg.md`), not a direct child: its parent is
+/// a sub-directory the recursive walk already registered, which is exactly the entry a
+/// careless plan would downgrade. A directory created *after* arming, one level below
+/// it, must still deliver its contents.
+///
+/// The nested write is **re-issued**: `notify` adds a new sub-directory's watch from its
+/// own event loop, so a write racing that is legitimately lost, and re-issuing replaces
+/// it rather than waiting out a guessed window. Each round is bounded by a fresh
+/// in-scope sentinel in the watched directory itself.
+#[test]
+fn system_fswatch_keeps_recursion_when_a_file_inside_the_root_is_also_a_root() {
+    let dir = tempfile::tempdir().unwrap();
+    let sub = dir.path().join("djup 😀");
+    std::fs::create_dir(&sub).unwrap();
+    let nested_root = sub.join("älg.md");
+    std::fs::write(&nested_root, "# Läs mig 😀\n").unwrap();
+
+    let source = SystemFsWatch::new(&[dir.path().to_path_buf(), nested_root.clone()]).unwrap();
+    let stop = StopToken::new();
+    // Created AFTER arming, under the sub-directory the file root sits in: only a watch
+    // still flagged recursive picks it up.
+    let deeper = sub.join("ännu djupare");
+    std::fs::create_dir(&deeper).unwrap();
+
+    let mut saw_deeper = false;
+    for round in 0..40 {
+        let sentinel = dir.path().join(format!("{SENTINEL}-{round}"));
+        let seen = drain_to_sentinel(&source, &stop, &sentinel, || {
+            std::fs::write(deeper.join("gran.md"), b"# deeper").unwrap();
+        });
+        saw_deeper = seen.iter().any(|e| e.path.ends_with("gran.md"));
+        if saw_deeper {
+            break;
+        }
+    }
+    stop.stop();
+    assert!(
+        saw_deeper,
+        "a file root inside the watched dir must not downgrade its recursive watch"
+    );
+}
+
+/// A `paths` entry naming a file is watched through its parent directory, which
+/// necessarily sees that file's **siblings** — nothing asked for those, so they must
+/// not reach the engine. inotify delivers one watch's events in order, so touching the
+/// file root *after* writing the sibling makes the assertion exact: a leaked sibling
+/// would necessarily arrive first.
+#[test]
+fn system_fswatch_does_not_wake_a_file_root_on_its_sibling() {
+    let dir = tempfile::tempdir().unwrap();
+    let watched = dir.path().join("a.txt");
+    std::fs::write(&watched, b"a").unwrap();
+
+    let source = SystemFsWatch::new(std::slice::from_ref(&watched)).unwrap();
+    let stop = StopToken::new();
+    let sibling = dir.path().join("bilaga — 😀.txt");
+    // The file root itself is the in-scope sentinel: nothing else in this directory is.
+    let seen = drain_to_sentinel(&source, &stop, &watched, || {
+        std::fs::write(&sibling, b"not yours").unwrap();
+    });
+    stop.stop();
+
+    assert!(
+        !seen.iter().any(|e| e.path == sibling),
+        "a sibling of a file root must not reach the engine: {seen:?}"
+    );
+    assert!(
+        seen.iter().any(|e| e.path == watched),
+        "the file root's own change must reach the engine: {seen:?}"
     );
 }
 

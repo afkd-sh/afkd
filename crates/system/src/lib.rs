@@ -33,9 +33,12 @@
 //! - [`fswatch::SystemFsWatch`] — [`afkd_engine::fswatch::FsWatch`], a raw
 //!   filesystem-event source over the maintained `notify` crate (the sole
 //!   file-watch-library user; ADR-0016 §6/§7). It applies no filtering — the engine
-//!   owns the `watch` glob/ignore/debounce policy; [`fswatch::LazyFsWatch`] defers
-//!   the OS watch to arm time so the absent-root check stays out of hermetic config
-//!   `validate` (ADR-0016 §9).
+//!   owns the `watch` glob/ignore/debounce policy — beyond scoping events to the
+//!   configured roots, since a root naming a file is watched through its parent
+//!   directory (so an atomic save cannot kill the watch). [`fswatch::LazyFsWatch`]
+//!   defers the OS watch to arm time so the absent-root check stays out of hermetic
+//!   config `validate` (ADR-0016 §9); an arm failure **faults** the service, which
+//!   parks it `Crashed` with the reason rather than leaving it armed and idle.
 //! - [`signals::SignalListener`] — [`afkd_engine::interrupt::SignalSource`].
 //! - [`cgroup::sweep_own_cgroup`] — the daemon's empty-cgroup guarantee at final
 //!   exit (ADR-0058): a `--managed` afkd SIGKILLs every other member of its own

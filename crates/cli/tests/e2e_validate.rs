@@ -138,6 +138,41 @@ fn exhaustive_multi_error_reports_every_finding_and_a_count_verdict() {
 }
 
 #[test]
+fn a_leading_tilde_in_fswatch_paths_fails_the_real_validate_binary() {
+    // afkd expands no tilde, so `paths "~/.local/bin"` is a literal directory named `~`
+    // under the service root and the watch can only ever fail to arm — silently, since a
+    // relative entry is legal. `validate` catches it offline, names the entry, and points
+    // at the one spelling that works. Two shipped gallery configs had exactly this.
+    let dir = dir_with_config(
+        "service selfrestart {\n\
+         \x20 trigger fswatch { paths \"~/.local/bin\" glob \"afkd\" }\n\
+         \x20 run { run_cmd \"true\" }\n\
+         }\n",
+    );
+    let (stdout, stderr, code) = validate(dir.path());
+    assert_eq!(
+        code,
+        Some(1),
+        "a leading `~` is a load error\n{stdout}{stderr}"
+    );
+    assert!(stderr.contains("`~/.local/bin`"), "{stderr}");
+    assert!(stderr.contains("never expands"), "{stderr}");
+    assert!(stderr.contains("`@{env:HOME}/.local/bin`"), "{stderr}");
+    assert!(stderr.contains("`./~`"), "{stderr}");
+
+    // The control: the spelling the message teaches, and an absolute entry, both
+    // validate — and so does an interior `~`, which is an ordinary file-name character.
+    let ok = dir_with_config(
+        "service selfrestart {\n\
+         \x20 trigger fswatch { paths \"@{env:HOME}/.local/bin\" \"/srv/data\" \"docs/backup~\" }\n\
+         \x20 run { run_cmd \"true\" }\n\
+         }\n",
+    );
+    let (stdout, stderr, code) = validate(ok.path());
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+}
+
+#[test]
 fn an_included_files_error_is_attributed_to_the_include_not_the_main_config() {
     // A well-formed main config that `include`s a broken file must locate the
     // fault at the INCLUDED file (with an `(included by <root>)` trail) and must NOT

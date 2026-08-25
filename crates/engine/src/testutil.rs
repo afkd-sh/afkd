@@ -813,6 +813,9 @@ enum WatchStep {
     /// passed token is flipped (the cascade reaches the debounce child) and return
     /// `Interrupted` — a real shutdown arriving while armed.
     StopThenInterrupted,
+    /// Return `Failed(reason)` immediately — the source could not start (an absent
+    /// root at arm), which the trigger turns into a `Faulted` drive.
+    Failed(String),
 }
 
 /// A scripted, OS-free [`FsWatch`] source for the `watch` trigger tests: it replays
@@ -873,6 +876,13 @@ impl WatchScript {
         self.steps.push(WatchStep::StopThenInterrupted);
         self
     }
+
+    /// The next `next_events` returns `Failed(reason)` — the source could not start
+    /// (an absent or unwatchable root at arm), which faults the driving service.
+    pub fn failed(mut self, reason: impl Into<String>) -> Self {
+        self.steps.push(WatchStep::Failed(reason.into()));
+        self
+    }
 }
 
 impl FakeFsWatch {
@@ -921,6 +931,9 @@ impl FsWatch for FakeFsWatch {
                 block_until_stopped(stop);
                 WatchOutcome::Interrupted
             }
+            // The source cannot start: report it and let the trigger fault its own
+            // service. No filesystem is needed to pin the whole fault chain.
+            Some(WatchStep::Failed(reason)) => WatchOutcome::Failed(reason),
         }
     }
 }

@@ -920,9 +920,14 @@ service housekeeping {
 | `ignore`   | one or more globs           | no       | nothing excluded    |
 | `debounce` | duration                    | no       | `500ms`             |
 
-`paths` are relative to the service's working directory. Depth is the glob's job
-(`*.md` is top-level, `**/*.md` is any depth) — there is **no** `recursive` key. A
-burst of changes collapses into one fire once the tree has been quiet for
+A relative `paths` entry is resolved against the service's working directory; an
+absolute one is used as written. A leading `~` is a load error — afkd expands no
+tilde, so write `@{env:HOME}/...` instead. An entry may name a single file: a `glob`
+beside it matches that file's own name, and afkd watches the containing directory so
+an atomic save keeps working. A root that cannot be watched at arm time **crashes**
+that service with the reason rather than leaving it armed and idle. Depth is the
+glob's job (`*.md` is top-level, `**/*.md` is any depth) — there is **no** `recursive`
+key. A burst of changes collapses into one fire once the tree has been quiet for
 `debounce`.
 
 ```conf

@@ -62,8 +62,8 @@ impl PathEvent {
 }
 
 /// How a [`FsWatch::next_events`] call ended (mirrors [`WaitOutcome`] for the
-/// monotonic clock): either a batch of raw events arrived, or the stop was
-/// signalled while blocked.
+/// monotonic clock): a batch of raw events arrived, the stop was signalled while
+/// blocked, or the source could not start at all.
 ///
 /// [`WaitOutcome`]: crate::clock::WaitOutcome
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,6 +73,12 @@ pub enum WatchOutcome {
     Events(Vec<PathEvent>),
     /// The stop token was flipped before any event arrived: the watcher drains.
     Interrupted,
+    /// The source could not **start** — an absent or unwatchable root at arm time
+    /// (ADR-0016 §9) — carrying the operator-facing reason. Unlike `Interrupted`
+    /// this is not a drain: the trigger faults its own service so the failure is
+    /// visible where the operator already is, rather than leaving it armed and idle
+    /// forever (the [`Trigger::drive`](crate::trigger::Trigger::drive) contract).
+    Failed(String),
 }
 
 /// A fakeable filesystem-event source over a set of roots — the engine's only
@@ -84,10 +90,11 @@ pub enum WatchOutcome {
 /// their recursion are fixed at construction; the engine only asks "what changed
 /// next?" and the adapter answers, applying no filtering.
 pub trait FsWatch {
-    /// Block for the next batch of raw path events, or return
-    /// [`WatchOutcome::Interrupted`] when `stop` is signalled. Roots/recursion are
-    /// fixed at construction. Events that arrive while the engine is busy running a
-    /// fire are **buffered by the adapter** and delivered on the next call, so the
+    /// Block for the next batch of raw path events, return
+    /// [`WatchOutcome::Interrupted`] when `stop` is signalled, or
+    /// [`WatchOutcome::Failed`] when the source cannot start at all. Roots/recursion
+    /// are fixed at construction. Events that arrive while the engine is busy running
+    /// a fire are **buffered by the adapter** and delivered on the next call, so the
     /// synchronous drive loop never loses an event it did not get to read.
     fn next_events(&self, stop: &StopToken) -> WatchOutcome;
 }

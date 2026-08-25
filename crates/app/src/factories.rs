@@ -555,13 +555,20 @@ fn monthly_trigger_factory(
 /// to `paths` — not the service root — and assemble a [`WatchTrigger`] over the real
 /// system file-watch source ([`LazyFsWatch`]).
 ///
-/// The watched roots are the service `root` joined with each (relative) `paths`
-/// entry. The source is **lazy**: the OS watch — and thus the **absent-root check**
+/// The watched roots are the service `root` joined with each `paths` entry: a
+/// **relative** entry resolves against the service root, and an **absolute** one is
+/// used as written (`Path::join` discards the left side), whatever `work_dir` says. An
+/// entry may name a single **file**, which the adapter watches through its containing
+/// directory so an editor's rename-over-temp save does not kill the watch, and whose
+/// events the filter anchors on that file's own name.
+///
+/// The source is **lazy**: the OS watch — and thus the **absent-root check**
 /// (ADR-0016 §9) — happens at arm time inside the supervisor's drive loop, not here,
 /// so this factory stays FS-free and the shared `build_services` path keeps offline
-/// `validate` hermetic (ADR-0010). The debounce quiet window is timed on the same
-/// real [`SystemClock`] the supervisor waits on (handed in as an `Arc` the debounce
-/// timer thread shares).
+/// `validate` hermetic (ADR-0010). A watch that cannot arm **faults** the service
+/// (the supervisor parks it `Crashed` with the reason), rather than leaving it armed
+/// and idle. The debounce quiet window is timed on the same real [`SystemClock`] the
+/// supervisor waits on (handed in as an `Arc` the debounce timer thread shares).
 fn fswatch_trigger_factory(
     settings: &SettingsTree,
     ctx: &ServiceCtx,
@@ -580,13 +587,8 @@ fn fswatch_trigger_factory(
         roots.clone(),
     );
     let base = RunContext::new(&ctx.root, ctx.scratch_root.clone(), RunToken::new("base"));
-    // Hand the lazy watcher the service's sink (ADR-0027) so its arm-time
-    // "cannot arm the file watcher" diagnostic routes through the same capturing sink as
-    // every other line of the service — `run.log` tee and wire broadcast included — and
-    // prints to the console under the headless default `StdioSink`, timestamp-prefixed by
-    // the wrapping `StampingSink` (only the inner `StdioSink`'s own bytes are unchanged).
     let trigger = WatchTrigger::new(
-        Box::new(LazyFsWatch::with_sink(roots, Arc::clone(&ctx.sink))),
+        Box::new(LazyFsWatch::new(roots)),
         filter,
         cfg.debounce,
         Arc::new(SystemClock::new()),
@@ -1811,5 +1813,206 @@ mod tests {
             runner.runs() >= 1,
             "an absolute-paths `glob \"afkd\"` must fire on a direct-child install"
         );
+    }
+
+    /// A hermetic `ServiceCtx` for the `fswatch` factory tests, with the DEFAULT root
+    /// `.` (what omitting `work_dir` yields), so an absolute `paths` entry is what
+    /// resolves each watched root.
+    fn watch_ctx(service_name: &str) -> ServiceCtx {
+        ServiceCtx {
+            root: PathBuf::from("."),
+            scratch_root: PathBuf::from("/scratch"),
+            service_name: service_name.to_string(),
+            sink: afkd_engine::log::stdio_sink(),
+            report: afkd_engine::report::ReportHandle::noop(),
+            naming_clock: Arc::new(afkd_engine::logclock::EpochLogClock),
+            run_log: None,
+            trace_sink: None,
+            webhook_bind: false,
+            queue: None,
+        }
+    }
+
+    /// The `fswatch` settings for a factory test: the `paths` list, an optional `glob`,
+    /// and a short `debounce` so the poll below stays tight. Scalar/list values (not the
+    /// `settings` helper's whitespace lists) so `debounce` reads as a duration.
+    fn watch_settings(paths: &[&std::path::Path], glob: Option<&str>) -> SettingsTree {
+        use afkd_config::{SettingsEntry, SettingsValue};
+        let mut entries = vec![
+            SettingsEntry {
+                key: "paths".to_string(),
+                line: 10,
+                value: Some(SettingsValue::List(
+                    paths
+                        .iter()
+                        .map(|p| p.to_str().unwrap().to_string())
+                        .collect(),
+                )),
+                block: None,
+            },
+            SettingsEntry {
+                key: "debounce".to_string(),
+                line: 12,
+                value: Some(SettingsValue::Scalar("50ms".to_string())),
+                block: None,
+            },
+        ];
+        if let Some(glob) = glob {
+            entries.push(SettingsEntry {
+                key: "glob".to_string(),
+                line: 11,
+                value: Some(SettingsValue::Scalar(glob.to_string())),
+                block: None,
+            });
+        }
+        SettingsTree::from_entries(entries)
+    }
+
+    /// Drive `trigger` on its own thread against a fresh counting runner, and return the
+    /// runner, the per-fire signal, the driver handle and its stop — the shape every
+    /// watch factory test below shares.
+    #[allow(clippy::type_complexity)]
+    fn drive_watch(
+        trigger: &Arc<dyn afkd_engine::trigger::Trigger + Send + Sync>,
+    ) -> (
+        Arc<CountingSteps>,
+        std::sync::mpsc::Receiver<()>,
+        std::thread::JoinHandle<()>,
+        afkd_engine::sync::StopToken,
+    ) {
+        let (counting, fired) = CountingSteps::new();
+        let runner = Arc::new(counting);
+        let stop = afkd_engine::sync::StopToken::new();
+        let driver = {
+            let trigger = Arc::clone(trigger);
+            let runner = Arc::clone(&runner);
+            let stop = stop.clone();
+            std::thread::spawn(move || {
+                trigger.drive(runner.as_ref(), &SystemClock::new(), &stop);
+            })
+        };
+        (runner, fired, driver, stop)
+    }
+
+    #[test]
+    fn watch_fires_on_a_paths_entry_that_names_a_file() {
+        // The flagship example config's own pair, end to end: `paths "docs" "README.md"`
+        // with `glob "**/*.md"`. The README half fired ZERO times before — an event on
+        // the file root stripped to the empty string, which matches no glob — while the
+        // `docs` half worked, so the config looked fine. Real `LazyFsWatch`, real
+        // `WatchTrigger`, real inotify.
+        let dir = tempfile::tempdir().unwrap();
+        let docs = dir.path().join("docs");
+        std::fs::create_dir(&docs).unwrap();
+        std::fs::write(docs.join("guide.md"), "# guide\n").unwrap();
+        let readme = dir.path().join("README.md");
+        std::fs::write(&readme, "# Läs mig 😀\n").unwrap();
+
+        let built = fswatch_trigger_factory(
+            &watch_settings(&[&docs, &readme], Some("**/*.md")),
+            &watch_ctx("rebuild_docs"),
+            &ChildProcessGroups::new(),
+        )
+        .expect("the watch trigger builds");
+        let (runner, fired, driver, stop) = drive_watch(&built.trigger);
+
+        // Re-issue the edit until it lands: the watcher arms lazily, so an edit lost to
+        // a not-yet-armed watcher is replaced rather than waited out.
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while std::time::Instant::now() < deadline {
+            std::fs::write(&readme, "# Läs mig 😀 — ändrad\n").unwrap();
+            if fired.recv_timeout(Duration::from_millis(200)).is_ok() {
+                break;
+            }
+        }
+        stop.stop();
+        driver.join().unwrap();
+        assert!(
+            runner.runs() >= 1,
+            "a `paths` entry naming a file must match a `glob` on that file's own name"
+        );
+    }
+
+    #[test]
+    fn a_file_root_keeps_firing_after_an_atomic_save() {
+        // A watch on a file used to be a watch on that INODE: the first editor save —
+        // write a temp beside it, rename it over the target — unlinked it and the OS
+        // dropped the watch for good, silently. So the test does the real thing TWICE:
+        // a second save after the first must fire again. No `glob`, deliberately —
+        // that isolates the atomic-save bug from the empty-anchor one.
+        let dir = tempfile::tempdir().unwrap();
+        let conf = dir.path().join("afkd.conf");
+        std::fs::write(&conf, "service a { trigger none {} }\n").unwrap();
+
+        let built = fswatch_trigger_factory(
+            &watch_settings(&[&conf], None),
+            &watch_ctx("config_reload"),
+            &ChildProcessGroups::new(),
+        )
+        .expect("the watch trigger builds");
+        let (runner, fired, driver, stop) = drive_watch(&built.trigger);
+
+        /// One editor save: stage a temp beside the target, then `rename` over it.
+        fn save(dir: &std::path::Path, conf: &std::path::Path, body: &str) {
+            let temp = dir.join(".afkd.conf.swp");
+            std::fs::write(&temp, body).unwrap();
+            std::fs::rename(&temp, conf).unwrap();
+        }
+
+        // Save #1, re-issued until the lazily-armed watcher catches it.
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let mut first = false;
+        while std::time::Instant::now() < deadline {
+            save(
+                dir.path(),
+                &conf,
+                "service a { trigger none {} } # sparad\n",
+            );
+            if fired.recv_timeout(Duration::from_millis(200)).is_ok() {
+                first = true;
+                break;
+            }
+        }
+        assert!(first, "the first atomic save must fire");
+
+        // Save #2 — a single one, no re-issue: the watcher is provably armed now, so a
+        // miss here is the dropped inode watch, not a race. This is the assertion that
+        // is red on `master`.
+        save(dir.path(), &conf, "service a { trigger none {} } # igen\n");
+        let second = fired.recv_timeout(Duration::from_secs(10)).is_ok();
+        stop.stop();
+        driver.join().unwrap();
+        assert!(
+            second,
+            "a file root must keep firing after an atomic save; only {} fire(s) arrived",
+            runner.runs()
+        );
+    }
+
+    #[test]
+    fn a_watch_over_an_absent_root_faults_the_drive() {
+        // The service the operator sees does NOT sit armed
+        // and idle behind one line — the drive gives up, naming the configured path, so
+        // the supervisor parks it `Crashed`. On `master` this drive returns `Drained`.
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("docs — inte här 😀");
+        let built = fswatch_trigger_factory(
+            &watch_settings(&[&missing], Some("**/*.md")),
+            &watch_ctx("rebuild_docs"),
+            &ChildProcessGroups::new(),
+        )
+        .expect("the watch trigger builds (validate stays FS-free)");
+
+        let (counting, _fired) = CountingSteps::new();
+        let stop = afkd_engine::sync::StopToken::new();
+        let outcome = built.trigger.drive(&counting, &SystemClock::new(), &stop);
+        let afkd_engine::trigger::DriveOutcome::Faulted(reason) = outcome else {
+            unreachable!("an absent watched root must fault the service, got {outcome:?}")
+        };
+        assert!(
+            reason.contains(&missing.display().to_string()),
+            "the reason must name the configured path: {reason}"
+        );
+        assert_eq!(counting.runs(), 0);
     }
 }

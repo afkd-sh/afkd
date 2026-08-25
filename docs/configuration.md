@@ -696,7 +696,7 @@ Fires when files change under one or more paths. Depth is the glob's job
 
 | Key        | Value                          | Notes                                              |
 |------------|--------------------------------|----------------------------------------------------|
-| `paths`    | one or more `"<path>"`         | required, non-empty; relative to the service root  |
+| `paths`    | one or more `"<path>"`         | required, non-empty; a relative entry is resolved against the service root, an absolute one is used as is |
 | `events`   | `create modify delete`         | absent ⇒ every kind                                |
 | `glob`     | one or more `"<glob>"`         | admitting path globs; absent ⇒ everything, any depth |
 | `ignore`   | one or more `"<glob>"`         | exclude even an admitted event                     |
@@ -716,6 +716,29 @@ trigger fswatch {
   debounce 500ms
 }
 ```
+
+**Watching outside the service root.** A `paths` entry may be **absolute** — it is
+used exactly as written, whatever `work_dir` says — and `@{env:HOME}/.local/bin` is
+how you name something in your home, since the [`@{env:NAME}`
+substitution](#constants) runs before the trigger is built and a missing variable is a
+load error. A leading `~` is **rejected at load**: afkd expands
+no tilde anywhere, so `~/.local/bin` would be a literal directory named `~` under the
+service root and the watch could only ever fail to arm. A directory genuinely named
+`~` is written `./~`.
+
+**An entry may name a single file.** `paths "docs" "README.md"` watches both: a `glob`
+beside it matches a file entry against that file's **own name** (so `**/*.md` admits
+`README.md`), and afkd watches the file's **containing directory** under the hood, so
+an editor's save-and-rename — which replaces the file — does not silently kill the
+watch. Nothing else in that directory reaches the service: a sibling of a file entry is
+not a change to it. An entry naming a **symlink** watches the link itself, not what it
+points at — name the target if that is what you mean.
+
+**A watch that cannot arm parks the service.** The watched paths are checked when the
+service arms, not when the config loads (offline `validate` touches no filesystem). A
+root that is absent or unreadable then **crashes** that service with the reason on its
+own card, rather than leaving it looking armed and idle forever. Fix the path and
+restart it with `r`; the retry is real, not a replay of the first verdict.
 
 ### `webhook`
 

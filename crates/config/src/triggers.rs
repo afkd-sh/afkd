@@ -279,10 +279,9 @@ pub enum EventKindToken {
     Delete,
 }
 
-/// A validated `fswatch` trigger configuration (ADR-0016 §3): watch a set of paths
-/// (relative to the service root), filter by event kind and path glob (default
-/// everything at any depth), exclude by ignore glob, and collapse a burst over a
-/// trailing `debounce` window.
+/// A validated `fswatch` trigger configuration (ADR-0016 §3): watch a set of paths,
+/// filter by event kind and path glob (default everything at any depth), exclude by
+/// ignore glob, and collapse a burst over a trailing `debounce` window.
 ///
 /// All lists are carried as opaque strings (the config names no file-watch library);
 /// `events` empty ⇒ every kind; `glob` empty ⇒ everything; `debounce` defaults to
@@ -291,7 +290,11 @@ pub enum EventKindToken {
 /// the trigger wiring enforces (ADR-0016 §9).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WatchConfig {
-    /// Paths to watch, relative to the service root. Required and non-empty.
+    /// Paths to watch. Required and non-empty. A **relative** entry is resolved
+    /// against the service root; an **absolute** one is used as written, whatever
+    /// `work_dir` says. An entry may name a directory or a single file. A leading
+    /// `~` is rejected here — afkd expands no tilde, and `@{env:HOME}/…` is the one
+    /// spelling for a path out of the environment (ADR-0056).
     pub paths: Vec<String>,
     /// Allowed event kinds (empty ⇒ all of create/modify/delete).
     pub events: Vec<EventKindToken>,
@@ -311,14 +314,16 @@ impl WatchConfig {
 
 /// Validate a `fswatch` trigger's settings into a [`WatchConfig`], or report the first
 /// bad setting (ADR-0016 §7). `paths` is required and non-empty (a watch over no
-/// path is a fault); `events` is an optional flag-list of `create modify delete`;
-/// `glob`/`ignore` are optional string-lists; `debounce` is an optional duration
-/// (default `500ms`). **Hermetic**: no path is touched — the absent-root check lives
-/// at arm time (ADR-0016 §9), not in this load-time validate.
+/// path is a fault) and no entry may start with `~` ([`reject_leading_tilde`]);
+/// `events` is an optional flag-list of `create modify delete`; `glob`/`ignore` are
+/// optional string-lists; `debounce` is an optional duration (default `500ms`).
+/// **Hermetic**: no path is touched — the absent-root check lives at arm time
+/// (ADR-0016 §9), not in this load-time validate.
 pub fn fswatch_config(settings: &SettingsTree) -> Result<WatchConfig, SettingsError> {
     settings.reject_unknown(FSWATCH_KEYS, FSWATCH_REPEATABLE_KEYS)?;
     let paths = settings.list("paths");
     require_non_empty(&paths, "paths", settings.block_line())?;
+    reject_leading_tilde(&paths, setting_line(settings, "paths"))?;
     // Presence, not shape: `opt_scalar` reads a list- or block-shaped `debounce` as
     // absent, which would silently default a malformed value instead of faulting.
     // Mirrors `settings.rs`'s `opt_u32`/`opt_duration_spec` idiom.
@@ -789,6 +794,35 @@ fn parse_days(settings: &SettingsTree) -> Result<Vec<u8>, SettingsError> {
         }
     }
     Ok(days)
+}
+
+/// Reject the first `paths` entry starting with `~`. afkd expands no tilde anywhere,
+/// so `~/.local/bin` is a literal directory named `~` under the service root and the
+/// watch can never arm — silently, since a relative `paths` entry is perfectly legal.
+/// `@{env:NAME}` (ADR-0056) is afkd's one spelling for a value out of the environment,
+/// and the substitution pass runs before this, so a substituted `@{env:HOME}/…` is an
+/// ordinary absolute path by the time it gets here.
+///
+/// Only a **leading** `~` faults: an interior one (`docs/backup~`) is an ordinary file
+/// name. The suggestion echoes the entry with `~` swapped for `@{env:HOME}` when the
+/// entry is `~` or `~/…`; a `~user/…` form names no path afkd could rewrite, so it
+/// gets the generic spelling.
+fn reject_leading_tilde(paths: &[String], line: usize) -> Result<(), SettingsError> {
+    let Some(entry) = paths.iter().find(|p| p.starts_with('~')) else {
+        return Ok(());
+    };
+    let suggestion = match entry.strip_prefix('~') {
+        Some(rest) if rest.is_empty() || rest.starts_with('/') => format!("@{{env:HOME}}{rest}"),
+        _ => "@{env:HOME}/…".to_string(),
+    };
+    Err(bad(
+        "paths",
+        line,
+        format!(
+            "`{entry}` starts with `~`, which afkd never expands - write the path in \
+             full, or `{suggestion}`; a directory genuinely named `~` is `./~`"
+        ),
+    ))
 }
 
 /// Reject an empty required list (`at`/`paths`) — a `daily`/`hourly` with no fire
@@ -1681,6 +1715,71 @@ mod tests {
         );
         assert_eq!(cfg.debounce, std::time::Duration::from_millis(200));
         assert!(cfg.ignore.is_empty());
+    }
+
+    /// A leading `~` in `paths` is a load error, not a literal directory named `~`:
+    /// afkd expands no tilde, so the watch could only ever fail to arm. The message
+    /// names the offending entry, points at the `@{env:HOME}` spelling with the rest
+    /// of the path carried through, and says how a real `~` directory is written.
+    #[test]
+    fn watch_rejects_a_leading_tilde_in_paths() {
+        let err = fswatch_config(&tree(vec![list(
+            "paths",
+            &["docs", "~/.local/bin", "assets"],
+        )]))
+        .unwrap_err();
+        assert_eq!(err.key, "paths");
+        assert_eq!(err.line, 5, "attributed to the `paths` entry's own line");
+        assert!(err.problem.contains("`~/.local/bin`"), "{}", err.problem);
+        assert!(err.problem.contains("never expands"), "{}", err.problem);
+        assert!(
+            err.problem.contains("`@{env:HOME}/.local/bin`"),
+            "{}",
+            err.problem
+        );
+        assert!(err.problem.contains("`./~`"), "{}", err.problem);
+    }
+
+    /// Every leading-`~` shape faults, and each gets a suggestion that is actually
+    /// writable: `~` and `~/…` carry the remainder through, while `~user/…` names a
+    /// home afkd cannot rewrite, so it gets the generic spelling rather than a
+    /// nonsense `@{env:HOME}user/…`.
+    #[test]
+    fn watch_rejects_every_leading_tilde_shape_with_a_writable_suggestion() {
+        for (entry, want) in [
+            ("~", "`@{env:HOME}`"),
+            ("~/", "`@{env:HOME}/`"),
+            (
+                "~/.config/afkd/données 😀",
+                "`@{env:HOME}/.config/afkd/données 😀`",
+            ),
+            ("~marisa/.local/bin", "`@{env:HOME}/…`"),
+            ("~root", "`@{env:HOME}/…`"),
+        ] {
+            let err = fswatch_config(&tree(vec![scalar("paths", entry)])).unwrap_err();
+            assert_eq!(err.key, "paths", "{entry}");
+            assert!(err.problem.contains(want), "{entry}: {}", err.problem);
+        }
+    }
+
+    /// Only a **leading** `~` faults. An interior one is an ordinary character in a
+    /// file name (an editor's backup file, a directory whose name ends in `~`), and an
+    /// absolute or already-substituted `@{env:HOME}`-derived entry is untouched — the
+    /// const pass runs before this, so it arrives as a plain absolute path.
+    #[test]
+    fn watch_accepts_an_interior_tilde_and_an_absolute_path() {
+        let cfg = fswatch_config(&tree(vec![list(
+            "paths",
+            &[
+                "docs/backup~",
+                "a~/b",
+                "./~",
+                "/home/marisa/.local/bin",
+                "/srv/données~/assets",
+            ],
+        )]))
+        .expect("only a leading `~` is a fault");
+        assert_eq!(cfg.paths.len(), 5);
     }
 
     #[test]

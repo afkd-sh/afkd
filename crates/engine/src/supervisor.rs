@@ -1840,8 +1840,8 @@ mod tests {
     use crate::context::{RunContext, RunToken};
     use crate::sync::lock;
     use crate::testutil::{
-        CountingRunner, FakeClock, MockProcessGroups, ParkSwitch, RecordingDueJournal,
-        RecordingRunner, RecordingSink, ScriptedSignals, Tick,
+        CountingRunner, FakeClock, FakeFsWatch, MockProcessGroups, ParkSwitch, RecordingDueJournal,
+        RecordingRunner, RecordingSink, ScriptedSignals, Tick, WatchScript,
     };
     use crate::trigger::{IntervalTrigger, NoneTrigger};
 
@@ -6756,6 +6756,76 @@ mod tests {
                 "cleanup-2".to_string()
             ],
         );
+    }
+
+    #[test]
+    fn a_watch_that_cannot_arm_crashes_its_service_once() {
+        // The `fswatch` trap, through the whole chain and the **real** `WatchTrigger`:
+        // a watcher that cannot arm used to drain, leaving the service armed and idle
+        // forever behind one line nobody reads. Now the source's `Failed` becomes a
+        // `Faulted` drive, so the reason reaches the operator on both surfaces — the
+        // service's own scrollback and the `crashed` alarm — each exactly **once**, and
+        // never fires. The reason is a real absent-root message, path and all.
+        const ABSENT: &str =
+            "cannot watch `/srv/données/docs`: No such file or directory (os error 2)";
+        let reporter = Arc::new(RecordingReporter::new());
+        let events = reporter.events();
+        let sink = RecordingSink::shared();
+        let runner = Arc::new(CountingRunner::new());
+        let source = Box::new(FakeFsWatch::new(
+            WatchScript::new().failed(ABSENT),
+            StopToken::new(),
+        ));
+        let trigger = crate::watch::WatchTrigger::new(
+            source,
+            crate::watch::WatchFilter::new(
+                vec![],
+                vec!["**/*.md".to_string()],
+                vec![],
+                vec!["/srv/données/docs"],
+            ),
+            Duration::from_millis(5),
+            Arc::new(FakeClock::new(Vec::new())),
+            base(),
+        );
+        let svc = SupervisedService {
+            name: "docs".to_string(),
+            autostart: true,
+            stop_on_error: false,
+            trigger: Arc::new(trigger),
+            runner: Arc::clone(&runner) as Arc<dyn StepsRunner + Send + Sync>,
+            clock: Arc::new(FakeClock::new(Vec::new())),
+            init: Vec::new(),
+            cleanup: Vec::new(),
+            lifecycle_base: base(),
+            host_requirements: Vec::new(),
+            sink: Arc::clone(&sink) as Arc<dyn LogSink>,
+            trace: SupervisedService::noop_trace(),
+            queue: None,
+        };
+        let supervisor = Supervisor::new(vec![svc]).with_reporter(reporter);
+        let signals: Arc<dyn SignalSource + Send + Sync> = Arc::new(ScriptedSignals::new(1));
+        let groups = MockProcessGroups::new();
+
+        assert_eq!(
+            supervisor.run(signals, &groups, &|_: &str| {}),
+            Shutdown::Graceful
+        );
+
+        // The `[service]` prefix the raw arm-time diagnostic never had, once.
+        assert_eq!(
+            sink.texts(),
+            vec![format!(
+                "[docs] trigger failed, stopping this service: {ABSENT}\n"
+            )],
+        );
+        assert_eq!(
+            count_of(&events, &format!("crashed:docs:{ABSENT}")),
+            1,
+            "the crashed alarm fires once, carrying the configured path: {:?}",
+            *events.lock().unwrap()
+        );
+        assert_eq!(runner.runs(), 0, "a watch that never armed cannot fire");
     }
 
     #[test]

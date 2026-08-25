@@ -13,6 +13,12 @@
 //!   The quiet timer is the existing monotonic [`Clock`] —
 //!   never the `WallClock` — so determinism and stop-responsiveness carry over.
 //!
+//! A source that cannot **start** ([`WatchOutcome::Failed`] — an absent or
+//! unwatchable root at arm) ends the drive with [`DriveOutcome::Faulted`], so the
+//! supervisor parks the service `Crashed` with the reason. The `Trigger::drive`
+//! contract requires it: draining instead would leave the service looking armed and
+//! healthy while it can never fire.
+//!
 //! **No real filesystem is needed to test any of this.** A fake `FsWatch` emitting
 //! scripted [`PathEvent`]s plus a `FakeClock` driving
 //! the debounce wait exercise the whole filter + debounce + single-slot path,
@@ -77,6 +83,10 @@ pub struct WatchFilter {
     /// of these roots that is a prefix of it, so a `*.md` pattern means "top-level
     /// under the watched root" regardless of the absolute prefix the adapter
     /// reports. These are the resolved `paths` entries the adapter itself watches.
+    ///
+    /// A root may name a **file**, in which case the event path *is* the root and
+    /// stripping leaves nothing; that event anchors on the root's own file name
+    /// instead, so `paths "docs" "README.md"` + `glob "**/*.md"` matches both halves.
     roots: Vec<std::path::PathBuf>,
 }
 
@@ -132,18 +142,33 @@ impl WatchFilter {
     /// the **longest** one that is a prefix of `path` is stripped, so an event under
     /// a nested watched root (`/a/b` alongside `/a`) anchors at `/a/b`. A path
     /// outside every watched root is matched by its own string form unchanged.
+    ///
+    /// An event **on** a watched root strips to the empty path, which matches no
+    /// pattern — the shape a root naming a *file* produces for every event about it.
+    /// Such an event anchors on the root's own `file_name()` instead (and on the
+    /// root's whole string form where it has none — `/`, or a root ending in `..`),
+    /// so a file root reads exactly as that file would under its directory root.
     fn relative(&self, path: &std::path::Path) -> String {
         self.roots
             .iter()
             .filter_map(|r| {
                 path.strip_prefix(r)
                     .ok()
-                    .map(|rel| (r.as_os_str().len(), rel))
+                    .map(|rel| (r.as_os_str().len(), r, rel))
             })
-            .max_by_key(|(len, _)| *len)
+            .max_by_key(|(len, _, _)| *len)
             .map_or_else(
                 || path.to_string_lossy().into_owned(),
-                |(_, rel)| rel.to_string_lossy().into_owned(),
+                |(_, root, rel)| {
+                    if rel.as_os_str().is_empty() {
+                        root.file_name()
+                            .unwrap_or_else(|| root.as_os_str())
+                            .to_string_lossy()
+                            .into_owned()
+                    } else {
+                        rel.to_string_lossy().into_owned()
+                    }
+                },
             )
     }
 }
@@ -196,7 +221,13 @@ impl WatchTrigger {
     /// events is filtered; a matching event opens (or re-arms) the debounce window;
     /// the service fires once the window is quiet, coalescing further mid-run events
     /// into the single [`FireSlot`].
-    fn run(&self, runner: &(dyn StepsRunner + Sync), stop: &StopToken) {
+    ///
+    /// Returns [`DriveOutcome::Drained`] for every ordinary end, and
+    /// [`DriveOutcome::Faulted`] when the source reports it could not start
+    /// ([`WatchOutcome::Failed`]) — an unwatchable root is not something this loop can
+    /// recover from, so the supervisor parks the service `Crashed` with the reason
+    /// rather than leaving it armed and idle.
+    fn run(&self, runner: &(dyn StepsRunner + Sync), stop: &StopToken) -> DriveOutcome {
         let mut slot = FireSlot::new();
         // `armed` is true while a debounce window is open: a matching event has
         // arrived and we are waiting for quiet.
@@ -205,7 +236,7 @@ impl WatchTrigger {
             if stop.is_stopped() {
                 // A real stop drains a still-pending force-fire — a shutdown is not a fire.
                 self.gate.take();
-                return;
+                return DriveOutcome::Drained;
             }
             // An operator `[t]` force-fire (set between beats, in the UI-gate race, or
             // while a debounce window was open) runs once at the top of the beat and does
@@ -220,7 +251,7 @@ impl WatchTrigger {
                     // A real stop (propagated into the debounce child) drains the
                     // loop — a shutdown is not a quiet-window fire.
                     self.gate.take();
-                    return;
+                    return DriveOutcome::Drained;
                 }
                 match outcome {
                     // More events arrived before the window went quiet. A matching
@@ -234,6 +265,13 @@ impl WatchTrigger {
                         if slot.take() {
                             let _ = runner.run_once(&self.base.clone().with_stop(stop.clone()));
                         }
+                    }
+                    // The source died mid-window: end the drive with the fault, and
+                    // do NOT treat the open window as quiet (a watcher that stopped
+                    // watching is not evidence the tree settled).
+                    WatchOutcome::Failed(reason) => {
+                        self.gate.take();
+                        return DriveOutcome::Faulted(reason);
                     }
                 }
             } else {
@@ -259,8 +297,14 @@ impl WatchTrigger {
                         let forced = wake.is_stopped() && !stop.is_stopped();
                         if !forced {
                             self.gate.take();
-                            return;
+                            return DriveOutcome::Drained;
                         }
+                    }
+                    // The source could not arm at all (an absent root, §9): fault the
+                    // service rather than looping on a source that will never speak.
+                    WatchOutcome::Failed(reason) => {
+                        self.gate.take();
+                        return DriveOutcome::Faulted(reason);
                     }
                 }
             }
@@ -338,8 +382,7 @@ impl crate::trigger::Trigger for WatchTrigger {
         // thread (which needs a `Send` clock), so the supervisor's `&dyn Clock` is
         // unused here. They are the same real `SystemClock` in production; tests wire
         // a deterministic `FakeClock` into the trigger directly.
-        self.run(runner, stop);
-        DriveOutcome::Drained
+        self.run(runner, stop)
     }
 
     fn fire(&self) {
@@ -486,6 +529,76 @@ mod tests {
         // nested one (which would need `/a/b` to be the anchor).
         assert!(f.passes(&ev("/a/x", EventKind::Modify)));
         assert!(!f.passes(&ev("/a/c/x", EventKind::Modify)));
+    }
+
+    /// A watched root may name a **file**, and every event about it *is* that root —
+    /// stripping leaves the empty string, which matches no pattern. Such an event
+    /// anchors on the root's own file name instead, which is what makes
+    /// `paths "docs" "README.md"` + `glob "**/*.md"` fire on the README half.
+    ///
+    /// The roots are the shipped flagship pair, under a unicode work dir: the two
+    /// entries have different shapes (a directory and a file) and a shared prefix.
+    #[test]
+    fn an_event_on_a_watched_root_anchors_on_that_roots_file_name() {
+        let dir = "/srv/données/docs";
+        let readme = "/srv/données/README.md";
+        let f = WatchFilter::new(
+            vec![],
+            vec!["**/*.md".to_string()],
+            vec![],
+            vec![dir, readme],
+        );
+        assert_eq!(f.relative(std::path::Path::new(readme)), "README.md");
+        assert!(
+            f.passes(&ev(readme, EventKind::Modify)),
+            "the file half of `paths \"docs\" \"README.md\"` must fire"
+        );
+        // The directory half is unaffected, at any depth.
+        assert!(f.passes(&ev("/srv/données/docs/guide.md", EventKind::Modify)));
+        assert!(f.passes(&ev("/srv/données/docs/sv/djup/älg.md", EventKind::Create)));
+        // An event on the *directory* root now anchors on its own name too, which a
+        // `**/*.md` glob rightly rejects (a directory called `docs` is not markdown).
+        assert!(!f.passes(&ev(dir, EventKind::Modify)));
+    }
+
+    /// **Parity**: a file root and its directory root fold the same event to the same
+    /// anchor. Adding `README.md` beside `docs`' parent must not change what a change
+    /// to `README.md` matches against — otherwise a config would mean two things
+    /// depending on which entry the longest-prefix rule happened to pick.
+    #[test]
+    fn a_file_root_anchors_an_event_exactly_as_its_directory_root_would() {
+        let work = "/srv/données";
+        let readme = "/srv/données/README.md";
+        let globs = vec!["**/*.md".to_string()];
+        let by_dir = WatchFilter::new(vec![], globs.clone(), vec![], vec![work]);
+        let by_file = WatchFilter::new(vec![], globs.clone(), vec![], vec![work, readme]);
+        for path in [readme, "/srv/données/CHANGELOG.md"] {
+            let p = std::path::Path::new(path);
+            assert_eq!(
+                by_dir.relative(p),
+                by_file.relative(p),
+                "naming {path} as its own root must not change its anchor"
+            );
+        }
+        // ...and the same holds through the public surface the anchor feeds.
+        assert_eq!(
+            by_dir.passes(&ev(readme, EventKind::Modify)),
+            by_file.passes(&ev(readme, EventKind::Modify))
+        );
+    }
+
+    /// A root with no `file_name()` — the filesystem origin, or one ending in `..` —
+    /// falls back to the root's own string form rather than the empty anchor.
+    #[test]
+    fn a_root_with_no_file_name_anchors_on_its_own_string() {
+        let f = WatchFilter::new(vec![], vec![], vec![], vec!["/", "/srv/données/.."]);
+        assert_eq!(f.relative(std::path::Path::new("/")), "/");
+        assert_eq!(
+            f.relative(std::path::Path::new("/srv/données/..")),
+            "/srv/données/.."
+        );
+        // A path *under* the origin root still strips normally.
+        assert_eq!(f.relative(std::path::Path::new("/etc/hosts")), "etc/hosts");
     }
 
     // --- WatchTrigger drive (filter + debounce + single-slot) --------------
@@ -656,6 +769,45 @@ mod tests {
             1,
             "an idle-blocked watch wakes on `[t]` and runs once"
         );
+    }
+
+    /// A source that cannot **start** faults the service rather than draining it: the
+    /// `Trigger::drive` contract's whole point ("must **not** simply return `Drained`:
+    /// that leaves the service looking healthy while it does nothing"). The reason is
+    /// carried through verbatim, so the supervisor's fault line names the real path.
+    #[test]
+    fn a_source_that_cannot_arm_faults_the_drive() {
+        const REASON: &str =
+            "cannot watch `/srv/données/docs`: No such file or directory (os error 2)";
+        let (trigger, runner, stop) = trigger_with(
+            WatchScript::new().failed(REASON),
+            filter(vec![], &["**/*.md"], &[]),
+            [],
+        );
+        assert_eq!(
+            trigger.drive(&runner, &FakeClock::new([]), &stop),
+            DriveOutcome::Faulted(REASON.to_string())
+        );
+        assert_eq!(runner.runs(), 0, "a source that never armed cannot fire");
+    }
+
+    /// The same fault from an **armed** window: a watcher that dies mid-debounce must
+    /// not be mistaken for the window going quiet (which would fire a service whose
+    /// watch is gone). It ends the drive as a fault, with no run.
+    #[test]
+    fn a_source_that_dies_mid_window_faults_without_firing() {
+        const REASON: &str =
+            "cannot watch `/srv/données/README.md`: Permission denied (os error 13)";
+        let script = WatchScript::new()
+            .events(vec![ev("/work/a.md", EventKind::Modify)]) // arm the window
+            .failed(REASON); // ...and the source dies inside it
+        let (trigger, runner, stop) =
+            trigger_with(script, filter(vec![], &["**/*.md"], &[]), [Tick::UntilStop]);
+        assert_eq!(
+            trigger.drive(&runner, &FakeClock::new([]), &stop),
+            DriveOutcome::Faulted(REASON.to_string())
+        );
+        assert_eq!(runner.runs(), 0, "a dead watcher is not a quiet window");
     }
 
     #[test]

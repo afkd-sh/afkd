@@ -10,6 +10,28 @@
 //! and recursion are fixed at construction; the engine only asks "what changed
 //! next?" and this answers.
 //!
+//! ## A root naming a file is watched through its directory
+//!
+//! An inotify watch on a *file* is a watch on that **inode**: the first atomic save
+//! (write a temp, rename it over the target) unlinks it and the watch is dropped for
+//! good — the service goes quiet with no diagnostic. So [`plan_watches`] classifies
+//! each configured root at arm time: a **directory** is watched recursively as today,
+//! and anything else (a regular file, a symlink) is watched through its **parent**
+//! directory, non-recursively, so a rename-over survives. A symlink root watches the
+//! **link**, not its target — name the target if that is what you mean.
+//!
+//! A file root inside a directory root that is *already* watched adds **no** watch:
+//! `notify` re-inserts a re-watched path with the new recursion flag, so a
+//! non-recursive watch over an already-recursive root would silently downgrade it and
+//! new sub-directories would stop being picked up.
+//!
+//! **Watch scope is not filtering.** A parent-directory watch necessarily sees the
+//! file root's *siblings*, which nothing asked for, so the forwarding callback drops
+//! any event that is neither under a configured directory root nor equal to a
+//! configured file root. That is the shape of the watch, not policy: no
+//! `events`/`glob`/`ignore` is applied here, so ADR-0016 §6 stands. Dropping before
+//! the channel also keeps `next_events`'s "a returned batch is never empty" invariant.
+//!
 //! The chosen library is **notify**: a maintained, cross-platform watcher
 //! (inotify/kqueue/FSEvents/ReadDirectoryChanges) behind one API. It is named
 //! nowhere else — `engine`/`config` carry the paths and event kinds as OS-free data.
@@ -43,7 +65,6 @@ use notify::event::{ModifyKind, RenameMode};
 use notify::{Config, Event, EventKind as NotifyKind, RecommendedWatcher, RecursiveMode, Watcher};
 
 use afkd_engine::fswatch::{EventKind, FsWatch, PathEvent, WatchOutcome};
-use afkd_engine::log::{stdio_sink, LogSink, LogStream};
 use afkd_engine::sync::{lock, StopToken, STOP_POLL};
 
 /// A real [`FsWatch`] over the maintained `notify` crate: watches a fixed set of
@@ -62,25 +83,168 @@ pub struct SystemFsWatch {
 }
 
 impl SystemFsWatch {
-    /// Watch `roots` recursively, yielding raw coarse [`PathEvent`]s. Each root is
-    /// added to one shared watcher; a root that cannot be watched (absent, or a
-    /// permission fault) is reported as an error so the arm-time wiring can refuse a
-    /// watch over a non-existent tree (ADR-0016 §9). Recursion is fixed here — depth
-    /// is expressed by the engine's `glob`, never a `recursive` knob.
+    /// Watch `roots`, yielding raw coarse [`PathEvent`]s for them. A directory root is
+    /// watched recursively; a root naming a file is watched through its parent (see
+    /// the module doc), and the callback keeps only the events the configured roots
+    /// asked for. A root that cannot be watched (absent, or a permission fault) is
+    /// reported as an error **naming that configured root** — never a parent — so the
+    /// arm-time wiring can refuse a watch over a non-existent tree (ADR-0016 §9).
+    /// Recursion is fixed here — depth is expressed by the engine's `glob`, never a
+    /// `recursive` knob.
     pub fn new(roots: &[PathBuf]) -> Result<Self, FsWatchError> {
+        // Plan first: the callback below needs the resulting scope, and the plan is
+        // what makes "a file root inside a watched directory adds no watch" a fact
+        // rather than an accident of loop order.
+        let plan = plan_watches(roots)?;
         let (tx, rx) = std::sync::mpsc::channel();
-        let mut watcher = RecommendedWatcher::new(forward_to(tx), Config::default())
+        let mut watcher = RecommendedWatcher::new(forward_to(tx, plan.scope), Config::default())
             .map_err(|e| FsWatchError::new(Path::new(""), e.to_string()))?;
-        for root in roots {
+        for planned in &plan.watches {
             watcher
-                .watch(root, RecursiveMode::Recursive)
-                .map_err(|e| FsWatchError::new(root, e.to_string()))?;
+                .watch(&planned.target, planned.mode)
+                .map_err(|e| FsWatchError::new(&planned.root, e.to_string()))?;
         }
         Ok(Self {
             _watcher: watcher,
             rx: Mutex::new(rx),
         })
     }
+}
+
+/// One OS watch the arm-time plan decided to place: watch `target` with `mode`, on
+/// behalf of the configured `root` (the two differ for a file root, whose parent is
+/// watched — an error is still attributed to `root`).
+#[derive(Debug, PartialEq, Eq)]
+struct PlannedWatch {
+    /// The path handed to the watcher, in [`observed_form`].
+    target: PathBuf,
+    /// Recursive for a directory root, non-recursive for a file root's parent.
+    mode: RecursiveMode,
+    /// The configured root this watch exists for, **as written**, for error attribution.
+    root: PathBuf,
+}
+
+/// Which events the configured roots actually asked for, by root class: an event is
+/// delivered iff it is under some `dirs` entry or **is** some `files` entry. Every
+/// entry is in [`observed_form`], the form the watcher's events carry.
+///
+/// This is watch scope (a parent-directory watch sees more than was configured), never
+/// `events`/`glob`/`ignore` policy — that stays in the engine (ADR-0016 §6).
+#[derive(Debug, Default, PartialEq, Eq)]
+struct WatchScope {
+    /// Roots that are directories: everything beneath them is in scope.
+    dirs: Vec<PathBuf>,
+    /// Roots that name a file: only that exact path is in scope.
+    files: Vec<PathBuf>,
+}
+
+impl WatchScope {
+    /// Whether an observed `path` is one the configured roots asked for.
+    fn admits(&self, path: &Path) -> bool {
+        self.dirs.iter().any(|d| path.starts_with(d)) || self.files.iter().any(|f| path == f)
+    }
+}
+
+/// The arm-time watch plan: the OS watches to place, and the scope to filter their
+/// events down to.
+#[derive(Debug, PartialEq, Eq)]
+struct WatchPlan {
+    watches: Vec<PlannedWatch>,
+    scope: WatchScope,
+}
+
+/// The form `notify` reports a root's events in: an absolute path as written, a
+/// relative one joined onto `cwd` — literally what the watcher does with the path it
+/// is handed. Interior `.` components are dropped, so two spellings of one directory
+/// compare (and dedupe) equal, exactly as `Path::starts_with` already treats them.
+///
+/// Nothing is **canonicalised**: a symlink stays the link and `..` is left alone.
+/// Canonicalising here would resolve a root to somewhere the engine's `WatchFilter` —
+/// which anchors its globs on the uncanonicalised roots the factory built — could no
+/// longer strip.
+fn observed_form(cwd: &Path, root: &Path) -> PathBuf {
+    let joined = if root.is_absolute() {
+        root.to_path_buf()
+    } else {
+        cwd.join(root)
+    };
+    joined.components().collect()
+}
+
+/// A configured root paired with the form the watcher will report its events in.
+struct ClassifiedRoot<'a> {
+    /// The `paths` entry **as written** — what a watch error names.
+    entry: &'a Path,
+    /// Its [`observed_form`] — what the plan and the scope reason about.
+    observed: PathBuf,
+}
+
+/// Classify each configured root and decide the OS watches to place (see the module
+/// doc). Runs **before** the watcher is built, since its callback needs the scope.
+///
+/// A root that cannot be stat'd (absent, unreadable) is the arm-time absent-root
+/// refusal (ADR-0016 §9), reported against that configured root. Directory roots are
+/// classified first so a file root inside one is recognised whatever the `paths` order,
+/// and parent watches are deduped, so two file roots in one directory add one watch.
+fn plan_watches(roots: &[PathBuf]) -> Result<WatchPlan, FsWatchError> {
+    // Read the current directory once: every root is compared against the events in
+    // the watcher's own cwd-joined form, and a cwd that cannot be read is a
+    // watcher-setup failure, not a fault of any one root.
+    let cwd =
+        std::env::current_dir().map_err(|e| FsWatchError::new(Path::new(""), e.to_string()))?;
+
+    let mut scope = WatchScope::default();
+    // Split by class in one pass, so a file root inside a directory root is recognised
+    // below whatever order the two were written in.
+    let mut dirs: Vec<ClassifiedRoot> = Vec::new();
+    let mut files: Vec<ClassifiedRoot> = Vec::new();
+    for root in roots {
+        let meta =
+            std::fs::symlink_metadata(root).map_err(|e| FsWatchError::new(root, e.to_string()))?;
+        let observed = observed_form(&cwd, root);
+        let classified = ClassifiedRoot {
+            entry: root,
+            observed: observed.clone(),
+        };
+        if meta.is_dir() {
+            scope.dirs.push(observed);
+            dirs.push(classified);
+        } else {
+            scope.files.push(observed);
+            files.push(classified);
+        }
+    }
+
+    let mut watches: Vec<PlannedWatch> = dirs
+        .into_iter()
+        .map(|dir| PlannedWatch {
+            target: dir.observed,
+            mode: RecursiveMode::Recursive,
+            root: dir.entry.to_path_buf(),
+        })
+        .collect();
+    for file in files {
+        // A recursive watch above it already delivers this file's events; adding a
+        // non-recursive watch on the parent would re-insert that path with the
+        // non-recursive flag and stop new sub-directories being picked up.
+        if scope.dirs.iter().any(|dir| file.observed.starts_with(dir)) {
+            continue;
+        }
+        // The observed form is absolute, so only the origin itself has no parent — and
+        // the origin is a directory, so it never reaches here.
+        let Some(parent) = file.observed.parent().map(Path::to_path_buf) else {
+            continue;
+        };
+        if watches.iter().any(|w| w.target == parent) {
+            continue;
+        }
+        watches.push(PlannedWatch {
+            target: parent,
+            mode: RecursiveMode::NonRecursive,
+            root: file.entry.to_path_buf(),
+        });
+    }
+    Ok(WatchPlan { watches, scope })
 }
 
 /// A [`FsWatch`] that defers building its [`SystemFsWatch`] until the first
@@ -94,87 +258,55 @@ impl SystemFsWatch {
 /// config whose roots are simply absent on the validating host). Deferring the real
 /// watcher's construction to arm time — reached only by `run`, never by `validate`
 /// — puts the check exactly where it belongs: a service whose root is absent at arm
-/// reports the fault once and drains (no fire), while validate stays FS-free.
+/// fails its own arm (no fire), while validate stays FS-free.
 ///
-/// Note: the **lazy/arm-time placement** of the absent-root check
-/// (and reporting it via `eprintln!` at arm, matching the supervisor's
-/// init/cleanup-failure reporting) is a design choice for the open question in
-/// ADR-0016 §9 ("missing `watch` root: load-time error vs arm-time"). It is lean —
-/// no new public error path through `drive`, which returns `()`.
+/// Note: the **lazy/arm-time placement** of the absent-root check is a
+/// design choice for the open question in ADR-0016 §9 ("missing `watch` root:
+/// load-time error vs arm-time"). The placement stands; what the failure *does*
+/// changed: it is a [`WatchOutcome::Failed`], so the trigger faults and the
+/// supervisor parks the service `Crashed` with the reason, instead of draining behind
+/// one line while the service looks armed and healthy forever.
 pub struct LazyFsWatch {
     /// The roots to watch, captured at construction (FS-free).
     roots: Vec<PathBuf>,
-    /// The built source, made on first `next_events`. `None` = not yet built;
-    /// `Some(Some)` = watching; `Some(None)` = the arm-time build failed (drain).
-    /// Held as an `Arc` so a clone is taken out from under the lock before the
-    /// (blocking) read, keeping the build mutex free during the wait.
-    inner: Mutex<Option<Option<std::sync::Arc<SystemFsWatch>>>>,
-    /// Where the arm-time "cannot arm the file watcher" diagnostic goes (ADR-0027).
-    /// This fires at run time on a worker thread, inside the supervisor's drive loop —
-    /// which in interactive mode runs inside `ratatui`'s alternate screen, so a raw
-    /// `eprintln!` here would corrupt the frame. Routing it through the per-service
-    /// [`LogSink`] sends it to that service's scrollback under a capturing sink; the
-    /// default [`StdioSink`](afkd_engine::log::StdioSink) writes it to the console
-    /// byte-for-byte (the old `eprintln!` line + trailing newline) under headless `run`.
-    sink: Arc<dyn LogSink>,
+    /// The built source, made on first `next_events`; `None` until then. A failed
+    /// build is **not** cached — the failure ends the drive, so a `[r]` restart
+    /// re-arms and retries rather than replaying a stale verdict. Held as an `Arc` so
+    /// a clone is taken out from under the lock before the (blocking) read, keeping
+    /// the build mutex free during the wait.
+    inner: Mutex<Option<Arc<SystemFsWatch>>>,
 }
 
 impl LazyFsWatch {
-    /// A lazy watcher over `roots` whose arm-time diagnostic prints to the console via
-    /// the default [`StdioSink`](afkd_engine::log::StdioSink); the OS watch is built
-    /// on the first `next_events` (arm time), not now (so config `validate` stays
-    /// FS-free). Used by headless callers and tests that do not capture output.
+    /// A lazy watcher over `roots`: the OS watch is built on the first `next_events`
+    /// (arm time), not now, so config `validate` stays FS-free.
     pub fn new(roots: Vec<PathBuf>) -> Self {
-        Self::with_sink(roots, stdio_sink())
-    }
-
-    /// A lazy watcher over `roots` routing its arm-time diagnostic through `sink`
-    /// (ADR-0027): the interactive front-end passes a capturing sink so the
-    /// "cannot arm" line lands in the service's scrollback rather than the alternate
-    /// screen; headless `run` passes the default console sink.
-    pub fn with_sink(roots: Vec<PathBuf>, sink: Arc<dyn LogSink>) -> Self {
         Self {
             roots,
             inner: Mutex::new(None),
-            sink,
         }
     }
 
-    /// Build (once) and return the source clone, or `None` if the arm-time build
-    /// failed (an absent root, §9 — reported once through the sink). Takes the build
-    /// lock only for the build/clone, never across the blocking read.
-    fn armed(&self) -> Option<std::sync::Arc<SystemFsWatch>> {
+    /// Build (once) and return the source clone, or the build failure. Takes the
+    /// build lock only for the build/clone, never across the blocking read.
+    fn armed(&self) -> Result<Arc<SystemFsWatch>, FsWatchError> {
         let mut held = lock(&self.inner);
-        if held.is_none() {
-            *held = Some(match SystemFsWatch::new(&self.roots) {
-                Ok(source) => Some(std::sync::Arc::new(source)),
-                Err(e) => {
-                    // Routed through the sink (ADR-0027): byte-for-byte the old
-                    // `eprintln!` under the default StdioSink, captured off the
-                    // alternate screen under an interactive sink. NEVER a raw
-                    // terminal write.
-                    self.sink.write_line(
-                        LogStream::Stderr,
-                        format!(
-                            "watch: cannot arm the file watcher, this service will not fire: {e}\n"
-                        )
-                        .as_bytes(),
-                    );
-                    None
-                }
-            });
+        if let Some(source) = held.as_ref() {
+            return Ok(Arc::clone(source));
         }
-        held.as_ref().and_then(|o| o.clone())
+        let source = Arc::new(SystemFsWatch::new(&self.roots)?);
+        *held = Some(Arc::clone(&source));
+        Ok(source)
     }
 }
 
 impl FsWatch for LazyFsWatch {
     fn next_events(&self, stop: &StopToken) -> WatchOutcome {
         // Build on the first call — the arm point, reached only by `run` (never by
-        // hermetic `validate`). A failed build drains every call with no fire.
+        // hermetic `validate`).
         match self.armed() {
-            Some(source) => source.next_events(stop),
-            None => WatchOutcome::Interrupted,
+            Ok(source) => source.next_events(stop),
+            Err(e) => WatchOutcome::Failed(e.to_string()),
         }
     }
 }
@@ -207,13 +339,24 @@ impl FsWatch for SystemFsWatch {
 }
 
 /// Build the `notify` event callback: translate each OK event into zero or more
-/// coarse [`PathEvent`]s and push them onto `tx`. A watcher-side error is dropped
-/// (the source is best-effort; a fatal watch failure surfaces as a disconnected
-/// channel, which `next_events` treats as a drain).
-fn forward_to(tx: Sender<PathEvent>) -> impl Fn(notify::Result<Event>) + Send + 'static {
+/// coarse [`PathEvent`]s, drop the ones outside `scope` (a file root's parent watch
+/// necessarily sees its siblings — watch scope, not policy), and push the rest onto
+/// `tx`. A watcher-side error is dropped (the source is best-effort; a fatal watch
+/// failure surfaces as a disconnected channel, which `next_events` treats as a drain).
+///
+/// Dropping **here**, before the channel, is what keeps `next_events`'s "a returned
+/// batch is never empty" invariant: an all-out-of-scope burst sends nothing and the
+/// blocked reader simply keeps waiting.
+fn forward_to(
+    tx: Sender<PathEvent>,
+    scope: WatchScope,
+) -> impl Fn(notify::Result<Event>) + Send + 'static {
     move |res| {
         if let Ok(event) = res {
             for pe in coarsen(&event) {
+                if !scope.admits(&pe.path) {
+                    continue;
+                }
                 // A receiver gone (the source dropped) ends forwarding silently.
                 if tx.send(pe).is_err() {
                     return;
@@ -322,7 +465,6 @@ impl std::error::Error for FsWatchError {}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use afkd_engine::testutil::RecordingSink;
     use notify::event::{CreateKind, DataChange, RemoveKind};
 
     /// Build a `notify` event of `kind` over `paths` for the coarsen tests.
@@ -331,6 +473,15 @@ mod tests {
             kind,
             paths: paths.iter().map(PathBuf::from).collect(),
             attrs: Default::default(),
+        }
+    }
+
+    /// The scope the synthetic forwarding tests run under: one directory root `/w`,
+    /// which every `/w/…` event below is in scope for.
+    fn scope_w() -> WatchScope {
+        WatchScope {
+            dirs: vec![PathBuf::from("/w")],
+            files: Vec::new(),
         }
     }
 
@@ -402,7 +553,7 @@ mod tests {
     fn forward_pushes_coarse_events_onto_the_channel() {
         // The callback translates and forwards; a created path arrives as a Create.
         let (tx, rx) = std::sync::mpsc::channel();
-        let cb = forward_to(tx);
+        let cb = forward_to(tx, scope_w());
         cb(Ok(ev(NotifyKind::Create(CreateKind::File), &["/w/new"])));
         assert_eq!(
             rx.recv().unwrap(),
@@ -414,7 +565,7 @@ mod tests {
     fn forward_drops_a_watcher_error() {
         // An Err from the watcher yields no event (best-effort source).
         let (tx, rx) = std::sync::mpsc::channel();
-        let cb = forward_to(tx);
+        let cb = forward_to(tx, scope_w());
         cb(Err(notify::Error::generic("boom")));
         assert!(rx.try_recv().is_err());
     }
@@ -497,44 +648,263 @@ mod tests {
     }
 
     #[test]
-    fn lazy_watch_drains_when_a_root_is_absent() {
+    fn lazy_watch_fails_when_a_root_is_absent() {
         // The arm-time absent-root check (§9): a lazy watcher over a non-existent
-        // root builds on first `next_events`, fails, and drains every call — the
-        // service does not fire, but the supervisor is not crashed.
-        let lazy = LazyFsWatch::new(vec![PathBuf::from("/definitely/not/a/real/path/xyz123")]);
+        // root builds on first `next_events`, fails, and reports `Failed` with a
+        // reason naming the CONFIGURED root — the trigger turns that into a
+        // `Faulted` drive, so the service parks Crashed instead of looking healthy.
+        let missing = PathBuf::from("/definitely/not/a/real/path/xyz123");
+        let lazy = LazyFsWatch::new(vec![missing.clone()]);
         let stop = StopToken::new();
-        assert_eq!(lazy.next_events(&stop), WatchOutcome::Interrupted);
-        // A second call also drains (the failed build is cached, not retried).
-        assert_eq!(lazy.next_events(&stop), WatchOutcome::Interrupted);
+        let WatchOutcome::Failed(reason) = lazy.next_events(&stop) else {
+            unreachable!("an absent root must fail the source, not drain it")
+        };
+        assert!(
+            reason.contains(&missing.display().to_string()),
+            "the reason must name the configured root: {reason}"
+        );
+        assert!(reason.contains("cannot watch"), "{reason}");
     }
 
     #[test]
-    fn arm_failure_routes_through_the_sink_not_raw_stderr() {
-        // ADR-0027 CRITICAL invariant: the arm-time "cannot arm" diagnostic must route
-        // through the per-service LogSink (so in interactive mode it lands in the
-        // service's scrollback, never the alternate screen) — not a raw `eprintln!`.
-        // A capturing sink over an absent root proves the line reaches the sink.
-        let capture = RecordingSink::shared();
-        let lazy = LazyFsWatch::with_sink(
-            vec![PathBuf::from("/definitely/not/a/real/path/xyz123")],
-            Arc::clone(&capture) as Arc<dyn LogSink>,
-        );
+    fn a_failed_arm_is_not_cached_so_a_re_arm_retries() {
+        // The failure is NOT remembered — the drive ended on it, so the next arm
+        // (what a `[r]` restart drives) rebuilds. Over a root that does not exist yet:
+        // the first call fails; once the directory appears, the next call ARMS (the
+        // already-stopped token is the established arm-only idiom — `notify`'s
+        // `watch()` returns only once the OS watch is registered, so the write below
+        // cannot be missed), and a third call surfaces the event.
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("not-yet");
+        let lazy = LazyFsWatch::new(vec![root.clone()]);
         let stop = StopToken::new();
-        assert_eq!(lazy.next_events(&stop), WatchOutcome::Interrupted);
-        // Exactly one diagnostic, on stderr, naming the failure — and it ends in a
-        // newline (byte-for-byte the old `eprintln!`).
-        let lines = capture.texts();
-        assert_eq!(lines.len(), 1);
-        assert_eq!(capture.records()[0].stream, LogStream::Stderr);
         assert!(
-            lines[0].contains("cannot arm the file watcher"),
-            "{:?}",
-            lines[0]
+            matches!(lazy.next_events(&stop), WatchOutcome::Failed(_)),
+            "an absent root fails the first arm"
         );
-        assert!(lines[0].ends_with('\n'), "{:?}", lines[0]);
-        // A second call does NOT re-emit (the failed build is cached).
-        assert_eq!(lazy.next_events(&stop), WatchOutcome::Interrupted);
-        assert_eq!(capture.texts().len(), 1);
+
+        std::fs::create_dir(&root).unwrap();
+        let arm_only = StopToken::new();
+        arm_only.stop();
+        assert_eq!(
+            lazy.next_events(&arm_only),
+            WatchOutcome::Interrupted,
+            "the retry must ARM (a cached failure would report Failed again)"
+        );
+
+        std::fs::write(root.join("appeared.txt"), b"hi").unwrap();
+        let WatchOutcome::Events(batch) = lazy.next_events(&stop) else {
+            unreachable!("the re-armed watcher must surface the write")
+        };
+        assert!(
+            batch.iter().any(|e| e.path.ends_with("appeared.txt")),
+            "{batch:?}"
+        );
+        stop.stop();
+    }
+
+    #[test]
+    fn plan_watches_watches_a_directory_root_recursively() {
+        // A directory root is watched as itself, recursively — unchanged behaviour.
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let plan = plan_watches(std::slice::from_ref(&root)).unwrap();
+        assert_eq!(
+            plan.watches,
+            vec![PlannedWatch {
+                target: root.clone(),
+                mode: RecursiveMode::Recursive,
+                root: root.clone(),
+            }]
+        );
+        assert_eq!(plan.scope.dirs, vec![root]);
+        assert!(plan.scope.files.is_empty());
+    }
+
+    #[test]
+    fn plan_watches_watches_a_file_root_through_its_parent() {
+        // A root naming a file is watched through its containing directory,
+        // NON-recursively — the inode watch an editor's rename-over would kill is
+        // never placed — and the file itself is the only thing in scope for it.
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("afkd.conf");
+        std::fs::write(&file, b"# hi\n").unwrap();
+        let plan = plan_watches(std::slice::from_ref(&file)).unwrap();
+        assert_eq!(
+            plan.watches,
+            vec![PlannedWatch {
+                target: dir.path().to_path_buf(),
+                mode: RecursiveMode::NonRecursive,
+                root: file.clone(),
+            }]
+        );
+        assert!(plan.scope.dirs.is_empty());
+        assert_eq!(plan.scope.files, vec![file]);
+    }
+
+    #[test]
+    fn plan_watches_adds_no_second_watch_for_a_file_inside_a_watched_dir() {
+        // `paths "<dir>" "<dir>/…"` — the recursive watch already delivers the
+        // file's events, and re-watching any directory it covers non-recursively would
+        // DOWNGRADE that entry in `notify`, so new sub-directories under it would stop
+        // being picked up. Both depths: a direct child, and a NESTED file whose parent
+        // is a sub-directory the recursive walk already registered — the second is the
+        // one a bare parent-dedup would miss.
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let readme = root.join("README.md");
+        std::fs::write(&readme, b"# hi\n").unwrap();
+        let sub = root.join("djup 😀");
+        std::fs::create_dir(&sub).unwrap();
+        let nested = sub.join("älg.md");
+        std::fs::write(&nested, b"# nested\n").unwrap();
+
+        let only = vec![PlannedWatch {
+            target: root.clone(),
+            mode: RecursiveMode::Recursive,
+            root: root.clone(),
+        }];
+        // Order reversed on purpose: the file entries are listed FIRST, so the skip
+        // cannot depend on having already seen the directory in `paths` order.
+        for roots in [
+            vec![readme.clone(), root.clone()],
+            vec![nested.clone(), root.clone()],
+            vec![readme.clone(), nested.clone(), root.clone()],
+        ] {
+            let plan = plan_watches(&roots).unwrap();
+            assert_eq!(
+                plan.watches, only,
+                "a file inside a watched dir adds no second OS watch: {roots:?}"
+            );
+            assert_eq!(plan.scope.dirs, vec![root.clone()]);
+        }
+    }
+
+    #[test]
+    fn plan_watches_dedupes_two_file_roots_in_one_directory() {
+        // Two file roots sharing a parent add ONE parent watch, not two.
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a.txt");
+        let b = dir.path().join("bilaga — 😀.txt");
+        std::fs::write(&a, b"a").unwrap();
+        std::fs::write(&b, b"b").unwrap();
+        let plan = plan_watches(&[a.clone(), b.clone()]).unwrap();
+        assert_eq!(plan.watches.len(), 1, "{:?}", plan.watches);
+        assert_eq!(plan.watches[0].target, dir.path());
+        assert_eq!(plan.watches[0].mode, RecursiveMode::NonRecursive);
+        assert_eq!(plan.scope.files, vec![a, b]);
+    }
+
+    #[test]
+    fn plan_watches_errors_on_an_absent_root_naming_the_configured_path() {
+        // The absent-root refusal is unchanged (§9) and names the CONFIGURED entry —
+        // never the parent the adapter would have watched on its behalf.
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("gone.conf");
+        let Err(err) = plan_watches(std::slice::from_ref(&missing)) else {
+            unreachable!("an absent root must fail the plan")
+        };
+        assert_eq!(err.root, missing);
+    }
+
+    #[test]
+    fn plan_watches_treats_a_symlink_as_the_link_not_its_target() {
+        // A symlink entry watches the LINK (through its own parent), not the tree it
+        // points at: `symlink_metadata` does not follow it. Name the target if that
+        // is what you mean.
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("real");
+        std::fs::create_dir(&target).unwrap();
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let plan = plan_watches(std::slice::from_ref(&link)).unwrap();
+        assert_eq!(plan.scope.files, vec![link.clone()], "watched as the link");
+        assert!(plan.scope.dirs.is_empty(), "not followed to its directory");
+        assert_eq!(plan.watches[0].target, dir.path());
+        assert_eq!(plan.watches[0].mode, RecursiveMode::NonRecursive);
+    }
+
+    #[test]
+    fn a_relative_root_is_scoped_in_the_form_the_watcher_reports() {
+        // `notify` reports every event under the **cwd-joined** form of the path it was
+        // handed — `/cwd/./watched/file.txt` for a `./watched` root — so a scope holding
+        // the configured spelling would drop every event a relative `paths` entry earns.
+        // That is the shape `paths "watched"` takes with the default `.` service root.
+        let cwd = Path::new("/srv/données");
+        for spelling in ["./watched", "watched", "./watched/"] {
+            assert_eq!(
+                observed_form(cwd, Path::new(spelling)),
+                PathBuf::from("/srv/données/watched"),
+                "{spelling}"
+            );
+        }
+        // An absolute root is used as written; nothing is canonicalised, so `..` (and a
+        // symlink) survive — resolving them would break the engine's glob anchoring.
+        assert_eq!(
+            observed_form(cwd, Path::new("/annat/./ställe")),
+            PathBuf::from("/annat/ställe")
+        );
+        assert_eq!(
+            observed_form(cwd, Path::new("../syskon")),
+            PathBuf::from("/srv/données/../syskon")
+        );
+
+        let scope = WatchScope {
+            dirs: vec![observed_form(cwd, Path::new("./watched"))],
+            files: Vec::new(),
+        };
+        assert!(
+            scope.admits(Path::new("/srv/données/./watched/file.txt")),
+            "the watcher's own event form must be admitted"
+        );
+    }
+
+    #[test]
+    fn a_scope_admits_only_the_configured_roots() {
+        // The scoping rule the parent-directory watch needs: everything under a
+        // directory root, but only the EXACT path of a file root — a sibling in that
+        // same directory was never asked for.
+        let scope = WatchScope {
+            dirs: vec![PathBuf::from("/w/docs")],
+            files: vec![PathBuf::from("/w/README.md")],
+        };
+        assert!(scope.admits(Path::new("/w/docs/deep/a.md")));
+        assert!(scope.admits(Path::new("/w/docs")));
+        assert!(scope.admits(Path::new("/w/README.md")));
+        assert!(!scope.admits(Path::new("/w/CHANGELOG.md")), "a sibling");
+        assert!(
+            !scope.admits(Path::new("/w/README.md.tmp")),
+            "the save temp"
+        );
+        assert!(!scope.admits(Path::new("/elsewhere/a.md")));
+    }
+
+    #[test]
+    fn forward_drops_an_event_outside_the_scope() {
+        // The sibling a file root's parent watch necessarily sees is dropped BEFORE
+        // the channel, so the reader's "a returned batch is never empty" invariant
+        // holds: an all-out-of-scope burst sends nothing at all.
+        let (tx, rx) = std::sync::mpsc::channel();
+        let cb = forward_to(
+            tx,
+            WatchScope {
+                dirs: Vec::new(),
+                files: vec![PathBuf::from("/w/a.txt")],
+            },
+        );
+        cb(Ok(ev(
+            NotifyKind::Modify(ModifyKind::Data(DataChange::Content)),
+            &["/w/b.txt"],
+        )));
+        assert!(rx.try_recv().is_err(), "a sibling never reaches the engine");
+        cb(Ok(ev(
+            NotifyKind::Modify(ModifyKind::Data(DataChange::Content)),
+            &["/w/a.txt"],
+        )));
+        assert_eq!(
+            rx.recv().unwrap(),
+            PathEvent::new("/w/a.txt", EventKind::Modify)
+        );
     }
 
     #[test]
@@ -568,6 +938,7 @@ mod tests {
                     }
                 }
                 WatchOutcome::Interrupted => break,
+                WatchOutcome::Failed(reason) => unreachable!("a real dir arms: {reason}"),
             }
         }
         stop.stop();
@@ -592,7 +963,7 @@ mod tests {
         // returns early without panicking (the source was dropped mid-burst).
         let (tx, rx) = std::sync::mpsc::channel();
         drop(rx);
-        let cb = forward_to(tx);
+        let cb = forward_to(tx, scope_w());
         cb(Ok(ev(
             NotifyKind::Modify(ModifyKind::Name(RenameMode::Both)),
             &["/w/.tmp", "/w/save.txt"],
