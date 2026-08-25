@@ -842,7 +842,7 @@ service reports {
   trigger daily {
     at       "09:00" "17:30"
     days     mon tue wed thu fri
-    timezone "Europe/Amsterdam"
+    timezone "Africa/Nairobi"
   }
   run { run_cmd "./digest.sh" }
 }
@@ -1660,7 +1660,7 @@ service backup {
   env { BACKUP_DEST "/srv/backups" }
   trigger daily {
     at       "03:30"
-    timezone "Europe/Amsterdam"
+    timezone "America/Vancouver"
   }
   run {
     create_dir "/srv/backups/daily" { create_parents true }

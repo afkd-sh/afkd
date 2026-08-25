@@ -131,13 +131,13 @@ mod tests {
 
     #[test]
     fn projects_an_instant_into_a_named_zone() {
-        // 2026-06-24T12:00:00Z is 14:00 in Amsterdam (CEST, +02:00) on a Wednesday.
-        let zone = TimeZone::get("Europe/Amsterdam").expect("zone in the bundled db");
+        // 2026-06-24T12:00:00Z is 08:00 in New York (EDT, -04:00) on a Wednesday.
+        let zone = TimeZone::get("America/New_York").expect("zone in the tz database");
         let civil = civil_at(ts("2026-06-24T12:00:00Z"), &zone);
         assert_eq!(civil.year, 2026);
         assert_eq!(civil.month, 6);
         assert_eq!(civil.day, 24);
-        assert_eq!(civil.hour, 14); // +02:00 summer offset
+        assert_eq!(civil.hour, 8); // -04:00 summer offset
         assert_eq!(civil.minute, 0);
         assert_eq!(civil.second, 0);
         assert_eq!(civil.weekday, Weekday::Wed);
@@ -154,10 +154,10 @@ mod tests {
 
     #[test]
     fn winter_offset_differs_from_summer_for_the_same_zone() {
-        // In January Amsterdam is CET (+01:00), so 12:00Z is 13:00 local.
-        let zone = TimeZone::get("Europe/Amsterdam").expect("zone");
+        // In January New York is EST (-05:00), so 12:00Z is 07:00 local.
+        let zone = TimeZone::get("America/New_York").expect("zone");
         let civil = civil_at(ts("2026-01-15T12:00:00Z"), &zone);
-        assert_eq!(civil.hour, 13);
+        assert_eq!(civil.hour, 7);
     }
 
     #[test]

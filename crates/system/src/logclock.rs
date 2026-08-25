@@ -79,13 +79,13 @@ mod tests {
     /// truncated from the sub-second part — proved against a fixed instant.
     #[test]
     fn projects_local_time_to_the_millisecond() {
-        // 2026-06-24T12:00:00.123456789Z is 14:00:00.123 in Amsterdam (CEST, +02:00).
-        let zone = TimeZone::get("Europe/Amsterdam").expect("zone in the bundled db");
+        // 2026-06-24T12:00:00.123456789Z is 08:00:00.123 in New York (EDT, -04:00).
+        let zone = TimeZone::get("America/New_York").expect("zone in the tz database");
         let t = parts_at(ts("2026-06-24T12:00:00.123456789Z"), &zone);
         assert_eq!(t.year, 2026);
         assert_eq!(t.month, 6);
         assert_eq!(t.day, 24);
-        assert_eq!(t.hour, 14); // +02:00 summer offset (local time)
+        assert_eq!(t.hour, 8); // -04:00 summer offset (local time)
         assert_eq!(t.minute, 0);
         assert_eq!(t.second, 0);
         assert_eq!(t.millis, 123); // 123_456_789ns truncated to whole ms

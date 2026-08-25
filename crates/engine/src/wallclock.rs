@@ -101,7 +101,7 @@ impl Weekday {
 /// draws. The engine never names a tz library; it only asks "what civil time is it
 /// in zone `tz`?" and the adapter answers.
 pub trait WallClock {
-    /// The current civil date-time in IANA zone `tz` (e.g. `"Europe/Amsterdam"`).
+    /// The current civil date-time in IANA zone `tz` (e.g. `"Asia/Tokyo"`).
     /// An empty or unknown zone name is the adapter's concern to resolve (it
     /// falls back to the system-local zone).
     fn civil_now(&self, tz: &str) -> CivilTime;

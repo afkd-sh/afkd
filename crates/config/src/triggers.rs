@@ -1042,12 +1042,12 @@ mod tests {
         let cfg = daily_config(&tree(vec![
             list("at", &["09:00", "13:30", "17:00"]),
             list("days", &["mon", "tue", "wed", "thu", "fri"]),
-            scalar("timezone", "Europe/Amsterdam"),
+            scalar("timezone", "Asia/Tokyo"),
         ]))
         .expect("valid daily");
         assert_eq!(cfg.at, vec![540, 810, 1020]);
         assert_eq!(cfg.days, vec![0, 1, 2, 3, 4]);
-        assert_eq!(cfg.timezone, "Europe/Amsterdam");
+        assert_eq!(cfg.timezone, "Asia/Tokyo");
     }
 
     #[test]
@@ -1108,13 +1108,13 @@ mod tests {
         let cfg = monthly_config(&tree(vec![
             list("day", &["1", "15", "last"]),
             list("at", &["09:00", "17:00"]),
-            scalar("timezone", "Europe/Amsterdam"),
+            scalar("timezone", "Asia/Kolkata"),
         ]))
         .expect("valid monthly");
         assert_eq!(cfg.days, vec![1, 15]);
         assert!(cfg.last);
         assert_eq!(cfg.at, vec![540, 1020]);
-        assert_eq!(cfg.timezone, "Europe/Amsterdam");
+        assert_eq!(cfg.timezone, "Asia/Kolkata");
     }
 
     #[test]

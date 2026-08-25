@@ -1069,7 +1069,7 @@ mod tests {
     fn daily_fires_once_when_a_target_is_reached_then_stops() {
         // 13:00 (=780). civil_now says 12:59:30 (30s away → reaching). The first wait
         // Elapsed fires once; the second tick interrupts and ends the loop.
-        let sched = DailySchedule::new(vec![780], all_days(), "Europe/Amsterdam".into());
+        let sched = DailySchedule::new(vec![780], all_days(), "America/Chicago".into());
         let wall = Box::new(FakeWallClock::new([civ(Weekday::Mon, 12, 59, 30)]));
         let trigger = DailyTrigger::new(sched, wall, base());
         let runner = CountingRunner::new();
@@ -1099,7 +1099,7 @@ mod tests {
 
     #[test]
     fn daily_threads_the_configured_zone_into_civil_now() {
-        let sched = DailySchedule::new(vec![780], all_days(), "Europe/Amsterdam".into());
+        let sched = DailySchedule::new(vec![780], all_days(), "America/Chicago".into());
         let wall = FakeWallClock::new([civ(Weekday::Mon, 12, 59, 30)]);
         // Keep a handle to assert the zone after driving.
         let wall_handle = std::sync::Arc::new(wall);
@@ -1111,7 +1111,7 @@ mod tests {
 
         trigger.drive(&runner, &clock, &stop);
 
-        assert_eq!(wall_handle.seen_zones()[0], "Europe/Amsterdam");
+        assert_eq!(wall_handle.seen_zones()[0], "America/Chicago");
     }
 
     #[test]
@@ -1173,7 +1173,7 @@ mod tests {
             vec![24],
             false,
             Vec::new(),
-            "Europe/Amsterdam".into(),
+            "Pacific/Auckland".into(),
         );
         let wall = Box::new(FakeWallClock::new([civ(Weekday::Mon, 12, 59, 30)]));
         let trigger = MonthlyTrigger::new(sched, wall, base());
@@ -1209,7 +1209,7 @@ mod tests {
             vec![24],
             false,
             Vec::new(),
-            "Europe/Amsterdam".into(),
+            "Pacific/Auckland".into(),
         );
         let wall = FakeWallClock::new([civ(Weekday::Mon, 12, 59, 30)]);
         let wall_handle = std::sync::Arc::new(wall);
@@ -1221,7 +1221,7 @@ mod tests {
 
         trigger.drive(&runner, &clock, &stop);
 
-        assert_eq!(wall_handle.seen_zones()[0], "Europe/Amsterdam");
+        assert_eq!(wall_handle.seen_zones()[0], "Pacific/Auckland");
     }
 
     // --- exactly-once dedup (the fire-once audit, docs/archive/timed-trigger-fire-once-audit.md)
@@ -2521,7 +2521,7 @@ mod tests {
     /// kind's vocabulary: `daily` by time-of-day, `hourly` by minute-past-the-hour inside
     /// a one-hour window, `monthly` by day-of-month plus time.
     fn resume_triggers(due: &DueTracker) -> Vec<(&'static str, Box<dyn Trigger>)> {
-        let tz = "Europe/Amsterdam".to_string();
+        let tz = "Asia/Singapore".to_string();
         let wall = || Box::new(FakeWallClock::new(resume_script()));
         let daily = DailyTrigger::new(
             DailySchedule::new(vec![120], all_days(), tz.clone()),
@@ -2749,7 +2749,7 @@ mod tests {
         report: &ReportHandle,
         due: Option<&DueTracker>,
     ) -> Vec<(&'static str, Box<dyn Trigger>)> {
-        let tz = "Europe/Amsterdam".to_string();
+        let tz = "Europe/Lisbon".to_string();
         let wall = || Box::new(FakeWallClock::new([PARITY_NOW()]));
         let daily = DailyTrigger::new(
             DailySchedule::new(vec![1350], all_days(), tz.clone()),

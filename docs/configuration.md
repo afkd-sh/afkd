@@ -553,7 +553,7 @@ Fires at wall-clock times, on chosen weekdays.
 |------------|--------------------------------|---------------------------------------------|
 | `at`       | `"HH:MM"` (one or more)        | required; 24-hour wall-clock times          |
 | `days`     | `mon tue wed thu fri sat sun`  | absent ⇒ every day                          |
-| `timezone` | IANA zone name                 | e.g. `"Europe/Amsterdam"`; absent ⇒ system-local |
+| `timezone` | IANA zone name                 | e.g. `"America/Chicago"`; absent ⇒ system-local |
 | `catch_up` | boolean                        | make up one instant missed while afkd was down or the host asleep; absent ⇒ `no` (see [`catch_up`](#catch-up)) |
 
 **Cadence.** Wall-clock scheduled and **edge-triggered with no catch-up**: a
@@ -568,7 +568,7 @@ shift fires once), and runs are serialized.
 trigger daily {
   at       "09:00"
   days     mon tue wed thu fri
-  timezone "Europe/Amsterdam"
+  timezone "America/Chicago"
 }
 ```
 
@@ -581,7 +581,7 @@ Fires at a minute-past-the-hour, optionally within a window, on chosen weekdays.
 | `at`       | `":MM"` (one or more)          | required; minute(s) past the hour           |
 | `between`  | `"HH:MM" "HH:MM"`              | optional active window, half-open `[start, end)`; absent ⇒ all day |
 | `days`     | `mon tue wed thu fri sat sun`  | absent ⇒ every day                          |
-| `timezone` | IANA zone name                 | e.g. `"Europe/Amsterdam"`; absent ⇒ system-local |
+| `timezone` | IANA zone name                 | e.g. `"Europe/Lisbon"`; absent ⇒ system-local |
 | `catch_up` | boolean                        | make up one instant missed while afkd was down or the host asleep; absent ⇒ `no` (see [`catch_up`](#catch-up)) |
 
 **Cadence.** As `daily`: wall-clock scheduled, **edge-triggered with no
@@ -606,7 +606,7 @@ Fires at wall-clock times, on chosen day(s)-of-month.
 |------------|--------------------------------|---------------------------------------------|
 | `day`      | `1`..`31`, `last`, and/or `<ordinal>-<weekday>` (one or more) | required; `last` = each month's real last day |
 | `at`       | `"HH:MM"` (one or more)        | required; 24-hour wall-clock times          |
-| `timezone` | IANA zone name                 | e.g. `"Europe/Amsterdam"`; absent ⇒ system-local |
+| `timezone` | IANA zone name                 | e.g. `"Asia/Kolkata"`; absent ⇒ system-local |
 | `catch_up` | boolean                        | make up one instant missed while afkd was down or the host asleep; absent ⇒ `no` (see [`catch_up`](#catch-up)) |
 
 **Cadence.** As `daily`: wall-clock scheduled, **edge-triggered with no
@@ -647,7 +647,7 @@ always occur, and `last-<weekday>` always exists, so none of them ever warns —
 trigger monthly {
   day      1 last first-mon last-fri
   at       "09:00"
-  timezone "Europe/Amsterdam"
+  timezone "Asia/Kolkata"
 }
 ```
 

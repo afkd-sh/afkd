@@ -3503,7 +3503,7 @@ mod tests {
             r#"
             service s {
               work_dir "/repo"
-              trigger monthly { day 1 15 last; at "09:00"; timezone "Europe/Amsterdam" }
+              trigger monthly { day 1 15 last; at "09:00"; timezone "Asia/Kolkata" }
               run { run_cmd "true" }
             }
             "#,
@@ -5108,7 +5108,7 @@ mod tests {
             r#"
             service report {
               work_dir "/repo"
-              trigger daily { at "09:00" "17:00"; days mon tue wed thu fri; timezone "Europe/Amsterdam" }
+              trigger daily { at "09:00" "17:00"; days mon tue wed thu fri; timezone "America/Chicago" }
               run { run_cmd "true" }
             }
             service sweep {

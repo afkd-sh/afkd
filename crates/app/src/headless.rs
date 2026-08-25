@@ -1534,18 +1534,16 @@ mod tests {
             "interval · every 30s"
         );
         assert_eq!(
-            detail_of(r#"daily { at "09:00"; days "mon" "tue"; timezone "Europe/Amsterdam" }"#),
-            "daily · at 09:00 · days mon tue · timezone Europe/Amsterdam"
+            detail_of(r#"daily { at "09:00"; days "mon" "tue"; timezone "Asia/Tokyo" }"#),
+            "daily · at 09:00 · days mon tue · timezone Asia/Tokyo"
         );
         assert_eq!(
             detail_of(r#"hourly { at ":15"; between "08:00" "20:00" }"#),
             "hourly · at :15 · between 08:00 20:00"
         );
         assert_eq!(
-            detail_of(
-                r#"monthly { day "1" "15" "last"; at "09:00"; timezone "Europe/Amsterdam" }"#
-            ),
-            "monthly · day 1 15 last · at 09:00 · timezone Europe/Amsterdam"
+            detail_of(r#"monthly { day "1" "15" "last"; at "09:00"; timezone "Asia/Kolkata" }"#),
+            "monthly · day 1 15 last · at 09:00 · timezone Asia/Kolkata"
         );
         assert_eq!(
             detail_of(
@@ -1608,8 +1606,8 @@ mod tests {
             "interval · every 24h · catch_up yes"
         );
         assert_eq!(
-            detail_of(r#"daily { at "02:00"; timezone "Europe/Amsterdam"; catch_up "yes" }"#),
-            "daily · at 02:00 · timezone Europe/Amsterdam · catch_up yes"
+            detail_of(r#"daily { at "02:00"; timezone "America/Vancouver"; catch_up "yes" }"#),
+            "daily · at 02:00 · timezone America/Vancouver · catch_up yes"
         );
         assert_eq!(
             detail_of(r#"hourly { at ":15"; catch_up "true" }"#),
@@ -1640,7 +1638,7 @@ mod tests {
         let config = load_src(
             r#"service s { work_dir "/repo"; trigger daily {
                 at "02:00" "17:30"; days "mon" "tue" "wed" "thu" "fri";
-                timezone "Europe/Amsterdam"; catch_up "yes"
+                timezone "Africa/Nairobi"; catch_up "yes"
             } run { run_cmd "true" } }"#,
         );
         let svc = config.services.iter().find(|s| s.name == "s").unwrap();
@@ -2075,7 +2073,7 @@ mod tests {
         // Times echo exactly as written (ADR-0034) — `:15`, not `00:15`, and no timezone or
         // `days` facet folded in; those stay one row down in the info view.
         assert_eq!(
-            label_of(r#"daily { at "02:00"; days "mon" "tue"; timezone "Europe/Amsterdam" }"#),
+            label_of(r#"daily { at "02:00"; days "mon" "tue"; timezone "Asia/Tokyo" }"#),
             "Daily at 02:00"
         );
 

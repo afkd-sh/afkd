@@ -786,8 +786,8 @@ mod tests {
 
     #[test]
     fn daily_tz_is_carried() {
-        let sched = DailySchedule::new(vec![540], all_days(), "Europe/Amsterdam".into());
-        assert_eq!(sched.tz(), "Europe/Amsterdam");
+        let sched = DailySchedule::new(vec![540], all_days(), "America/Chicago".into());
+        assert_eq!(sched.tz(), "America/Chicago");
     }
 
     // --- hourly ------------------------------------------------------------
@@ -1006,9 +1006,9 @@ mod tests {
             vec![1],
             false,
             Vec::new(),
-            "Europe/Amsterdam".into(),
+            "Pacific/Auckland".into(),
         );
-        assert_eq!(sched.tz(), "Europe/Amsterdam");
+        assert_eq!(sched.tz(), "Pacific/Auckland");
     }
 
     // --- monthly ordinal weekdays (ADR-0054) -------------------------------
