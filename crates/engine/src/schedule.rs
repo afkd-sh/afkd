@@ -31,8 +31,17 @@ use std::time::Duration;
 
 use crate::wallclock::{CivilTime, Weekday};
 
+/// The bound on a single [`Clock::wait`](crate::clock::Clock::wait) the wall-clock
+/// triggers issue: over a longer gap the `drive` loop wakes at this cadence,
+/// re-reads `civil_now`, and recomputes the remaining gap, so clock **drift** across a
+/// long wait cannot accumulate past one recheck (ADR-0016 §9).
 /// A minute is cheap (one extra `civil_now` per minute of idle) yet keeps fire time
 /// accurate to within the cadence.
+///
+/// The cap bounds drift only. A target the host *slept across* (suspend/resume: the
+/// monotonic wait is frozen, and the recompute after the resume simply answers with
+/// tomorrow's instant) is not something the recheck can notice — that is the drive
+/// loop's job, via [`target_instant`] and its `pending` target.
 pub(crate) const MAX_WAIT: Duration = Duration::from_secs(60);
 
 /// The minutes-of-day span of one day (`24 * 60`), the wrap point the schedule
@@ -518,7 +527,17 @@ pub(crate) fn instant_serial(t: &CivilTime) -> i64 {
 /// loop consults it solely on a reaching step; on a capped drift step the value is not
 /// a real firing instant and is ignored.
 pub(crate) fn fire_instant(now: &CivilTime, next: &NextFire) -> i64 {
-    let minutes_ahead = (next.gap.as_secs() + u64::from(now.seconds_into_minute())) / 60;
+    target_instant(now, next.gap)
+}
+
+/// The [`instant_serial`] a gap of `until` from `now` lands on.
+///
+/// The arithmetic [`fire_instant`] delegates to, named separately because the drive loop
+/// also needs the serial of the **uncapped** target — the instant it is really waiting
+/// for, which has no [`NextFire`] to hand. Sharing one derivation is what keeps the
+/// capped-and-reaching key and the uncapped one from drifting apart.
+pub(crate) fn target_instant(now: &CivilTime, until: Duration) -> i64 {
+    let minutes_ahead = (until.as_secs() + u64::from(now.seconds_into_minute())) / 60;
     instant_serial(now) + minutes_ahead as i64
 }
 
@@ -1333,6 +1352,64 @@ mod tests {
         assert_eq!(
             fire_instant(&now, &next),
             instant_serial(&civ_on(2026, 2, 1, 0, 0, 0))
+        );
+    }
+
+    #[test]
+    fn target_instant_agrees_with_fire_instant_and_names_an_uncapped_target() {
+        // `fire_instant` delegates to `target_instant`, so on a **reaching** gap the two
+        // must be the same serial — asserted as parity off the shared derivation rather
+        // than two hand-written expectations. The uncapped half is what the drive loop
+        // actually needs: on a far target `next_gap` answers a 60s drift step, and only
+        // `next_in`'s uncapped remaining names the instant the loop is really waiting for.
+
+        // Reaching, same day: 12:59:30 → 13:00.
+        let daily = DailySchedule::new(vec![780], all_days(), String::new());
+        let now = civ(Weekday::Mon, 12, 59, 30);
+        let next = daily.next_gap(&now);
+        assert!(next.reached);
+        assert_eq!(target_instant(&now, next.gap), fire_instant(&now, &next));
+
+        // Reaching, cross-midnight: 23:59:30 → next-day 00:00.
+        let midnight = DailySchedule::new(vec![0], all_days(), String::new());
+        let now = civ_on(2026, 6, 24, 23, 59, 30);
+        let next = midnight.next_gap(&now);
+        assert!(next.reached);
+        assert_eq!(target_instant(&now, next.gap), fire_instant(&now, &next));
+
+        // Capped and cross-midnight: Mon 23:00 with a 02:00 target. The gap is a 60s
+        // drift step, so `fire_instant` names a minute that is not a firing instant at
+        // all; the uncapped `next_in` lands on tomorrow's 02:00.
+        let overnight = DailySchedule::new(vec![120], all_days(), String::new());
+        let now = civ_on(2026, 6, 22, 23, 0, 0);
+        let next = overnight.next_gap(&now);
+        assert!(!next.reached, "the 3h target is a capped drift step");
+        let until = overnight.next_in(&now).expect("a reachable slot");
+        assert_eq!(
+            target_instant(&now, until),
+            instant_serial(&civ_on(2026, 6, 23, 2, 0, 0)),
+        );
+        assert_ne!(
+            target_instant(&now, until),
+            fire_instant(&now, &next),
+            "the capped step's serial is not the true target — the reason both exist",
+        );
+
+        // Cross-month, capped: Jan 31 23:00 with a 02:00 target on the 1st.
+        let monthly = MonthlySchedule::new(vec![120], vec![1], false, Vec::new(), String::new());
+        let now = civ_on(2026, 1, 31, 23, 0, 0);
+        let until = monthly.next_in(&now).expect("a reachable slot");
+        assert_eq!(
+            target_instant(&now, until),
+            instant_serial(&civ_on(2026, 2, 1, 2, 0, 0)),
+        );
+
+        // A partial minute already elapsed still lands on the target minute boundary.
+        let now = civ_on(2026, 6, 22, 23, 0, 47);
+        let until = overnight.next_in(&now).expect("a reachable slot");
+        assert_eq!(
+            target_instant(&now, until),
+            instant_serial(&civ_on(2026, 6, 23, 2, 0, 0)),
         );
     }
 

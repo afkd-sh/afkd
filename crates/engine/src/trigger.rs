@@ -265,8 +265,9 @@ impl Trigger for IntervalTrigger {
 /// civil time is it" and reuses the monotonic [`Clock`] for the wait, so
 /// stop-responsiveness and `FakeClock` determinism carry over from the interval
 /// trigger unchanged (ADR-0016 §5). Firing is edge-triggered with no catch-up: a
-/// target the host slept across is skipped, not replayed — unless a [`DueTracker`] is
-/// bound (`catch_up`), in which case one such instant is made up at the next arm.
+/// target that passed unrun is skipped, not replayed — unless a [`DueTracker`] is bound
+/// (`catch_up`), in which case one such instant is made up once, at the next arm if afkd
+/// was down or on the first beat after the host wakes if it was suspended.
 pub struct DailyTrigger {
     schedule: DailySchedule,
     wall: Box<dyn WallClock + Send + Sync>,
@@ -277,8 +278,10 @@ pub struct DailyTrigger {
     /// The observer the drive loop reports the uncapped next-fire countdown to each beat
     /// (ADR-0070). Defaults to the no-op handle.
     report: ReportHandle,
-    /// The durable next-due record (`catch_up`), read at arm as the "did we miss one?"
-    /// answer. `None` — the default — is today's behaviour byte for byte.
+    /// The durable next-due record (`catch_up`), read at arm as the "did we miss one
+    /// while afkd was down?" answer — the drive loop separately notices a target the host
+    /// slept across, without re-reading it. `None` — the default — is today's behaviour
+    /// byte for byte.
     due: Option<DueTracker>,
 }
 
@@ -307,8 +310,9 @@ impl DailyTrigger {
     }
 
     /// Attach the durable next-due record (`catch_up`), so an instant that passed while
-    /// afkd was down is made up once at the next arm. Unbound (the default) the drive
-    /// loop neither reads nor writes it.
+    /// afkd was not running — or not awake — is made up once: at the next arm if afkd was
+    /// down, or on the first beat after the host wakes if it was suspended. Unbound (the
+    /// default) the drive loop neither reads nor writes it.
     pub fn with_due(mut self, due: DueTracker) -> Self {
         self.due = Some(due);
         self
@@ -333,10 +337,12 @@ impl Trigger for DailyTrigger {
             || {
                 let now = self.wall.civil_now(self.schedule.tz());
                 let next = self.schedule.next_gap(&now);
+                let until = self.schedule.next_in(&now);
                 WallBeat {
                     fired_instant: crate::schedule::fire_instant(&now, &next),
                     now_serial: crate::schedule::instant_serial(&now),
-                    until: self.schedule.next_in(&now),
+                    target: until.map(|u| crate::schedule::target_instant(&now, u)),
+                    until,
                     next,
                 }
             },
@@ -361,8 +367,10 @@ pub struct HourlyTrigger {
     /// The observer the drive loop reports the uncapped next-fire countdown to each beat
     /// (ADR-0070). Defaults to the no-op handle.
     report: ReportHandle,
-    /// The durable next-due record (`catch_up`), read at arm as the "did we miss one?"
-    /// answer. `None` — the default — is today's behaviour byte for byte.
+    /// The durable next-due record (`catch_up`), read at arm as the "did we miss one
+    /// while afkd was down?" answer — the drive loop separately notices a target the host
+    /// slept across, without re-reading it. `None` — the default — is today's behaviour
+    /// byte for byte.
     due: Option<DueTracker>,
 }
 
@@ -391,8 +399,9 @@ impl HourlyTrigger {
     }
 
     /// Attach the durable next-due record (`catch_up`), so an instant that passed while
-    /// afkd was down is made up once at the next arm. Unbound (the default) the drive
-    /// loop neither reads nor writes it.
+    /// afkd was not running — or not awake — is made up once: at the next arm if afkd was
+    /// down, or on the first beat after the host wakes if it was suspended. Unbound (the
+    /// default) the drive loop neither reads nor writes it.
     pub fn with_due(mut self, due: DueTracker) -> Self {
         self.due = Some(due);
         self
@@ -417,10 +426,12 @@ impl Trigger for HourlyTrigger {
             || {
                 let now = self.wall.civil_now(self.schedule.tz());
                 let next = self.schedule.next_gap(&now);
+                let until = self.schedule.next_in(&now);
                 WallBeat {
                     fired_instant: crate::schedule::fire_instant(&now, &next),
                     now_serial: crate::schedule::instant_serial(&now),
-                    until: self.schedule.next_in(&now),
+                    target: until.map(|u| crate::schedule::target_instant(&now, u)),
+                    until,
                     next,
                 }
             },
@@ -447,8 +458,10 @@ pub struct MonthlyTrigger {
     /// The observer the drive loop reports the uncapped next-fire countdown to each beat
     /// (ADR-0070). Defaults to the no-op handle.
     report: ReportHandle,
-    /// The durable next-due record (`catch_up`), read at arm as the "did we miss one?"
-    /// answer. `None` — the default — is today's behaviour byte for byte.
+    /// The durable next-due record (`catch_up`), read at arm as the "did we miss one
+    /// while afkd was down?" answer — the drive loop separately notices a target the host
+    /// slept across, without re-reading it. `None` — the default — is today's behaviour
+    /// byte for byte.
     due: Option<DueTracker>,
 }
 
@@ -477,8 +490,9 @@ impl MonthlyTrigger {
     }
 
     /// Attach the durable next-due record (`catch_up`), so an instant that passed while
-    /// afkd was down is made up once at the next arm. Unbound (the default) the drive
-    /// loop neither reads nor writes it.
+    /// afkd was not running — or not awake — is made up once: at the next arm if afkd was
+    /// down, or on the first beat after the host wakes if it was suspended. Unbound (the
+    /// default) the drive loop neither reads nor writes it.
     pub fn with_due(mut self, due: DueTracker) -> Self {
         self.due = Some(due);
         self
@@ -503,10 +517,12 @@ impl Trigger for MonthlyTrigger {
             || {
                 let now = self.wall.civil_now(self.schedule.tz());
                 let next = self.schedule.next_gap(&now);
+                let until = self.schedule.next_in(&now);
                 WallBeat {
                     fired_instant: crate::schedule::fire_instant(&now, &next),
                     now_serial: crate::schedule::instant_serial(&now),
-                    until: self.schedule.next_in(&now),
+                    target: until.map(|u| crate::schedule::target_instant(&now, u)),
+                    until,
                     next,
                 }
             },
@@ -523,9 +539,10 @@ impl Trigger for MonthlyTrigger {
 /// [`drive_wall_clock`] needs from one `civil_now` read, so the three kinds compute it
 /// identically and the loop stays schedule-blind.
 ///
-/// A named struct rather than a tuple because the two serials are the same type and are
+/// A named struct rather than a tuple because the three serials are the same type and are
 /// read at different seams — confusing [`Self::fired_instant`] (the ratchet's key) with
-/// [`Self::now_serial`] (the make-up's seed) would be silent and wrong.
+/// [`Self::now_serial`] (the make-up's seed) or [`Self::target`] (the slept-across probe)
+/// would be silent and wrong.
 pub(crate) struct WallBeat {
     /// The (drift-capped) wait to the next clock read, and whether it reaches a target.
     pub next: crate::schedule::NextFire,
@@ -535,6 +552,11 @@ pub(crate) struct WallBeat {
     /// The absolute minute-serial of *now* — what a `catch_up` make-up fire seeds the
     /// ratchet with, since the run happens now rather than on a scheduled instant.
     pub now_serial: i64,
+    /// The absolute minute-serial of the **uncapped** target — the instant this beat is
+    /// waiting for, whether or not the (capped) wait reaches it. `None` on a degenerate
+    /// schedule. Unlike [`Self::fired_instant`] this is meaningful on **every** beat,
+    /// which is what lets the loop notice a target the host slept across.
+    pub target: Option<i64>,
     /// The **uncapped** remaining to the true firing instant (`None` when no slot is
     /// reachable): the dashboard countdown, and the value the durable record stores.
     pub until: Option<Duration>,
@@ -571,16 +593,28 @@ pub(crate) struct WallBeat {
 /// re-arm (`Stop`/`Start`, reload) starts a fresh `drive` with `last_fired == None` —
 /// cross-restart de-dup stays on the `next_gap` edge-skip, never a persisted back-fire.
 ///
-/// **`catch_up` (`due`)** is the one exception to "no catch-up", and it uses the record
-/// only as the *did we miss one?* answer: a restored [`Duration::ZERO`] — an instant that
-/// fell due while afkd was down — fires **once** on a `ZERO`-wait beat before the first
-/// ordinary one, whatever the gap (so a stop drains it like any other pending fire),
-/// seeding the ratchet from the make-up's own instant so the make-up and the
-/// edge-skip cannot double-fire; a restored future value is discarded, since the schedule
-/// recomputes the same instant exactly. The record is written at arm and after each fire
-/// with the **uncapped** [`WallBeat::until`], never the [`MAX_WAIT`]-capped
+/// **`catch_up` (`due`)** is the one exception to "no catch-up", and it has two halves,
+/// both taking the same single `ZERO`-wait make-up so a stop drains one like any other
+/// pending fire.
+///
+/// The **record** answers *did we miss one while afkd was down?*: a restored
+/// [`Duration::ZERO`] fires **once** on a `ZERO`-wait beat before the first ordinary one,
+/// whatever the gap, seeding the ratchet from the make-up's own instant so the make-up and
+/// the edge-skip cannot double-fire; a restored future value is discarded, since the
+/// schedule recomputes the same instant exactly. The record is written at arm and after
+/// each fire with the **uncapped** [`WallBeat::until`], never the [`MAX_WAIT`]-capped
 /// [`NextFire::gap`] — which would record a minute and make every restart look overdue —
 /// so writes are one per arm plus one per fire, never one per drift-recheck beat.
+///
+/// The loop-local `pending` target ([`WallBeat::target`]) answers *did we miss one while
+/// afkd was suspended?* — a host asleep across the instant with the daemon, its supervisor
+/// and this very loop all surviving the suspend, so no arm ever happens and the record is
+/// never re-read. Each beat asks, before it waits, whether the civil clock is at or past
+/// the target the previous beat was waiting for while the ratchet says no beat fired it;
+/// only a host that stopped executing across that instant can produce that state, since an
+/// awake afkd either fires the instant or is busy in a run whose own instant is already in
+/// `last_fired`. An instant missed while afkd **was** awake (a queue wait spanning it, a
+/// scheduled or `[t]`-forced run overrunning it) is therefore still not made up.
 ///
 /// An operator `[t]` force-fire (`gate`) rides the same wait via [`wait_or_fire`]: a
 /// `Fired` beat runs once **without** touching `last_fired` or the ratchet, so the civil
@@ -637,12 +671,18 @@ fn drive_wall_clock(
     // Take the arm write on the first beat, where the uncapped remaining is computed; each
     // fire below re-arms it. Never on a non-reaching drift recheck.
     let mut record_next = due.is_some();
+    // `catch_up`, live: the minute-serial of the target the *previous* beat was waiting
+    // for. `WallBeat::fired_instant` is meaningful only on a reaching beat, so once a
+    // target is more than one drift recheck away nothing else in the loop could later say
+    // "that instant went by unrun".
+    let mut pending: Option<i64> = None;
     loop {
         let WallBeat {
             next,
             fired_instant,
+            now_serial,
+            target,
             until,
-            ..
         } = next_fire();
         // Report the uncapped remaining as the dashboard countdown (ADR-0070) — the true
         // target, not the capped drift-recheck `gap` the wait below uses.
@@ -655,6 +695,35 @@ fn drive_wall_clock(
                 record_next = false;
             }
         }
+        // The civil clock is now at or past the instant the previous beat was waiting for,
+        // and no beat ever fired it — the host slept across it while afkd itself stayed up
+        // (the durable record answers only the *afkd was down* half). Make it up once, on
+        // the same `ZERO`-wait discipline as the arm above.
+        //
+        // `due.is_some()` short-circuits first, so with `catch_up` off the documented
+        // edge-skip is kept exactly. `last_fired < Some(t)` lets the existing monotonic
+        // ratchet do double duty: it is what stops a long run that overran its own instant
+        // from being made up (the fire already put that instant in `last_fired`), and what
+        // stops a backward clock jump from making anything up. Seeding `last_fired` with
+        // *now* rather than the missed target mirrors the arm-side make-up — seeding with
+        // the target would leave a rewind window open.
+        if due.is_some() && pending.is_some_and(|t| t <= now_serial && last_fired < Some(t)) {
+            match wait_or_fire(gate, clock, Duration::ZERO, stop) {
+                FireWait::Interrupted => return,
+                // `Elapsed` is the immediate wake this beat exists for; `Fired` is a `[t]`
+                // racing the resume, coalesced into the same one run.
+                FireWait::Elapsed | FireWait::Fired => {
+                    last_fired = Some(now_serial);
+                    let _ = runner.run_once(&base.clone().with_stop(stop.clone()));
+                    // Re-anchor the journal on the next beat's fresh target, so the now
+                    // stale record cannot produce a second make-up at a later restart.
+                    record_next = due.is_some();
+                    pending = None;
+                    continue;
+                }
+            }
+        }
+        pending = target;
         match wait_or_fire(gate, clock, next.gap, stop) {
             // Stop arrived during the wait: end the loop, no further run.
             FireWait::Interrupted => return,
@@ -663,6 +732,10 @@ fn drive_wall_clock(
             // still fires on its instant on a later iteration.
             FireWait::Fired => {
                 let _ = runner.run_once(&base.clone().with_stop(stop.clone()));
+                // We were awake and busy, so whatever instant this run overran is "missed
+                // while afkd was awake" — not made up. (The `Elapsed` fire below needs no
+                // such line: its own instant is already in `last_fired`.)
+                pending = None;
             }
             FireWait::Elapsed => {
                 // The wait fully elapsed. Fire only when it actually **reached** a
@@ -965,6 +1038,26 @@ mod tests {
             year: 2026,
             month: 6,
             day: 24,
+            hour,
+            minute,
+            second,
+            weekday,
+        }
+    }
+
+    /// A civil time on a **real** June 2026 date — the same month [`civ`] pins, but with
+    /// the day carried rather than fixed, so a script that crosses midnight has a
+    /// forward-going [`crate::schedule::instant_serial`].
+    ///
+    /// [`civ`] pins every time to the 24th and varies only the weekday, which is fine for
+    /// a same-day fixture but sends the serial *backwards* across a "Mon → Tue" script —
+    /// silently making a slept-across make-up never fire. `day` and `weekday` must agree:
+    /// 2026-06-22 is a Monday, -23 a Tuesday, -24 a Wednesday.
+    fn civ_on(day: u8, weekday: Weekday, hour: u8, minute: u8, second: u8) -> CivilTime {
+        CivilTime {
+            year: 2026,
+            month: 6,
+            day,
             hour,
             minute,
             second,
@@ -2292,6 +2385,348 @@ mod tests {
             Some(Duration::from_secs(PARITY_REMAINING)),
             "each kind records the same uncapped remaining to 22:30",
         );
+    }
+
+    // --- `catch_up`: a target the host slept across ------------------------
+
+    /// The suspend/resume script every slept-across test below drives: the last beat
+    /// before the host suspends (Mon 2026-06-22 23:00) and the first one after it wakes
+    /// (Tue 2026-06-23 06:00). Seven hours of civil time between two *consecutive* beats
+    /// is exactly what a suspend looks like to this loop — the monotonic wait is frozen
+    /// while the host sleeps, so the 60s drift recheck wakes only after the resume.
+    fn resume_script() -> [CivilTime; 2] {
+        [
+            civ_on(22, Weekday::Mon, 23, 0, 0),
+            civ_on(23, Weekday::Tue, 6, 0, 0),
+        ]
+    }
+
+    /// The uncapped remaining recorded after the make-up in [`resume_script`]: Tue 06:00
+    /// to Wed 02:00, for the kinds whose next instant is the following day.
+    const RESUME_REANCHOR: Duration = Duration::from_secs(20 * 3600);
+
+    /// The remaining a `daily at 02:00` records at arm on the first beat of
+    /// [`resume_script`]: Mon 23:00 to Tue 02:00.
+    const RESUME_ARM: Duration = Duration::from_secs(3 * 3600);
+
+    #[test]
+    fn a_target_the_host_slept_across_is_made_up_on_the_resume_beat() {
+        // The case, exactly: `daily at "02:00" catch_up yes`, the laptop suspended
+        // at 23:00 and resumed at 06:00, and afkd — daemon, supervisor and this drive loop
+        // — alive throughout, so nothing ever re-arms and the durable record is never
+        // re-read. The record is seeded in the **future** (3h, pointing at the coming
+        // 02:00, as a host that was up at 23:00 really left it), so the arm-side make-up
+        // is not what fires here.
+        let journal = Arc::new(RecordingDueJournal::seeded(OWNER, RESUME_ARM));
+        let sched = DailySchedule::new(vec![120], all_days(), String::new());
+        let wall = Box::new(FakeWallClock::new(resume_script()));
+        let trigger = DailyTrigger::new(sched, wall, base()).with_due(tracker(&journal));
+        let runner = CountingRunner::new();
+        // Beat 1 is the pre-suspend drift recheck; beat 2 is the resume, which takes the
+        // make-up on a `ZERO` wait of its own; beat 3 re-anchors and drains.
+        let clock = FakeClock::new([Tick::Elapsed, Tick::Elapsed, Tick::Interrupted]);
+
+        trigger.drive(&runner, &clock, &StopToken::new());
+
+        assert_eq!(runner.runs(), 1, "the slept-across 02:00 is made up once");
+        assert_eq!(
+            clock.waits(),
+            vec![
+                Duration::from_secs(60),
+                Duration::ZERO,
+                Duration::from_secs(60)
+            ],
+            "the make-up is a beat of its own, so a stop can drain it",
+        );
+        assert_eq!(
+            writes(&journal),
+            vec![
+                format!("set:{OWNER}:{}s", RESUME_ARM.as_secs()),
+                format!("set:{OWNER}:{}s", RESUME_REANCHOR.as_secs()),
+            ],
+            "the arm write, then one re-anchor after the make-up",
+        );
+        assert_eq!(
+            journal.recorded(OWNER),
+            Some(RESUME_REANCHOR),
+            "re-anchored on Wed 02:00, so a restart later today makes nothing up again",
+        );
+    }
+
+    #[test]
+    fn an_unbound_loop_makes_nothing_up_across_a_resume() {
+        // `catch_up` off: the documented edge-skip is kept byte for byte across a resume.
+        // Asserted as **parity against the bound loop's own waits** over the one fixture —
+        // the off path must differ from it in exactly one place, the make-up beat.
+        let sched = || DailySchedule::new(vec![120], all_days(), String::new());
+        let wall = || Box::new(FakeWallClock::new(resume_script()));
+        let ticks = || [Tick::Elapsed, Tick::Elapsed, Tick::Interrupted];
+
+        let runner = CountingRunner::new();
+        let clock = FakeClock::new(ticks());
+        DailyTrigger::new(sched(), wall(), base()).drive(&runner, &clock, &StopToken::new());
+
+        assert_eq!(runner.runs(), 0, "an unbound loop makes nothing up");
+        assert!(
+            clock.waits().iter().all(|w| *w == Duration::from_secs(60)),
+            "every beat is still the capped drift recheck: {:?}",
+            clock.waits(),
+        );
+
+        // And the same script *with* the record bound does fire — so the assertion above
+        // is not passing because the fixture never reaches a resume.
+        let bound_journal = Arc::new(RecordingDueJournal::seeded(OWNER, RESUME_ARM));
+        let bound_runner = CountingRunner::new();
+        DailyTrigger::new(sched(), wall(), base())
+            .with_due(tracker(&bound_journal))
+            .drive(&bound_runner, &FakeClock::new(ticks()), &StopToken::new());
+        assert_eq!(bound_runner.runs(), 1, "the fixture is not a no-op");
+    }
+
+    #[test]
+    fn an_hourly_that_slept_through_many_instants_makes_up_one() {
+        // Six instants gone (00:15 through 05:15) and still exactly one make-up: no
+        // backlog, no age window — the same "at most one" rule the restart half has.
+        let journal = Arc::new(RecordingDueJournal::seeded(
+            OWNER,
+            Duration::from_secs(55 * 60),
+        ));
+        let sched = HourlySchedule::new(vec![15], None, all_days(), String::new());
+        let wall = Box::new(FakeWallClock::new([
+            civ_on(22, Weekday::Mon, 23, 20, 0),
+            civ_on(23, Weekday::Tue, 6, 0, 0),
+        ]));
+        let trigger = HourlyTrigger::new(sched, wall, base()).with_due(tracker(&journal));
+        let runner = CountingRunner::new();
+        let clock = FakeClock::new([Tick::Elapsed, Tick::Elapsed, Tick::Interrupted]);
+
+        trigger.drive(&runner, &clock, &StopToken::new());
+
+        assert_eq!(runner.runs(), 1, "six missed instants, one make-up");
+        assert_eq!(
+            clock.waits()[1],
+            Duration::ZERO,
+            "and it is the resume beat's own `ZERO` wait: {:?}",
+            clock.waits(),
+        );
+        assert_eq!(
+            journal.recorded(OWNER),
+            Some(Duration::from_secs(15 * 60)),
+            "re-anchored on the coming 06:15, not on a backlog",
+        );
+    }
+
+    /// The three wall-clock kinds scheduled on the **same** civil instant — Tue
+    /// 2026-06-23 at 02:00, the one [`resume_script`] sleeps across — each through its own
+    /// kind's vocabulary: `daily` by time-of-day, `hourly` by minute-past-the-hour inside
+    /// a one-hour window, `monthly` by day-of-month plus time.
+    fn resume_triggers(due: &DueTracker) -> Vec<(&'static str, Box<dyn Trigger>)> {
+        let tz = "Europe/Amsterdam".to_string();
+        let wall = || Box::new(FakeWallClock::new(resume_script()));
+        let daily = DailyTrigger::new(
+            DailySchedule::new(vec![120], all_days(), tz.clone()),
+            wall(),
+            base(),
+        );
+        let hourly = HourlyTrigger::new(
+            // `:00` inside `[02:00, 03:00)` names exactly 02:00.
+            HourlySchedule::new(vec![0], Some((120, 180)), all_days(), tz.clone()),
+            wall(),
+            base(),
+        );
+        let monthly = MonthlyTrigger::new(
+            MonthlySchedule::new(vec![120], vec![23], false, Vec::new(), tz),
+            wall(),
+            base(),
+        );
+        vec![
+            ("daily", Box::new(daily.with_due(due.clone()))),
+            ("hourly", Box::new(hourly.with_due(due.clone()))),
+            ("monthly", Box::new(monthly.with_due(due.clone()))),
+        ]
+    }
+
+    #[test]
+    fn every_wall_clock_kind_makes_up_one_run_across_a_resume() {
+        // The three kinds each fill `WallBeat::target` in their own closure, so a kind
+        // whose closure was never widened notices nothing and is silent under the
+        // `daily`-only tests above. Parity over one fixture — read off the helper's own
+        // output rather than three hand-written expectations — is what reds that.
+        let observed: Vec<(&str, usize, Vec<Duration>, usize)> = {
+            let mut rows = Vec::new();
+            for kind in ["daily", "hourly", "monthly"] {
+                let journal = Arc::new(RecordingDueJournal::seeded(OWNER, RESUME_ARM));
+                let due = tracker(&journal);
+                let trigger = resume_triggers(&due)
+                    .into_iter()
+                    .find(|(k, _)| *k == kind)
+                    .map(|(_, t)| t)
+                    .expect("the fixture yields every kind");
+                let runner = CountingRunner::new();
+                let clock = FakeClock::new([Tick::Elapsed, Tick::Elapsed, Tick::Interrupted]);
+                trigger.drive(&runner, &clock, &StopToken::new());
+                rows.push((kind, runner.runs(), clock.waits(), writes(&journal).len()));
+            }
+            rows
+        };
+
+        let (_, runs, waits, written) = &observed[0];
+        for (kind, other_runs, other_waits, other_written) in &observed[1..] {
+            assert_eq!(
+                other_runs, runs,
+                "{kind} made up a different number of runs"
+            );
+            assert_eq!(other_waits, waits, "{kind} took a different beat cadence");
+            // The recorded *values* legitimately differ — `monthly` re-anchors on July 23
+            // — so parity is over the write cadence: one arm write, one re-anchor.
+            assert_eq!(other_written, written, "{kind} wrote a different cadence");
+        }
+        // Then the values they agree on, so parity cannot be satisfied by three no-ops.
+        assert_eq!(*runs, 1, "one make-up per kind across the resume");
+        assert_eq!(
+            *waits,
+            vec![
+                Duration::from_secs(60),
+                Duration::ZERO,
+                Duration::from_secs(60)
+            ],
+            "and each takes it on the resume beat's own `ZERO` wait",
+        );
+        assert_eq!(*written, 2, "an arm write and one post-make-up re-anchor");
+    }
+
+    #[test]
+    fn an_ordinary_fire_is_not_followed_by_a_phantom_make_up() {
+        // The beat *behind* a real fire re-reads a civil "now" at or past the instant it
+        // just fired, so without the ratchet clause every ordinary fire would be trailed
+        // by a phantom make-up. `last_fired` already holds that instant — drop
+        // `last_fired < Some(t)` and this reads 2.
+        let journal = Arc::new(RecordingDueJournal::new());
+        let sched = DailySchedule::new(vec![780], all_days(), String::new());
+        let wall = Box::new(FakeWallClock::new([
+            civ_on(22, Weekday::Mon, 12, 59, 30), // reaching → the ordinary fire
+            civ_on(22, Weekday::Mon, 13, 0, 10),  // the beat behind it, past 13:00
+        ]));
+        let trigger = DailyTrigger::new(sched, wall, base()).with_due(tracker(&journal));
+        let runner = CountingRunner::new();
+
+        trigger.drive(
+            &runner,
+            &FakeClock::new([
+                Tick::Elapsed,
+                Tick::Elapsed,
+                Tick::Elapsed,
+                Tick::Interrupted,
+            ]),
+            &StopToken::new(),
+        );
+
+        assert_eq!(runner.runs(), 1, "one fire, and nothing made up behind it");
+    }
+
+    #[test]
+    fn an_instant_a_run_overran_is_not_made_up() {
+        // "Missed while afkd was **awake**" stays uncovered: the 03:15 run is still going
+        // when 04:15 comes round, and the beat after it must not make anything up — afkd
+        // was executing throughout, which is not the slept-across shape.
+        let journal = Arc::new(RecordingDueJournal::new());
+        let sched = HourlySchedule::new(vec![15], None, all_days(), String::new());
+        let wall = Box::new(FakeWallClock::new([
+            civ_on(22, Weekday::Mon, 3, 14, 30), // reaching → the 03:15 fire
+            civ_on(22, Weekday::Mon, 4, 30, 0),  // the run overran 04:15
+        ]));
+        let trigger = HourlyTrigger::new(sched, wall, base()).with_due(tracker(&journal));
+        let runner = CountingRunner::new();
+
+        trigger.drive(
+            &runner,
+            &FakeClock::new([Tick::Elapsed, Tick::Elapsed, Tick::Interrupted]),
+            &StopToken::new(),
+        );
+
+        assert_eq!(runner.runs(), 1, "the overrun instant is not made up");
+    }
+
+    #[test]
+    fn an_instant_a_forced_run_overran_is_not_made_up() {
+        // The `[t]` half of the same rule, and the one that pins clearing `pending` on a
+        // `Fired` beat: the operator forces a run at 03:00 that overruns 03:15, so the
+        // beat at 04:30 finds a target that went by — but afkd was awake and busy for it.
+        // Drop `pending = None` from the `Fired` arm and this reads 2.
+        //
+        // Three ticks deliberately: with only two, the trailing `Interrupted` would drain
+        // the spurious make-up and the test would pass vacuously.
+        let journal = Arc::new(RecordingDueJournal::new());
+        let sched = HourlySchedule::new(vec![15], None, all_days(), String::new());
+        let wall = Box::new(FakeWallClock::new([
+            civ_on(22, Weekday::Mon, 3, 0, 0), // 03:15 is 15m out → a capped drift step
+            civ_on(22, Weekday::Mon, 4, 30, 0), // the forced run overran 03:15
+        ]));
+        let trigger = HourlyTrigger::new(sched, wall, base()).with_due(tracker(&journal));
+        trigger.fire(); // the operator pressed `t` before the loop parks
+        let runner = CountingRunner::new();
+
+        trigger.drive(
+            &runner,
+            &FakeClock::new([Tick::Interrupted, Tick::Elapsed, Tick::Interrupted]),
+            &StopToken::new(),
+        );
+
+        assert_eq!(
+            runner.runs(),
+            1,
+            "only the forced run — nothing made up after it"
+        );
+    }
+
+    #[test]
+    fn a_backward_wall_clock_jump_makes_nothing_up() {
+        // An NTP correction (or a hand-set clock) rewinds civil time past the target the
+        // previous beat was waiting for. That is the opposite of a slept-across instant —
+        // the instant has not happened yet — so the `t <= now_serial` clause must decline;
+        // drop it and the rewound beat makes Tue 02:00 up before it has arrived.
+        let journal = Arc::new(RecordingDueJournal::new());
+        let sched = DailySchedule::new(vec![120], all_days(), String::new());
+        let wall = Box::new(FakeWallClock::new([
+            civ_on(23, Weekday::Tue, 1, 0, 0),  // 02:00 is an hour out
+            civ_on(22, Weekday::Mon, 23, 0, 0), // rewound a full day back
+        ]));
+        let trigger = DailyTrigger::new(sched, wall, base()).with_due(tracker(&journal));
+        let runner = CountingRunner::new();
+
+        trigger.drive(
+            &runner,
+            &FakeClock::new([Tick::Elapsed, Tick::Elapsed, Tick::Interrupted]),
+            &StopToken::new(),
+        );
+
+        assert_eq!(runner.runs(), 0, "a rewind makes nothing up");
+    }
+
+    #[test]
+    fn a_stop_on_the_resume_beat_drains_the_make_up() {
+        // The slept-across make-up rides `wait_or_fire` on a `ZERO` wait for the same
+        // reason the arm-side one does: a shutdown landing on the resume beat drains it
+        // instead of starting a full run in the middle of the graceful stop. Mirrors
+        // `a_stop_during_the_wall_clock_make_up_ends_the_loop_with_no_run` for the live
+        // half. (`Tick::Elapsed` ignores the token, so beat 1 still reaches beat 2.)
+        let journal = Arc::new(RecordingDueJournal::seeded(OWNER, RESUME_ARM));
+        let sched = DailySchedule::new(vec![120], all_days(), String::new());
+        let wall = Box::new(FakeWallClock::new(resume_script()));
+        let trigger = DailyTrigger::new(sched, wall, base()).with_due(tracker(&journal));
+        let runner = CountingRunner::new();
+        let stop = StopToken::new();
+        stop.stop();
+
+        assert_eq!(
+            trigger.drive(
+                &runner,
+                &FakeClock::new([Tick::Elapsed, Tick::Interrupted]),
+                &stop,
+            ),
+            DriveOutcome::Drained
+        );
+        assert_eq!(runner.runs(), 0, "a drained make-up never runs");
     }
 
     // --- daily / hourly / monthly parity (one fixture, three triggers) -----

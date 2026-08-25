@@ -554,11 +554,12 @@ Fires at wall-clock times, on chosen weekdays.
 | `at`       | `"HH:MM"` (one or more)        | required; 24-hour wall-clock times          |
 | `days`     | `mon tue wed thu fri sat sun`  | absent ⇒ every day                          |
 | `timezone` | IANA zone name                 | e.g. `"Europe/Amsterdam"`; absent ⇒ system-local |
-| `catch_up` | boolean                        | make up one instant missed while afkd was down; absent ⇒ `no` (see [`catch_up`](#catch-up)) |
+| `catch_up` | boolean                        | make up one instant missed while afkd was down or the host asleep; absent ⇒ `no` (see [`catch_up`](#catch-up)) |
 
 **Cadence.** Wall-clock scheduled and **edge-triggered with no catch-up**: a
-target the host slept across is skipped, not replayed — unless `catch_up` is set,
-in which case one missed instant is made up at the next start. Each target fires
+target that passed unrun is skipped, not replayed — unless `catch_up` is set, in
+which case one missed instant is made up at the next start, or on the first beat
+after the host wakes from sleep. Each target fires
 once on its first real occurrence (so an instant skipped or duplicated by a DST
 shift fires once), and runs are serialized.
 
@@ -581,11 +582,12 @@ Fires at a minute-past-the-hour, optionally within a window, on chosen weekdays.
 | `between`  | `"HH:MM" "HH:MM"`              | optional active window, half-open `[start, end)`; absent ⇒ all day |
 | `days`     | `mon tue wed thu fri sat sun`  | absent ⇒ every day                          |
 | `timezone` | IANA zone name                 | e.g. `"Europe/Amsterdam"`; absent ⇒ system-local |
-| `catch_up` | boolean                        | make up one instant missed while afkd was down; absent ⇒ `no` (see [`catch_up`](#catch-up)) |
+| `catch_up` | boolean                        | make up one instant missed while afkd was down or the host asleep; absent ⇒ `no` (see [`catch_up`](#catch-up)) |
 
 **Cadence.** As `daily`: wall-clock scheduled, **edge-triggered with no
-catch-up** unless `catch_up` is set, fires once on each target's first real
-occurrence, runs serialized.
+catch-up** unless `catch_up` is set (then one missed instant is made up at the
+next start, or on the first beat after the host wakes), fires once on each
+target's first real occurrence, runs serialized.
 
 <!-- validate: trigger -->
 ```conf
@@ -605,11 +607,12 @@ Fires at wall-clock times, on chosen day(s)-of-month.
 | `day`      | `1`..`31`, `last`, and/or `<ordinal>-<weekday>` (one or more) | required; `last` = each month's real last day |
 | `at`       | `"HH:MM"` (one or more)        | required; 24-hour wall-clock times          |
 | `timezone` | IANA zone name                 | e.g. `"Europe/Amsterdam"`; absent ⇒ system-local |
-| `catch_up` | boolean                        | make up one instant missed while afkd was down; absent ⇒ `no` (see [`catch_up`](#catch-up)) |
+| `catch_up` | boolean                        | make up one instant missed while afkd was down or the host asleep; absent ⇒ `no` (see [`catch_up`](#catch-up)) |
 
 **Cadence.** As `daily`: wall-clock scheduled, **edge-triggered with no
-catch-up** unless `catch_up` is set, fires once on each target's first real
-occurrence, runs serialized.
+catch-up** unless `catch_up` is set (then one missed instant is made up at the
+next start, or on the first beat after the host wakes), fires once on each
+target's first real occurrence, runs serialized.
 
 **Ordinal weekdays.** A `day` token may also name an occurrence of a weekday within
 the month: `<ordinal>-<weekday>`, where the ordinal is one of `first` `second`
@@ -663,12 +666,16 @@ trigger monthly  { day 1; at "06:00"; catch_up yes }
 ```
 
 With it **on**, afkd remembers when the service is next due and restores that on the
-next arm, which buys two things:
+next arm, and a running wall-clock timer separately notices an instant its host slept
+across. Together they buy two things:
 
 - **One missed run is made up.** A `daily at "02:00"` service on a host asleep from
-  midnight to 08:00 fires once at 08:00, then next at 02:00 tomorrow. **At most one**
-  fire is made up, whatever the gap — ten missed occurrences still produce one run.
-  There is no count and no age window; a backlog is a job queue's job, not a timer's.
+  midnight to 08:00 fires once at 08:00, then next at 02:00 tomorrow — whether the
+  host was powered off, afkd was stopped, or the laptop was merely suspended with
+  afkd still running. The make-up lands at the next start or on the resume, whichever
+  comes first. **At most one** fire is made up, whatever the gap — ten missed
+  occurrences still produce one run. There is no count and no age window; a backlog
+  is a job queue's job, not a timer's.
 - **A restart stops resetting an `interval` countdown.** `every 24h` normally starts
   its period over each time the service arms, so a daemon restarted more often never
   reaches its first fire; with the record restored it waits out the remainder instead.
@@ -679,10 +686,12 @@ A made-up run is an **ordinary run**: same run directory, log, reporter events a
 `stop_on_error` handling, and nothing in the environment or the log distinguishes it.
 Several overdue services all fire at start-up; nothing spreads them out.
 
-Only afkd *not running* earns a make-up. A service **you** stopped, one afkd parked
-itself (a `stop_on_error` park, a faulted `init`), one seeded parked by `autostart no`,
-and a retired `instances auto` copy each forget their record, so the next start anchors
-a fresh period. A `[r]` restart and a config reload keep it. A **faulted** fire still
+Only afkd *not running* — or *not awake* — earns a make-up. An instant missed while
+afkd **was** awake is not made up: a queue wait spanning it, or a run overrunning it,
+scheduled or `[t]`-forced. And a service **you** stopped, one afkd parked itself (a
+`stop_on_error` park, a faulted `init`), one seeded parked by `autostart no`, and a
+retired `instances auto` copy each forget their record, so the next start anchors a
+fresh period. A `[r]` restart and a config reload keep it. A **faulted** fire still
 counts as "it ran", so a service whose body keeps failing does not accumulate a
 backlog.
 
@@ -1663,8 +1672,8 @@ Three consequences to plan for:
 - **A blocked fire eats its own schedule.** `interval` re-anchors after the run, so its
   gap is measured from the late finish; `daily`/`hourly`/`monthly` are edge-triggered
   with no catch-up, so a wait spanning the next civil instant **skips** it (`catch_up`
-  does not help here — it makes up an instant missed while afkd was *down*, not one a
-  queue wait ate). Do not put a `daily` service on a busy queue.
+  does not help here — it makes up an instant missed while afkd was *down or the host
+  asleep*, not one a queue wait ate). Do not put a `daily` service on a busy queue.
 - **Setup and teardown are not protected.** A service's `init`/`cleanup` runs the moment
   it comes due, so it may run while a lane-mate is mid-fire. If your teardown drops a
   lock or your setup warms an index the shared resource cares about, the lane will not

@@ -714,8 +714,8 @@ Three consequences worth knowing:
 - A blocked fire **eats its own schedule**. `interval` re-anchors after the run, so its
   gap is measured from the late finish; `daily`/`hourly`/`monthly` are edge-triggered
   with no catch-up, so a wait spanning the next civil instant **skips** it (`catch_up`
-  does not help: it makes up an instant missed while afkd was *down*, not one a queue
-  wait ate). Do not put a `daily` service on a busy queue.
+  does not help: it makes up an instant missed while afkd was *down or the host asleep*,
+  not one a queue wait ate). Do not put a `daily` service on a busy queue.
 - Setup and teardown are **not protected**. A service's `init`/`cleanup` may run while a
   lane-mate is mid-fire, so a teardown that disturbs the shared resource is not held off
   by the lane.
@@ -830,9 +830,10 @@ A numeric `day` above 28, or a `fifth-<weekday>`, warns at load and simply does 
 fire in months without that day — no clamp, no shift. Use `last` for "the last day of
 every month" and `last-mon` for "the last Monday"; neither ever warns.
 
-The three wall-clock kinds are **edge-triggered with no catch-up**: a target the
-host slept through is skipped, never replayed — unless `catch_up` is set on that
-trigger, in which case one such target is made up at the next start.
+The three wall-clock kinds are **edge-triggered with no catch-up**: a target that
+passed unrun is skipped, never replayed — unless `catch_up` is set on that trigger,
+in which case one such target is made up at the next start, or on the first beat
+after the host wakes from sleep.
 
 ```conf
 service reports {
@@ -872,27 +873,32 @@ boolean beside their schedule keys — an ordinary boolean, so `yes`/`true`/`on`
 `no`/`false`/`off`/`0`; a number like `catch_up 3` is a load error. Off unless written,
 and off is today's behaviour exactly: nothing is read or written on disk.
 
-On, afkd remembers when the service is next due and restores it on the next arm:
+On, afkd remembers when the service is next due and restores it on the next arm, and a
+running wall-clock timer separately notices an instant its host slept across:
 
 - **One missed run is made up** — at most one, whatever the gap. A `daily at "02:00"`
   service on a host asleep from midnight to 08:00 fires once at 08:00, then next at
-  02:00 tomorrow. Ten missed occurrences still produce exactly one run.
+  02:00 tomorrow, whether the host was off, afkd was stopped, or the laptop was merely
+  suspended with afkd still running. Ten missed occurrences still produce exactly one
+  run.
 - **An `interval` restart stops resetting the countdown.** `every 24h` on a daemon
   restarted more often now reaches its fire, waiting out the remainder.
 
 A made-up run is an ordinary run — same run dir, log, events, `stop_on_error` — with
 nothing marking it, and a start-up burst of overdue services is not staggered. Only
-afkd *not running* earns a make-up: a service you stopped, one afkd parked (a
-`stop_on_error` park, a faulted `init`), one seeded parked by `autostart no`, and a
-retired `instances auto` copy each start a fresh period. A `[r]` restart and a reload
-keep the record; a faulted fire still counts as "it ran". The record lives in
+afkd *not running* — or *not awake* — earns a make-up. An instant missed while afkd
+**was** awake is not: a queue wait spanning it, or a run overrunning it, scheduled or
+`[t]`-forced. And a service you stopped, one afkd parked (a `stop_on_error` park, a
+faulted `init`), one seeded parked by `autostart no`, and a retired `instances auto`
+copy each start a fresh period. A `[r]` restart and a reload keep the record; a
+faulted fire still counts as "it ran". The record lives in
 `~/.local/state/afkd/due.json`, per home.
 
 ```conf
 service nightly_report {
   work_dir "/srv/reports"
 
-  # Asleep at 02:00? The first start after it fires once, then waits for 02:00 again.
+  # Asleep at 02:00? The first start or wake after it fires once, then waits for 02:00.
   trigger daily {
     at       "02:00"
     catch_up yes
