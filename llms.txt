@@ -1359,6 +1359,12 @@ itself changed. The reload is enqueued and applied between fires — the in-flig
 finishes against the config it started with, and the next fire sees the new one.
 
 ```conf
+service web {
+  work_dir "/srv/web"
+  trigger interval { every 1h }
+  run { run_cmd "echo serving" }
+}
+
 service watchdog {
   trigger interval { every 10m }
   run {
@@ -1366,12 +1372,6 @@ service watchdog {
       afkd_restart web
     }
   }
-}
-
-service web {
-  work_dir "/srv/web"
-  trigger interval { every 1h }
-  run { run_cmd "echo serving" }
 }
 
 service self_update {

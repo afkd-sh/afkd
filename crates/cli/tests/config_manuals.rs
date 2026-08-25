@@ -41,6 +41,14 @@
 //! probe of that binary produces. Same oracle as property 1 — the binary, not a
 //! re-reading of `args.rs`.
 //!
+//! A sixth is house style rather than correctness: **every ```` ```conf ```` fence in
+//! `llms.txt` defines a name above its first use**, the same define-before-use order
+//! `examples/` is held to by `every_shipped_example_defines_a_name_before_it_uses_it`.
+//! The DSL resolves agent/workflow/sandbox/service names after the whole include walk, so
+//! either order loads; but `llms.txt` is served verbatim at <https://afkd.sh/llms.txt>, so
+//! a fence that calls a name defined further down is what a reader — and a model — meets
+//! first.
+//!
 //! [`KEY_INVENTORY`] is a hand-mirrored list, not a live one: the key sets are
 //! private consts in five crates, and exporting them all for a docs test would be
 //! an invasive cross-crate API change. Each row names the file and const it
@@ -1130,6 +1138,318 @@ fn every_conf_snippet_passes_afkd_validate() {
          harness:\n  {}",
         sketches.len(),
         sketches.join("\n  ")
+    );
+}
+
+/// The five reference shapes the define-before-use guard recognizes. `queue NAME` gets
+/// no arm: no fence declares a queue, so the branch would be vacuous.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum RefShape {
+    RunAgent,
+    RunWorkflow,
+    InSandbox,
+    /// The whole-service `sandbox NAME` **property** — an indented two-token line, as
+    /// opposed to the flush-left `sandbox NAME { … }` definition.
+    SandboxProperty,
+    /// `afkd_stop`/`afkd_start`/`afkd_restart`/`afkd_trigger NAME`.
+    ServiceControl,
+}
+
+impl RefShape {
+    const ALL: &'static [RefShape] = &[
+        RefShape::RunAgent,
+        RefShape::RunWorkflow,
+        RefShape::InSandbox,
+        RefShape::SandboxProperty,
+        RefShape::ServiceControl,
+    ];
+}
+
+/// Cut `line` at the first `#` that is not inside a `"…"` string, so a trailing comment
+/// never reads as config — a fence that *explains* `in_sandbox` in a comment must not
+/// register a reference to it.
+fn strip_comment(line: &str) -> &str {
+    let mut in_string = false;
+    for (index, ch) in line.char_indices() {
+        match ch {
+            '"' => in_string = !in_string,
+            '#' if !in_string => return &line[..index],
+            _ => {}
+        }
+    }
+    line
+}
+
+/// The config text of `source` as `(1-based line number, code)` pairs: comments stripped,
+/// and every line of a `"""…"""` block string dropped entirely — an agent prompt is prose
+/// and must never be mistaken for config. A line whose `"""` count is **odd** opens or
+/// closes such a block and contributes nothing; a single-line `prompt """…"""` has an even
+/// count and is scanned, which is harmless and far cheaper than a character-level
+/// block-string scanner.
+fn config_code_lines(source: &str) -> Vec<(usize, &str)> {
+    let mut inside_block_string = false;
+    let mut code = Vec::new();
+    for (index, line) in source.lines().enumerate() {
+        if line.matches("\"\"\"").count() % 2 == 1 {
+            inside_block_string = !inside_block_string;
+            continue;
+        }
+        if !inside_block_string {
+            code.push((index + 1, strip_comment(line)));
+        }
+    }
+    code
+}
+
+/// The name a flush-left `agent|workflow|sandbox|service NAME {` line defines, if the line
+/// is one. Flush-left is exactly what separates the `sandbox repo-only { … }`
+/// **definition** from the indented whole-service `sandbox repo-only` **property**.
+fn definition(code: &str) -> Option<&str> {
+    if code.starts_with(char::is_whitespace) {
+        return None;
+    }
+    let mut tokens = code.split_whitespace();
+    if !matches!(tokens.next()?, "agent" | "workflow" | "sandbox" | "service") {
+        return None;
+    }
+    let name = tokens.next()?;
+    match name.strip_suffix('{') {
+        // `agent coder{` — the brace glued to the name.
+        Some(name) => (!name.is_empty()).then_some(name),
+        None => (tokens.next() == Some("{")).then_some(name),
+    }
+}
+
+/// Every name `code` references, with the shape it was written in.
+fn references(code: &str) -> Vec<(RefShape, &str)> {
+    let tokens: Vec<&str> = code.split_whitespace().collect();
+    // The whole-service property: an indented line whose only tokens are `sandbox` and the
+    // policy name. `split_whitespace` absorbs a run of spaces between the two.
+    if code.starts_with(char::is_whitespace) && tokens.len() == 2 && tokens[0] == "sandbox" {
+        return vec![(RefShape::SandboxProperty, tokens[1])];
+    }
+    let mut found = Vec::new();
+    for pair in tokens.windows(2) {
+        let shape = match pair[0] {
+            "run_agent" => RefShape::RunAgent,
+            "run_workflow" => RefShape::RunWorkflow,
+            "in_sandbox" => RefShape::InSandbox,
+            "afkd_stop" | "afkd_start" | "afkd_restart" | "afkd_trigger" => {
+                RefShape::ServiceControl
+            }
+            _ => continue,
+        };
+        // `run_agent coder {` and `run { run_workflow ship_task }` both put the brace in
+        // its own token, but trim either side defensively — a name can carry neither.
+        let name = pair[1].trim_matches(['{', '}']);
+        // `afkd_stop self` names the running service, not a declaration.
+        if !name.is_empty() && name != "self" {
+            found.push((shape, name));
+        }
+    }
+    found
+}
+
+/// What [`scan_define_before_use`] found in one fence body.
+#[derive(Default)]
+struct DefineBeforeUse {
+    /// One `(reference line, name, definition line)` per reference that names something
+    /// declared *lower* in the same body.
+    violations: Vec<(usize, String, usize)>,
+    /// How many references of each shape resolved to a name this body defines, in
+    /// [`RefShape::ALL`] order.
+    resolved: Vec<(RefShape, usize)>,
+}
+
+/// Scan one fence body for references that precede their definition. Lines are 1-based
+/// **within the body**, so the caller adds the fence's own line to report a file line (a
+/// body's first line is the opening fence + 1).
+///
+/// A reference to a name the body does not define is ignored: a fence is read on its own,
+/// and a name it never shows is illustrative rather than out of order.
+fn scan_define_before_use(source: &str) -> DefineBeforeUse {
+    let code = config_code_lines(source);
+
+    // Keep the FIRST line a name is defined at; a definition line can never also match a
+    // reference shape, so the two passes need no interlock.
+    let mut defined: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+    for &(line, text) in &code {
+        if let Some(name) = definition(text) {
+            defined.entry(name).or_insert(line);
+        }
+    }
+
+    let mut found = DefineBeforeUse {
+        resolved: RefShape::ALL.iter().map(|&shape| (shape, 0)).collect(),
+        ..Default::default()
+    };
+    for &(line, text) in &code {
+        for (shape, name) in references(text) {
+            let Some(&declared) = defined.get(name) else {
+                continue;
+            };
+            let tally = found
+                .resolved
+                .iter_mut()
+                .find(|(s, _)| *s == shape)
+                .expect("every shape is tallied");
+            tally.1 += 1;
+            if declared > line {
+                found.violations.push((line, name.to_string(), declared));
+            }
+        }
+    }
+    found
+}
+
+/// How many same-fence references `llms.txt` must resolve for this guard to mean anything.
+/// Ten today; the floor sits below that rather than at one-of-each shape because several
+/// shapes appear exactly once in the fences, and a routine doc edit should not red the
+/// guard — the corpus guard in `crates/app/src/lib.rs` carries the per-shape floor.
+const MIN_RESOLVED_SNIPPET_REFS: usize = 8;
+
+#[test]
+fn every_conf_snippet_defines_a_name_before_it_uses_it() {
+    // The sibling of `every_shipped_example_defines_a_name_before_it_uses_it`: `llms.txt`
+    // is served verbatim at afkd.sh/llms.txt, so a fence that calls a name defined further
+    // down is what a model ingests. Scoped per fence — a name defined in one is invisible
+    // to another — and on source text, because the whole point is what a reader meets
+    // first.
+    let snippets = conf_snippets("llms.txt", LLMS_TXT).unwrap_or_else(|err| panic!("{err}"));
+    let mut violations = Vec::new();
+    let mut resolved = 0;
+    for snippet in &snippets {
+        let found = scan_define_before_use(&snippet.body);
+        for (line, name, declared) in found.violations {
+            violations.push(format!(
+                "  llms.txt:{} uses `{name}`, defined below at :{} (the `conf` fence at :{})",
+                snippet.line + line,
+                snippet.line + declared,
+                snippet.line
+            ));
+        }
+        resolved += found.resolved.iter().map(|(_, count)| count).sum::<usize>();
+    }
+
+    assert!(
+        violations.is_empty(),
+        "every `conf` fence must define a name above its first use; move the definition \
+         up:\n{}",
+        violations.join("\n")
+    );
+    assert!(
+        resolved >= MIN_RESOLVED_SNIPPET_REFS,
+        "the scan resolved only {resolved} same-fence references across {} fences, under the \
+         floor of {MIN_RESOLVED_SNIPPET_REFS} — the matcher has gone blind, so this test is \
+         passing over nothing",
+        snippets.len()
+    );
+}
+
+/// A config written to break the define-before-use scanner: a comment that *names* two
+/// reference shapes, a multi-line `"""` prompt that does the same, a unicode path carrying
+/// a `#` inside its string, the two-space `sandbox  NAME` property the sandbox gallery
+/// really writes, an `afkd_stop self` (which names no declaration), a `run_agent` borrowed
+/// from an `include`, and exactly one genuine violation. Every one of the five shapes
+/// appears exactly once, so the fixture also pins the tally.
+///
+/// The same text, byte-for-byte, is the fixture of
+/// `crates/app/src/lib.rs`'s `DEFINE_BEFORE_USE_FIXTURE`. The two scanners are deliberate
+/// copies (no shared test util, and neither crate should depend on the other's test tree),
+/// so this fixture is what keeps them honest: both must report the same single violation
+/// at the same lines and the same one-of-each tally, and a copy that drifts reds on its
+/// own side.
+const DEFINE_BEFORE_USE_FIXTURE: &str = r#"# Adversarial fixture for the define-before-use scan.
+
+agent scribe {
+  worker claude { model opus }
+}
+
+sandbox repo-only {
+  network    none
+  read_write "/srv/données/#cache"   # a `#` inside the string, then a real comment
+}
+
+workflow ship_task {
+  in_sandbox repo-only {
+    run_agent scribe {
+      prompt """
+        Prose, never config: do not run_agent nightwatch or in_sandbox scratch-only here,
+        even though both are declared further down. Wide, and unicode — 世界 ✓.
+      """
+    }
+    # `planner` comes from an include, so the scan has nothing to order it against.
+    run_agent planner { prompt """Plan the work; write no code yet.""" }
+  }
+}
+
+service watchdog {
+  work_dir "/srv/web"
+  sandbox  repo-only   # sugar: wraps each body in in_sandbox repo-only, not in_sandbox scratch-only
+  trigger interval { every 10m }
+  run {
+    run_workflow ship_task
+    afkd_stop    self               # `self` is the running service, not a declaration
+    afkd_restart api_server         # …but this one is declared BELOW: the violation
+  }
+}
+
+service api_server {
+  trigger interval { every 30s }
+  run { run_cmd "curl -fsS http://localhost:8080/health" }
+}
+
+agent nightwatch {
+  worker claude { model sonnet }
+}
+
+sandbox scratch-only {
+  network    none
+  read_write "/tmp/scratch"
+}
+"#;
+
+#[test]
+fn the_define_before_use_scan_reports_the_one_violation_in_an_adversarial_fence() {
+    // The guard above is a positive over fences that are now clean, so on its own it
+    // cannot show the scan still REPORTS anything. This drives the negative — and every
+    // trap that would make a lazier matcher either miss the real violation or invent a
+    // fake one. Line numbers are body-relative, exactly as the guard consumes them.
+    let found = scan_define_before_use(DEFINE_BEFORE_USE_FIXTURE);
+
+    assert_eq!(
+        found.violations,
+        [(32, "api_server".to_string(), 36)],
+        "exactly one violation, named with both line numbers: `afkd_restart api_server` at \
+         :32 against `service api_server` at :36. Anything else means the comment on :27 or \
+         the `\"\"\"` prompt on :15-18 leaked into the scan, or the include-borrowed \
+         `run_agent planner` on :21 resolved."
+    );
+
+    // One of each shape, so no arm is silently dead — and `planner` (line 21,
+    // include-borrowed) and `self` are both absent from the tally.
+    assert_eq!(
+        found.resolved,
+        [
+            (RefShape::RunAgent, 1),
+            (RefShape::RunWorkflow, 1),
+            (RefShape::InSandbox, 1),
+            (RefShape::SandboxProperty, 1),
+            (RefShape::ServiceControl, 1),
+        ]
+    );
+
+    // The fixture is a real config, not a lookalike: the same binary that validates every
+    // fence accepts it, so the scan reads what afkd would load.
+    let text = DEFINE_BEFORE_USE_FIXTURE.replace("run_agent planner", "run_agent scribe");
+    let dir = dir_with_config(&text);
+    let out = run_subcommand(dir.path(), "validate");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "the fixture must be a config afkd validates:\n{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
     );
 }
 

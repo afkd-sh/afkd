@@ -2718,8 +2718,12 @@ mod tests {
             disposition: Disposition::Standalone(&["none"]),
         },
         ExpectedConfig {
+            // The two managed services are declared before the `none` controller
+            // that drives them by name (`afkd_stop`/`afkd_start`/…), so the kinds
+            // below read `interval, interval, none` — the lesson defines every name
+            // above its first use.
             file: "gallery/23-service-control.conf",
-            disposition: Disposition::Standalone(&["none", "interval", "interval"]),
+            disposition: Disposition::Standalone(&["interval", "interval", "none"]),
         },
         ExpectedConfig {
             file: "gallery/24-constants.conf",
@@ -3013,6 +3017,351 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The five reference shapes the define-before-use guard recognizes. `queue
+    /// NAME` gets no arm: no shipped example declares a queue, so the branch would
+    /// be vacuous — add it with the first example that does.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    enum RefShape {
+        RunAgent,
+        RunWorkflow,
+        InSandbox,
+        /// The whole-service `sandbox NAME` **property** — an indented two-token
+        /// line, as opposed to the flush-left `sandbox NAME { … }` definition.
+        SandboxProperty,
+        /// `afkd_stop`/`afkd_start`/`afkd_restart`/`afkd_trigger NAME`.
+        ServiceControl,
+    }
+
+    impl RefShape {
+        const ALL: &'static [RefShape] = &[
+            RefShape::RunAgent,
+            RefShape::RunWorkflow,
+            RefShape::InSandbox,
+            RefShape::SandboxProperty,
+            RefShape::ServiceControl,
+        ];
+
+        fn label(self) -> &'static str {
+            match self {
+                RefShape::RunAgent => "run_agent NAME",
+                RefShape::RunWorkflow => "run_workflow NAME",
+                RefShape::InSandbox => "in_sandbox NAME",
+                RefShape::SandboxProperty => "a service's `sandbox NAME` property",
+                RefShape::ServiceControl => "afkd_stop/start/restart/trigger NAME",
+            }
+        }
+    }
+
+    /// Cut `line` at the first `#` that is not inside a `"…"` string, so a trailing
+    /// comment never reads as config. Load-bearing rather than decorative:
+    /// `gallery/06-sandbox.conf`'s `sandbox  repo-only   # sugar: wraps
+    /// init/run/cleanup in in_sandbox` would otherwise report an `in_sandbox`
+    /// reference from inside its own explanation.
+    fn strip_comment(line: &str) -> &str {
+        let mut in_string = false;
+        for (index, ch) in line.char_indices() {
+            match ch {
+                '"' => in_string = !in_string,
+                '#' if !in_string => return &line[..index],
+                _ => {}
+            }
+        }
+        line
+    }
+
+    /// The config text of `source` as `(1-based line number, code)` pairs: comments
+    /// stripped, and every line of a `"""…"""` block string dropped entirely — an
+    /// agent prompt is prose and must never be mistaken for config. A line whose
+    /// `"""` count is **odd** opens or closes such a block and contributes nothing;
+    /// a single-line `prompt """…"""` has an even count and is scanned, which is
+    /// harmless (no shipped prompt contains a reference keyword) and far cheaper
+    /// than a character-level block-string scanner.
+    fn config_code_lines(source: &str) -> Vec<(usize, &str)> {
+        let mut inside_block_string = false;
+        let mut code = Vec::new();
+        for (index, line) in source.lines().enumerate() {
+            if line.matches("\"\"\"").count() % 2 == 1 {
+                inside_block_string = !inside_block_string;
+                continue;
+            }
+            if !inside_block_string {
+                code.push((index + 1, strip_comment(line)));
+            }
+        }
+        code
+    }
+
+    /// The name a flush-left `agent|workflow|sandbox|service NAME {` line defines,
+    /// if the line is one. Flush-left is exactly what separates the `sandbox
+    /// repo-only { … }` **definition** from the indented whole-service `sandbox
+    /// repo-only` **property**.
+    fn definition(code: &str) -> Option<&str> {
+        if code.starts_with(char::is_whitespace) {
+            return None;
+        }
+        let mut tokens = code.split_whitespace();
+        if !matches!(tokens.next()?, "agent" | "workflow" | "sandbox" | "service") {
+            return None;
+        }
+        let name = tokens.next()?;
+        match name.strip_suffix('{') {
+            // `agent coder{` — the brace glued to the name.
+            Some(name) => (!name.is_empty()).then_some(name),
+            None => (tokens.next() == Some("{")).then_some(name),
+        }
+    }
+
+    /// Every name `code` references, with the shape it was written in.
+    fn references(code: &str) -> Vec<(RefShape, &str)> {
+        let tokens: Vec<&str> = code.split_whitespace().collect();
+        // The whole-service property: an indented line whose only tokens are
+        // `sandbox` and the policy name. `split_whitespace` absorbs the run of
+        // spaces `06-sandbox.conf` writes it with.
+        if code.starts_with(char::is_whitespace) && tokens.len() == 2 && tokens[0] == "sandbox" {
+            return vec![(RefShape::SandboxProperty, tokens[1])];
+        }
+        let mut found = Vec::new();
+        for pair in tokens.windows(2) {
+            let shape = match pair[0] {
+                "run_agent" => RefShape::RunAgent,
+                "run_workflow" => RefShape::RunWorkflow,
+                "in_sandbox" => RefShape::InSandbox,
+                "afkd_stop" | "afkd_start" | "afkd_restart" | "afkd_trigger" => {
+                    RefShape::ServiceControl
+                }
+                _ => continue,
+            };
+            // `run_agent coder {` and `run { run_workflow ship_task }` both put the
+            // brace in its own token, but trim either side defensively — a name can
+            // carry neither.
+            let name = pair[1].trim_matches(['{', '}']);
+            // `afkd_stop self` names the running service, not a declaration.
+            if !name.is_empty() && name != "self" {
+                found.push((shape, name));
+            }
+        }
+        found
+    }
+
+    /// What [`scan_define_before_use`] found in one config's source text.
+    #[derive(Default)]
+    struct DefineBeforeUse {
+        /// One `(reference line, name, definition line)` per reference that names
+        /// something declared *lower* in the same source.
+        violations: Vec<(usize, String, usize)>,
+        /// How many references of each shape resolved to a name this source defines,
+        /// in [`RefShape::ALL`] order.
+        resolved: Vec<(RefShape, usize)>,
+    }
+
+    /// Scan one config source for references that precede their definition. Lines are
+    /// 1-based within `source`, so a caller scanning a fence body adds the fence's own
+    /// offset to report a file line.
+    ///
+    /// A reference to a name `source` does **not** define is ignored: it came in
+    /// through an `include`, and cross-file order is the `include` directive's job.
+    fn scan_define_before_use(source: &str) -> DefineBeforeUse {
+        let code = config_code_lines(source);
+
+        // Keep the FIRST line a name is defined at; a definition line can never also
+        // match a reference shape, so the two passes need no interlock.
+        let mut defined: std::collections::BTreeMap<&str, usize> =
+            std::collections::BTreeMap::new();
+        for &(line, text) in &code {
+            if let Some(name) = definition(text) {
+                defined.entry(name).or_insert(line);
+            }
+        }
+
+        let mut found = DefineBeforeUse {
+            resolved: RefShape::ALL.iter().map(|&shape| (shape, 0)).collect(),
+            ..Default::default()
+        };
+        for &(line, text) in &code {
+            for (shape, name) in references(text) {
+                let Some(&declared) = defined.get(name) else {
+                    continue;
+                };
+                let tally = found
+                    .resolved
+                    .iter_mut()
+                    .find(|(s, _)| *s == shape)
+                    .expect("every shape is tallied");
+                tally.1 += 1;
+                if declared > line {
+                    found.violations.push((line, name.to_string(), declared));
+                }
+            }
+        }
+        found
+    }
+
+    /// Every shipped example reads define-before-use: a reader walking the file top
+    /// to bottom never meets a `run_agent`/`run_workflow`/`in_sandbox`/whole-service
+    /// `sandbox`/`afkd_*` reference to a name the file has not shown yet. The DSL
+    /// does not require this (only `const`/`map` force it — ADR-0051 §7 / ADR-0061
+    /// §7); it is house style for the material we ship, so the teaching corpus reads
+    /// the way the language already makes people write.
+    ///
+    /// It works on **source text**, not on a loaded [`Config`]: the lowered model
+    /// keeps agents, workflows and services in three separate `Vec`s, so their
+    /// interleaved source order is gone by then, and `RawConfig` — which does carry
+    /// a merged-order rank — is `pub(crate)` to `afkd-config`. Source text is the
+    /// honest oracle anyway: the contract is about what a *reader* meets first.
+    ///
+    /// `examples/gallery/conf.d/*.conf` is out of the walk's reach by construction
+    /// (`discover_shipped_configs` reads `examples/` and `examples/gallery/` only),
+    /// harmlessly: both fragments declare a service and reference nothing.
+    #[test]
+    fn every_shipped_example_defines_a_name_before_it_uses_it() {
+        let mut violations = Vec::new();
+        let mut seen: Vec<(RefShape, usize)> =
+            RefShape::ALL.iter().map(|&shape| (shape, 0)).collect();
+
+        for file in discover_shipped_configs() {
+            let source = std::fs::read_to_string(format!("{EXAMPLES_ROOT}/{file}"))
+                .unwrap_or_else(|e| panic!("{file} is readable: {e}"));
+            let found = scan_define_before_use(&source);
+            for (line, name, declared) in found.violations {
+                violations.push(format!(
+                    "  {file}:{line} uses `{name}`, defined below at :{declared}"
+                ));
+            }
+            for ((_, total), (_, count)) in seen.iter_mut().zip(found.resolved) {
+                *total += count;
+            }
+        }
+
+        assert!(
+            violations.is_empty(),
+            "shipped examples must define a name above its first use; move the \
+             definition up:\n{}",
+            violations.join("\n")
+        );
+
+        // Non-vacuity: a matcher that silently stops matching reds here instead of
+        // passing. Every shape below has at least one instance in today's corpus
+        // (16 `run_agent`, 7 `run_workflow`, 3 `in_sandbox`, 1 service `sandbox`
+        // property in `gallery/06-sandbox.conf`, 4 `afkd_*` verbs in
+        // `gallery/23-service-control.conf`), so a zero means the scan went blind —
+        // not that the corpus grew quieter.
+        for (shape, count) in seen {
+            assert!(
+                count > 0,
+                "the define-before-use scan resolved no `{}` reference — the matcher \
+                 has gone blind, or the last example using that shape was reworded",
+                shape.label(),
+            );
+        }
+    }
+
+    /// A config written to break the define-before-use scanner: a comment that
+    /// *names* two reference shapes, a multi-line `"""` prompt that does the same, a
+    /// unicode path carrying a `#` inside its string, the two-space `sandbox  NAME`
+    /// property `gallery/06-sandbox.conf` really writes, an `afkd_stop self` (which
+    /// names no declaration), a `run_agent` borrowed from an `include`, and exactly
+    /// one genuine violation. Every one of the five shapes appears exactly once, so
+    /// the fixture also pins the tally.
+    ///
+    /// The same text, byte-for-byte, is the fixture of
+    /// `every_conf_snippet_defines_a_name_before_it_uses_it`'s sibling assertion in
+    /// `crates/cli/tests/config_manuals.rs`. The two scanners are deliberate copies
+    /// (no shared test util, and neither crate should depend on the other's test
+    /// tree), so this fixture is what keeps them honest: both must report the same
+    /// single violation at the same lines and the same one-of-each tally, and a copy
+    /// that drifts reds on its own side.
+    const DEFINE_BEFORE_USE_FIXTURE: &str = r#"# Adversarial fixture for the define-before-use scan.
+
+agent scribe {
+  worker claude { model opus }
+}
+
+sandbox repo-only {
+  network    none
+  read_write "/srv/données/#cache"   # a `#` inside the string, then a real comment
+}
+
+workflow ship_task {
+  in_sandbox repo-only {
+    run_agent scribe {
+      prompt """
+        Prose, never config: do not run_agent nightwatch or in_sandbox scratch-only here,
+        even though both are declared further down. Wide, and unicode — 世界 ✓.
+      """
+    }
+    # `planner` comes from an include, so the scan has nothing to order it against.
+    run_agent planner { prompt """Plan the work; write no code yet.""" }
+  }
+}
+
+service watchdog {
+  work_dir "/srv/web"
+  sandbox  repo-only   # sugar: wraps each body in in_sandbox repo-only, not in_sandbox scratch-only
+  trigger interval { every 10m }
+  run {
+    run_workflow ship_task
+    afkd_stop    self               # `self` is the running service, not a declaration
+    afkd_restart api_server         # …but this one is declared BELOW: the violation
+  }
+}
+
+service api_server {
+  trigger interval { every 30s }
+  run { run_cmd "curl -fsS http://localhost:8080/health" }
+}
+
+agent nightwatch {
+  worker claude { model sonnet }
+}
+
+sandbox scratch-only {
+  network    none
+  read_write "/tmp/scratch"
+}
+"#;
+
+    #[test]
+    fn the_define_before_use_scan_reports_the_one_violation_in_an_adversarial_config() {
+        // The corpus guard above is a positive over material that is now clean, so on
+        // its own it cannot show the scan still REPORTS anything. This drives the
+        // negative — and every trap that would make a lazier matcher either miss the
+        // real violation or invent a fake one.
+        let found = scan_define_before_use(DEFINE_BEFORE_USE_FIXTURE);
+
+        assert_eq!(
+            found.violations,
+            [(32, "api_server".to_string(), 36)],
+            "exactly one violation, named with both line numbers: `afkd_restart \
+             api_server` at :32 against `service api_server` at :36. Anything else \
+             means the comment on :27 or the `\"\"\"` prompt on :15-18 leaked into the \
+             scan, or the include-borrowed `run_agent planner` on :21 resolved."
+        );
+
+        // One of each shape, so no arm is silently dead — and `planner` (line 21,
+        // include-borrowed) and `self` are both absent from the tally.
+        assert_eq!(
+            found.resolved,
+            [
+                (RefShape::RunAgent, 1),
+                (RefShape::RunWorkflow, 1),
+                (RefShape::InSandbox, 1),
+                (RefShape::SandboxProperty, 1),
+                (RefShape::ServiceControl, 1),
+            ]
+        );
+
+        // The fixture is a real config, not a lookalike: the thing the scan reads is
+        // the thing afkd would load.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("fixture.conf");
+        std::fs::write(
+            &path,
+            DEFINE_BEFORE_USE_FIXTURE.replace("run_agent planner", "run_agent scribe"),
+        )
+        .expect("write the fixture");
+        validate(&path).expect("the fixture is a config afkd validates");
     }
 
     #[test]

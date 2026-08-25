@@ -19,6 +19,15 @@ Three kinds of example live here:
   lookup table: copy the two lines you want to change into your own config. It
   declares no service, so it validates on its own.
 
+**Every example reads define-before-use:** a name is written out above the first
+line that uses it, so reading a file top to bottom you never meet a `run_agent`,
+`run_workflow`, `in_sandbox` or `sandbox` reference to something you have not been
+shown yet. The order inside a file is `include` and `const` first, then `sandbox`,
+`agent`, `workflow`, `service` — and where one service drives another by name, the
+driven ones come first. afkd itself does not require this (only `const` genuinely
+must be declared before it is referenced); it is house style for the material we
+ship, and a test enforces it.
+
 ## Gallery index
 
 | File | Teaches |
