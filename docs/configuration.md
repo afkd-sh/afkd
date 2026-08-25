@@ -202,7 +202,7 @@ sequence, so lists compose and never nest:
 
 ```conf
 const TRUST_SYS   "/usr" "/bin" "/etc/ssl"
-const TRUST_USER  "@{HOME}/.config" "@{HOME}/.cache"
+const TRUST_USER  "@{env:HOME}/.config" "@{env:HOME}/.cache"
 const TRUST_BASE  @TRUST_SYS @TRUST_USER            # a list built from two lists
 sandbox repo {
   read_only @TRUST_BASE "/etc/group" "/etc/passwd"  # splice + append literals
@@ -261,6 +261,7 @@ of copying a block.
 
 ### map — a keyed table
 
+<!-- validate: sketch -->
 ```conf
 map NAME {
   <key> <atom>…      # one entry per line
@@ -292,6 +293,7 @@ map repos {
 
 ### foreach — stamp a block per entry
 
+<!-- validate: sketch -->
 ```conf
 foreach k v… in NAME { <body> }
 ```
@@ -353,7 +355,11 @@ A map is also readable outside any `foreach`, with the same namespaced shape as
 `@{env:NAME}`:
 
 ```conf
-run_cmd "curl @{repos:blog}"
+map repos { blog "https://example.com/blog.json" }
+service mirror {
+  trigger interval { every 1h }
+  run { run_cmd "curl @{repos:blog}" }
+}
 ```
 
 `@{MAP:key}` resolves to that entry's value atoms — well-defined precisely because
@@ -376,6 +382,7 @@ below.
 
 A lifecycle `comment` on a terminal moment can name what the run just did:
 
+<!-- validate: moment -->
 ```conf
 on_done { comment "done in @{run:duration} — @{run:cost}, @{run:turns} turns" }
 ```
@@ -395,6 +402,7 @@ resolver is vendor-blind, so it leaves `@{run:…}` intact. The vendor substitut
   went; this one says *which* fire it was, and it is unique per fire — two attempts on
   one claim render two different values.
 
+<!-- validate: moment -->
 ```conf
 on_done { comment "landed in @{run:duration} — log: .afkd/runs/groom/@{run:name}/run.log" }
 ```
@@ -532,6 +540,7 @@ period already elapsed while afkd was down.
 An unrecognized key inside the block is a load error with a "did you mean …?"
 hint, like every other trigger kind.
 
+<!-- validate: trigger -->
 ```conf
 trigger interval { every 1h }
 ```
@@ -553,6 +562,7 @@ in which case one missed instant is made up at the next start. Each target fires
 once on its first real occurrence (so an instant skipped or duplicated by a DST
 shift fires once), and runs are serialized.
 
+<!-- validate: trigger -->
 ```conf
 trigger daily {
   at       "09:00"
@@ -577,6 +587,7 @@ Fires at a minute-past-the-hour, optionally within a window, on chosen weekdays.
 catch-up** unless `catch_up` is set, fires once on each target's first real
 occurrence, runs serialized.
 
+<!-- validate: trigger -->
 ```conf
 trigger hourly {
   at      ":15"
@@ -628,6 +639,7 @@ warns at load and at runtime fires only in the months that do. `first-` … `fou
 always occur, and `last-<weekday>` always exists, so none of them ever warns — use
 `last-mon` when you mean "the last Monday of every month".
 
+<!-- validate: trigger -->
 ```conf
 trigger monthly {
   day      1 last first-mon last-fri
@@ -642,11 +654,12 @@ The four **time** kinds — `interval`, `daily`, `hourly`, `monthly` — each ta
 `catch_up` boolean beside their schedule keys. It is off unless written, and with it
 off nothing about the trigger changes and nothing is written to disk for that service.
 
+<!-- validate: trigger each -->
 ```conf
-trigger interval { every 24h   catch_up yes }
-trigger daily    { at "02:00"  catch_up yes }
-trigger hourly   { at ":15"    catch_up true }
-trigger monthly  { day 1  at "06:00"  catch_up yes }
+trigger interval { every 24h; catch_up yes }
+trigger daily    { at "02:00"; catch_up yes }
+trigger hourly   { at ":15"; catch_up true }
+trigger monthly  { day 1; at "06:00"; catch_up yes }
 ```
 
 With it **on**, afkd remembers when the service is next due and restores that on the
@@ -693,6 +706,7 @@ Fires when files change under one or more paths. Depth is the glob's job
 `events`/`glob` and excluded by `ignore`; a burst of changes is **collapsed into
 a single fire once the tree has been quiet for `debounce`** (default `500ms`).
 
+<!-- validate: trigger -->
 ```conf
 trigger fswatch {
   paths    "docs" "README.md"
@@ -755,6 +769,7 @@ every other trigger needs *some* cadence, whereas `none` has none.
 
 `none` takes **no settings** — the block is optional, so both forms are legal:
 
+<!-- validate: each -->
 ```conf
 service deploy { trigger none         run { run_cmd "…" } }   # braceless
 service deploy { trigger none { }     run { run_cmd "…" } }   # empty block
@@ -859,6 +874,7 @@ re-fires the card. Omitting the key leaves the claim path unchanged;
 afkd as the last speaker: if the agent posts nothing, the engine posts one terse
 backstop comment so the card does not re-fire on the next poll.
 
+<!-- validate: trigger -->
 ```conf
 trigger trello {
   board     "https://trello.com/b/REPLACE_ME/board"
@@ -945,6 +961,7 @@ repo of an `org`; a service works **one issue at a time, to completion**, and
 `max_attempts` bounds the per-issue retries. The `on_*` actions are applied to the
 issue as work begins, finishes, or fails.
 
+<!-- validate: trigger -->
 ```conf
 trigger gitea {
   base_url "https://gitea.example.com"
@@ -1037,6 +1054,7 @@ narrowed to the bot's own via `author_me`, across a single `repo` or every repo
 of an `org`. Concurrency, retries, and the `on_*` lifecycle actions behave as for
 `gitea`.
 
+<!-- validate: trigger -->
 ```conf
 trigger gitea_pr_review {
   base_url  "https://gitea.example.com"
@@ -1087,6 +1105,7 @@ write it back changed by one row — neither touches an assignment afkd did not 
 | `close`                 | close the issue (`state_event=close`)           |
 | `comment "<text>"`      | post a comment on the issue/MR (a note); `@{run:…}` interpolates run facts in `on_done`/`on_fail`, rejected in `on_claim` |
 
+<!-- validate: trigger -->
 ```conf
 trigger gitlab {
   base_url "https://gitlab.example.com"
@@ -1116,6 +1135,7 @@ a review round. The one difference is the key it adds in place of `source_label`
 
 Feedback is read from the MR's **notes** (GitLab has no separate review list).
 
+<!-- validate: trigger -->
 ```conf
 trigger gitlab_mr_review {
   base_url "https://gitlab.example.com"
@@ -1163,6 +1183,7 @@ label removal is by name (never GitHub's all-clearing `…/labels` path):
 | `close`                 | close the issue (`state=closed`)                |
 | `comment "<text>"`      | post a comment on the issue/PR; `@{run:…}` interpolates run facts in `on_done`/`on_fail`, rejected in `on_claim` |
 
+<!-- validate: trigger -->
 ```conf
 trigger github {
   host  "github.com"
@@ -1191,6 +1212,7 @@ re-fires a review round. The one difference is the key it adds in place of
 |-------------|----------|-------------------------------------------------------------|
 | `author_me` | (flag)   | restrict to the bot's own PRs; `source_label` is **not** a key here |
 
+<!-- validate: trigger -->
 ```conf
 trigger github_pr_review {
   host  "github.com"
@@ -1317,6 +1339,7 @@ Notes:
   is **re-armed**, not when its `init` has finished, and `afkd_trigger` completes when
   the fire is *delivered*, not when the forced run ends.
 
+<!-- validate: run -->
 ```conf
 run {
   in_worktree origin/main {
@@ -1331,6 +1354,7 @@ run {
 Guards, negation, and `fail` compose into a gate — refuse to proceed unless the
 preconditions hold, and branch on the outcome:
 
+<!-- validate: run -->
 ```conf
 run {
   if not run_cmd "git diff --quiet" {
@@ -1362,6 +1386,7 @@ Teardown is **your** job — without an explicit kill the process keeps running 
 fire-end by design. Capture the process group's id in a **relative** pidfile at
 launch and tear the whole group down from `cleanup{}`:
 
+<!-- validate: lifecycle -->
 ```conf
 init    { run_cmd "echo $$ > .vite.pid; exec vite --port 5173" { detached true } }
 cleanup { run_cmd "kill -- -$(cat .vite.pid)" }
@@ -1508,6 +1533,7 @@ cannot be changed at a call site — naming a kind word here is a hard error. An
 worker-setting key overrides this way, including `session` (`worker { session
 "@{run:thread}" }`), so a shared agent can resume a per-call conversation.
 
+<!-- validate: steps -->
 ```conf
 run_agent reviewer {
   prompt  """Summarize what changed since the last run."""
@@ -1798,6 +1824,7 @@ attachments, and — for the [clarification gate](#gitea-issues) — asks a ques
 that parks the issue until a human replies. List it in a worker's `skills` so an
 agent driven by a `gitea` trigger can complete the loop:
 
+<!-- validate: agent -->
 ```conf
 worker claude { model sonnet; skills gitea }
 ```

@@ -3,16 +3,26 @@
 //! they document, and therefore to each other.
 //!
 //! Both are prose, so nothing but a test keeps them honest. Four properties are
-//! machine-checked here; the key-inventory pair (2, 3) runs over [`MANUALS`], the
-//! other two are `llms.txt`-only for the reasons given:
+//! machine-checked here, each over the page set its claim is about: the snippet gate (1)
+//! over [`SNIPPET_PAGES`] — every published page whose `conf` fences are real config, so
+//! `README.md` and `docs/concepts.md` join the two manuals — the key-inventory pair
+//! (2, 3) over [`MANUALS`], and property 4 `llms.txt`-only for the reason given:
 //!
-//! 1. **Every ```` ```conf ```` block is a complete config that `afkd validate`
-//!    accepts.** `llms.txt` only: `docs/configuration.md`'s `conf` blocks are
-//!    deliberate fragments (a bare `const NAME value` line), not loadable configs.
-//!    Blocks fenced as ```` ```text ```` are grammar sketches and shell
-//!    transcripts, and are deliberately not validated. The *real binary* is the
-//!    oracle rather than `afkd_app::validate`, because the two disagree: the
-//!    in-process `load` accepts a service with no `run` block, which the CLI's
+//! 1. **Every ```` ```conf ```` block in [`SNIPPET_PAGES`] is a config that `afkd
+//!    validate` accepts**, and each block declares its own shape in-band. A fence with
+//!    no comment above it is a **complete** config, validated byte-for-byte. A partial
+//!    one carries `<!-- validate: <shape> -->` on the line immediately above the fence —
+//!    invisible in the rendered page, never part of the fence info string — and the
+//!    harness [`wrapped`] names supplies the frame around it, so the manual's per-kind
+//!    reference blocks keep reading as a reference instead of growing a
+//!    `service … { … }` around every trigger. [`Shape::Sketch`] is the one shape that is
+//!    skipped (grammar metasyntax, which no wrapper makes loadable), capped at
+//!    [`MAX_SKETCH_BLOCKS`] so it cannot become where unvalidated snippets accumulate.
+//!    An unknown directive, an orphaned one, and an unbalanced `each` alternative are
+//!    all hard failures rather than silent skips. Blocks fenced as ```` ```text ```` are
+//!    shell transcripts and wire samples, and are deliberately not validated. The *real
+//!    binary* is the oracle rather than `afkd_app::validate`, because the two disagree:
+//!    the in-process `load` accepts a service with no `run` block, which the CLI's
 //!    collecting path rejects — and that is exactly the mistake a doc snippet could
 //!    make.
 //! 2. **Every key the parser accepts is documented** ([`KEY_INVENTORY`] → each
@@ -44,7 +54,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use common::{
-    dir_with_config, run_subcommand, run_subcommand_args, run_subcommand_with_env,
+    config_dir, dir_with_config, run_subcommand, run_subcommand_args, run_subcommand_with_env,
     spawn_headless_streaming, wait_for, DRAIN_NOTICE,
 };
 
@@ -193,6 +203,22 @@ const RETIRED_LEAF_DENIERS: &[&str] = &[
 ];
 
 const MIN_CONF_SNIPPETS: usize = 12;
+
+/// Every published page whose ```` ```conf ```` fences are real config, with the floor
+/// each must keep so a page that loses its examples reds instead of passing on an empty
+/// set.
+const SNIPPET_PAGES: &[(&str, &str, usize)] = &[
+    ("llms.txt", LLMS_TXT, MIN_CONF_SNIPPETS),
+    ("docs/configuration.md", CONFIGURATION_MD, 40),
+    ("README.md", README, 3),
+    ("docs/concepts.md", CONCEPTS_MD, 3),
+];
+
+/// The number of [`Shape::Sketch`] blocks the whole corpus may carry — the two grammar
+/// productions in `docs/configuration.md` (`map NAME { <key> <atom>… }` and
+/// `foreach k v… in NAME { <body> }`) and nothing else. A cap rather than a per-page
+/// count, so adding a third unvalidated block anywhere is an explicit edit here.
+const MAX_SKETCH_BLOCKS: usize = 2;
 
 /// Every word the parser recognizes as a key, a step keyword, or a registered
 /// kind, grouped by the source const each row mirrors. **Every** manual in
@@ -660,25 +686,152 @@ fn prose_lines(doc: &str) -> Vec<(usize, &str)> {
     out
 }
 
-/// Extract every ```` ```conf ```` block as `(1-based line of the opening fence,
-/// body)`. The info string must be exactly `conf`, so ```` ```text ```` sketches
-/// are skipped.
-fn conf_snippets(doc: &str) -> Vec<(usize, String)> {
+/// What a doc ```` ```conf ```` fence holds, declared in-band by the
+/// `<!-- validate: … -->` line immediately above it. A fence with no such line is
+/// [`Shape::Complete`] — the default is "this is a config a reader can copy".
+///
+/// [`Shape::Run`] and [`Shape::Lifecycle`] are two names rather than one conditional
+/// harness on purpose: a service that already brings its own `run` must not be handed a
+/// second, and a directive saying which half the block brings is legible in the diff
+/// where a "does the block contain `run {`?" sniff would not be.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Shape {
+    /// A whole config, validated exactly as written.
+    Complete,
+    /// One `trigger <kind> { … }`.
+    Trigger,
+    /// A `run { … }` block.
+    Run,
+    /// The steps of a run body, without the `run { … }` around them.
+    Steps,
+    /// `init` / `cleanup` / `env` members of a service that brings no `run`.
+    Lifecycle,
+    /// Agent members (`worker { … }`, `skills`, …).
+    Agent,
+    /// An `on_claim` / `on_done` / `on_fail` moment, which needs a provider trigger
+    /// under it.
+    Moment,
+    /// Grammar metasyntax (`<key>`, `…`) — no wrapper makes it a config, so it is
+    /// skipped. Capped by [`MAX_SKETCH_BLOCKS`].
+    Sketch,
+}
+
+/// Every [`Shape`], including the unspellable [`Shape::Complete`] — the list
+/// [`every_snippet_harness_denies_an_unknown_step`] walks, so a new harness cannot ship
+/// without its denial proof. [`the_shape_vocabulary_is_complete`] keeps it in step with
+/// [`NAMED_SHAPES`].
+const ALL_SHAPES: &[Shape] = &[
+    Shape::Complete,
+    Shape::Trigger,
+    Shape::Run,
+    Shape::Steps,
+    Shape::Lifecycle,
+    Shape::Agent,
+    Shape::Moment,
+    Shape::Sketch,
+];
+
+/// Every [`Shape`] a directive can name, in the order the doc table lists them. The
+/// spellings double as the "known:" list in the unknown-directive message.
+const NAMED_SHAPES: &[(&str, Shape)] = &[
+    ("trigger", Shape::Trigger),
+    ("run", Shape::Run),
+    ("steps", Shape::Steps),
+    ("lifecycle", Shape::Lifecycle),
+    ("agent", Shape::Agent),
+    ("moment", Shape::Moment),
+    ("sketch", Shape::Sketch),
+];
+
+impl Shape {
+    /// The shape a directive word names, or `None` for a word that is not one — which
+    /// every caller turns into a hard failure, so the vocabulary cannot be extended by
+    /// typo.
+    fn parse(word: &str) -> Option<Shape> {
+        NAMED_SHAPES
+            .iter()
+            .find(|(name, _)| *name == word)
+            .map(|(_, shape)| *shape)
+    }
+
+    /// A body for this shape carrying an **unknown step**, shaped to land in the slot the
+    /// harness opens — the denial probe [`every_snippet_harness_denies_an_unknown_step`]
+    /// feeds it. `None` for [`Shape::Sketch`], which is never validated.
+    ///
+    /// Slot-shaped rather than a bare `frobnicate`: a bare word makes the `trigger` and
+    /// `lifecycle` wrappers fail on *juxtaposition* ("Two statements share a line"), which
+    /// would prove the wrapper trips over itself rather than that the block reached the
+    /// parser.
+    fn denial_body(self) -> Option<&'static str> {
+        match self {
+            Shape::Complete => Some("service doc { trigger none run { frobnicate } }"),
+            Shape::Trigger => Some("trigger frobnicate { }"),
+            Shape::Run => Some("run { frobnicate }"),
+            Shape::Steps => Some("frobnicate"),
+            Shape::Lifecycle => Some("init { frobnicate }"),
+            Shape::Agent => Some("worker claude { frobnicate yes }"),
+            Shape::Moment => Some("on_done { frobnicate }"),
+            Shape::Sketch => None,
+        }
+    }
+}
+
+/// One extracted ```` ```conf ```` block: where it sits, what it holds, and whether its
+/// lines are mutually-exclusive alternatives.
+struct Snippet {
+    /// 1-based line of the block's **own** opening fence — the only line a failure
+    /// message may name, since the harness shifts every line inside the wrapper.
+    line: usize,
+    /// The fence body, newline-terminated.
+    body: String,
+    shape: Shape,
+    /// The `each` modifier: every non-blank line is a separate alternative, wrapped and
+    /// validated on its own, because they cannot coexist in one config.
+    each: bool,
+}
+
+/// The opening of a validate directive; the rest of the line is parsed by
+/// [`parse_directive`], so a line that opens one and then malforms is a failure rather
+/// than prose.
+const DIRECTIVE_OPEN: &str = "<!-- validate:";
+
+/// Extract every ```` ```conf ```` block from `page`, with the shape declared above it.
+/// The info string must be exactly `conf`, so ```` ```text ```` sketches are skipped.
+///
+/// Fallible rather than panicking: the three structural rejections (an unknown directive,
+/// an orphaned one, an unclosed fence) are then *provable* in a unit test instead of
+/// needing `catch_unwind`.
+fn conf_snippets(page: &str, doc: &str) -> Result<Vec<Snippet>, String> {
     let mut out = Vec::new();
-    let mut open: Option<(usize, Vec<&str>)> = None;
+    let mut open: Option<(usize, Shape, bool, Vec<&str>)> = None;
+    // A directive line waiting for the fence it describes, as `(line, shape, each)`.
+    let mut pending: Option<(usize, Shape, bool)> = None;
     for (idx, line) in doc.lines().enumerate() {
         let trimmed = line.trim_end();
         match &mut open {
             None => {
                 if trimmed == "```conf" {
-                    open = Some((idx + 1, Vec::new()));
+                    let (shape, each) = pending
+                        .take()
+                        .map_or((Shape::Complete, false), |(_, s, e)| (s, e));
+                    open = Some((idx + 1, shape, each, Vec::new()));
+                } else if let Some((at, _, _)) = pending {
+                    return Err(orphan_directive(page, at));
+                } else if trimmed.trim_start().starts_with(DIRECTIVE_OPEN) {
+                    let (shape, each) = parse_directive(page, idx + 1, trimmed.trim_start())?;
+                    pending = Some((idx + 1, shape, each));
                 }
             }
-            Some((start, body)) => {
+            Some((start, shape, each, body)) => {
                 if trimmed == "```" {
                     let mut text = body.join("\n");
                     text.push('\n');
-                    out.push((*start, text));
+                    out.push(Snippet {
+                        line: *start,
+                        body: text,
+                        shape: *shape,
+                        each: *each,
+                    });
                     open = None;
                 } else {
                     body.push(line);
@@ -686,8 +839,195 @@ fn conf_snippets(doc: &str) -> Vec<(usize, String)> {
             }
         }
     }
-    assert!(open.is_none(), "llms.txt has an unclosed ```conf fence");
-    out
+    if let Some((start, ..)) = open {
+        return Err(format!(
+            "{page} has an unclosed ```conf fence opened at :{start}"
+        ));
+    }
+    if let Some((at, _, _)) = pending {
+        return Err(orphan_directive(page, at));
+    }
+    Ok(out)
+}
+
+/// The failure for a `<!-- validate: … -->` line that is not immediately above a
+/// ```` ```conf ```` fence — a mistyped fence must not leave a directive silently doing
+/// nothing.
+fn orphan_directive(page: &str, at: usize) -> String {
+    format!(
+        "{page}:{at}: a `{DIRECTIVE_OPEN} … -->` line must sit immediately above a \
+         ```conf fence — this one does not, so it silently governs nothing"
+    )
+}
+
+/// Parse one directive line (already trimmed of leading whitespace) into
+/// `(shape, each)`. The grammar is `<!-- validate: SHAPE -->`, `<!-- validate: SHAPE each
+/// -->`, or `<!-- validate: each -->` (a complete config written as alternatives).
+fn parse_directive(page: &str, at: usize, line: &str) -> Result<(Shape, bool), String> {
+    let malformed = |detail: &str| {
+        format!(
+            "{page}:{at}: malformed validate directive ({detail}) — write `{DIRECTIVE_OPEN} \
+             <shape> [each] -->`, where <shape> is one of {}, or `{DIRECTIVE_OPEN} each -->` \
+             for alternatives of a complete config:\n{line}",
+            known_shapes()
+        )
+    };
+    let body = line
+        .strip_prefix(DIRECTIVE_OPEN)
+        .and_then(|rest| rest.strip_suffix("-->"))
+        .ok_or_else(|| malformed("the line does not close with `-->`"))?;
+    let mut words: Vec<&str> = body.split_whitespace().collect();
+    let each = words.last() == Some(&"each");
+    if each {
+        words.pop();
+    }
+    let shape = match words.as_slice() {
+        [] if each => Shape::Complete,
+        [] => return Err(malformed("no shape and no `each`")),
+        [word] => Shape::parse(word).ok_or_else(|| {
+            format!(
+                "{page}:{at}: unknown validate directive `{word}`; known: {}, plus the `each` \
+                 modifier",
+                known_shapes()
+            )
+        })?,
+        _ => return Err(malformed("more words than `<shape> [each]`")),
+    };
+    if shape == Shape::Sketch && each {
+        return Err(format!(
+            "{page}:{at}: `sketch` is skipped, so `each` would split nothing — drop one of them"
+        ));
+    }
+    Ok((shape, each))
+}
+
+/// The directive vocabulary, for an error message.
+fn known_shapes() -> String {
+    NAMED_SHAPES
+        .iter()
+        .map(|(name, _)| format!("`{name}`"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The alternatives inside a fence marked `each`, as `(0-based offset within the body,
+/// text)` so a failure can name the alternative's own doc line.
+///
+/// Splitting on lines is sound only while every alternative is one line, so that is
+/// **guarded** rather than trusted: a non-blank line whose braces do not balance would be
+/// half of a multi-line alternative, and splitting it would hand the binary a fragment. It
+/// fails instead. The brace count is naive (quotes are not parsed), so a legal line
+/// carrying a brace inside a string also fails — the safe direction, and loud.
+fn each_alternatives(body: &str) -> Result<Vec<(usize, String)>, String> {
+    let mut out = Vec::new();
+    for (offset, line) in body.lines().enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        if !braces_balance(line) {
+            return Err(format!(
+                "line {} of an `each` fence is not brace-balanced, so splitting on lines would \
+                 hand the binary a fragment — keep every alternative on one line, or drop \
+                 `each`:\n{line}",
+                offset + 1
+            ));
+        }
+        out.push((offset, line.to_string()));
+    }
+    Ok(out)
+}
+
+/// Whether `{` and `}` balance across `line`, never dipping below zero.
+fn braces_balance(line: &str) -> bool {
+    let mut depth: i32 = 0;
+    for c in line.chars() {
+        match c {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth < 0 {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+    }
+    depth == 0
+}
+
+/// The exact text handed to `afkd validate` for a block of this `shape`: the block
+/// itself when it is complete, otherwise the minimal frame that makes it loadable.
+///
+/// Every wrapper statement sits on its own line, so a one-line block never ends up
+/// sharing a line with one — which the parser would reject as juxtaposition, a failure
+/// about the harness rather than about the snippet.
+fn wrapped(shape: Shape, block: &str) -> String {
+    let body = block.trim_end_matches('\n');
+    match shape {
+        Shape::Complete => {
+            let mut text = block.to_string();
+            if !text.ends_with('\n') {
+                text.push('\n');
+            }
+            text
+        }
+        Shape::Trigger => format!("service doc {{\n{body}\n  run {{ run_cmd \"true\" }}\n}}\n"),
+        Shape::Run => format!("service doc {{\n  trigger none\n{body}\n}}\n"),
+        Shape::Steps => {
+            format!("service doc {{\n  trigger none\n  run {{\n{body}\n  }}\n}}\n")
+        }
+        Shape::Lifecycle => {
+            format!("service doc {{\n  trigger none\n{body}\n  run {{ run_cmd \"true\" }}\n}}\n")
+        }
+        Shape::Agent => format!("agent doc {{\n{body}\n}}\n"),
+        // A moment needs a provider trigger behind it, so the block goes *inside* a
+        // minimal `trello` block, which in turn sits in the `Trigger` frame.
+        Shape::Moment => format!(
+            "service doc {{\n  trigger trello {{\n    board {PLACEHOLDER:?}\n    \
+             api_key {PLACEHOLDER:?}\n    token {PLACEHOLDER:?}\n    pick_from \"Up for \
+             Grabs\"\n{body}\n  }}\n  run {{ run_cmd \"true\" }}\n}}\n"
+        ),
+        Shape::Sketch => unreachable!("a sketch is skipped, never wrapped"),
+    }
+}
+
+/// The failure message for a snippet the binary rejected. `at` names the page and the
+/// line of the block's **own** opening fence — never a wrapped line number, which the
+/// harness shifts — and the body shows both the raw block and the exact text validated,
+/// so a reader can tell a broken snippet from a broken wrapper.
+fn snippet_failure(at: &str, shape: Shape, block: &str, text: &str, output: &str) -> String {
+    format!(
+        "{at}: this `conf` snippet does not validate (shape: {shape:?}).\n\
+         --- the block as written ---\n{block}\
+         --- the text handed to the binary ---\n{text}\
+         --- afkd validate ---\n{output}"
+    )
+}
+
+/// Seed `text` as a controlled `$HOME`'s default config and require `afkd validate` to
+/// exit 0. Warnings are tolerated — exit 0 is the criterion, the same rule `llms.txt`
+/// already ran under.
+///
+/// An empty `conf.d/` is created beside the seeded config because `include` resolves
+/// relative to the including file's directory: without it `include "conf.d/*.conf"` is a
+/// hard "Included file not found", with it a clean exit 0 plus a "No file matches"
+/// warning. Uniform across every snippet rather than special-cased for the one that needs
+/// it.
+fn validate_snippet(at: &str, shape: Shape, block: &str, text: &str) {
+    let dir = dir_with_config(text);
+    std::fs::create_dir_all(config_dir(dir.path()).join("conf.d")).expect("mk the conf.d dir");
+    let out = run_subcommand(dir.path(), "validate");
+    let combined = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        snippet_failure(at, shape, block, text, &combined)
+    );
 }
 
 /// Every single-backtick span interior on `line`, e.g. `` `run_cmd "<cmd>"` `` → `run_cmd
@@ -745,27 +1085,326 @@ fn llms_txt_exists_at_the_repo_root() {
 
 #[test]
 fn every_conf_snippet_passes_afkd_validate() {
-    // The real binary is the oracle: each snippet is seeded as a controlled
-    // `$HOME`'s default config and validated on its own.
-    let snippets = conf_snippets(LLMS_TXT);
+    // The real binary is the oracle, over every published page rather than
+    // `llms.txt` alone: each snippet is seeded as a controlled `$HOME`'s default config —
+    // bare when it carries no directive, inside the named harness when it does — and
+    // validated on its own.
+    let mut sketches: Vec<String> = Vec::new();
+    for (page, doc, floor) in SNIPPET_PAGES {
+        let snippets = conf_snippets(page, doc).unwrap_or_else(|err| panic!("{err}"));
+        assert!(
+            snippets.len() >= *floor,
+            "{page} has only {} `conf` snippets; it is supposed to carry at least {floor}, so \
+             this test cannot pass vacuously against a page that lost its examples",
+            snippets.len()
+        );
+        for snippet in snippets {
+            if snippet.shape == Shape::Sketch {
+                sketches.push(format!("{page}:{}", snippet.line));
+                continue;
+            }
+            if snippet.each {
+                let alternatives = each_alternatives(&snippet.body)
+                    .unwrap_or_else(|err| panic!("{page}:{}: {err}", snippet.line));
+                for (offset, alternative) in alternatives {
+                    let at = format!(
+                        "{page}:{} (one alternative of the `each` fence at :{})",
+                        snippet.line + offset + 1,
+                        snippet.line
+                    );
+                    let text = wrapped(snippet.shape, &alternative);
+                    validate_snippet(&at, snippet.shape, &alternative, &text);
+                }
+            } else {
+                let at = format!("{page}:{}", snippet.line);
+                let text = wrapped(snippet.shape, &snippet.body);
+                validate_snippet(&at, snippet.shape, &snippet.body, &text);
+            }
+        }
+    }
+    // …and `sketch` stays the two grammar productions it was granted for, corpus-wide.
     assert!(
-        snippets.len() >= MIN_CONF_SNIPPETS,
-        "llms.txt has only {} `conf` snippets; the manual is supposed to carry at \
-         least {MIN_CONF_SNIPPETS} (one per construct plus the worked examples)",
-        snippets.len()
+        sketches.len() <= MAX_SKETCH_BLOCKS,
+        "{} blocks are marked `sketch`, over the cap of {MAX_SKETCH_BLOCKS} — an unvalidated \
+         doc snippet is an explicit decision, so raise the cap on purpose or give the block a \
+         harness:\n  {}",
+        sketches.len(),
+        sketches.join("\n  ")
     );
-    for (line, body) in snippets {
-        let dir = dir_with_config(&body);
+}
+
+#[test]
+fn every_snippet_harness_denies_an_unknown_step() {
+    // Feed each one a body carrying an unknown step and require a non-zero exit that
+    // **names** the step — so the denial is about the block's own content, not the
+    // wrapper tripping over itself.
+    for shape in ALL_SHAPES {
+        let Some(block) = shape.denial_body() else {
+            continue; // `sketch` is never validated
+        };
+        let text = wrapped(*shape, block);
+        let dir = dir_with_config(&text);
+        std::fs::create_dir_all(config_dir(dir.path()).join("conf.d")).expect("mk the conf.d dir");
         let out = run_subcommand(dir.path(), "validate");
-        assert_eq!(
+        let combined = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_ne!(
             out.status.code(),
             Some(0),
-            "llms.txt:{line}: this `conf` snippet does not validate.\n\
-             --- snippet ---\n{body}--- validate ---\n{}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr),
+            "the {shape:?} harness accepted an unknown step — it is not reaching the \
+             parser:\n--- validated ---\n{text}--- afkd validate ---\n{combined}"
+        );
+        assert!(
+            combined.contains("frobnicate"),
+            "the {shape:?} harness denied for its own reasons, not the block's:\n{combined}"
         );
     }
+}
+
+/// A page whose fences exercise what a real manual throws at the scanner: a complete
+/// config that is multi-line, unicode-bearing, over-wide and blank-line-carrying; an
+/// `each` fence of mutually-exclusive alternatives; a `sketch` of grammar metasyntax; and
+/// an empty fence. Deliberately not `foo`/`bar` one-liners — those only re-encode the
+/// blind spot the scanner already has.
+const SYNTHETIC_PAGE: &str = r#"# A synthetic manual
+
+Prose above the fence, mentioning `trigger` so a token scan has something to chew.
+
+```conf
+# a complete config — unicode, a wide line, and a blank line in the middle
+const GREETING "héllo — 世界 ✓"
+service ingest_from_a_very_long_service_name_that_runs_well_past_eighty_columns {
+  trigger interval { every 1h }
+
+  run { run_cmd "echo @{GREETING}" }
+}
+```
+
+More prose.
+
+<!-- validate: trigger each -->
+```conf
+trigger interval { every 24h; catch_up yes }
+trigger daily    { at "02:00"; catch_up yes }
+```
+
+<!-- validate: sketch -->
+```conf
+map NAME { <key> <atom>… }
+```
+
+```conf
+```
+"#;
+
+/// A one-fence page carrying `directive` immediately above the fence — the fixture the
+/// directive-grammar cases vary.
+fn page_with_directive(directive: &str) -> String {
+    format!("Prose.\n\n{directive}\n```conf\ntrigger interval {{ every 1h }}\n```\n")
+}
+
+#[test]
+fn the_shape_vocabulary_is_complete() {
+    // `ALL_SHAPES` is hand-listed, so it has to stay in step with the enum it mirrors:
+    // every spellable shape is in it, `Complete` (which no directive names) is too, and
+    // nothing is listed twice. Without this the denial proof could silently stop covering
+    // a harness.
+    for (name, shape) in NAMED_SHAPES {
+        assert!(
+            ALL_SHAPES.contains(shape),
+            "`{name}` parses to {shape:?}, which ALL_SHAPES omits — its harness would never \
+             be proved to deny"
+        );
+    }
+    assert!(ALL_SHAPES.contains(&Shape::Complete));
+    let distinct: BTreeSet<String> = ALL_SHAPES.iter().map(|s| format!("{s:?}")).collect();
+    assert_eq!(
+        distinct.len(),
+        ALL_SHAPES.len(),
+        "ALL_SHAPES repeats a shape"
+    );
+}
+
+#[test]
+fn a_conf_fence_with_no_directive_is_validated_as_written() {
+    // Absence of a directive means "complete config", and the harness
+    // hands such a block to the binary byte-for-byte — no reindent, no frame, nothing
+    // that could make a broken snippet pass or a working one fail.
+    let snippets = conf_snippets("synthetic.md", SYNTHETIC_PAGE).expect("the page scans");
+    assert_eq!(
+        snippets.len(),
+        4,
+        "four fences: complete, each, sketch, empty"
+    );
+
+    let complete = &snippets[0];
+    assert_eq!((complete.shape, complete.each), (Shape::Complete, false));
+    assert_eq!(complete.line, 5);
+    assert!(
+        complete.body.contains("héllo — 世界 ✓") && complete.body.contains("\n\n"),
+        "the body keeps its unicode and its interior blank line verbatim: {:?}",
+        complete.body
+    );
+    assert_eq!(
+        wrapped(Shape::Complete, &complete.body),
+        complete.body,
+        "an undirected block is validated exactly as written"
+    );
+
+    // The directives above the other fences are read, and never leak into a body.
+    assert_eq!(
+        (snippets[1].shape, snippets[1].each),
+        (Shape::Trigger, true)
+    );
+    assert_eq!(
+        (snippets[2].shape, snippets[2].each),
+        (Shape::Sketch, false)
+    );
+    assert!(
+        !snippets[1].body.contains(DIRECTIVE_OPEN) && snippets[1].body.starts_with("trigger "),
+        "{:?}",
+        snippets[1].body
+    );
+    // An empty fence is still a block, and still `Complete` — it is validated, not
+    // skipped, so a fence that lost its contents cannot hide.
+    assert_eq!(
+        (snippets[3].shape, snippets[3].body.as_str()),
+        (Shape::Complete, "\n")
+    );
+}
+
+#[test]
+fn an_unknown_validate_directive_is_a_hard_failure() {
+    // The vocabulary cannot be extended by typo. Each malformed
+    // spelling is rejected with a message that says which line and why, rather than being
+    // treated as prose and leaving the block silently undirected.
+    for (directive, needle) in [
+        (
+            "<!-- validate: frobnicate -->",
+            "unknown validate directive",
+        ),
+        ("<!-- validate: sketch each -->", "`sketch` is skipped"),
+        ("<!-- validate: -->", "no shape and no `each`"),
+        ("<!-- validate: trigger", "does not close with `-->`"),
+        ("<!-- validate: each trigger -->", "more words than"),
+        ("<!-- validate: trigger run each -->", "more words than"),
+    ] {
+        let Err(err) = conf_snippets("synthetic.md", &page_with_directive(directive)) else {
+            panic!("{directive} must be rejected, not read as prose");
+        };
+        assert!(
+            err.contains("synthetic.md:3") && err.contains(needle),
+            "{directive} was rejected with the wrong message: {err}"
+        );
+    }
+    // …and the three legal spellings are accepted, so the rejection is not blanket.
+    for (directive, want) in [
+        ("<!-- validate: trigger -->", (Shape::Trigger, false)),
+        ("<!-- validate: trigger each -->", (Shape::Trigger, true)),
+        ("<!-- validate: each -->", (Shape::Complete, true)),
+    ] {
+        let snippets =
+            conf_snippets("synthetic.md", &page_with_directive(directive)).expect("legal");
+        assert_eq!((snippets[0].shape, snippets[0].each), want, "{directive}");
+    }
+}
+
+#[test]
+fn a_validate_directive_not_above_a_conf_fence_is_a_hard_failure() {
+    // A mistyped fence must not leave a directive silently governing
+    // nothing. Anything but a ```conf fence on the very next line is an orphan — prose, a
+    // blank line, a differently-fenced block, a second directive, or end of file.
+    let fence = "```conf\ntrigger interval { every 1h }\n```\n";
+    for (tail, case) in [
+        ("Prose in between.\n<FENCE>", "prose"),
+        ("\n<FENCE>", "a blank line"),
+        (
+            "```text\ntrigger <kind> { … }\n```\n<FENCE>",
+            "a text fence",
+        ),
+        ("<!-- validate: run -->\n<FENCE>", "a second directive"),
+        ("", "end of file"),
+    ] {
+        let page = format!(
+            "Prose.\n\n<!-- validate: trigger -->\n{}",
+            tail.replace("<FENCE>", fence)
+        );
+        let Err(err) = conf_snippets("synthetic.md", &page) else {
+            panic!("a directive followed by {case} must be rejected");
+        };
+        assert!(
+            err.contains("synthetic.md:3") && err.contains("must sit immediately above"),
+            "followed by {case}: {err}"
+        );
+    }
+}
+
+#[test]
+fn an_each_fence_with_an_unbalanced_line_is_a_hard_failure() {
+    // `each` splits on lines, which is sound only while every alternative is one
+    // line — so a fence whose lines are halves of a multi-line alternative fails rather
+    // than being split into fragments the binary would reject for the wrong reason.
+    let split = "service a {\n  trigger none run { run_cmd \"true\" }\n}\n";
+    let Err(err) = each_alternatives(split) else {
+        panic!("a multi-line alternative must be rejected, not split into fragments");
+    };
+    assert!(
+        err.contains("not brace-balanced") && err.contains("line 1"),
+        "{err}"
+    );
+
+    // …and the real corpus's `each` fences do split, into the alternatives they mean:
+    // the four `catch_up` spellings and the two ways to write `trigger none`.
+    let counts: Vec<usize> = conf_snippets("docs/configuration.md", CONFIGURATION_MD)
+        .expect("the manual scans")
+        .iter()
+        .filter(|s| s.each)
+        .map(|s| {
+            each_alternatives(&s.body)
+                .unwrap_or_else(|err| panic!("docs/configuration.md:{}: {err}", s.line))
+                .len()
+        })
+        .collect();
+    assert_eq!(
+        counts,
+        vec![4, 2],
+        "the manual's `each` fences are the four `catch_up` one-liners and the two \
+         `trigger none` spellings"
+    );
+}
+
+#[test]
+fn a_failing_snippet_names_its_page_line_and_the_wrapped_text() {
+    // The failure message is the only place a reader learns *which* block broke and
+    // *what* the binary actually saw — and it appears only when something is already
+    // failing, so it is built as a pure formatter and asserted here rather than hoped for.
+    let block = "trigger interval { every 24h; catch_up yes }\n";
+    let text = wrapped(Shape::Trigger, block);
+    let message = snippet_failure(
+        "docs/configuration.md:649",
+        Shape::Trigger,
+        block,
+        &text,
+        "✗ afkd.conf:1  something went wrong\n",
+    );
+    assert!(
+        message.contains("docs/configuration.md:649"),
+        "the message names the block's own fence line: {message}"
+    );
+    assert!(
+        !message.contains("afkd.conf:649"),
+        "and never the wrapped line the harness shifts: {message}"
+    );
+    assert!(message.contains("Trigger"), "{message}");
+    assert!(message.contains(block), "the raw block is shown: {message}");
+    assert!(
+        message.contains(&text) && text.contains("service doc {"),
+        "the exact text handed to the binary is shown: {message}"
+    );
+    assert!(message.contains("something went wrong"), "{message}");
 }
 
 #[test]
@@ -823,8 +1462,11 @@ fn every_documented_key_exists_in_the_parser() {
 
 #[test]
 fn no_secrets_and_no_stray_home_paths() {
-    // Every credential value in a snippet is the placeholder.
-    for (line, body) in conf_snippets(LLMS_TXT) {
+    // Every credential value in a snippet is the placeholder. Still
+    // `llms.txt`-only — it is the file an LLM is handed wholesale — so the shape each
+    // block declares is irrelevant here.
+    let snippets = conf_snippets("llms.txt", LLMS_TXT).unwrap_or_else(|err| panic!("{err}"));
+    for Snippet { line, body, .. } in snippets {
         for (offset, text) in body.lines().enumerate() {
             let Some(value) = credential_value(text) else {
                 continue;

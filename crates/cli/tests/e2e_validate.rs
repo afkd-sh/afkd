@@ -10,7 +10,17 @@
 
 mod common;
 
+use std::path::{Path, PathBuf};
+
 use common::*;
+
+/// The shipped example corpus, reached from this crate the way the doc manuals are.
+const EXAMPLES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples");
+
+/// The number of `.conf` files `examples/` holds today — 3 top-level, 29 in `gallery/`,
+/// 2 in `gallery/conf.d/`. A floor, not an equality: a new example must be *covered*, not
+/// counted, and the walk finds it the day it lands.
+const MIN_SHIPPED_EXAMPLES: usize = 34;
 
 /// `afkd validate` over the seeded default config, returning `(stdout, stderr, code)`.
 fn validate(dir: &std::path::Path) -> (String, String, Option<i32>) {
@@ -20,6 +30,73 @@ fn validate(dir: &std::path::Path) -> (String, String, Option<i32>) {
         String::from_utf8_lossy(&out.stderr).into_owned(),
         out.status.code(),
     )
+}
+
+/// Every `.conf` under `dir`, recursively, appended to `into`.
+///
+/// A walk rather than a hand-listed table, and recursive rather than the two explicit
+/// directories `afkd_app`'s `discover_shipped_configs` reads: `examples/gallery/conf.d/`
+/// is where the drop-in lesson's two files live, and they are otherwise asserted on only
+/// transitively, through the `include` that splices them.
+fn conf_files(dir: &Path, into: &mut Vec<PathBuf>) {
+    let entries = std::fs::read_dir(dir).unwrap_or_else(|e| panic!("read {}: {e}", dir.display()));
+    for entry in entries {
+        let path = entry.expect("a readable dir entry").path();
+        if path.is_dir() {
+            conf_files(&path, into);
+        } else if path.extension().is_some_and(|ext| ext == "conf") {
+            into.push(path);
+        }
+    }
+}
+
+#[test]
+fn every_shipped_example_passes_the_real_validate_binary() {
+    // `examples/README.md` promises the reader "Every file passes `afkd validate`" — the
+    // *binary*. The app-side `every_shipped_example_config_is_a_tested_contract` asserts
+    // trigger kinds and reachable step sets through the in-process `load`, which is a
+    // weaker oracle than the CLI's collecting path (it accepts a service with no `run`
+    // block), and it reads two explicit directories. This is the binary-oracle layer:
+    // every `.conf` the directory holds, validated by its own absolute path.
+    let root = std::fs::canonicalize(EXAMPLES).expect("examples/ resolves");
+    let mut files = Vec::new();
+    conf_files(&root, &mut files);
+    files.sort();
+
+    // Non-vacuity, in the idiom of `the_sweep_guards_are_not_vacuous`: the walk found a
+    // corpus, and it reached the nested directory that is the reason it recurses.
+    assert!(
+        files.len() >= MIN_SHIPPED_EXAMPLES,
+        "the walk found only {} `.conf` under examples/ — at least {MIN_SHIPPED_EXAMPLES} \
+         ship today, so the walk is broken",
+        files.len()
+    );
+    let reached: Vec<String> = files
+        .iter()
+        .map(|p| p.strip_prefix(&root).unwrap_or(p).display().to_string())
+        .collect();
+    for nested in ["afkd.conf", "gallery/conf.d/10-backup.conf"] {
+        assert!(
+            reached.iter().any(|p| p == nested),
+            "the walk never reached {nested}:\n  {}",
+            reached.join("\n  ")
+        );
+    }
+
+    // The positional path overrides the `$HOME` default, so the seeded config is
+    // irrelevant — the temp dir is only there to keep `$HOME` off the developer's own.
+    let dir = dir_with_config("");
+    for file in &files {
+        let out = run_subcommand_args(dir.path(), &["validate", &file.display().to_string()]);
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "examples/{}: a shipped example does not validate.\n{}{}",
+            file.strip_prefix(&root).unwrap_or(file).display(),
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+        );
+    }
 }
 
 /// The byte index of `needle` in `haystack`, or a panic naming the missing text.
