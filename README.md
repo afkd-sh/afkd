@@ -15,7 +15,7 @@ glue, and no SDK wiring.
 
 **[afkd.sh](https://afkd.sh)** — the manual, published from this repo.
 
-*Linux-only (Bubblewrap) · built from source · Claude Code is the one wired vendor today · pre-1.0 (`0.1.x`) — expect rough edges.*
+*Linux-only (Bubblewrap) · built from source · two wired workers, Claude Code and Codex · pre-1.0 (`0.1.x`) — expect rough edges.*
 
 </div>
 
