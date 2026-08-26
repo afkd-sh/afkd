@@ -46,8 +46,10 @@ const REGISTERED_TRIGGER_KINDS: [&str; 7] = [
 /// and braces, yet says something the language forbids. The shape/balance faults
 /// (`UnclosedBlock`, `UnexpectedBrace`, and ADR-0053's `UnclosedGuardParen`) are
 /// deliberately absent: they are covered by grammar unit tests.
-const REQUIRED_CATEGORIES: [&str; 10] = [
+const REQUIRED_CATEGORIES: [&str; 12] = [
     "UnknownKind",
+    "UnknownWorkflow",
+    "UnknownAgent",
     "UnknownSandbox",
     "RelativeSandboxPath",
     "DuplicateDefinition",
@@ -352,6 +354,8 @@ fn error_category(err: &ConfigError) -> &'static str {
         ConfigError::DuplicateDefinition { .. } => "DuplicateDefinition",
         ConfigError::UnknownKind { .. } => "UnknownKind",
         ConfigError::WorkerKindAtCallSite { .. } => "WorkerKindAtCallSite",
+        ConfigError::UnknownWorkflow { .. } => "UnknownWorkflow",
+        ConfigError::UnknownAgent { .. } => "UnknownAgent",
         ConfigError::UnknownSandbox { .. } => "UnknownSandbox",
         ConfigError::UnknownQueue { .. } => "UnknownQueue",
         ConfigError::QueueWithBlock { .. } => "QueueWithBlock",

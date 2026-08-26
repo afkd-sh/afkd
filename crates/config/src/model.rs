@@ -169,7 +169,8 @@ pub enum Guard {
 pub enum Step {
     /// Invoke a named agent with per-call overrides (ADR-0007 §4).
     RunAgent {
-        /// Name of the agent to invoke.
+        /// Name of the agent to invoke. Resolved against the defined agents by the
+        /// `validate` pass; an unknown name is a load-time fault.
         name: String,
         /// The per-call overrides applied to the agent's definition for this one
         /// invocation: the call-site prompt plus any `timeout`/`worker { … }`
@@ -179,7 +180,8 @@ pub enum Step {
     },
     /// Invoke another workflow as a sub-procedure.
     RunWorkflow {
-        /// Name of the workflow to invoke.
+        /// Name of the workflow to invoke. Resolved against the defined workflows by
+        /// the `validate` pass; an unknown name is a load-time fault.
         name: String,
     },
     /// Run a shell command.

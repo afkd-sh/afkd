@@ -546,13 +546,14 @@ fn subst_guard(guard: &mut Guard, binding: &Binding) {
 ///
 /// The `match` has **no wildcard**, mirroring [`crate::consts::walk_step`]: a step
 /// variant added later cannot be silently skipped — the compiler forces a decision.
-/// `RunAgent`'s `name` is left untouched (parity with the const walk's boundary): a
-/// templated agent reference is out of ADR-0061 §8's stated operand set. `validate`
-/// checks no agent reference, so an unsubstituted name survives the load and is the
-/// interpreter's fault to report at run time.
+/// `RunAgent`'s `name` substitutes like `RunWorkflow`'s and `InSandbox`'s: all three
+/// are definition references [`crate::validate::resolve_step_refs`] resolves at load,
+/// so an unsubstituted `@{var}` would no longer survive the load — it would fault as
+/// an unknown agent naming the template text.
 fn subst_step(step: &mut Step, binding: &Binding) {
     match step {
-        Step::RunAgent { name: _, over } => {
+        Step::RunAgent { name, over } => {
+            interp(name, binding);
             match &mut over.prompt {
                 Prompt::Inline(s) | Prompt::File(s) => interp(s, binding),
                 Prompt::Empty => {}
@@ -1039,9 +1040,12 @@ mod tests {
                     assert_eq!(rev, &format!("{repo}-branch"));
                     assert_eq!(cmds(tree_body), vec![format!("in tree {note}")]);
                     assert_eq!(*target, LifecycleTarget::Named(format!("{repo}-sibling")));
-                    // The documented boundary: a `run_agent` **name** is left verbatim
-                    // for the interpreter, while its prompt/settings/skills substitute.
-                    assert_eq!(name, "@{repo}-bot");
+                    // A `run_agent` **name** is a definition reference, so it
+                    // substitutes like the `in_sandbox` name above — and must, since
+                    // `validate` resolves it against the expanded `agent "@{repo}-bot"`
+                    // definition; an unsubstituted name would fault as an unknown
+                    // agent. Its prompt/settings/skills substitute alongside.
+                    assert_eq!(name, &format!("{repo}-bot"));
                     assert_eq!(over.prompt, Prompt::Inline(note.to_string()));
                     assert_eq!(over.worker.opt_scalar("model"), Some(icon));
                     assert_eq!(over.skills.as_deref(), Some(&[format!("{repo}/lint")][..]));

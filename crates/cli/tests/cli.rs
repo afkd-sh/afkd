@@ -1132,6 +1132,79 @@ fn doctor_confines_a_sandbox_that_names_the_run_scratch_dir() {
     }
 }
 
+#[test]
+fn doctor_reads_a_bare_local_in_sandbox_exactly_as_the_qualified_spelling() {
+    // The regression: `doctor`'s readiness probe walks `in_sandbox NAME` steps and
+    // resolves each against a registry keyed on the **qualified** definition name, so a
+    // bare local reference used to find nothing — and `doctor` reported the config
+    // needed no confinement backend at all (`0 of 0`), green-lighting a service whose
+    // confined step could not start. Now the name is resolved and stamped at load, so
+    // both spellings name the same policy.
+    //
+    // Asserted as a PARITY test over one fixture rather than two hand-written expected
+    // strings: the two configs differ only in how the reference is spelled, so every
+    // check line `doctor` prints — and its exit code — must be byte-identical, whatever
+    // this host's confinement backend answers.
+    let doctor_output = |reference: &str| -> (Option<i32>, String) {
+        let home = TempDir::new().expect("tempdir");
+        let conf = config_dir_in(home.path()).join("afkd.conf");
+        std::fs::create_dir_all(conf.parent().expect("has parent")).expect("mk the config dir");
+        std::fs::write(
+            &conf,
+            format!(
+                r#"
+                sandbox ops::scratch {{
+                  network none
+                  read_write "@{{run:scratch_dir}}" "{root}/out"
+                  read_only "/usr" "/etc"
+                }}
+                service ops::writer {{
+                  work_dir "{root}"
+                  trigger interval {{ every 1h }}
+                  run {{ in_sandbox {reference} {{ run_cmd "true" }} }}
+                }}
+                "#,
+                root = home.path().display(),
+            ),
+        )
+        .expect("write the config");
+        let output = cmd_with_home(&home).arg("doctor").output().expect("doctor");
+        let combined = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        // The temp home's path is in the config but never in a check row; keep the
+        // comparison honest by holding only the check lines.
+        let checks: String = combined
+            .lines()
+            .filter(|l| l.contains("sandbox") || l.contains("ready"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        (output.status.code(), checks)
+    };
+
+    let (bare_code, bare_checks) = doctor_output("scratch");
+    let (qualified_code, qualified_checks) = doctor_output("ops::scratch");
+    assert_eq!(
+        bare_checks, qualified_checks,
+        "bare vs qualified must read alike"
+    );
+    assert_eq!(bare_code, qualified_code);
+    // …and the shared reading is a real check, not a shared `0 of 0` blind spot. The
+    // *verdict* is left to the host's backend (`1 of 1` here, `0 of 1` where nothing
+    // can confine); what this pins is that the bare reference is probed at all, under
+    // the policy's resolved name.
+    assert!(
+        !bare_checks.contains("0 of 0"),
+        "the bare reference must be probed: {bare_checks}"
+    );
+    assert!(
+        bare_checks.contains("sandbox") && bare_checks.contains("ops::scratch"),
+        "the row names the resolved policy: {bare_checks}"
+    );
+}
+
 /// The three shipped examples whose `sandbox repo-only` writes `read_write` on two
 /// lines — a literal tree, then the per-run scratch dir. The same set the in-src
 /// `every_two_line_sandbox_example_grants_both_lines` asserts the composition for,

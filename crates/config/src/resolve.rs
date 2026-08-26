@@ -964,7 +964,7 @@ mod tests {
     #[test]
     fn a_service_body_walk_fault_in_an_included_file_is_located_at_that_file() {
         // A fault surfaced by a service-BODY dispatcher
-        // (`reject_unknown_in_sandbox_refs`), not by `lower_services`, is still stamped
+        // (`resolve_step_refs`), not by `lower_services`, is still stamped
         // with the service's origin file — proving the `Located<Service>` batch-wrap
         // threads the file through the body walks, not just the raw-service checks.
         let outcome = collect_include(

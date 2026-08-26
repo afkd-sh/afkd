@@ -2148,9 +2148,14 @@ mod tests {
 
     #[test]
     fn run_agent_unknown_agent_faults() {
+        // As `run_workflow_unknown_faults`: `validate` resolves the name at load, so
+        // this backstop is unreachable from a loaded config but still pinned.
         let p = Parts::new();
         let step = run_agent("ghost", Prompt::Empty);
-        assert!(matches!(p.run(&[step]), Signal::Fault(_)));
+        let Signal::Fault(msg) = p.run(&[step]) else {
+            panic!("expected a fault");
+        };
+        assert!(msg.contains("unknown agent"), "{msg}");
     }
 
     #[test]
@@ -2421,13 +2426,16 @@ mod tests {
 
     #[test]
     fn run_workflow_unknown_faults() {
+        // The name is resolved by `validate` at load time, so a miss is a wiring bug
+        // — unreachable from a loaded config, and pinned here because the interpreter
+        // is driven directly too.
         let p = Parts::new();
-        assert!(matches!(
-            p.run(&[Step::RunWorkflow {
-                name: "ghost".into()
-            }]),
-            Signal::Fault(_)
-        ));
+        let Signal::Fault(msg) = p.run(&[Step::RunWorkflow {
+            name: "ghost".into(),
+        }]) else {
+            panic!("expected a fault");
+        };
+        assert_eq!(msg, "unknown workflow 'ghost'");
     }
 
     #[test]
@@ -3748,7 +3756,10 @@ mod tests {
                 detached: false,
             }],
         }]);
-        assert!(matches!(signal, Signal::Fault(_)));
+        let Signal::Fault(msg) = signal else {
+            panic!("expected a fault");
+        };
+        assert_eq!(msg, "unknown sandbox 'ghost'");
     }
 
     // ---- conditional --------------------------------------------------------
@@ -4899,6 +4910,7 @@ mod tests {
             }
         }
         let src = r#"
+            agent planner { worker claude { model sonnet } }
             workflow w {
               run_agent planner {
                 prompt """

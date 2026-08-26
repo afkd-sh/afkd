@@ -116,6 +116,9 @@ stop as soon as the suite is green
 ([`07-worktree.conf`](examples/gallery/07-worktree.conf)):
 
 ```conf
+# The agent the service below calls. Minimal, so this snippet validates on its own.
+agent fixer { worker claude { model sonnet } }
+
 service fix_flaky {
   work_dir "/path/to/repo"
   trigger interval { every 2h }

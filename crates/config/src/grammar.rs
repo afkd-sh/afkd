@@ -4164,6 +4164,8 @@ mod tests {
                 times 3 { run_cmd "loop" }
               }
             }
+            agent planner { worker k { } }
+            workflow other { run_cmd "true" }
             "#,
         )
         .unwrap();
@@ -4368,6 +4370,7 @@ mod tests {
                 run_workflow lint_pass
               }
             }
+            workflow lint_pass { run_cmd "lint.sh" }
             "#,
         )
         .unwrap();
@@ -4528,7 +4531,7 @@ mod tests {
     #[test]
     fn triple_quoted_prompt_is_dedented() {
         let cfg = load(
-            "workflow w {\n  run_agent a {\n    prompt \"\"\"\n      line one\n        indented\n      line three\n    \"\"\"\n  }\n}\n",
+            "agent a { worker k { } }\nworkflow w {\n  run_agent a {\n    prompt \"\"\"\n      line one\n        indented\n      line three\n    \"\"\"\n  }\n}\n",
         )
         .unwrap();
         match &cfg.workflows[0].steps[0] {
@@ -4548,7 +4551,10 @@ mod tests {
 
     #[test]
     fn prompt_file_is_recognized() {
-        let cfg = load(r#"workflow w { run_agent a { prompt_file "task.md" } }"#).unwrap();
+        let cfg = load(
+            r#"agent a { worker k { } } workflow w { run_agent a { prompt_file "task.md" } }"#,
+        )
+        .unwrap();
         assert_eq!(
             cfg.workflows[0].steps[0],
             run_agent("a", Prompt::File("task.md".into()))
@@ -4557,7 +4563,7 @@ mod tests {
 
     #[test]
     fn run_agent_without_prompt_defaults_to_empty() {
-        let cfg = load(r#"workflow w { run_agent a { } }"#).unwrap();
+        let cfg = load(r#"agent a { worker k { } } workflow w { run_agent a { } }"#).unwrap();
         assert_eq!(cfg.workflows[0].steps[0], run_agent("a", Prompt::Empty));
     }
 
@@ -4565,7 +4571,9 @@ mod tests {
     fn run_agent_without_an_override_block_is_a_bare_call() {
         // `run_agent NAME override?`: the override is optional (ADR-0007 §6); a
         // bare call followed by another step carries the default empty override.
-        let cfg = load("workflow w {\n  run_agent a\n  run_cmd \"true\"\n}\n").unwrap();
+        let cfg =
+            load("agent a { worker k { } }\nworkflow w {\n  run_agent a\n  run_cmd \"true\"\n}\n")
+                .unwrap();
         assert_eq!(cfg.workflows[0].steps[0], run_agent("a", Prompt::Empty));
         assert_eq!(
             cfg.workflows[0].steps[1],
@@ -4582,7 +4590,7 @@ mod tests {
     #[test]
     fn run_agent_override_carries_prompt_timeout_and_worker_settings() {
         let cfg = load(
-            r#"workflow w { run_agent coder { prompt """ship it"""; timeout 5m; worker { model opus; effort high } } }"#,
+            r#"agent coder { worker k { } } workflow w { run_agent coder { prompt """ship it"""; timeout 5m; worker { model opus; effort high } } }"#,
         )
         .unwrap();
         match &cfg.workflows[0].steps[0] {
@@ -4602,7 +4610,10 @@ mod tests {
     fn run_agent_prompt_only_override_does_not_retune() {
         // A prompt-only call is not a retuning override: it reuses the agent's
         // base variant (ADR-0007 §5.1).
-        let cfg = load(r#"workflow w { run_agent coder { prompt """go""" } }"#).unwrap();
+        let cfg = load(
+            r#"agent coder { worker k { } } workflow w { run_agent coder { prompt """go""" } }"#,
+        )
+        .unwrap();
         match &cfg.workflows[0].steps[0] {
             Step::RunAgent { over, .. } => assert!(!over.retunes()),
             other => panic!("expected run_agent, got {other:?}"),
@@ -4703,6 +4714,7 @@ mod tests {
         // matching `Service` fields, in their declared order.
         let cfg = load(
             r#"
+            workflow ship { run_cmd "ship.sh" }
             service s {
               init { run_cmd "mkdir -p .cache" }
               trigger interval { every 1h }
@@ -6626,7 +6638,9 @@ service 媒体-ingest {
         // is accepted and contributes an empty worker tree (the `_ => Ok(default)`
         // arm of the override worker parse). Followed by `}` so `worker` has no
         // block on its line.
-        let cfg = load("workflow w {\n  run_agent a {\n    worker\n  }\n}\n").unwrap();
+        let cfg =
+            load("agent a { worker k { } }\nworkflow w {\n  run_agent a {\n    worker\n  }\n}\n")
+                .unwrap();
         match &cfg.workflows[0].steps[0] {
             Step::RunAgent { over, .. } => {
                 assert!(over.worker.is_empty());
@@ -6645,8 +6659,14 @@ service 媒体-ingest {
 
     /// The steps of the single workflow `w` whose body is `body`, kept on one line
     /// so every step's source line is 1 (spacing variants stay line-invariant).
+    ///
+    /// The two agents these bodies call are defined ahead of the workflow — a step
+    /// reference resolves at load ([`crate::validate`]), so the frame carries what the
+    /// fragment names, on the same line to keep the line-1 property. `run_workflow w`
+    /// is a self-reference to the wrapper and needs nothing.
     fn steps(body: &str) -> Vec<Step> {
-        load(&format!("workflow w {{ {body} }}"))
+        let frame = "agent a { worker k { } } agent planner { worker k { } }";
+        load(&format!("{frame} workflow w {{ {body} }}"))
             .unwrap_or_else(|e| panic!("body {body:?} failed to load: {e:?}"))
             .workflows[0]
             .steps
@@ -6738,7 +6758,7 @@ service 媒体-ingest {
     /// variants parse to the same AST. Grouped by structural shape (bare-guard /
     /// value+block / two-block / operand+bag), each construct on one line so the
     /// variants stay line-invariant. Constructs needing a referenced definition
-    /// (`in_sandbox`) carry it inline.
+    /// (`in_sandbox`, `run_agent`) carry it inline.
     #[test]
     fn brace_spacing_is_invariant_across_every_block_construct() {
         let constructs = [
@@ -6761,7 +6781,8 @@ workflow w { in_sandbox s { break } }"#,
             r#"workflow w { delete_dir "p" { force true } }"#,
             r#"workflow w { delete_file "p" { force true } }"#,
             r#"workflow w { run_cmd "x" { timeout 30s } }"#,
-            r#"workflow w { run_agent a { prompt "hi" } }"#,
+            r#"agent a { worker k { } }
+workflow w { run_agent a { prompt "hi" } }"#,
         ];
         for c in constructs {
             assert_spacing_invariant(c);
@@ -7190,10 +7211,11 @@ workflow w { in_sandbox s { break } }"#,
                 r#"workflow w { run_cmd "c" { timeout 1m timeout 2m } }"#,
                 r#"workflow w { run_cmd "c" { timeout 1m; timeout 2m } }"#,
             ),
-            // run_agent call-site override
+            // run_agent call-site override (the called agent is defined inline, since
+            // the reference resolves at load)
             (
-                r#"workflow w { run_agent ag { prompt "p" timeout 1m } }"#,
-                r#"workflow w { run_agent ag { prompt "p"; timeout 1m } }"#,
+                r#"agent ag { worker k { } } workflow w { run_agent ag { prompt "p" timeout 1m } }"#,
+                r#"agent ag { worker k { } } workflow w { run_agent ag { prompt "p"; timeout 1m } }"#,
             ),
             // service body
             (
@@ -8379,6 +8401,24 @@ workflow w { times 3 { if is_file "p" { in_sandbox s { run_cmd "x" } } } }"#,
         prop::string::string_regex("[a-zA-Z0-9 ._/-]{0,32}").expect("valid regex")
     }
 
+    /// The workflow names a generated `run_workflow` may reference, and the agent
+    /// names a generated `run_agent` may reference — fixed pools rather than arbitrary
+    /// text because a step reference now **resolves at load** (`validate::resolve_step_refs`):
+    /// an undefined name is a hard fault, so a freely generated name would fail
+    /// validation instead of round-tripping, exactly as an `in_sandbox` reference would.
+    /// [`ser_config`] defines every pool name, so any generated body loads.
+    ///
+    /// The pools are deliberately not all bare idents: a name with a space and a
+    /// non-ASCII one keep the serializer's quoting under the property, which is the
+    /// coverage an arbitrary name string was buying in these two positions.
+    const REF_WORKFLOWS: [&str; 3] = ["helper", "nightly deploy", "後処理"];
+    const REF_AGENTS: [&str; 3] = ["coder", "code reviewer", "編集者"];
+
+    /// A reference into one of the pools above.
+    fn arb_ref(pool: &'static [&'static str]) -> impl Strategy<Value = String> {
+        (0..pool.len()).prop_map(move |i| pool[i].to_string())
+    }
+
     /// A `run_agent` prompt: empty, inline, or file — never the triple-quoted form,
     /// whose dedent transform would (intentionally) not round-trip verbatim.
     fn arb_prompt() -> impl Strategy<Value = Prompt> {
@@ -8430,7 +8470,7 @@ workflow w { times 3 { if is_file "p" { in_sandbox s { run_cmd "x" } } } }"#,
                 timeout: None,
                 detached: false
             }),
-            safe_value().prop_map(|name| Step::RunWorkflow { name }),
+            arb_ref(&REF_WORKFLOWS).prop_map(|name| Step::RunWorkflow { name }),
             safe_value().prop_map(|path| Step::PathExists { path }),
             safe_value().prop_map(|path| Step::IsFile { path }),
             safe_value().prop_map(|path| Step::IsDir { path }),
@@ -8459,7 +8499,7 @@ workflow w { times 3 { if is_file "p" { in_sandbox s { run_cmd "x" } } } }"#,
             (1u64..3600).prop_map(|s| Step::Sleep {
                 dur: Duration::from_secs(s),
             }),
-            (ident(), arb_prompt()).prop_map(|(name, prompt)| Step::RunAgent {
+            (arb_ref(&REF_AGENTS), arb_prompt()).prop_map(|(name, prompt)| Step::RunAgent {
                 name,
                 over: AgentOverride {
                     prompt,
@@ -8602,7 +8642,8 @@ workflow w { times 3 { if is_file "p" { in_sandbox s { run_cmd "x" } } } }"#,
             }
             Step::Sleep { dur } => out.push_str(&format!("sleep {}s", dur.as_secs())),
             Step::RunAgent { name, over } => {
-                out.push_str(&format!("run_agent {name} {{\n"));
+                // Quoted like every other operand: a pool name may carry a space.
+                out.push_str(&format!("run_agent \"{}\" {{\n", esc(name)));
                 match &over.prompt {
                     Prompt::Empty => {}
                     Prompt::Inline(t) => out.push_str(&format!("prompt \"{}\"\n", esc(t))),
@@ -8759,12 +8800,23 @@ workflow w { times 3 { if is_file "p" { in_sandbox s { run_cmd "x" } } } }"#,
 
     /// Serialize a list of workflow bodies into a complete config text, naming the
     /// workflows `w0`, `w1`, … so top-level names never collide.
+    ///
+    /// Every [`REF_WORKFLOWS`]/[`REF_AGENTS`] name is defined **after** the generated
+    /// bodies — a reference resolves against the whole merged config, not the text
+    /// above it — so the generated `w{i}` keep index `i` in the loaded config and a
+    /// generated `run_workflow`/`run_agent` reference always resolves.
     fn ser_config(workflows: &[Vec<Step>]) -> String {
         let mut out = String::new();
         for (i, steps) in workflows.iter().enumerate() {
             out.push_str(&format!("workflow w{i} {{\n"));
             ser_steps(steps, &mut out);
             out.push_str("}\n");
+        }
+        for name in REF_WORKFLOWS {
+            out.push_str(&format!("workflow \"{name}\" {{ run_cmd \"true\" }}\n"));
+        }
+        for name in REF_AGENTS {
+            out.push_str(&format!("agent \"{name}\" {{ worker claude {{ }} }}\n"));
         }
         out
     }
@@ -8807,7 +8859,8 @@ workflow w { times 3 { if is_file "p" { in_sandbox s { run_cmd "x" } } } }"#,
                 src
             );
             let cfg = result.unwrap();
-            prop_assert_eq!(cfg.workflows.len(), workflows.len());
+            // The generated bodies first, then `ser_config`'s reference definitions.
+            prop_assert_eq!(cfg.workflows.len(), workflows.len() + REF_WORKFLOWS.len());
             for (i, expected) in workflows.iter().enumerate() {
                 prop_assert_eq!(&cfg.workflows[i].name, &format!("w{i}"));
                 // The parser fills in real break lines; re-zero them to compare
@@ -8847,7 +8900,9 @@ workflow w { times 3 { if is_file "p" { in_sandbox s { run_cmd "x" } } } }"#,
             if !worker.is_empty() {
                 body.push_str(&format!("worker {{\n{worker}}}\n"));
             }
-            let src = format!("workflow w {{\nrun_agent coder {{\n{body}}}\n}}\n");
+            let src = format!(
+                "agent coder {{ worker claude {{ }} }}\nworkflow w {{\nrun_agent coder {{\n{body}}}\n}}\n"
+            );
             let cfg = load(&src).expect("generated override config parses");
             let Step::RunAgent { over, .. } = &cfg.workflows[0].steps[0] else {
                 panic!("expected a run_agent step");
@@ -9060,9 +9115,10 @@ workflow w { times 3 { if is_file "p" { in_sandbox s { run_cmd "x" } } } }"#,
             }]
         );
 
-        let (cfg, warnings) =
-            load_with_warnings(r#"service s { trigger interval { } run { run_workflow ship } }"#)
-                .unwrap();
+        let (cfg, warnings) = load_with_warnings(
+            r#"workflow ship { run_cmd "ship.sh" } service s { trigger interval { } run { run_workflow ship } }"#,
+        )
+        .unwrap();
         assert!(warnings.is_empty());
         assert_eq!(
             cfg.services[0].on_trigger,

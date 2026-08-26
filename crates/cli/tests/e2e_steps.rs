@@ -2,18 +2,42 @@
 //! whose dispatch was previously only pinned at the engine seam: `run_workflow`,
 //! `in_env`, the `else` branch and the boolean guard expressions on `if` (`&&`,
 //! `||`, `not`, parens), the terminal `fail` step, and the `detached true` prop on
-//! `run_cmd`. Plus `run_agent` name
-//! *resolution* via `validate` (load-time), which proves routing without ever
-//! invoking the real `claude` binary.
+//! `run_cmd`. Plus the load-time **name resolution** every reference-bearing step
+//! shares (ADR-0072 §3): that an undefined name is rejected by `validate`, and that a
+//! bare one inside a namespace reaches its own namespace's definition and fires — the
+//! `run_agent` half over a `claude` stub, never the real binary.
 //!
 //! The run-firing tests use the sentinel-guard + `wait_or_kill` idioms from
 //! `common`, so assertions are invariant to how many times the interval fires.
 
 mod common;
 
+use std::path::Path;
 use std::time::Duration;
 
 use common::*;
+
+/// The `label` of every node of `kind` the service's fires opened, read off their
+/// `trace.jsonl` (ADR-0068), in path order.
+///
+/// A reference step's trace label **is** the name the config handed the engine
+/// (`interp::trace_descriptor` clones it straight off the step), so this is where a
+/// stamped `run_workflow`/`run_agent`/`in_sandbox` name is observable — without a
+/// confinement backend, without a real worker, and without depending on the step
+/// succeeding. `service` is the `::` → `__` encoded run-corpus segment.
+fn opened_labels(root: &Path, service: &str, kind: &str) -> Vec<String> {
+    run_traces(root, service)
+        .iter()
+        .filter_map(|p| std::fs::read_to_string(p).ok())
+        .flat_map(|body| {
+            body.lines()
+                .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+                .filter(|ev| ev["ev"] == "opened" && ev["kind"] == kind)
+                .filter_map(|ev| ev["label"].as_str().map(str::to_string))
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
 
 /// `run { run_workflow NAME }` dispatches to the named top-level workflow
 /// and runs its body in the same context: the workflow's `run_cmd`s produce the
@@ -45,6 +69,189 @@ fn on_trigger_run_workflow_executes_the_named_workflow() {
         "built",
         "the named workflow's body ran"
     );
+}
+
+/// Regression: a **bare** `run_workflow` inside a namespaced service reaches its own
+/// namespace's workflow and *runs*. Before the load-time resolution landed, this
+/// config validated clean and then crashed on its first fire with
+/// `unknown workflow 'task'` — a green `validate` in front of a service that could
+/// never work. The bare reference is written exactly as an operator would, and the
+/// workflow it names sits in the service's namespace.
+#[test]
+fn a_bare_local_run_workflow_inside_a_namespace_fires_clean() {
+    let dir = dir_with_config(
+        r#"
+        workflow foo::task {
+          if run_cmd "test ! -f done.marker" {
+            run_cmd "echo WORKFLOW-RAN > out.txt"
+            run_cmd "touch done.marker"
+          }
+        }
+
+        service foo::bosse {
+          trigger interval { every 100ms }
+          run { run_workflow task }
+        }
+        "#,
+    );
+
+    let out = run_observing(dir.path(), DONE);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+
+    assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
+    assert_eq!(
+        read_trimmed(dir.path(), "out.txt"),
+        "WORKFLOW-RAN",
+        "the bare reference reached `foo::task`; stderr=\n{stderr}"
+    );
+    // …and the engine was handed the *stamped* name, not the bare one it cannot find.
+    let labels = opened_labels(dir.path(), "foo__bosse", "workflow");
+    assert!(
+        labels.iter().all(|l| l == "foo::task") && !labels.is_empty(),
+        "every `run_workflow` node carries the canonical name; got {labels:?}"
+    );
+    assert!(!stderr.contains("unknown workflow"), "stderr=\n{stderr}");
+}
+
+/// Regression, the `run_agent` half: a **bare** `run_agent` inside a namespaced service
+/// reaches its own namespace's agent and the fire proceeds past it. The agent's name is
+/// non-ASCII so the bare/qualified split is exercised on `::` boundaries rather than on
+/// bytes, and the call is written twice — plain, and *retuning* (`worker { … }`), which
+/// is the app-side seam `run_workflow` has no equivalent of: `resolved_agents` keys its
+/// variant registry on the step's name, so the stamp has to land there too.
+///
+/// A `claude` stub on `PATH` stands in for the worker. Red before the stamp landed: an
+/// unresolved `run_agent` faults, the guarded body aborts, and neither `out.txt` nor the
+/// sentinel is ever written.
+#[test]
+fn a_bare_local_run_agent_inside_a_namespace_fires_clean() {
+    let dir = dir_with_config(
+        r#"
+        agent foo::編集者 { worker claude }
+
+        service foo::bosse {
+          trigger interval { every 150ms }
+          run {
+            if run_cmd "test ! -f done.marker" {
+              run_agent 編集者 { prompt "レビューして" }
+              run_agent 編集者 { worker { model opus } }
+              run_cmd "echo AGENT-RAN > out.txt"
+              run_cmd "touch done.marker"
+            }
+          }
+        }
+        "#,
+    );
+    let stub = stub_claude_dir(dir.path());
+    let path = format!(
+        "{}:{}",
+        stub.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+
+    let child = spawn_headless_with_env(dir.path(), &[], &[("PATH", &path)]);
+    let appeared = wait_for(&dir.path().join(DONE), Duration::from_secs(10));
+    signal_child(&child, libc::SIGINT);
+    let out = wait_or_kill(child, Duration::from_secs(10));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+
+    assert!(appeared, "the guarded body completed; stderr=\n{stderr}");
+    assert_eq!(
+        read_trimmed(dir.path(), "out.txt"),
+        "AGENT-RAN",
+        "both bare references reached `foo::編集者`; stderr=\n{stderr}"
+    );
+    let labels = opened_labels(dir.path(), "foo__bosse", "agent");
+    assert!(
+        labels.iter().all(|l| l == "foo::編集者") && labels.len() >= 2,
+        "both `run_agent` nodes carry the canonical name; got {labels:?}"
+    );
+    assert!(!stderr.contains("unknown agent"), "stderr=\n{stderr}");
+}
+
+/// Regression, the `in_sandbox` half: a **bare** `in_sandbox box` inside a namespaced
+/// service resolves to that namespace's sandbox at load, so the run-time registry —
+/// keyed on the *qualified* definition name — finds it. Before the stamp landed this
+/// crashed the first fire past a green `validate` (and past a `doctor` that reported no
+/// confinement needed at all).
+///
+/// Observed on the fire's own `trace.jsonl`, not on stderr: a fault raised in a `run`
+/// body never reaches the daemon console, so a bare `!contains("unknown sandbox")`
+/// there could not fail even on the broken tree. The sandbox node's label **is** the
+/// step's name as the config handed it over — `box` before this change, `foo::box`
+/// after — so it is the stamp itself that is asserted, host-independently: whether a
+/// confinement backend then honors the policy is not what this pins. A second,
+/// unconfined service touches the sentinel, so the observation does not depend on the
+/// confined step succeeding either.
+#[test]
+fn a_bare_local_in_sandbox_resolves_to_its_own_namespaces_sandbox() {
+    let dir = dir_with_config(
+        r#"
+        sandbox foo::box {
+          network    none
+          read_write "/tmp"
+          read_write "@{run:scratch_dir}"
+          read_only  "/usr"
+        }
+
+        service foo::bosse {
+          trigger interval { every 100ms }
+          run { in_sandbox box { run_cmd "echo OK" } }
+        }
+
+        service ticker {
+          trigger interval { every 100ms }
+          run {
+            if run_cmd "test ! -f done.marker" { run_cmd "touch done.marker" }
+          }
+        }
+        "#,
+    );
+
+    let out = run_observing(dir.path(), DONE);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+
+    let labels = opened_labels(dir.path(), "foo__bosse", "sandbox");
+    assert!(
+        !labels.is_empty(),
+        "`foo::bosse` fired and opened its sandbox scope; stderr=\n{stderr}"
+    );
+    assert!(
+        labels.iter().all(|l| l == "foo::box"),
+        "every `in_sandbox` node carries the canonical name; got {labels:?}"
+    );
+    // The fault the stamp removes, read where it would actually land: a `run`-body
+    // fault is written to that fire's `run.log`, and only a `init`/`cleanup` one is
+    // echoed to the console.
+    let logs: String = run_logs(dir.path(), "foo__bosse")
+        .iter()
+        .filter_map(|p| std::fs::read_to_string(p).ok())
+        .collect();
+    assert!(
+        !logs.contains("unknown sandbox") && !stderr.contains("unknown sandbox"),
+        "no fire faulted on the reference; run.log=\n{logs}\nstderr=\n{stderr}"
+    );
+}
+
+/// Write an executable `claude` shell stub under `root` and return its directory, for
+/// a caller that leads the daemon's `PATH` with it. The stub answers `--version` (the
+/// readiness probe's contract) and otherwise prints the terminal `stream-json` success
+/// envelope, which `classify` maps to `Finished` so `run_agent` proceeds to the next
+/// step — enough to drive a `run_agent` *reference* end to end without a real worker.
+fn stub_claude_dir(root: &Path) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let stub = root.join("stub");
+    std::fs::create_dir_all(&stub).expect("mk stub dir");
+    let claude = stub.join("claude");
+    std::fs::write(
+        &claude,
+        "#!/bin/sh\n\
+         if [ \"$1\" = \"--version\" ]; then echo \"afkd-stub-claude 0.0.0\"; exit 0; fi\n\
+         printf '%s\\n' '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"done\",\"num_turns\":1}'\n",
+    )
+    .expect("write stub claude");
+    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).expect("mark +x");
+    stub
 }
 
 /// An `in_env` literal binding reaches the spawned command's environment: the
@@ -451,36 +658,73 @@ fn delete_dir_recurse_removes_a_non_empty_tree() {
     );
 }
 
-/// Characterization: a `run_agent NAME` naming **no** defined agent is *not*
-/// rejected at load time — referential validation of `run_agent`/`run_workflow`
-/// names is deliberately deferred (validate.rs `TODO(phase-2)`; app/lib.rs notes
-/// "an unknown agent name is the interpreter's fault to report at run time"). The
-/// undefined-agent fault is enforced at the engine seam instead
-/// (`afkd-engine` `run_agent_unknown_agent_faults`).
+/// A `run_agent NAME` naming **no** defined agent is rejected at load: the
+/// reference is resolved against the defined agents by `validate::resolve_step_refs`,
+/// so `validate` exits 1 with a diagnostic naming the reference as written and a fix
+/// line offering the defined agent it typos. The engine's `unknown agent` fault stays
+/// as the unreachable backstop (`afkd-engine` `run_agent_unknown_agent_faults`).
 ///
-/// This pins the *current* boundary honestly rather than asserting a rejection
-/// the code does not perform; if load-time reference validation is added later
-/// (the phase-2 work), this test is the intended place to flip to `code(1)` with
-/// a diagnostic naming `ghost`.
+/// This test used to pin the opposite — the deferral ADR-0004 left as `TODO(phase-2)`,
+/// which let a service crash on its first fire past a green `validate`.
 #[test]
-fn run_agent_referencing_an_undefined_agent_is_deferred_to_runtime_not_load() {
+fn run_agent_referencing_an_undefined_agent_is_rejected_at_load() {
     let dir = dir_with_config(
         r#"
+        agent ghostwriter { worker claude { model sonnet } }
         service worker {
           trigger interval { every 1s }
-          run { run_agent ghost }
+          run { run_agent ghostwritter }
         }
         "#,
     );
 
     let out = run_subcommand(dir.path(), "validate");
-
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "run_agent reference validation is deferred to runtime (validate.rs TODO phase-2); \
-         stderr=\n{}",
+    let combined = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
+    );
+
+    assert_eq!(out.status.code(), Some(1), "{combined}");
+    assert!(
+        combined.contains("Unknown agent `ghostwritter`"),
+        "{combined}"
+    );
+    assert!(
+        combined.contains("Did you mean `ghostwriter`?"),
+        "the fix line offers the defined agent:\n{combined}"
+    );
+}
+
+/// The `run_workflow` twin of the test above: an undefined procedure name is the
+/// same load-time fault, in the same shape.
+#[test]
+fn run_workflow_referencing_an_undefined_workflow_is_rejected_at_load() {
+    let dir = dir_with_config(
+        r#"
+        workflow nightly_deploy { run_cmd "true" }
+        service worker {
+          trigger interval { every 1s }
+          run { run_workflow nightly_deply }
+        }
+        "#,
+    );
+
+    let out = run_subcommand(dir.path(), "validate");
+    let combined = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    assert_eq!(out.status.code(), Some(1), "{combined}");
+    assert!(
+        combined.contains("Unknown workflow `nightly_deply`"),
+        "{combined}"
+    );
+    assert!(
+        combined.contains("Did you mean `nightly_deploy`?"),
+        "the fix line offers the defined workflow:\n{combined}"
     );
 }
 

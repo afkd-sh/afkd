@@ -15,7 +15,10 @@
 //!    invisible in the rendered page, never part of the fence info string — and the
 //!    harness [`wrapped`] names supplies the frame around it, so the manual's per-kind
 //!    reference blocks keep reading as a reference instead of growing a
-//!    `service … { … }` around every trigger. [`Shape::Sketch`] is the one shape that is
+//!    `service … { … }` around every trigger. That frame also brings the
+//!    [`frame_definitions`] the fragment references — a `run_agent`/`run_workflow`/
+//!    `in_sandbox` name resolves at load, and a fragment is not the place its
+//!    definition would live. A complete fence gets none. [`Shape::Sketch`] is the one shape that is
 //!    skipped (grammar metasyntax, which no wrapper makes loadable), capped at
 //!    [`MAX_SKETCH_BLOCKS`] so it cannot become where unvalidated snippets accumulate.
 //!    An unknown directive, an orphaned one, and an unbalanced `each` alternative are
@@ -970,14 +973,55 @@ fn braces_balance(line: &str) -> bool {
     depth == 0
 }
 
+/// The top-level definitions a **partial** block's frame must bring: one minimal
+/// `agent`/`workflow`/`sandbox` per name the block references by a step that resolves
+/// at load (`validate::resolve_step_refs`), deduplicated in first-seen order.
+///
+/// A partial fence is explicitly a fragment — the harness already synthesizes the
+/// `service doc { … }` around it — so the definitions that frame would have to carry
+/// come with it.
+///
+/// The other [`RefShape`]s are deliberately excluded: the service `sandbox` property,
+/// `queue`, and the `afkd_*` verbs already faulted at load *before* this, so any fence
+/// carrying one already defines what it names.
+///
+/// Names come from [`references`], which reads whitespace-delimited tokens — so a
+/// quoted name carrying a space is out of its reach, exactly as it is for the
+/// define-before-use guard that helper was written for. No fence writes one; if one
+/// ever does, the frame's mismatched definition surfaces as an unknown-name failure
+/// printing the validated text, not as a silent pass.
+fn frame_definitions(block: &str) -> String {
+    let mut seen: Vec<&str> = Vec::new();
+    let mut out = String::new();
+    for (_, code) in config_code_lines(block) {
+        for (shape, name) in references(code) {
+            let definition = match shape {
+                RefShape::RunAgent => format!("agent {name:?} {{ worker claude {{ }} }}\n"),
+                RefShape::RunWorkflow => format!("workflow {name:?} {{ run_cmd \"true\" }}\n"),
+                RefShape::InSandbox => format!("sandbox {name:?} {{ network none }}\n"),
+                RefShape::SandboxProperty | RefShape::ServiceControl | RefShape::QueueProperty => {
+                    continue
+                }
+            };
+            if !seen.contains(&name) {
+                seen.push(name);
+                out.push_str(&definition);
+            }
+        }
+    }
+    out
+}
+
 /// The exact text handed to `afkd validate` for a block of this `shape`: the block
-/// itself when it is complete, otherwise the minimal frame that makes it loadable.
+/// itself when it is complete, otherwise the minimal frame that makes it loadable —
+/// the wrapper construct plus the [`frame_definitions`] the fragment references.
 ///
 /// Every wrapper statement sits on its own line, so a one-line block never ends up
 /// sharing a line with one — which the parser would reject as juxtaposition, a failure
 /// about the harness rather than about the snippet.
 fn wrapped(shape: Shape, block: &str) -> String {
     let body = block.trim_end_matches('\n');
+    let defs = frame_definitions(block);
     match shape {
         Shape::Complete => {
             let mut text = block.to_string();
@@ -986,19 +1030,23 @@ fn wrapped(shape: Shape, block: &str) -> String {
             }
             text
         }
-        Shape::Trigger => format!("service doc {{\n{body}\n  run {{ run_cmd \"true\" }}\n}}\n"),
-        Shape::Run => format!("service doc {{\n  trigger none\n{body}\n}}\n"),
+        Shape::Trigger => {
+            format!("{defs}service doc {{\n{body}\n  run {{ run_cmd \"true\" }}\n}}\n")
+        }
+        Shape::Run => format!("{defs}service doc {{\n  trigger none\n{body}\n}}\n"),
         Shape::Steps => {
-            format!("service doc {{\n  trigger none\n  run {{\n{body}\n  }}\n}}\n")
+            format!("{defs}service doc {{\n  trigger none\n  run {{\n{body}\n  }}\n}}\n")
         }
         Shape::Lifecycle => {
-            format!("service doc {{\n  trigger none\n{body}\n  run {{ run_cmd \"true\" }}\n}}\n")
+            format!(
+                "{defs}service doc {{\n  trigger none\n{body}\n  run {{ run_cmd \"true\" }}\n}}\n"
+            )
         }
-        Shape::Agent => format!("agent doc {{\n{body}\n}}\n"),
+        Shape::Agent => format!("{defs}agent doc {{\n{body}\n}}\n"),
         // A moment needs a provider trigger behind it, so the block goes *inside* a
         // minimal `trello` block, which in turn sits in the `Trigger` frame.
         Shape::Moment => format!(
-            "service doc {{\n  trigger trello {{\n    board {PLACEHOLDER:?}\n    \
+            "{defs}service doc {{\n  trigger trello {{\n    board {PLACEHOLDER:?}\n    \
              api_key {PLACEHOLDER:?}\n    token {PLACEHOLDER:?}\n    pick_from \"Up for \
              Grabs\"\n{body}\n  }}\n  run {{ run_cmd \"true\" }}\n}}\n"
         ),
@@ -1522,6 +1570,73 @@ fn every_snippet_harness_denies_an_unknown_step() {
             "the {shape:?} harness denied for its own reasons, not the block's:\n{combined}"
         );
     }
+}
+
+#[test]
+fn a_partial_fence_gets_frame_definitions_but_a_complete_one_does_not() {
+    // A step reference resolves at load, so a **partial** fence's frame brings the
+    // definitions the fragment names — otherwise every reference-carrying reference
+    // block would have to grow a definition it is not about. Both halves in one test,
+    // so the synthesis cannot silently widen to the fences meant to stand alone.
+    // Realistic body: multi-line, one reference of each resolving kind, a multi-line
+    // block prompt (which the scanner must not read as config), a non-ASCII name, a
+    // name that is also a *word* in a comment, and a repeat of a name already framed.
+    let partial = "run_agent reviewer {\n  prompt \"\"\"Review the diff.\n  \
+                   Then in_sandbox nothing — this is prose.\n  \"\"\"\n  \
+                   worker { effort max }\n}\n\
+                   run_workflow 後処理            # the cleanup pass\n\
+                   in_sandbox repo_only { run_cmd \"cargo test\" }\n\
+                   run_agent reviewer { prompt \"again\" }\n";
+    let text = wrapped(Shape::Steps, partial);
+    // One definition per distinct name, no duplicate for the repeated agent — and the
+    // prompt's prose never became a `sandbox nothing`.
+    let defined: Vec<&str> = text
+        .lines()
+        .filter(|l| definition(l).is_some())
+        .map(|l| l.trim())
+        .collect();
+    assert_eq!(
+        defined,
+        [
+            "agent \"reviewer\" { worker claude { } }",
+            "workflow \"後処理\" { run_cmd \"true\" }",
+            "sandbox \"repo_only\" { network none }",
+            // …then the wrapper the frame already synthesized.
+            "service doc {",
+        ],
+    );
+    let dir = dir_with_config(&text);
+    std::fs::create_dir_all(config_dir(dir.path()).join("conf.d")).expect("mk the conf.d dir");
+    let out = run_subcommand(dir.path(), "validate");
+    let combined = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "the partial frame must define what the fragment references:\n--- validated \
+         ---\n{text}--- afkd validate ---\n{combined}"
+    );
+
+    // The same references inside a complete fence get nothing — the fence stands alone.
+    let complete = "service doc {\n  trigger none\n  run { run_agent ghost { prompt \"p\" } }\n}\n";
+    let text = wrapped(Shape::Complete, complete);
+    assert_eq!(
+        text, complete,
+        "a complete fence is validated byte-for-byte"
+    );
+    let dir = dir_with_config(&text);
+    std::fs::create_dir_all(config_dir(dir.path()).join("conf.d")).expect("mk the conf.d dir");
+    let out = run_subcommand(dir.path(), "validate");
+    let combined = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_ne!(out.status.code(), Some(0), "{combined}");
+    assert!(combined.contains("ghost"), "{combined}");
 }
 
 /// A page whose fences exercise what a real manual throws at the scanner: a complete

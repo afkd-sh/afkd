@@ -1054,8 +1054,11 @@ fn resolved_agents(config: &Config) -> Vec<Agent> {
         agents.iter().map(|a| a.name.clone()).collect();
     for (name, over) in retuning_calls(config) {
         let Some(base) = by_name.get(name.as_str()) else {
-            // An unknown agent name is the interpreter's fault to report at run
-            // time (as today); nothing to register here.
+            // Unreachable from a loaded config: `validate` resolves every
+            // `run_agent` name against the defined agents and stamps the canonical
+            // one onto the step, so a miss here means a `Config` built by hand. The
+            // interpreter's `unknown agent` fault is the backstop; nothing to
+            // register.
             continue;
         };
         let variant = base.effective_variant(&over);
@@ -5774,19 +5777,24 @@ service ingest {
     #[test]
     fn resolved_agents_skips_a_retuning_call_to_an_unknown_agent() {
         // A retuning `run_agent` override that names an agent no `agent` block defines has
-        // no base to build a variant from — that is the interpreter's fault to report at
-        // run time (ADR-0007 §5.1), so `resolved_agents` registers nothing for it and does
-        // not panic. The unknown name simply never enters the resolved set; the one defined
-        // agent is still present.
-        let cfg = load_src(
+        // no base to build a variant from, so `resolved_agents` registers nothing for it
+        // and does not panic — the interpreter's `unknown agent` fault is the backstop
+        // (ADR-0007 §5.1). Unreachable from a *loaded* config since `validate` resolves
+        // every `run_agent` name, so the unknown name is written onto the step after the
+        // load: this pins the guard itself, not a config that can exist.
+        let mut cfg = load_src(
             r#"
             agent coder { worker claude { effort low } }
             service tick {
               trigger interval { }
-              run { run_agent ghost { worker { model opus } } }
+              run { run_agent coder { worker { model opus } } }
             }
             "#,
         );
+        match &mut cfg.services[0].on_trigger[0] {
+            Step::RunAgent { name, .. } => *name = "ghost".to_string(),
+            other => panic!("expected a run_agent step, got {other:?}"),
+        }
         let agents = resolved_agents(&cfg);
         let has_coder = agents.iter().any(|a| a.name == "coder");
         let has_ghost = agents.iter().any(|a| a.name.starts_with("ghost"));

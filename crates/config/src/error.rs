@@ -315,6 +315,38 @@ pub enum ConfigError {
         line: usize,
     },
 
+    /// A `run_workflow NAME` step referenced a procedure that no top-level
+    /// `workflow` definition declares.
+    ///
+    /// The exact shape of [`Self::UnknownSandbox`]: the reference is resolved at load
+    /// against the defined workflows — local-first from the defining namespace, then
+    /// global (ADR-0072 §3) — so a name that resolves nowhere is a fault here rather
+    /// than an interpreter crash on the service's first fire. Carries a "did you
+    /// mean …?" candidate when a defined workflow name is a plausible typo, and the
+    /// line `0` a step reference always reports (a `Step` records none).
+    #[error("unknown workflow: {name} (line {line})")]
+    UnknownWorkflow {
+        /// The unresolved workflow name written at the reference site.
+        name: String,
+        /// Line on which the reference appears.
+        line: usize,
+        /// The nearest defined workflow name, when `name` is a plausible typo.
+        suggestion: Option<String>,
+    },
+
+    /// A `run_agent NAME` step referenced an agent that no top-level `agent`
+    /// definition declares — [`Self::UnknownWorkflow`]'s twin, resolved and reported
+    /// the same way.
+    #[error("unknown agent: {name} (line {line})")]
+    UnknownAgent {
+        /// The unresolved agent name written at the reference site.
+        name: String,
+        /// Line on which the reference appears.
+        line: usize,
+        /// The nearest defined agent name, when `name` is a plausible typo.
+        suggestion: Option<String>,
+    },
+
     /// An `in_sandbox NAME` scoping step referenced a confinement policy that no
     /// top-level `sandbox` definition declares (ADR-0008 §3 / ADR-0015 §2).
     ///
@@ -1039,21 +1071,23 @@ pub enum ConfigError {
     /// resolved kind declares (ADR-0072 §8). Distinct from
     /// [`Self::UnknownSandbox`]/[`Self::UnknownService`], which fire when the
     /// namespace is known but the name in it is not. Kind-scoped: `kind` names the
-    /// registry judged (`sandbox`/`service`/`const`/`map`/`queue`), so `bar` may be
-    /// unknown for sandboxes yet known for services. At n segments `namespace` is the
+    /// registry judged (`workflow`/`agent`/`sandbox`/`service`/`const`/`map`/`queue`),
+    /// so `bar` may be unknown for sandboxes yet known for services. At n segments `namespace` is the
     /// **first unresolvable prefix** of the reference's namespace path and
     /// `suggestion` its nearest sibling namespace (ADR-0073 §3/§4).
     #[error("unknown namespace `{namespace}` for {kind} `{name}` (line {line})")]
     UnknownNamespace {
-        /// The registry judged: `sandbox`, `service`, `const`, `map`, or `queue`.
+        /// The registry judged: `workflow`, `agent`, `sandbox`, `service`, `const`,
+        /// `map`, or `queue`.
         kind: &'static str,
         /// The bare name written after the `::`.
         name: String,
         /// The unresolved namespace path: the shortest prefix that names nothing,
         /// so everything above it is real (ADR-0073 §3).
         namespace: String,
-        /// Line of the reference (`0` for an `in_sandbox`/service-`sandbox` ref,
-        /// which carries no line of its own — matching [`Self::UnknownSandbox`]). A
+        /// Line of the reference (`0` for a step reference — `run_workflow`,
+        /// `run_agent`, `in_sandbox` — and for the service `sandbox` property, none of
+        /// which carry a line of their own; matching [`Self::UnknownSandbox`]). A
         /// service `queue` ref *does* carry its key's line and reports it.
         line: usize,
         /// The nearest sibling of `namespace` — a namespace at the same depth under
@@ -1195,6 +1229,8 @@ impl ConfigError {
             ConfigError::UnknownProperty { suggestion, .. }
             | ConfigError::UnknownDefinitionKind { suggestion, .. }
             | ConfigError::UnknownKind { suggestion, .. }
+            | ConfigError::UnknownWorkflow { suggestion, .. }
+            | ConfigError::UnknownAgent { suggestion, .. }
             | ConfigError::UnknownSandbox { suggestion, .. }
             | ConfigError::UnknownQueue { suggestion, .. }
             | ConfigError::UnknownStep { suggestion, .. }
@@ -1260,6 +1296,8 @@ impl ConfigError {
             }
             | ConfigError::UnknownKind { line, .. }
             | ConfigError::WorkerKindAtCallSite { line }
+            | ConfigError::UnknownWorkflow { line, .. }
+            | ConfigError::UnknownAgent { line, .. }
             | ConfigError::UnknownSandbox { line, .. }
             | ConfigError::UnknownQueue { line, .. }
             | ConfigError::QueueWithBlock { line, .. }
@@ -1413,6 +1451,8 @@ impl ConfigError {
             ConfigError::WorkerKindAtCallSite { .. } => {
                 "A worker kind cannot be set in a `run_agent` override".to_string()
             }
+            ConfigError::UnknownWorkflow { name, .. } => format!("Unknown workflow `{name}`"),
+            ConfigError::UnknownAgent { name, .. } => format!("Unknown agent `{name}`"),
             ConfigError::UnknownSandbox { name, .. } => format!("Unknown sandbox `{name}`"),
             ConfigError::UnknownQueue { name, .. } => format!("Unknown queue `{name}`"),
             ConfigError::QueueWithBlock { name, .. } => {
@@ -1663,6 +1703,8 @@ impl ConfigError {
             ConfigError::UnknownStep { .. }
             | ConfigError::UnknownProperty { .. }
             | ConfigError::UnknownKind { .. }
+            | ConfigError::UnknownWorkflow { .. }
+            | ConfigError::UnknownAgent { .. }
             | ConfigError::UnknownSandbox { .. }
             | ConfigError::UnknownQueue { .. } => did_you_mean(),
             ConfigError::StrayComma { .. } => {
@@ -2896,6 +2938,8 @@ mod tests {
             ConfigError::DuplicateDefinition { .. } => "DuplicateDefinition",
             ConfigError::UnknownKind { .. } => "UnknownKind",
             ConfigError::WorkerKindAtCallSite { .. } => "WorkerKindAtCallSite",
+            ConfigError::UnknownWorkflow { .. } => "UnknownWorkflow",
+            ConfigError::UnknownAgent { .. } => "UnknownAgent",
             ConfigError::UnknownSandbox { .. } => "UnknownSandbox",
             ConfigError::UnknownQueue { .. } => "UnknownQueue",
             ConfigError::QueueWithBlock { .. } => "QueueWithBlock",
@@ -2958,7 +3002,7 @@ mod tests {
     }
 
     /// The number of [`ConfigError`] variants [`specimens`] must witness.
-    const VARIANT_COUNT: usize = 78;
+    const VARIANT_COUNT: usize = 80;
 
     /// The four **path-located** variants: [`ConfigError::line`] answers `None` and a
     /// [`Finding`](crate::Finding) renders their location as the bare path.
@@ -3080,6 +3124,26 @@ mod tests {
                 suggestion: None,
             },
             ConfigError::WorkerKindAtCallSite { line: 13 },
+            ConfigError::UnknownWorkflow {
+                name: "nightly-depoly".into(),
+                line: 0,
+                suggestion: Some("nightly-deploy".into()),
+            },
+            ConfigError::UnknownWorkflow {
+                name: "媒体::取り込み".into(),
+                line: 0,
+                suggestion: None,
+            },
+            ConfigError::UnknownAgent {
+                name: "codr".into(),
+                line: 0,
+                suggestion: Some("coder".into()),
+            },
+            ConfigError::UnknownAgent {
+                name: "媒体::編集者".into(),
+                line: 0,
+                suggestion: None,
+            },
             ConfigError::UnknownSandbox {
                 name: "lockd".into(),
                 line: 14,

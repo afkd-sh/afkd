@@ -1564,7 +1564,11 @@ fn walk_step(
     // locate to the enclosing construct's header.
     let at = |line: usize| ctx.site(line);
     match step {
-        Step::RunAgent { name: _, over } => {
+        Step::RunAgent { name, over } => {
+            // A definition-name reference, like `run_workflow`/`in_sandbox` below: a
+            // bare name never starts with `@`, so this is a no-op for one, and
+            // `validate` — which runs after `resolve` — name-checks the result.
+            subst_scalar(name, resolver, names, &at(def_line), errors);
             match &mut over.prompt {
                 Prompt::Inline(s) | Prompt::File(s) => {
                     subst_scalar(s, resolver, names, &at(def_line), errors)

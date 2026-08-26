@@ -1,7 +1,7 @@
 //! End-to-end tests of `in_sandbox` **named-reference resolution** through the
 //! real binary (ADR-0015 §2). These deliberately use the `validate` subcommand
 //! rather than `run`: name resolution is a load-time check
-//! (`reject_unknown_in_sandbox_refs`), so it is provable without ever spawning a
+//! (`resolve_step_refs`), so it is provable without ever spawning a
 //! confined process — host-independent and free of any `bwrap` requirement.
 //!
 //! Live confinement enforcement (deny-outside writes, `network none`) is proven

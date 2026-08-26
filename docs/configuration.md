@@ -1303,8 +1303,12 @@ Notes:
   in the calling run: same `work_dir`, same `env`, same enclosing sandbox or
   worktree, and its agent cost and turns fold into the caller's totals. It is a
   call, not a fork — a `break` inside the callee still breaks the caller's `times`.
-  A name that no `workflow` defines is **not** caught by `validate`: the
-  `run_workflow` step faults when the run reaches it.
+- `run_workflow` and `run_agent` take a **name that must exist**: an undefined one is a
+  load error with a "did you mean …?", exactly like an unknown `sandbox`. The name
+  resolves through namespaces like any other top-level name, and from the namespace of
+  the definition it is *written in* — so a bare `run_agent coder` inside
+  `workflow ops::deploy` finds `agent ops::coder` first and a global `agent coder`
+  otherwise, whichever service calls the workflow.
 - `in_parallel` runs each **direct child** of its body as a concurrent branch, then
   joins fail-fast: the first branch to fault cancels the others and becomes the
   step's fault. Only the direct children fan out — nesting inside one of them is
@@ -1606,6 +1610,9 @@ such run value), and an `@{env:NAME}` resolves against the daemon environment at
 usual (an unset one is an error).
 
 ```conf
+# The agent the service below calls. Minimal, so this snippet validates on its own.
+agent fixer { worker claude { model sonnet } }
+
 sandbox repo_only {
   network    none
   read_write "/path/to/repo"
@@ -1844,6 +1851,9 @@ reference sits** — a filesystem verb's path (`is_file`, `path_exists`, `is_dir
 `read_only`/`read_write` path.
 
 ```conf
+# The agent the service below calls. Minimal, so this snippet validates on its own.
+agent architect { worker claude { model sonnet } }
+
 service design {
   work_dir "/path/to/repo"
   trigger  interval { every 30m }

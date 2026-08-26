@@ -38,7 +38,7 @@ pub enum ConfigWarning {
         axis: WideningAxis,
         /// Line of the **inner** sandbox's definition (an `in_sandbox`/service
         /// `sandbox` reference carries no line of its own, so the referenced def's
-        /// line locates the policy, as `reject_unknown_in_sandbox_refs` does).
+        /// line locates the policy, as `resolve_step_refs` does).
         line: usize,
         /// The inner sandbox definition's source file, stamped through `include`s
         /// (like [`ConfigWarning::EmptyWorkflow`]'s `file`).

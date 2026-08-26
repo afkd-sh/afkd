@@ -9,9 +9,13 @@
 //! [`validate_collecting`] instead accumulates every fault it can trust, as the
 //! `afkd validate` surface needs.
 //!
-//! TODO(phase-2): referential validation belongs here too — rejecting
-//! `run_workflow`/`run_agent` references to undefined names and `break` outside
-//! a `times`. Deferred per ADR-0004's backlog; not implemented in this slice.
+//! Referential validation lives here too: [`resolve_step_refs`] resolves every
+//! `run_workflow`/`run_agent`/`in_sandbox` name against the definitions and stamps
+//! the canonical one back onto the step, so an unresolved name is a load fault and
+//! the engine's namespace-blind lookups are handed names that already match.
+//!
+//! TODO(phase-2): the other half of ADR-0004's referential backlog — `break` outside
+//! a `times` — is still deferred; not implemented in this slice.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -20,7 +24,7 @@ use crate::error::ConfigError;
 use crate::grammar::{RawInstances, RawMap, RawService};
 use crate::keymap::lower_keymap;
 use crate::model::{
-    instance_name, BindSetting, Config, EnvBinding, Guard, LifecycleAction, LifecycleTarget,
+    instance_name, Agent, BindSetting, Config, EnvBinding, Guard, LifecycleAction, LifecycleTarget,
     PoolSpec, Prompt, Queue, QueueRef, RunsDirSetting, Sandbox, Service, Step, TopSetting,
     Workflow, ENV_INSTANCE,
 };
@@ -144,7 +148,7 @@ pub(crate) fn validate_collecting(raw: RawConfig) -> LoadOutcome {
 /// properties, then the required-block/empty-sandbox matrix, then the body walks — is
 /// the same order [`validate`] short-circuited in, so the first accumulated fault is
 /// the one the run-path banner always reported (D2 precedence).
-fn collect_semantic(raw: RawConfig) -> (Option<Config>, Vec<Finding>, Vec<ConfigWarning>) {
+fn collect_semantic(mut raw: RawConfig) -> (Option<Config>, Vec<Finding>, Vec<ConfigWarning>) {
     let mut errors: Vec<Finding> = Vec::new();
     check_unique_names(&raw, &mut errors);
     // Map names are their own namespace (a map is not a `DEFINITION_KIND`), so this
@@ -212,18 +216,22 @@ fn collect_semantic(raw: RawConfig) -> (Option<Config>, Vec<Finding>, Vec<Config
     let mut services = lower_services(raw.services, &mut errors);
     reject_unknown_properties(&raw.unknown_props, &mut errors);
     reject_break_escaping_parallel(&raw.workflows, &services, &mut errors);
-    // ADR-0015 §2: every `in_sandbox NAME` scoping step must name a defined
-    // top-level sandbox; and ADR-0015 §4: every `read_only`/`read_write` path in a
-    // sandbox policy must be absolute. Both are name/value-level checks over the
-    // lowered config — no policy key is otherwise interpreted (that is the
-    // `afkd-sandbox` algebra's job, ADR-0011 §6).
-    reject_unknown_in_sandbox_refs(
-        &raw.workflows,
-        &services,
+    // ADR-0015 §2: every `in_sandbox NAME` scoping step must name a defined top-level
+    // sandbox — and the same for a `run_workflow`/`run_agent` name, resolved through
+    // ADR-0072 §3's rules and stamped back onto the step so the namespace-blind engine
+    // is handed a name that already matches. The registries are snapshotted first so
+    // the pass can hold the workflow list mutably while resolving against it.
+    let step_defs = StepDefs::new(&raw.workflows, &raw.agents, &raw.sandboxes);
+    resolve_step_refs(
+        &mut raw.workflows,
+        &mut services,
         &service_namespaces,
-        &raw.sandboxes,
+        &step_defs,
         &mut errors,
     );
+    // ADR-0015 §4: every `read_only`/`read_write` path in a sandbox policy must be
+    // absolute — a value-level check over the lowered config; no policy key is
+    // otherwise interpreted (that is the `afkd-sandbox` algebra's job, ADR-0011 §6).
     reject_relative_sandbox_paths(&raw.sandboxes, &mut errors);
     // The service-level `queue NAME` lane: the same reference check, and — unlike
     // `sandbox` — the resolved canonical name is *kept*, stamped back onto the service.
@@ -657,7 +665,7 @@ fn collect_open_bind_warning(binds: &[Located<BindSetting>]) -> Option<ConfigWar
 /// service declares a trigger. The optional whole-service `sandbox NAME` property
 /// (ADR-0015 §2, strict sugar over an outermost `in_sandbox`) is carried through;
 /// its name resolution — like an `in_sandbox` step's — is checked separately by
-/// [`reject_unknown_in_sandbox_refs`].
+/// [`resolve_step_refs`].
 fn lower_services(
     raw: Vec<crate::grammar::RawService>,
     errors: &mut Vec<Finding>,
@@ -847,27 +855,180 @@ fn resolve_name(reference: &str, enclosing_ns: &str, defs: &[(&str, &str)]) -> N
     NameResolution::UnknownName
 }
 
-/// Reject the first `in_sandbox NAME` scoping step whose `NAME` names no defined
-/// top-level [`Sandbox`] (ADR-0015 §2), across every workflow and service body.
+/// The kind of top-level definition a step reference resolves against — the one axis
+/// [`resolve_step_refs`]'s walk varies on. Names the registry judged, the
+/// `UnknownNamespace` kind word, and which fault an unresolved name mints.
+#[derive(Clone, Copy)]
+enum RefKind {
+    /// `run_workflow NAME`, against the top-level `workflow` definitions.
+    Workflow,
+    /// `run_agent NAME`, against the top-level `agent` definitions.
+    Agent,
+    /// `in_sandbox NAME` and the service `sandbox NAME` property, against the
+    /// top-level `sandbox` definitions.
+    Sandbox,
+}
+
+impl RefKind {
+    /// The registry word a kind-scoped [`ConfigError::UnknownNamespace`] names.
+    fn word(self) -> &'static str {
+        match self {
+            RefKind::Workflow => "workflow",
+            RefKind::Agent => "agent",
+            RefKind::Sandbox => "sandbox",
+        }
+    }
+}
+
+/// The definition registries a step reference resolves against: the
+/// `(full-literal, namespace)` pairs of every top-level `workflow`, `agent` and
+/// `sandbox`, plus each sandbox's declaration line.
 ///
-/// A name-level reference fault — the same shape as other missing-reference
-/// faults: it carries the step's source line (the policy line is the sandbox
-/// def's, but `in_sandbox` carries no line of its own, so the sandbox def's line
-/// is irrelevant here; the fault line is `0` when the step body did not record
-/// one) and a "did you mean …?" hint over the defined sandbox names. No policy
-/// key is interpreted — only the name is checked.
-fn reject_unknown_in_sandbox_refs(
-    workflows: &[Located<Workflow>],
-    services: &[Located<Service>],
+/// Owned rather than borrowed so the resolve-and-stamp walk can hold the workflow list
+/// **mutably** while resolving against it — the same clone-a-registry-up-front trade
+/// `service_registry` and `service_namespaces` make in [`collect_semantic`].
+struct StepDefs {
+    workflows: Vec<(String, String)>,
+    agents: Vec<(String, String)>,
+    sandboxes: Vec<(String, String)>,
+    /// Each sandbox's declaration line, keyed by full literal — the line an
+    /// [`ConfigError::UnknownSandbox`] falls back to. No such fallback exists for the
+    /// other two kinds (a workflow/agent fault always reports `0`).
+    sandbox_lines: HashMap<String, usize>,
+}
+
+impl StepDefs {
+    /// Snapshot the definition registries off the merged config.
+    fn new(
+        workflows: &[Located<Workflow>],
+        agents: &[Located<Agent>],
+        sandboxes: &[Sandbox],
+    ) -> Self {
+        StepDefs {
+            workflows: workflows
+                .iter()
+                .map(|w| (w.item.name.clone(), w.item.namespace.clone()))
+                .collect(),
+            agents: agents
+                .iter()
+                .map(|a| (a.item.name.clone(), a.item.namespace.clone()))
+                .collect(),
+            sandboxes: sandboxes
+                .iter()
+                .map(|s| (s.name.clone(), s.namespace.clone()))
+                .collect(),
+            sandbox_lines: sandboxes.iter().map(|s| (s.name.clone(), s.line)).collect(),
+        }
+    }
+
+    /// The `(full-literal, namespace)` pairs of one kind.
+    fn of(&self, kind: RefKind) -> &[(String, String)] {
+        match kind {
+            RefKind::Workflow => &self.workflows,
+            RefKind::Agent => &self.agents,
+            RefKind::Sandbox => &self.sandboxes,
+        }
+    }
+
+    /// Resolve `reference` of `kind` from inside a definition whose namespace is
+    /// `enclosing_ns`, yielding the **canonical qualified name** on a hit and the
+    /// kind's fault on a miss (ADR-0072 §3, via the shared [`resolve_name`]).
+    ///
+    /// A name unresolved in a known namespace is the kind's own `Unknown*` fault with a
+    /// "did you mean …?" over the defined full literals; a qualified reference whose
+    /// namespace names no definition **of this kind** is the shared kind-scoped
+    /// `UnknownNamespace`. Every fault reports line `0` — a step carries no line of its
+    /// own — except the `UnknownSandbox` name-match fallback, kept verbatim.
+    fn resolve(
+        &self,
+        kind: RefKind,
+        reference: &str,
+        enclosing_ns: &str,
+    ) -> Result<String, ConfigError> {
+        let defs = self.of(kind);
+        let pairs: Vec<(&str, &str)> = defs
+            .iter()
+            .map(|(name, ns)| (name.as_str(), ns.as_str()))
+            .collect();
+        match resolve_name(reference, enclosing_ns, &pairs) {
+            NameResolution::Found(resolved) => Ok(resolved),
+            NameResolution::UnknownName => {
+                let names: Vec<&str> = defs.iter().map(|(name, _)| name.as_str()).collect();
+                let suggestion = crate::suggest::nearest(reference, &names);
+                let name = reference.to_string();
+                Err(match kind {
+                    RefKind::Workflow => ConfigError::UnknownWorkflow {
+                        name,
+                        line: 0,
+                        suggestion,
+                    },
+                    RefKind::Agent => ConfigError::UnknownAgent {
+                        name,
+                        line: 0,
+                        suggestion,
+                    },
+                    // A `sandbox`/`in_sandbox` reference carries no line of its own; the
+                    // diagnostic's line is the policy def's, surfaced via the name match
+                    // (0 when the name is undefined).
+                    RefKind::Sandbox => ConfigError::UnknownSandbox {
+                        line: self.sandbox_lines.get(reference).copied().unwrap_or(0),
+                        name,
+                        suggestion,
+                    },
+                })
+            }
+            NameResolution::UnknownNamespace {
+                namespace,
+                name: bare,
+            } => {
+                let suggestion =
+                    nearest_sibling(&namespace, defs.iter().map(|(_, ns)| ns.as_str()));
+                Err(ConfigError::UnknownNamespace {
+                    kind: kind.word(),
+                    name: bare,
+                    namespace,
+                    // Like the name faults above, a reference carries no line of its own.
+                    line: 0,
+                    suggestion,
+                })
+            }
+        }
+    }
+}
+
+/// Resolve every `run_workflow`/`run_agent`/`in_sandbox` step name — and each
+/// service's whole-service `sandbox NAME` property — against the definitions, and
+/// **stamp the canonical qualified name back onto the reference** (ADR-0072 §3).
+///
+/// One rule for all three kinds: the name resolves local-first from the **defining**
+/// namespace (a `workflow foo::helper`'s `run_agent coder` resolves against `foo`
+/// whichever service invokes it — resolution is lexical), then outward to global, and
+/// a name that resolves nowhere is a hard load fault.
+///
+/// Stamping is the half the engine depends on: `interp`'s lookups are literal
+/// `find(|x| &x.name == name)` string matches and namespace-blind by design
+/// (ADR-0072's rule must not leak into that crate), the app's `sandbox_registry` is
+/// keyed on the qualified definition name, and `doctor`'s readiness probe walks the
+/// same registry. Handing all three the canonical name is what makes a bare local
+/// reference reachable at run time instead of a first-fire crash — the same settlement
+/// [`resolve_queue_refs`] made for the `queue` lane.
+///
+/// A batch per definition, file-stamped by [`extend_located`], in the order every other
+/// body walk uses: each workflow, then per service the `sandbox` property, `init`,
+/// `on_trigger`, `cleanup`.
+fn resolve_step_refs(
+    workflows: &mut [Located<Workflow>],
+    services: &mut [Located<Service>],
     service_namespaces: &HashMap<String, String>,
-    sandboxes: &[Sandbox],
+    defs: &StepDefs,
     errors: &mut Vec<Finding>,
 ) {
     for wf in workflows {
+        // A workflow's unqualified refs are local-first to its own namespace; cloned
+        // because the walk borrows the very steps it is read beside.
+        let enclosing_ns = wf.item.namespace.clone();
         let mut batch = Vec::new();
-        // A workflow's unqualified `in_sandbox` refs are local-first to its own
-        // namespace (ADR-0072 §3).
-        walk_for_unknown_sandbox(&wf.item.steps, &wf.item.namespace, sandboxes, &mut batch);
+        walk_and_resolve_step_refs(&mut wf.item.steps, &enclosing_ns, defs, &mut batch);
         extend_located(errors, &wf.file, batch);
     }
     for svc in services {
@@ -875,89 +1036,44 @@ fn reject_unknown_in_sandbox_refs(
         // captured off the raw services (`""` if somehow absent — a global scope).
         let enclosing_ns = service_namespaces
             .get(&svc.item.name)
-            .map_or("", String::as_str);
+            .map_or("", String::as_str)
+            .to_string();
         let mut batch = Vec::new();
         // The whole-service `sandbox NAME` property resolves against a defined
         // top-level sandbox exactly as an `in_sandbox` step does (it *is* sugar over
-        // one), so an unknown name is the same `UnknownSandbox` fault. Written in the
-        // service block, so it is located at the service's origin file like the body
-        // faults. Checked before the body walk so the property and the step share one
-        // fault class.
-        if let Some(name) = &svc.item.sandbox {
-            reject_unknown_sandbox_name(name, enclosing_ns, sandboxes, &mut batch);
+        // one — `wrap_service_sandbox` lowers it into one at spawn), so it resolves and
+        // stamps the same way. Written in the service block, so it is located at the
+        // service's origin file like the body faults. Checked before the body walk so
+        // the property and the step share one fault class.
+        if let Some(reference) = svc.item.sandbox.as_deref() {
+            match defs.resolve(RefKind::Sandbox, reference, &enclosing_ns) {
+                Ok(resolved) => svc.item.sandbox = Some(resolved),
+                Err(error) => batch.push(error),
+            }
         }
-        walk_for_unknown_sandbox(&svc.item.init, enclosing_ns, sandboxes, &mut batch);
-        walk_for_unknown_sandbox(&svc.item.on_trigger, enclosing_ns, sandboxes, &mut batch);
-        walk_for_unknown_sandbox(&svc.item.cleanup, enclosing_ns, sandboxes, &mut batch);
+        walk_and_resolve_step_refs(&mut svc.item.init, &enclosing_ns, defs, &mut batch);
+        walk_and_resolve_step_refs(&mut svc.item.on_trigger, &enclosing_ns, defs, &mut batch);
+        walk_and_resolve_step_refs(&mut svc.item.cleanup, &enclosing_ns, defs, &mut batch);
         extend_located(errors, &svc.file, batch);
-    }
-}
-
-/// Resolve a `sandbox`/`in_sandbox` NAME against the defined sandboxes from inside a
-/// definition of namespace `enclosing_ns` (ADR-0072 §3), pushing at most one fault: an
-/// `UnknownSandbox` when the name is unresolved in a known namespace (same did-you-mean
-/// hint and sandbox-def line fallback as before), or the kind-scoped `UnknownNamespace`
-/// when the qualified namespace names no sandbox at all. Shared by the service `sandbox`
-/// property and each `in_sandbox` step.
-fn reject_unknown_sandbox_name(
-    name: &str,
-    enclosing_ns: &str,
-    sandboxes: &[Sandbox],
-    errors: &mut Vec<ConfigError>,
-) {
-    let defs: Vec<(&str, &str)> = sandboxes
-        .iter()
-        .map(|s| (s.name.as_str(), s.namespace.as_str()))
-        .collect();
-    match resolve_name(name, enclosing_ns, &defs) {
-        NameResolution::Found(_) => {}
-        NameResolution::UnknownName => {
-            let names: Vec<&str> = sandboxes.iter().map(|s| s.name.as_str()).collect();
-            errors.push(ConfigError::UnknownSandbox {
-                suggestion: crate::suggest::nearest(name, &names),
-                name: name.to_string(),
-                // A `sandbox`/`in_sandbox` reference carries no line of its own; the
-                // diagnostic's line is the policy def's, surfaced via the name match
-                // (0 when the name is undefined, as the `in_sandbox` walk also yields).
-                line: sandboxes
-                    .iter()
-                    .find(|s| s.name == name)
-                    .map_or(0, |s| s.line),
-            });
-        }
-        NameResolution::UnknownNamespace {
-            namespace,
-            name: bare,
-        } => {
-            let suggestion =
-                nearest_sibling(&namespace, sandboxes.iter().map(|s| s.namespace.as_str()));
-            errors.push(ConfigError::UnknownNamespace {
-                kind: "sandbox",
-                name: bare,
-                namespace,
-                // Like `UnknownSandbox` above, a reference carries no line of its own.
-                line: 0,
-                suggestion,
-            });
-        }
     }
 }
 
 /// Resolve every service's `queue NAME` property against the declared queues and
 /// **stamp the resolved name back onto the service** (ADR-0072 §3).
 ///
-/// The reference half is [`reject_unknown_sandbox_name`] respelled: an unresolved name
+/// The reference half is [`StepDefs::resolve`] respelled: an unresolved name
 /// in a known namespace is an `UnknownQueue` with a did-you-mean hint, and a qualified
 /// reference whose namespace names no queue is the shared kind-scoped
 /// `UnknownNamespace`. Two deliberate differences from `sandbox`:
 ///
 /// - The fault carries the **`queue` key's own line** (`queue_lines`), so it points at
 ///   what the operator wrote instead of at `0`.
-/// - `NameResolution::Found` is **kept**, not discarded: the canonical qualified name is
-///   written onto [`QueueRef::name`], so a bare cross-namespace reference and its
-///   qualified spelling become the same string. The app keys its slot registry on that
-///   literal, so without this the two would land on different lanes at run time — the
-///   bug the `in_sandbox` registry lookup still has, and the reason this does not copy it.
+/// - The `queue` name is the one reference that is *not* a step, so it stays here
+///   rather than folding into [`resolve_step_refs`] — but it stamps for the same
+///   reason: the canonical qualified name is written onto [`QueueRef::name`], so a bare
+///   cross-namespace reference and its qualified spelling become the same string. The
+///   app keys its slot registry on that literal, so without this the two would land on
+///   different lanes at run time.
 fn resolve_queue_refs(
     services: &mut [Located<Service>],
     service_namespaces: &HashMap<String, String>,
@@ -1020,35 +1136,71 @@ fn resolve_queue_refs(
     }
 }
 
-/// Walk `steps`, recording every `in_sandbox NAME` that references an undefined
-/// sandbox, resolved local-first against `enclosing_ns` (ADR-0072 §3). Recurses into
-/// every body-bearing step and keeps walking after a hit.
-fn walk_for_unknown_sandbox(
-    steps: &[Step],
+/// Walk `steps`, resolving and stamping every reference-bearing step against
+/// `enclosing_ns` (ADR-0072 §3) and recording each name that resolves nowhere.
+/// Recurses into every body-bearing step and keeps walking after a fault, so one pass
+/// reports every unresolved reference in the definition.
+///
+/// `enclosing_ns` is carried down **unchanged** through nesting: a step's defining
+/// namespace is the enclosing definition's, never the invoking one.
+///
+/// A guard's leaves are deliberately not walked: [`crate::grammar::COMMAND_KEYWORDS`]
+/// admits only the seven filesystem/command steps there, none of which carries a
+/// reference (the `walk_steps_for_run_refs` guard arm exists because `run_cmd` does
+/// carry an operand).
+fn walk_and_resolve_step_refs(
+    steps: &mut [Step],
     enclosing_ns: &str,
-    sandboxes: &[Sandbox],
+    defs: &StepDefs,
     errors: &mut Vec<ConfigError>,
 ) {
     for step in steps {
         match step {
+            Step::RunWorkflow { name } => {
+                resolve_and_stamp(RefKind::Workflow, name, enclosing_ns, defs, errors)
+            }
+            Step::RunAgent { name, .. } => {
+                resolve_and_stamp(RefKind::Agent, name, enclosing_ns, defs, errors)
+            }
             Step::InSandbox { name, body } => {
-                reject_unknown_sandbox_name(name, enclosing_ns, sandboxes, errors);
-                walk_for_unknown_sandbox(body, enclosing_ns, sandboxes, errors);
+                resolve_and_stamp(RefKind::Sandbox, name, enclosing_ns, defs, errors);
+                walk_and_resolve_step_refs(body, enclosing_ns, defs, errors);
             }
             Step::If {
                 body, else_body, ..
             } => {
-                walk_for_unknown_sandbox(body, enclosing_ns, sandboxes, errors);
-                walk_for_unknown_sandbox(else_body, enclosing_ns, sandboxes, errors);
+                walk_and_resolve_step_refs(body, enclosing_ns, defs, errors);
+                walk_and_resolve_step_refs(else_body, enclosing_ns, defs, errors);
             }
             Step::Repeat { body, .. }
             | Step::InWorktree { body, .. }
             | Step::InEnv { body, .. }
-            | Step::InParallel { body } => {
-                walk_for_unknown_sandbox(body, enclosing_ns, sandboxes, errors)
+            | Step::InParallel { body }
+            // Dead post-expansion — `foreach` is unrolled by [`crate::resolve`] before
+            // this pass — but walked anyway rather than crashing on a shape that
+            // somehow survived, exactly as the other body walks do.
+            | Step::ForEach { body, .. } => {
+                walk_and_resolve_step_refs(body, enclosing_ns, defs, errors)
             }
             _ => {}
         }
+    }
+}
+
+/// Resolve one step reference and write the canonical name back onto it, or record the
+/// fault. An unresolved name is left exactly as written — nothing downstream reads a
+/// step on the fault path, so a half-resolved name would only ever mislead a reader of
+/// the diagnostic.
+fn resolve_and_stamp(
+    kind: RefKind,
+    name: &mut String,
+    enclosing_ns: &str,
+    defs: &StepDefs,
+    errors: &mut Vec<ConfigError>,
+) {
+    match defs.resolve(kind, name, enclosing_ns) {
+        Ok(resolved) => *name = resolved,
+        Err(error) => errors.push(error),
     }
 }
 
@@ -1057,7 +1209,7 @@ fn walk_for_unknown_sandbox(
 ///
 /// Registry-aware, so it lives here rather than in the grammar: the operand names a
 /// service, and the authored names are known only after the whole include graph has
-/// been spliced. Same shape as [`reject_unknown_in_sandbox_refs`] — a batch per
+/// been spliced. Same shape as [`resolve_step_refs`] — a batch per
 /// definition, file-stamped by [`extend_located`], recursing into every body-bearing
 /// step and every service lifecycle body.
 ///
@@ -1198,7 +1350,7 @@ fn targets_owner(name: &str, owner: Option<(&str, &str)>) -> bool {
 
 /// Walk `steps`, checking every lifecycle verb against the enclosing service `owner`
 /// (`None` in a workflow body). Recurses into every body-bearing step and keeps walking
-/// after a hit, exactly as [`walk_for_unknown_sandbox`] does.
+/// after a hit, exactly as [`walk_and_resolve_step_refs`] does.
 fn walk_for_bad_lifecycle(
     steps: &[Step],
     owner: Option<(&str, &str)>,
@@ -1848,7 +2000,7 @@ fn collect_sandbox_widening_warnings(
     for wf in workflows {
         let mut stack: Vec<PolicySummary> = Vec::new();
         // Every reference resolves local-first to the owner's namespace, exactly as
-        // `reject_unknown_in_sandbox_refs` resolved it (ADR-0072 §3) — the lint must
+        // `resolve_step_refs` resolved it (ADR-0072 §3) — the lint must
         // summarize the same policy the run will apply.
         walk_for_widening(
             &wf.item.steps,
@@ -1892,7 +2044,7 @@ fn collect_sandbox_widening_warnings(
 
 /// Resolve a `sandbox`/`in_sandbox` NAME to its definition from inside a definition of
 /// namespace `enclosing_ns`, through the same [`resolve_name`] walk
-/// [`reject_unknown_sandbox_name`] rejects with — so the lint reads the policy the run
+/// [`StepDefs::resolve`] rejects with — so the lint reads the policy the run
 /// will actually apply, and a namespaced config lints like its flat twin. `None` when
 /// the name resolves to nothing.
 fn resolve_sandbox<'a>(
@@ -1924,7 +2076,7 @@ fn walk_for_widening(
     for step in steps {
         match step {
             Step::InSandbox { name, body } => {
-                // On the Ok path the name always resolves (`reject_unknown_in_sandbox_refs`
+                // On the Ok path the name always resolves (`resolve_step_refs`
                 // ran first, through the same walk); recurse defensively if it somehow
                 // does not.
                 match resolve_sandbox(name, enclosing_ns, sandboxes) {
@@ -2243,7 +2395,7 @@ fn reject_bad_env_bindings(
 }
 
 /// Walk `steps`, validating every `in_env` binding block and recursing into every
-/// body-bearing step (mirroring [`walk_for_unknown_sandbox`]).
+/// body-bearing step (mirroring [`walk_and_resolve_step_refs`]).
 fn walk_for_env(steps: &[Step], errors: &mut Vec<ConfigError>) {
     for step in steps {
         match step {
@@ -2779,11 +2931,10 @@ mod tests {
         );
     }
 
-    /// `run_workflow foo::task` / `run_agent foo::a` references load unchanged —
-    /// config performs no existence check for them (a phase-2 TODO), and the reference
-    /// carries the full literal `foo::task`, which the pre-existing app-side run graph
-    /// resolves by exact-name match. Here we prove the config half: it loads clean and
-    /// the namespaced definition keeps the full literal as its name.
+    /// A qualified `run_workflow foo::task` / `run_agent foo::a` reference is
+    /// resolved and stamped at load, and a reference already written in full stamps to
+    /// itself — the literal the namespaced definition carries, which is what the
+    /// engine's exact-name lookup needs.
     #[test]
     fn namespaced_run_workflow_and_run_agent_load() {
         let cfg = load(
@@ -2805,6 +2956,394 @@ mod tests {
             &cfg.services[0].on_trigger[0],
             Step::RunWorkflow { name } if name == "foo::task"
         ));
+        assert!(matches!(
+            &cfg.workflows[0].steps[0],
+            Step::RunAgent { name, .. } if name == "foo::a"
+        ));
+    }
+
+    // --- resolve-and-stamp: `run_workflow` / `run_agent` / `in_sandbox` -----------
+
+    /// The name every stamped reference in `cfg` carries, in walk order: each
+    /// `run_workflow`/`run_agent`/`in_sandbox` name found anywhere in a workflow or
+    /// service body, paired with the keyword that carried it.
+    fn stamped_refs(cfg: &Config) -> Vec<(&'static str, String)> {
+        fn walk(steps: &[Step], out: &mut Vec<(&'static str, String)>) {
+            for step in steps {
+                match step {
+                    Step::RunWorkflow { name } => out.push(("run_workflow", name.clone())),
+                    Step::RunAgent { name, .. } => out.push(("run_agent", name.clone())),
+                    Step::InSandbox { name, body } => {
+                        out.push(("in_sandbox", name.clone()));
+                        walk(body, out);
+                    }
+                    Step::If {
+                        body, else_body, ..
+                    } => {
+                        walk(body, out);
+                        walk(else_body, out);
+                    }
+                    Step::Repeat { body, .. }
+                    | Step::InWorktree { body, .. }
+                    | Step::InEnv { body, .. }
+                    | Step::InParallel { body }
+                    | Step::ForEach { body, .. } => walk(body, out),
+                    _ => {}
+                }
+            }
+        }
+        let mut out = Vec::new();
+        for wf in &cfg.workflows {
+            walk(&wf.steps, &mut out);
+        }
+        for svc in &cfg.services {
+            walk(&svc.init, &mut out);
+            walk(&svc.on_trigger, &mut out);
+            walk(&svc.cleanup, &mut out);
+        }
+        out
+    }
+
+    /// The card's three regression configs, fused — a bare `run_workflow task`,
+    /// `run_agent coder` and `in_sandbox box` inside namespace `foo` each resolve to
+    /// the `foo::` definition and are **stamped** with it, so the engine's literal
+    /// lookup finds them. The bare `run_agent 編集者` inside `workflow foo::task`
+    /// pins two things at once: resolution is **lexical** (it resolves against the
+    /// workflow's own namespace, not the invoking service's), and the bare/qualified
+    /// split is computed on `::` boundaries rather than bytes, so a multi-byte name
+    /// survives it.
+    #[test]
+    fn bare_step_refs_stamp_the_local_definition() {
+        let cfg = load(
+            r#"
+            workflow foo::task {
+              run_agent 編集者 { prompt "レビューして" }
+            }
+            agent foo::coder { worker claude { model "opus" } }
+            agent foo::編集者 { worker claude { model "opus" } }
+            sandbox foo::box { network none; read_write "/tmp" }
+            service foo::bosse {
+              work_dir "/tmp"
+              trigger interval { every 1h }
+              init {
+                run_workflow task
+                run_agent coder { prompt "ship it" }
+                in_sandbox box { run_cmd "echo OK" }
+              }
+              run { run_cmd "true" }
+            }
+            "#,
+        )
+        .unwrap();
+        assert_eq!(
+            stamped_refs(&cfg),
+            vec![
+                ("run_agent", "foo::編集者".to_string()),
+                ("run_workflow", "foo::task".to_string()),
+                ("run_agent", "foo::coder".to_string()),
+                ("in_sandbox", "foo::box".to_string()),
+            ],
+        );
+    }
+
+    /// The walk reaches a reference inside **every** body-bearing step, not just
+    /// the top level of a body — the reach the merged pass must not lose. One service
+    /// buries a bare local reference under each wrapper in turn.
+    #[test]
+    fn step_refs_resolve_in_every_body_bearing_step() {
+        let cfg = load(
+            r#"
+            workflow foo::task { run_cmd "true" }
+            agent foo::coder { worker claude { model "opus" } }
+            sandbox foo::box { network none; read_write "/tmp" }
+            service foo::bosse {
+              work_dir "/tmp"
+              trigger interval { every 1h }
+              init {
+                if is_file "/tmp/x" { run_workflow task } else { run_agent coder { prompt "p" } }
+              }
+              run {
+                times 2 { run_workflow task }
+                in_parallel { run_workflow task }
+                in_env { K "v" } { run_workflow task }
+                in_worktree origin/main { run_workflow task }
+                in_sandbox box { run_agent coder { prompt "p" } }
+              }
+              cleanup { run_workflow task }
+            }
+            "#,
+        )
+        .unwrap();
+        assert_eq!(
+            stamped_refs(&cfg),
+            vec![
+                ("run_workflow", "foo::task".to_string()),
+                ("run_agent", "foo::coder".to_string()),
+                ("run_workflow", "foo::task".to_string()),
+                ("run_workflow", "foo::task".to_string()),
+                ("run_workflow", "foo::task".to_string()),
+                ("run_workflow", "foo::task".to_string()),
+                ("in_sandbox", "foo::box".to_string()),
+                ("run_agent", "foo::coder".to_string()),
+                ("run_workflow", "foo::task".to_string()),
+            ],
+        );
+    }
+
+    /// A bare reference that no local definition matches falls back to
+    /// the global one — and a local definition, when there is one, wins over it.
+    #[test]
+    fn a_bare_step_ref_falls_back_to_a_global_definition() {
+        let global_only = r#"
+            workflow task { run_cmd "true" }
+            agent coder { worker claude { model "opus" } }
+            sandbox box { network none; read_write "/tmp" }
+            service foo::bosse {
+              work_dir "/tmp"
+              trigger interval { every 1h }
+              init {
+                run_workflow task
+                run_agent coder { prompt "p" }
+                in_sandbox box { run_cmd "true" }
+              }
+              run { run_cmd "true" }
+            }
+        "#;
+        assert_eq!(
+            stamped_refs(&load(global_only).unwrap()),
+            vec![
+                ("run_workflow", "task".to_string()),
+                ("run_agent", "coder".to_string()),
+                ("in_sandbox", "box".to_string()),
+            ],
+        );
+        // Add a local decoy of each kind: every reference now lands on `foo::`.
+        let with_local = format!(
+            r#"
+            workflow foo::task {{ run_cmd "true" }}
+            agent foo::coder {{ worker claude {{ model "opus" }} }}
+            sandbox foo::box {{ network none; read_write "/tmp" }}
+            {global_only}
+            "#
+        );
+        assert_eq!(
+            stamped_refs(&load(&with_local).unwrap()),
+            vec![
+                ("run_workflow", "foo::task".to_string()),
+                ("run_agent", "foo::coder".to_string()),
+                ("in_sandbox", "foo::box".to_string()),
+            ],
+        );
+    }
+
+    /// A **qualified** reference never falls back. With only a global
+    /// `workflow task`, `run_workflow foo::task` written inside `foo` faults — as
+    /// `UnknownWorkflow` when `foo` is a known node (it holds some other definition),
+    /// and as the kind-scoped `UnknownNamespace` when nothing of that kind sits there.
+    #[test]
+    fn a_qualified_step_ref_never_falls_back() {
+        let err = load(
+            r#"
+            workflow task { run_cmd "true" }
+            workflow foo::other { run_cmd "true" }
+            service foo::bosse {
+              trigger interval { }
+              run { run_workflow foo::task }
+            }
+            "#,
+        )
+        .unwrap_err();
+        match err {
+            ConfigError::UnknownWorkflow { name, .. } => assert_eq!(name, "foo::task"),
+            other => panic!("expected unknown-workflow, got {other:?}"),
+        }
+        // `foo` names no workflow at all ⇒ the namespace itself is unknown *for
+        // workflows*, even though a `foo::` agent makes it a node for agents.
+        let err = load(
+            r#"
+            workflow task { run_cmd "true" }
+            agent foo::coder { worker claude { model "opus" } }
+            service s {
+              trigger interval { }
+              run { run_workflow foo::task }
+            }
+            "#,
+        )
+        .unwrap_err();
+        match err {
+            ConfigError::UnknownNamespace {
+                kind,
+                name,
+                namespace,
+                ..
+            } => {
+                assert_eq!(kind, "workflow");
+                assert_eq!(name, "task");
+                assert_eq!(namespace, "foo");
+            }
+            other => panic!("expected unknown-namespace, got {other:?}"),
+        }
+        // The agent twin, asserted the same way.
+        let err = load(
+            r#"
+            agent coder { worker claude { model "opus" } }
+            agent foo::other { worker claude { model "opus" } }
+            service foo::bosse {
+              trigger interval { }
+              run { run_agent foo::coder { prompt "p" } }
+            }
+            "#,
+        )
+        .unwrap_err();
+        match err {
+            ConfigError::UnknownAgent { name, .. } => assert_eq!(name, "foo::coder"),
+            other => panic!("expected unknown-agent, got {other:?}"),
+        }
+    }
+
+    /// An undefined `run_workflow`/`run_agent` name is a hard
+    /// load fault carrying the name as written, a did-you-mean over the defined names,
+    /// and the line `0` a step reference always reports (the retained `UnknownSandbox`
+    /// wart — a `Step` records no line of its own).
+    #[test]
+    fn an_undefined_run_workflow_or_run_agent_faults() {
+        let err = load(
+            r#"
+            workflow deploy { run_cmd "true" }
+            service s {
+              trigger interval { }
+              run { run_workflow deployy }
+            }
+            "#,
+        )
+        .unwrap_err();
+        assert_eq!(err.suggestion(), Some("deploy"));
+        assert_eq!(err.line(), Some(0));
+        match err {
+            ConfigError::UnknownWorkflow {
+                name,
+                line,
+                suggestion,
+            } => {
+                assert_eq!(name, "deployy");
+                assert_eq!(line, 0);
+                assert_eq!(suggestion.as_deref(), Some("deploy"));
+            }
+            other => panic!("expected unknown-workflow, got {other:?}"),
+        }
+        let err = load(
+            r#"
+            agent reviewer { worker claude { model "opus" } }
+            service s {
+              trigger interval { }
+              run { run_agent reviwer { prompt "p" } }
+            }
+            "#,
+        )
+        .unwrap_err();
+        assert_eq!(err.suggestion(), Some("reviewer"));
+        match err {
+            ConfigError::UnknownAgent { name, .. } => assert_eq!(name, "reviwer"),
+            other => panic!("expected unknown-agent, got {other:?}"),
+        }
+    }
+
+    /// The whole-service `sandbox NAME` property — sugar for an
+    /// `in_sandbox` wrapping the whole body — stamps its resolved name too, so the
+    /// app's sandbox registry and `doctor`'s readiness probe, both keyed on the
+    /// qualified definition name, find it.
+    #[test]
+    fn the_service_sandbox_property_stamps_its_resolved_name() {
+        let cfg = load(
+            r#"
+            sandbox foo::box { network none; read_write "/tmp" }
+            service foo::bosse {
+              work_dir "/tmp"
+              sandbox box
+              trigger interval { every 1h }
+              run { run_cmd "true" }
+            }
+            "#,
+        )
+        .unwrap();
+        assert_eq!(cfg.services[0].sandbox.as_deref(), Some("foo::box"));
+    }
+
+    /// **Every** step
+    /// reference in a loaded config matches some definition's name by exact string
+    /// equality — the invariant the engine's namespace-blind `find(|x| &x.name ==
+    /// name)` lookups rely on, and the reason their `unknown workflow`/`unknown
+    /// agent`/`unknown sandbox` faults are unreachable from a config that loaded.
+    ///
+    /// The fixture is deliberately adversarial: nested namespaces, a global decoy of
+    /// each kind, bare and qualified spellings side by side, a non-ASCII name, and
+    /// references buried in wrapper bodies.
+    #[test]
+    fn every_step_reference_in_a_loaded_config_matches_a_definition_literally() {
+        let cfg = load(
+            r#"
+            workflow task { run_cmd "global decoy" }
+            agent coder { worker claude { model "opus" } }
+            sandbox box { network none; read_write "/tmp" }
+
+            workflow ops::task { run_cmd "true" }
+            agent ops::coder { worker claude { model "opus" } }
+            sandbox ops::box { network none; read_write "/tmp" }
+
+            workflow ops::deep::編集 {
+              run_workflow task
+              run_agent coder { prompt "p" }
+              in_sandbox box { run_cmd "true" }
+            }
+            agent ops::deep::coder { worker claude { model "opus" } }
+
+            service ops::deep::svc {
+              work_dir "/tmp"
+              sandbox box
+              trigger interval { every 1h }
+              init { run_workflow 編集 }
+              run {
+                in_parallel {
+                  run_workflow ops::task
+                  run_agent ops::deep::coder { prompt "p" }
+                }
+                in_sandbox ops::box { run_workflow task }
+              }
+            }
+            "#,
+        )
+        .unwrap();
+        let workflows: Vec<&str> = cfg.workflows.iter().map(|w| w.name.as_str()).collect();
+        let agents: Vec<&str> = cfg.agents.iter().map(|a| a.name.as_str()).collect();
+        let sandboxes: Vec<&str> = cfg.sandboxes.iter().map(|s| s.name.as_str()).collect();
+        for (keyword, name) in stamped_refs(&cfg) {
+            let defined = match keyword {
+                "run_workflow" => &workflows,
+                "run_agent" => &agents,
+                _ => &sandboxes,
+            };
+            assert!(
+                defined.contains(&name.as_str()),
+                "`{keyword} {name}` matches no definition literally; defined: {defined:?}",
+            );
+        }
+        // The service `sandbox` property is the fourth reference site and obeys the
+        // same invariant.
+        let property = cfg.services[0].sandbox.clone().unwrap();
+        assert!(sandboxes.contains(&property.as_str()));
+        // …and the deep-namespace references really did resolve **outward**, rung by
+        // rung, rather than passing on the global decoys: `workflow ops::deep::編集`'s
+        // three bare references all miss `ops::deep` for their kind, so `task` and
+        // `box` stop one rung out at `ops::`, while `coder` — which `ops::deep` does
+        // define — never leaves it.
+        assert_eq!(
+            stamped_refs(&cfg)[0..3],
+            [
+                ("run_workflow", "ops::task".to_string()),
+                ("run_agent", "ops::deep::coder".to_string()),
+                ("in_sandbox", "ops::box".to_string()),
+            ],
+        );
     }
 
     /// A qualified `in_sandbox foo::box` and the
@@ -3892,7 +4431,7 @@ queue ops::heavy
     #[test]
     fn the_widening_lint_reads_namespaced_and_flat_configs_alike() {
         // The lint resolves an `in_sandbox`/`sandbox` reference through the same walk
-        // `reject_unknown_in_sandbox_refs` does, so a namespaced config raises exactly
+        // `resolve_step_refs` does, so a namespaced config raises exactly
         // the warnings its de-namespaced twin does. Before the fix the namespaced form
         // resolved nothing (a flat `name ==` compare against qualified definitions) and
         // silently lost every widening warning.
