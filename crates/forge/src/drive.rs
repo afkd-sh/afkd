@@ -16,9 +16,10 @@
 //! `new(...).with_sink(...)…` chain is unchanged (ADR-0006: the base names no
 //! vendor; a vendor's own word for itself crosses as [`ForgeUnits::VENDOR`] data).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use afkd_config::DurationSpec;
 use afkd_engine::claimjournal::ClaimTracker;
@@ -294,6 +295,13 @@ pub trait ForgeUnits: Send + Sync {
     /// `on_done` / `on_fail` / park moment for `outcome`, plus any vendor backstop.
     /// `facts` are what the deciding attempt produced (the `@{run:…}` seam's
     /// endpoint). Failures are logged through `diag`, never propagated.
+    ///
+    /// Returns whether the unit's terminal state **reached the remote** (ADR-0059):
+    /// `false` says the claim is still owed a terminal moment, so the spine holds the
+    /// journal entry and this process's reaper retries the recovery on the next poll
+    /// instead of the card stalling with a live claim nobody will finish. Only the
+    /// moment's own actions and whatever gates them enter the verdict — a best-effort
+    /// wind-down step (a marker prune, a watermark, a backstop) does not.
     fn finish(
         &self,
         unit: &Self::Unit,
@@ -301,7 +309,7 @@ pub trait ForgeUnits: Send + Sync {
         outcome: UnitOutcome,
         facts: &RunFacts,
         diag: &Diagnostics,
-    );
+    ) -> bool;
 }
 
 /// A unit-driven forge trigger: the vendor-blind drive over a [`ForgeUnits`] half.
@@ -338,6 +346,13 @@ pub struct UnitTrigger<U: ForgeUnits> {
     /// clears it when the fire completes, so a crash mid-fire is recoverable. `None` off
     /// the headless run path (interactive/`validate`/`doctor`), where no reaping happens.
     claim_journal: Option<ClaimTracker>,
+    /// Units whose terminal lifecycle this process already failed to deliver once,
+    /// keyed on [`unit_thread`](ForgeUnits::unit_thread) (stable across re-claims,
+    /// unlike [`unit_key`](ForgeUnits::unit_key)). A second undelivered verdict is not
+    /// abandoned again: the recovery is evidently not going to work, so the entry is
+    /// released and the operator told, rather than the unit being re-claimed and the
+    /// agent re-run every poll.
+    undelivered: Mutex<HashSet<String>>,
     /// The `queue NAME` lane this service joined, when it named one.
     ///
     /// A forge beat does irreversible **remote** work — the claim lock, the vendor's
@@ -376,6 +391,7 @@ impl<U: ForgeUnits> UnitTrigger<U> {
             trace_sink: None,
             gate: FireGate::new(),
             claim_journal: None,
+            undelivered: Mutex::new(HashSet::new()),
             queue: None,
         }
     }
@@ -473,9 +489,10 @@ impl<U: ForgeUnits> UnitTrigger<U> {
 
     /// Release a crashed previous run's leftover claims (ADR-0059): for each in-flight
     /// key the journal remembers, ask the vendor to release it on the remote so the
-    /// unit is retried from the top, then clear the journal entry. Runs once at the top
-    /// of `drive` (release-and-retry). Best-effort: a release the vendor declines
-    /// leaves the entry to retry on the next arm.
+    /// unit is retried from the top, then clear the journal entry. Runs at the top of
+    /// every beat, before the poll (release-and-retry), so a lifecycle this process
+    /// still owes lands before the trigger claims anything new. Best-effort: a release
+    /// the vendor declines leaves the entry to retry on the next beat.
     pub fn reap_stale_claims(&self, me: &U::Identity) {
         let Some(tracker) = &self.claim_journal else {
             return;
@@ -488,9 +505,10 @@ impl<U: ForgeUnits> UnitTrigger<U> {
                 continue;
             };
             if released {
-                self.diag.diagnose(&format!(
-                    "afkd: released a stale claim on {key} left by a previous run"
-                ));
+                // Not "left by a previous run": with the per-beat reap the key may
+                // equally be one THIS process abandoned a moment ago.
+                self.diag
+                    .diagnose(&format!("afkd: released a stale claim on {key}"));
                 tracker.release(&key);
             }
         }
@@ -509,10 +527,15 @@ impl<U: ForgeUnits> UnitTrigger<U> {
         unit: &U::Unit,
         me: &U::Identity,
     ) -> bool {
+        // Whether the vendor's terminal lifecycle reached the remote. Starts `false`,
+        // so a caught panic — which may have skipped `finish` entirely — reads as
+        // undelivered and holds the claim rather than clearing it. Declared outside the
+        // `catch_unwind` so the verdict survives the unwind.
+        let delivered = AtomicBool::new(false);
         let outcome = {
             let _recover = afkd_engine::recover::RecoveryScope::enter();
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                self.run_unit_inner(runner, stop, unit, me)
+                self.run_unit_inner(runner, stop, unit, me, &delivered)
             }))
         };
         let did_work = match outcome {
@@ -526,13 +549,44 @@ impl<U: ForgeUnits> UnitTrigger<U> {
                 false
             }
         };
-        // The fire completed (success, failure, or a caught panic): the process is no
-        // longer in-flight on this unit, so clear its journal entry (ADR-0059). Whatever
-        // claim state remains on the remote is now intentional, not an abandoned claim.
-        if let Some(tracker) = &self.claim_journal {
-            tracker.release(&self.units.unit_key(unit));
-        }
+        self.settle_claim(unit, delivered.load(Ordering::SeqCst));
         did_work
+    }
+
+    /// Clear or hold the unit's journal entry now the fire is over (ADR-0059).
+    ///
+    /// `delivered` — the vendor's terminal state reached the remote — releases the
+    /// entry: whatever claim state remains on the remote is intentional, not an
+    /// abandoned claim. Undelivered holds it instead, **abandoned** so this process's
+    /// own reaper retries the outstanding half at the top of the next poll.
+    ///
+    /// A second undelivered verdict for the same unit is not abandoned again. The
+    /// recovery ends by returning the unit to the source list, so an uncapped retry
+    /// would re-claim it and re-run the whole agent every poll; one that fails twice is
+    /// not going to work, so the entry is released and the operator told instead.
+    fn settle_claim(&self, unit: &U::Unit, delivered: bool) {
+        let Some(tracker) = &self.claim_journal else {
+            return;
+        };
+        let key = self.units.unit_key(unit);
+        if delivered {
+            tracker.release(&key);
+            return;
+        }
+        let thread = self.units.unit_thread(unit);
+        if crate::lock(&self.undelivered).insert(thread.clone()) {
+            tracker.abandon(&key);
+            self.diag.diagnose(&format!(
+                "afkd: could not deliver the terminal lifecycle for {key}; \
+                 holding the claim for the next poll"
+            ));
+        } else {
+            tracker.release(&key);
+            self.diag.diagnose(&format!(
+                "afkd: the terminal lifecycle for {thread} failed twice; \
+                 leaving the claim in place for a human"
+            ));
+        }
     }
 
     /// The unit body: attempts until terminal, then the vendor's terminal lifecycle.
@@ -545,11 +599,18 @@ impl<U: ForgeUnits> UnitTrigger<U> {
         stop: &StopToken,
         unit: &U::Unit,
         me: &U::Identity,
+        delivered: &AtomicBool,
     ) -> bool {
         let (outcome, facts) = self.run_attempts(runner, stop, unit);
         // The fire is over (timed by the runner's own span). The deciding attempt's
-        // `facts` (what the run actually did) ride into the terminal dispatch.
-        self.units.finish(unit, me, outcome, &facts, &self.diag);
+        // `facts` (what the run actually did) ride into the terminal dispatch, and its
+        // verdict is stored where `run_unit` reads it back after the unwind. Nothing
+        // between that store and the end of this closure can panic, so the flag is
+        // exact rather than conservative.
+        delivered.store(
+            self.units.finish(unit, me, outcome, &facts, &self.diag),
+            Ordering::SeqCst,
+        );
         matches!(outcome, UnitOutcome::Clean | UnitOutcome::NeedsInput)
     }
 
@@ -697,9 +758,6 @@ impl<U: ForgeUnits> Trigger for UnitTrigger<U> {
         // The claim identity, resolved lazily once (so the factory stays network-free
         // and hermetic `validate` is preserved).
         let mut me: Option<U::Identity> = None;
-        // Whether the one-time stale-claim reap has run this `drive` (ADR-0059): it
-        // needs `me` and the network, so it rides the first successful poll tick, once.
-        let mut reaped = false;
         // Strictly serial: each poll claims at most one unit and runs it to completion
         // inline before the next `wait`, so a service provably has one live unit at a
         // time. `drive_poll_loop` owns the cadence — a poll that ran a unit to a
@@ -762,13 +820,15 @@ impl<U: ForgeUnits> Trigger for UnitTrigger<U> {
                 let Some(me) = me.clone() else {
                     return PollBeat::Idle;
                 };
-                // Release a crashed previous run's leftover claims once, before the first
-                // real poll, so they are retried (ADR-0059). The journal's frozen victim
-                // snapshot means this never touches a live claim.
-                if !reaped {
-                    self.reap_stale_claims(&me);
-                    reaped = true;
-                }
+                // Release the claims nobody is finishing — a crashed previous run's
+                // leftovers, and any terminal lifecycle this process abandoned —
+                // before the poll, so an owed lifecycle lands before this trigger
+                // claims anything new (ADR-0059). Every beat, not once per drive: an
+                // entry abandoned mid-drive would otherwise wait for the next arm.
+                // With an empty victim set that is one journal read and no board call,
+                // so a steady-state beat is unchanged; the journal's frozen snapshot
+                // still means this never touches a live claim.
+                self.reap_stale_claims(&me);
                 match self.poll(&me, clock, stop) {
                     Ok(Some(unit)) => {
                         if self.run_unit(runner, stop, &unit, &me) {
@@ -876,6 +936,9 @@ mod tests {
         classified: Mutex<Vec<PathBuf>>,
         /// Every terminal lifecycle, as `(key, outcome, facts)`.
         finished: Mutex<Vec<(String, UnitOutcome, RunFacts)>>,
+        /// `finish` reports the terminal state as **undelivered** while set — the
+        /// vendor's `on_done`/`on_fail` did not reach the remote.
+        undelivered: AtomicBool,
     }
 
     impl Script {
@@ -1035,8 +1098,9 @@ mod tests {
             outcome: UnitOutcome,
             facts: &RunFacts,
             _diag: &Diagnostics,
-        ) {
+        ) -> bool {
             lock(&self.script.finished).push((self.unit_key(unit), outcome, facts.clone()));
+            !self.script.undelivered.load(Ordering::SeqCst)
         }
     }
 
@@ -1277,6 +1341,14 @@ mod tests {
         fn release(&self, _owner: &str, key: &str) {
             lock(&self.held).retain(|k| k != key);
         }
+        fn abandon(&self, _owner: &str, key: &str) {
+            // One set stands in for both the live and victim halves here, so insert
+            // only if absent — `claim` already pushed the key this fire started from.
+            let mut held = lock(&self.held);
+            if !held.iter().any(|k| k == key) {
+                held.push(key.to_string());
+            }
+        }
         fn in_flight(&self, _owner: &str) -> Vec<String> {
             lock(&self.held).clone()
         }
@@ -1319,9 +1391,12 @@ mod tests {
     }
 
     #[test]
-    fn a_claim_is_released_after_a_panicking_unit() {
-        // The caught-panic path is still a completed fire: the journal entry must not
-        // survive it, or the next start would release a claim nothing holds.
+    fn a_panicking_unit_abandons_its_claim() {
+        // A panic can land anywhere in the unit body — including *before* `finish` ran,
+        // so the unit's terminal state may never have reached the remote. The delivery
+        // flag `run_unit` carries out of the unwind starts `false` precisely for this
+        // case, so the entry is held (abandoned, hence reapable by this process) rather
+        // than cleared: the reap that follows performs the recovery.
         let (tracker, journal) = journal();
         let script = Script::shared();
         script.queue([ScriptUnit::new("acme/widgets", 7)]);
@@ -1339,7 +1414,77 @@ mod tests {
             &me(),
         );
 
+        assert_eq!(
+            journal.in_flight("svc"),
+            vec!["acme/widgets#7".to_string()],
+            "a panic before `finish` is an undelivered lifecycle, not a clean end",
+        );
+        assert!(
+            h.capture
+                .saw("could not deliver the terminal lifecycle for acme/widgets#7"),
+            "{:?}",
+            h.capture.texts()
+        );
+
+        // And the entry is one THIS process's reaper acts on, without a restart.
+        trigger.reap_stale_claims(&me());
+        assert_eq!(lock(&h.script.reaped).clone(), vec!["acme/widgets#7"]);
         assert!(journal.in_flight("svc").is_empty());
+    }
+
+    #[test]
+    fn an_undelivered_finish_abandons_and_the_second_one_releases() {
+        // The vendor-blind §4 gate, proven once for all seven triggers. A vendor whose
+        // terminal lifecycle never reaches the remote gets ONE retry: the first verdict
+        // abandons the key (so the reap replays it), the second releases it with a
+        // give-up line — otherwise the recovery's own return-to-the-source-list would
+        // re-claim the unit and re-run the whole agent every poll, forever.
+        let (tracker, journal) = journal();
+        let script = Script::shared();
+        script.undelivered.store(true, Ordering::SeqCst);
+        let h = Harness::new(Arc::clone(&script));
+        let trigger = h.trigger.with_claim_journal(Some(tracker.clone()));
+        let unit = ScriptUnit::new("acme/widgets", 7);
+
+        tracker.claim("acme/widgets#7");
+        trigger.run_unit(
+            &ScriptRunner::new([Signal::Proceed]),
+            &StopToken::new(),
+            &unit,
+            &me(),
+        );
+        assert_eq!(
+            journal.in_flight("svc"),
+            vec!["acme/widgets#7".to_string()],
+            "the first undelivered verdict holds the claim",
+        );
+
+        // The same card again — a fresh claim after the recovery returned it.
+        tracker.claim("acme/widgets#7");
+        trigger.run_unit(
+            &ScriptRunner::new([Signal::Proceed]),
+            &StopToken::new(),
+            &unit,
+            &me(),
+        );
+        assert!(
+            journal.in_flight("svc").is_empty(),
+            "the second verdict releases rather than abandoning again",
+        );
+
+        let texts = h.capture.texts();
+        assert!(
+            h.capture
+                .saw("could not deliver the terminal lifecycle for acme/widgets#7"),
+            "{texts:?}"
+        );
+        assert!(
+            h.capture.saw(
+                "the terminal lifecycle for acme/widgets#7 failed twice; \
+                 leaving the claim in place for a human"
+            ),
+            "{texts:?}"
+        );
     }
 
     #[test]

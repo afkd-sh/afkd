@@ -234,12 +234,14 @@ impl ForgeUnits for GitlabIssueUnits {
         outcome: UnitOutcome,
         facts: &RunFacts,
         diag: &Diagnostics,
-    ) {
+    ) -> bool {
         let actions = match outcome {
             UnitOutcome::Clean => &self.on_done,
             UnitOutcome::NeedsInput | UnitOutcome::Failed => &self.on_fail,
         };
-        if let Err(e) = apply_actions(
+        // Whether the moment reached the remote (ADR-0059): an undelivered terminal
+        // state holds the claim, so the spine's reaper retries the recovery.
+        let delivered = match apply_actions(
             &*self.client,
             &self.project,
             ItemKind::Issue,
@@ -248,8 +250,12 @@ impl ForgeUnits for GitlabIssueUnits {
             me,
             facts,
         ) {
-            diag.err(&e);
-        }
+            Ok(()) => true,
+            Err(e) => {
+                diag.err(&e);
+                false
+            }
+        };
         // The claim is over however it ended, so its marker goes — a finished unit
         // must leave no marker to out-order the next claim. Best-effort: a leaked
         // marker ages out after `CLAIM_LIFETIME`.
@@ -259,6 +265,7 @@ impl ForgeUnits for GitlabIssueUnits {
         {
             diag.err(&e);
         }
+        delivered
     }
 }
 

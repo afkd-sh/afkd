@@ -189,6 +189,9 @@ impl GiteaIssueUnits {
     /// "did not fully apply"). The single place the terminal moments and the claim
     /// funnel through. `facts` carry what the run produced for the terminal moments;
     /// the pre-run claim/park moments pass [`RunFacts::none`].
+    ///
+    /// Returns whether the moment fully applied — the terminal moments' half of the
+    /// [`ForgeUnits::finish`](afkd_forge::ForgeUnits::finish) delivery verdict.
     fn apply(
         &self,
         repo: &Repo,
@@ -197,10 +200,12 @@ impl GiteaIssueUnits {
         me: &str,
         facts: &RunFacts,
         diag: &Diagnostics,
-    ) {
+    ) -> bool {
         if let Err(e) = apply_actions(&*self.client, repo, index, actions, me, facts) {
             diag.err(&e);
+            return false;
         }
+        true
     }
 
     /// On the `discuss_with` path, guarantee afkd is the last speaker after a turn.
@@ -474,6 +479,10 @@ impl ForgeUnits for GiteaIssueUnits {
     /// The terminal lifecycle: `on_done` (clean), `on_fail` (exhausted), or the
     /// **park** (a run asked for human input) — then the claim marker's release and,
     /// on the `discuss_with` path, the backstop that keeps afkd the last speaker.
+    ///
+    /// The verdict (ADR-0059) is whether the moment reached the remote. The park needs
+    /// **both** halves: a park whose label swap failed leaves `afkd/claimed` standing,
+    /// so the issue is neither parked nor re-pickable.
     fn finish(
         &self,
         unit: &Unit,
@@ -481,8 +490,8 @@ impl ForgeUnits for GiteaIssueUnits {
         outcome: UnitOutcome,
         facts: &RunFacts,
         diag: &Diagnostics,
-    ) {
-        match outcome {
+    ) -> bool {
+        let delivered = match outcome {
             UnitOutcome::Clean => {
                 self.apply(&unit.repo, unit.number, &self.on_done, me, facts, diag)
             }
@@ -492,11 +501,17 @@ impl ForgeUnits for GiteaIssueUnits {
             UnitOutcome::NeedsInput => {
                 // Park the issue (awaiting-reply label, claim dropped, unassigned),
                 // then run any user-configured extras. The trigger owns the awaiting
-                // label so the gate holds even with an empty block.
-                if let Err(e) = park_issue(&*self.client, &unit.repo, unit.number, me) {
-                    diag.err(&e);
-                }
-                self.apply(
+                // label so the gate holds even with an empty block. Both are evaluated
+                // into locals first: the extras must run whether or not the park
+                // landed, so the verdict's `&&` never short-circuits the second half.
+                let parked = match park_issue(&*self.client, &unit.repo, unit.number, me) {
+                    Ok(()) => true,
+                    Err(e) => {
+                        diag.err(&e);
+                        false
+                    }
+                };
+                let extras = self.apply(
                     &unit.repo,
                     unit.number,
                     &self.on_needs_input,
@@ -504,13 +519,15 @@ impl ForgeUnits for GiteaIssueUnits {
                     facts,
                     diag,
                 );
+                parked && extras
             }
-        }
+        };
         // The claim is over however it ended, so its marker goes — unconditionally,
         // unlike Trello's success-gated release: a finished unit must leave no marker
         // to out-order the next claim, and the re-pick guard here is the
         // `afkd/claimed` label, not the marker. Best-effort, like every other
-        // wind-down step (a leaked marker ages out after `CLAIM_LIFETIME`).
+        // wind-down step (a leaked marker ages out after `CLAIM_LIFETIME`), so it
+        // stays outside the delivery verdict: the lock is the label.
         if let Err(e) = self.client.delete_comment(&unit.repo, unit.claim_id) {
             diag.err(&e);
         }
@@ -520,6 +537,7 @@ impl ForgeUnits for GiteaIssueUnits {
         if self.discuss_with.is_some() {
             self.post_backstop_if_silent(unit, me, outcome, facts, diag);
         }
+        delivered
     }
 }
 
@@ -1579,6 +1597,82 @@ mod tests {
         // The trigger-managed awaiting label AND the user's extra both landed.
         assert!(h.client.has_label(1, "afkd/awaiting-reply"));
         assert!(h.client.has_label(1, "needs-triage"));
+    }
+
+    #[test]
+    fn a_park_delivers_only_when_both_halves_land() {
+        // The delivery verdict (ADR-0059) for the one terminal arm with real
+        // composition. A park is two writes — the trigger-managed label swap that the
+        // re-arm gate reads, and the user's `on_needs_input` extras — and the claim is
+        // finished only if BOTH reached the forge: a park whose label swap failed
+        // leaves `afkd/claimed` standing, so the issue is neither parked nor re-picked.
+        //
+        // The two halves also have to be *evaluated* independently. A naive
+        // `park_issue(…).is_ok() && self.apply(…)` short-circuits, silently dropping
+        // the user's extras whenever the park failed; the third leg pins that they run
+        // anyway.
+        let park_harness = || {
+            let mut config = cfg("acme/widgets", 1, vec![], vec![], vec![]);
+            config.on_needs_input = vec![LifecycleAction::Comment(
+                "parked — 看起来 the token expiry needs a human call 🙏\n\n\
+                 which of the two backoffs should it take?"
+                    .into(),
+            )];
+            let h = Harness::new(config, "me");
+            h.defines_the_afkd_labels();
+            h.client
+                .add_issue(1, "Fix", "do it", &["afkd/ready", "afkd/claimed"]);
+            h
+        };
+        // A `Diagnostics` of our own, so the swallowed errors stay off the real stderr.
+        let diag = || {
+            let mut diag = Diagnostics::new();
+            diag.set_sink(RecordingSink::shared() as Arc<dyn LogSink>);
+            diag
+        };
+        let park = |h: &Harness| {
+            h.trigger.units().finish(
+                &unit(1),
+                &me(),
+                UnitOutcome::NeedsInput,
+                &RunFacts::none(),
+                &diag(),
+            )
+        };
+        let commented = |h: &Harness| {
+            h.client
+                .list_issue_comments(&repo(), 1)
+                .expect("read the thread")
+                .iter()
+                .any(|c| c.body.contains("which of the two backoffs"))
+        };
+
+        // Both halves land ⇒ delivered.
+        let clean = park_harness();
+        assert!(park(&clean), "a whole park is delivered");
+        assert!(clean.client.has_label(1, AWAITING_LABEL));
+        assert!(commented(&clean));
+
+        // The extras cannot post ⇒ undelivered, even though the park itself landed.
+        let no_extras = park_harness();
+        no_extras.client.fail("post comment");
+        assert!(!park(&no_extras), "a half-applied park is not delivered");
+        assert!(no_extras.client.has_label(1, AWAITING_LABEL));
+
+        // The park's own first call fails ⇒ undelivered, `afkd/claimed` still
+        // standing — AND the extras still ran, which is the short-circuit trap.
+        let no_park = park_harness();
+        no_park.client.fail("add label");
+        assert!(!park(&no_park), "an unparked issue is not delivered");
+        assert!(!no_park.client.has_label(1, AWAITING_LABEL));
+        assert!(
+            no_park.client.has_label(1, CLAIMED_LABEL),
+            "the failed swap left the re-pick guard on the issue",
+        );
+        assert!(
+            commented(&no_park),
+            "the extras must not be short-circuited away by the failed park",
+        );
     }
 
     #[test]

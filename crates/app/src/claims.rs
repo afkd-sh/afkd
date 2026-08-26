@@ -9,6 +9,11 @@
 //! snapshot (minus anything since reaped), never the live set, so a claim made *this*
 //! run is never reported as a victim — a config reload can rebuild a trigger and its
 //! reap will still not touch a currently-running claim.
+//! [`abandon`](FileClaimJournal::abandon) is the one deliberate exception: a unit whose
+//! fire is over but whose terminal state never reached the remote is grown *into* the
+//! snapshot, so this process's own reaper retries the recovery on the next poll instead
+//! of the wait falling to the next start. The guarantee survives because the key is
+//! abandoned only after the fire — by then it is a crash victim in all but the crash.
 //!
 //! **Process-global.** A run installs one journal for the whole process (via
 //! [`set_claim_journal`]); the vendor forge factories read it ([`current_claim_journal`])
@@ -52,7 +57,8 @@ struct Inner {
     /// next start's victim snapshot.
     live: BTreeMap<String, BTreeSet<String>>,
     /// The crash victims: a copy of `live` at construction, minus anything reaped since.
-    /// Never grows — `claim` does not touch it, so this-run claims are never victims.
+    /// `claim` never touches it, so this-run claims are never victims; `abandon` is the
+    /// single writer that grows it, deliberately, for a key whose fire is already over.
     victims: BTreeMap<String, BTreeSet<String>>,
 }
 
@@ -108,6 +114,26 @@ impl ClaimJournal for FileClaimJournal {
                 inner.victims.remove(owner);
             }
         }
+        let live = inner.live.clone();
+        drop(inner);
+        self.flush(&live);
+    }
+
+    fn abandon(&self, owner: &str, key: &str) {
+        let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        // Both sets: `live` so the key persists into `claims.json` and is a victim
+        // again after a restart, `victims` so THIS process's reaper sees it on the
+        // next beat rather than the recovery waiting for one.
+        inner
+            .live
+            .entry(owner.to_string())
+            .or_default()
+            .insert(key.to_string());
+        inner
+            .victims
+            .entry(owner.to_string())
+            .or_default()
+            .insert(key.to_string());
         let live = inner.live.clone();
         drop(inner);
         self.flush(&live);
@@ -193,6 +219,43 @@ mod tests {
         // The live set persisted still holds the this-run claim.
         let reloaded = FileClaimJournal::load(path);
         assert_eq!(reloaded.in_flight("svc"), vec!["acme/r#2".to_string()]);
+    }
+
+    #[test]
+    fn an_abandoned_key_is_both_live_and_a_victim() {
+        // The one deliberate exception to the frozen snapshot: a unit whose terminal
+        // lifecycle never reached the remote is grown into `victims`, so this process's
+        // own reaper retries it — while a plain claim beside it stays invisible.
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let path = dir.path().join("claims.json");
+        let journal = FileClaimJournal::load(path.clone());
+
+        journal.claim("svc", "acme/r#1");
+        journal.claim("svc", "acme/r#2");
+        assert!(
+            journal.in_flight("svc").is_empty(),
+            "a plain claim is not a victim of its own run"
+        );
+
+        journal.abandon("svc", "acme/r#1");
+        assert_eq!(
+            journal.in_flight("svc"),
+            vec!["acme/r#1".to_string()],
+            "only the abandoned key is reapable",
+        );
+
+        // It persisted too, so a restart still names it — the abandon is not a
+        // memory-only marker that a crash before the retry would lose.
+        let reloaded = FileClaimJournal::load(path);
+        assert_eq!(
+            reloaded.in_flight("svc"),
+            vec!["acme/r#1".to_string(), "acme/r#2".to_string()],
+            "after a restart both are ordinary crash victims",
+        );
+
+        // A successful retry clears both sets, so the key is never reaped twice.
+        journal.release("svc", "acme/r#1");
+        assert!(journal.in_flight("svc").is_empty());
     }
 
     #[test]

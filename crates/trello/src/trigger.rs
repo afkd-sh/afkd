@@ -42,6 +42,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
+use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use afkd_engine::clock::{Clock, WaitOutcome};
@@ -52,13 +53,25 @@ use afkd_engine::sync::StopToken;
 use afkd_forge::claim::{
     claim_text, is_claim, won_claim, ClaimMarker, CLAIM_LIFETIME, CLAIM_SETTLE,
 };
-use afkd_forge::{ClaimFault, Diagnostics, ForgeUnits, SpineSettings, UnitOutcome, UnitTrigger};
+use afkd_forge::{
+    lock, ClaimFault, Diagnostics, ForgeUnits, SpineSettings, UnitOutcome, UnitTrigger,
+};
 
 use crate::board::{BoardClient, BoardError, Card, Checklist, Comment};
 use crate::settings::{BoardConfig, DiscussWith, LifecycleAction, ListPosition, MemberRef};
 
 /// Marker prefix on a failed-attempt comment.
 const ATTEMPT_MARKER: &str = "[afkd-attempt]";
+
+/// How many beats an owed terminal lifecycle is retried before the card is handed
+/// back to `pick_from` for a human. A constant, like [`CLAIM_LIFETIME`] — no config
+/// surface (ADR-0069: nothing migrates).
+const PENDING_FINISH_TRIES: u32 = 5;
+
+/// The bound on remembered undelivered lifecycles. Empty in the steady state — the
+/// reap drains each entry — so this only ever bites where nothing drains it: an
+/// interactive/`validate` build, which wires no claim journal.
+const PENDING_MAX: usize = 64;
 
 /// Marker prefix on the durable high-water-mark comment posted at run end.
 const RAN_MARKER: &str = "[afkd-ran]";
@@ -104,6 +117,24 @@ pub struct Unit {
     /// paths; on the `discuss_with` path it is additionally what the backstop's
     /// "did afkd speak this turn?" diff matches a new comment's author against.
     self_author: String,
+}
+
+/// One card's terminal lifecycle that never reached the board (ADR-0059): what is
+/// still owed, so the next beat's reap finishes it rather than re-running the agent.
+struct PendingFinish {
+    /// The journal key the reap arrives with, `<card_id>#<claim_id>`.
+    key: String,
+    /// The card itself: its title for the log lines, its id for every call.
+    card: Card,
+    /// The moment's actions that never ran — the suffix `apply_actions` stopped at,
+    /// so an action that already landed (a posted `comment`) is never repeated.
+    actions: Vec<LifecycleAction>,
+    /// The finishing run's facts, for a `comment`'s `@{run:…}` interpolation.
+    facts: RunFacts,
+    /// Whether the claim comment is still on the card, so the lease is still owed.
+    release: bool,
+    /// How many reaps have tried this entry, bounded by [`PENDING_FINISH_TRIES`].
+    tries: u32,
 }
 
 /// The `discuss_with` gate resolved for one poll: afkd's own member id (the tail
@@ -180,6 +211,12 @@ pub struct TrelloCardUnits {
     on_fail: Vec<LifecycleAction>,
     /// This process's claim owner identity.
     owner: String,
+    /// Terminal lifecycles this process could not deliver, drained by
+    /// [`release_stale`](ForgeUnits::release_stale). A `Vec`, not a map: empty in the
+    /// steady state, and its insertion order is what bounds it — past [`PENDING_MAX`]
+    /// the oldest goes, so an interactive session with no journal wired (nothing
+    /// drains it) cannot grow it without limit.
+    pending: Mutex<Vec<PendingFinish>>,
 }
 
 impl TrelloCardUnits {
@@ -217,9 +254,22 @@ impl TrelloCardUnits {
     }
 
     /// Whether `card` passes the `discuss_with` claim gate. The boundary is
-    /// afkd's own last comment (keyed on `Comment.author`, so any comment afkd
-    /// authored — a control marker, a reply, or the backstop — bounds it,
-    /// independent of marker text). On first sight (afkd never commented) the card
+    /// afkd's own last comment (keyed on `Comment.author`, so a reply, the backstop or
+    /// an `[afkd-attempt]` marker all bound it, independent of marker text) — with
+    /// one exemption: a `[afkd-claim]` marker. It is the lease, not speech, and an
+    /// orphaned one (a run whose lease release never reached the board) would
+    /// otherwise become the boundary and silently stop the card being picked forever.
+    /// [`feedback_comments`] draws its own fallback boundary the same way and for the
+    /// same reason. Safety was never this gate's job: the claim race decides that, and
+    /// it runs strictly after — so the only claim comments in view here are leftovers
+    /// or a rival's, and a rival's live one costs a lost claim round-trip, not a card.
+    ///
+    /// **Only** the claim marker is exempt. A faulted grooming turn posts an
+    /// `[afkd-attempt]` marker and *no* backstop, so exempting that one too would
+    /// re-fire the card on the same unanswered comment every poll — the loop the
+    /// backstop exists to prevent.
+    ///
+    /// On first sight (afkd never commented) the card
     /// fires unconditionally: assignment is the opt-in, so a freshly-assigned card
     /// grooms on the next poll even with a description and no comments — and even if
     /// the only comment is from a disallowed author. Once afkd has spoken, fire iff
@@ -240,14 +290,11 @@ impl TrelloCardUnits {
                 &fetched
             }
         };
-        let Some(boundary) = comments
-            .iter()
-            .filter(|c| c.author == gate.self_id)
-            .map(|c| c.posted_at)
-            .max()
-        else {
+        let spoke = |c: &&Comment| c.author == gate.self_id && !is_claim(&c.text);
+        let Some(boundary) = comments.iter().filter(spoke).map(|c| c.posted_at).max() else {
             // First sight: afkd has never commented, so the card is freshly
-            // assigned and never groomed — fire regardless of the allow-list.
+            // assigned and never groomed — fire regardless of the allow-list. A
+            // leftover claim marker does not count as having spoken here either.
             return Ok(true);
         };
         Ok(comments.iter().any(|c| {
@@ -296,7 +343,10 @@ impl TrelloCardUnits {
     }
 
     /// Run a lifecycle moment's actions in order, surfacing and stopping on the
-    /// first failure. Returns whether every action succeeded.
+    /// first failure. Returns **how many** succeeded — so a caller comparing against
+    /// `actions.len()` reads "the moment fully applied", and a caller retrying a
+    /// partial moment finds the outstanding set at `actions[done..]`, exactly, with a
+    /// `comment` that already posted never posted twice.
     ///
     /// `facts` are the [`RunFacts`] the run that just finished produced (duration,
     /// cost, turns, tokens, outcome) — the terminal `on_done`/`on_fail` dispatch
@@ -310,14 +360,72 @@ impl TrelloCardUnits {
         card: &Card,
         facts: &RunFacts,
         diag: &Diagnostics,
-    ) -> bool {
-        for action in actions {
+    ) -> usize {
+        for (done, action) in actions.iter().enumerate() {
             if let Err(e) = self.do_action(action, card, facts, diag) {
                 diag.err(&e);
-                return false;
+                return done;
             }
         }
-        true
+        actions.len()
+    }
+
+    /// Remember a terminal lifecycle this process could not deliver, for
+    /// [`release_stale`](ForgeUnits::release_stale) to replay on the next beat.
+    /// Past [`PENDING_MAX`] the oldest goes: an interactive session wires no journal,
+    /// so nothing ever drains the list there and its insertion order is its bound.
+    fn remember_pending(&self, owed: PendingFinish) {
+        let mut pending = lock(&self.pending);
+        pending.push(owed);
+        if pending.len() > PENDING_MAX {
+            pending.remove(0);
+        }
+    }
+
+    /// Take the outstanding terminal lifecycle recorded for `key`, if any.
+    fn take_pending(&self, key: &str) -> Option<PendingFinish> {
+        let mut pending = lock(&self.pending);
+        let at = pending.iter().position(|p| p.key == key)?;
+        Some(pending.remove(at))
+    }
+
+    /// One beat's attempt at an owed terminal lifecycle: the actions that never ran,
+    /// then the lease release. `Some(true)` when everything landed (the journal entry
+    /// is cleared), `Some(false)` when something is still owed and this beat's
+    /// remainder was kept for the next one, and `None` once
+    /// [`PENDING_FINISH_TRIES`] beats have failed — the entry is dropped and the
+    /// caller falls through to the crash-victim reversal.
+    fn retry_pending(
+        &self,
+        mut owed: PendingFinish,
+        claim_id: &str,
+        diag: &Diagnostics,
+    ) -> Option<bool> {
+        owed.tries += 1;
+        let done = self.apply_actions(&owed.actions, &owed.card, &owed.facts, diag);
+        owed.actions.drain(..done);
+        if owed.actions.is_empty() && owed.release {
+            match self.board.delete_comment(&owed.card.id, claim_id) {
+                Ok(()) => {
+                    diag.narrate(&released_line(&owed.card));
+                    owed.release = false;
+                }
+                Err(e) => diag.err(&e),
+            }
+        }
+        if owed.actions.is_empty() && !owed.release {
+            return Some(true);
+        }
+        if owed.tries >= PENDING_FINISH_TRIES {
+            diag.diagnose(&format!(
+                "afkd: giving up on the terminal lifecycle for card \"{}\" after \
+                 {PENDING_FINISH_TRIES} tries; returning it to \"{}\"",
+                owed.card.title, self.pick_from
+            ));
+            return None;
+        }
+        self.remember_pending(owed);
+        Some(false)
     }
 
     /// Carry out one (already-flattened) lifecycle action against a card, and on
@@ -400,6 +508,7 @@ impl ForgeUnits for TrelloCardUnits {
             on_done: cfg.on_done.clone(),
             on_fail: cfg.on_fail.clone(),
             owner,
+            pending: Mutex::new(Vec::new()),
         }
     }
 
@@ -575,8 +684,18 @@ impl ForgeUnits for TrelloCardUnits {
         }
     }
 
-    /// Reverse a stranded claim's effect on the board (ADR-0059): prune the stale
-    /// `[afkd-claim]` comment — while it is still within [`CLAIM_LIFETIME`] it
+    /// Finish, or reverse, a claim the poll loop arrives at holding (ADR-0059).
+    ///
+    /// **The lifecycle is still owed.** A key this process abandoned because its
+    /// terminal moment never reached the board is replayed here, on the next beat and
+    /// ahead of any new claim: the outstanding actions, then the lease release. Full
+    /// success drops the entry and clears the journal; anything left is kept for the
+    /// next beat, up to [`PENDING_FINISH_TRIES`] — after which the card takes the
+    /// reversal below, where a human will see it.
+    ///
+    /// **Otherwise it is a crash victim** — a previous process's, or a unit whose run
+    /// panicked before `finish` ran, so nothing was ever recorded as owed. Prune the
+    /// stale `[afkd-claim]` comment — while it is still within [`CLAIM_LIFETIME`] it
     /// out-orders the next process's claim and blocks re-claim — and move the card
     /// back to `pick_from`, the list the trigger polls, since a config's `on_claim`
     /// typically moved it into a list the trigger never polls. It lands at the
@@ -586,12 +705,20 @@ impl ForgeUnits for TrelloCardUnits {
     /// `<card_id>#<claim_comment_id>`, two opaque ObjectIds, so the spine's default
     /// `<location>#<number>` split would drop every entry unparsed.
     ///
-    /// Best-effort per the ADR-0059 contract: a board failure is logged and the entry
-    /// still cleared (`Some(true)`), matching the forge's `release_claim` — avoiding a
-    /// reap-retry loop on a persistently-failing board at the cost of that card's
-    /// automatic recovery.
+    /// The reversal itself is best-effort per the ADR-0059 contract: a board failure is
+    /// logged and the entry still cleared (`Some(true)`), matching the forge's
+    /// `release_claim` — avoiding a reap-retry loop on a persistently-failing board at
+    /// the cost of that card's automatic recovery. The owed-lifecycle arm is the one
+    /// place a retry loop *is* wanted, and `PENDING_FINISH_TRIES` is what bounds it.
     fn release_stale(&self, key: &str, _me: &(), diag: &Diagnostics) -> Option<bool> {
         let (card_id, claim_id) = split_card_key(key)?;
+        if let Some(owed) = self.take_pending(key) {
+            // `None` is "out of tries": fall through to the reversal below, which puts
+            // the card back where the trigger polls so a human sees it.
+            if let Some(verdict) = self.retry_pending(owed, claim_id, diag) {
+                return Some(verdict);
+            }
+        }
         if let Err(e) = self.board.delete_comment(card_id, claim_id) {
             diag.err(&e);
         }
@@ -670,20 +797,42 @@ impl ForgeUnits for TrelloCardUnits {
         outcome: UnitOutcome,
         facts: &RunFacts,
         diag: &Diagnostics,
-    ) {
+    ) -> bool {
         // Terminal lifecycle: run the moment's actions; release the lease only
-        // if they all succeeded (else leave the claim to age out). Trello runs the
-        // spine's default `classify`, so `NeedsInput` cannot arise here — it folds
-        // into the clean arm rather than inventing a third lifecycle moment.
+        // if they all succeeded. A card whose terminal state has not landed keeps its
+        // claim comment, so no second worker takes it while the lifecycle is owed.
+        // Trello runs the spine's default `classify`, so `NeedsInput` cannot arise
+        // here — it folds into the clean arm rather than inventing a third lifecycle
+        // moment.
         let clean = !matches!(outcome, UnitOutcome::Failed);
         let actions = if clean { &self.on_done } else { &self.on_fail };
-        if self.apply_actions(actions, &unit.card, facts, diag) {
+        let done = self.apply_actions(actions, &unit.card, facts, diag);
+        let mut release_owed = true;
+        if done == actions.len() {
             // Release the lease; narrate it only when the delete actually
             // succeeds (mirroring the success-only contract of the action lines).
             match self.board.delete_comment(&unit.card.id, &unit.claim_id) {
-                Ok(()) => diag.narrate(&released_line(&unit.card)),
+                Ok(()) => {
+                    diag.narrate(&released_line(&unit.card));
+                    release_owed = false;
+                }
                 Err(e) => diag.err(&e),
             }
+        }
+        // Anything short of "every action landed AND the claim comment is gone" is an
+        // undelivered terminal state: remember the remainder so the next beat's reap
+        // finishes it, and tell the spine to hold the journal entry (ADR-0059). The
+        // claim comment is still on the card in both arms, so the lease is owed too.
+        let delivered = !release_owed;
+        if !delivered {
+            self.remember_pending(PendingFinish {
+                key: card_key(&unit.card.id, &unit.claim_id),
+                card: unit.card.clone(),
+                actions: actions[done..].to_vec(),
+                facts: facts.clone(),
+                release: true,
+                tries: 0,
+            });
         }
         match &self.discuss_with {
             // Default path: post the durable high-water mark (clean or exhausted).
@@ -724,6 +873,10 @@ impl ForgeUnits for TrelloCardUnits {
             // re-fire every poll.
             Some(_) => self.post_backstop_if_silent(unit, outcome, facts, diag),
         }
+        // The watermark and the backstop are both best-effort wind-down steps, so
+        // neither enters the verdict: the delivery question is about the terminal
+        // moment and the lease, not about afkd's own bookkeeping.
+        delivered
     }
 }
 
@@ -2073,11 +2226,13 @@ mod tests {
     // --- The claim journal + stale-claim reaper (ADR-0059) ---
 
     /// An in-memory [`ClaimJournal`](afkd_engine::claimjournal::ClaimJournal) double:
-    /// records every `claim`/`release` call (with its owner + key) in order, and hands
-    /// `in_flight` a scripted victim set — the frozen crash snapshot a previous run left
-    /// behind — draining it so a second read is empty (as the real frozen journal is).
-    /// The engine's own file-backed journal is private to its crate, so tests bring their
-    /// own recorder.
+    /// records every `claim`/`release`/`abandon` call (with its owner + key) in order,
+    /// and hands `in_flight` a scripted victim set — the frozen crash snapshot a
+    /// previous run left behind, plus whatever this run abandoned into it. A straight
+    /// read, not a drain: the reap runs every beat now, and an entry only leaves the
+    /// set when a `release` clears it, exactly as the file-backed journal behaves.
+    /// The engine's own file-backed journal is private to its crate, so tests bring
+    /// their own recorder.
     #[derive(Default)]
     struct MockJournal {
         calls: Mutex<Vec<String>>,
@@ -2106,9 +2261,17 @@ mod tests {
         }
         fn release(&self, owner: &str, key: &str) {
             lock(&self.calls).push(format!("release {owner} {key}"));
+            lock(&self.victims).retain(|k| k != key);
+        }
+        fn abandon(&self, owner: &str, key: &str) {
+            lock(&self.calls).push(format!("abandon {owner} {key}"));
+            let mut victims = lock(&self.victims);
+            if !victims.iter().any(|k| k == key) {
+                victims.push(key.to_string());
+            }
         }
         fn in_flight(&self, _owner: &str) -> Vec<String> {
-            std::mem::take(&mut lock(&self.victims))
+            lock(&self.victims).clone()
         }
     }
 
@@ -2119,6 +2282,9 @@ mod tests {
         _tmp: TempDir,
         board: Arc<MockBoard>,
         journal: Arc<MockJournal>,
+        /// The trigger's own diagnostics, captured — the recovery paths announce
+        /// themselves in lines, and a give-up is only observable here.
+        capture: Arc<RecordingSink>,
         trigger: UnitTrigger<TrelloCardUnits>,
     }
     impl JournalHarness {
@@ -2126,6 +2292,7 @@ mod tests {
             let tmp = TempDir::new().unwrap();
             let board = Arc::new(MockBoard::new());
             let journal = Arc::new(journal);
+            let capture = RecordingSink::shared();
             let trigger = TrelloTrigger::new(
                 Box::new(Arc::clone(&board)),
                 &cfg,
@@ -2133,6 +2300,7 @@ mod tests {
                 tmp.path().join("scratch"),
                 owner,
             )
+            .with_sink(Arc::clone(&capture) as Arc<dyn LogSink>)
             .with_claim_journal(Some(ClaimTracker::new(
                 Arc::clone(&journal) as Arc<dyn afkd_engine::claimjournal::ClaimJournal>,
                 owner,
@@ -2141,8 +2309,17 @@ mod tests {
                 _tmp: tmp,
                 board,
                 journal,
+                capture,
                 trigger,
             }
+        }
+        /// The captured lines, trailing newline trimmed.
+        fn saw(&self) -> Vec<String> {
+            self.capture
+                .texts()
+                .into_iter()
+                .map(|l| l.trim_end_matches('\n').to_string())
+                .collect()
         }
     }
 
@@ -2194,10 +2371,10 @@ mod tests {
     }
 
     #[test]
-    fn releases_the_claim_even_when_the_run_panics() {
-        // A caught panic (the `catch_unwind` arm) must still clear the journal entry —
-        // the release sits after the unwind in `run_unit`, so a unit that blows up
-        // mid-run is not left looking like a crash victim.
+    fn abandons_the_claim_when_the_run_panics() {
+        // A caught panic (the `catch_unwind` arm) can land *before* `finish` ran, so the
+        // card's terminal state may never have reached the board. The entry is therefore
+        // held — abandoned, hence reapable by this same process — rather than cleared.
         let h = JournalHarness::new(cfg(1, vec![], vec![], vec![]), "me", MockJournal::empty());
         seed_source_card(&h.board, "card1");
         h.board.set_clock(1000);
@@ -2207,7 +2384,32 @@ mod tests {
 
         assert_eq!(
             h.journal.calls(),
-            vec!["claim me card1#c1000", "release me card1#c1000"],
+            vec!["claim me card1#c1000", "abandon me card1#c1000"],
+        );
+
+        // A panic recorded no pending lifecycle (nothing reached `finish` to record
+        // one), so the reap takes the crash-victim arm: prune the claim, move the card
+        // back to the list the poll reads.
+        h.board.clear_failure();
+        let before = h.board.actions().len();
+        h.trigger.reap_stale_claims(&());
+        assert_eq!(
+            h.board.actions()[before..],
+            [
+                Action::DeleteComment {
+                    card: "card1".into(),
+                    comment: "c1000".into(),
+                },
+                Action::Move {
+                    card: "card1".into(),
+                    list: "Up for Grabs".into(),
+                    position: ListPosition::Bottom,
+                },
+            ],
+        );
+        assert_eq!(
+            h.journal.calls().last().map(String::as_str),
+            Some("release me card1#c1000"),
         );
     }
 
@@ -2262,11 +2464,13 @@ mod tests {
     }
 
     #[test]
-    fn reap_runs_once_per_drive() {
-        // The `reaped` flag guards the reap to the first poll tick: over a multi-tick
-        // drive the victim's reversal ops are issued exactly once, never re-run on every
-        // beat. The `require_member` gate keeps the poll idle (the reaped card carries no
-        // members) so the only board actions are the reap's own.
+    fn reap_delivers_before_the_poll_claims_anything() {
+        // The reap runs at the top of every beat, ahead of the poll, so anything this
+        // process still owes lands before it claims something new. The once-ness is not
+        // a flag any more — it comes from the first successful reap clearing the entry,
+        // which is also the direct guard on `in_flight` being a straight read of the
+        // victim set rather than a drain. The `require_member` gate keeps the poll idle
+        // (the reaped card carries no members) so the only board actions are the reap's.
         let h = JournalHarness::new(
             gated_cfg(MemberRef::SelfMember),
             "me",
@@ -2330,6 +2534,428 @@ mod tests {
         seed_source_card(&h.board, "card1");
         h.trigger.reap_stale_claims(&());
         assert!(h.board.actions().is_empty());
+    }
+
+    // --- An undelivered terminal lifecycle holds the claim (ADR-0059 amendment) ---
+
+    /// The dead-board fixture: a card whose `on_fail` moment cannot reach the board —
+    /// the webshop-48 shape, a move plus a label, both owed — driven through exactly
+    /// **one** poll beat (the loop's wait, the claim's settle, then the loop-ending
+    /// interrupt), so no in-drive reap runs before a test's own explicit one.
+    fn a_run_whose_on_fail_cannot_land() -> JournalHarness {
+        let h = JournalHarness::new(
+            cfg(
+                1,
+                vec![],
+                vec![],
+                vec![move_to("Backlog"), add_label("Problem")],
+            ),
+            "me",
+            MockJournal::empty(),
+        );
+        seed_source_card(&h.board, "card1");
+        h.board.add_list("Backlog");
+        h.board.set_clock(1000);
+        h.board.fail("move card");
+        let clock = FakeClock::interrupting([Tick::Elapsed, Tick::Elapsed, Tick::Interrupted]);
+        h.trigger.drive(
+            &ScriptRunner::new([Signal::Fault("cargo test: 3 failed".into())]),
+            &clock,
+            &StopToken::new(),
+        );
+        h
+    }
+
+    #[test]
+    fn an_undelivered_lifecycle_abandons_the_claim_instead_of_releasing_it() {
+        // The wedge's first half: the terminal moment never reached the board, so the
+        // card is NOT finished. The journal entry is abandoned rather than released —
+        // held, and exposed to this process's own reaper — and the claim comment stays,
+        // so no second worker takes a card whose terminal state has not landed.
+        let h = a_run_whose_on_fail_cannot_land();
+
+        assert_eq!(
+            h.journal.calls(),
+            vec!["claim me card1#c1000", "abandon me card1#c1000"],
+        );
+        assert!(
+            h.board
+                .comments_on("card1")
+                .iter()
+                .any(|c| is_claim(&c.text)),
+            "the lease is held while the lifecycle is owed: {:?}",
+            h.board.comments_on("card1"),
+        );
+        assert!(
+            h.saw().iter().any(|l| l
+                == "afkd: could not deliver the terminal lifecycle for card1#c1000; \
+                    holding the claim for the next poll"),
+            "{:?}",
+            h.saw(),
+        );
+    }
+
+    #[test]
+    fn the_next_reap_delivers_the_owed_on_fail_and_releases_the_key() {
+        // The wedge's second half: the board is back, so the next beat's reap finishes
+        // what was owed — the `on_fail` move and label reach the card, the claim comment
+        // goes, and only then is the key released.
+        let h = a_run_whose_on_fail_cannot_land();
+        h.board.clear_failure();
+
+        h.trigger.reap_stale_claims(&());
+
+        // An exact, ordered list is sound here and must not be "fixed" into a filter:
+        // `post_comment` records no `Action` (so neither the attempt marker nor the
+        // `[afkd-ran]` watermark appears), and a *failed* `move_card` records none
+        // either (so the run's own failed move left no entry). The `Move` is to
+        // "Backlog", the configured `on_fail` destination — not the crash-victim
+        // reversal's move to "Up for Grabs", which is what proves the pending arm ran
+        // rather than the fall-through.
+        assert_eq!(
+            h.board.actions(),
+            vec![
+                Action::Move {
+                    card: "card1".into(),
+                    list: "Backlog".into(),
+                    position: ListPosition::Top,
+                },
+                Action::AddLabel {
+                    card: "card1".into(),
+                    label: "Problem".into(),
+                },
+                Action::DeleteComment {
+                    card: "card1".into(),
+                    comment: "c1000".into(),
+                },
+            ],
+        );
+        assert_eq!(
+            h.journal.calls().last().map(String::as_str),
+            Some("release me card1#c1000"),
+            "the entry is cleared only once the terminal state landed",
+        );
+        assert!(h
+            .board
+            .comments_on("card1")
+            .iter()
+            .all(|c| !is_claim(&c.text)));
+    }
+
+    #[test]
+    fn a_release_only_failure_is_retried_with_no_card_move() {
+        // The `afkd::discuss` shape (afkd card 794): no `on_done`/`on_fail` at all, so
+        // the only thing that can fail is the lease release itself — and that alone is
+        // enough to orphan the claim marker. The key is abandoned, and the next reap
+        // prunes the comment WITHOUT moving the card: a grooming card must stay where
+        // it is, not be shuffled back down the source list.
+        let h = JournalHarness::new(discuss_cfg(DiscussWith::Anyone), "me", MockJournal::empty());
+        seed_source_card(&h.board, "card1");
+        h.board
+            .seed_comment_by("card1", "h1", HUMAN_ASK, "human", 100);
+        h.board.set_clock(1000);
+        h.board.fail("delete comment");
+        let clock = FakeClock::interrupting([Tick::Elapsed, Tick::Elapsed, Tick::Interrupted]);
+        h.trigger.drive(
+            &ScriptRunner::new([Signal::Proceed]),
+            &clock,
+            &StopToken::new(),
+        );
+
+        assert_eq!(
+            h.journal.calls(),
+            vec!["claim me card1#c1000", "abandon me card1#c1000"],
+        );
+        assert!(h
+            .board
+            .comments_on("card1")
+            .iter()
+            .any(|c| is_claim(&c.text)));
+
+        h.board.clear_failure();
+        h.trigger.reap_stale_claims(&());
+
+        assert!(
+            h.board
+                .comments_on("card1")
+                .iter()
+                .all(|c| !is_claim(&c.text)),
+            "the orphaned marker is pruned by the retry",
+        );
+        assert!(
+            !h.board
+                .actions()
+                .iter()
+                .any(|a| matches!(a, Action::Move { .. })),
+            "a card with no lifecycle actions is never moved, saw {:?}",
+            h.board.actions(),
+        );
+        assert_eq!(
+            h.journal.calls().last().map(String::as_str),
+            Some("release me card1#c1000"),
+        );
+    }
+
+    #[test]
+    fn a_partial_lifecycle_replays_only_the_outstanding_actions() {
+        // The remainder is exact, so an action that already landed is never repeated:
+        // a three-action `on_done` whose middle action fails leaves the posted comment
+        // alone and replays only the move and the label. The comment carries `@{run:…}`
+        // interpolation, so a re-post would be visible as a duplicate body.
+        let body = "shipped in @{run:duration} — @{run:cost}, @{run:turns} turns";
+        let posted = "shipped in 5.00s — $1.50, 3 turns";
+        let h = JournalHarness::new(
+            cfg(
+                1,
+                vec![],
+                vec![
+                    comment_action(body),
+                    move_to("Review"),
+                    add_label("Shipped"),
+                ],
+                vec![],
+            ),
+            "me",
+            MockJournal::empty(),
+        );
+        seed_source_card(&h.board, "card1");
+        h.board.set_clock(1000);
+        h.board.fail("move card");
+        let runner = ScriptRunner::with_facts(RunFacts {
+            outcome: Signal::Proceed,
+            duration: Duration::from_secs(5),
+            cost: 1.5,
+            turns: Some(3),
+            tokens: None,
+            run_name: Some("260826-153328-card-dpCCWvjd-1".into()),
+        });
+        let clock = FakeClock::interrupting([Tick::Elapsed, Tick::Elapsed, Tick::Interrupted]);
+        h.trigger.drive(&runner, &clock, &StopToken::new());
+
+        let posted_count = |h: &JournalHarness| {
+            h.board
+                .comments_on("card1")
+                .iter()
+                .filter(|c| c.text == posted)
+                .count()
+        };
+        assert_eq!(
+            posted_count(&h),
+            1,
+            "the first action landed during the run"
+        );
+
+        h.board.clear_failure();
+        h.trigger.reap_stale_claims(&());
+
+        assert_eq!(
+            posted_count(&h),
+            1,
+            "a comment that already posted is never posted twice",
+        );
+        assert_eq!(
+            h.board.actions(),
+            vec![
+                Action::Move {
+                    card: "card1".into(),
+                    list: "Review".into(),
+                    position: ListPosition::Top,
+                },
+                Action::AddLabel {
+                    card: "card1".into(),
+                    label: "Shipped".into(),
+                },
+                Action::DeleteComment {
+                    card: "card1".into(),
+                    comment: "c1000".into(),
+                },
+            ],
+            "only the outstanding suffix is replayed, then the lease",
+        );
+    }
+
+    #[test]
+    fn five_failed_deliveries_return_the_card_to_the_source_list() {
+        // An unrecoverable terminal action — a label the board will never accept —
+        // cannot be retried forever. After `PENDING_FINISH_TRIES` beats the entry is
+        // dropped with one loud line and the card takes the crash-victim reversal, so
+        // it ends up in the list the trigger polls where a human sees it.
+        //
+        // The fault is on `add label`, the one owed action: it is disjoint from the
+        // reversal's own `delete comment` / `resolve list` / `move card`, so the
+        // give-up's promise ("returning it to …") is actually reachable. A fixture
+        // faulting one of those three would assert green over a card that never moved.
+        let h = JournalHarness::new(
+            cfg(1, vec![], vec![], vec![add_label("Problem")]),
+            "me",
+            MockJournal::empty(),
+        );
+        seed_source_card(&h.board, "card1");
+        h.board.set_clock(1000);
+        h.board.fail("add label"); // held for the whole test
+        let clock = FakeClock::interrupting([Tick::Elapsed, Tick::Elapsed, Tick::Interrupted]);
+        h.trigger.drive(
+            &ScriptRunner::new([Signal::Fault("boom".into())]),
+            &clock,
+            &StopToken::new(),
+        );
+        assert_eq!(
+            h.journal.calls(),
+            vec!["claim me card1#c1000", "abandon me card1#c1000"],
+        );
+
+        for _ in 0..PENDING_FINISH_TRIES {
+            h.trigger.reap_stale_claims(&());
+        }
+
+        let give_ups: Vec<String> = h
+            .saw()
+            .into_iter()
+            .filter(|l| l.contains("giving up on the terminal lifecycle"))
+            .collect();
+        assert_eq!(
+            give_ups,
+            vec![
+                "afkd: giving up on the terminal lifecycle for card \"Title\" after 5 tries; \
+                 returning it to \"Up for Grabs\""
+            ],
+        );
+        assert_eq!(
+            h.board.actions().last(),
+            Some(&Action::Move {
+                card: "card1".into(),
+                list: "Up for Grabs".into(),
+                position: ListPosition::Bottom,
+            }),
+            "the give-up ends by handing the card back to the polled list",
+        );
+        assert_eq!(
+            h.journal
+                .calls()
+                .iter()
+                .filter(|c| *c == "release me card1#c1000")
+                .count(),
+            1,
+        );
+        assert!(h
+            .board
+            .comments_on("card1")
+            .iter()
+            .all(|c| !is_claim(&c.text)));
+
+        // Nothing further is owed, so a sixth reap is silent. `MockBoard::calls()` is
+        // cumulative and board-wide, not per key — this fixture's only card is that
+        // one, so "no further traffic for that key" reads as "no further traffic".
+        let before = h.board.calls();
+        h.trigger.reap_stale_claims(&());
+        assert_eq!(h.board.calls(), before);
+    }
+
+    #[test]
+    fn a_second_undelivered_verdict_releases_rather_than_abandoning() {
+        // The cross-claim cap. The recovery ends by returning the card to `pick_from`,
+        // so the card *will* be re-claimed; without a cap an unrecoverable lifecycle
+        // would re-run the whole agent every poll, forever. The two fires carry
+        // DIFFERENT journal keys — a re-claim mints a fresh claim comment id — which is
+        // exactly what proves the cap is keyed on the card (`unit_thread`) and not on
+        // the key.
+        let h = JournalHarness::new(
+            cfg(1, vec![], vec![move_to("Review")], vec![]),
+            "me",
+            MockJournal::empty(),
+        );
+        seed_source_card(&h.board, "card1");
+        h.board.seed_comment("card1", "c1", &claim_text("me"), 1);
+        h.board.seed_comment("card1", "c2", &claim_text("me"), 2);
+        h.board.fail("move card");
+        let runner = ScriptRunner::new([Signal::Proceed, Signal::Proceed]);
+
+        for claim_id in ["c1", "c2"] {
+            h.trigger.run_unit(
+                &runner,
+                &StopToken::new(),
+                &claimed_unit_with_claim("card1", claim_id),
+                &(),
+            );
+        }
+
+        assert_eq!(
+            h.journal.calls(),
+            vec!["abandon me card1#c1", "release me card1#c2"],
+        );
+        assert_eq!(
+            h.saw()
+                .into_iter()
+                .filter(|l| l.contains("failed twice"))
+                .collect::<Vec<_>>(),
+            vec![
+                "afkd: the terminal lifecycle for sl-card1 failed twice; \
+                 leaving the claim in place for a human"
+            ],
+        );
+    }
+
+    #[test]
+    fn no_journal_means_no_abandon_and_no_added_board_traffic() {
+        // The hermetic `validate`/`doctor` build wires no claim journal. `finish` still
+        // reports its verdict — the vendor half knows nothing about the journal — but
+        // the spine's abandon/release gate is an early return, so nothing is recorded
+        // anywhere and the board sees exactly the calls the failing lifecycle makes.
+        let h = Harness::new(cfg(1, vec![], vec![move_to("Review")], vec![]), "me");
+        seed_source_card(&h.board, "card1");
+        h.board
+            .seed_comment("card1", "myclaim", &claim_text("me"), 1);
+        h.board.fail("move card");
+
+        assert!(
+            !h.trigger.units().finish(
+                &claimed_unit("card1"),
+                &(),
+                UnitOutcome::Clean,
+                &RunFacts::none(),
+                &h.diag,
+            ),
+            "an undelivered terminal state is reported as such, journal or no journal",
+        );
+
+        let after_finish = h.board.calls();
+        assert_eq!(
+            after_finish,
+            vec!["resolve list", "move card", "post comment"],
+            "the failed move, then the best-effort watermark — nothing else",
+        );
+        // No tracker, so nothing to reap and no board call added.
+        h.trigger.reap_stale_claims(&());
+        assert_eq!(h.board.calls(), after_finish);
+    }
+
+    #[test]
+    fn a_steady_state_poll_adds_no_board_traffic_per_beat() {
+        // The reap runs every beat now instead of once per drive. With an empty victim
+        // set that is one journal read and zero board calls, so an idle poll costs
+        // exactly what it cost before: one list resolve and one card read per beat.
+        let h = JournalHarness::new(cfg(1, vec![], vec![], vec![]), "me", MockJournal::empty());
+        h.board.add_list("Up for Grabs");
+        let clock = FakeClock::interrupting([
+            Tick::Elapsed,
+            Tick::Elapsed,
+            Tick::Elapsed,
+            Tick::Elapsed,
+            Tick::Interrupted,
+        ]);
+
+        h.trigger
+            .drive(&ScriptRunner::new([]), &clock, &StopToken::new());
+
+        assert_eq!(
+            h.board.calls(),
+            ["resolve list", "list cards"].repeat(4),
+            "four idle beats, two calls each",
+        );
+        assert!(
+            h.journal.calls().is_empty(),
+            "nothing claimed, nothing owed"
+        );
     }
 
     // --- The `require_label` intake gate ---
@@ -3083,6 +3709,81 @@ mod tests {
         );
     }
 
+    /// The grooming wedge's own comment shape (afkd card 794), with the tail comment
+    /// left to the caller: afkd's earlier grooming reply at t=50 — which is what makes
+    /// the *boundary* arm the one under test rather than first sight — the human's
+    /// go-ahead at t=195, and one afkd-authored marker at t=200.
+    ///
+    /// `set_clock(5000)` is load-bearing, not decoration. The gate fix does not touch
+    /// the claim race: `won_claim` never looks at authorship, so within `CLAIM_LIFETIME`
+    /// a leftover marker still out-orders our fresh claim and the poll backs off having
+    /// posted and deleted one comment. That cost is sanctioned; the wedge is the *stale*
+    /// orphan, which held afkd card 794 for days, not seconds.
+    fn wedged_grooming_card(tail: &str) -> Harness {
+        let h = Harness::new(discuss_cfg(DiscussWith::Anyone), "me");
+        seed_source_card(&h.board, "card1");
+        h.board.seed_comment_by(
+            "card1",
+            "self1",
+            "two questions, then:\n\n1. 看起来不对 — is §2's boundary the watermark?\n\
+             2. or afkd's last reply? 🙂\n",
+            SELF_ID,
+            50,
+        );
+        h.board
+            .seed_comment_by("card1", "h1", "ok finalize", "human", 195);
+        h.board
+            .seed_comment_by("card1", "orphan", tail, SELF_ID, 200);
+        h.board.set_clock(5000);
+        h
+    }
+
+    #[test]
+    fn discuss_orphaned_claim_marker_does_not_bound_the_tail() {
+        // The wedge itself: a run whose lease release never reached the board left its
+        // `[afkd-claim]` comment behind. Keyed on author alone that orphan becomes the
+        // tail boundary, so the human's "ok finalize" five seconds older sits behind it
+        // and the card silently stops being picked — no label, no move, nothing logged.
+        // Exempting the claim marker puts the boundary back at afkd's real last word
+        // (t=50), and the comment at t=195 fires the card.
+        let h = wedged_grooming_card(&claim_text("me"));
+        let clock = FakeClock::interrupting([Tick::Elapsed]);
+
+        let unit = h
+            .trigger
+            .poll(&(), &clock, &StopToken::new())
+            .expect("no fatal claim verdict")
+            .expect("an aged-out orphan bounds nothing");
+        assert_eq!(unit.card.id, "card1");
+    }
+
+    #[test]
+    fn discuss_attempt_marker_still_bounds_the_tail() {
+        // The negative that pins "only the claim marker is exempt". A faulted grooming
+        // turn posts an `[afkd-attempt]` marker and NO backstop —
+        // `post_backstop_if_silent` counts the marker as speech — so exempting that one
+        // too would re-fire the card on the same unanswered comment every poll, which
+        // is the loop the backstop exists to prevent. Same fixture, same clock: the
+        // marker's text is the only difference.
+        let h = wedged_grooming_card(&attempt_text(1, 1, "cargo test: 3 failed"));
+        let clock = FakeClock::interrupting([Tick::Elapsed]);
+
+        assert!(
+            h.trigger
+                .poll(&(), &clock, &StopToken::new())
+                .expect("no fatal claim verdict")
+                .is_none(),
+            "an attempt marker is afkd speech and still bounds the tail",
+        );
+        assert!(
+            h.board
+                .comments_on("card1")
+                .iter()
+                .all(|c| !is_claim(&c.text)),
+            "the gate runs before the claim, so a skipped card is never commented on",
+        );
+    }
+
     #[test]
     fn discuss_gate_reads_nothing_when_unset() {
         // Regression: with `discuss_with` unset the head card is still claimed and
@@ -3159,18 +3860,35 @@ mod tests {
         h
     }
 
-    /// The cards `polls` successive polls claim, in order. Each claim leaves afkd
-    /// the last speaker on the card it took, so a card is claimed at most once and
-    /// the sequence walks the eligible cards in list order.
+    /// The cards `polls` successive polls claim, in order. Each claimed card's turn is
+    /// then ended the way [`ForgeUnits::finish`] ends one on the grooming path — the
+    /// lease released, and afkd left the last speaker by the backstop — so a card is
+    /// claimed at most once and the sequence walks the eligible cards in list order.
+    ///
+    /// Both halves are load-bearing, and neither can be dropped for the other: the
+    /// claim marker is *not* speech (an orphaned one must not bound a tail), so only
+    /// the backstop stops a re-claim; and the marker outlives `CLAIM_LIFETIME` on the
+    /// mock board, so only the release stops the next poll losing its own claim race.
     fn claim_sequence(h: &Harness, polls: usize) -> Vec<String> {
         let clock = FakeClock::interrupting([Tick::Elapsed; 8]);
         let stop = StopToken::new();
         (0..polls)
             .filter_map(|_| {
-                h.trigger
+                let unit = h
+                    .trigger
                     .poll(&(), &clock, &stop)
-                    .expect("no fatal claim verdict")
-                    .map(|unit| unit.card.id)
+                    .expect("no fatal claim verdict")?;
+                h.board
+                    .delete_comment(&unit.card.id, &unit.claim_id)
+                    .expect("the lease releases");
+                h.board.seed_comment_by(
+                    &unit.card.id,
+                    &format!("bs-{}", unit.card.id),
+                    "afkd: groomed, nothing further from me",
+                    SELF_ID,
+                    4000,
+                );
+                Some(unit.card.id)
             })
             .collect()
     }
@@ -3640,6 +4358,13 @@ mod tests {
     }
 
     fn claimed_unit(id: &str) -> Unit {
+        claimed_unit_with_claim(id, "myclaim")
+    }
+
+    /// The same claimed card under an explicit claim comment id — what a *re-claim*
+    /// of one card looks like, since the journal key carries the per-claim id while
+    /// the card's short link (the `unit_thread`) does not.
+    fn claimed_unit_with_claim(id: &str, claim_id: &str) -> Unit {
         Unit {
             card: Card {
                 id: id.into(),
@@ -3652,7 +4377,7 @@ mod tests {
                 created_at: Some(UNIX_EPOCH),
                 comments: None,
             },
-            claim_id: "myclaim".into(),
+            claim_id: claim_id.into(),
             comments: vec![],
             delivered_upto: UNIX_EPOCH,
             self_author: SELF_ID.into(),
@@ -3842,7 +4567,10 @@ mod tests {
     }
 
     #[test]
-    fn failed_terminal_action_leaves_the_lease_to_age_out() {
+    fn failed_terminal_action_holds_the_lease_for_the_pending_retry() {
+        // The lease is *held*, not left to age out: with the terminal move undelivered
+        // the claim comment stays on the card, so no second worker takes a card whose
+        // terminal state has not landed — and the next beat's reap replays what is owed.
         let h = Harness::new(cfg(1, vec![], vec![move_to("Review")], vec![]), "me");
         seed_source_card(&h.board, "card1");
         h.board
@@ -4567,10 +5295,13 @@ mod tests {
             .map(|(action, _)| action)
             .collect();
 
-        assert!(h
-            .trigger
-            .units()
-            .apply_actions(&actions, &card, &RunFacts::none(), &h.diag));
+        assert_eq!(
+            h.trigger
+                .units()
+                .apply_actions(&actions, &card, &RunFacts::none(), &h.diag),
+            actions.len(),
+            "every action landed",
+        );
 
         assert_eq!(
             stdout_lines(&h),
@@ -4641,12 +5372,16 @@ mod tests {
             comments: None,
         };
 
-        assert!(!h.trigger.units().apply_actions(
-            &[add_member_named("marisa"), move_to("In Progress")],
-            &card,
-            &RunFacts::none(),
-            &h.diag
-        ));
+        assert_eq!(
+            h.trigger.units().apply_actions(
+                &[add_member_named("marisa"), move_to("In Progress")],
+                &card,
+                &RunFacts::none(),
+                &h.diag
+            ),
+            0,
+            "the first action failed, so none succeeded",
+        );
 
         assert!(stdout_lines(&h).is_empty());
         let errs = stderr_lines(&h);
@@ -4683,12 +5418,15 @@ mod tests {
             comments: None,
         };
 
-        assert!(!h.trigger.units().apply_actions(
-            &[move_to("In Progress")],
-            &card,
-            &RunFacts::none(),
-            &h.diag
-        ));
+        assert_eq!(
+            h.trigger.units().apply_actions(
+                &[move_to("In Progress")],
+                &card,
+                &RunFacts::none(),
+                &h.diag
+            ),
+            0,
+        );
 
         // No success narration on Stdout.
         assert!(stdout_lines(&h).is_empty());

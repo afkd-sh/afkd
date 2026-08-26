@@ -48,6 +48,12 @@ impl ClaimTracker {
         self.journal.release(&self.owner, key);
     }
 
+    /// Record `key` as in-flight *and* reapable for this trigger's owner: the fire
+    /// is over but the unit's terminal state never reached the remote.
+    pub fn abandon(&self, key: &str) {
+        self.journal.abandon(&self.owner, key);
+    }
+
     /// This owner's crash-victim keys (a previous run's leftover claims).
     pub fn in_flight(&self) -> Vec<String> {
         self.journal.in_flight(&self.owner)
@@ -78,8 +84,19 @@ pub trait ClaimJournal: Send + Sync {
     fn claim(&self, owner: &str, key: &str);
 
     /// Record that `key` finished for `owner` (the fire completed — success, failure,
-    /// or panic — so the process is no longer in-flight on it).
+    /// or panic — **and** its terminal state reached the remote, so the process is no
+    /// longer in-flight on it).
     fn release(&self, owner: &str, key: &str);
+
+    /// The fire finished but the unit's terminal state never reached the remote:
+    /// keep `key` in-flight AND expose it to *this* process's reaper, so the
+    /// recovery is retried on the next poll rather than waiting for a restart.
+    ///
+    /// The one deliberate exception to [`in_flight`](Self::in_flight)'s frozen
+    /// snapshot: the guarantee it protects is that a live claim is never reaped, and
+    /// an abandoned key's fire is already over — it is a crash victim in every
+    /// respect but the crash. Idempotent, like the other two.
+    fn abandon(&self, owner: &str, key: &str);
 
     /// The keys `owner` had in-flight when this process started but has not since
     /// [`release`](Self::release)d — the crash victims of a previous run, to be
@@ -131,6 +148,18 @@ mod tests {
                 .push(format!("release:{owner}:{key}"));
             if let Some(keys) = self.held.lock().unwrap().get_mut(owner) {
                 keys.retain(|k| k != key);
+            }
+        }
+
+        fn abandon(&self, owner: &str, key: &str) {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(format!("abandon:{owner}:{key}"));
+            let mut held = self.held.lock().unwrap();
+            let keys = held.entry(owner.to_string()).or_default();
+            if !keys.iter().any(|k| k == key) {
+                keys.push(key.to_string());
             }
         }
 
@@ -214,6 +243,11 @@ mod tests {
 
         tracker.claim("acme/widgets#42");
         assert_eq!(tracker.in_flight(), vec!["acme/widgets#42".to_string()]);
+        // An undelivered terminal lifecycle: the key stays in-flight, and a second
+        // abandon of the same key does not duplicate the entry.
+        tracker.abandon("acme/widgets#42");
+        tracker.abandon("acme/widgets#42");
+        assert_eq!(tracker.in_flight(), vec!["acme/widgets#42".to_string()]);
         tracker.release("acme/widgets#42");
         assert!(tracker.in_flight().is_empty());
 
@@ -221,6 +255,9 @@ mod tests {
             journal.calls(),
             vec![
                 "claim:afkd::triage:acme/widgets#42",
+                "in_flight:afkd::triage",
+                "abandon:afkd::triage:acme/widgets#42",
+                "abandon:afkd::triage:acme/widgets#42",
                 "in_flight:afkd::triage",
                 "release:afkd::triage:acme/widgets#42",
                 "in_flight:afkd::triage",

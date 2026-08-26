@@ -901,7 +901,10 @@ afkd comments, and **re-fires** only when an allowed author comments again after
 afkd's last word — several human comments in one tail collapse into a single turn.
 The allow-list only gates *re*-firing after afkd's first comment. The tail boundary
 is decided by comment **author**, not marker text, so a comment posted as afkd never
-re-fires the card. Omitting the key leaves the claim path unchanged;
+re-fires the card — with one exception, afkd's own **claim marker**, which is the
+lease rather than speech: one left behind by a run whose release never reached the
+board would otherwise become the boundary and silently stop the card being picked at
+all. Omitting the key leaves the claim path unchanged;
 `anyone` is an explicit value, not the same as omitting it. Every turn ends with
 afkd as the last speaker: if the agent posts nothing, the engine posts one terse
 backstop comment so the card does not re-fire on the next poll.
