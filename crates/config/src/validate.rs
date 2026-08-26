@@ -21,8 +21,8 @@ use crate::grammar::{RawInstances, RawMap, RawService};
 use crate::keymap::lower_keymap;
 use crate::model::{
     instance_name, BindSetting, Config, EnvBinding, Guard, LifecycleAction, LifecycleTarget,
-    PoolSpec, Prompt, Queue, RunsDirSetting, Sandbox, Service, Step, TopSetting, Workflow,
-    ENV_INSTANCE,
+    PoolSpec, Prompt, Queue, QueueRef, RunsDirSetting, Sandbox, Service, Step, TopSetting,
+    Workflow, ENV_INSTANCE,
 };
 use crate::namespace::{first_unknown_prefix, is_under, nearest_sibling, scope_chain};
 use crate::raw::{Located, RawConfig};
@@ -723,9 +723,14 @@ fn lower_services(
                 stop_on_error: svc.stop_on_error,
                 env: svc.env,
                 sandbox: svc.sandbox,
-                // Carried through as written; `resolve_queue_refs` stamps the canonical
-                // qualified name over it once the declarations are known.
-                queue: svc.queue,
+                // The lane reference is fused here — the name as written plus the level
+                // the bag named — and `resolve_queue_refs` stamps the canonical
+                // qualified name over the name once the declarations are known. The
+                // level is settled at parse and never resolved against anything.
+                queue: svc.queue.map(|name| QueueRef {
+                    name,
+                    priority: svc.queue_priority,
+                }),
                 init: svc.init,
                 on_trigger: svc.on_trigger,
                 cleanup: svc.cleanup,
@@ -949,7 +954,7 @@ fn reject_unknown_sandbox_name(
 /// - The fault carries the **`queue` key's own line** (`queue_lines`), so it points at
 ///   what the operator wrote instead of at `0`.
 /// - `NameResolution::Found` is **kept**, not discarded: the canonical qualified name is
-///   written onto [`Service::queue`], so a bare cross-namespace reference and its
+///   written onto [`QueueRef::name`], so a bare cross-namespace reference and its
 ///   qualified spelling become the same string. The app keys its slot registry on that
 ///   literal, so without this the two would land on different lanes at run time — the
 ///   bug the `in_sandbox` registry lookup still has, and the reason this does not copy it.
@@ -965,7 +970,7 @@ fn resolve_queue_refs(
         .map(|q| (q.name.as_str(), q.namespace.as_str()))
         .collect();
     for svc in services {
-        let Some(reference) = svc.item.queue.clone() else {
+        let Some(reference) = svc.item.queue.as_ref().map(|q| q.name.clone()) else {
             continue;
         };
         // The lowered `Service` has no namespace field; read the owner's namespace
@@ -978,7 +983,11 @@ fn resolve_queue_refs(
         let line = queue_lines.get(&svc.item.name).copied().unwrap_or(0);
         let error = match resolve_name(&reference, enclosing_ns, &defs) {
             NameResolution::Found(resolved) => {
-                svc.item.queue = Some(resolved);
+                // Only the name is stamped; the level the operator wrote rides through
+                // resolution untouched.
+                if let Some(lane) = svc.item.queue.as_mut() {
+                    lane.name = resolved;
+                }
                 continue;
             }
             NameResolution::UnknownName => {
@@ -2847,12 +2856,14 @@ mod tests {
         // The whole reason the declaration exists: a typo faults loudly instead of
         // silently buying that service a private lane of one. The line is the `queue`
         // key's own — a deliberate improvement on `UnknownSandbox`, which reports `0`.
+        // The bag is on the reference too: a level never rescues an unresolvable name,
+        // and the fault still points at the key rather than at the bag.
         let err = load(
             r#"
             queue heavy
             service s {
               work_dir "/tmp"
-              queue heavey
+              queue heavey { priority high }
               trigger interval { }
               run { run_cmd "true" }
             }
@@ -2950,25 +2961,39 @@ queue ops::heavy
         // One declaration, reached two ways: bare from inside its own namespace, and
         // qualified from outside. Both lower to the SAME canonical string, which is
         // what makes them the same lane at run time — the app keys its slot registry
-        // on this literal.
+        // on this literal. Each spelling carries a **different** level, so the test also
+        // proves the resolver stamps only the name: a level that leaked into the walk
+        // would show up as the wrong one here.
         let cfg = load(
             r#"
             queue ops::heavy
             service ops::a {
-              queue heavy
+              queue heavy { priority high }
               trigger interval { }
               run { run_cmd "true" }
             }
             service b {
-              queue ops::heavy
+              queue ops::heavy { priority low }
               trigger interval { }
               run { run_cmd "true" }
             }
             "#,
         )
         .unwrap();
-        assert_eq!(cfg.services[0].queue.as_deref(), Some("ops::heavy"));
-        assert_eq!(cfg.services[1].queue.as_deref(), Some("ops::heavy"));
+        assert_eq!(
+            cfg.services[0].queue,
+            Some(QueueRef {
+                name: "ops::heavy".into(),
+                priority: QueuePriority::High,
+            })
+        );
+        assert_eq!(
+            cfg.services[1].queue,
+            Some(QueueRef {
+                name: "ops::heavy".into(),
+                priority: QueuePriority::Low,
+            })
+        );
 
         // A qualified reference into a namespace that declares no queue is the shared
         // kind-scoped fault, tagged `queue` — and, unlike a sandbox ref, it carries the
@@ -3007,7 +3032,7 @@ queue ops::heavy
             r#"
             queue ops::heavy
             service ops::worker {
-              queue heavy
+              queue heavy { priority low }
               instances 3
               trigger interval { }
               run { run_cmd "true" }
@@ -3017,7 +3042,15 @@ queue ops::heavy
         .unwrap();
         assert_eq!(cfg.services.len(), 3);
         for svc in &cfg.services {
-            assert_eq!(svc.queue.as_deref(), Some("ops::heavy"));
+            assert_eq!(
+                svc.queue,
+                Some(QueueRef {
+                    name: "ops::heavy".into(),
+                    // Every copy inherits the base's level too — one lane, N members, one
+                    // place in the line each.
+                    priority: QueuePriority::Low,
+                })
+            );
         }
     }
 

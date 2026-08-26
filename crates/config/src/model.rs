@@ -718,22 +718,26 @@ pub struct Service {
     /// it at the **service level only**, as strict sugar over `in_sandbox` (see the
     /// ADR-0015 amendment note).
     pub sandbox: Option<String>,
-    /// The cross-service mutual-exclusion lane declared by `queue NAME`, or `None`
-    /// when the service names none. A `Some(name)` serializes the service's **fires** —
-    /// every fire of `run` — against every other service on the same lane: parallelism
-    /// is 1 and a fire that comes due while the lane is held waits its turn (FIFO).
+    /// The cross-service mutual-exclusion lane declared by `queue NAME { priority … }`,
+    /// or `None` when the service names none. A `Some(_)` serializes the service's
+    /// **fires** — every fire of `run` — against every other service on the same lane:
+    /// parallelism is 1, and a fire that comes due while the lane is held waits for it.
     /// `init`/`cleanup` are not on the lane, so a service on a busy lane still arms at
     /// once and a restart never waits for it. The name resolves against a top-level
     /// `queue NAME`; an unknown name is a load-time
     /// [`ConfigError::UnknownQueue`](crate::ConfigError).
     ///
-    /// Stored **resolved**: `validate` keeps the canonical qualified name the namespace
-    /// walk computed (ADR-0072/0073), so a bare cross-namespace reference and its
-    /// qualified spelling are the same string here — and therefore the same lane at run
-    /// time, where the app keys its slot registry on this literal. (`sandbox` above
-    /// stores the reference as written and resolves it again at run time; the queue
-    /// deliberately does not copy that.)
-    pub queue: Option<String>,
+    /// The [`QueuePriority`] rides here rather than on the lane because it is the
+    /// *service's place on that lane* (see [`QueueRef`]): when the lane frees it goes to
+    /// the waiting fire with the highest level, ties broken by arrival order, so
+    /// equal-level lane-mates keep the plain arrival order they have always had. Nothing
+    /// is preempted — priority decides who goes next, never who is interrupted — and a
+    /// `Low` service behind an always-ready `High` one can wait indefinitely.
+    ///
+    /// The name is stored **resolved** (see [`QueueRef::name`]); `sandbox` above stores
+    /// its reference as written and resolves it again at run time, which the queue
+    /// deliberately does not copy.
+    pub queue: Option<QueueRef>,
     /// The body run **once at service start**, before the trigger arms and before
     /// any fire is possible (ADR-0012 §2/§5). Empty by default — a service with no
     /// `init` is exactly today's service. Reuses the [`Step`] grammar verbatim (no
@@ -891,10 +895,12 @@ pub struct Sandbox {
 /// A queue is a name and nothing else: its parallelism is always 1, so every fire of a
 /// joined service's `run` holds the lane for its whole extent and no two services on one
 /// queue ever overlap in the work they do. A fire that comes due while the lane is held
-/// waits its turn (FIFO); `init`/`cleanup` never take it. There is no property to carry — a
-/// `queue NAME { }` whose body is always empty would be noise — so the declaration is
-/// written `queue NAME` on its own line and a block is a
-/// [`ConfigError::QueueWithBlock`](crate::ConfigError).
+/// waits for the lane, and the lane is granted by [`QueuePriority`] then arrival order;
+/// `init`/`cleanup` never take it. There is no property to carry — a `queue NAME { }`
+/// whose body is always empty would be noise, and a per-lane default level would only say
+/// "everyone here is important" — so the declaration is written `queue NAME` on its own
+/// line and a block is a [`ConfigError::QueueWithBlock`](crate::ConfigError). The level
+/// belongs to the **reference** ([`QueueRef`]), which is where it means something.
 ///
 /// The declaration exists so an undefined reference is a load-time fault: a bare
 /// `queue "heavey"` with no declaration would silently buy that service a private lane
@@ -925,6 +931,82 @@ pub struct Queue {
     /// splice and zeroed again by `StripSpans` so it never affects config equality.
     #[strip_spans(span)]
     pub order: usize,
+}
+
+/// How badly a service wants a lane it shares (`queue NAME { priority … }`).
+///
+/// Three levels and no more: the lane is one slot deep and holds at most **one** waiter
+/// per service, so a fourth level first pays for itself when four different services on
+/// one lane must be strictly ordered against each other — which is a scheduling problem
+/// one exclusion lane is not the tool for (split the lane instead). Words rather than
+/// numbers, because a rank's direction has to be memorised while this DSL's numeric
+/// operands are all counts and durations.
+///
+/// The comparison is defined on [`rank`](Self::rank), **never** on variant order: a
+/// numeric spelling (`priority 60`) would then be a grammar-only change, and the words
+/// keep meaning exactly what they mean today.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum QueuePriority {
+    /// Behind everything else waiting; granted only when no lane-mate wants it.
+    Low,
+    /// The level a bare `queue NAME` carries — byte-for-byte today's behaviour.
+    #[default]
+    Normal,
+    /// Ahead of everything else waiting, however late it arrived.
+    High,
+}
+
+impl QueuePriority {
+    /// The level's numeric rank, the only thing the lane compares waiters on. Spread out
+    /// (25/50/75) so a future numeric spelling has room on either side and between.
+    pub fn rank(self) -> u8 {
+        match self {
+            QueuePriority::Low => 25,
+            QueuePriority::Normal => 50,
+            QueuePriority::High => 75,
+        }
+    }
+
+    /// The level `word` spells, or `None` when it spells none — the grammar's whole
+    /// vocabulary for the `priority` prop, kept here so the words have one home.
+    pub fn from_word(word: &str) -> Option<Self> {
+        match word {
+            "low" => Some(QueuePriority::Low),
+            "normal" => Some(QueuePriority::Normal),
+            "high" => Some(QueuePriority::High),
+            _ => None,
+        }
+    }
+}
+
+impl Ord for QueuePriority {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.rank().cmp(&other.rank())
+    }
+}
+
+impl PartialOrd for QueuePriority {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// A service's **place on a lane**: the queue it joined and how badly it wants it.
+///
+/// The pair is one value because neither half means anything alone — a lane whose every
+/// member carries one level says nothing, and a service on no lane has no priority to
+/// have. Written `queue NAME { priority high }`, with a bare `queue NAME` carrying
+/// [`QueuePriority::Normal`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueueRef {
+    /// The lane's name, stored **resolved**: `validate` keeps the canonical qualified
+    /// name the namespace walk computed (ADR-0072/0073), so a bare cross-namespace
+    /// reference and its qualified spelling are the same string here — and therefore the
+    /// same lane at run time, where the app keys its slot registry on this literal.
+    pub name: String,
+    /// The level this service waits at. Only waiters on the **same** lane are compared:
+    /// `High` on `heavy` means nothing to a service on `light`.
+    pub priority: QueuePriority,
 }
 
 /// A generic, vendor-blind trigger shell (ADR-0006 §5).
@@ -1437,5 +1519,40 @@ mod tests {
         unique.sort();
         unique.dedup();
         assert_eq!(unique.len(), names.len(), "shapes collided: {names:?}");
+    }
+
+    #[test]
+    fn queue_priority_orders_on_its_rank_and_defaults_to_normal() {
+        // The ranks are the contract, not the variant order: the lane compares waiters
+        // on `rank()`, so a numeric spelling (`priority 60`) later slots between two
+        // words without moving either. Pinned as values so a re-spacing is a deliberate
+        // edit.
+        assert_eq!(
+            (
+                QueuePriority::Low.rank(),
+                QueuePriority::Normal.rank(),
+                QueuePriority::High.rank()
+            ),
+            (25, 50, 75)
+        );
+        assert!(QueuePriority::Low < QueuePriority::Normal);
+        assert!(QueuePriority::Normal < QueuePriority::High);
+        // A bare `queue NAME` buys this one — the whole compatibility claim.
+        assert_eq!(QueuePriority::default(), QueuePriority::Normal);
+
+        // The words are exactly three, matched whole and case-sensitively like every
+        // other closed vocabulary in this DSL.
+        for (word, level) in [
+            ("low", Some(QueuePriority::Low)),
+            ("normal", Some(QueuePriority::Normal)),
+            ("high", Some(QueuePriority::High)),
+            ("medium", None),
+            ("HIGH", None),
+            ("", None),
+            (" low", None),
+            ("50", None),
+        ] {
+            assert_eq!(QueuePriority::from_word(word), level, "`{word}`");
+        }
     }
 }

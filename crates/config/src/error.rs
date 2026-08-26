@@ -495,6 +495,20 @@ pub enum ConfigError {
         line: usize,
     },
 
+    /// A service's `queue NAME { priority … }` bag named something that is not one of
+    /// the three levels — including an absent value, and including a number, which is a
+    /// rank rather than a level. A sibling of [`ConfigError::InvalidInstances`] for the
+    /// same reason that one is a sibling of [`ConfigError::InvalidServiceProp`]: a
+    /// closed word vocabulary needs its own message. Sited at the `priority` key's own
+    /// line, not the service header, so a bag written across lines points at the prop.
+    #[error("invalid queue priority: `{value}` must be `high`, `normal` or `low` (line {line})")]
+    InvalidQueuePriority {
+        /// The offending value as written (empty when none was given).
+        value: String,
+        /// Line on which the `priority` key appears.
+        line: usize,
+    },
+
     /// A definition took a name that a service's `instances N >= 2` — or its
     /// `instances auto` pool — reserves for its copies (ADR-0047). Expansion mints
     /// `<base>+1 … <base>+(N-1)` and an `auto` pool mints the same names at run time, so
@@ -1257,6 +1271,7 @@ impl ConfigError {
             | ConfigError::InvalidStepProp { line, .. }
             | ConfigError::InvalidServiceProp { line, .. }
             | ConfigError::InvalidInstances { line, .. }
+            | ConfigError::InvalidQueuePriority { line, .. }
             | ConfigError::ReservedInstanceName { line, .. }
             | ConfigError::InvalidIcon { line, .. }
             | ConfigError::MutuallyExclusiveProps { line, .. }
@@ -1435,6 +1450,9 @@ impl ConfigError {
                     "Instances `{value}` must be `auto` or a whole number from 1 to {}",
                     crate::validate::MAX_INSTANCES
                 )
+            }
+            ConfigError::InvalidQueuePriority { value, .. } => {
+                format!("`priority` `{value}` is not a level")
             }
             ConfigError::ReservedInstanceName {
                 name,
@@ -1680,6 +1698,7 @@ impl ConfigError {
                     crate::validate::MAX_INSTANCES
                 )
             }
+            ConfigError::InvalidQueuePriority { .. } => "Use high, normal or low".to_string(),
             ConfigError::ReservedInstanceName { base, .. } => {
                 format!("Rename it, or drop `instances` from `{base}`")
             }
@@ -2141,6 +2160,10 @@ mod tests {
             },
             ConfigError::InvalidInstances {
                 value: "0".into(),
+                line: 1,
+            },
+            ConfigError::InvalidQueuePriority {
+                value: "medium".into(),
                 line: 1,
             },
             ConfigError::InvalidIcon {
@@ -2884,6 +2907,7 @@ mod tests {
             ConfigError::InvalidStepProp { .. } => "InvalidStepProp",
             ConfigError::InvalidServiceProp { .. } => "InvalidServiceProp",
             ConfigError::InvalidInstances { .. } => "InvalidInstances",
+            ConfigError::InvalidQueuePriority { .. } => "InvalidQueuePriority",
             ConfigError::ReservedInstanceName { .. } => "ReservedInstanceName",
             ConfigError::InvalidIcon { .. } => "InvalidIcon",
             ConfigError::MutuallyExclusiveProps { .. } => "MutuallyExclusiveProps",
@@ -2934,7 +2958,7 @@ mod tests {
     }
 
     /// The number of [`ConfigError`] variants [`specimens`] must witness.
-    const VARIANT_COUNT: usize = 77;
+    const VARIANT_COUNT: usize = 78;
 
     /// The four **path-located** variants: [`ConfigError::line`] answers `None` and a
     /// [`Finding`](crate::Finding) renders their location as the bare path.
@@ -3133,6 +3157,16 @@ mod tests {
             },
             ConfigError::InvalidInstances {
                 value: "many".into(),
+                line: 21,
+            },
+            // Both branches of the level fault: a word that is not a level, and the
+            // empty value a bare `priority` leaves behind.
+            ConfigError::InvalidQueuePriority {
+                value: "medium".into(),
+                line: 21,
+            },
+            ConfigError::InvalidQueuePriority {
+                value: String::new(),
                 line: 21,
             },
             ConfigError::ReservedInstanceName {

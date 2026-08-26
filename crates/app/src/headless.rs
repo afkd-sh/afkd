@@ -844,9 +844,15 @@ pub(crate) fn service_state(
         group: svc.group.clone(),
         icon: svc.icon.clone(),
         // `validate` stores the lane **resolved** (the namespace walk's canonical name), so
-        // the seed is a plain unwrap: a service naming no lane crosses as `""`, which is the
-        // info view's "no `Queue` row" key. No resolution is repeated client-side.
-        queue: svc.queue.clone().unwrap_or_default(),
+        // the seed is a plain unwrap of its name: a service naming no lane crosses as `""`,
+        // which is the info view's "no `Queue` row" key. No resolution is repeated
+        // client-side, and the **level** deliberately does not cross — it changes who the
+        // lane goes to next, not what the row shows.
+        queue: svc
+            .queue
+            .as_ref()
+            .map(|q| q.name.clone())
+            .unwrap_or_default(),
         // A boot/added service is never orphaned; the orphan bit is folded in later by
         // `broadcast_reload_result` when a running service falls out of the config.
         orphan: false,

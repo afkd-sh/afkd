@@ -244,6 +244,9 @@ const KEY_INVENTORY: &[(&str, &[&str])] = &[
             "foreach", "bind", "top", "keys", "runs_dir",
         ],
     ),
+    // `crates/config/src/grammar.rs` `QUEUE_KEYS` — the service `queue NAME { … }`
+    // reference bag.
+    ("grammar.rs: QUEUE_KEYS", &["priority"]),
     // `crates/config/src/grammar.rs` `SERVICE_KEYS`.
     (
         "grammar.rs: SERVICE_KEYS",
@@ -536,6 +539,10 @@ const NON_KEY_TOKENS: &[&str] = &[
     "low",
     "medium",
     "high",
+    // …and, for `low`/`high`, the `queue NAME { priority … }` levels too
+    // (`crates/config/src/model.rs` `QueuePriority`), which is the whole reason
+    // `normal` — a level and nothing else — is on this list.
+    "normal",
     "xhigh",
     "max",
     // `permission_mode` values that lex as lowercase identifiers
@@ -1141,8 +1148,7 @@ fn every_conf_snippet_passes_afkd_validate() {
     );
 }
 
-/// The five reference shapes the define-before-use guard recognizes. `queue NAME` gets
-/// no arm: no fence declares a queue, so the branch would be vacuous.
+/// The six reference shapes the define-before-use guard recognizes.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum RefShape {
     RunAgent,
@@ -1153,6 +1159,9 @@ enum RefShape {
     SandboxProperty,
     /// `afkd_stop`/`afkd_start`/`afkd_restart`/`afkd_trigger NAME`.
     ServiceControl,
+    /// The whole-service `queue NAME { priority … }?` **property** — indented, as opposed
+    /// to the flush-left bodyless `queue NAME` declaration.
+    QueueProperty,
 }
 
 impl RefShape {
@@ -1162,6 +1171,7 @@ impl RefShape {
         RefShape::InSandbox,
         RefShape::SandboxProperty,
         RefShape::ServiceControl,
+        RefShape::QueueProperty,
     ];
 }
 
@@ -1201,15 +1211,23 @@ fn config_code_lines(source: &str) -> Vec<(usize, &str)> {
     code
 }
 
-/// The name a flush-left `agent|workflow|sandbox|service NAME {` line defines, if the line
-/// is one. Flush-left is exactly what separates the `sandbox repo-only { … }`
-/// **definition** from the indented whole-service `sandbox repo-only` **property**.
+/// The name a flush-left `agent|workflow|sandbox|service NAME {` — or bodyless
+/// `queue NAME` — line defines, if the line is one. Flush-left is exactly what separates
+/// the `sandbox repo-only { … }` **definition** from the indented whole-service
+/// `sandbox repo-only` **property**, and the same for `queue`.
 fn definition(code: &str) -> Option<&str> {
     if code.starts_with(char::is_whitespace) {
         return None;
     }
     let mut tokens = code.split_whitespace();
-    if !matches!(tokens.next()?, "agent" | "workflow" | "sandbox" | "service") {
+    let kind = tokens.next()?;
+    // The one **bodyless** definition kind: `queue NAME` on its own line, with no block
+    // to look for. The brace-requiring path below would return `None` for it.
+    if kind == "queue" {
+        let name = tokens.next()?;
+        return (tokens.next().is_none() && !name.contains('{')).then_some(name);
+    }
+    if !matches!(kind, "agent" | "workflow" | "sandbox" | "service") {
         return None;
     }
     let name = tokens.next()?;
@@ -1227,6 +1245,17 @@ fn references(code: &str) -> Vec<(RefShape, &str)> {
     // policy name. `split_whitespace` absorbs a run of spaces between the two.
     if code.starts_with(char::is_whitespace) && tokens.len() == 2 && tokens[0] == "sandbox" {
         return vec![(RefShape::SandboxProperty, tokens[1])];
+    }
+    // The whole-service `queue NAME` property: an indented line whose FIRST token is
+    // `queue`, with the lane name second. Unlike `sandbox`, the line may carry an
+    // optional same-line `{ priority … }` bag, so the token count is not pinned — the
+    // name is simply the second token, brace-trimmed.
+    if code.starts_with(char::is_whitespace) && tokens.first() == Some(&"queue") {
+        if let Some(name) = tokens.get(1).map(|t| t.trim_matches(['{', '}'])) {
+            if !name.is_empty() {
+                return vec![(RefShape::QueueProperty, name)];
+            }
+        }
     }
     let mut found = Vec::new();
     for pair in tokens.windows(2) {
@@ -1349,9 +1378,10 @@ fn every_conf_snippet_defines_a_name_before_it_uses_it() {
 /// A config written to break the define-before-use scanner: a comment that *names* two
 /// reference shapes, a multi-line `"""` prompt that does the same, a unicode path carrying
 /// a `#` inside its string, the two-space `sandbox  NAME` property the sandbox gallery
-/// really writes, an `afkd_stop self` (which names no declaration), a `run_agent` borrowed
-/// from an `include`, and exactly one genuine violation. Every one of the five shapes
-/// appears exactly once, so the fixture also pins the tally.
+/// really writes, a `queue NAME { … }` reference whose same-line bag must not read as the
+/// name, an `afkd_stop self` (which names no declaration), a `run_agent` borrowed from an
+/// `include`, and exactly one genuine violation. Every one of the six shapes appears
+/// exactly once, so the fixture also pins the tally.
 ///
 /// The same text, byte-for-byte, is the fixture of
 /// `crates/app/src/lib.rs`'s `DEFINE_BEFORE_USE_FIXTURE`. The two scanners are deliberate
@@ -1407,6 +1437,15 @@ sandbox scratch-only {
   network    none
   read_write "/tmp/scratch"
 }
+
+queue 媒体-heavy
+
+service ingest {
+  work_dir "/srv/média"
+  queue    媒体-heavy { priority high }   # a run of spaces, then the same-line bag
+  trigger interval { every 5m }
+  run { run_cmd "./ingest.sh" }
+}
 "#;
 
 #[test]
@@ -1436,6 +1475,7 @@ fn the_define_before_use_scan_reports_the_one_violation_in_an_adversarial_fence(
             (RefShape::InSandbox, 1),
             (RefShape::SandboxProperty, 1),
             (RefShape::ServiceControl, 1),
+            (RefShape::QueueProperty, 1),
         ]
     );
 

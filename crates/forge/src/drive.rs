@@ -27,7 +27,7 @@ use afkd_engine::context::{RunContext, RunToken};
 use afkd_engine::fire::FireGate;
 use afkd_engine::log::{stdio_sink, JsonlTraceSink, LogSink, LogStream, RunFileTee};
 use afkd_engine::logclock::{EpochLogClock, LogClock};
-use afkd_engine::queue::QueueSlot;
+use afkd_engine::queue::Lane;
 use afkd_engine::report::ReportHandle;
 use afkd_engine::signal::Signal;
 use afkd_engine::step::{RunFacts, StepsRunner};
@@ -343,9 +343,12 @@ pub struct UnitTrigger<U: ForgeUnits> {
     /// A forge beat does irreversible **remote** work — the claim lock, the vendor's
     /// `on_claim` list move and member add — before it ever reaches the runner, so the
     /// lane has to cover the whole beat rather than just the fire: a waiter that cannot
-    /// get it must not have claimed anything. `None` for an unqueued service and on the
+    /// get it must not have claimed anything. The [`Lane`] carries the service's own
+    /// level beside the shared slot, so a queued poller's beat waits at the level it
+    /// configured — this acquire, not the `QueuedRunner`'s beneath it, is the one that
+    /// decides a poller's place in the line. `None` for an unqueued service and on the
     /// hermetic `validate`/`doctor` build, both of which are byte-for-byte today's beat.
-    queue: Option<Arc<QueueSlot>>,
+    queue: Option<Lane>,
 }
 
 impl<U: ForgeUnits> UnitTrigger<U> {
@@ -424,8 +427,8 @@ impl<U: ForgeUnits> UnitTrigger<U> {
     /// Join the `queue NAME` lane the service named, so the **whole beat** — the poll,
     /// the claim, every attempt and the terminal lifecycle — holds it. `None` (an
     /// unqueued service) leaves the beat exactly as it is today.
-    pub fn with_queue(mut self, slot: Option<Arc<QueueSlot>>) -> Self {
-        self.queue = slot;
+    pub fn with_queue(mut self, lane: Option<Lane>) -> Self {
+        self.queue = lane;
         self
     }
 
@@ -723,10 +726,10 @@ impl<U: ForgeUnits> Trigger for UnitTrigger<U> {
                 // the re-entrant no-op.
                 let _lane = match &self.queue {
                     None => None,
-                    Some(slot) => match slot.acquire_notifying(stop, || {
-                        self.diag.report().queue_waiting(slot.name());
+                    Some(lane) => match lane.acquire_notifying(stop, || {
+                        self.diag.report().queue_waiting(lane.name());
                         self.diag
-                            .narrate(&format!("afkd: waiting for queue {}", slot.name()));
+                            .narrate(&format!("afkd: waiting for queue {}", lane.name()));
                     }) {
                         Some(guard) => Some(guard),
                         // The stop won the wait: end the beat having polled nothing and
@@ -797,9 +800,10 @@ mod tests {
 
     use super::*;
     use crate::{lock, ISSUE_DIR, NUMBER_FILE, RUN_LOG_FILE, TASK_FILE};
+    use afkd_config::QueuePriority;
     use afkd_engine::claimjournal::ClaimJournal;
     use afkd_engine::control::ControlHandle;
-    use afkd_engine::queue::QueuedRunner;
+    use afkd_engine::queue::{QueueSlot, QueuedRunner};
     use afkd_engine::supervisor::ReportingRunner;
     use afkd_engine::testutil::{FakeClock, RecordingReporter, RecordingSink, ScriptRunner, Tick};
     use afkd_engine::trace::TraceHandle;
@@ -1768,7 +1772,7 @@ mod tests {
                 TraceHandle::noop(),
                 false,
             )),
-            Arc::clone(slot),
+            Lane::from(Arc::clone(slot)),
             report,
         )
     }
@@ -1787,8 +1791,8 @@ mod tests {
         b.queue([ScriptUnit::new("acme/gadgets", 9)]);
         let ha = Harness::new(Arc::clone(&a));
         let hb = Harness::new(Arc::clone(&b));
-        let ta = ha.trigger.with_queue(Some(Arc::clone(&slot)));
-        let tb = hb.trigger.with_queue(Some(Arc::clone(&slot)));
+        let ta = ha.trigger.with_queue(Some(Lane::from(Arc::clone(&slot))));
+        let tb = hb.trigger.with_queue(Some(Lane::from(Arc::clone(&slot))));
         let runner_a = ScriptRunner::new([Signal::Proceed]);
         let runner_b = ScriptRunner::new([Signal::Proceed]);
 
@@ -1838,6 +1842,89 @@ mod tests {
     }
 
     #[test]
+    fn a_high_beat_takes_the_lane_ahead_of_an_earlier_low_one() {
+        // The level reaches the **pre-poll** acquire, which is the one that matters
+        // for a poller — it is where the claim decision is made, above the runner. A
+        // `low` beat parks first and a `high` one joins behind it; on release the shared
+        // poll witness reads `high` first, so the hotfix board is served ahead of the
+        // reindexing one however late it came due. A third trigger on **no** lane polls
+        // immediately, while the lane is still held, and so is unaffected by any of it.
+        let slot = QueueSlot::new("ops::媒体-heavy");
+        let polls = poll_log();
+        let low = Script::tagged("low", &polls);
+        low.queue([ScriptUnit::new("acme/widgets", 7)]);
+        let high = Script::tagged("high", &polls);
+        high.queue([ScriptUnit::new("acme/gadgets", 9)]);
+        let free = Script::tagged("free", &polls);
+        free.queue([ScriptUnit::new("acme/sprockets", 11)]);
+        let h_low = Harness::new(Arc::clone(&low));
+        let h_high = Harness::new(Arc::clone(&high));
+        let h_free = Harness::new(Arc::clone(&free));
+        let t_low = h_low
+            .trigger
+            .with_queue(Some(Lane::new(Arc::clone(&slot), QueuePriority::Low)));
+        let t_high = h_high
+            .trigger
+            .with_queue(Some(Lane::new(Arc::clone(&slot), QueuePriority::High)));
+        let t_free = h_free.trigger.with_queue(None);
+        let runner_low = ScriptRunner::new([Signal::Proceed]);
+        let runner_high = ScriptRunner::new([Signal::Proceed]);
+        let runner_free = ScriptRunner::new([Signal::Proceed]);
+
+        thread::scope(|scope| {
+            // The lane guard is a closure local: an assertion that unwinds below releases
+            // it before `thread::scope` joins, so the parked waiters finish their beats
+            // and the panic lands instead of hanging in the join.
+            let held = slot.hold();
+            scope.spawn(|| {
+                t_low.drive(
+                    &runner_low,
+                    &FakeClock::interrupting([Tick::Elapsed]),
+                    &StopToken::new(),
+                )
+            });
+            wait_until("the low beat parks on the held lane", || {
+                slot.waiting() == 1
+            });
+            scope.spawn(|| {
+                t_high.drive(
+                    &runner_high,
+                    &FakeClock::interrupting([Tick::Elapsed]),
+                    &StopToken::new(),
+                )
+            });
+            wait_until("the high beat joins the line behind it", || {
+                slot.waiting() == 2
+            });
+
+            // The unqueued trigger is not in the line at all and runs its unit to
+            // completion while the lane is still held.
+            t_free.drive(
+                &runner_free,
+                &FakeClock::interrupting([Tick::Elapsed]),
+                &StopToken::new(),
+            );
+            assert_eq!(
+                lock(&polls).clone(),
+                vec!["free".to_string()],
+                "a queued beat polled its vendor, or the unqueued one did not"
+            );
+            assert_eq!(slot.waiting(), 2, "the unqueued beat took a ticket");
+            drop(held);
+        });
+
+        assert_eq!(
+            lock(&polls).clone(),
+            vec!["free".to_string(), "high".to_string(), "low".to_string()],
+            "the lane goes to the high beat first, however late it arrived"
+        );
+        for script in [&low, &high, &free] {
+            assert_eq!(script.finished().len(), 1);
+            assert_eq!(script.finished()[0].1, UnitOutcome::Clean);
+        }
+    }
+
+    #[test]
     fn a_working_beats_immediate_repoll_queues_behind_a_waiting_lane_mate() {
         // A beat that ran a unit re-polls IMMEDIATELY (`drive_poll_loop` collapses the
         // next wait to ZERO), so a service draining a backlog beats through the loop with
@@ -1856,8 +1943,8 @@ mod tests {
         b.queue([ScriptUnit::new("acme/gadgets", 9)]);
         let ha = Harness::new(Arc::clone(&a));
         let hb = Harness::new(Arc::clone(&b));
-        let ta = ha.trigger.with_queue(Some(Arc::clone(&slot)));
-        let tb = hb.trigger.with_queue(Some(Arc::clone(&slot)));
+        let ta = ha.trigger.with_queue(Some(Lane::from(Arc::clone(&slot))));
+        let tb = hb.trigger.with_queue(Some(Lane::from(Arc::clone(&slot))));
         let runner_a = ScriptRunner::proceeding();
         let runner_b = ScriptRunner::proceeding();
 
@@ -1907,7 +1994,7 @@ mod tests {
         let script = Script::tagged("waiter", &polls);
         script.queue([ScriptUnit::new("acme/widgets", 7)]);
         let h = Harness::new(Arc::clone(&script));
-        let trigger = h.trigger.with_queue(Some(Arc::clone(&slot)));
+        let trigger = h.trigger.with_queue(Some(Lane::from(Arc::clone(&slot))));
         let inner = Arc::new(ScriptRunner::proceeding());
         let runner = production_stack(Arc::clone(&inner) as Arc<_>, &slot);
         let stop = StopToken::new();
@@ -1963,7 +2050,7 @@ mod tests {
         let script = Script::shared();
         script.queue([ScriptUnit::new("acme/widgets", 7)]);
         let h = Harness::new(Arc::clone(&script));
-        let trigger = h.trigger.with_queue(Some(Arc::clone(&slot)));
+        let trigger = h.trigger.with_queue(Some(Lane::from(Arc::clone(&slot))));
         let runner = production_stack(Arc::new(ScriptRunner::proceeding()) as Arc<_>, &slot);
 
         thread::scope(|scope| {
@@ -2004,7 +2091,7 @@ mod tests {
         let script = Script::shared();
         script.queue([ScriptUnit::new("acme/widgets", 7)]);
         let h = Harness::new(Arc::clone(&script));
-        let trigger = h.trigger.with_queue(Some(Arc::clone(&slot)));
+        let trigger = h.trigger.with_queue(Some(Lane::from(Arc::clone(&slot))));
         let inner = Arc::new(ScriptRunner::proceeding());
         let runner = production_stack(Arc::clone(&inner) as Arc<_>, &slot);
         let done = Arc::new(AtomicBool::new(false));
@@ -2035,7 +2122,7 @@ mod tests {
         // lane is taken even under a stopped token, a still-held one cuts the wait and
         // fails here — rather than parking the test thread forever.
         assert!(
-            slot.acquire(&stop).is_some(),
+            slot.acquire(QueuePriority::Normal, &stop).is_some(),
             "the beat never freed the lane"
         );
         assert_eq!(slot.waiting(), 0, "a ticket was left in the line");
@@ -2052,7 +2139,7 @@ mod tests {
         let script = Script::shared();
         script.queue([ScriptUnit::new("acme/widgets", 7)]);
         let h = Harness::new(Arc::clone(&script));
-        let trigger = h.trigger.with_queue(Some(Arc::clone(&slot)));
+        let trigger = h.trigger.with_queue(Some(Lane::from(Arc::clone(&slot))));
         let runner = ScriptRunner::new([Signal::Proceed]);
 
         thread::scope(|scope| {
@@ -2106,7 +2193,9 @@ mod tests {
         let free = Script::shared();
         free.queue([ScriptUnit::new("acme/widgets", 7)]);
         let hf = Harness::new(Arc::clone(&free));
-        let free_trigger = hf.trigger.with_queue(Some(QueueSlot::new("ops::heavy")));
+        let free_trigger = hf
+            .trigger
+            .with_queue(Some(Lane::from(QueueSlot::new("ops::heavy"))));
         free_trigger.drive(
             &ScriptRunner::new([Signal::Proceed]),
             &FakeClock::interrupting([Tick::Elapsed]),
@@ -2150,7 +2239,7 @@ mod tests {
         let polls = poll_log();
         let script = Script::tagged("waiter", &polls);
         let h = Harness::new(Arc::clone(&script));
-        let trigger = h.trigger.with_queue(Some(Arc::clone(&slot)));
+        let trigger = h.trigger.with_queue(Some(Lane::from(Arc::clone(&slot))));
         let runner = ScriptRunner::new([Signal::Proceed]);
 
         thread::scope(|scope| {
@@ -2220,7 +2309,7 @@ mod tests {
         let script = Script::shared();
         script.queue([ScriptUnit::new("acme/widgets", 7)]);
         let h = Harness::new(Arc::clone(&script));
-        let trigger = h.trigger.with_queue(Some(Arc::clone(&slot)));
+        let trigger = h.trigger.with_queue(Some(Lane::from(Arc::clone(&slot))));
         let runner = production_stack_with(
             Arc::new(ScriptRunner::proceeding()) as Arc<_>,
             &slot,

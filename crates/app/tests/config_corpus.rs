@@ -363,6 +363,7 @@ fn error_category(err: &ConfigError) -> &'static str {
         ConfigError::InvalidStepProp { .. } => "InvalidStepProp",
         ConfigError::InvalidServiceProp { .. } => "InvalidServiceProp",
         ConfigError::InvalidInstances { .. } => "InvalidInstances",
+        ConfigError::InvalidQueuePriority { .. } => "InvalidQueuePriority",
         ConfigError::ReservedInstanceName { .. } => "ReservedInstanceName",
         ConfigError::InvalidIcon { .. } => "InvalidIcon",
         ConfigError::MutuallyExclusiveProps { .. } => "MutuallyExclusiveProps",

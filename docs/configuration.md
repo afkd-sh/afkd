@@ -444,7 +444,7 @@ A service is the unit of supervision. Recognized keys (any other is rejected):
 | `stop_on_error`| `yes`/`no` (bool)              | stop the service on its **first** faulted `run` fire; defaults to `false` (today's service: the fault is reported and the next fire comes anyway). The faulting fire finishes, `cleanup` runs, and the service parks in the same `Stopped` an `afkd_stop self` gives — re-armable with `s`. Covers the `run` body only: an `init` fault still crashes the service outright and a `cleanup` fault is still logged and ignored |
 | `instances`    | `N` (1–10) or `auto`           | materialize N independent copies `name, name+1 … name+(N-1)` — the first keeps the authored name, unsuffixed; each copy's `env` gets `AFKD_INSTANCE` (matching its own suffix, `0` on the unsuffixed one) and `AFKD_INSTANCE_COUNT`; defaults to `1` (no suffix, no vars). `auto` instead grows an **elastic pool**: the authored service is the always-warm base, afkd mints the next suffixed copy the moment no copy is idle, and stops-then-drops a spare that has been idle **10 minutes** while another copy is idle, up to the same ceiling of 10 including the base. Stopping the base parks the pool: it mints nothing more, and every copy retires on its own 10-minute clock — the last one included — so stopping the service stops the work. `auto` takes no number, and injects `AFKD_INSTANCE` only (a `hash % COUNT` shard cannot be sound over a pool that resizes). It only adds *capacity* behind a claim-bearing trigger (the forge/board pollers) — on a timer or an event trigger each copy runs its own schedule, which is a load **warning**, as is `auto` beside a `queue` (the lane serializes the copies). A copy's name is an ordinary identifier, so it is a legal git branch and path segment — and a service with `N ≥ 2`, or `auto`, **reserves** every `name+<digits>` beside it, so a hand-written one is a hard error |
 | `sandbox`      | `NAME`                         | optional; confine the *whole* service under a top-level [`sandbox`](#sandboxes) policy — strict sugar over wrapping every lifecycle body in `in_sandbox NAME`. Absent ⇒ unconfined |
-| `queue`        | `NAME`                         | optional; put the service's `run` fires on a top-level [`queue`](#queues) lane, so no fire of it ever overlaps a fire of another service on that lane. `init`/`cleanup` are not on the lane. Absent ⇒ no lane |
+| `queue`        | `NAME { priority … }?`         | optional; put the service's `run` fires on a top-level [`queue`](#queues) lane, so no fire of it ever overlaps a fire of another service on that lane. The optional same-line bag names the level this service waits at — `high`, `normal` or `low`, defaulting to `normal` — which decides who a freed lane goes to next. `init`/`cleanup` are not on the lane. Absent ⇒ no lane |
 | `icon`         | `"<string>"`                   | optional service icon in `afkd top`, rendered `<icon> <name>`; interpolable; any string ≤ 8 display cells, no control chars. Absent ⇒ 🔹. Measured with `unicode-width`, so an ambiguous-width or VS16 glyph (e.g. `⚙️`) may render one cell off from the reserved column on a terminal that disagrees with the crate; the default 🔹 is VS16-free |
 
 **Every key above is single-instance.** Writing one twice in a service keeps the
@@ -1650,9 +1650,9 @@ service reindexer {
 ```
 
 The declaration is **bodyless**: a queue is a name and nothing else, so a
-`queue heavy { … }` is a load error. Its parallelism is always **1**, and it covers
-**every fire of `run`**. A fire that comes due while the lane is held **waits** its turn
-(FIFO) and runs when the holder finishes; nothing is ever dropped.
+`queue heavy { … }` at top level is a load error. Its parallelism is always **1**, and
+it covers **every fire of `run`**. A fire that comes due while the lane is held
+**waits** and runs when the holder finishes; nothing is ever dropped.
 
 The lane covers the *jobs*, not the brackets around them: a service's `init` and
 `cleanup` never take it, so a service on a busy lane arms as fast as an unqueued one and
@@ -1681,15 +1681,91 @@ Three consequences to plan for:
 - **The lane is process-local**: an in-memory lock, so two daemons on one host share
   nothing.
 
+### Priority
+
+By default every service on a lane is equal and the lane is granted in plain arrival
+order. When a lane carries more than one kind of job, say which matters more with a
+**same-line bag** on the service's own `queue` line:
+
+```conf
+queue heavy
+
+service reindexer {
+  work_dir "/srv/search"
+  queue heavy { priority low }
+  trigger interval { every 30m }
+  run { run_cmd "./reindex.sh" }
+}
+
+service builder {
+  work_dir "/srv/app"
+  queue heavy
+  trigger fswatch { paths "src" }
+  run { run_cmd "./build.sh" }
+}
+
+service hotfix {
+  work_dir "/srv/app"
+  queue heavy { priority high }
+  trigger none
+  run { run_cmd "./ship-hotfix.sh" }
+}
+```
+
+Three levels, `high` > `normal` > `low`. A bare `queue heavy` — and an empty
+`queue heavy { }` — means `normal`, so every config written before this existed keeps
+behaving exactly as it did. The value may be bare or quoted; anything that is not one of
+the three words (a `medium`, a number, a missing value) is a load error naming the
+`priority` line.
+
+The priority belongs to the **reference**, not to the declaration: a lane whose every
+member has one level says nothing, and a service on no lane has no priority to have.
+That is why the top-level `queue heavy` stays bodyless.
+
+When the lane frees it goes to the waiting fire with the **highest** level, ties broken
+by **arrival order**:
+
+```
+lane `heavy` is held by `builder`; three fires arrive while it is held
+
+  arrival   service      priority
+  1         reindexer    low
+  2         hotfix       high
+  3         docs         low
+
+  builder finishes    ->  hotfix     (highest priority, however late it arrived)
+  hotfix finishes     ->  reindexer  (both low; the earlier arrival wins)
+  reindexer finishes  ->  docs
+```
+
+Four rules go with that, and they are the whole of it:
+
+- **Nothing is preempted.** Priority decides who goes *next*, never who is interrupted.
+  A `low` fire that takes an hour holds the lane for an hour.
+- **A free lane is taken by whoever asks**, at any level. An uncontended fire never pays
+  for being polite.
+- **Only lane-mates are compared.** There is no global scheduler: a `high` on one lane
+  means nothing to a service on a different one.
+- **Priority is strict, so a `low` service can wait indefinitely** behind a lane-mate
+  that is always ready at a higher level — a busy board poller is the realistic way to
+  get there, since its beat re-joins the line after every poll. There is no ageing rule
+  that eventually lets a long wait win. That is what asking for priority buys; if a
+  `low` service must eventually run, do not put it behind an always-ready `high` one.
+
+An `instances N` copy — and every copy of an `instances auto` pool — inherits the base's
+level, since they are minted from the one definition. Changing a service's level marks
+the running service stale on reload, exactly as re-queueing it does, and the new level
+takes effect when it re-arms.
+
 For a **claim-bearing** trigger — `trello` and the six forge issue/PR/MR kinds — the
 lane covers the **poll and the claim** as well as the run. Such a trigger takes a unit
 on the vendor's side (a claim comment, an `on_claim` list move, a member added) before
 any step runs, so gating only the run would let a service claim work it then waits
-minutes to start. Instead, a beat that comes due on a held lane blocks in FIFO arrival
-order and touches the vendor **not at all**: no poll, so no claim, so no card sitting in
-"In Progress" for the length of someone else's run. The block is stop-aware — a
-`stop`/drain during the wait ends the beat with nothing claimed and nothing finished —
-and the lane is released between beats, so waiters get their turn.
+minutes to start. Instead, a beat that comes due on a held lane blocks at its
+configured level and touches the vendor **not at all**: no poll, so no claim, so no
+card sitting in "In Progress" for the length of someone else's run. The block is
+stop-aware — a `stop`/drain during the wait ends the beat with nothing claimed and
+nothing finished — and the lane is released between beats, so waiters get their turn.
 
 While a service waits for the lane its `afkd top` row reads `▷ Queued <elapsed>` — its
 own state, with the wait's age beside it and a blank `Next Run`. It is not `▶ Busy`:

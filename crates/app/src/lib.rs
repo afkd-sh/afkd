@@ -47,7 +47,7 @@ use afkd_config::{
 };
 use afkd_engine::active_runs::ActiveRuns;
 use afkd_engine::context::{RunContext, RunToken};
-use afkd_engine::queue::QueueRegistry;
+use afkd_engine::queue::{Lane, QueueRegistry};
 use afkd_engine::readiness::HostRequirement;
 use afkd_engine::run_ref;
 use afkd_engine::sandbox::{SandboxPolicy, SandboxStack};
@@ -492,7 +492,7 @@ fn collect_wiring_errors(config: &Config, path: &Path) -> (Vec<Finding>, Vec<Con
                 warnings.push(
                     ConfigWarning::AutoInstancesOnQueue {
                         service: service.name.clone(),
-                        queue: queue.clone(),
+                        queue: queue.name.clone(),
                         line: service.line,
                         file: PathBuf::new(),
                     }
@@ -1627,14 +1627,19 @@ fn build_service(
     };
 
     // The service's mutual-exclusion lane, resolved BEFORE the trigger is built: the
-    // engine is handed the slot, never a name. `validate` stamped the **canonical
+    // engine is handed the lane, never a name. `validate` stamped the **canonical
     // qualified** name, so a bare cross-namespace reference and its qualified spelling
     // are the same string and therefore the same `Arc`; and because the registry is the
     // retained one, a cold reload re-derives that same slot rather than minting a rival
-    // lane. The same `Arc` rides the ctx into the claim-bearing trigger factories below
-    // (which take the lane above their poll) and the `SupervisedService` at the end
-    // (which gates every runner entry on it).
-    let queue = service.queue.as_deref().map(|name| queues.slot(name));
+    // lane. The registry is keyed on the name ALONE, so two lane-mates at different
+    // levels still share one slot — the level rides beside it on this service's own
+    // `Lane`. That `Lane` rides the ctx into the claim-bearing trigger factories below
+    // (which take the lane above their poll, at this level) and the `SupervisedService`
+    // at the end (which gates every runner entry on it).
+    let queue = service
+        .queue
+        .as_ref()
+        .map(|lane| Lane::new(queues.slot(&lane.name), lane.priority));
 
     let ctx = ServiceCtx {
         root: service.root.clone(),
@@ -2477,7 +2482,7 @@ mod parity;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use afkd_config::MemoryLoader;
+    use afkd_config::{MemoryLoader, QueuePriority};
 
     // The bootstrap concern moved to the sibling `bootstrap` module (ADR-0020 §3/§4);
     // its `pub(crate)` seeding entry points are reached by path here. `bootstrap_home`
@@ -2756,6 +2761,10 @@ mod tests {
             file: "gallery/28-drop-in-directory.conf",
             disposition: Disposition::Standalone(&["daily", "interval"]),
         },
+        ExpectedConfig {
+            file: "gallery/29-queue-priority.conf",
+            disposition: Disposition::Standalone(&["interval", "fswatch", "none"]),
+        },
     ];
 
     /// The `examples/` root, anchored at the crate so the walk is hermetic — the
@@ -3019,9 +3028,7 @@ mod tests {
         }
     }
 
-    /// The five reference shapes the define-before-use guard recognizes. `queue
-    /// NAME` gets no arm: no shipped example declares a queue, so the branch would
-    /// be vacuous — add it with the first example that does.
+    /// The six reference shapes the define-before-use guard recognizes.
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
     enum RefShape {
         RunAgent,
@@ -3032,6 +3039,9 @@ mod tests {
         SandboxProperty,
         /// `afkd_stop`/`afkd_start`/`afkd_restart`/`afkd_trigger NAME`.
         ServiceControl,
+        /// The whole-service `queue NAME { priority … }?` **property** — indented, as
+        /// opposed to the flush-left bodyless `queue NAME` declaration.
+        QueueProperty,
     }
 
     impl RefShape {
@@ -3041,6 +3051,7 @@ mod tests {
             RefShape::InSandbox,
             RefShape::SandboxProperty,
             RefShape::ServiceControl,
+            RefShape::QueueProperty,
         ];
 
         fn label(self) -> &'static str {
@@ -3050,6 +3061,7 @@ mod tests {
                 RefShape::InSandbox => "in_sandbox NAME",
                 RefShape::SandboxProperty => "a service's `sandbox NAME` property",
                 RefShape::ServiceControl => "afkd_stop/start/restart/trigger NAME",
+                RefShape::QueueProperty => "a service's `queue NAME` property",
             }
         }
     }
@@ -3093,16 +3105,23 @@ mod tests {
         code
     }
 
-    /// The name a flush-left `agent|workflow|sandbox|service NAME {` line defines,
-    /// if the line is one. Flush-left is exactly what separates the `sandbox
-    /// repo-only { … }` **definition** from the indented whole-service `sandbox
-    /// repo-only` **property**.
+    /// The name a flush-left `agent|workflow|sandbox|service NAME {` — or bodyless
+    /// `queue NAME` — line defines, if the line is one. Flush-left is exactly what
+    /// separates the `sandbox repo-only { … }` **definition** from the indented
+    /// whole-service `sandbox repo-only` **property**, and the same for `queue`.
     fn definition(code: &str) -> Option<&str> {
         if code.starts_with(char::is_whitespace) {
             return None;
         }
         let mut tokens = code.split_whitespace();
-        if !matches!(tokens.next()?, "agent" | "workflow" | "sandbox" | "service") {
+        let kind = tokens.next()?;
+        // The one **bodyless** definition kind: `queue NAME` on its own line, with no block
+        // to look for. The brace-requiring path below would return `None` for it.
+        if kind == "queue" {
+            let name = tokens.next()?;
+            return (tokens.next().is_none() && !name.contains('{')).then_some(name);
+        }
+        if !matches!(kind, "agent" | "workflow" | "sandbox" | "service") {
             return None;
         }
         let name = tokens.next()?;
@@ -3121,6 +3140,17 @@ mod tests {
         // spaces `06-sandbox.conf` writes it with.
         if code.starts_with(char::is_whitespace) && tokens.len() == 2 && tokens[0] == "sandbox" {
             return vec![(RefShape::SandboxProperty, tokens[1])];
+        }
+        // The whole-service `queue NAME` property: an indented line whose FIRST token is
+        // `queue`, with the lane name second. Unlike `sandbox`, the line may carry an
+        // optional same-line `{ priority … }` bag, so the token count is not pinned — the
+        // name is simply the second token, brace-trimmed.
+        if code.starts_with(char::is_whitespace) && tokens.first() == Some(&"queue") {
+            if let Some(name) = tokens.get(1).map(|t| t.trim_matches(['{', '}'])) {
+                if !name.is_empty() {
+                    return vec![(RefShape::QueueProperty, name)];
+                }
+            }
         }
         let mut found = Vec::new();
         for pair in tokens.windows(2) {
@@ -3245,7 +3275,8 @@ mod tests {
         // passing. Every shape below has at least one instance in today's corpus
         // (16 `run_agent`, 7 `run_workflow`, 3 `in_sandbox`, 1 service `sandbox`
         // property in `gallery/06-sandbox.conf`, 4 `afkd_*` verbs in
-        // `gallery/23-service-control.conf`), so a zero means the scan went blind —
+        // `gallery/23-service-control.conf`, 3 service `queue` properties in
+        // `gallery/29-queue-priority.conf`), so a zero means the scan went blind —
         // not that the corpus grew quieter.
         for (shape, count) in seen {
             assert!(
@@ -3260,10 +3291,11 @@ mod tests {
     /// A config written to break the define-before-use scanner: a comment that
     /// *names* two reference shapes, a multi-line `"""` prompt that does the same, a
     /// unicode path carrying a `#` inside its string, the two-space `sandbox  NAME`
-    /// property `gallery/06-sandbox.conf` really writes, an `afkd_stop self` (which
-    /// names no declaration), a `run_agent` borrowed from an `include`, and exactly
-    /// one genuine violation. Every one of the five shapes appears exactly once, so
-    /// the fixture also pins the tally.
+    /// property `gallery/06-sandbox.conf` really writes, a `queue NAME { … }`
+    /// reference whose same-line bag must not read as the name, an `afkd_stop self`
+    /// (which names no declaration), a `run_agent` borrowed from an `include`, and
+    /// exactly one genuine violation. Every one of the six shapes appears exactly
+    /// once, so the fixture also pins the tally.
     ///
     /// The same text, byte-for-byte, is the fixture of
     /// `every_conf_snippet_defines_a_name_before_it_uses_it`'s sibling assertion in
@@ -3320,6 +3352,15 @@ sandbox scratch-only {
   network    none
   read_write "/tmp/scratch"
 }
+
+queue 媒体-heavy
+
+service ingest {
+  work_dir "/srv/média"
+  queue    媒体-heavy { priority high }   # a run of spaces, then the same-line bag
+  trigger interval { every 5m }
+  run { run_cmd "./ingest.sh" }
+}
 "#;
 
     #[test]
@@ -3349,6 +3390,7 @@ sandbox scratch-only {
                 (RefShape::InSandbox, 1),
                 (RefShape::SandboxProperty, 1),
                 (RefShape::ServiceControl, 1),
+                (RefShape::QueueProperty, 1),
             ]
         );
 
@@ -7646,18 +7688,26 @@ from . import helper
         path
     }
 
-    /// A shared-lane config: one declaration reached two ways — bare from inside its
-    /// own namespace, and qualified from outside. `validate` stores both resolved, so
-    /// the app must key its registry on one string and hand both services one slot.
+    /// A shared-lane config: one declaration reached three ways — bare from inside its
+    /// own namespace, qualified from outside, and qualified with no bag at all —
+    /// carrying all three levels between them. `validate` stores every reference
+    /// resolved, so the app must key its registry on one string and hand all three
+    /// services one slot while each keeps its own level.
     const SHARED_LANE_CONFIG: &str = r#"
         queue ops::heavy
         service ops::a {
           work_dir "/repo"
-          queue heavy
+          queue heavy { priority high }
           trigger interval { every "1s" }
           run { run_cmd "true" }
         }
         service b {
+          work_dir "/repo"
+          queue ops::heavy { priority low }
+          trigger interval { every "1s" }
+          run { run_cmd "true" }
+        }
+        service plain {
           work_dir "/repo"
           queue ops::heavy
           trigger interval { every "1s" }
@@ -7702,13 +7752,56 @@ from . import helper
         let bare = slot_of("ops::a").expect("`ops::a` names a lane");
         let qualified = slot_of("b").expect("`b` names a lane");
         assert!(
-            Arc::ptr_eq(&bare, &qualified),
+            Arc::ptr_eq(bare.slot(), qualified.slot()),
             "a bare and a qualified reference to one queue must be one lane"
         );
         assert!(
             slot_of("unqueued").is_none(),
             "a service naming no queue must carry no lane"
         );
+    }
+
+    #[test]
+    fn each_service_carries_its_own_level_onto_the_one_shared_lane() {
+        // The level survives load → build and lands on the `Lane` the engine gates
+        // on, *without* splitting the lane. The registry is keyed on the resolved name
+        // alone, so `high`, `low` and a bag-less `normal` are three places in one line —
+        // which is the only arrangement in which a priority means anything at all.
+        let path = temp_config("levelled-lane", SHARED_LANE_CONFIG);
+        let config = load(&path).expect("loads");
+        let services = build_services(
+            &config,
+            &ChildProcessGroups::new(),
+            &ActiveRuns::new(),
+            &QueueRegistry::new(),
+            None,
+            None,
+            LogFormat::Console,
+        )
+        .expect("builds");
+
+        let lane_of = |name: &str| {
+            services
+                .iter()
+                .find(|s| s.name == name)
+                .unwrap_or_else(|| panic!("no service `{name}`"))
+                .queue
+                .clone()
+                .unwrap_or_else(|| panic!("`{name}` names a lane"))
+        };
+        for (name, expected) in [
+            ("ops::a", QueuePriority::High),
+            ("b", QueuePriority::Low),
+            ("plain", QueuePriority::Normal),
+        ] {
+            let lane = lane_of(name);
+            assert_eq!(lane.priority(), expected, "`{name}`'s level");
+            assert_eq!(lane.name(), "ops::heavy", "`{name}`'s lane");
+            assert!(
+                Arc::ptr_eq(lane.slot(), lane_of("ops::a").slot()),
+                "`{name}` was given a lane of its own instead of the shared one"
+            );
+        }
     }
 
     #[test]
@@ -7752,7 +7845,7 @@ from . import helper
             .and_then(|s| s.queue.clone())
             .expect("`b` names a lane");
         assert!(
-            Arc::ptr_eq(&before, &after),
+            Arc::ptr_eq(before.slot(), after.slot()),
             "a cold reload must re-derive the SAME lane, not mint a rival"
         );
     }

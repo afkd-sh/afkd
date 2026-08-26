@@ -544,7 +544,7 @@ service noop {
 | `persist_runs` | boolean           | no       | `true`                        |
 | `stop_on_error`| boolean           | no       | `false`                       |
 | `sandbox`    | a `sandbox` name    | no       | unconfined                    |
-| `queue`      | a `queue` name      | no       | no lane (runs whenever)       |
+| `queue`      | a `queue` name, plus an optional same-line `{ priority high\|normal\|low }` | no | no lane (runs whenever) |
 | `instances`  | integer `1`–`10`, or `auto` | no | `1`                       |
 | `icon`       | string (interpolable) | no     | 🔹                            |
 
@@ -697,9 +697,9 @@ service reindexer {
 The two services now interleave instead of overlapping: whichever takes the lane
 first runs, and the other blocks at its fire boundary until the slot frees.
 
-The declaration is **bodyless** — a queue has no properties, so `queue heavy { … }` is
-an error. Its parallelism is always **1**, and it covers **every fire of `run`**. A fire
-that comes due while the lane is held **waits** its turn (FIFO); nothing is ever
+The declaration is **bodyless** — a queue has no properties, so a top-level
+`queue heavy { … }` is an error. Its parallelism is always **1**, and it covers **every
+fire of `run`**. A fire that comes due while the lane is held **waits**; nothing is ever
 dropped. A joined service's `init`/`cleanup` never take the lane — it serializes the
 jobs, not the brackets around them — so a service on a busy lane arms at once and a
 restart (`r`) never waits for a lane-mate's fire.
@@ -720,6 +720,58 @@ Three consequences worth knowing:
   lane-mate is mid-fire, so a teardown that disturbs the shared resource is not held off
   by the lane.
 - The lane is **process-local**: two daemons on one host share nothing.
+
+#### Priority
+
+By default every service on a lane is equal and the lane is granted in plain arrival
+order. Say which matters more with an **optional same-line bag** on the service's own
+`queue` line:
+
+```conf
+queue heavy
+
+service reindexer {
+  queue heavy { priority low }
+  trigger interval { every 30m }
+  run { run_cmd "./reindex.sh" }
+}
+
+service builder {
+  queue heavy
+  trigger fswatch { paths "src" }
+  run { run_cmd "./build.sh" }
+}
+
+service hotfix {
+  queue heavy { priority high }
+  trigger none
+  run { run_cmd "./ship-hotfix.sh" }
+}
+```
+
+Three levels, `high` > `normal` > `low`. A bare `queue heavy` — and an empty
+`queue heavy { }` — means `normal`, so a config written before priority existed keeps
+behaving exactly as it did. The value is bare or quoted like any other; anything that is
+not one of the three words (a `medium`, a number, a missing value) is a load error at the
+`priority` line. The level rides the **reference**, never the declaration: a lane whose
+every member has one level says nothing, which is why the top-level `queue heavy` stays
+bodyless.
+
+When the lane frees it goes to the waiting fire with the **highest** level, ties broken
+by **arrival order** — so above, the hotfix takes it ahead of a reindexer that arrived
+first, and two waiting `low`s are served oldest-first. Four rules go with that:
+
+- **Nothing is preempted.** Priority decides who goes *next*, never who is interrupted;
+  a `low` fire that takes an hour holds the lane for an hour.
+- **A free lane is taken by whoever asks**, at any level.
+- **Only lane-mates are compared** — a `high` on one lane means nothing on another.
+- **Priority is strict, so a `low` service can wait indefinitely** behind a lane-mate
+  that is always ready at a higher level (a busy board poller re-joins the line after
+  every beat). There is no ageing rule that eventually lets a long wait win.
+
+An `instances N` copy — and every copy of an `instances auto` pool — inherits the base's
+level. Changing a level marks the running service stale on reload, exactly as re-queueing
+it does, and takes effect when it re-arms.
 
 While a fire waits, its `afkd top` row reads `▷ Queued <elapsed>` — its own state, not
 `▶ Busy` — with a blank `Next Run`; the run clock starts when the lane is taken, so the

@@ -1890,11 +1890,20 @@ mod tests {
         let cfg = load(
             "const LANE 媒体-heavy
              queue 媒体-heavy
-             service s { queue \"@{LANE}\"; trigger interval { every 1h } \
+             service s { queue \"@{LANE}\" { priority high }; trigger interval { every 1h } \
              run { run_cmd \"true\" } }",
         )
         .unwrap();
-        assert_eq!(cfg.services[0].queue.as_deref(), Some("媒体-heavy"));
+        // The bag rides along, and the level is NOT substituted — it is parsed in the
+        // grammar like `autostart`'s boolean, so only the name goes through the const
+        // pass.
+        assert_eq!(
+            cfg.services[0].queue,
+            Some(QueueRef {
+                name: "媒体-heavy".into(),
+                priority: QueuePriority::High,
+            })
+        );
     }
 
     #[test]

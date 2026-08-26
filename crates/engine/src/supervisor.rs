@@ -34,7 +34,7 @@ use crate::duejournal::DueJournal;
 use crate::interrupt::SignalSource;
 use crate::log::{stdio_sink, LogSink, LogStream};
 use crate::process::ProcessGroups;
-use crate::queue::{QueueSlot, QueuedRunner};
+use crate::queue::{Lane, QueuedRunner};
 use crate::report::{NoopReporter, ReportHandle, Reporter};
 use crate::signal::Signal;
 use crate::step::{RunFacts, StepsRunner};
@@ -119,11 +119,13 @@ pub struct SupervisedService {
     /// (`queue NAME`), or `None` when it names none — byte-for-byte today's service.
     /// `init`/`cleanup` are not gated on it: the lane serializes jobs, so a service on a
     /// held lane arms as fast as an unqueued one and a `Restart` never waits for it.
-    /// **Already resolved** by the wiring: the engine is handed the slot, never a name,
-    /// so it neither knows nor resolves queue names. The `Arc` is shared with every
-    /// other service on the same lane (and with the next generation across a cold
-    /// reload), which is what makes the exclusion hold.
-    pub queue: Option<Arc<QueueSlot>>,
+    /// **Already resolved** by the wiring: the engine is handed the lane, never a name,
+    /// so it neither knows nor resolves queue names. The [`Lane`]'s slot is shared with
+    /// every other service on the same lane (and with the next generation across a cold
+    /// reload), which is what makes the exclusion hold; the level it carries beside the
+    /// slot is this service's own, and decides who the lane goes to next when several
+    /// fires are waiting.
+    pub queue: Option<Lane>,
 }
 
 impl SupervisedService {
@@ -794,7 +796,7 @@ fn build_retained(
     // the decorator carries its own `report` — the context it is handed has not been
     // stamped yet. A service naming no queue keeps byte-for-byte today's runner.
     let runner = match queue {
-        Some(slot) => Arc::new(QueuedRunner::new(runner, slot, report.clone()))
+        Some(lane) => Arc::new(QueuedRunner::new(runner, lane, report.clone()))
             as Arc<dyn StepsRunner + Send + Sync>,
         None => runner,
     };
@@ -1838,6 +1840,7 @@ mod tests {
     use std::sync::Mutex;
 
     use crate::context::{RunContext, RunToken};
+    use crate::queue::QueueSlot;
     use crate::sync::lock;
     use crate::testutil::{
         CountingRunner, FakeClock, FakeFsWatch, MockProcessGroups, ParkSwitch, RecordingDueJournal,
@@ -9001,7 +9004,11 @@ mod tests {
             host_requirements: Vec::new(),
             sink: SupervisedService::stdio_sink(),
             trace: SupervisedService::noop_trace(),
-            queue: slot,
+            // These fixtures assert exclusion, not order, so every one of them joins
+            // the lane at the default level (`Lane::from`) — which is exactly what a
+            // bare `queue NAME` buys. The priority ordering is asserted in `queue.rs`,
+            // over the primitive itself.
+            queue: slot.map(Lane::from),
         }
     }
 
@@ -9615,7 +9622,7 @@ mod tests {
         loop {
             let stop = StopToken::new();
             stop.stop();
-            if let Some(guard) = slot.acquire(&stop) {
+            if let Some(guard) = slot.acquire(afkd_config::QueuePriority::Normal, &stop) {
                 return guard;
             }
             assert!(

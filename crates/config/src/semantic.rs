@@ -130,7 +130,9 @@ impl StripSpans for Service {
             env,
             sandbox: _,
             // Not a span either: re-queueing a service (or dropping its lane) changes
-            // what it may overlap with, so the running service is genuinely stale.
+            // what it may overlap with — and so does changing the level it waits at,
+            // which decides who it goes ahead of — so the running service is genuinely
+            // stale and adopts the new lane reference when it re-arms.
             queue: _,
             init,
             on_trigger,
@@ -403,7 +405,10 @@ mod tests {
         assert_eq!(stripped.services[0].sandbox.as_deref(), Some("strict"));
         // The lane is kept too, not zeroed: re-queueing a service (or dropping its lane)
         // changes what it may overlap with, so a reload must see it as stale.
-        assert_eq!(stripped.services[0].queue.as_deref(), Some("heavy"));
+        assert_eq!(
+            stripped.services[0].queue.as_ref().map(|q| q.name.as_str()),
+            Some("heavy")
+        );
         assert_eq!(stripped.queues[0].name, "heavy");
         // `group` (the service's namespace, ADR-0072) is semantic identity, not a span,
         // so it survives stripping.

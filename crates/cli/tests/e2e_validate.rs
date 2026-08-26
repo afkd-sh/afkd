@@ -17,10 +17,10 @@ use common::*;
 /// The shipped example corpus, reached from this crate the way the doc manuals are.
 const EXAMPLES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples");
 
-/// The number of `.conf` files `examples/` holds today — 3 top-level, 29 in `gallery/`,
+/// The number of `.conf` files `examples/` holds today — 3 top-level, 30 in `gallery/`,
 /// 2 in `gallery/conf.d/`. A floor, not an equality: a new example must be *covered*, not
 /// counted, and the walk finds it the day it lands.
-const MIN_SHIPPED_EXAMPLES: usize = 34;
+const MIN_SHIPPED_EXAMPLES: usize = 35;
 
 /// `afkd validate` over the seeded default config, returning `(stdout, stderr, code)`.
 fn validate(dir: &std::path::Path) -> (String, String, Option<i32>) {

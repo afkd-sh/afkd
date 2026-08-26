@@ -191,6 +191,13 @@ pub(crate) const AGENT_OVERRIDE_KEYS: &[&str] = &["prompt", "prompt_file", "time
 /// as in the agent override.
 pub(crate) const RUN_CMD_KEYS: &[&str] = &["timeout", "detached"];
 
+/// The props a service's `queue NAME { … }` reference bag may carry: `priority` names
+/// the level this service waits at on that lane (`high`/`normal`/`low`). Any other key
+/// is an unknown-property fault with a "did you mean …?" hint, exactly as in the
+/// `run_cmd` bag. The **declaration** stays bodyless — a `queue NAME { … }` at top level
+/// is still a [`ConfigError::QueueWithBlock`].
+pub(crate) const QUEUE_KEYS: &[&str] = &["priority"];
+
 /// The props a per-service lifecycle verb's optional same-line bag may carry
 /// (ADR-0052 §3): `wait` blocks until the supervisor confirms the action, and
 /// `timeout` bounds that wait. Any other key is an unknown-property fault with a
@@ -546,6 +553,12 @@ pub(crate) struct RawService {
     /// service names none. Carried through to [`Service::queue`], where `validate`
     /// stamps the **resolved** canonical name over what was written here.
     pub queue: Option<String>,
+    /// The level named in the lane reference's optional `{ priority … }` bag, or the
+    /// [`QueuePriority::default()`] a bare `queue NAME` carries. Flat beside the name
+    /// rather than folded into a struct: both raw-lane walkers (`consts`' `@CONST`
+    /// substitution and `loops`' `foreach` clone) read the name alone, and `validate`
+    /// fuses the pair into a [`crate::QueueRef`]. Inert while `queue` is `None`.
+    pub queue_priority: QueuePriority,
     /// Source line of the declared `queue` key token, or `None` when the key was
     /// absent — the exact shape (and reason) [`Self::work_dir_line`] has. It exists so
     /// an unresolvable name faults at the line the operator wrote it on, and so a
@@ -1144,6 +1157,11 @@ impl<'t> Productions<'t> {
         // The whole-service `queue NAME` lane; absent ⇒ `None`. Parsed exactly like
         // `sandbox` above.
         let mut queue: Option<String> = None;
+        // The level named in the lane reference's optional `{ priority … }` bag. A flat
+        // field beside the name rather than a struct, so the two raw-lane walkers
+        // (`consts`'s `@CONST` substitution and `loops`' `foreach` clone) keep reading
+        // `queue` as the plain name it has always been. Inert while `queue` is `None`.
+        let mut queue_priority = QueuePriority::default();
         // The optional `icon STRING` — the service's `afkd top` icon; absent ⇒ `None`,
         // which lowering defaults to 🔹.
         let mut icon: Option<String> = None;
@@ -1367,9 +1385,10 @@ impl<'t> Productions<'t> {
                             sandbox = Some(value);
                         }
                     }
-                    // The whole-service `queue NAME` lane — a NAME read through
-                    // `read_opt_value` exactly as the `sandbox` arm above reads its
-                    // operand, with the same absent-operand `InvalidServiceProp`. The
+                    // The whole-service `queue NAME { … }?` lane reference — a NAME read
+                    // through `read_opt_value` exactly as the `sandbox` arm above reads
+                    // its operand, with the same absent-operand `InvalidServiceProp`,
+                    // then an **optional same-line** prop bag carrying the level. The
                     // name is resolved against the declared queues by `validate`, which
                     // stamps the canonical qualified name back onto the lowered service.
                     "queue" => {
@@ -1382,8 +1401,20 @@ impl<'t> Productions<'t> {
                                 line: tok.line,
                             });
                         };
+                        // The `{` must open on the **same line** as the name, the
+                        // `run_cmd`/`run_agent`/lifecycle-verb rule verbatim (a `Newline`
+                        // token intervenes otherwise), so a brace on the next line is
+                        // still the service body loop's `UnexpectedBrace`.
+                        let priority =
+                            if matches!(self.cur.peek().map(|t| &t.kind), Some(TokKind::LBrace)) {
+                                let open = self.cur.bump().map_or(tok.line, |t| t.line);
+                                self.parse_queue_props(open)?
+                            } else {
+                                QueuePriority::default()
+                            };
                         if self.claim_key(&mut saw_queue, "queue", "service", &name, tok.line) {
                             queue = Some(value);
+                            queue_priority = priority;
                         }
                     }
                     // The whole-service `icon STRING` — a value read through
@@ -1480,6 +1511,7 @@ impl<'t> Productions<'t> {
             env,
             sandbox,
             queue,
+            queue_priority,
             // The line the `queue` key was written on — `None` iff it was absent.
             queue_line: saw_queue,
             icon,
@@ -2599,6 +2631,65 @@ impl<'t> Productions<'t> {
                     let key = w.clone();
                     self.cur.bump();
                     self.skip_unknown(key, tok.line, "run_cmd", RUN_CMD_KEYS);
+                }
+                _ => return Err(ConfigError::UnexpectedBrace { line: tok.line }),
+            }
+        }
+    }
+
+    /// Parse a service's `queue NAME { … }` reference bag, given the line of its
+    /// already-consumed opening brace, and return the level it names.
+    ///
+    /// The [`Self::parse_run_cmd_props`] shape with one typed prop: a
+    /// [`Self::require_separator`] loop, `RBrace` returns, EOF is an
+    /// [`ConfigError::UnclosedBlock`], and an undeclared key takes the lenient
+    /// record-then-reject path ([`Self::skip_unknown`]) so it surfaces as an
+    /// [`ConfigError::UnknownProperty`] with a did-you-mean hint at validate time.
+    ///
+    /// `priority` is **strict**, like `run_cmd`'s typed props and unlike the agent
+    /// paths' silent fallbacks: the level decides who takes a shared lane, so a
+    /// misspelling that quietly meant `normal` would be a scheduling change nobody
+    /// asked for. The value is read bare-or-quoted through [`read_opt_value`], so only a
+    /// truly-absent operand yields `None` — and that is rejected as the same
+    /// [`ConfigError::InvalidQueuePriority`] a bad word is, carrying an empty value.
+    ///
+    /// The level is **not** const-substituted: it is parsed here, like `autostart`'s
+    /// boolean and `instances`' count, so `priority @LEVEL` faults on the literal. The
+    /// lane *name* keeps its substitution (`crate::consts`).
+    ///
+    /// DECIDE G76 (typed-prop half): the level is a typed field, so a repeated
+    /// `priority` is **last-wins** — each occurrence re-assigns it and no duplicate is
+    /// rejected, exactly as `run_cmd`'s `timeout`/`detached` behave.
+    fn parse_queue_props(&mut self, open: usize) -> Result<QueuePriority, ConfigError> {
+        let mut priority = QueuePriority::default();
+        let mut first = true;
+        loop {
+            self.require_separator(&mut first)?;
+            let Some(tok) = self.cur.peek().cloned() else {
+                return Err(ConfigError::UnclosedBlock { line: open });
+            };
+            match &tok.kind {
+                TokKind::RBrace => {
+                    self.cur.bump();
+                    return Ok(priority);
+                }
+                TokKind::Word(w) if w == "priority" => {
+                    self.cur.bump();
+                    let raw = read_opt_value(&mut self.cur);
+                    match raw.as_deref().and_then(QueuePriority::from_word) {
+                        Some(level) => priority = level,
+                        None => {
+                            return Err(ConfigError::InvalidQueuePriority {
+                                value: raw.unwrap_or_default(),
+                                line: tok.line,
+                            })
+                        }
+                    }
+                }
+                TokKind::Word(w) => {
+                    let key = w.clone();
+                    self.cur.bump();
+                    self.skip_unknown(key, tok.line, "queue", QUEUE_KEYS);
                 }
                 _ => return Err(ConfigError::UnexpectedBrace { line: tok.line }),
             }
@@ -5624,8 +5715,205 @@ service s {
             "#,
         )
         .unwrap();
-        assert_eq!(cfg.services[0].queue.as_deref(), Some("heavy"));
-        assert_eq!(cfg.services[1].queue.as_deref(), Some("媒体-lane"));
+        assert_eq!(
+            cfg.services[0].queue,
+            Some(QueueRef {
+                name: "heavy".into(),
+                priority: QueuePriority::Normal,
+            })
+        );
+        assert_eq!(
+            cfg.services[1].queue,
+            Some(QueueRef {
+                name: "媒体-lane".into(),
+                priority: QueuePriority::Normal,
+            })
+        );
+    }
+
+    #[test]
+    fn every_written_form_of_the_queue_reference_lowers_to_its_level() {
+        // The bag is optional, an empty bag is
+        // well-formed, the value is bare-or-quoted like every other prop value, and a
+        // repeated `priority` is last-wins (DECIDE G76's typed-prop half). The bare and
+        // empty-bag rows are the compatibility claim — today's configs mean exactly what
+        // they meant — and they are the reason the default is asserted rather than
+        // assumed.
+        for (reference, expected) in [
+            ("queue 媒体-lane", QueuePriority::Normal),
+            ("queue 媒体-lane { }", QueuePriority::Normal),
+            ("queue 媒体-lane { priority normal }", QueuePriority::Normal),
+            ("queue 媒体-lane { priority high }", QueuePriority::High),
+            ("queue 媒体-lane { priority low }", QueuePriority::Low),
+            (
+                r#"queue "媒体-lane" { priority "low" }"#,
+                QueuePriority::Low,
+            ),
+            // Last wins, like `run_cmd`'s typed props.
+            (
+                "queue 媒体-lane { priority low; priority high }",
+                QueuePriority::High,
+            ),
+            // The bag may be written across lines — only its OPENING brace has to be on
+            // the reference's line.
+            (
+                "queue 媒体-lane {
+                priority high
+              }",
+                QueuePriority::High,
+            ),
+        ] {
+            let cfg = load(&format!(
+                r#"
+            queue 媒体-lane
+            service s {{
+              {reference}
+              trigger interval {{ }}
+              run {{ run_cmd "true" }}
+            }}
+            "#
+            ))
+            .unwrap_or_else(|e| panic!("`{reference}` should load: {e:?}"));
+            assert_eq!(
+                cfg.services[0].queue,
+                Some(QueueRef {
+                    name: "媒体-lane".into(),
+                    priority: expected,
+                }),
+                "`{reference}`"
+            );
+        }
+    }
+
+    #[test]
+    fn a_queue_bag_naming_no_level_faults_at_the_priority_key() {
+        // A word that is not a level, a number (a rank is not a level), an
+        // un-substituted `@CONST` (the level is parsed here, not const-resolved), and a
+        // bare `priority` with no value at all. Each is sited at the `priority` key's
+        // OWN line — which the fixture writes two lines below the `queue` key, so the
+        // assertion cannot pass by accident.
+        for (value, expected) in [
+            ("medium", "medium"),
+            ("2", "2"),
+            ("@LEVEL", "@LEVEL"),
+            ("", ""),
+        ] {
+            let err = load(&format!(
+                "queue heavy
+service s {{
+  trigger interval {{ }}
+  run {{ run_cmd \"true\" }}
+  queue heavy {{
+    priority {value}
+  }}
+}}
+"
+            ))
+            .unwrap_err();
+            match err {
+                ConfigError::InvalidQueuePriority { value: got, line } => {
+                    assert_eq!(got, expected, "`priority {value}`");
+                    assert_eq!(line, 6, "`priority {value}` faults at its own key's line");
+                }
+                other => panic!("expected InvalidQueuePriority for `{value}`, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn an_unknown_key_in_a_queue_bag_is_the_shared_unknown_property_fault() {
+        // The bag takes the `run_cmd` bag's lenient record-then-reject path, so an
+        // undeclared key surfaces as the shared `UnknownProperty` with the `queue`
+        // context — not as a level fault, and not silently. The hint is the shared
+        // `suggest::nearest`'s, bound and all: a one-edit slip earns one, and the
+        // four-edit abbreviation `prio` earns none rather than a guess.
+        for (key, hint) in [("priorty", Some("priority")), ("prio", None)] {
+            let err = load(&format!(
+                "queue heavy
+service s {{
+  queue heavy {{ {key} low }}
+  trigger interval {{ }}
+  run {{ run_cmd \"true\" }}
+}}
+"
+            ))
+            .unwrap_err();
+            match err {
+                ConfigError::UnknownProperty {
+                    key: got,
+                    line,
+                    context,
+                    suggestion,
+                    ..
+                } => {
+                    assert_eq!((got.as_str(), context.as_str()), (key, "queue"));
+                    assert_eq!(line, 3);
+                    assert_eq!(suggestion.as_deref(), hint, "`{key}`");
+                }
+                other => panic!("expected UnknownProperty for `{key}`, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_queue_bag_on_the_next_line_is_still_an_unexpected_brace() {
+        // The bag is detected on a bare SAME-LINE `{`, the `run_cmd`/`run_agent` rule
+        // verbatim: a `Newline` token intervenes otherwise, so the service body loop
+        // meets the brace and faults exactly as it does today. Unchanged by the bag.
+        let err = load(
+            "queue heavy
+service s {
+  queue heavy
+  { priority high }
+  trigger interval { }
+  run { run_cmd \"true\" }
+}
+",
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, ConfigError::UnexpectedBrace { line: 4 }),
+            "got {err:?}"
+        );
+    }
+
+    #[test]
+    fn a_queue_bag_with_no_lane_name_is_still_the_missing_operand_fault() {
+        // The name is still required: a bag alone is not a lane. `read_opt_value` stops
+        // at the `{`, so this is byte-for-byte the absent-operand `InvalidServiceProp`
+        // a bare `queue` line already yields.
+        let err = load(
+            "queue heavy
+service s {
+  queue { priority low }
+  trigger interval { }
+  run { run_cmd \"true\" }
+}
+",
+        )
+        .unwrap_err();
+        match err {
+            ConfigError::InvalidServiceProp { prop, value, line } => {
+                assert_eq!((prop, value.as_str(), line), ("queue", "", 3));
+            }
+            other => panic!("expected InvalidServiceProp, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_unclosed_queue_bag_reports_its_opening_line() {
+        // The bag's own EOF arm, keyed on the brace's line rather than the service's.
+        let err = load(
+            "queue heavy
+service s {
+  queue heavy { priority high
+",
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, ConfigError::UnclosedBlock { line: 3 }),
+            "got {err:?}"
+        );
     }
 
     #[test]
@@ -5956,7 +6244,13 @@ service 媒体-ingest {
         assert!(!svc.persist_runs);
         assert!(svc.stop_on_error);
         assert_eq!(svc.sandbox.as_deref(), Some("tight"));
-        assert_eq!(svc.queue.as_deref(), Some("heavy"));
+        assert_eq!(
+            svc.queue,
+            Some(QueueRef {
+                name: "heavy".into(),
+                priority: QueuePriority::Normal,
+            })
+        );
         assert_eq!(svc.icon, "🎬");
         assert_eq!(cfg.services.len(), 2, "instances 2 mints one sibling");
     }

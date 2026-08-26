@@ -150,13 +150,16 @@ pub(crate) struct ServiceCtx {
     /// hermetic `validate`/`doctor` build, which constructs the trigger only to read its
     /// warnings and must never bind a socket (a detached source is used instead).
     pub(crate) webhook_bind: bool,
-    /// The `queue NAME` lane this service joined (ADR-0009), `None` when it named none.
-    /// Read only by the seven **claim-bearing** trigger factories — exactly as
-    /// `webhook_bind` is read only by one — because a forge beat claims a unit remotely
-    /// before it reaches the runner and so has to hold the lane from above the poll. The
-    /// keyless triggers keep gating through the `QueuedRunner` alone. `None` on the
-    /// hermetic `validate`/`doctor` build, like `run_log`/`trace_sink`.
-    pub(crate) queue: Option<Arc<afkd_engine::queue::QueueSlot>>,
+    /// The `queue NAME { priority … }` lane this service joined (ADR-0009), `None` when
+    /// it named none. Read only by the seven **claim-bearing** trigger factories —
+    /// exactly as `webhook_bind` is read only by one — because a forge beat claims a unit
+    /// remotely before it reaches the runner and so has to hold the lane from above the
+    /// poll. That is also why the level has to reach here and not only the
+    /// `QueuedRunner`: for a poller, the pre-poll acquire is the one that decides its
+    /// place in the line. The keyless triggers keep gating through the `QueuedRunner`
+    /// alone. `None` on the hermetic `validate`/`doctor` build, like `run_log`/
+    /// `trace_sink`.
+    pub(crate) queue: Option<afkd_engine::queue::Lane>,
 }
 
 /// The claim-journal binding for `ctx`'s service (ADR-0059), or `None` off the
@@ -1660,7 +1663,9 @@ mod tests {
             run_log: None,
             trace_sink: None,
             webhook_bind: false,
-            queue: Some(Arc::clone(&slot)),
+            // The default level: this factory test's subject is the wiring of the lane
+            // into the beat, not the order the lane grants in.
+            queue: Some(afkd_engine::queue::Lane::from(Arc::clone(&slot))),
         };
         let scalars = |entries: &[(&str, &str)]| {
             SettingsTree::from_entries(

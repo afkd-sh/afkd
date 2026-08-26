@@ -60,6 +60,7 @@ ship, and a test enforces it.
 | [`26-file-guards.conf`](gallery/26-file-guards.conf) | `path_exists` / `is_dir` / `create_dir` — branch on on-disk state and make directories idempotently. |
 | [`27-config-reload.conf`](gallery/27-config-reload.conf) | `afkd_reload` — watch the config file and reload it in place; re-read + reconcile without draining and bouncing the process. |
 | [`28-drop-in-directory.conf`](gallery/28-drop-in-directory.conf) | `include "conf.d/*.conf"` — splice a whole folder of fragments, in byte-wise name order, each file at most once. |
+| [`29-queue-priority.conf`](gallery/29-queue-priority.conf) | `queue NAME` + `queue NAME { priority high\|normal\|low }` — a mutual-exclusion lane spanning services, and who a freed lane goes to next. |
 
 > **fragment note:** [`shared-agents.conf`](gallery/shared-agents.conf) is not a
 > numbered lesson but the include *fragment* that `12-include.conf` pulls in — it

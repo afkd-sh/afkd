@@ -962,7 +962,10 @@ mod tests {
             // `Item::Service` arm is not exhaustively destructured). An un-substituted
             // `@{repo}-lane` would reach `validate` literal and fault `UnknownQueue`,
             // so the `load()` above is itself half the assertion.
-            assert_eq!(svc.queue.as_deref(), Some(&*format!("{repo}-lane")));
+            assert_eq!(
+                svc.queue.as_ref().map(|q| q.name.as_str()),
+                Some(&*format!("{repo}-lane"))
+            );
             assert_eq!(svc.trigger.settings.opt_scalar("repo"), Some(repo));
             // A nested settings block substitutes too (the recursion in `subst_settings`).
             assert_eq!(

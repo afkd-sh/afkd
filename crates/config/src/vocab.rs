@@ -18,8 +18,8 @@
 
 use crate::grammar::{
     AGENT_KEYS, AGENT_OVERRIDE_KEYS, COMMAND_KEYWORDS, CREATE_DIR_KEYS, DEFINITION_KINDS,
-    DELETE_DIR_KEYS, DELETE_FILE_KEYS, LIFECYCLE_KEYS, PREDICATE_KEYS, RUN_CMD_KEYS, SERVICE_KEYS,
-    STEP_KEYWORDS,
+    DELETE_DIR_KEYS, DELETE_FILE_KEYS, LIFECYCLE_KEYS, PREDICATE_KEYS, QUEUE_KEYS, RUN_CMD_KEYS,
+    SERVICE_KEYS, STEP_KEYWORDS,
 };
 use crate::triggers::{
     DAILY_KEYS, FSWATCH_DURATION_KEYS, FSWATCH_KEYS, HOURLY_KEYS, INTERVAL_DURATION_KEYS,
@@ -54,6 +54,7 @@ pub fn dsl_keywords() -> Vec<&'static str> {
         AGENT_OVERRIDE_KEYS,
         RUN_CMD_KEYS,
         LIFECYCLE_KEYS,
+        QUEUE_KEYS,
         PREDICATE_KEYS,
         DELETE_FILE_KEYS,
         DELETE_DIR_KEYS,
@@ -106,6 +107,7 @@ mod tests {
             ("prompt_file", "AGENT_OVERRIDE_KEYS"),
             ("detached", "RUN_CMD_KEYS"),
             ("wait", "LIFECYCLE_KEYS"),
+            ("priority", "QUEUE_KEYS"),
             ("force", "DELETE_FILE_KEYS (⊆ DELETE_DIR_KEYS)"),
             ("recurse", "DELETE_DIR_KEYS"),
             ("create_parents", "CREATE_DIR_KEYS"),

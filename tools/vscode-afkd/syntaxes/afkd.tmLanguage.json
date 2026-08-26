@@ -65,7 +65,7 @@
     },
 
     "property": {
-      "match": "^\\s*(work_dir|trigger|run|init|cleanup|env|autostart|persist_runs|stop_on_error|sandbox|queue|instances|icon|prompt|prompt_file|timeout|worker|model|effort|permission_mode|session|skills|tools|allowed_tools|disallowed_tools|network|read_only|read_write|detached|force|recurse|create_parents|wait|comment|board|base_url|host|repo|org|project|api_key|token|pick_from|source_label|author_me|require_member|require_label|without_label|discuss_with|min_age|on_needs_input|max_attempts|poll_interval|on_claim|on_done|on_fail|move_to|mark_complete|archive|add_label|remove_label|add_member|remove_member|label_add|label_remove|assign_me|unassign|close|at|day|every|catch_up|days|timezone|between|paths|events|glob|ignore|debounce|id|listen)\\b",
+      "match": "^\\s*(work_dir|trigger|run|init|cleanup|env|autostart|persist_runs|stop_on_error|sandbox|queue|instances|icon|prompt|prompt_file|timeout|worker|model|effort|permission_mode|session|skills|tools|allowed_tools|disallowed_tools|network|read_only|read_write|detached|force|recurse|create_parents|wait|priority|comment|board|base_url|host|repo|org|project|api_key|token|pick_from|source_label|author_me|require_member|require_label|without_label|discuss_with|min_age|on_needs_input|max_attempts|poll_interval|on_claim|on_done|on_fail|move_to|mark_complete|archive|add_label|remove_label|add_member|remove_member|label_add|label_remove|assign_me|unassign|close|at|day|every|catch_up|days|timezone|between|paths|events|glob|ignore|debounce|id|listen)\\b",
       "captures": {
         "1": { "name": "variable.other.property.afkd" }
       }
