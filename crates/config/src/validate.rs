@@ -4877,7 +4877,7 @@ queue ops::heavy
     }
 
     /// Quotedness is load-bearing here (the sole DSL seam where it decides meaning): a
-    /// quoted `password "none"` is a literal six-letter password, not the sentinel.
+    /// quoted `password "none"` is a literal four-letter password, not the sentinel.
     #[test]
     fn quoted_password_none_is_a_literal() {
         let cfg = load("bind {\n  listen \"127.0.0.1:8787\"\n  password \"none\"\n}\n").unwrap();

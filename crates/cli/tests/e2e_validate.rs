@@ -353,7 +353,7 @@ fn an_open_bind_is_a_warning_and_the_config_stays_valid() {
 #[test]
 fn a_gated_bind_validates_silently() {
     // The mirror: a password-ful `bind` — and a quoted `password "none"`, which is a
-    // literal six-letter secret, not the sentinel — validate with NO warning line, so a
+    // literal four-letter secret, not the sentinel — validate with NO warning line, so a
     // gated endpoint's output is byte-for-byte what it was before the opt-out existed.
     for src in [
         "bind {\n  listen \"127.0.0.1:8787\"\n  password \"s3cret\"\n}\n",

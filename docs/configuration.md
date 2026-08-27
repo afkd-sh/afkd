@@ -396,15 +396,15 @@ resolver is vendor-blind, so it leaves `@{run:…}` intact. The vendor substitut
 - `@{run:cost}` — the summed agent cost, with a leading `$` (`$1.50`);
 - `@{run:turns}` — the summed turn count as a bare integer (`0` for a run with no
   agent — you write the literal ` turns` after it);
-- `@{run:name}` — the name of the run directory this fire wrote under
-  `.afkd/runs/<service>/` (`260722-141802-card-IZBI0GeQ-1`), so a comment can point a
-  reader at the run's own `run.log` / `trace.jsonl`. The first three say *how* the fire
-  went; this one says *which* fire it was, and it is unique per fire — two attempts on
-  one claim render two different values.
+- `@{run:name}` — the name of the run directory this fire wrote under the runs tree's
+  `<service>/` (`260722-141802-card-IZBI0GeQ-1`; see [`runs_dir`](#top-level-shape)),
+  so a comment can point a reader at the run's own `run.log` / `trace.jsonl`. The
+  first three say *how* the fire went; this one says *which* fire it was, and it is
+  unique per fire — two attempts on one claim render two different values.
 
 <!-- validate: moment -->
 ```conf
-on_done { comment "landed in @{run:duration} — log: .afkd/runs/groom/@{run:name}/run.log" }
+on_done { comment "landed in @{run:duration} — log: runs/groom/@{run:name}/run.log" }
 ```
 
 Legality is checked at load, stamped `path:line`: a `@{run:…}` reference is **only**
@@ -1895,8 +1895,10 @@ daemon's environment at load, and an unset one is a load-time error.
 ## Skills
 
 A `skills` list inside a `worker` block names reusable agent capabilities,
-space-separated (e.g. `code/review git/commit`). They are resolved and linked at
-runtime.
+space-separated (e.g. `code/review git/commit`). Each name is resolved before the
+fire and the resolved directory is **copied** under the run's own scratch, which the
+interpreter already grants the agent — so a skill needs no grant of its own, and a
+skill a run mutates dies with that run rather than poisoning its source.
 
 ```conf
 agent helper {
@@ -2098,7 +2100,7 @@ does not resolve a name.
 A TCP `bind` **requires** a `password`: a missing or empty one leaves the endpoint
 disabled rather than open. The single way out is the bare word `password none`,
 which binds deliberately unauthenticated — a quoted `password "none"` is a literal
-six-letter password, so an interpolation can never open an endpoint by accident.
+four-letter password, so an interpolation can never open an endpoint by accident.
 A local `afkd top` attaches over the per-home socket and needs neither block.
 
 ---
@@ -2109,7 +2111,7 @@ A local `afkd top` attaches over the per-home socket and needs neither block.
 - [`examples/agents.conf`](../examples/agents.conf) — named agents and worker knobs.
 - [`examples/keys.conf`](../examples/keys.conf) — every TUI action at its stock
   binding, as a copy-paste `keys` block.
-- [`examples/gallery/`](../examples/gallery/) — twenty-eight focused,
+- [`examples/gallery/`](../examples/gallery/) — twenty-nine focused,
   single-feature configs, plus the `shared-agents.conf` include fragment.
 - [Architecture Decision Records](adr/README.md) — the design rationale behind
   each construct.

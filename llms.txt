@@ -2,10 +2,14 @@
 
 This file is a **self-contained** manual for afkd's configuration language. It
 deliberately departs from the [llms.txt convention](https://llmstxt.org/), which
-asks for a short index of links: an agent reading this from a checkout, or from a
-sandbox with no network, cannot follow links. Everything needed to write a working
-`.conf` from scratch is below, in prose and complete examples. Depth links are at
-the end.
+asks for a short index of links, because it has three readers and an index would
+fail all three: an agent reading this from a checkout, and one in a sandbox with no
+network, cannot follow a link at all, while an agent that fetched this file from
+`https://afkd.sh/llms.txt` has the network but no repository, so a repo path is a
+dead end for it. Everything needed to write a working `.conf` from scratch is
+below, in prose and complete examples. Depth links are at the end, and each one
+either carries a public `https://afkd.sh` address or says that it needs the
+checkout.
 
 Every fenced `conf` block in this file is a **complete config that passes
 `afkd validate`**. Copy one and edit it. Blocks fenced as `text` are grammar
@@ -32,7 +36,7 @@ scheduling, serialization, logging, and teardown.
 afkd [PATH]            supervise the config headlessly (the server/daemon path)
 afkd [PATH] --log-format json   the same run, one JSON object per log line
 afkd [PATH] --managed  the same run, declared to be under a process manager
-afkd top [<ip:port>]   attach the dashboard; a local attach seeds each service's tree/peek/log from its latest persisted run
+afkd top [<host[:port]>]   attach the dashboard; a local attach seeds each service's tree/peek/log from its latest persisted run
 afkd validate [PATH]   parse + type-check the config offline, then exit
 afkd doctor [PATH]     validate, then probe whether this host can run it
 afkd status            report whether a daemon is up for this state dir, per-service
@@ -67,7 +71,7 @@ and seeds that file on first use; `validate` and `doctor` do not.
 **Where afkd keeps its files.** Two XDG base directories (ADR-0075), each resolved
 independently:
 
-```
+```text
 config  $XDG_CONFIG_HOME/afkd  else ~/.config/afkd        afkd.conf, included fragments, skills/
 state   $XDG_STATE_HOME/afkd   else ~/.local/state/afkd   lock, sock, status.json, claims.json,
                                                           due.json, codex-sessions.json,
@@ -422,7 +426,7 @@ deliberately **unauthenticated** — anyone who can reach `listen` can attach, s
 it on a trusted network, and note that afkd speaks plaintext either way (the password
 never protected the transport, only the attach). It warns on every load, and the
 daemon says so at startup. Only that exact bare spelling opts out: a quoted
-`password "none"` is a literal six-letter password, and so is an `@`-reference that
+`password "none"` is a literal four-letter password, and so is an `@`-reference that
 expands to `none`, so an interpolation can never open an endpoint by accident. This is
 a config manual, not an operations guide — for the transport, see ADR-0060.
 
@@ -1036,9 +1040,9 @@ finishes, or fails.
 
 | Key              | Type                     | Required | Default                |
 |------------------|--------------------------|----------|------------------------|
-| `board`          | board URL                | no       | empty                  |
-| `api_key`        | Trello API key           | no       | empty                  |
-| `token`          | Trello token             | no       | empty                  |
+| `board`          | board URL                | **yes**  | —                      |
+| `api_key`        | Trello API key           | **yes**  | —                      |
+| `token`          | Trello token             | **yes**  | —                      |
 | `base_url`       | API base                 | no       | the public Trello API  |
 | `pick_from`      | list name                | no       | empty                  |
 | `require_member` | `self` or a username     | no       | unset                  |
@@ -1051,6 +1055,12 @@ finishes, or fails.
 | `on_claim`       | `{ <actions> }`          | no       | none                   |
 | `on_done`        | `{ <actions> }`          | no       | none                   |
 | `on_fail`        | `{ <actions> }`          | no       | none                   |
+
+The board address and the two credentials are **required in the config**: they flow
+config → child environment with no process-environment fallback, so an omitted one
+would authenticate as the empty string rather than be picked up from the daemon's
+environment. They are checked last, after every other fault, and reported in the
+order `board`, `api_key`, `token`.
 
 The card-lifecycle actions legal inside `on_claim` / `on_done` / `on_fail`:
 
@@ -1070,8 +1080,9 @@ nested block, so `move_to "Done"` and `move_to "Done" { at bottom }` are both le
 
 **Run-fact interpolation — `@{run:…}`.** A `comment` string may name what the run
 just did (ADR-0064): `@{run:duration}`, `@{run:cost}`, `@{run:turns}`, and
-`@{run:name}` — the fire's own run directory under `.afkd/runs/<service>/`, so the
-comment can point at that run's `run.log` — are substituted at run end. Unlike every other reference these resolve at *run time*,
+`@{run:name}` — the name of the run directory this fire wrote under the runs tree's
+`<service>/` (see `runs_dir`, §4), so the comment can point at that run's `run.log`
+— are substituted at run end. Unlike every other reference these resolve at *run time*,
 not at load — so they are legal **only in a moment with a run behind them**
 (`on_done`, `on_fail`, and gitea's `on_needs_input`). A `@{run:…}` in `on_claim`,
 or an unknown key like `@{run:bogus}`, is a hard load error. `comment` and its
@@ -1141,9 +1152,10 @@ service board {
 
 Six triggers poll a git forge. Each claims one issue (or one pull/merge request) at
 a time and reflects progress back through assignee, labels, and state. They share
-`token`, `max_attempts` (default `1`), `poll_interval` (default `30s`), and the
-three `on_claim` / `on_done` / `on_fail` blocks — but **the three vendors do not
-share a key vocabulary**, and issue triggers differ from review triggers. Get these
+`token` (required in the config on every one of them, exactly as trello's is),
+`max_attempts` (default `1`), `poll_interval` (default `30s`), and the three
+`on_claim` / `on_done` / `on_fail` blocks — but **the three vendors do not share a
+key vocabulary**, and issue triggers differ from review triggers. Get these
 three axes right:
 
 **Which keys name the target:**
@@ -1647,6 +1659,55 @@ service nightly_codex {
 }
 ```
 
+### Skills
+
+`skills` inside a `worker` block names reusable agent capabilities,
+space-separated. Both worker kinds take it; afkd resolves each name before the fire
+and copies the resolved directory under the run's own scratch, which the interpreter
+already grants the agent, so a skill needs no grant of its own and a skill a run
+mutates dies with that run.
+
+**A name is a relative path**, looked up under three tiers in order — first hit wins:
+
+| # | Tier                              | Looked for                                |
+|---|-----------------------------------|-------------------------------------------|
+| 1 | the service's own project root    | `<work_dir>/.afkd/skills/<name>/SKILL.md` |
+| 2 | afkd's config directory (§2)      | `<config dir>/skills/<name>/SKILL.md`     |
+| 3 | the set compiled into the binary  | a bundled skill named exactly `<name>`    |
+
+The compiled-in set is the **lowest-precedence** root, consulted only once both
+physical roots have missed, so a project or user copy always **shadows** a bundled
+skill of the same name. afkd never creates, seeds or overwrites the
+`~/.config/afkd/skills` tier — it exists only once something puts content there, and
+`afkd unpack-skills` (the §2 command table) writes the whole bundled set into it on
+demand, to read or to override.
+
+**A namespaced name is a path, not a sub-skill.** `trello/commenting` does not name
+part of the `trello` skill; it resolves only if some root holds
+`<root>/trello/commenting/SKILL.md`. (Once resolved it is staged under the flattened
+segment `trello-commenting`, because a plugin discovers skills only as direct
+children — but that is internal, and the config spelling never changes.)
+
+**A name that resolves nowhere is dropped silently at run time.** Nothing is staged,
+and the agent runs without the helper — no fault, no fire-time diagnostic. The two
+checking commands see it first, and they disagree deliberately:
+
+- `afkd validate` **warns**. It never touches the filesystem (§2), so it can prove a
+  name *is* bundled but never that it is absent — the host that runs the config may
+  supply it from either physical root — and a name outside the bundled set earns a
+  nudge, not an error.
+- `afkd doctor` **fails**, exit `3`. Checking the config against *this* host is its
+  job, so it stats all three tiers and names each place it looked.
+
+So a skill you keep in your own config directory is warned about by `validate` and
+passed by `doctor`: that pair is the intended reading, not a contradiction.
+
+Because the grammar lifts `skills` out of the `worker` block into a typed field of
+the agent (above), a call-site `worker { skills … }` **replaces** the definition's
+list rather than merging into it — see the overrides below. The codex agent above
+shows the key in place, and the claude agent under those overrides shows the other
+worker kind carrying it.
+
 ### Prompts and call-site overrides
 
 An agent's prompt comes from the call site, not the definition. `run_agent NAME { … }`
@@ -1882,12 +1943,23 @@ scratch dir (§3).
 
 ## 12. Further reading
 
+afkd's official site, `https://afkd.sh`, is built from this checkout, so the checkout
+is the source of truth and its published copy is the address to use when a link has to
+be public. The site publishes some of what follows and not all of it, so each entry
+below says which: a **web** address is openable by anyone, and an entry with only a
+repo path needs the checkout — there is no public copy of it to fetch.
+
 - `docs/configuration.md` — the same vocabulary with more rationale and prose.
-- `examples/gallery/` — 28 focused configs, each isolating one feature, plus a
+  Web: `https://afkd.sh/docs/configuration`.
+- `docs/glossary.md` — the one canonical word per concept, and the pairs it is worth
+  not confusing. Web: `https://afkd.sh/docs/glossary`.
+- `examples/gallery/` — 29 focused configs, each isolating one feature, plus a
   `shared-agents.conf` fragment the include example splices and a `conf.d/` the
-  drop-in example expands.
+  drop-in example expands. Web: an index at `https://afkd.sh/docs/gallery` and one
+  page per config beneath it — e.g.
+  `https://afkd.sh/docs/gallery/01-trello-workflow` for the trello pipeline. The two
+  fragments have no page of their own and need the checkout.
 - `examples/afkd.conf`, `examples/agents.conf` — fuller reference configs.
+  **Needs the checkout**; neither is published.
 - `docs/adr/` — the design decisions behind every construct.
-- `https://afkd.sh` — afkd's official site: this same material, published. It is
-  built from this checkout, so the checkout is the source of truth and nothing here
-  needs fetching; use the address when a link has to be public.
+  **Needs the checkout.**
