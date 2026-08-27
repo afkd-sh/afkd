@@ -44,7 +44,7 @@ exactly one chokepoint, there is exactly one thing to audit.
 
 **The core names no model, no tool, no secret.** The `config`, `engine`, and
 `sandbox` crates know nothing about Claude, Trello, or any forge — the layering
-is spelled out in the workspace manifest ([`Cargo.toml:3-34`](Cargo.toml#L3)):
+is spelled out in the workspace manifest ([`Cargo.toml:3-36`](Cargo.toml#L3)):
 core → effects → backends → vendor triggers/workers → frontend.
 [Claude Code](https://docs.anthropic.com/en/docs/claude-code) and the forges are
 **pluggable providers behind a system boundary**, not assumptions baked into the
@@ -139,8 +139,9 @@ service fix_flaky {
 
 **Not a roadmap — every one of these fires now, each with a single-feature
 gallery config to copy from.** The [`examples/gallery/`](examples/gallery/) holds
-**28 focused, single-feature configs** (`01`–`28`), one per trigger and construct
-(`shared-agents.conf` is an include fragment, not a 28th):
+**29 focused, single-feature configs** (`01`–`29`), one per trigger and construct
+(`shared-agents.conf` is an include fragment and `conf.d/` holds lesson 28's two
+drop-ins — neither is a lesson):
 
 | Trigger        | Fires when…                                   | Copy from |
 |----------------|-----------------------------------------------|-----------|
@@ -162,11 +163,11 @@ file guards, and config reload — one lesson per file.
 
 ---
 
-## 🏗️ A layered workspace of 15 product crates
+## 🏗️ A layered workspace of 16 product crates
 
-**The dependency arrows only point one way.** Fifteen product crates, grouped
+**The dependency arrows only point one way.** Sixteen product crates, grouped
 core → effects → backends → vendor → frontend, anchored to the members list in
-[`Cargo.toml:3-34`](Cargo.toml#L3) (`xtask` is dev tooling, outside the product
+[`Cargo.toml:3-36`](Cargo.toml#L3) (`xtask` is dev tooling, outside the product
 DAG):
 
 ```mermaid
@@ -190,6 +191,7 @@ flowchart TD
     gitlab[gitlab]
     github[github]
     claude[claude]
+    codex[codex]
   end
   subgraph frontend["frontend — the shipped product"]
     tui[tui]
@@ -200,9 +202,8 @@ flowchart TD
   core --> effects --> backends --> vendor --> frontend
 ```
 
-Quality is enforced, not aspirational: **~170 test files across the workspace**
-(verified `grep -rl '#[test]'` = 170), and `tools/bcx` runs fmt-check, clippy,
-build, and test exactly as CI does.
+Quality is enforced, not aspirational: **190+ test files across the workspace**,
+and `tools/bcx` runs fmt-check, clippy, build, and test exactly as CI does.
 
 ---
 
@@ -321,8 +322,10 @@ In three sentences: afkd is a Cargo workspace, so clone it and
 - **[Glossary](docs/glossary.md)** — one canonical word per concept (service,
   trigger, fire, run, step, worker, claim, seam, daemon, client, …) and the
   deliberate overloads to not confuse them with.
-- **[`examples/gallery/`](examples/gallery/)** — 28 focused, single-feature
-  configs (`01`–`27`), one per trigger and construct, plus `shared-agents.conf`.
+- **[`examples/gallery/`](examples/gallery/)** — 29 focused, single-feature
+  configs (`01`–`29`), one per trigger and construct (`shared-agents.conf` is an
+  include fragment and `conf.d/` holds lesson 28's two drop-ins — neither is a
+  lesson).
 - **[`examples/afkd.conf`](examples/afkd.conf)** /
   **[`examples/agents.conf`](examples/agents.conf)** — fuller,
   separately-validated reference configs.

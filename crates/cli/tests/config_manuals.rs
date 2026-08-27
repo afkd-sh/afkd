@@ -88,6 +88,11 @@ const MANUALS: &[(&str, &str)] = &[
 /// `README.md`, which must point a human at the manual.
 const README: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../README.md"));
 
+/// The workspace manifest, whose `members` list is the only authority on what a product
+/// crate is. Included at compile time so a member added here rebuilds — and rechecks —
+/// the counted claims below.
+const CARGO_TOML: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Cargo.toml"));
+
 /// The CLI reference — the page that documents the command surface in full.
 const CLI_MD: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/cli.md"));
 
@@ -2019,6 +2024,345 @@ fn readme_names_the_official_site() {
     assert!(
         !LLMS_TXT.contains("afkd.ai"),
         "llms.txt must not name the afkd.ai domain"
+    );
+}
+
+// --- the counted claims, re-derived from the checkout -----------------------------
+
+/// The number words the README and the manual spell their counts with. Deliberately a
+/// finite table rather than a speller: two counts need two words, and walking off the end
+/// fails with what to write instead of inventing English.
+const NUMBER_WORDS: &[(usize, &str)] = &[
+    (12, "twelve"),
+    (13, "thirteen"),
+    (14, "fourteen"),
+    (15, "fifteen"),
+    (16, "sixteen"),
+    (17, "seventeen"),
+    (18, "eighteen"),
+    (19, "nineteen"),
+    (20, "twenty"),
+    (21, "twenty-one"),
+    (22, "twenty-two"),
+    (23, "twenty-three"),
+    (24, "twenty-four"),
+    (25, "twenty-five"),
+    (26, "twenty-six"),
+    (27, "twenty-seven"),
+    (28, "twenty-eight"),
+    (29, "twenty-nine"),
+    (30, "thirty"),
+    (31, "thirty-one"),
+    (32, "thirty-two"),
+    (33, "thirty-three"),
+    (34, "thirty-four"),
+    (35, "thirty-five"),
+    (36, "thirty-six"),
+    (37, "thirty-seven"),
+    (38, "thirty-eight"),
+    (39, "thirty-nine"),
+    (40, "forty"),
+];
+
+/// `n` spelled the way the prose spells it, lowercase.
+fn number_word(n: usize) -> &'static str {
+    NUMBER_WORDS
+        .iter()
+        .find(|(k, _)| *k == n)
+        .map(|(_, word)| *word)
+        .unwrap_or_else(|| panic!("no word for {n} in NUMBER_WORDS — extend the table"))
+}
+
+/// `word` with a capital first letter, for a claim that opens a sentence.
+fn capitalized(word: &str) -> String {
+    let mut chars = word.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}
+
+/// The gallery lessons: `NN-*.conf` entries **directly** under `examples/gallery/`.
+/// `shared-agents.conf` fails the digit test.
+fn gallery_lessons() -> usize {
+    let dir = PathBuf::from(REPO_ROOT).join("examples/gallery");
+    std::fs::read_dir(&dir)
+        .unwrap_or_else(|e| panic!("cannot read {}: {e}", dir.display()))
+        .map(|entry| entry.expect("dir entry"))
+        .filter(|entry| entry.path().is_file())
+        .filter(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let bytes = name.as_bytes();
+            name.ends_with(".conf")
+                && bytes.len() > 3
+                && bytes[0].is_ascii_digit()
+                && bytes[1].is_ascii_digit()
+                && bytes[2] == b'-'
+        })
+        .count()
+}
+
+/// The product crates, plus the 1-based lines the `members` list opens and closes on — the
+/// range the README cites, derived rather than retyped. `crates/xtask` is dev tooling,
+/// outside the product DAG, so it is not a product crate.
+fn product_crates() -> (Vec<String>, usize, usize) {
+    let (mut first, mut last) = (0, 0);
+    let mut names = Vec::new();
+    for (idx, line) in CARGO_TOML.lines().enumerate() {
+        if line.trim() == "members = [" {
+            first = idx + 1;
+            continue;
+        }
+        if first == 0 {
+            continue;
+        }
+        if line.trim() == "]" {
+            last = idx + 1;
+            break;
+        }
+        // The name is the first double-quoted span, so the trailing `# …` note is ignored.
+        let Some(member) = line.split('"').nth(1) else {
+            continue;
+        };
+        let Some(name) = member.strip_prefix("crates/") else {
+            continue;
+        };
+        if name != "xtask" {
+            names.push(name.to_string());
+        }
+    }
+    assert!(
+        first > 0 && last > first,
+        "Cargo.toml has no `members = [ … ]` list to count product crates from"
+    );
+    (names, first, last)
+}
+
+/// Every file under `dir` whose text carries `#[test]`, recursively — the walk the README's
+/// test-file claim is a floor for. It gets its own walker rather than reusing
+/// [`sweepable_files`]: that one skips [`SWEEP_EXEMPT`], which carves out *this* file, and
+/// this file carries tests, so it would undercount by one and drift with the exempt list.
+fn test_files(dir: &std::path::Path) -> usize {
+    let entries = std::fs::read_dir(dir)
+        .unwrap_or_else(|e| panic!("cannot read {}: {e}", dir.display()))
+        .map(|entry| entry.expect("dir entry").path());
+    let mut count = 0;
+    for path in entries {
+        if path.is_symlink() {
+            continue;
+        }
+        if path.is_dir() {
+            count += test_files(&path);
+        } else if std::fs::read_to_string(&path).is_ok_and(|text| text.contains("#[test]")) {
+            count += 1;
+        }
+    }
+    count
+}
+
+#[test]
+fn the_readme_and_the_manual_count_the_gallery_lessons_the_checkout_holds() {
+    let n = gallery_lessons();
+    let word = number_word(n);
+    let lines: Vec<&str> = README.lines().collect();
+
+    // Two bands say this, and they have to say the same thing: the trigger table's lede and
+    // the `## Where next` bullet. A count, not a floor — a band dropped or a third added is
+    // drift, not a pass.
+    let bands: Vec<usize> = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| line.contains("focused, single-feature"))
+        .map(|(idx, _)| idx)
+        .collect();
+    assert_eq!(
+        bands.len(),
+        2,
+        "README.md counts the gallery in two bands — the trigger table's lede and the \
+         `## Where next` bullet — but {} line(s) say \"focused, single-feature\"",
+        bands.len()
+    );
+
+    for at in bands {
+        // The clause wraps over at most four lines in either band.
+        let band = lines[at..(at + 4).min(lines.len())].join(" ");
+        assert!(
+            band.contains(&format!("{n} focused, single-feature")),
+            "README.md:{} claims a gallery size the checkout does not hold — \
+             `examples/gallery/` holds {n} `NN-*.conf` lessons, and the band reads {:?}",
+            at + 1,
+            lines[at]
+        );
+        let range = format!("`01`–`{n:02}`");
+        assert!(
+            band.contains(&range),
+            "README.md:{} must spell the lesson range {range} — the checkout's last lesson \
+             is {n:02}",
+            at + 1
+        );
+        for fragment in ["shared-agents.conf", "conf.d/"] {
+            assert!(
+                band.contains(fragment),
+                "README.md:{} must name `{fragment}` for what it is: it sits in \
+                 `examples/gallery/` beside the {n} lessons without being one, and a reader \
+                 who counts the directory finds it",
+                at + 1
+            );
+        }
+    }
+
+    // The manuals are the count's other two surfaces — `docs/configuration.md` spells the
+    // number out, `llms.txt` writes the digits — and each says it on exactly one line.
+    for (label, doc, claim) in [
+        (
+            "docs/configuration.md",
+            CONFIGURATION_MD,
+            format!("{word} focused,"),
+        ),
+        ("llms.txt", LLMS_TXT, format!("{n} focused")),
+    ] {
+        let counted: Vec<&str> = doc
+            .lines()
+            .filter(|line| line.contains("focused"))
+            .collect();
+        assert_eq!(
+            counted.len(),
+            1,
+            "{label} must count the gallery on exactly one line, found {}",
+            counted.len()
+        );
+        assert!(
+            counted[0].contains(&claim),
+            "{label}'s gallery bullet reads {:?}; `examples/gallery/` holds {n} lessons, so \
+             it must say \"{claim}\"",
+            counted[0].trim()
+        );
+    }
+}
+
+#[test]
+fn the_readme_counts_the_product_crates_the_workspace_members_list_holds() {
+    let (members, first, last) = product_crates();
+    let n = members.len();
+    let word = number_word(n);
+
+    let claims: Vec<&str> = README
+        .lines()
+        .filter(|line| line.contains("product crates"))
+        .collect();
+    assert_eq!(
+        claims.len(),
+        2,
+        "README.md claims the crate count twice — the `## 🏗️` heading and the paragraph \
+         under it — but {} line(s) say \"product crates\"",
+        claims.len()
+    );
+    let heading = claims
+        .iter()
+        .find(|line| line.starts_with("## "))
+        .expect("README.md must claim the crate count in a `## ` heading");
+    assert!(
+        heading.contains(&format!("{n} product crates")),
+        "README.md's heading reads {heading:?}; Cargo.toml's members list (lines \
+         {first}-{last}, minus `xtask`) holds {n} product crates"
+    );
+    let prose = claims
+        .iter()
+        .find(|line| !line.starts_with("## "))
+        .expect("README.md must claim the crate count in prose too");
+    assert!(
+        prose.contains(&format!("{} product crates", capitalized(word))),
+        "README.md's prose reads {prose:?}; Cargo.toml's members list (lines {first}-{last}, \
+         minus `xtask`) holds {n} product crates, so it must open \"{} product crates\"",
+        capitalized(word)
+    );
+
+    // Every citation of the members list, label and link target both, derived from the
+    // manifest — the README cites it twice, from two sections, and they cannot disagree.
+    let citation = format!("`Cargo.toml:{first}-{last}`");
+    let cited: Vec<&str> = README
+        .lines()
+        .filter(|line| line.contains("`Cargo.toml:"))
+        .collect();
+    assert!(
+        !cited.is_empty(),
+        "README.md must cite the members list as {citation} — that is where `members = [` \
+         opens and `]` closes in Cargo.toml"
+    );
+    for line in cited {
+        assert!(
+            line.contains(&citation),
+            "README.md cites the members list as {:?}, but `members = [` opens at line \
+             {first} and `]` closes at line {last} — every citation must read {citation}",
+            line.trim()
+        );
+        assert!(
+            line.contains(&format!("(Cargo.toml#L{first})")),
+            "README.md's members-list link must target Cargo.toml#L{first}, the \
+             `members = [` line; the citation reads {:?}",
+            line.trim()
+        );
+    }
+
+    // And the picture draws every one of them: this is what catches a crate added to the
+    // workspace and never wired into the graph.
+    let mut fences = README.split("```mermaid").skip(1);
+    let fence = fences
+        .next()
+        .expect("README.md must draw the workspace as a ```mermaid graph");
+    assert!(
+        fences.next().is_none(),
+        "README.md must hold exactly one ```mermaid fence — the workspace graph"
+    );
+    let graph = fence.split("\n```").next().unwrap_or_default();
+    for name in &members {
+        assert!(
+            graph.contains(&format!("[{name}]")),
+            "README.md's workspace graph draws no `[{name}]` node, but Cargo.toml's members \
+             list holds `crates/{name}` — all {n} product crates belong in the picture"
+        );
+    }
+}
+
+#[test]
+fn the_readme_test_file_claim_is_a_floor_the_checkout_beats() {
+    /// How far the checkout may run ahead of the claimed floor before the floor is stale.
+    const SLACK: usize = 25;
+    const CLAIM: &str = "+ test files across the workspace";
+
+    let actual = test_files(&PathBuf::from(REPO_ROOT).join("crates"));
+    let claims: Vec<&str> = README.lines().filter(|line| line.contains(CLAIM)).collect();
+    assert_eq!(
+        claims.len(),
+        1,
+        "README.md must claim the test-file floor on exactly one line (`NNN{CLAIM}`), found {}",
+        claims.len()
+    );
+    let claim = claims[0];
+    let at = claim.find(CLAIM).expect("the needle just matched");
+    let head = &claim[..at];
+    let digits = &head[head.trim_end_matches(|c: char| c.is_ascii_digit()).len()..];
+    let claimed: usize = digits.parse().unwrap_or_else(|_| {
+        panic!("README.md's test-file claim {claim:?} has no number before \"{CLAIM}\"")
+    });
+
+    assert!(
+        claimed <= actual,
+        "README.md claims {claimed}+ test files across the workspace, but `crates/` holds \
+         {actual} — the claim has overtaken the checkout"
+    );
+    assert!(
+        actual - claimed < SLACK,
+        "README.md's floor of {claimed}+ test files has fallen {} behind the {actual} \
+         `crates/` holds — raise it to {}+",
+        actual - claimed,
+        actual / 10 * 10
+    );
+    assert!(
+        !README.contains("grep -rl"),
+        "README.md must not print a hand-run count command beside the claim — a receipt \
+         nobody re-runs is what rotted the old number; this test is the receipt, and it \
+         derives {actual} from the checkout"
     );
 }
 
