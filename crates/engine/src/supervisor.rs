@@ -3585,16 +3585,11 @@ mod tests {
         assert!(!groups.killed());
         // Double-emit guard: the ordinary Running stop settles via `finish_stop` EXACTLY
         // once — the two new `NoOp`-arm settles must not leak onto the `Running` path.
+        let seen = events.lock().unwrap().clone();
         assert_eq!(
-            events
-                .lock()
-                .unwrap()
-                .iter()
-                .filter(|e| *e == "paused:svc:true")
-                .count(),
+            seen.iter().filter(|e| *e == "paused:svc:true").count(),
             1,
-            "a Running Stop must settle exactly once; saw {:?}",
-            *events.lock().unwrap(),
+            "a Running Stop must settle exactly once; saw {seen:?}",
         );
     }
 
@@ -4522,8 +4517,56 @@ mod tests {
         }
     }
 
-    /// Block until the boolean flag behind a `(Mutex<bool>, Condvar)` pair is set.
-    fn wait_flag(pair: &(Mutex<bool>, std::sync::Condvar)) {
+    /// The deadline a fixture handshake must be signalled within — the
+    /// [`RUN_DEADLINE`] sibling for the `(Mutex<bool>, Condvar)` pairs. A flag still
+    /// unset by now is a missed rendezvous, not a slow test.
+    const FLAG_DEADLINE: std::time::Duration = std::time::Duration::from_secs(5);
+
+    /// Block until the boolean flag behind a `(Mutex<bool>, Condvar)` pair is set, within
+    /// [`FLAG_DEADLINE`]. `what` names the handshake so a rendezvous the fixture never
+    /// reaches fails loudly *with what it was waiting on*, instead of parking the test
+    /// thread forever — the unbounded park that turned a racing control into a nightly
+    /// soak wedge (`timeout 120s`, exit 124) rather than a named red.
+    #[track_caller]
+    fn wait_flag(pair: &(Mutex<bool>, std::sync::Condvar), what: &str) {
+        wait_flag_within(pair, what, FLAG_DEADLINE);
+    }
+
+    /// [`wait_flag`] with an explicit deadline — the seam the deadline's own test drives
+    /// without waiting out the full [`FLAG_DEADLINE`].
+    #[track_caller]
+    fn wait_flag_within(
+        pair: &(Mutex<bool>, std::sync::Condvar),
+        what: &str,
+        deadline: std::time::Duration,
+    ) {
+        let (lock, cv) = pair;
+        let expiry = std::time::Instant::now() + deadline;
+        let mut set = lock.lock().unwrap_or_else(|p| p.into_inner());
+        while !*set {
+            assert!(
+                std::time::Instant::now() < expiry,
+                "the {what:?} handshake was never signalled within {deadline:?}",
+            );
+            set = cv
+                .wait_timeout(set, std::time::Duration::from_millis(50))
+                .unwrap_or_else(|p| p.into_inner())
+                .0;
+        }
+    }
+
+    /// Block until the fixture opens this gate. Deliberately **unbounded**, unlike
+    /// [`wait_flag`]: this one runs on the *service* thread, where the test releases the
+    /// gate once its phase is done — and one fixture
+    /// ([`force_quit_reachable_while_a_control_stop_join_is_pending`]) never releases it
+    /// at all, by design. A deadline here would buy nothing and cost three things: a
+    /// spawned thread's panic is not a libtest failure, the never-released fixture would
+    /// print a bogus expiry on every run of the suite, and unwinding out of
+    /// [`OverlapGuardRunner::run_once`] would skip the `active` decrement its closing
+    /// assertion reads. A gate that should have opened and did not keeps
+    /// `supervisor.run()` from returning, which the test thread's
+    /// `join_within(run, RUN_DEADLINE)` already fails on, loudly.
+    fn wait_gate(pair: &(Mutex<bool>, std::sync::Condvar)) {
         let (lock, cv) = pair;
         let mut set = lock.lock().unwrap_or_else(|p| p.into_inner());
         while !*set {
@@ -4547,7 +4590,7 @@ mod tests {
             // drain cooperatively).
             *self.loop_stop.lock().unwrap_or_else(|p| p.into_inner()) = Some(base.stop.clone());
             set_flag(&self.entered);
-            wait_flag(&self.gate);
+            wait_gate(&self.gate);
             Signal::Proceed
         }
 
@@ -4574,6 +4617,60 @@ mod tests {
             }
         }
         true
+    }
+
+    #[test]
+    fn a_never_signalled_handshake_fails_loudly_instead_of_parking() {
+        // The [`join_within`] watchdog's sibling, for the handshake pairs: a rendezvous
+        // the fixture never reaches must become a fast, named panic rather than the
+        // unbounded park that wedged the nightly soak (libtest's 60s notice, no
+        // assertion, then the outer `timeout` at 120s). A SHORT deadline keeps this quick.
+        //
+        // The three shapes every call site relies on: already set, set mid-wait (the
+        // `notify_all` wake, which the deadline's poll loop must not swallow), never set.
+        let ready = (Mutex::new(false), std::sync::Condvar::new());
+        set_flag(&ready);
+        wait_flag(&ready, "entered");
+
+        let late = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+        let signaller = Arc::clone(&late);
+        let hand = thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            set_flag(&signaller);
+        });
+        let waited = std::time::Instant::now();
+        wait_flag(&late, "entered_a");
+        assert!(
+            waited.elapsed() < FLAG_DEADLINE,
+            "a handshake signalled mid-wait returns on the wake, not on the deadline",
+        );
+        hand.join().unwrap();
+
+        // Never signalled: the deadline fires. (The caught panic prints its message to
+        // stderr — that is the loud failure, not a test failure.)
+        let never = (Mutex::new(false), std::sync::Condvar::new());
+        let short = std::time::Duration::from_millis(200);
+        let parked = std::time::Instant::now();
+        let watched = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            wait_flag_within(&never, "draining", short)
+        }));
+        let payload = watched.expect_err("a never-signalled handshake must panic, not park");
+        assert!(
+            parked.elapsed() < FLAG_DEADLINE,
+            "the panic lands at the deadline it was given, not at some later one",
+        );
+        // A formatted `assert!` message is a `String`; a bare literal is a `&'static str`.
+        // Read both, so a label that silently stopped being interpolated reports the
+        // message it actually got rather than an empty one.
+        let msg = payload
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| payload.downcast_ref::<&'static str>().copied())
+            .unwrap_or("<non-string panic payload>");
+        assert!(
+            msg.contains("\"draining\"") && msg.contains("200ms"),
+            "the panic names the handshake it waited on and its deadline, got {msg:?}",
+        );
     }
 
     #[test]
@@ -4635,7 +4732,7 @@ mod tests {
 
         // Wait until a fire is actually in flight (and stuck on the gate). By the time
         // `entered` is set the fire has already published this loop's stop token.
-        wait_flag(&entered);
+        wait_flag(&entered, "entered");
         let stop = loop_stop
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -4725,7 +4822,7 @@ mod tests {
         });
 
         // A fire is in flight and stuck on the gate; read this loop's stop token.
-        wait_flag(&entered);
+        wait_flag(&entered, "entered");
         let stop = loop_stop
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -4853,7 +4950,7 @@ mod tests {
 
         // A's fire is in flight and stuck on the gate; Stop A so it is provably
         // `Stopping` (join pending) while B is still `Running`.
-        wait_flag(&entered_a);
+        wait_flag(&entered_a, "entered_a");
         let stop_a = loop_stop_a
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -5025,7 +5122,7 @@ mod tests {
 
         // A's fire is in flight and stuck on the gate; Stop A so it is provably `Stopping`
         // (join pending) BEFORE the drain runs — its `Stopping` arm must not emit.
-        wait_flag(&entered_a);
+        wait_flag(&entered_a, "entered_a");
         let stop_a = loop_stop_a
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -5119,22 +5216,17 @@ mod tests {
             thread::spawn(move || supervisor.run(sig_for_run, groups_for_run.as_ref(), &|_| {}));
 
         // A fire is in flight and stuck on the gate.
-        wait_flag(&entered);
+        wait_flag(&entered, "entered");
         sender.send(ServiceControl::Stop("svc".into()));
 
         // The emit lands at the token flip — the gate is still closed, so the join has NOT
         // completed. Observing `stopping:svc` here proves the announcement precedes the join.
         wait_for(&events, "stopping:svc");
+        let seen = events.lock().unwrap().clone();
         assert_eq!(
-            events
-                .lock()
-                .unwrap()
-                .iter()
-                .filter(|e| *e == "stopping:svc")
-                .count(),
+            seen.iter().filter(|e| *e == "stopping:svc").count(),
             1,
-            "the control-Stop on a Running service must announce exactly once; saw {:?}",
-            *events.lock().unwrap(),
+            "the control-Stop on a Running service must announce exactly once; saw {seen:?}",
         );
         assert!(
             !events
@@ -5156,16 +5248,11 @@ mod tests {
         assert_eq!(outcome, Shutdown::Graceful);
         assert!(!groups.killed());
         // The drain found the service already `Stopped` — no second `stopping:svc`.
+        let seen = events.lock().unwrap().clone();
         assert_eq!(
-            events
-                .lock()
-                .unwrap()
-                .iter()
-                .filter(|e| *e == "stopping:svc")
-                .count(),
+            seen.iter().filter(|e| *e == "stopping:svc").count(),
             1,
-            "still exactly one stopping across the whole run; saw {:?}",
-            *events.lock().unwrap(),
+            "still exactly one stopping across the whole run; saw {seen:?}",
         );
     }
 
@@ -5212,7 +5299,7 @@ mod tests {
             thread::spawn(move || supervisor.run(sig_for_run, groups_for_run.as_ref(), &|_| {}));
 
         // A fire is in flight and stuck on the gate.
-        wait_flag(&entered);
+        wait_flag(&entered, "entered");
         // First Stop flips the token (`Running → Stopping`) and announces; second Stop
         // arrives while still draining and must be silent.
         sender.send(ServiceControl::Stop("svc".into()));
@@ -5227,16 +5314,11 @@ mod tests {
         assert_eq!(outcome, Shutdown::Graceful);
         assert!(!groups.killed());
         // Exactly one announcement — the second Stop while `Stopping` re-announced nothing.
+        let seen = events.lock().unwrap().clone();
         assert_eq!(
-            events
-                .lock()
-                .unwrap()
-                .iter()
-                .filter(|e| *e == "stopping:svc")
-                .count(),
+            seen.iter().filter(|e| *e == "stopping:svc").count(),
             1,
-            "a second Stop while draining must not re-announce; saw {:?}",
-            *events.lock().unwrap(),
+            "a second Stop while draining must not re-announce; saw {seen:?}",
         );
     }
 
@@ -5285,7 +5367,7 @@ mod tests {
 
         // A fire is in flight and stuck on the gate; Restart flips the token and off-loads
         // the join → state is `Restarting`, and its `Running` arm announces nothing.
-        wait_flag(&entered);
+        wait_flag(&entered, "entered");
         let stop = loop_stop
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -5296,31 +5378,21 @@ mod tests {
             await_stop_flip(&stop),
             "the Restart must be dispatched (token flipped) before the Stop is sent",
         );
+        let seen = events.lock().unwrap().clone();
         assert_eq!(
-            events
-                .lock()
-                .unwrap()
-                .iter()
-                .filter(|e| *e == "stopping:svc")
-                .count(),
+            seen.iter().filter(|e| *e == "stopping:svc").count(),
             0,
-            "the Restart Running arm must not announce; saw {:?}",
-            *events.lock().unwrap(),
+            "the Restart Running arm must not announce; saw {seen:?}",
         );
 
         // Stop now finds `Restarting` → downgrades to `Stopping` and announces once.
         sender.send(ServiceControl::Stop("svc".into()));
         wait_for(&events, "stopping:svc");
+        let seen = events.lock().unwrap().clone();
         assert_eq!(
-            events
-                .lock()
-                .unwrap()
-                .iter()
-                .filter(|e| *e == "stopping:svc")
-                .count(),
+            seen.iter().filter(|e| *e == "stopping:svc").count(),
             1,
-            "the Stop that downgrades a Restarting service announces exactly once; saw {:?}",
-            *events.lock().unwrap(),
+            "the Stop that downgrades a Restarting service announces exactly once; saw {seen:?}",
         );
 
         // Release the gate: the fire returns, the thread joins, and the surviving `Stopping`
@@ -5375,7 +5447,7 @@ mod tests {
             thread::spawn(move || supervisor.run(sig_for_run, groups_for_run.as_ref(), &|_| {}));
 
         // A fire is in flight and stuck on the gate.
-        wait_flag(&entered);
+        wait_flag(&entered, "entered");
         sender.send(ServiceControl::Stop("svc".into()));
 
         // The join is pending (the fire still holds on the gate): paused:true must NOT
@@ -5551,11 +5623,19 @@ mod tests {
             thread::spawn(move || supervisor.run(sig_for_run, groups_for_run.as_ref(), &|_| {}));
 
         // A fire is in flight and stuck on the gate.
-        wait_flag(&entered);
+        wait_flag(&entered, "entered");
         // First Stop: flips the token, off-loads the join (which blocks on the gated
         // fire) → state is `Stopping`. Second Stop arrives while still draining.
         sender.send(ServiceControl::Stop("svc".into()));
         sender.send(ServiceControl::Stop("svc".into()));
+        // Both Stops are only *sent*; barrier until they are **dispatched**. The gate is
+        // still closed, so no settle can have happened yet — which pins the second Stop
+        // onto a `Stopping` entry, the precise claim this test's name makes. Without the
+        // barrier the settle can overtake the forwarder, the second Stop lands on
+        // `Stopped`, and that arm deliberately re-emits `service_paused(true)` for the
+        // front-end badge fold — a second `paused:svc:true`, and a red for the wrong
+        // reason.
+        dispatched(&sender);
 
         // Release the gate so the fire returns, the drive sees the flipped stop and
         // returns, cleanup runs, the thread joins, and paused:true is emitted.
@@ -5563,21 +5643,18 @@ mod tests {
         wait_for(&events, "paused:svc:true");
 
         signals.release();
-        let outcome = run.join().unwrap();
+        let outcome = join_within(run, RUN_DEADLINE);
         assert_eq!(outcome, Shutdown::Graceful);
         assert!(!groups.killed());
         // Exactly one pause — the second Stop while Stopping changed nothing (no
-        // second joiner, no double cleanup transition).
+        // second joiner, no double cleanup transition). Snapshot first: an `assert_eq!`
+        // holds its scrutinee's guard into the failure arm, so locking again for the
+        // message would self-deadlock instead of failing.
+        let seen = events.lock().unwrap().clone();
         assert_eq!(
-            events
-                .lock()
-                .unwrap()
-                .iter()
-                .filter(|e| *e == "paused:svc:true")
-                .count(),
+            seen.iter().filter(|e| *e == "paused:svc:true").count(),
             1,
-            "a second Stop while draining must not re-pause; saw {:?}",
-            *events.lock().unwrap(),
+            "a second Stop while draining must not re-pause; saw {seen:?}",
         );
     }
 
@@ -5711,7 +5788,7 @@ mod tests {
             *self.loop_stop.lock().unwrap_or_else(|p| p.into_inner()) = Some(base.stop.clone());
             self.bump();
             set_flag(&self.entered);
-            wait_flag(&self.gate);
+            wait_gate(&self.gate);
             self.active.fetch_sub(1, SeqCst);
             Signal::Proceed
         }
@@ -5778,7 +5855,7 @@ mod tests {
         // relaxed guard would re-arm here (emitting both) with the next arm's init
         // overlapping the prior arm's still-gated fire — caught by this assertion and, on
         // the window, by `overlapped`.
-        wait_flag(&entered);
+        wait_flag(&entered, "entered");
         sender.send(ServiceControl::Stop("svc".into()));
         let stop = loop_stop
             .lock()
@@ -5789,24 +5866,39 @@ mod tests {
             await_stop_flip(&stop),
             "the control-Stop must be dispatched (token flipped) before the racing Start",
         );
-        sender.send(ServiceControl::Start {
-            name: "svc".into(),
-            recipe: None,
-        });
+        // Await the racing Start's *dispatch*, don't just send it: a merely-sent Start can
+        // be overtaken by the arm's settle once the gate opens, in which case it lands on a
+        // genuinely `Stopped` entry and correctly re-arms — emitting the `paused:svc:false`
+        // asserted absent below, for a reason that is not the guard under test. Awaiting it
+        // is also the guard's own direct assertion, stronger than the reporter-side half.
+        //
+        // NOT the service's `stop` (flipped by the Stop above): `AckWaiter::pair` makes the
+        // wake a child of this token, and a child of a stopped parent is born stopped, so
+        // `wait` would return `Interrupted` before the dispatch and barrier nothing.
+        let racing = StopToken::new();
+        assert_eq!(
+            awaited(
+                &sender,
+                ServiceControl::Start {
+                    name: "svc".into(),
+                    recipe: None,
+                },
+                &racing,
+            ),
+            LifecycleOutcome::NoOp,
+            "a Start racing the unfinished arm (still Stopping) must be rejected",
+        );
         // Release the fire so arm 1 drains into cleanup, joins, and settles `Stopped`.
         set_flag(&gate);
         wait_for(&events, "paused:svc:true");
+        // Snapshot first: an `assert_eq!` holds its scrutinee's guard into the failure arm,
+        // so locking again for the message would self-deadlock instead of failing.
+        let seen = events.lock().unwrap().clone();
         assert_eq!(
-            events
-                .lock()
-                .unwrap()
-                .iter()
-                .filter(|e| *e == "paused:svc:false")
-                .count(),
+            seen.iter().filter(|e| *e == "paused:svc:false").count(),
             0,
             "a Start racing the unfinished arm (still Stopping) must be rejected - no re-arm; \
-             saw {:?}",
-            *events.lock().unwrap(),
+             saw {seen:?}",
         );
         assert!(
             !overlapped.load(SeqCst),
@@ -5835,7 +5927,7 @@ mod tests {
         // End the run (the service is `Stopped`, so the drain is vacuous), then read the
         // detector: the run returns only once every service thread has joined.
         signals.release();
-        let outcome = run.join().unwrap();
+        let outcome = join_within(run, RUN_DEADLINE);
         assert_eq!(outcome, Shutdown::Graceful);
         assert!(!groups.killed());
         assert!(
@@ -6012,7 +6104,7 @@ mod tests {
             thread::spawn(move || supervisor.run(sig_for_run, groups_for_run.as_ref(), &|_| {}));
 
         // A fire is in flight and stuck on the gate.
-        wait_flag(&entered);
+        wait_flag(&entered, "entered");
         sender.send(ServiceControl::Restart { name: "svc".into() });
 
         // The join is pending: nothing may re-arm yet. The FIFO barrier proves the
@@ -6103,7 +6195,7 @@ mod tests {
         let run =
             thread::spawn(move || supervisor.run(sig_for_run, groups_for_run.as_ref(), &|_| {}));
 
-        wait_flag(&entered);
+        wait_flag(&entered, "entered");
         sender.send(ServiceControl::Stop("svc".into()));
         sender.send(ServiceControl::Restart { name: "svc".into() });
         // Both landed while the gate holds the join open — so the `Restart` genuinely met
@@ -6604,7 +6696,7 @@ mod tests {
             );
             // Not a sleep: the fire itself signals this the moment it is in flight, so
             // every control dispatched below provably lands mid-run.
-            wait_flag(&entered);
+            wait_flag(&entered, "entered");
             Self {
                 services,
                 gate,
@@ -7889,7 +7981,7 @@ mod tests {
             thread::spawn(move || supervisor.run(sig_for_run, groups_for_run.as_ref(), &|_| {}));
 
         // A fire is in flight and stuck on the gate; it has published this loop's stop token.
-        wait_flag(&entered);
+        wait_flag(&entered, "entered");
         let stop = loop_stop
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -8095,7 +8187,7 @@ mod tests {
         let run =
             thread::spawn(move || supervisor.run(sig_for_run, groups_for_run.as_ref(), &|_| {}));
 
-        wait_flag(&entered);
+        wait_flag(&entered, "entered");
         sender.send(ServiceControl::Restart { name: "svc".into() });
         sender.send(ServiceControl::Stop("svc".into()));
         // Both landed while the gate holds the join open: the `Stop` genuinely met a
@@ -8156,7 +8248,7 @@ mod tests {
 
         // A fire is in flight; restart it, and wait for the dispatch to flip this loop's
         // stop — the deterministic "the service is now `Restarting`" witness.
-        wait_flag(&entered);
+        wait_flag(&entered, "entered");
         let loop_stop = published.lock().unwrap().clone().unwrap();
         sender.send(ServiceControl::Restart { name: "svc".into() });
         assert!(
@@ -8166,7 +8258,7 @@ mod tests {
 
         // Interrupt: Phase 1 exits, the prelude downgrades `Restarting → Stopping`.
         signals.release();
-        wait_flag(&draining);
+        wait_flag(&draining, "draining");
 
         // Only now release the fire, so the joiner's Event::Stopped meets the downgrade.
         set_flag(&gate);
@@ -8481,6 +8573,39 @@ mod tests {
         settle(pending(sender, command, stop), stop)
     }
 
+    /// Block until every control sent before this call has been **dispatched**: enqueue one
+    /// more control the dispatch resolves on sight — a `Fire` at a name no service carries,
+    /// whose `_ => NoOp` leg touches no state and emits nothing — and wait for its ack. The
+    /// ack is resolved *inside* `dispatch_control` and the channel is FIFO onto the one
+    /// select loop, so a resolved ack proves the whole queue ahead of it has already run
+    /// through the dispatch. Bounded by [`ACK_DEADLINE`], so a lost barrier fails rather
+    /// than hangs.
+    ///
+    /// The ack-seam sibling of [`barrier`], which proves the same FIFO fact by stopping an
+    /// idle `probe` service and waiting for its settle in the reporter log. This one is for
+    /// the single-service fixtures: it needs no extra service in the table (no extra
+    /// thread, no extra drain), it emits nothing into the very event log those tests count,
+    /// and it rides the dispatch itself rather than a settle that happens after it.
+    ///
+    /// The token is minted fresh, not borrowed from the caller: [`AckWaiter::pair`] makes
+    /// the wake a **child** of the token it is given, and a child of an already-flipped
+    /// parent is born flipped — `wait` would return `Interrupted` at once and barrier
+    /// nothing.
+    fn dispatched(sender: &ControlSender) {
+        let stop = StopToken::new();
+        assert_eq!(
+            awaited(
+                sender,
+                ServiceControl::Fire {
+                    name: "barrier".into(),
+                },
+                &stop,
+            ),
+            LifecycleOutcome::NoOp,
+            "the barrier control must resolve as an untouched no-op",
+        );
+    }
+
     /// Spawn a supervisor over `services` with a control channel and the private
     /// [`StoppingRecorder`], returning the sender, its event log, the interrupt gate, and
     /// the run handle.
@@ -8615,16 +8740,11 @@ mod tests {
         // FIFO barrier: `probe` settling proves the `Start` was dispatched, so the
         // absent second arm below is a decision, not a race.
         barrier(&sender, &events);
+        let seen = events.lock().unwrap().clone();
         assert_eq!(
-            events
-                .lock()
-                .unwrap()
-                .iter()
-                .filter(|e| *e == "armed:pool_1")
-                .count(),
+            seen.iter().filter(|e| *e == "armed:pool_1").count(),
             1,
-            "the removed service must never arm again, saw {:?}",
-            *events.lock().unwrap()
+            "the removed service must never arm again, saw {seen:?}",
         );
         assert_eq!(
             log.lock().unwrap().iter().filter(|t| *t == "init").count(),
@@ -8739,7 +8859,7 @@ mod tests {
         let gate = runner.gate();
         let (sender, events, signals, run) =
             spawn_run(vec![gated_service("svc", runner), probe_service()]);
-        wait_flag(&entered);
+        wait_flag(&entered, "entered");
 
         let restart = pending(
             &sender,
@@ -8778,7 +8898,7 @@ mod tests {
         let gate = runner.gate();
         let (sender, events, signals, run) =
             spawn_run(vec![gated_service("svc", runner), probe_service()]);
-        wait_flag(&entered);
+        wait_flag(&entered, "entered");
 
         let first = pending(&sender, ServiceControl::Stop("svc".into()), &stop);
         let second = pending(&sender, ServiceControl::Stop("svc".into()), &stop);
@@ -8807,7 +8927,7 @@ mod tests {
         let entered = runner.entered_signal();
         let gate = runner.gate();
         let (sender, events, signals, run) = spawn_run(vec![gated_service("svc", runner)]);
-        wait_flag(&entered);
+        wait_flag(&entered, "entered");
 
         // Enter the drain — the gated fire keeps it from completing — then send a control
         // the drain will ignore.
@@ -8838,7 +8958,7 @@ mod tests {
         let gate = runner.gate();
         let (sender, events, signals, run) =
             spawn_run(vec![gated_service("svc", runner), probe_service()]);
-        wait_flag(&entered);
+        wait_flag(&entered, "entered");
 
         let restart = pending(
             &sender,
@@ -9162,7 +9282,7 @@ mod tests {
             thread::spawn(move || supervisor.run(sig_for_run, groups_for_run.as_ref(), &|_| {}));
 
         // Wait until the fire is actually in flight, then stop it with a `wait true` waiter.
-        wait_flag(&entered);
+        wait_flag(&entered, "entered");
         let stopping = pending(&sender, ServiceControl::Stop("svc".into()), &stop);
         // FIFO barrier: observing `probe` settle proves the `Stop` above has already been
         // dispatched (its token flipped, its join off-loaded) — so `svc` is now `Stopping`.
@@ -9243,7 +9363,7 @@ mod tests {
             let _ = done_tx.send(outcome);
         });
 
-        wait_flag(&entered);
+        wait_flag(&entered, "entered");
         // A single interrupt: the graceful drain. The gated fire ignores the broadcast stop.
         signals.release();
 
