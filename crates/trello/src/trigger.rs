@@ -26,7 +26,9 @@
 //! human to move it back.
 //!
 //! The claim win is the *commit point*. Before it — abandon: delete the claim
-//! comment, claim nothing, let `drive` break. After it — drain: run the claimed
+//! comment, claim nothing, let `drive` break, and post to no further candidate
+//! either (the scan walks on from a *lost* race, but never from an abandoned one).
+//! After it — drain: run the claimed
 //! unit to completion, fire the terminal lifecycle, release the lease (finishing
 //! a started body under a tripped token is deliberate — "finish what you
 //! started"). Because a stop can always land one instruction after any check,
@@ -146,6 +148,30 @@ struct DiscussGate {
     allowed: HashSet<String>,
 }
 
+/// What one claim attempt on one candidate decided — the board's spelling of the
+/// forge vendors' `Claimed` (`afkd-github`'s `common.rs`), and read by the candidate
+/// scan in exactly the same three ways.
+///
+/// Three outcomes, not two, because the scan must tell them apart: a **lost** race
+/// means "this card is someone else's, try the next candidate", while an
+/// **abandoned** attempt means a stop landed before the claim committed, so the poll
+/// must claim nothing further — posting and deleting a marker on every remaining
+/// candidate during a drain is exactly what the commit-point contract forbids.
+enum ClaimRound {
+    /// We hold the sole live claim, `on_claim` has run, and the unit is built from
+    /// the very comment read that judged the race. Boxed because a bare `Unit` is
+    /// several hundred bytes against two empty variants (`clippy::large_enum_variant`),
+    /// and one allocation per *won* claim — once per run — is nothing beside the board
+    /// round-trips either side of it.
+    Won(Box<Unit>),
+    /// A rival's claim out-orders ours. Our claim comment is gone; the next candidate
+    /// may be tried.
+    Lost,
+    /// A stop arrived during the settle or at the commit point. Our claim comment is
+    /// gone and nothing is claimed — including any candidate after this one.
+    Abandoned,
+}
+
 /// The card-board trigger's **constructor namespace**.
 ///
 /// Deliberately not a `pub type TrelloTrigger = UnitTrigger<TrelloCardUnits>` alias
@@ -253,55 +279,95 @@ impl TrelloCardUnits {
         }))
     }
 
-    /// Whether `card` passes the `discuss_with` claim gate. The boundary is
-    /// afkd's own last comment (keyed on `Comment.author`, so a reply, the backstop or
-    /// an `[afkd-attempt]` marker all bound it, independent of marker text) — with
-    /// one exemption: a `[afkd-claim]` marker. It is the lease, not speech, and an
-    /// orphaned one (a run whose lease release never reached the board) would
-    /// otherwise become the boundary and silently stop the card being picked forever.
-    /// [`feedback_comments`] draws its own fallback boundary the same way and for the
-    /// same reason. Safety was never this gate's job: the claim race decides that, and
-    /// it runs strictly after — so the only claim comments in view here are leftovers
-    /// or a rival's, and a rival's live one costs a lost claim round-trip, not a card.
+    /// Race one candidate for the comment lock: post a claim, settle so a rival's
+    /// earlier claim has time to be seen, re-read the thread, and win only as the
+    /// single earliest still-live claim ([`won_claim`]). Nothing concludes "I won"
+    /// from its own write — the decision is a pure function of the re-read set, which
+    /// both contenders compute identically.
     ///
-    /// **Only** the claim marker is exempt. A faulted grooming turn posts an
-    /// `[afkd-attempt]` marker and *no* backstop, so exempting that one too would
-    /// re-fire the card on the same unanswered comment every poll — the loop the
-    /// backstop exists to prevent.
+    /// [`ClaimRound::Won`] carries the whole [`Unit`] rather than the forge vendors'
+    /// bare marker id: building it needs the very comment read the race just made
+    /// (the feedback delta and the delivery boundary come off it), and re-deriving it
+    /// in the caller would cost a second `card_comments`. The win narrates and runs
+    /// `on_claim` **here**, before returning — that ordering is load-bearing for
+    /// ADR-0059, which journals the claim only once `try_claim_next` comes back, so
+    /// the entry lands after the move.
     ///
-    /// On first sight (afkd never commented) the card
-    /// fires unconditionally: assignment is the opt-in, so a freshly-assigned card
-    /// grooms on the next poll even with a description and no comments — and even if
-    /// the only comment is from a disallowed author. Once afkd has spoken, fire iff
-    /// a comment posted after that boundary is from an allowed, non-self author. The
-    /// whole tail is scanned, not just the newest comment, so a disallowed author
-    /// commenting after an allowed one cannot mask the still-unanswered allowed one.
-    ///
-    /// The comments come free with the poll when the board nested them
-    /// ([`Card::comments`]); only a card it named none for costs a round trip. Both
-    /// routes decode through the same parser, so the verdict does not depend on
-    /// which one supplied the list.
-    fn discuss_tail_passes(&self, card: &Card, gate: &DiscussGate) -> Result<bool, BoardError> {
-        let fetched;
-        let comments: &[Comment] = match &card.comments {
-            Some(nested) => nested,
-            None => {
-                fetched = self.board.card_comments(&card.id)?;
-                &fetched
+    /// A failed `card_comments` re-read is a board fault, not a lost round: our claim
+    /// is released and the error propagates, so the poll ends rather than marching
+    /// down the list on a board that is not answering.
+    fn attempt_claim(
+        &self,
+        card: Card,
+        diag: &Diagnostics,
+        clock: &dyn Clock,
+        stop: &StopToken,
+    ) -> Result<ClaimRound, BoardError> {
+        let claim = self
+            .board
+            .post_comment(&card.id, &claim_text(&self.owner))?;
+        // afkd's own member id: the identity the feedback delta and the brief key
+        // on, and the backstop's last-speaker diff off the `discuss_with` path. The
+        // claim is one afkd authored, so its author is exactly the self identity,
+        // with no extra `/members/me` round-trip.
+        let self_author = claim.author.clone();
+        // Settle so a rival's earlier claim has time to be seen; a stop here
+        // abandons the attempt and releases our claim.
+        if clock.wait(self.settle, stop) == WaitOutcome::Interrupted {
+            self.drop_claim(&card.id, &claim.id, diag);
+            return Ok(ClaimRound::Abandoned);
+        }
+        let comments = match self.board.card_comments(&card.id) {
+            Ok(c) => c,
+            Err(e) => {
+                self.drop_claim(&card.id, &claim.id, diag);
+                return Err(e);
             }
         };
-        let spoke = |c: &&Comment| c.author == gate.self_id && !is_claim(&c.text);
-        let Some(boundary) = comments.iter().filter(spoke).map(|c| c.posted_at).max() else {
-            // First sight: afkd has never commented, so the card is freshly
-            // assigned and never groomed — fire regardless of the allow-list. A
-            // leftover claim marker does not count as having spoken here either.
-            return Ok(true);
-        };
-        Ok(comments.iter().any(|c| {
-            c.posted_at > boundary
-                && c.author != gate.self_id
-                && (gate.anyone || gate.allowed.contains(&c.author))
-        }))
+        if !won_claim(&claim_markers(&comments), &claim.id, self.claim_lifetime) {
+            self.drop_claim(&card.id, &claim.id, diag);
+            return Ok(ClaimRound::Lost);
+        }
+        // Commit point: we hold the sole live claim. But a stop observed here — a
+        // realistic landing spot, since the `card_comments` read above is a real HTTP
+        // round-trip — means we must not *begin* a unit. Abandon: delete our claim so
+        // the card is left unclaimed, and claim nothing so `drive` breaks (see the
+        // commit-point contract in the module doc).
+        if stop.is_stopped() {
+            self.drop_claim(&card.id, &claim.id, diag);
+            return Ok(ClaimRound::Abandoned);
+        }
+        // First claim of this card: narrate the win, then the on_claim lifecycle runs
+        // now (its own success lines follow this one).
+        diag.narrate(&claimed_line(&card));
+        // on_claim runs before any fire, so neutral facts.
+        self.apply_actions(&self.on_claim, &card, &RunFacts::none(), diag);
+        // The human-feedback delta for this run, computed once from the comment read
+        // that judged the claim (no extra board read). Our just-posted claim is
+        // present but dropped by `is_afkd` (it is self-authored); this run's own
+        // `[afkd-ran]` does not exist yet (posted at release), so it cannot pollute
+        // the watermark. The delivery boundary is fixed here, at the read, so comments
+        // arriving during the run land strictly after it and are delivered next run
+        // (never swallowed).
+        let feedback = feedback_comments(&comments, &self_author);
+        let delivered = delivered_upto(&comments, &feedback);
+        Ok(ClaimRound::Won(Box::new(Unit {
+            card,
+            claim_id: claim.id,
+            comments,
+            delivered_upto: delivered,
+            self_author,
+        })))
+    }
+
+    /// Release a claim comment this poll posted but will not keep — every exit from
+    /// [`attempt_claim`] that is not a win. Best-effort but not silent: a failed
+    /// cleanup surfaces a board diagnostic rather than vanishing and leaving the card
+    /// unclaimable until [`CLAIM_LIFETIME`] ages the claim out.
+    fn drop_claim(&self, card_id: &str, claim_id: &str, diag: &Diagnostics) {
+        if let Err(e) = self.board.delete_comment(card_id, claim_id) {
+            diag.err(&e);
+        }
     }
 
     /// On the `discuss_with` path, guarantee afkd is the last speaker after a turn.
@@ -543,6 +609,18 @@ impl ForgeUnits for TrelloCardUnits {
     /// content: a card younger than it is skipped (not blocking the older cards
     /// under it) until a later poll finds it old enough. It never delays the
     /// `discuss_with` tail — an old card fires on a two-second-old reply.
+    ///
+    /// One gate is about *ownership* rather than card content: a card carrying a
+    /// still-live `[afkd-claim]` ([`has_live_claim`]) is someone's work in flight, so
+    /// it is stepped over before anything is written to it. Without it a service that
+    /// never moves a card — grooming declares no `on_claim` — leaves the busy card at
+    /// the head of `pick_from` for its whole run, and a second pool copy re-picks it
+    /// every beat, losing the race and never reaching the card beneath.
+    ///
+    /// A race lost despite that gate (the list was read before the rival posted) does
+    /// **not** end the poll: the scan resumes at the next candidate, exactly as the
+    /// three forge vendors' loops do. Only an abandon — a stop before the commit
+    /// point — claims nothing and posts to no further candidate.
     fn try_claim_next(
         &self,
         _me: &(),
@@ -560,11 +638,11 @@ impl ForgeUnits for TrelloCardUnits {
             Some(who) => Some(self.board.resolve_member(&self.board_id, who)?),
         };
         let discuss = self.resolve_discuss_gate()?;
-        // Selection is a compound filter: the first card that passes both the
-        // `require_member` eligibility test and the `discuss_with` tail-check. Because
-        // grooming does no list moves, gating only the head card would let one quiet
-        // card starve every card under it, so both gates scan rather than test the head.
-        let mut picked = None;
+        // Selection is a compound filter: the first card that passes every gate and
+        // then wins its claim race. Because grooming does no list moves, gating only
+        // the head card would let one quiet — or one busy — card starve every card
+        // under it, so the gates scan rather than test the head, and a lost race
+        // scans on rather than ending the beat.
         for card in cards {
             if let Some(member_id) = &required_member {
                 if !card.members.contains(member_id) {
@@ -603,85 +681,43 @@ impl ForgeUnits for TrelloCardUnits {
                     continue;
                 }
             }
-            if let Some(gate) = &discuss {
-                if !self.discuss_tail_passes(&card, gate)? {
+            // The comments the remaining gates read. Free when the board nested them
+            // — `list_cards` asks for them unconditionally — and otherwise fetched
+            // only for a gate that needs the whole thread, which is `discuss_with`
+            // alone. A non-nesting board on the default path therefore keeps today's
+            // traffic exactly, and simply falls through to the claim race as it did.
+            let fetched;
+            let comments: Option<&[Comment]> = match (&card.comments, &discuss) {
+                (Some(nested), _) => Some(nested.as_slice()),
+                (None, Some(_)) => {
+                    fetched = self.board.card_comments(&card.id)?;
+                    Some(&fetched)
+                }
+                (None, None) => None,
+            };
+            // Someone holds this card's lease: step over it. The claim race would only
+            // tell us the same thing, one round trip and one posted-then-removed
+            // comment later — and because the scan takes the first card that passes,
+            // that lost round used to cost this beat every card underneath as well.
+            if comments.is_some_and(|cs| has_live_claim(cs, self.claim_lifetime)) {
+                continue;
+            }
+            if let (Some(gate), Some(cs)) = (&discuss, comments) {
+                if !discuss_tail_passes(cs, gate) {
                     continue;
                 }
             }
-            picked = Some(card);
-            break;
+            match self.attempt_claim(card, diag, clock, stop)? {
+                ClaimRound::Won(unit) => return Ok(Some(*unit)),
+                // Someone else won this card; try the next candidate rather than burn
+                // the whole beat on one lost round trip.
+                ClaimRound::Lost => continue,
+                // A stop landed before the claim committed: claim nothing, and post to
+                // no further candidate (the commit-point contract in the module doc).
+                ClaimRound::Abandoned => return Ok(None),
+            }
         }
-        let Some(card) = picked else {
-            return Ok(None);
-        };
-
-        let claim = self
-            .board
-            .post_comment(&card.id, &claim_text(&self.owner))?;
-        // afkd's own member id: the identity the feedback delta and the brief key
-        // on, and the backstop's last-speaker diff off the `discuss_with` path. The
-        // claim is one afkd authored, so its author is exactly the self identity,
-        // with no extra `/members/me` round-trip.
-        let self_author = claim.author.clone();
-        // Settle so a rival's earlier claim has time to be seen; a stop here
-        // abandons the attempt and releases our claim.
-        if clock.wait(self.settle, stop) == WaitOutcome::Interrupted {
-            if let Err(e) = self.board.delete_comment(&card.id, &claim.id) {
-                diag.err(&e);
-            }
-            return Ok(None);
-        }
-        let comments = match self.board.card_comments(&card.id) {
-            Ok(c) => c,
-            Err(e) => {
-                if let Err(e) = self.board.delete_comment(&card.id, &claim.id) {
-                    diag.err(&e);
-                }
-                return Err(e.into());
-            }
-        };
-        if won_claim(&claim_markers(&comments), &claim.id, self.claim_lifetime) {
-            // Commit point: we hold the sole live claim. But a stop observed here
-            // — a realistic landing spot, since the `card_comments` read above is
-            // a real HTTP round-trip — means we must not *begin* a unit. Abandon:
-            // delete our claim so the card is left unclaimed, and claim nothing so
-            // `drive` breaks (see the commit-point contract in the module doc).
-            if stop.is_stopped() {
-                if let Err(e) = self.board.delete_comment(&card.id, &claim.id) {
-                    diag.err(&e);
-                }
-                return Ok(None);
-            }
-            // First claim of this card: narrate the win, then the on_claim
-            // lifecycle runs now (its own success lines follow this one). The spine
-            // journals the returned claim (ADR-0059) once this call comes back, so
-            // — as for the three forge vendors — the entry lands after `on_claim`.
-            diag.narrate(&claimed_line(&card));
-            // on_claim runs before any fire, so neutral facts.
-            self.apply_actions(&self.on_claim, &card, &RunFacts::none(), diag);
-            // The human-feedback delta for this run, computed once from the
-            // comment read that judged the claim (no extra board read). Our
-            // just-posted claim is present but dropped by `is_afkd` (it is
-            // self-authored); this run's own `[afkd-ran]` does not exist yet
-            // (posted at release), so it cannot pollute the watermark. The
-            // delivery boundary is fixed here, at the read, so comments arriving
-            // during the run land strictly after it and are delivered next run
-            // (never swallowed).
-            let feedback = feedback_comments(&comments, &self_author);
-            let delivered = delivered_upto(&comments, &feedback);
-            Ok(Some(Unit {
-                card,
-                claim_id: claim.id,
-                comments,
-                delivered_upto: delivered,
-                self_author,
-            }))
-        } else {
-            if let Err(e) = self.board.delete_comment(&card.id, &claim.id) {
-                diag.err(&e);
-            }
-            Ok(None)
-        }
+        Ok(None)
     }
 
     /// Finish, or reverse, a claim the poll loop arrives at holding (ADR-0059).
@@ -1264,6 +1300,64 @@ fn age_of(created_at: SystemTime) -> Duration {
     SystemTime::now()
         .duration_since(created_at)
         .unwrap_or_default()
+}
+
+/// Whether `comments` carry a still-live `[afkd-claim]` — someone's lease on this
+/// card, so the scan must step over it rather than offer it a second worker.
+///
+/// [`won_claim`] measures a rival's age against *our own* claim's post time, which
+/// does not exist yet at scan time, so this reads the wall clock through
+/// [`age_of`] instead — the same second-granular board times `min_age` already
+/// accepts skew on, and the same inclusive `<= lifetime` boundary, so the
+/// pre-filter and the race cannot disagree at the edge by more than the settle.
+///
+/// Liveness is the *only* bound, deliberately. A leftover claim of afkd's own is
+/// not special-cased — the scan cannot tell it from a rival's lease, and must not,
+/// since the process holding it may still be alive — so an orphan costs its card at
+/// most [`CLAIM_LIFETIME`], never forever.
+fn has_live_claim(comments: &[Comment], lifetime: Duration) -> bool {
+    comments
+        .iter()
+        .any(|c| is_claim(&c.text) && age_of(c.posted_at) <= lifetime)
+}
+
+/// Whether a card's `comments` pass the `discuss_with` claim gate. The boundary is
+/// afkd's own last comment (keyed on `Comment.author`, so a reply, the backstop or
+/// an `[afkd-attempt]` marker all bound it, independent of marker text) — with
+/// one exemption: a `[afkd-claim]` marker. It is the lease, not speech, and an
+/// orphaned one (a run whose lease release never reached the board) would
+/// otherwise become the boundary and silently stop the card being picked forever.
+/// [`feedback_comments`] draws its own fallback boundary the same way and for the
+/// same reason. Ownership was never this gate's job and still is not: it is
+/// [`has_live_claim`], running strictly before this, that reads the marker *as* a
+/// lease — so a live claim has already cost the card its turn by the time the tail
+/// is looked at, and only a lease past its hour reaches here.
+///
+/// **Only** the claim marker is exempt. A faulted grooming turn posts an
+/// `[afkd-attempt]` marker and *no* backstop, so exempting that one too would
+/// re-fire the card on the same unanswered comment every poll — the loop the
+/// backstop exists to prevent.
+///
+/// On first sight (afkd never commented) the card
+/// fires unconditionally: assignment is the opt-in, so a freshly-assigned card
+/// grooms on the next poll even with a description and no comments — and even if
+/// the only comment is from a disallowed author. Once afkd has spoken, fire iff
+/// a comment posted after that boundary is from an allowed, non-self author. The
+/// whole tail is scanned, not just the newest comment, so a disallowed author
+/// commenting after an allowed one cannot mask the still-unanswered allowed one.
+fn discuss_tail_passes(comments: &[Comment], gate: &DiscussGate) -> bool {
+    let spoke = |c: &&Comment| c.author == gate.self_id && !is_claim(&c.text);
+    let Some(boundary) = comments.iter().filter(spoke).map(|c| c.posted_at).max() else {
+        // First sight: afkd has never commented, so the card is freshly assigned
+        // and never groomed — fire regardless of the allow-list. A leftover claim
+        // marker does not count as having spoken here either.
+        return true;
+    };
+    comments.iter().any(|c| {
+        c.posted_at > boundary
+            && c.author != gate.self_id
+            && (gate.anyone || gate.allowed.contains(&c.author))
+    })
 }
 
 #[cfg(test)]
@@ -3179,6 +3273,19 @@ mod tests {
         Some(SystemTime::now() - Duration::from_secs(secs))
     }
 
+    /// The epoch second `ago` seconds before real now — a *comment* post time dated
+    /// against the host clock, for the same reason `born_ago` dates a card against
+    /// it: [`has_live_claim`] reads [`SystemTime::now`], so the usual
+    /// `seed_comment(.., 500)` is ~56 years old to it and reads as stale. A claim
+    /// that must be **live** to the gate has to be seeded off the real clock.
+    fn live_secs(ago: u64) -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+            - ago
+    }
+
     /// Ten minutes, the threshold every test below is judged against.
     const TEN_MINUTES: Duration = Duration::from_secs(600);
 
@@ -3714,11 +3821,12 @@ mod tests {
     /// the *boundary* arm the one under test rather than first sight — the human's
     /// go-ahead at t=195, and one afkd-authored marker at t=200.
     ///
-    /// `set_clock(5000)` is load-bearing, not decoration. The gate fix does not touch
-    /// the claim race: `won_claim` never looks at authorship, so within `CLAIM_LIFETIME`
-    /// a leftover marker still out-orders our fresh claim and the poll backs off having
-    /// posted and deleted one comment. That cost is sanctioned; the wedge is the *stale*
-    /// orphan, which held afkd card 794 for days, not seconds.
+    /// `set_clock(5000)` is load-bearing, not decoration. It puts the marker ~56 years
+    /// in the past to the wall clock, so it is stale to [`has_live_claim`] and the card
+    /// is scanned through to the claim, which is the arm these tests are about. A
+    /// marker still inside `CLAIM_LIFETIME` would instead be stepped over by that gate
+    /// — silently, with nothing written to the card at all. Either way the wedge is
+    /// the *stale* orphan, which held afkd card 794 for days, not seconds.
     fn wedged_grooming_card(tail: &str) -> Harness {
         let h = Harness::new(discuss_cfg(DiscussWith::Anyone), "me");
         seed_source_card(&h.board, "card1");
@@ -3928,7 +4036,9 @@ mod tests {
         // The whole point of the nesting: a five-card `discuss_with` list costs the
         // poll two board calls, not seven. The delta is asserted rather than a bare
         // number — the same fixture without the nesting shows the five per-card
-        // reads it replaces.
+        // reads it replaces. The live-claim gate reads the same acquired list, so it
+        // is free here too; its twin below pins that on the tail-*open* path, where
+        // this fixture's cards never reach it.
         let nested = all_quiet_board(true);
         let plain = all_quiet_board(false);
         for board in [&nested, &plain] {
@@ -3960,6 +4070,38 @@ mod tests {
                 "read comments",
             ],
             "without the nesting the tail gate pays one round trip per card"
+        );
+    }
+
+    #[test]
+    fn a_claim_gated_scan_over_a_nested_list_reads_no_card_comments() {
+        // The twin above, on the path the gate actually decides: every card is
+        // tail-open (a human asked at t=300, after afkd's reply at t=200) and would
+        // be groomable but for the lease someone else holds on it. Five gate
+        // evaluations, and the call log is the identical three the all-quiet nested
+        // scan shows — the gate reads the list `list_cards` already carried, buys no
+        // round trip, and never falls through to posting a claim.
+        let h = all_quiet_board(true);
+        for n in 1..=5 {
+            let id = format!("card{n}");
+            h.board
+                .seed_comment_by(&id, &format!("h{n}-late"), HUMAN_ASK, "human", 300);
+            h.board.seed_comment_by(
+                &id,
+                &format!("held{n}"),
+                &claim_text("afkd::discuss"),
+                SELF_ID,
+                live_secs(5),
+            );
+        }
+
+        assert!(
+            claim_sequence(&h, 1).is_empty(),
+            "every card is leased, so the poll claims nothing"
+        );
+        assert_eq!(
+            h.board.calls(),
+            ["resolve list", "list cards", "resolve member"],
         );
     }
 
@@ -4316,6 +4458,260 @@ mod tests {
             .poll(&(), &clock, &stop)
             .expect("no fatal claim verdict")
             .is_some());
+    }
+
+    // --- The live-claim intake gate ---
+
+    /// Two source cards, both nested and both tail-open (a human asked, afkd has
+    /// never spoken), with a live `[afkd-claim]` on the head card — the pool shape
+    /// the gate exists for. `who` is the claim's author: [`SELF_ID`] reproduces the
+    /// `afkd::discuss` pool exactly (every copy shares one board token, so the
+    /// busy copy's lease is self-authored), a board member id a rival host's.
+    fn two_cards_with_a_live_claim(cfg: BoardConfig, owner: &str, who: &str) -> Harness {
+        let h = Harness::new(cfg, owner);
+        h.board.add_list("Up for Grabs");
+        h.board.add_list("In Progress");
+        for id in ["card1", "card2"] {
+            h.board
+                .add_card("Up for Grabs", id, "Fix \"the\" café — 修复", "Body");
+            h.board
+                .seed_comment_by(id, &format!("h-{id}"), HUMAN_ASK, "human", live_secs(120));
+            h.board.nest_comments(id);
+        }
+        h.board.seed_comment_by(
+            "card1",
+            "held",
+            &claim_text("afkd::discuss"),
+            who,
+            live_secs(5),
+        );
+        h.board.set_clock(live_secs(0));
+        h
+    }
+
+    #[test]
+    fn a_live_claim_on_the_head_card_is_stepped_over() {
+        // The headline regression (afkd card 799). `afkd::discuss` runs as an
+        // `instances auto` pool: while the base copy grooms the head card of
+        // "Discussion", the `+1` copy polls the same list and must take the card
+        // *under* it. Grooming declares no `on_claim`, so the busy card never leaves
+        // `pick_from` — before the gate, `+1` re-picked it every beat, posted a claim,
+        // lost the race, deleted its own comment, and never reached card2.
+        let h = two_cards_with_a_live_claim(
+            discuss_cfg(DiscussWith::Anyone),
+            "afkd::discuss+1",
+            SELF_ID,
+        );
+        let clock = FakeClock::interrupting([Tick::Elapsed]); // the settle wait
+
+        let unit = h
+            .trigger
+            .poll(&(), &clock, &StopToken::new())
+            .expect("no fatal claim verdict")
+            .expect("the second card is claimed");
+        assert_eq!(unit.card.id, "card2");
+        // Nothing at all was written to the busy card. The id set alone would pass
+        // vacuously — the old path posted a claim and then deleted it, leaving the
+        // set identical — so the absence of a delete is the load-bearing half.
+        let ids: Vec<String> = h
+            .board
+            .comments_on("card1")
+            .into_iter()
+            .map(|c| c.id)
+            .collect();
+        assert_eq!(ids, ["h-card1", "held"]);
+        assert!(
+            !h.board
+                .actions()
+                .iter()
+                .any(|a| matches!(a, Action::DeleteComment { .. })),
+            "a stepped-over card is never posted to, so nothing is removed from it: {:?}",
+            h.board.actions()
+        );
+        assert_eq!(
+            h.board
+                .calls()
+                .iter()
+                .filter(|c| **c == "post comment")
+                .count(),
+            1,
+            "one claim posted, on card2 alone: {:?}",
+            h.board.calls()
+        );
+    }
+
+    #[test]
+    fn a_live_claim_is_stepped_over_with_no_discuss_gate() {
+        // The `afkd::develop` shape: no `discuss_with`, an `on_claim` move. A card
+        // still sits in `pick_from` between the claim win and that move, so the gate
+        // has to bite off the grooming path too. The comments are nested because that
+        // is what the real client always carries (`actions=commentCard`) and, with
+        // the gate unset, the nested list is the only thread the scan sees.
+        let h = two_cards_with_a_live_claim(
+            cfg(1, vec![move_to("In Progress")], vec![], vec![]),
+            "me",
+            "rival-host",
+        );
+        let clock = FakeClock::interrupting([Tick::Elapsed]);
+
+        let unit = h
+            .trigger
+            .poll(&(), &clock, &StopToken::new())
+            .expect("no fatal claim verdict")
+            .expect("the second card is claimed");
+        assert_eq!(unit.card.id, "card2");
+        let ids: Vec<String> = h
+            .board
+            .comments_on("card1")
+            .into_iter()
+            .map(|c| c.id)
+            .collect();
+        assert_eq!(ids, ["h-card1", "held"], "the busy card is untouched");
+        assert!(!h
+            .board
+            .actions()
+            .iter()
+            .any(|a| matches!(a, Action::DeleteComment { .. })),);
+        // The gate resolves nothing: an unset `discuss_with` still reads no member.
+        assert_eq!(h.board.resolve_count(), 0);
+    }
+
+    #[test]
+    fn a_claim_past_its_lifetime_does_not_skip_the_card() {
+        // The anti-wedge guard, and the reason the gate is time-bounded rather than
+        // a plain "is there a marker" test. An orphaned claim — a run whose lease
+        // release never reached the board — must cost its card an hour at most, not
+        // forever; that permanent wedge is exactly what 08cad56 removed and this fix
+        // must not re-create. Two hours old is stale to `age_of` (so no skip) *and*
+        // stale to `won_claim` (7200s > CLAIM_LIFETIME from our own post time), so
+        // the card is claimed normally.
+        let h = Harness::new(cfg(1, vec![], vec![], vec![]), "me");
+        seed_source_card(&h.board, "card1");
+        h.board.nest_comments("card1");
+        h.board.seed_comment_by(
+            "card1",
+            "orphan",
+            &claim_text("me"),
+            SELF_ID,
+            live_secs(7200),
+        );
+        h.board.set_clock(live_secs(0));
+        let clock = FakeClock::interrupting([Tick::Elapsed]);
+
+        let unit = h
+            .trigger
+            .poll(&(), &clock, &StopToken::new())
+            .expect("no fatal claim verdict")
+            .expect("an aged-out claim holds nothing");
+        assert_eq!(unit.card.id, "card1");
+    }
+
+    #[test]
+    fn a_lost_claim_race_resumes_the_scan_at_the_next_card() {
+        // The second half: the pre-filter reads the list before a rival posts, so a
+        // genuine simultaneous race is still possible — and losing it must cost the
+        // beat one candidate, not the whole list. The shape is
+        // `claim_loses_to_earlier_live_claim_and_deletes_own`'s, reused rather than
+        // faked with a mock hook: the rival sits at epoch second 500 and ours posts
+        // at 1000, which is live to `won_claim` (500s from *our* post time) and stale
+        // to `age_of`, so the gate cannot pre-empt it and the race really runs.
+        let h = Harness::new(cfg(1, vec![], vec![], vec![]), "me");
+        seed_source_card(&h.board, "card1");
+        h.board.add_card("Up for Grabs", "card2", "Second", "Body");
+        h.board.nest_comments("card1");
+        h.board.nest_comments("card2");
+        h.board
+            .seed_comment("card1", "rival1", &claim_text("rival"), 500);
+        h.board.set_clock(1000);
+        // Two attempts, two settles: a dry `interrupting` script replies `Interrupted`
+        // forever, which would read as an abandon on the second attempt.
+        let clock = FakeClock::interrupting([Tick::Elapsed, Tick::Elapsed]);
+
+        let unit = h
+            .trigger
+            .poll(&(), &clock, &StopToken::new())
+            .expect("no fatal claim verdict")
+            .expect("the scan resumes at the next candidate");
+        assert_eq!(unit.card.id, "card2");
+        let card1: Vec<String> = h
+            .board
+            .comments_on("card1")
+            .into_iter()
+            .map(|c| c.id)
+            .collect();
+        assert_eq!(card1, ["rival1"], "our lost claim was removed");
+        assert!(
+            h.board
+                .comments_on("card2")
+                .iter()
+                .any(|c| c.id == unit.claim_id && is_claim(&c.text)),
+            "the winning claim sits on the second card"
+        );
+    }
+
+    #[test]
+    fn a_stop_mid_claim_posts_to_no_further_candidate() {
+        // Abandon is not a loss. Both stop landing spots — the settle wait, and the
+        // commit point after the re-read — must claim nothing *and* leave every
+        // candidate below untouched, or a drain would walk the whole list posting and
+        // deleting a marker on each card. That is the commit-point contract in the
+        // module doc, and it is what separates `Abandoned` from `Lost`.
+        for (label, clock, stop) in [
+            (
+                "the settle wait",
+                FakeClock::interrupting([Tick::Interrupted]),
+                StopToken::new(),
+            ),
+            (
+                "the commit point",
+                FakeClock::interrupting([Tick::Elapsed]),
+                {
+                    let stop = StopToken::new();
+                    stop.stop();
+                    stop
+                },
+            ),
+        ] {
+            let h = two_cards_with_a_live_claim(cfg(1, vec![], vec![], vec![]), "me", "rival-host");
+            // No lease in the way: the abandon must be the only reason nothing is claimed.
+            h.board
+                .delete_comment("card1", "held")
+                .expect("the lease is cleared");
+
+            assert!(
+                h.trigger
+                    .poll(&(), &clock, &stop)
+                    .expect("no fatal claim verdict")
+                    .is_none(),
+                "a stop during {label} claims nothing"
+            );
+            assert!(
+                !h.board
+                    .comments_on("card1")
+                    .iter()
+                    .any(|c| is_claim(&c.text)),
+                "the abandoned claim released its own comment during {label}"
+            );
+            assert_eq!(
+                h.board.comments_on("card2").len(),
+                1,
+                "no claim comment is left behind on card2 during {label}"
+            );
+            // The surviving comment set alone would pass vacuously: a continued scan
+            // posts a claim on card2 and deletes it again on the next abandon, leaving
+            // the set at its one human comment either way. The call log is what tells
+            // `Abandoned` from `Lost`.
+            assert_eq!(
+                h.board
+                    .calls()
+                    .iter()
+                    .filter(|c| **c == "post comment")
+                    .count(),
+                1,
+                "only the abandoned candidate is posted to during {label}: {:?}",
+                h.board.calls()
+            );
+        }
     }
 
     // --- A card already in progress is never picked up ---
