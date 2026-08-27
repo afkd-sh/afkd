@@ -7,9 +7,9 @@
 //! This crate is the **only** key-aware code below `system` (ADR-0011 §6). It is:
 //!
 //! - **key-aware** — it interprets the intent keys `network`, `read_only`,
-//!   `read_write` (and rejects anything else, including the now-removed
-//!   `enforcement`, ADR-0011 §5). `config`/`engine` stay key-blind: they carry an
-//!   opaque [`afkd_config::SettingsTree`] / [`SandboxStack`] and read nothing.
+//!   `read_write` (and rejects anything else, including `enforcement`, which
+//!   ADR-0011 §5 removed from the DSL). `config`/`engine` stay key-blind: they carry
+//!   an opaque [`afkd_config::SettingsTree`] / [`SandboxStack`] and read nothing.
 //! - **tool-blind** — it names **no** isolation backend. Mechanism backends (one
 //!   per platform launcher) implement [`Confiner`] and translate an
 //!   *already-composed, already-validated* [`ResolvedPolicy`] into their launcher.
@@ -28,16 +28,16 @@
 //! and associative, so it is well-defined at any depth and **independent of chain
 //! order** — the [`SandboxStack`]'s order is for diagnostics only.
 //!
-//! ## Runtime wiring (slice B)
+//! ## Runtime wiring
 //!
-//! ADR-0011 §10: the full per-axis meet ships and is exhaustively unit-tested on
-//! synthetic multi-level stacks. The runtime spawn chokepoint (`afkd-system`)
-//! now calls [`compose`] per spawn and hands the [`ResolvedPolicy`] to the
-//! platform-selected [`Confiner`]; the offline well-formedness check
-//! ([`validate`], dirs-free) is reused by the wiring's hermetic `build_services`
-//! and by ADR-0010's `validate` path. For v1 the runtime stack is single-element
-//! (`[service]`), so the meet is a no-op *reduction*, but [`compose`] still
-//! validates and forces the structural dirs (§4.3).
+//! The runtime spawn chokepoint (`afkd-system`) calls [`compose`] per spawn and
+//! hands the [`ResolvedPolicy`] to the platform-selected [`Confiner`]; the offline
+//! well-formedness check ([`validate`], dirs-free) is reused by the wiring's
+//! hermetic `build_services` and by ADR-0010's `validate` path. The stack carries
+//! one attachment per enclosing `in_sandbox` scope (ADR-0015 §2 — the service
+//! `sandbox NAME` property is sugar for an outermost one), so a lone scope reduces
+//! the meet to a validating no-op while nested scopes compose for real; [`compose`]
+//! forces the structural dirs (§4.3) either way.
 
 #![deny(clippy::unwrap_used, clippy::expect_used)]
 #![warn(missing_docs)]
@@ -50,8 +50,8 @@ use afkd_config::{SettingsTree, SettingsValue};
 use afkd_engine::sandbox::{SandboxStack, SpawnDirs};
 
 // Re-export the OS-free confinement data types the port deals in, so a backend
-// depending on `afkd-sandbox` gets them (and the moved [`Confiner`] port) from
-// one place. They physically stay in `engine` (OS-free carriage, ADR-0011 §7).
+// depending on `afkd-sandbox` gets them (and the [`Confiner`] port) from one place.
+// They live in `engine` (OS-free carriage, ADR-0011 §7).
 pub use afkd_engine::sandbox::{ConfinementError, LaunchPlan, SpawnDirs as Dirs};
 
 /// The `network` intent key (ADR-0011 §4.1).
@@ -63,7 +63,7 @@ const KEY_READ_WRITE: &str = "read_write";
 
 /// The intent keys an attachment may declare (ADR-0011 §4). Anything else is an
 /// unknown-key [`PolicyError`] — including `enforcement`, which ADR-0011 §5
-/// **removed** from the DSL, so it is now just another unknown key here.
+/// **removed** from the DSL, so it is just another unknown key here.
 const ALLOWED_KEYS: &[&str] = &[KEY_NETWORK, KEY_READ_ONLY, KEY_READ_WRITE];
 
 /// The intent keys an attachment may declare **more than once**: the two fs grants
@@ -240,11 +240,11 @@ impl std::fmt::Display for PolicyError {
 impl std::error::Error for PolicyError {}
 
 // ---------------------------------------------------------------------------
-// The confinement port — MOVED here from engine (§6)
+// The confinement port (§6)
 // ---------------------------------------------------------------------------
 
-/// The OS-free **confinement port** — moved here from `engine` by ADR-0011 §6, so
-/// it lives with the [`ResolvedPolicy`] it consumes.
+/// The OS-free **confinement port** — it lives beside the [`ResolvedPolicy`] it
+/// consumes, not in the key-blind `engine` (ADR-0011 §6).
 ///
 /// A mechanism backend (one per platform launcher) implements this to translate
 /// an already-composed, already-validated [`ResolvedPolicy`] into a [`LaunchPlan`].
@@ -660,8 +660,8 @@ fn force_structural_dirs(fs: &mut BTreeMap<PathBuf, FsMode>, dirs: &SpawnDirs) {
 mod tests {
     //! Exhaustive composition tests on **synthetic multi-level stacks** (ADR-0011
     //! §10): build 2–3 attachment levels and assert the composed [`ResolvedPolicy`].
-    //! Even though v1 runtime is single-level, the full per-axis meet ships and is
-    //! proven here. Trees are assembled directly — this crate parses no tokens.
+    //! The levels model the nesting depth `in_sandbox` scopes reach at runtime
+    //! (ADR-0015 §2). Trees are assembled directly — this crate parses no tokens.
 
     use super::*;
     use afkd_config::{SettingsEntry, SettingsTree, SettingsValue};
@@ -726,8 +726,8 @@ mod tests {
 
     #[test]
     fn single_level_stack_validates_and_is_a_no_op_reduction() {
-        // The v1 runtime case: one attachment ⇒ the meet is a no-op reduction, but
-        // compose still validates and forces structural dirs.
+        // One attachment (a lone enclosing scope) ⇒ the meet is a no-op reduction,
+        // but compose still validates and forces structural dirs.
         let rp = compose_with_dirs(
             vec![attach(vec![
                 ("network", scalar("host"), 1),
@@ -906,13 +906,13 @@ mod tests {
             a.fs
         );
         assert!(a.fs.contains(&scratch_bound), "{:?}", a.fs);
-        // A and C are no longer indistinguishable: C grants strictly less.
+        // A and C are distinguishable: C grants strictly less.
         assert_ne!(a.fs, c.fs);
         assert!(!c.fs.contains(&scratch_bound), "{:?}", c.fs);
         assert!(c.fs.contains(&fs_entry(literal, FsMode::ReadWrite)));
 
         // The same fold for `read_only`, and for a mixed pair of both keys — both
-        // lists reach `resolve_level_fs` whole, as its doc comment always assumed.
+        // lists reach `resolve_level_fs` whole, as its doc comment specifies.
         let mixed = compose_with_dirs(
             vec![attach(vec![
                 ("read_only", scalar("/usr"), 1),
@@ -1371,8 +1371,8 @@ mod tests {
 
     #[test]
     fn no_carveouts_leaves_the_union_fully_read_write() {
-        // An empty carve-out list (the pre-ADR-0015 / non-worktree shape) forces
-        // nothing read-only: the structural grant is the plain read-write union.
+        // An empty carve-out list (the non-worktree shape) forces nothing
+        // read-only: the structural grant is the plain read-write union.
         let rp = compose_with_carveouts(
             vec![attach(vec![("network", scalar("none"), 1)])],
             Some("/work"),
@@ -1425,7 +1425,7 @@ mod tests {
     }
 
     #[test]
-    fn enforcement_key_is_now_unknown() {
+    fn enforcement_key_is_an_unknown_key() {
         // ADR-0011 §5 removed `enforcement` from the DSL, so it is just an unknown
         // key here (a load-time PolicyError).
         let err = compose(
@@ -1565,7 +1565,7 @@ mod tests {
     #[test]
     fn validate_rejects_a_malformed_intent_key_offline() {
         // A malformed level fails at load (with a source line) — including the
-        // removed `enforcement`, which is now just an unknown key (§5).
+        // removed `enforcement`, which is just an unknown key (§5).
         let stack = SandboxStack(vec![attach(vec![("enforcement", scalar("required"), 9)])]);
         let err = validate(&stack).expect_err("enforcement is unknown");
         assert!(
