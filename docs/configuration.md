@@ -688,12 +688,12 @@ Several overdue services all fire at start-up; nothing spreads them out.
 
 Only afkd *not running* — or *not awake* — earns a make-up. An instant missed while
 afkd **was** awake is not made up: a queue wait spanning it, or a run overrunning it,
-scheduled or `[t]`-forced. And a service **you** stopped, one afkd parked itself (a
-`stop_on_error` park, a faulted `init`), one seeded parked by `autostart no`, and a
-retired `instances auto` copy each forget their record, so the next start anchors a
-fresh period. A `[r]` restart and a config reload keep it. A **faulted** fire still
-counts as "it ran", so a service whose body keeps failing does not accumulate a
-backlog.
+scheduled or `[t]`-forced. And a service **you** stopped — even when the stop lands
+while a run is in flight — one afkd parked itself (a `stop_on_error` park, a faulted
+`init`), one seeded parked by `autostart no`, and a retired `instances auto` copy each
+forget their record, so the next start anchors a fresh period. A `[r]` restart and a
+config reload keep it. A **faulted** fire still counts as "it ran", so a service whose
+body keeps failing does not accumulate a backlog.
 
 The record lives in `~/.local/state/afkd/due.json`, one entry per opted-in service, and
 is per-home like the run lock — two hosts running the same config coordinate nothing.

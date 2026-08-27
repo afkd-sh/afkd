@@ -469,6 +469,15 @@ pub(crate) const FORCE_ABANDON_REASON: &str =
 /// the recipe and the state into one entry removes the keep-two-name-keyed-maps-in-sync
 /// hazard (m6): a single `HashMap<String, Service>` is the one source of truth.
 struct Service {
+    /// afkd parked this service itself, so its durable due record (`catch_up`) must be
+    /// forgotten once its thread has **joined** — the dispatch-time clear can be undone by
+    /// the drive loop's post-fire re-anchor (a `Stop` landing while a fire is in flight
+    /// returns into `IntervalTrigger`'s unconditional `set_due_in`, which lands *after* the
+    /// clear and before the loop notices the flipped token). Set by the [`Stop`
+    /// ](ServiceControl::Stop) arms that leave a live thread behind, consumed by
+    /// [`finish_stop`], reset by [`rearm`], and **never** set by a drain — which is what
+    /// keeps a graceful shutdown clearing nothing by construction.
+    forget_due_on_settle: bool,
     /// The generation the armed thread is **actually driving** — and therefore the
     /// [`FireGate`](crate::fire::FireGate) its drive loop is parked on. Never swapped
     /// under a live thread, so a [`Fire`](ServiceControl::Fire) can only ever address the
@@ -675,7 +684,7 @@ impl Supervisor {
         // Phase 2 — Drain: broadcast the graceful stop and race the join against a second
         // interrupt. Either way it ends the run — `Graceful` when every service settles,
         // `Forced` when a second interrupt escalates to `kill_all`.
-        drain_or_force(&rx, &tx, &mut services, groups)
+        drain_or_force(&rx, &tx, &mut services, groups, due)
     }
 }
 
@@ -722,6 +731,7 @@ fn arm_all(
         table.insert(
             name,
             Service {
+                forget_due_on_settle: false,
                 spec,
                 staged: None,
                 state,
@@ -925,7 +935,7 @@ fn run_until_interrupt(
             // completed: finish the transition — parking a `Stopping` service, re-arming a
             // `Restarting` one. Phase 1 tracks no count, so the settle return is ignored.
             Ok(Event::Stopped(name)) => {
-                finish_stop(&name, services);
+                finish_stop(&name, services, due);
             }
             // The first interrupt: move to draining.
             Ok(Event::Interrupt) => return Some(()),
@@ -967,11 +977,18 @@ fn run_until_interrupt(
 ///
 /// A second interrupt during this race escalates to `kill_all` — reachable promptly because
 /// the loop is always back in `rx.recv()` (P0-A). `rx`/`tx` are shared by reference.
+///
+/// `due` is threaded only so the settles below reach [`finish_stop`]'s park clear: a
+/// control-`Stop` whose join lands inside the drain must still forget its record. The drain
+/// itself raises `forget_due_on_settle` on nobody, so a shutdown clears **nothing** by
+/// construction — only *afkd not running* earns a `catch_up` make-up, so a drain must leave
+/// every record standing.
 fn drain_or_force(
     rx: &mpsc::Receiver<Event>,
     tx: &mpsc::Sender<Event>,
     services: &mut HashMap<String, Service>,
     groups: &dyn ProcessGroups,
+    due: Option<&dyn DueJournal>,
 ) -> Shutdown {
     // The count of services this drain is still waiting to settle. Each `Running` entry is
     // transitioned to `Stopping` in place and off-loaded to a joiner; each already-`Stopping`
@@ -1087,7 +1104,7 @@ fn drain_or_force(
             // unknown) is a genuinely late/racing `Stopped`: `finish_stop` is `false` and it
             // is ignored (no decrement, no double settle).
             Ok(Event::Stopped(name)) => {
-                if finish_stop(&name, services) {
+                if finish_stop(&name, services, due) {
                     draining -= 1;
                     if draining == 0 {
                         return Shutdown::Graceful;
@@ -1132,6 +1149,13 @@ fn drain_or_force(
 /// emitting the same `service_paused(true)` — the reclaim that lifts the poison once the
 /// leaked thread's join finally lands (see [`ServiceState::Abandoned`]).
 ///
+/// Every edge first consumes [`Service::forget_due_on_settle`]: a `Stop` that landed while
+/// a fire was in flight already cleared the durable due record at dispatch, but the drive
+/// loop re-anchors it on the way out of that fire — *after* the clear. The join is the one
+/// point at which no further write can race, so the park's "forget this instant" is
+/// honoured here rather than only at the dispatch. Taken before the state match, so a
+/// force-abandoned service still forgets when its leaked thread finally exits.
+///
 /// Returns `true` iff it actually took one of the two *counted* edges, so the drain loop
 /// decrements its `draining` counter only on a **real** settle (mirroring the old
 /// `remaining.remove` → `Some`). A `Stopped` that races a global shutdown — the entry is
@@ -1139,10 +1163,19 @@ fn drain_or_force(
 /// abandon reclaim (the drain never counted that service). Phase 1's caller ignores the
 /// return (it tracks no completion count); the drain never sees `Restarting` (it is
 /// downgraded to `Stopping` in the prelude).
-fn finish_stop(name: &str, services: &mut HashMap<String, Service>) -> bool {
+fn finish_stop(
+    name: &str,
+    services: &mut HashMap<String, Service>,
+    due: Option<&dyn DueJournal>,
+) -> bool {
     let Some(service) = services.get_mut(name) else {
         return false;
     };
+    // The thread has joined, so its drive loop can no longer write: this is the one point
+    // where "forget this service's due instant" is race-free.
+    if std::mem::take(&mut service.forget_due_on_settle) {
+        clear_due(due, name);
+    }
     match std::mem::replace(&mut service.state, ServiceState::Stopped) {
         ServiceState::Stopping { acks, .. } => {
             service.spec.report.service_paused(true);
@@ -1221,6 +1254,9 @@ fn resolve_acks(acks: Vec<AckSender>, outcome: LifecycleOutcome) {
 /// parked on) survives until an arm swaps it here — never before, which is what keeps a
 /// staged recipe's `init` waiting for the operator's `Restart`.
 fn rearm(service: &mut Service) {
+    // An arm means no stop is in flight for this entry, so the park intent is void by
+    // definition — the invariant made local, not a second mechanism.
+    service.forget_due_on_settle = false;
     if let Some(next) = service.staged.take() {
         service.spec = next;
     }
@@ -1340,6 +1376,12 @@ fn dispatch_control(
             // firing on arrival. Cleared **before** the unknown-service guard so every
             // sub-state is covered, including the idempotent stop of an already-`Stopped`
             // service. Only `Restart` (a separate arm) keeps the record: nothing was missed.
+            //
+            // On a service with a **live thread** this clear is not the last word: that
+            // thread may be inside a fire right now, and its drive loop re-anchors the
+            // record when the fire returns — after this clear. So each of those branches
+            // also raises `forget_due_on_settle`, and [`finish_stop`] clears again once the
+            // thread has genuinely joined, which is the one point no further write can race.
             clear_due(due, &name);
             // Idempotent: only a Running (or Restarting) entry transitions; Stopped/unknown
             // are ack no-ops (but still emit one settle, below), a Stopping one is on its way.
@@ -1383,12 +1425,18 @@ fn dispatch_control(
                     service.state = ServiceState::Stopping {
                         acks: ack.into_iter().collect(),
                     };
+                    // The fire this token just interrupted may still re-anchor the record on
+                    // its way out; carry the park intent to the join, which wins.
+                    service.forget_due_on_settle = true;
                 }
                 // A stop is already in flight and this one asks the same question ("is it
                 // stopped?"), unanswered so far: join its waiters and settle together.
                 ServiceState::Stopping { mut acks } => {
                     acks.extend(ack);
                     service.state = ServiceState::Stopping { acks };
+                    // Idempotent with the first stop's own flag: whichever joiner reports,
+                    // the settle forgets the record exactly once.
+                    service.forget_due_on_settle = true;
                 }
                 // A `Restart` is in flight: its token is already flipped and its joiner
                 // already owns the join. Leaving the `Stopping` placeholder standing (i.e.
@@ -1405,6 +1453,9 @@ fn dispatch_control(
                     // `→ Stopping` edge; the `Restart` `Running` arm emitted nothing, so this
                     // is the first and only announcement on that path — no double-emit.
                     service.spec.report.service_stopping();
+                    // The restart's own joiner owns the join, and it now reports onto a
+                    // `Stopping` entry: that settle is where this park forfeits the make-up.
+                    service.forget_due_on_settle = true;
                 }
                 // Force-abandoned: restore the poison and ack `NoOp`, emitting **nothing**.
                 // `service_paused(true)` is the reclaim edge — every carrier of the poison
@@ -1617,6 +1668,7 @@ fn dispatch_control(
                 services.insert(
                     name,
                     Service {
+                        forget_due_on_settle: false,
                         spec,
                         staged: None,
                         state: ServiceState::Stopped,
@@ -1839,7 +1891,10 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
     use std::sync::Mutex;
 
+    use afkd_config::DurationSpec;
+
     use crate::context::{RunContext, RunToken};
+    use crate::duejournal::DueTracker;
     use crate::queue::QueueSlot;
     use crate::sync::lock;
     use crate::testutil::{
@@ -6186,6 +6241,7 @@ mod tests {
             services.insert(
                 (*name).to_string(),
                 Service {
+                    forget_due_on_settle: false,
                     spec,
                     staged: None,
                     state: ServiceState::Running { stop, handle },
@@ -6236,6 +6292,7 @@ mod tests {
         let mut services = HashMap::from([(
             DUE_OWNER.to_string(),
             Service {
+                forget_due_on_settle: false,
                 spec,
                 staged: None,
                 state: ServiceState::Stopped,
@@ -6320,6 +6377,7 @@ mod tests {
         let mut services = HashMap::from([(
             DUE_OWNER.to_string(),
             Service {
+                forget_due_on_settle: false,
                 spec,
                 staged: None,
                 state: ServiceState::Stopped,
@@ -6458,6 +6516,445 @@ mod tests {
             !due.calls().iter().any(|c| c.starts_with("clear:")),
             "a drain must clear nothing; saw {:?}",
             due.calls(),
+        );
+    }
+
+    // --- `catch_up`: a stop landing *mid-fire* forgets it too --------------------------
+
+    /// The period the mid-fire owner's trigger re-anchors to after its fire — distinct
+    /// from the seeded [`DUE_GAP`], so *pre-fire*, *post-fire* and *absent* are three
+    /// telling-apart values and no assertion below can pass vacuously.
+    const DUE_PERIOD: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
+
+    /// The `catch_up` twin of [`gated_service`]: the same gate-blocked fire, but on a real
+    /// `every 24h` [`IntervalTrigger`] bound to `journal` under `name`. So the arm restores
+    /// the recorded remaining and the drive loop re-anchors it *after* the fire returns —
+    /// the write that undoes a dispatch-time clear, reproduced at the real seam.
+    fn due_gated_service(
+        name: &str,
+        runner: GatedFireRunner,
+        journal: &Arc<RecordingDueJournal>,
+    ) -> SupervisedService {
+        let mut svc = gated_service(name, runner);
+        svc.trigger = Arc::new(
+            IntervalTrigger::new(DurationSpec::Fixed(DUE_PERIOD), base()).with_due(
+                DueTracker::new(Arc::clone(journal) as Arc<dyn DueJournal>, name),
+            ),
+        );
+        svc
+    }
+
+    /// [`DUE_OWNER`] armed on its own thread and pinned **mid-fire** (its `run_once` blocked
+    /// on a gate, its own [`StopToken`] published), beside a plain [`DUE_SIBLING`] every
+    /// clear must leave alone. The state a `Stop` has to land on for the re-anchor race to
+    /// bite: the operator's `[x]` on a card that is busy, which is the common case for the
+    /// minutes-long agent runs `catch_up` is written for.
+    struct MidFire {
+        services: HashMap<String, Service>,
+        /// Opened by [`MidFire::release`] to let the blocked fire return.
+        gate: Arc<(Mutex<bool>, std::sync::Condvar)>,
+        /// The in-flight drive loop's own token, published by the fire before it blocked.
+        loop_stop: Arc<Mutex<Option<StopToken>>>,
+    }
+
+    impl MidFire {
+        /// The `catch_up` shape: the owner's trigger is bound to `journal`.
+        fn bound(
+            journal: &Arc<RecordingDueJournal>,
+            reporter: &Arc<dyn Reporter>,
+            sender: &ControlSender,
+        ) -> Self {
+            Self::arm(
+                |runner| due_gated_service(DUE_OWNER, runner, journal),
+                reporter,
+                sender,
+            )
+        }
+
+        /// The `catch_up no` shape: the same gated fire on an **unbound** trigger, which is
+        /// exactly what the factory builds when a service did not opt in.
+        fn unbound(reporter: &Arc<dyn Reporter>, sender: &ControlSender) -> Self {
+            Self::arm(|runner| gated_service(DUE_OWNER, runner), reporter, sender)
+        }
+
+        /// Arm the owner `build`s from a gated runner beside the sibling, and block until
+        /// its fire is in flight.
+        fn arm(
+            build: impl FnOnce(GatedFireRunner) -> SupervisedService,
+            reporter: &Arc<dyn Reporter>,
+            sender: &ControlSender,
+        ) -> Self {
+            // Take the handshakes before the runner disappears into the retained spec.
+            let runner = GatedFireRunner::new();
+            let entered = runner.entered_signal();
+            let gate = runner.gate();
+            let loop_stop = runner.loop_stop();
+
+            let mut services = armed_table(&[DUE_SIBLING], reporter, sender);
+            let spec = build_retained(build(runner), reporter, sender);
+            let (handle, stop) = spec.arm();
+            services.insert(
+                DUE_OWNER.to_string(),
+                Service {
+                    forget_due_on_settle: false,
+                    spec,
+                    staged: None,
+                    state: ServiceState::Running { stop, handle },
+                },
+            );
+            // Not a sleep: the fire itself signals this the moment it is in flight, so
+            // every control dispatched below provably lands mid-run.
+            wait_flag(&entered);
+            Self {
+                services,
+                gate,
+                loop_stop,
+            }
+        }
+
+        /// Let the blocked fire return, so the drive loop takes its post-fire re-anchor and
+        /// then drains.
+        fn release(&self) {
+            set_flag(&self.gate);
+        }
+
+        /// The in-flight loop's own token — the one a control `Stop` (or the drain) flips.
+        fn loop_stop(&self) -> StopToken {
+            lock(&self.loop_stop)
+                .clone()
+                .expect("the fire publishes its token before announcing it entered")
+        }
+
+        /// Block for the owner's joiner to report its thread joined — the terminal edge
+        /// `finish_stop` rides.
+        fn joined(&self, rx: &mpsc::Receiver<Event>) {
+            let Ok(Event::Stopped(name)) = rx.recv() else {
+                panic!("an off-loaded stop must report its join");
+            };
+            assert_eq!(name, DUE_OWNER, "the owner's joiner reports the owner");
+        }
+    }
+
+    /// The re-anchor the drive loop takes on its way out of the gated fire — the write the
+    /// settle has to beat.
+    fn post_fire_write() -> String {
+        format!("set:{DUE_OWNER}:{}s", DUE_PERIOD.as_secs())
+    }
+
+    #[test]
+    fn a_stop_landing_mid_fire_forgets_the_due_record_at_the_settle() {
+        // The bug: the dispatch-time clear lands while the service's drive loop is still
+        // inside `run_once`, and when that fire returns the loop re-anchors the very record
+        // it just had cleared — so the next `[s]`, however much later, fires a make-up the
+        // operator's hand stop was supposed to forfeit. Since these are agent runs that take
+        // minutes, "stopped while busy" is the *common* case, and it must not behave
+        // differently from "stopped while idle" (which already forgets).
+        let reporter: Arc<dyn Reporter> = Arc::new(RecordingReporter::new());
+        let (sender, _inbox) = control_channel();
+        let (tx, rx) = mpsc::channel();
+        let due = seeded_due();
+        let mut fire = MidFire::bound(&due, &reporter, &sender);
+
+        // The operator's `[x]`, delivered with the run provably in flight.
+        dispatch_due(
+            ServiceControl::Stop(DUE_OWNER.into()),
+            &mut fire.services,
+            &tx,
+            &reporter,
+            &sender,
+            &due,
+        );
+        fire.release();
+        fire.joined(&rx);
+        assert!(finish_stop(
+            DUE_OWNER,
+            &mut fire.services,
+            Some(due.as_ref())
+        ));
+
+        assert_eq!(
+            due.recorded(DUE_OWNER),
+            None,
+            "a service stopped mid-fire is parked, so its next Start anchors fresh",
+        );
+        let calls = due.calls();
+        assert!(
+            calls.contains(&post_fire_write()),
+            "the re-anchor must really have happened — otherwise this test proves nothing; \
+             saw {calls:?}",
+        );
+        assert_eq!(
+            calls.last().map(String::as_str),
+            Some(format!("clear:{DUE_OWNER}").as_str()),
+            "the settle is the last word: it lands after the drive loop's post-fire write; \
+             saw {calls:?}",
+        );
+        assert_eq!(
+            due.recorded(DUE_SIBLING),
+            Some(DUE_GAP),
+            "a stop must not disturb another service's schedule",
+        );
+        assert!(
+            !calls.iter().any(|c| c == &format!("clear:{DUE_SIBLING}")),
+            "and must not even reach for it; saw {calls:?}",
+        );
+        assert!(matches!(
+            fire.services[DUE_OWNER].state,
+            ServiceState::Stopped
+        ));
+    }
+
+    #[test]
+    fn a_stop_that_settles_inside_the_drain_still_forgets_the_due_record() {
+        // The stop is dispatched, then the daemon quits before its join lands — so the
+        // settle happens inside `drain_or_force`, the drain's own `finish_stop` site. The
+        // park intent has to survive that hand-off, or a `[x]` immediately followed by
+        // `afkd_quit` (or a Ctrl-C) silently keeps the record the `[x]` forfeited.
+        let reporter: Arc<dyn Reporter> = Arc::new(RecordingReporter::new());
+        let (sender, _inbox) = control_channel();
+        let (tx, rx) = mpsc::channel();
+        let due = seeded_due();
+        let mut fire = MidFire::bound(&due, &reporter, &sender);
+
+        dispatch_due(
+            ServiceControl::Stop(DUE_OWNER.into()),
+            &mut fire.services,
+            &tx,
+            &reporter,
+            &sender,
+            &due,
+        );
+        fire.release();
+
+        // The entry is `Stopping` with its dispatch-time joiner in flight: the drain counts
+        // it, waits for that joiner's `Event::Stopped`, and settles it.
+        let groups = MockProcessGroups::new();
+        assert_eq!(
+            drain_or_force(&rx, &tx, &mut fire.services, &groups, Some(due.as_ref())),
+            Shutdown::Graceful
+        );
+
+        assert_eq!(
+            due.recorded(DUE_OWNER),
+            None,
+            "the stop's park is honoured whichever settle site reaches the join",
+        );
+        assert!(
+            due.calls().contains(&post_fire_write()),
+            "the re-anchor must really have happened; saw {:?}",
+            due.calls(),
+        );
+        assert_eq!(
+            due.recorded(DUE_SIBLING),
+            Some(DUE_GAP),
+            "the sibling was drained, not stopped, so it keeps its instant",
+        );
+    }
+
+    #[test]
+    fn a_stop_overtaking_a_pending_restart_forgets_the_due_record() {
+        // A `Restart` keeps the record (it re-arms at once — nothing was missed), so the
+        // downgrade at the `Restarting` arm is where the two meanings meet: the stop cancels
+        // the pending re-arm, and it must forfeit the make-up with it. The restart's own
+        // joiner owns the join here, so this is the branch where the settle — not the
+        // dispatch — is the only thing that can win against the post-fire write.
+        let reporter: Arc<dyn Reporter> = Arc::new(RecordingReporter::new());
+        let (sender, _inbox) = control_channel();
+        let (tx, rx) = mpsc::channel();
+        let due = seeded_due();
+        let mut fire = MidFire::bound(&due, &reporter, &sender);
+
+        dispatch_due(
+            ServiceControl::Restart {
+                name: DUE_OWNER.into(),
+            },
+            &mut fire.services,
+            &tx,
+            &reporter,
+            &sender,
+            &due,
+        );
+        assert!(
+            matches!(
+                fire.services[DUE_OWNER].state,
+                ServiceState::Restarting { .. }
+            ),
+            "the restart is pending on the in-flight fire",
+        );
+        dispatch_due(
+            ServiceControl::Stop(DUE_OWNER.into()),
+            &mut fire.services,
+            &tx,
+            &reporter,
+            &sender,
+            &due,
+        );
+        fire.release();
+        fire.joined(&rx);
+        assert!(finish_stop(
+            DUE_OWNER,
+            &mut fire.services,
+            Some(due.as_ref())
+        ));
+
+        assert!(
+            matches!(fire.services[DUE_OWNER].state, ServiceState::Stopped),
+            "last writer wins: the stop parks the service instead of re-arming it",
+        );
+        assert_eq!(
+            due.recorded(DUE_OWNER),
+            None,
+            "and the park it won forfeits the make-up the restart would have kept",
+        );
+        assert!(
+            due.calls().contains(&post_fire_write()),
+            "the re-anchor must really have happened; saw {:?}",
+            due.calls(),
+        );
+    }
+
+    #[test]
+    fn a_drain_landing_mid_fire_leaves_the_post_fire_due_record() {
+        // The mirror that pins the fix to the **supervisor**. A graceful drain flips exactly
+        // the same token a `Stop` does, so the tempting shortcut — "skip the post-fire write
+        // when the token is flipped" — would look right here and be wrong: the *pre*-fire
+        // record (the instant that just ran) would survive, read back as already due at the
+        // next boot, and make a duplicate run up. Only `afkd not running` earns a make-up, so
+        // the drain must leave the **post**-fire instant standing and clear nothing.
+        let reporter: Arc<dyn Reporter> = Arc::new(RecordingReporter::new());
+        let (sender, _inbox) = control_channel();
+        let (tx, rx) = mpsc::channel();
+        let due = seeded_due();
+        let mut fire = MidFire::bound(&due, &reporter, &sender);
+
+        // The drain has to flip the token while the fire is still in flight, so the gate is
+        // opened by a helper that waits for that flip — never a plain `thread::scope`, whose
+        // panic would hang the join instead of failing it.
+        let token = fire.loop_stop();
+        let gate = Arc::clone(&fire.gate);
+        let releaser = thread::spawn(move || {
+            let flipped = await_stop_flip(&token);
+            set_flag(&gate);
+            flipped
+        });
+
+        let groups = MockProcessGroups::new();
+        let outcome = drain_or_force(&rx, &tx, &mut fire.services, &groups, Some(due.as_ref()));
+        assert!(
+            releaser.join().expect("the releaser must not panic"),
+            "the drain must flip the in-flight fire's own token",
+        );
+        assert_eq!(outcome, Shutdown::Graceful);
+
+        assert_eq!(
+            due.recorded(DUE_OWNER),
+            Some(DUE_PERIOD),
+            "a drain keeps the record the drive loop wrote on its way out",
+        );
+        assert_ne!(
+            due.recorded(DUE_OWNER),
+            Some(DUE_GAP),
+            "and it is the NEXT instant, not the one that just ran — otherwise the next \
+             boot would make a duplicate run up",
+        );
+        assert_eq!(due.recorded(DUE_SIBLING), Some(DUE_GAP));
+        assert!(
+            !due.calls().iter().any(|c| c.starts_with("clear:")),
+            "a shutdown is not a park, mid-fire or not; saw {:?}",
+            due.calls(),
+        );
+    }
+
+    #[test]
+    fn a_catch_up_free_stop_neither_reads_nor_writes_the_journal() {
+        // The opt-in stays an opt-in: a service with no `DueTracker` bound (what `catch_up
+        // no` builds) takes the identical path through the new settle clear, and the whole
+        // journal seam stays inert — with a journal installed for someone else, and with no
+        // journal at all.
+        let recorder = Arc::new(RecordingReporter::new());
+        let events = recorder.events();
+        let reporter: Arc<dyn Reporter> = recorder;
+        let (sender, _inbox) = control_channel();
+        let (tx, rx) = mpsc::channel();
+
+        // Leg 1 — a journal is installed, but only the sibling has a record in it.
+        let due = Arc::new(RecordingDueJournal::new());
+        due.seed(DUE_SIBLING, DUE_GAP);
+        let mut fire = MidFire::unbound(&reporter, &sender);
+        assert_eq!(
+            due.recorded(DUE_OWNER),
+            None,
+            "nothing to forget to begin with"
+        );
+
+        dispatch_due(
+            ServiceControl::Stop(DUE_OWNER.into()),
+            &mut fire.services,
+            &tx,
+            &reporter,
+            &sender,
+            &due,
+        );
+        fire.release();
+        fire.joined(&rx);
+        assert!(finish_stop(
+            DUE_OWNER,
+            &mut fire.services,
+            Some(due.as_ref())
+        ));
+
+        assert!(
+            !due.calls()
+                .iter()
+                .any(|c| c.starts_with("due_in:") || c.starts_with("set:")),
+            "an un-opted-in service reads and writes nothing; saw {:?}",
+            due.calls(),
+        );
+        assert_eq!(due.recorded(DUE_OWNER), None, "the two clears are no-ops");
+        assert_eq!(
+            due.recorded(DUE_SIBLING),
+            Some(DUE_GAP),
+            "and they leave the one real record alone",
+        );
+        assert!(matches!(
+            fire.services[DUE_OWNER].state,
+            ServiceState::Stopped
+        ));
+        let opted_out = lifecycle_of(&events, DUE_OWNER);
+        assert_eq!(
+            opted_out,
+            vec![
+                format!("armed:{DUE_OWNER}"),
+                format!("paused:{DUE_OWNER}:true"),
+            ],
+            "the settle emits its single park and nothing extra",
+        );
+
+        // Leg 2 — no journal at all: the `mem::take` branch runs and reaches a `clear_due`
+        // that has nothing to call, so the terminal state and the event stream are identical.
+        let recorder = Arc::new(RecordingReporter::new());
+        let bare_events = recorder.events();
+        let bare_reporter: Arc<dyn Reporter> = recorder;
+        let mut bare = MidFire::unbound(&bare_reporter, &sender);
+        dispatch(
+            ServiceControl::Stop(DUE_OWNER.into()),
+            &mut bare.services,
+            &tx,
+            &bare_reporter,
+            &sender,
+        );
+        bare.release();
+        bare.joined(&rx);
+        assert!(finish_stop(DUE_OWNER, &mut bare.services, None));
+
+        assert!(matches!(
+            bare.services[DUE_OWNER].state,
+            ServiceState::Stopped
+        ));
+        assert_eq!(
+            lifecycle_of(&bare_events, DUE_OWNER),
+            opted_out,
+            "journal or no journal, a catch_up-free stop looks exactly the same",
         );
     }
 
@@ -7013,6 +7510,7 @@ mod tests {
         services.insert(
             "lunchbox::develop".to_string(),
             Service {
+                forget_due_on_settle: false,
                 spec,
                 staged: None,
                 state: ServiceState::Running { stop, handle },
@@ -7066,7 +7564,7 @@ mod tests {
             panic!("the crash park must off-load a joiner that reports the join");
         };
         assert_eq!(name, "lunchbox::develop");
-        assert!(finish_stop(&name, &mut services));
+        assert!(finish_stop(&name, &mut services, None));
         assert!(matches!(services[&name].state, ServiceState::Stopped));
         assert_eq!(
             *events.lock().unwrap(),
@@ -7105,6 +7603,7 @@ mod tests {
         services.insert(
             "lunchbox::develop".to_string(),
             Service {
+                forget_due_on_settle: false,
                 spec,
                 staged: None,
                 state: ServiceState::Running { stop, handle },
@@ -7148,7 +7647,7 @@ mod tests {
         let Ok(Event::Stopped(name)) = rx.recv() else {
             panic!("the crash park must off-load a joiner that reports the join");
         };
-        assert!(finish_stop(&name, &mut services));
+        assert!(finish_stop(&name, &mut services, None));
 
         // The edge that takes the stranded card out of `Starting` — and lands it on the
         // one terminal badge `can_start()` admits, so the operator's next `[s]` works
@@ -7179,6 +7678,7 @@ mod tests {
         services.insert(
             "svc".to_string(),
             Service {
+                forget_due_on_settle: false,
                 spec,
                 staged: None,
                 state: ServiceState::Abandoned,
@@ -7237,6 +7737,7 @@ mod tests {
         services.insert(
             "svc".to_string(),
             Service {
+                forget_due_on_settle: false,
                 spec,
                 staged: None,
                 state: ServiceState::Abandoned,
@@ -7244,7 +7745,7 @@ mod tests {
         );
 
         assert!(
-            !finish_stop("svc", &mut services),
+            !finish_stop("svc", &mut services, None),
             "the reclaim is uncounted: a `true` would decrement a drain that never counted it",
         );
         assert!(
@@ -7302,6 +7803,7 @@ mod tests {
         services.insert(
             "slow".to_string(),
             Service {
+                forget_due_on_settle: false,
                 spec: build_retained(self_terminating_service("slow"), &reporter, &sender),
                 staged: None,
                 state: ServiceState::Stopping { acks: Vec::new() },
@@ -7310,6 +7812,7 @@ mod tests {
         services.insert(
             "ghost".to_string(),
             Service {
+                forget_due_on_settle: false,
                 spec: build_retained(self_terminating_service("ghost"), &reporter, &sender),
                 staged: None,
                 state: ServiceState::Abandoned,
@@ -7320,7 +7823,7 @@ mod tests {
 
         let groups = MockProcessGroups::new();
         assert_eq!(
-            drain_or_force(&rx, &tx, &mut services, &groups),
+            drain_or_force(&rx, &tx, &mut services, &groups, None),
             Shutdown::Graceful
         );
 

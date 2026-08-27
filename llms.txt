@@ -944,10 +944,10 @@ A made-up run is an ordinary run — same run dir, log, events, `stop_on_error` 
 nothing marking it, and a start-up burst of overdue services is not staggered. Only
 afkd *not running* — or *not awake* — earns a make-up. An instant missed while afkd
 **was** awake is not: a queue wait spanning it, or a run overrunning it, scheduled or
-`[t]`-forced. And a service you stopped, one afkd parked (a `stop_on_error` park, a
-faulted `init`), one seeded parked by `autostart no`, and a retired `instances auto`
-copy each start a fresh period. A `[r]` restart and a reload keep the record; a
-faulted fire still counts as "it ran". The record lives in
+`[t]`-forced. And a service you stopped — even mid-run — one afkd parked (a
+`stop_on_error` park, a faulted `init`), one seeded parked by `autostart no`, and a
+retired `instances auto` copy each start a fresh period. A `[r]` restart and a reload
+keep the record; a faulted fire still counts as "it ran". The record lives in
 `~/.local/state/afkd/due.json`, per home.
 
 ```conf
