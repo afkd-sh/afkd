@@ -2455,6 +2455,24 @@ mod tests {
         assert_eq!(rc, 0, "mkfifo {}", path.display());
     }
 
+    /// The member is folded `Idle` — the pool's capacity, and the only state carrying the
+    /// clock rule 6 reads. For [`PoolRun::wait_member`].
+    fn folded_idle(member: Option<Member>) -> bool {
+        matches!(member, Some(Member::Idle { .. }))
+    }
+
+    /// The member is folded `Busy` — what rule 5 needs of *every* live member before it
+    /// will mint. For [`PoolRun::wait_member`].
+    fn folded_busy(member: Option<Member>) -> bool {
+        member == Some(Member::Busy)
+    }
+
+    /// The member left the pool table: the terminal stop edge's fold, which for index 0 is
+    /// the parked base rule 3 reads. For [`PoolRun::wait_member`].
+    fn dropped(member: Option<Member>) -> bool {
+        member.is_none()
+    }
+
     /// A real supervisor over an `instances auto` config, with the pool controller wired
     /// in exactly as `run_headless` wires it: the controller decorates the observer, is
     /// the reporter every built service reports through, and holds the run's retained
@@ -2579,6 +2597,37 @@ mod tests {
             }
         }
 
+        /// Wait until the pool table itself — the state [`decide`] reads — shows
+        /// `base+index` folded to a member `want` accepts.
+        ///
+        /// This is what every `clock.advance` and every `tick()` below is sequenced on.
+        /// A bare [`Self::wait_for`] returns on the *recorded* event, which is strictly
+        /// earlier: the decorator forwards to `inner` before it folds, in every method
+        /// these fixtures wait on (`service_armed`, `service_stopping`, `fire_started`,
+        /// `fire_ok`), so an `advance` or a `tick` sequenced on the record alone can land
+        /// in the gap — stamping an idle spell with the *advanced* now (the cool-down then
+        /// never trips), or letting a member still folded `Idle`/`Busy` answer the rule.
+        /// Built on [`Self::wait_until`], so the 15 s bound and the failure message stay
+        /// one implementation; `what` must name the member *and* the state, since that is
+        /// all the panic prints.
+        fn wait_member(
+            &self,
+            what: &str,
+            base: &str,
+            index: usize,
+            want: impl Fn(Option<Member>) -> bool,
+        ) {
+            self.wait_until(what, |run| {
+                want(
+                    run.autoscale
+                        .pools()
+                        .get(base)
+                        .and_then(|pool| pool.members.get(&index))
+                        .copied(),
+                )
+            });
+        }
+
         fn daemon_log(&self) -> String {
             std::fs::read_to_string(self.home.path().join(crate::paths::DAEMON_LOG_FILENAME))
                 .expect("the daemon log exists")
@@ -2592,17 +2641,24 @@ mod tests {
     /// and retire is narrated with its reason.
     ///
     /// The base is wedged on a FIFO rather than a sleep, so "no copy is idle" is a fact at
-    /// the moment the tick decides, not a timing hope; the fixture's `test ! -f` guard
-    /// holds the 50 ms trigger to exactly one fire, so the release below frees the pool
-    /// rather than being overtaken by the next beat.
+    /// the moment the tick decides, not a timing hope.
+    ///
+    /// Deterministic on the same terms as its siblings below: `every "1h"` plus
+    /// [`ServiceControl::Fire`] instead of a beat — [`afkd_engine::trigger::IntervalTrigger`]
+    /// anchors its deadline *before* the first wait and a forced fire leaves it untouched,
+    /// and the [`ManualClock`] is handed to [`Autoscale::install`] alone while
+    /// `crate::build_first` builds the services on the system clock, so `clock.advance`
+    /// provokes no beat. Nothing therefore fires on its own, and no stray `fire_ok` can
+    /// re-stamp an idle spell between an `advance` and a `tick`. The guards are
+    /// per-instance (`hold-$AFKD_INSTANCE`), so only the copy the test has made a FIFO for
+    /// ever blocks.
     #[test]
     fn a_busy_base_grows_a_copy_that_inits_serves_and_retires() {
         let home = tempfile::TempDir::new().unwrap();
-        let work = home.path().display().to_string();
-        let ready = home.path().join("ready");
-        let wedge = home.path().join("wedge");
+        let work = home.path().to_path_buf();
+        let (ready, hold) = (work.join("ready-0"), work.join("hold-0"));
         mkfifo(&ready);
-        mkfifo(&wedge);
+        mkfifo(&hold);
         let run = PoolRun::start(
             &format!(
                 r#"
@@ -2610,19 +2666,17 @@ mod tests {
                 service bosse {{
                   instances auto
                   work_dir "{work}"
-                  trigger interval {{ every "50ms" }}
+                  trigger interval {{ every "1h" }}
                   init {{ run_cmd "touch init-$AFKD_INSTANCE.marker" }}
                   run {{
-                    if run_cmd "test ! -f fired.marker" {{
-                      run_cmd "touch fired.marker && exec 3>{ready} && read _ < {wedge}"
+                    if run_cmd "test -p hold-$AFKD_INSTANCE" {{
+                      run_cmd "exec 3>ready-$AFKD_INSTANCE && read _ < hold-$AFKD_INSTANCE"
                     }}
                   }}
                   cleanup {{ run_cmd "touch cleanup-$AFKD_INSTANCE.marker" }}
                 }}
                 "#,
-                work = work,
-                ready = ready.display(),
-                wedge = wedge.display(),
+                work = work.display(),
             ),
             home,
         );
@@ -2633,8 +2687,14 @@ mod tests {
         );
 
         // Wedge the base's fire: opening the read end returns exactly when the child is
-        // live, so the pool provably has no idle copy when the tick below decides.
-        let mut ready_end = std::fs::File::open(&ready).expect("open the ready FIFO");
+        // live, so the pool provably has no idle copy when the tick below decides. The
+        // *fold* is later than the child, though, so the mint waits on the table too —
+        // a base still folded `Idle` is a spare, and rule 5 would decline.
+        run.control.send(ServiceControl::Fire {
+            name: "bosse".into(),
+        });
+        let ready_end = std::fs::File::open(&ready).expect("open the ready FIFO");
+        run.wait_member("`bosse` to fold busy", "bosse", 0, folded_busy);
         run.autoscale.tick();
 
         // The mint armed and ran **its own** `init`, under its own instance index.
@@ -2650,25 +2710,15 @@ mod tests {
         );
 
         // Release the wedged fire; both copies fall idle, and the clock crosses the
-        // cool-down.
-        {
-            use std::io::Write;
-            let mut w = std::fs::OpenOptions::new()
-                .write(true)
-                .open(&wedge)
-                .unwrap();
-            let _ = w.write_all(
-                b"go
-",
-            );
-        }
+        // cool-down. Waiting for the *folds* before the advance is what makes the
+        // cool-down real: the idle spells are then stamped with the pre-advance now, so
+        // the tick sees the full `TEST_COOL_DOWN` elapsed rather than zero.
+        release(&hold);
         run.wait_for("fire_ok:bosse");
         // The wedged child's write end closes with it, so this returns once it is gone.
-        {
-            use std::io::Read;
-            let mut drained = String::new();
-            let _ = ready_end.read_to_string(&mut drained);
-        }
+        drain_to_eof(ready_end);
+        run.wait_member("`bosse` to fold idle", "bosse", 0, folded_idle);
+        run.wait_member("`bosse+1` to fold idle", "bosse", 1, folded_idle);
         run.clock.advance(TEST_COOL_DOWN);
         run.autoscale.tick();
 
@@ -2798,6 +2848,7 @@ mod tests {
             name: "bosse".into(),
         });
         let ready_end = std::fs::File::open(&ready).expect("open the ready FIFO");
+        run.wait_member("`bosse` to fold busy", "bosse", 0, folded_busy);
         run.autoscale.tick();
         run.wait_for("armed:bosse+1");
         assert!(
@@ -2810,10 +2861,14 @@ mod tests {
         mkfifo(&cready);
         mkfifo(&chold);
 
-        // Both copies fall idle and the spare cools, so the next tick retires it.
+        // Both copies fall idle and the spare cools, so the next tick retires it. The
+        // advance waits on the folds, not on the records: an idle spell stamped after it
+        // carries the advanced now, and could never cool.
         release(&hold);
         run.wait_for("fire_ok:bosse");
         drain_to_eof(ready_end);
+        run.wait_member("`bosse` to fold idle", "bosse", 0, folded_idle);
+        run.wait_member("`bosse+1` to fold idle", "bosse", 1, folded_idle);
         run.clock.advance(TEST_COOL_DOWN);
         run.autoscale.tick();
         run.wait_for("stopping:bosse+1");
@@ -2829,8 +2884,12 @@ mod tests {
         let ready_end = std::fs::File::open(&ready).expect("re-open the ready FIFO");
 
         // The assertion: the pool mints **through** the unsettled retire.
+        run.wait_member("`bosse` to fold busy again", "bosse", 0, folded_busy);
         run.autoscale.tick();
         run.wait_for("armed:bosse+2");
+        // The mint's slot is cleared by `bosse+2`'s own idle fold, which is later than the
+        // `armed` record above — and the closing `pools()` block reads it.
+        run.wait_member("`bosse+2` to fold idle", "bosse", 2, folded_idle);
         assert!(
             run.home.path().join("init-2.marker").exists(),
             "the copy minted mid-drain ran its own init",
@@ -2947,6 +3006,7 @@ mod tests {
             name: "bosse".into(),
         });
         let ready_end = std::fs::File::open(&ready).expect("open the base's ready FIFO");
+        run.wait_member("`bosse` to fold busy", "bosse", 0, folded_busy);
         run.autoscale.tick();
         run.wait_for("armed:bosse+1");
         mkfifo(&ready1);
@@ -2955,16 +3015,20 @@ mod tests {
             name: "bosse+1".into(),
         });
         let ready1_end = std::fs::File::open(&ready1).expect("open the copy's ready FIFO");
+        run.wait_member("`bosse+1` to fold busy", "bosse", 1, folded_busy);
         run.autoscale.tick();
         run.wait_for("armed:bosse+2");
 
         // Arm the wedge, then let everyone fall idle — `bosse+1` a minute before
-        // `bosse+2`, so it is the spare rule 6 reaches for first.
+        // `bosse+2`, so it is the spare rule 6 reaches for first. The stagger is only real
+        // if the fold lands *before* the advance; on the record alone both stamps could
+        // carry the same advanced now.
         mkfifo(&cready);
         mkfifo(&chold);
         release(&hold1);
         run.wait_for("fire_ok:bosse+1");
         drain_to_eof(ready1_end);
+        run.wait_member("`bosse+1` to fold idle", "bosse", 1, folded_idle);
         run.clock.advance(Duration::from_secs(60));
         run.control.send(ServiceControl::Fire {
             name: "bosse+2".into(),
@@ -2977,10 +3041,21 @@ mod tests {
         // The cool-down retires the colder spare — and its `cleanup` parks on the FIFO, so
         // the `Stop` never settles. Opening the read end returns exactly when that child is
         // live: the slot is provably held when the ticks below decide.
+        run.wait_member("`bosse` to fold idle", "bosse", 0, folded_idle);
+        run.wait_member("`bosse+1` to still be folded idle", "bosse", 1, folded_idle);
+        run.wait_member("`bosse+2` to fold idle", "bosse", 2, folded_idle);
         run.clock.advance(TEST_COOL_DOWN);
         run.autoscale.tick();
         run.wait_for("stopping:bosse+1");
         let cready_end = std::fs::File::open(&cready).expect("open the cleanup FIFO");
+        // The tick must still see two idle members, so that the held slot is provably the
+        // *reason* it declines rather than a shortage of candidates.
+        run.wait_member(
+            "`bosse+2` to be idle for the declined tick",
+            "bosse",
+            2,
+            folded_idle,
+        );
         run.autoscale.tick();
         assert_eq!(
             run.autoscale.pools()["bosse"].retiring_index(),
@@ -2990,6 +3065,12 @@ mod tests {
 
         // The assertion: past the bound the pool sheds the *other* cooled spare, while the
         // wedged one is still draining.
+        run.wait_member(
+            "`bosse+2` to be idle at the slot's expiry",
+            "bosse",
+            2,
+            folded_idle,
+        );
         run.clock.advance(RETIRE_SETTLE_LIMIT);
         run.autoscale.tick();
         run.wait_for("paused:bosse+2:true");
@@ -3037,12 +3118,14 @@ mod tests {
         run.wait_until("the wedged copy's index to come back", |run| {
             !run.autoscale.pools()["bosse"].taken.contains(&1)
         });
-        assert!(
+        // Waited for, not asserted outright: the index comes back inside the pool lock,
+        // and `drop_member` narrates only once that lock is released, so the table is free
+        // strictly *before* the line is on disk — the same record-before-fold shape
+        // [`PoolRun::wait_member`] exists for, one step further down the edge.
+        run.wait_until("the late drop to be narrated", |run| {
             run.daemon_log()
-                .contains("service bosse+1: dropped (pool retired)"),
-            "the late drop is narrated: {}",
-            run.daemon_log(),
-        );
+                .contains("service bosse+1: dropped (pool retired)")
+        });
 
         run.inbox.raise();
         let _ = run.handle.join();
@@ -3097,6 +3180,7 @@ mod tests {
             name: "bosse".into(),
         });
         let ready_end = std::fs::File::open(&ready).expect("open the base's ready FIFO");
+        run.wait_member("`bosse` to fold busy", "bosse", 0, folded_busy);
         run.autoscale.tick();
         run.wait_for("armed:bosse+1");
         mkfifo(&ready1);
@@ -3105,13 +3189,17 @@ mod tests {
             name: "bosse+1".into(),
         });
         let ready1_end = std::fs::File::open(&ready1).expect("open the copy's ready FIFO");
+        run.wait_member("`bosse+1` to fold busy", "bosse", 1, folded_busy);
         run.autoscale.tick();
         run.wait_for("armed:bosse+2");
 
-        // Everyone falls idle, `bosse+1` a minute before `bosse+2`.
+        // Everyone falls idle, `bosse+1` a minute before `bosse+2` — a stagger the fold
+        // wait is what makes real, since a stamp taken after the advance carries the
+        // advanced now and the two would tie.
         release(&hold1);
         run.wait_for("fire_ok:bosse+1");
         drain_to_eof(ready1_end);
+        run.wait_member("`bosse+1` to fold idle", "bosse", 1, folded_idle);
         run.clock.advance(Duration::from_secs(60));
         run.control.send(ServiceControl::Fire {
             name: "bosse+2".into(),
@@ -3122,8 +3210,13 @@ mod tests {
         drain_to_eof(ready_end);
 
         // The operator stops the service. The base parks — and that is all master does.
+        // Its row leaving the pool table *is* `base_live == false`, the precondition of
+        // the parked branch of rule 6; the `paused:` record is strictly earlier.
         run.control.send(ServiceControl::Stop("bosse".into()));
         run.wait_for("paused:bosse:true");
+        run.wait_member("`bosse` to leave the pool table", "bosse", 0, dropped);
+        run.wait_member("`bosse+1` to still be folded idle", "bosse", 1, folded_idle);
+        run.wait_member("`bosse+2` to fold idle", "bosse", 2, folded_idle);
         run.clock.advance(TEST_COOL_DOWN);
 
         // The colder copy goes first, cooperatively: its `cleanup` ran, and it is out of
@@ -3138,7 +3231,11 @@ mod tests {
             !run.status_names().contains(&"bosse+1".to_string())
         });
 
-        // And then the last one — the copy a live pool would have kept warm forever.
+        // And then the last one — the copy a live pool would have kept warm forever. Rule
+        // 6 is gated on `retiring`, and the same fold that drops member 1 releases that
+        // slot, so "member 1 is gone" *is* "the first retire settled".
+        run.wait_member("`bosse+1` to leave the pool table", "bosse", 1, dropped);
+        run.wait_member("`bosse+2` to still be idle", "bosse", 2, folded_idle);
         run.autoscale.tick();
         run.wait_for("paused:bosse+2:true");
         assert!(

@@ -183,8 +183,25 @@ fn a_bare_local_run_agent_inside_a_namespace_fires_clean() {
 /// confinement backend then honors the policy is not what this pins. A second,
 /// unconfined service touches the sentinel, so the observation does not depend on the
 /// confined step succeeding either.
+///
+/// Host-independent *assertions* still need a host **gate**: a config that declares a
+/// sandbox is refused at daemon **start**, for the whole config (`confinement.rs`,
+/// `select_confiner` → `Refused`, ADR-0011 §5), so on a `bwrap`-less host the
+/// unconfined `ticker` never runs either and `run_observing` panics on the missing
+/// sentinel before a label is ever read. `bwrap_available` **alone**, unlike
+/// `in_env_binding_crosses_the_sandbox_push` below: that refusal is decided purely on
+/// `bwrap` being on `PATH`, so `bwrap`-present-but-userns-denied still starts the
+/// daemon, and the label is stamped when the scope *opens* (`interp::trace_descriptor`)
+/// — before the confined body runs. The sibling needs the stronger
+/// `sandbox_confinement_usable` preflight because it reads a value produced *inside*
+/// the confined child; nothing here does.
 #[test]
 fn a_bare_local_in_sandbox_resolves_to_its_own_namespaces_sandbox() {
+    if !bwrap_available() {
+        eprintln!("skipping: `bwrap` not on PATH (in_sandbox needs a confiner)");
+        return;
+    }
+
     let dir = dir_with_config(
         r#"
         sandbox foo::box {
