@@ -2231,6 +2231,9 @@ mod tests {
     #[test]
     fn require_member_with_no_eligible_card_claims_nothing() {
         // Nothing eligible is nothing to do this poll, not a board error.
+        // Kept alongside `require_label_with_no_labelled_card_claims_nothing`, whose
+        // assertions are the same: the gate under test here is `require_member`, and
+        // each gate needs its own proof that an empty eligible set is not an error.
         let h = Harness::new(gated_cfg(MemberRef::SelfMember), "me");
         seed_source_card(&h.board, "card1");
         h.board.add_card("Up for Grabs", "card2", "Second", "Body");
@@ -3089,6 +3092,9 @@ mod tests {
     fn require_label_with_no_labelled_card_claims_nothing() {
         // No card carries the label ⇒ nothing eligible this poll, not a board error,
         // and no comment posted on any card.
+        // Kept alongside `require_member_with_no_eligible_card_claims_nothing`, whose
+        // assertions are the same: the gate under test here is `require_label`, and
+        // each gate needs its own proof that an empty eligible set is not an error.
         let h = Harness::new(labelled_cfg("Redo"), "me");
         seed_source_card(&h.board, "card1");
         h.board.add_card("Up for Grabs", "card2", "Second", "Body");

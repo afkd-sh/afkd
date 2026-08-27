@@ -2191,6 +2191,9 @@ mod tests {
         // fires on_trigger, and cleanup runs after the drive returns. One Elapsed
         // tick yields exactly one fire, then UntilStop ends the loop on graceful
         // stop. The recorded order must be init → fire → cleanup.
+        // Kept alongside its near-twin `autostart_true_arms_and_runs_init`: this one
+        // pins the §2 *order* for a service inheriting `recording_service`'s default,
+        // with no claim about `autostart` at all.
         let runner = RecordingRunner::new();
         let log = runner.log();
         let svc = recording_service(
@@ -2224,6 +2227,13 @@ mod tests {
     /// An explicit `autostart: true` behaves exactly as today — the service
     /// arms at boot, runs `init` before the trigger, fires, and cleans up. One Elapsed
     /// tick yields the recorded order init → fire → cleanup.
+    ///
+    /// Kept despite reading as a near-copy of
+    /// `lifecycle_runs_init_then_fires_then_cleanup_in_order`:
+    /// `recording_service` already defaults `autostart: true`, so the explicit set here
+    /// is a deliberate restatement — this is the positive control for
+    /// `autostart_false_seeds_stopped_and_never_runs_init`, and it keeps proving the
+    /// `autostart: true` path if that fixture default ever flips.
     #[test]
     fn autostart_true_arms_and_runs_init() {
         let runner = RecordingRunner::new();

@@ -28,6 +28,11 @@ use common::*;
 
 /// T1 — the headline proof: an interval-triggered service actually executes a
 /// command and writes a file. (The guard makes the single write stable.)
+///
+/// Kept alongside its near-twin `bare_invocation_runs_the_default_config` (same
+/// config, same invocation today): this one is the anchor
+/// `docs/test-coverage-matrix.md` cites in five rows — `service` def, `on_trigger`,
+/// `run_cmd`, `if`, and `interval` — which its twin is not.
 #[test]
 fn interval_service_performs_observable_work() {
     let dir = dir_with_config(
@@ -134,6 +139,12 @@ fn in_parallel_runs_all_branches_then_joins() {
 /// ADR-0029 — a **bare** `afkd` (no `run` word) supervises the default config:
 /// the service performs its observable work, then drains cleanly on interrupt.
 /// The end-to-end proof that running is now the default action.
+///
+/// Reads as a near-copy of `interval_service_performs_observable_work` because
+/// `run_observing_bare` is today a thin delegate to `run_observing` — headless, the
+/// bare spelling and the `run` alias are the same invocation. Kept deliberately: it
+/// is the only named proof of ADR-0029's default-action claim, and it is bound to
+/// the bare-spelling seam, so it is the test that moves if the two ever diverge.
 #[test]
 fn bare_invocation_runs_the_default_config() {
     let dir = dir_with_config(
@@ -263,6 +274,11 @@ fn sleep_wakes_promptly_on_graceful_interrupt() {
 /// driven by the overridden civil time landing on the daily `at` boundary with zero
 /// dependence on the suite's real time-of-day. `2026-06-24` is a Wednesday (in
 /// `all_days`) and `UTC` is DST-free, so the fire instant is unambiguous everywhere.
+///
+/// Kept alongside `hourly_trigger_fires_on_each_hour_boundary`, which shares this
+/// fixture and fake-now instant: what is proven here is the `daily` trigger's
+/// `at`+`timezone` target on a day-of-week eligible date — a different schedule
+/// kind, not a different harness.
 #[test]
 fn daily_trigger_fires_on_the_scheduled_day_boundary() {
     let dir = dir_with_config(
@@ -292,6 +308,11 @@ fn daily_trigger_fires_on_the_scheduled_day_boundary() {
 /// boundary. Per interpretation R4, this proves an `hourly` fire lands on **an**
 /// hour/`at`-minute boundary deterministically (paralleling the daily test); a
 /// multi-boundary advance would need an advanceable override, out of scope here.
+///
+/// Kept alongside `daily_trigger_fires_on_the_scheduled_day_boundary`: the shared
+/// fixture and fake-now instant are the harness, while the claim here is the
+/// `hourly` `at ":00"` expansion across every hour — a day-of-week gate never
+/// enters it.
 #[test]
 fn hourly_trigger_fires_on_each_hour_boundary() {
     let dir = dir_with_config(
@@ -366,6 +387,11 @@ fn times_loop_breaks_early_mid_iteration() {
 /// is not itself confined), **sandbox middle**, **parallel inner**. This exercises
 /// the nesting/scoping path, not `bwrap` semantics (that is
 /// `live_bwrap_confinement.rs`'s job).
+///
+/// Kept alongside `env_worktree_sandbox_and_parallel_nest_four_levels_deep`, which
+/// wraps this stack in a fourth level: this is the **3-level baseline**, with no
+/// binding to carry — so the parallel writes are plain `echo`s and the proof is
+/// purely that every scope was entered and unwound.
 #[test]
 fn worktree_sandbox_and_parallel_nest_together() {
     if !git_available() {
@@ -451,6 +477,11 @@ fn worktree_sandbox_and_parallel_nest_together() {
 /// `bwrap_available`, and the `sandbox_confinement_usable` preflight (which also
 /// skips when `bwrap` is present but user namespaces are denied) — identical to the
 /// 3-level test, so a git-less / bwrap-less / userns-denied host stays green.
+///
+/// Kept alongside the 3-level `worktree_sandbox_and_parallel_nest_together` it
+/// extends: the added `in_env` level, and the behavioural proof above that its
+/// binding reaches the innermost confined command, are what this proves and that
+/// one does not.
 #[test]
 fn env_worktree_sandbox_and_parallel_nest_four_levels_deep() {
     if !git_available() {

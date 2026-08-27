@@ -515,7 +515,10 @@ fn no_args_loads_and_faults_on_a_broken_default() {
 fn no_args_with_no_home_anchor_fails_home_unset() {
     // The message names the three vars that could have anchored it, names the directory
     // it failed to resolve, and describes `$AFKD_HOME` as afkd's OWN directory — not as a
-    // `$HOME` replacement, which is what it used to read as.
+    // `$HOME` replacement, which is what it used to read as. Kept alongside
+    // `no_path_command_with_home_unset_fails_exit_1_naming_home`, which reaches the same
+    // banner: this drives a **bare** `afkd`, the path that bootstraps, and it leaves
+    // `$HOME` set — so the failure is the missing *anchor*, not a missing `$HOME`.
     cmd_in(&empty_dir())
         .assert()
         .code(1)
@@ -552,26 +555,6 @@ fn unrecognized_switch_refuses_and_exits_usage() {
         .code(2)
         .stderr(predicate::str::contains("refusing unrecognized input"))
         .stderr(predicate::str::contains("--bogus"));
-}
-
-#[test]
-fn bare_path_runs_that_config() {
-    // `afkd <path>` runs THAT file. A service-less file short-circuits to the
-    // no-service refusal (exit 1) — proving the positional reached `load` of that file,
-    // before any run backend. HOME is pinned at the dir so the mandatory bootstrap is
-    // deterministic.
-    let dir = dir_with(&[("other.conf", r#"workflow w { run_cmd "true" }"#)]);
-    cmd_in(&dir)
-        .env("HOME", dir.path())
-        .env_remove("AFKD_HOME")
-        .env_remove("XDG_CONFIG_HOME")
-        .env_remove("XDG_STATE_HOME")
-        .arg("other.conf")
-        .assert()
-        .code(1)
-        .stderr(predicate::str::contains(
-            "No runnable service is configured.",
-        ));
 }
 
 #[test]
@@ -2288,7 +2271,7 @@ fn run_with_no_service_refuses_and_fails() {
 
 #[test]
 fn run_with_an_explicit_path_loads_that_file() {
-    // ADR-0018: `afkd PATH` loads the named file (not the default afkd.conf).
+    // `afkd PATH` loads the named file (not the default afkd.conf).
     // A service-less config there short-circuits to the no-service refusal (exit
     // 1) BEFORE the supervisor would ever block — proving the positional reached
     // `load` and ran THAT file (an empty dir would instead read-error).
@@ -2737,6 +2720,9 @@ fn no_path_command_with_home_unset_fails_exit_1_naming_home() {
     // set — and naming the directory it failed to resolve. (We also clear the
     // CWD so there is no relative `afkd.conf` to mask the point — the default no
     // longer falls back to a relative path.)
+    // Kept alongside `no_args_with_no_home_anchor_fails_home_unset`, which reaches the
+    // same banner: this drives `validate`, which does NOT bootstrap, with `$HOME`
+    // removed too — a second code path into the one banner, not a copy of the first.
     cmd_in(&empty_dir())
         .env_remove("HOME")
         .arg("validate")
