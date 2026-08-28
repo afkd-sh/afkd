@@ -7,15 +7,16 @@
 //! connection pool on `scheme|hostname|port|proxy` and each request stamps its own
 //! credential, so a whole daemon's services — a dozen Trello triggers against one
 //! host — ride a handful of warm sockets instead of dialling out once per request.
-//! What ureq lacks is an idle expiry, so the spine rebuilds the agent past
-//! [`AGENT_MAX_IDLE`]/[`AGENT_MAX_AGE`] rather than handing out sockets a silently
-//! dead path has already lost.
+//! ureq expires an idle socket itself ([`AGENT_MAX_IDLE`] is handed to its pool as
+//! `max_idle_age`), so what the spine's own generation table adds is
+//! [`AGENT_MAX_AGE`]: the bound on a *busy* agent, which no idle expiry ever
+//! reaches, past which the whole pool is retired rather than kept warm forever.
 //!
 //! What the spine deliberately does *not* own is as load-bearing as what it does.
 //! It never resolves a host, never appends an API-version prefix and never trims a
 //! configured base — the caller hands it a **finished** API root, so no
 //! normalization semantics change hands. It names no endpoint either:
-//! [`HttpClient::request`] hands the [`ureq::Request`] back so the caller adds its
+//! [`HttpClient::request`] hands the [`ForgeRequest`] back so the caller adds its
 //! own `.query(…)` pairs in plain sight, which is what keeps the built URL visible
 //! on the wire to a loopback responder rather than hidden behind an abstraction.
 //! And the failure vocabulary is the caller's: it implements [`HttpError`] on its
@@ -24,11 +25,12 @@
 //! The credential ([`Auth`]) is the one thing the spine *does* stamp for the
 //! caller, and it stamps it in exactly one place ([`HttpClient::request`]) — so a
 //! vendor whose credential rides the **URL** (`?key=…&token=…`) never names it at
-//! an endpoint. That shape is why [`transport_reason`] builds its diagnostic from
-//! `ureq::Transport`'s structured `kind`/`message` instead of its `Display`: the
-//! `Display` appends the failed request's URL, which for a query credential *is*
-//! the secret. Keeping the reason URL-free is a rule the spine enforces once for
-//! every caller rather than one each caller has to remember.
+//! an endpoint. That shape is why [`transport_reason`] never renders a
+//! `ureq::Error` blindly: two of ureq's variants embed the failed request's URI in
+//! their `Display`, which for a query credential *is* the secret, so those two are
+//! named and answered with a fixed string. Keeping the reason URL-free is a rule
+//! the spine enforces once for every caller rather than one each caller has to
+//! remember.
 
 use std::collections::HashMap;
 use std::marker::PhantomData;
@@ -44,10 +46,11 @@ use crate::lock;
 /// wedged socket must not park a unit thread forever (it would never reach the
 /// in-flight slot release), so even the "healthy" budget is finite.
 ///
-/// ureq halves the remaining budget per resolved address, so the first address
-/// still gets 2.5s against the ~0.04s a healthy connect costs — while a poll that
-/// lands on a black-holed CDN edge degrades to a fast transport error instead of a
-/// long silent wait, and the next poll re-resolves.
+/// ureq splits the budget across the resolved addresses on a halving weight, so the
+/// first address keeps the largest share — the whole 5s against one address, 3.3s
+/// against two — against the ~0.04s a healthy connect costs, while a poll that lands
+/// on a black-holed CDN edge degrades to a fast transport error instead of a long
+/// silent wait, and the next poll re-resolves.
 pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// How long a forge call waits for the response (read/write) before giving up. A
@@ -63,6 +66,10 @@ pub const SLOW_CALL_THRESHOLD: Duration = Duration::from_secs(3);
 
 /// Idle longer than this and the pooled sockets are assumed stale: the peer, a NAT
 /// or the tunnel exit may have dropped them without ever sending a FIN.
+///
+/// Handed to ureq as its pool's `max_idle_age` ([`build_agent`]) *and* read by the
+/// recycle rule below, so a socket ureq would still offer is never one this spine
+/// disagrees about.
 const AGENT_MAX_IDLE: Duration = Duration::from_secs(60);
 
 /// And never hand out one generation's sockets longer than this, however busy it
@@ -98,6 +105,10 @@ static AGENTS: OnceLock<Mutex<HashMap<(Duration, Duration), Generation>>> = Once
 /// Whether a generation must be rebuilt: idle past [`AGENT_MAX_IDLE`], or alive
 /// past [`AGENT_MAX_AGE`] however busy it has been.
 ///
+/// The idle half is belt-and-braces now that ureq's pool carries the same bound as
+/// `max_idle_age`; the age half is the one with no ureq equivalent, and the one
+/// that actually bites on a daemon whose services keep the agent warm.
+///
 /// A pure function of three instants, so the policy is testable without a clock.
 fn agent_expired(created: Instant, last_used: Instant, now: Instant) -> bool {
     now.duration_since(last_used) > AGENT_MAX_IDLE || now.duration_since(created) > AGENT_MAX_AGE
@@ -126,29 +137,37 @@ fn agent_for(connect: Duration, read: Duration) -> ureq::Agent {
 
 /// Build one pooled, timeout-configured agent.
 ///
-/// The `.timeout()` deadline is what makes pooling safe. ureq clears a socket's
-/// read/write timeouts when it returns to the pool and re-arms them only on a
-/// *fresh* connect, so a recycled connection carries none of its own; the response
-/// head is then read through a `DeadlineStream`, which re-arms the socket only when
-/// the request carries a deadline. With one set, a recycled read to a silent peer
-/// trips at `connect + read` from the request's start instead of parking the thread
-/// forever. It never shortens a connect: ureq prefers the explicit
-/// `timeout_connect` and only falls back to the deadline.
+/// `timeout_global` is what makes pooling safe: it is the only budget measured from
+/// the request's *start*, so a recycled connection to a peer that accepted and then
+/// went silent trips at `connect + read` instead of parking the thread forever. It
+/// never shortens a connect — ureq applies the explicit `timeout_connect` to the
+/// dial and the global deadline to the whole call.
 ///
-/// (One hole stays, deliberately: the request prelude is written to a recycled
-/// socket before any `DeadlineStream` exists, so that write carries no timeout. A
-/// sub-KB write only parks against a peer that accepted, advertised a zero window
-/// and never drained, and ureq 2 offers no seam to bound it.)
+/// The four per-op budgets under it bound each leg of the exchange separately, and
+/// `timeout_send_request` is the one that closes the last hole: the request prelude
+/// written to a recycled socket, which no earlier timeout covered, so a peer that
+/// accepted, advertised a zero window and never drained could park the thread on a
+/// sub-KB write.
 fn build_agent(connect: Duration, read: Duration) -> ureq::Agent {
-    ureq::AgentBuilder::new()
-        .timeout_connect(connect)
-        .timeout_read(read)
-        .timeout_write(read)
-        .timeout(connect + read)
-        // ureq keeps one idle socket per host by default; a few services polling
-        // the same board at once each want a warm one. The 100 total is left alone.
+    ureq::Agent::config_builder()
+        .timeout_connect(Some(connect))
+        .timeout_send_request(Some(read))
+        .timeout_send_body(Some(read))
+        .timeout_recv_response(Some(read))
+        .timeout_recv_body(Some(read))
+        .timeout_global(Some(connect + read))
+        // ureq pools 10 idle sockets overall and 3 per host. Both are raised: a
+        // daemon's services span several vendors and hosts, and a few triggers
+        // polling one board at once each want a warm socket. The numbers are the
+        // pool the tree has always run, pinned rather than inherited, so a change
+        // to ureq's defaults cannot resize it silently.
+        .max_idle_connections(100)
         .max_idle_connections_per_host(4)
+        // ureq's own idle expiry, defaulted to 15s, widened onto the spine's bound
+        // so ureq's pool and the generation table above agree on one number.
+        .max_idle_age(AGENT_MAX_IDLE)
         .build()
+        .new_agent()
 }
 
 /// A caller's log sink plus the elapsed a call must exceed to reach it.
@@ -162,8 +181,8 @@ struct SlowLog {
 /// credential it cannot name.
 ///
 /// A [`Query`](Self::Query) credential rides the **URL**, which is what makes
-/// [`transport_reason`]'s URL-free rule load-bearing rather than merely tidy: a
-/// diagnostic built from `ureq::Transport`'s `Display` would fold a live key and
+/// [`transport_reason`]'s URL-free rule load-bearing rather than merely tidy: the
+/// two `ureq::Error` variants that render the request URI would fold a live key and
 /// token into whatever the caller logs.
 pub enum Auth {
     /// A header **name** and the full header **value**, e.g. a scheme-prefixed
@@ -191,6 +210,78 @@ impl Auth {
     /// A [`Query`](Self::Query) credential from the `key=value` pairs to append.
     pub fn query(pairs: Vec<(String, String)>) -> Self {
         Auth::Query(pairs)
+    }
+}
+
+/// A request [`HttpClient::request`] built and handed back unexecuted, over
+/// whichever of ureq's two builder typestates the verb takes.
+///
+/// ureq has no dynamic `request(method, url)`: each verb is its own method, and the
+/// ones that carry a body hand back a different type from the ones that do not.
+/// Wrapping both keeps the spine's seam a single `request(method, path)` the vendor
+/// clients chain `.query(…)` onto without naming a verb's type — which is what lets
+/// one vendor-blind call site serve GET, POST, PUT, DELETE and PATCH alike.
+pub enum ForgeRequest {
+    /// A verb ureq builds without a request body: GET, DELETE.
+    NoBody(ureq::RequestBuilder<ureq::typestate::WithoutBody>),
+    /// A verb ureq builds with one: POST, PUT, PATCH.
+    WithBody(ureq::RequestBuilder<ureq::typestate::WithBody>),
+}
+
+impl ForgeRequest {
+    /// Append one `key=value` query pair, percent-encoded onto the request target.
+    ///
+    /// Appends rather than replaces, so a caller may repeat a key — and so the
+    /// credential's pairs, stamped first, always lead.
+    pub fn query(self, key: &str, value: &str) -> Self {
+        match self {
+            ForgeRequest::NoBody(r) => ForgeRequest::NoBody(r.query(key, value)),
+            ForgeRequest::WithBody(r) => ForgeRequest::WithBody(r.query(key, value)),
+        }
+    }
+
+    /// Set one header, verbatim — the [`Auth::Header`] stamp and `send_json`'s
+    /// content type.
+    pub fn header(self, name: &str, value: &str) -> Self {
+        match self {
+            ForgeRequest::NoBody(r) => ForgeRequest::NoBody(r.header(name, value)),
+            ForgeRequest::WithBody(r) => ForgeRequest::WithBody(r.header(name, value)),
+        }
+    }
+
+    /// Send the request with no body, whichever typestate it holds.
+    fn call(self) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
+        match self {
+            ForgeRequest::NoBody(r) => r.call(),
+            ForgeRequest::WithBody(r) => r.send_empty(),
+        }
+    }
+
+    /// Send the request carrying `body`.
+    ///
+    /// A bodyless verb is forced to send one rather than refused: the seam has to
+    /// be total, and a caller that hands a body to a GET means it. No caller in the
+    /// tree reaches that arm — every `send_json` site is a POST, PUT or PATCH.
+    fn send_body(self, body: &str) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
+        match self {
+            ForgeRequest::NoBody(r) => r.force_send_body().send(body),
+            ForgeRequest::WithBody(r) => r.send(body),
+        }
+    }
+
+    /// Send the request with no body, with the status-to-error translation turned
+    /// **off** for this one request — so a 4xx/5xx arrives as an `Ok` response whose
+    /// body is still readable.
+    ///
+    /// `config()` here is request-scoped (`build()` hands the builder back, not an
+    /// agent), so the process-wide agent's configuration is untouched.
+    fn call_reading_any_status(self) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
+        match self {
+            ForgeRequest::NoBody(r) => r.config().http_status_as_error(false).build().call(),
+            ForgeRequest::WithBody(r) => {
+                r.config().http_status_as_error(false).build().send_empty()
+            }
+        }
     }
 }
 
@@ -306,11 +397,22 @@ impl<E: HttpError> HttpClient<E> {
     /// stamped — as a header, or as the leading query pairs. Handed back unexecuted
     /// so the caller appends its own `.query(k, v)` pairs (after the credential's)
     /// before passing it to [`send`](Self::send) or [`send_json`](Self::send_json).
-    pub fn request(&self, method: &str, path: &str) -> ureq::Request {
+    pub fn request(&self, method: &str, path: &str) -> ForgeRequest {
         let agent = agent_for(self.connect, self.read);
-        let req = agent.request(method, &format!("{}{path}", self.base));
+        let url = format!("{}{path}", self.base);
+        let req = match method {
+            "POST" => ForgeRequest::WithBody(agent.post(&url)),
+            "PUT" => ForgeRequest::WithBody(agent.put(&url)),
+            "PATCH" => ForgeRequest::WithBody(agent.patch(&url)),
+            "DELETE" => ForgeRequest::NoBody(agent.delete(&url)),
+            // GET, and — deliberately, rather than by panic — any verb outside the
+            // five in use. The vocabulary is a literal at every call site, so a
+            // vendor cannot reach this arm at runtime, and a library seam driven
+            // from a trigger thread is the wrong place to abort a daemon.
+            _ => ForgeRequest::NoBody(agent.get(&url)),
+        };
         match &self.auth {
-            Auth::Header { name, value } => req.set(name, value),
+            Auth::Header { name, value } => req.header(name, value),
             Auth::Query(pairs) => pairs.iter().fold(req, |req, (k, v)| req.query(k, v)),
         }
     }
@@ -325,7 +427,7 @@ impl<E: HttpError> HttpClient<E> {
     ///
     /// The timing brackets the body read as well as the round trip, so a reply that
     /// arrives promptly and then drains slowly still narrates as slow.
-    pub fn send(&self, stage: &'static str, req: ureq::Request) -> Result<String, E> {
+    pub fn send(&self, stage: &'static str, req: ForgeRequest) -> Result<String, E> {
         let started = Instant::now();
         let out = map_outcome(stage, req.call());
         self.note_slow(stage, started.elapsed());
@@ -334,18 +436,18 @@ impl<E: HttpError> HttpClient<E> {
 
     /// Send a JSON `payload` as the request body with the right content type,
     /// mapping the outcome onto an `E` and reading the body text. We serialize via
-    /// `serde_json` and `send_string` rather than ureq's `send_json` (which needs
-    /// ureq's `json` feature), keeping the dep set minimal.
+    /// `serde_json` and hand ureq the finished string rather than using its own
+    /// `send_json` (which needs ureq's `json` feature), keeping the dep set minimal.
     pub fn send_json(
         &self,
         stage: &'static str,
-        req: ureq::Request,
+        req: ForgeRequest,
         payload: &Value,
     ) -> Result<String, E> {
         let started = Instant::now();
         let result = req
-            .set("Content-Type", "application/json")
-            .send_string(&payload.to_string());
+            .header("Content-Type", "application/json")
+            .send_body(&payload.to_string());
         let out = map_outcome(stage, result);
         self.note_slow(stage, started.elapsed());
         out
@@ -364,24 +466,35 @@ impl<E: HttpError> HttpClient<E> {
     pub fn send_tolerating(
         &self,
         stage: &'static str,
-        req: ureq::Request,
+        req: ForgeRequest,
         tolerate: impl Fn(u16, &str) -> bool,
     ) -> Result<String, E> {
         let started = Instant::now();
-        let out = match req.call() {
-            Err(ureq::Error::Status(status, resp)) => {
-                // `map_outcome` discards a non-success body; this is the one path
-                // that needs it, so it reads the body itself. An unreadable body is
-                // an empty one — a fault the predicate cannot recognize, so it
-                // stays an error.
-                let body = resp.into_string().unwrap_or_default();
-                if tolerate(status, &body) {
-                    Ok(body)
+        // With the status translation off, a 4xx/5xx arrives as `Ok` with its body
+        // intact — the one thing this path needs and `map_outcome` throws away —
+        // and every `Err` left is a transport failure, which the predicate must
+        // never see because there is no status to judge.
+        let out = match req.call_reading_any_status() {
+            Err(e) => Err(E::transport(stage, transport_reason(&e))),
+            Ok(mut resp) => {
+                let status = resp.status();
+                if !(status.is_client_error() || status.is_server_error()) {
+                    // Not a fault by ureq's own reckoning — the boundary it draws
+                    // when it translates a status to an error — so it is read
+                    // exactly as `send` reads it, decode failure and all.
+                    read_body(stage, &mut resp)
                 } else {
-                    Err(E::status(stage, status))
+                    // An unreadable body is an empty one: a fault the predicate
+                    // cannot recognize, so it stays an error.
+                    let body = resp.body_mut().read_to_string().unwrap_or_default();
+                    let status = status.as_u16();
+                    if tolerate(status, &body) {
+                        Ok(body)
+                    } else {
+                        Err(E::status(stage, status))
+                    }
                 }
             }
-            other => map_outcome(stage, other),
         };
         self.note_slow(stage, started.elapsed());
         out
@@ -389,33 +502,53 @@ impl<E: HttpError> HttpClient<E> {
 }
 
 /// Map ureq's request outcome onto the caller's error vocabulary, reading a
-/// successful response to text (a premature EOF mid-body is a decode failure, not a
-/// transport one — the status line already arrived).
+/// successful response to text.
 fn map_outcome<E: HttpError>(
     stage: &'static str,
-    result: Result<ureq::Response, ureq::Error>,
+    result: Result<ureq::http::Response<ureq::Body>, ureq::Error>,
 ) -> Result<String, E> {
     match result {
-        Ok(resp) => resp
-            .into_string()
-            .map_err(|e| E::decode(stage, &e.to_string())),
-        Err(ureq::Error::Status(status, _)) => Err(E::status(stage, status)),
-        Err(ureq::Error::Transport(t)) => Err(E::transport(stage, transport_reason(&t))),
+        Ok(mut resp) => read_body(stage, &mut resp),
+        Err(ureq::Error::StatusCode(status)) => Err(E::status(stage, status)),
+        // Everything else ureq can raise — `Io`, `Timeout`, `HostNotFound`,
+        // `ConnectionFailed`, `Protocol`, `Tls`, a malformed URI — is a request
+        // that produced no response. `ureq::Error` is `#[non_exhaustive]`, so this
+        // arm is required as well as correct.
+        Err(other) => Err(E::transport(stage, transport_reason(&other))),
     }
 }
 
-/// A transport failure's reason, built **without** the request URL.
+/// Read an arrived response to text: a premature EOF mid-body is a **decode**
+/// failure, not a transport one — the status line already arrived.
+fn read_body<E: HttpError>(
+    stage: &'static str,
+    resp: &mut ureq::http::Response<ureq::Body>,
+) -> Result<String, E> {
+    resp.body_mut()
+        .read_to_string()
+        .map_err(|e| E::decode(stage, &transport_reason(&e)))
+}
+
+/// A failure's reason, built **without** the request URL.
 ///
-/// `ureq::Transport`'s own `Display` appends the failed request's URL, so
-/// `t.to_string()` would fold a [`Auth::Query`] credential — a live key and token —
-/// into an error the caller logs. Building the reason from the structured
-/// `kind`/`message` instead keeps the diagnostic ("Connection Failed: Connect
-/// error") and drops the URL, so no secret reaches a log line whichever credential
-/// shape the caller stamped.
-fn transport_reason(t: &ureq::Transport) -> String {
-    match t.message() {
-        Some(message) => format!("{}: {message}", t.kind()),
-        None => t.kind().to_string(),
+/// Two of ureq's error variants render the request URI in their `Display`:
+/// `BadUri`, built from the URI it rejected, and `RequireHttpsOnly`, built from the
+/// URI *after* the query pairs are merged onto it. Either would fold an
+/// [`Auth::Query`] credential — a live key and token — into an error the caller
+/// logs, so both are named here and answered with a fixed string rather than
+/// rendered. Every other variant's `Display` is URL-free and passes through with
+/// its diagnostic intact ("io: Connection refused", "timeout: global").
+///
+/// The rule is a boundary, not a reproduction of a leak: the spine never enables
+/// `https_only`, and ureq validates a URI before merging the query onto it, so
+/// neither arm is reachable end to end carrying a credential. What keeps it honest
+/// against a future variant that starts rendering a URI is the unit test that feeds
+/// both variants a credential-bearing URI directly.
+fn transport_reason(e: &ureq::Error) -> String {
+    match e {
+        ureq::Error::BadUri(_) => "bad uri".to_string(),
+        ureq::Error::RequireHttpsOnly(_) => "https required".to_string(),
+        other => other.to_string(),
     }
 }
 
@@ -526,11 +659,12 @@ mod tests {
         assert_eq!(seen.len(), 2);
 
         // The query is percent-encoded onto the request target: the `/` becomes
-        // `%2F`, the spaces `+`, and the multi-byte text its UTF-8 bytes — none of
-        // it reaching the routed path, which stays bare.
+        // `%2F`, the spaces `%20`, and the multi-byte text its UTF-8 bytes — none
+        // of it reaching the routed path, which stays bare.
         assert_eq!(
             seen[0].target,
-            "/repos/acme/widgets/issues?labels=afkd%2Fready&q=%E4%BF%AE%E5%A4%8D+%E2%80%94+na%C3%AFve",
+            "/repos/acme/widgets/issues?labels=afkd%2Fready\
+             &q=%E4%BF%AE%E5%A4%8D%20%E2%80%94%20na%C3%AFve",
             "the appended query rides the request line verbatim"
         );
         assert_eq!(
@@ -710,6 +844,108 @@ mod tests {
         );
     }
 
+    /// The URL-free rule at the boundary it actually guards: the two `ureq::Error`
+    /// variants whose `Display` renders the request URI, fed the merged,
+    /// credential-bearing URI they would carry, answer with a fixed string.
+    ///
+    /// This is the guard with teeth. Neither variant is reachable end to end
+    /// carrying a credential — ureq validates a URI *before* merging the query onto
+    /// it, and the spine never enables `https_only` — so what would catch a future
+    /// variant that starts rendering a URI is feeding the variants directly. The
+    /// control makes it non-vacuous in the test rather than by inspection: ureq's
+    /// own rendering of the same fixture *does* carry the key. And a URL-free
+    /// variant still passes its diagnostic through, so the rule is a named pair
+    /// rather than a blanket blanking.
+    #[test]
+    fn transport_reason_drops_the_uri_from_the_two_variants_that_render_it() {
+        let key = "SUPERSECRET-KEY-1b2c";
+        let token = "SUPERSECRET-TOKEN-9f3a";
+        let uri = format!("http://board.example/1/members/me?key={key}&token={token}");
+
+        for (err, expected) in [
+            (ureq::Error::BadUri(uri.clone()), "bad uri"),
+            (ureq::Error::RequireHttpsOnly(uri.clone()), "https required"),
+        ] {
+            let rendered = err.to_string();
+            assert!(
+                rendered.contains(key) && rendered.contains(token),
+                "the fixture must be one ureq itself leaks, got {rendered}"
+            );
+            let reason = transport_reason(&err);
+            assert_eq!(reason, expected, "from {rendered}");
+            for needle in [key, token, "key=", "token="] {
+                assert!(
+                    !reason.contains(needle),
+                    "{needle:?} survived into the reason: {reason}"
+                );
+            }
+        }
+
+        // A variant that renders no URI keeps its diagnostic verbatim.
+        assert_eq!(
+            transport_reason(&ureq::Error::HostNotFound),
+            "host not found"
+        );
+    }
+
+    /// The end-to-end half of the same rule: a malformed API root faults as a
+    /// **staged transport error** — not a panic, not a status — and carries neither
+    /// half of the query credential that was stamped on it.
+    ///
+    /// Driven over both shapes "an API root with no scheme" takes, because ureq
+    /// splits them: `//host/api` parses as a URI with an authority and no scheme
+    /// (`Error::BadUri`), while `host/api` is not a URI at all and faults in the
+    /// `http` crate's builder (`Error::Http`). Both must degrade the same way.
+    ///
+    /// This half is a boundary guard, not a leak reproduction: the `BadUri` is
+    /// raised before the credential's pairs are merged onto the URI, so it could
+    /// not leak them even unguarded — see
+    /// [`transport_reason_drops_the_uri_from_the_two_variants_that_render_it`] for
+    /// the assertion that has teeth.
+    #[test]
+    fn a_scheme_less_api_root_faults_without_the_query_credential() {
+        let key = "SUPERSECRET-KEY-1b2c";
+        let token = "SUPERSECRET-TOKEN-9f3a";
+        for base in ["//127.0.0.1:9/api", "127.0.0.1:9/api"] {
+            let c = client(
+                base,
+                Auth::query(vec![
+                    ("key".to_string(), key.to_string()),
+                    ("token".to_string(), token.to_string()),
+                ]),
+            );
+            let err = c.get("current user", "/members/me").unwrap_err();
+            let TestError::Transport { stage, reason } = &err else {
+                panic!("expected a transport error from {base:?}, got {err:?}");
+            };
+            assert_eq!(*stage, "current user");
+            let shown = err.to_string();
+            for needle in [key, token, "key=", "token="] {
+                assert!(
+                    !reason.contains(needle),
+                    "{needle:?} leaked into the reason from {base:?}: {reason}"
+                );
+                assert!(
+                    !shown.contains(needle),
+                    "{needle:?} leaked into the Display from {base:?}: {shown}"
+                );
+            }
+        }
+    }
+
+    /// The pool the spine runs is **pinned**, not inherited: ureq defaults to 10
+    /// idle sockets overall, 3 per host and a 15s idle expiry, and [`build_agent`]
+    /// overrides all three. A change to those defaults must not resize a daemon's
+    /// pool — or shorten its idle bound below the generation table's — silently.
+    #[test]
+    fn build_agent_pins_the_pool_sizes_and_the_idle_expiry() {
+        let agent = build_agent(DEFAULT_CONNECT_TIMEOUT, DEFAULT_READ_TIMEOUT);
+        let config = agent.config();
+        assert_eq!(config.max_idle_connections(), 100);
+        assert_eq!(config.max_idle_connections_per_host(), 4);
+        assert_eq!(config.max_idle_age(), AGENT_MAX_IDLE);
+    }
+
     /// The credential pairs and the caller's own pairs coexist on one request line,
     /// each percent-encoded, with the credential leading. Driven over the values
     /// that break a naive encoder — a `/`, spaces, CJK + an em dash — on both sides
@@ -734,8 +970,8 @@ mod tests {
         let seen = forge.captured();
         assert_eq!(
             seen[0].target,
-            "/lists/L9/cards?key=KEY%2F1+b&token=TOK-%E4%BF%AE%E5%A4%8D\
-             &checklists=all&q=%E4%BF%AE%E5%A4%8D+%E2%80%94+na%C3%AFve",
+            "/lists/L9/cards?key=KEY%2F1%20b&token=TOK-%E4%BF%AE%E5%A4%8D\
+             &checklists=all&q=%E4%BF%AE%E5%A4%8D%20%E2%80%94%20na%C3%AFve",
             "the credential leads, the caller's pairs follow, all percent-encoded"
         );
         assert_eq!(
@@ -822,6 +1058,72 @@ mod tests {
                 }
             ),
             "got {err:?}"
+        );
+    }
+
+    /// Bind a loopback port and answer every request with a reply that promises 64
+    /// body bytes but sends one, then closes the socket — the premature EOF a forge
+    /// that dies mid-body produces. Accepts repeatedly, so one base serves several
+    /// calls. The detached thread ends with the process.
+    fn short_body_base() -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            while let Ok((mut stream, _)) = listener.accept() {
+                let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
+                if read_target(&mut reader).is_none() {
+                    continue;
+                }
+                let reply = "HTTP/1.1 200 OK\r\nContent-Length: 64\r\nContent-Type: \
+                     application/json\r\n\r\n{";
+                let _ = stream.write_all(reply.as_bytes());
+                stream.flush().ok();
+            }
+        });
+        format!("http://127.0.0.1:{port}")
+    }
+
+    /// A **success** whose body ends early reads the same through
+    /// [`HttpClient::send_tolerating`] as through [`HttpClient::send`]: a staged
+    /// decode error, because the status line already arrived.
+    ///
+    /// The parity is the point. `send_tolerating` is the one path that reads a
+    /// non-success body itself — the thing `map_outcome` throws away — and it reads
+    /// an unreadable one as empty on purpose, since the predicate cannot recognize
+    /// a fault it never saw. Nothing stops that shrug from leaking onto the success
+    /// leg and turning a half-arrived reply into `Ok("")`. Both legs go through the
+    /// same `read_body`, and this asserts the two surfaces agree — one error value,
+    /// not two hand-written expectations — over the fixture that separates "read
+    /// it" from "read it and shrug".
+    #[test]
+    fn a_success_cut_short_decodes_the_same_through_send_and_send_tolerating() {
+        let c = client(
+            &short_body_base(),
+            Auth::header("Authorization", "Bearer t"),
+        );
+
+        let sent = c
+            .send("list cards", c.request("GET", "/lists/L9/cards"))
+            .unwrap_err();
+        let tolerating = c
+            .send_tolerating("list cards", c.request("GET", "/lists/L9/cards"), |_, _| {
+                panic!("the predicate must not see a success")
+            })
+            .unwrap_err();
+
+        assert!(
+            matches!(
+                sent,
+                TestError::Decode {
+                    stage: "list cards",
+                    ..
+                }
+            ),
+            "a body that ends early is a decode failure, not a transport one: {sent:?}"
+        );
+        assert_eq!(
+            sent, tolerating,
+            "send_tolerating must read a success exactly as send does"
         );
     }
 

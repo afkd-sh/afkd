@@ -2414,8 +2414,8 @@ mod http_tests {
     /// arm the ordinary `ok_json` shape (an exact length) never reaches.
     fn truncated_body() -> String {
         // Declare 64 body bytes but send only one, then the stub thread drops the stream
-        // (EOF). `into_string()` reads to the promised length, sees the socket close early,
-        // and returns an `io::Error` — mapped to `GiteaError::Decode`.
+        // (EOF). `read_to_string()` reads to the promised length, sees the socket close
+        // early, and returns an `io::Error` — mapped to `GiteaError::Decode`.
         "HTTP/1.1 200 OK\r\nContent-Length: 64\r\nContent-Type: application/json\r\n\r\n{"
             .to_string()
     }

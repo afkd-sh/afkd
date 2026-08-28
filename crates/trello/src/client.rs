@@ -2053,11 +2053,10 @@ mod tests {
     #[test]
     fn a_recycled_connection_still_honours_the_request_deadline() {
         // The fresh-connect wedged test above only covers the *first* request on a
-        // socket. This is the pooled-reuse case the spine now has to hold: ureq
-        // clears a pooled socket's read/write timeouts on return-to-pool and
-        // re-arms them only for a fresh connect, so a recycled connection to a
-        // silent peer carries none of its own — the per-request deadline
-        // (`connect + read`) is the only thing that ends it.
+        // socket. This is the pooled-reuse case the spine has to hold: a recycled
+        // connection skips the dial, so `timeout_connect` never applies to it and
+        // the budgets that end it are the per-op ones plus the global deadline
+        // (`connect + read`) measured from the request's start.
         let (base, second_request) = recycled_then_silent_base();
         let client = TrelloClient::with_base_timeouts(
             base,
