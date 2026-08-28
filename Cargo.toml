@@ -36,7 +36,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.546"
+version = "0.1.547"
 edition = "2021"
 license = "MIT"
 homepage = "https://afkd.sh"
@@ -85,7 +85,6 @@ anyhow = "1"
 lexopt = "0.3"
 termcolor = "1"
 include_dir = "0.7"
-crossterm = "0.28"
 # Name-based (v5) uuids for the claude `session` derivation (ADR-0067 §3): a
 # deterministic namespace+name → uuid, so no key→id map has to be persisted.
 uuid = { version = "1", features = ["v5"] }

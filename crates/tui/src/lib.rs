@@ -2,7 +2,7 @@
 //! and layout core** plus a thin **effectful terminal shell**.
 //!
 //! The crate is a backend-layer leaf in the one-way dependency DAG —
-//! `afkd-tui → {afkd-engine, afkd-config, crossterm}`. Nothing in
+//! `afkd-tui → {afkd-engine, afkd-config, ratatui}`. Nothing in
 //! engine/system/config/sandbox depends on it; only `afkd-app` does (the attach
 //! wiring). The split is strict:
 //!
@@ -12,9 +12,9 @@
 //!   fold + a neutral list-view value, unit-tested without a terminal. [`layout`]
 //!   produces a framework-agnostic [`ListView`](layout::ListView); the shell maps it
 //!   to `ratatui` widgets (ADR-0025).
-//! - **Effectful shell** — [`shell`] — is the lone module that touches `ratatui` and
-//!   `crossterm`: raw mode (RAII-restored on drop and panic), the `ratatui` redraw,
-//!   and keypress → [`Control`].
+//! - **Effectful shell** — [`shell`] — is the lone module that touches `ratatui`, and
+//!   through it `crossterm`: raw mode (RAII-restored on drop and panic), the `ratatui`
+//!   redraw, and keypress → [`Control`].
 //!
 //! The crate consumes the engine's [`afkd_engine::report::Reporter`] vocabulary
 //! and defines no parallel one: the attached observer ([`ChannelReporter`])

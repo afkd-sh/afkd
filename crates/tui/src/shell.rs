@@ -9,8 +9,8 @@
 //! It never `unwrap`/`expect`s — every fallible call maps to an [`io::Result`], and
 //! the RAII guard always restores the terminal.
 //!
-//! `ratatui` re-exports the same `crossterm` 0.28 the workspace pins, so the backend
-//! and the raw-mode/key calls share one crate version (no clash).
+//! `crossterm` is reached only through `ratatui::crossterm::`, so the backend and the
+//! raw-mode/key calls are the one crate version `ratatui` itself resolved (no clash).
 
 use std::ffi::OsStr;
 use std::io::{self, Stdout};

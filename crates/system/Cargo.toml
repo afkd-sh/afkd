@@ -17,7 +17,7 @@ afkd-sandbox.workspace = true
 jiff = "0.2.29"
 nix = { version = "0.31", features = ["signal", "process"] }
 notify = "8"
-signal-hook = "0.3"
+signal-hook = "0.4"
 tiny_http = "0.12"
 
 [dev-dependencies]

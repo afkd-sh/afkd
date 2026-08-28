@@ -13,10 +13,9 @@ workspace = true
 [dependencies]
 afkd-engine.workspace = true
 afkd-config.workspace = true
-crossterm.workspace = true
-# ratatui 0.29.x rides crossterm 0.28 (the workspace pin) — its re-exported
-# crossterm is the same crate version, so there is no backend version clash.
-ratatui = "0.29"
+# The backend is reached only through `ratatui::crossterm::`, so crossterm is a
+# transitive dep: `ratatui-crossterm`'s default `crossterm_0_29` feature picks it.
+ratatui = "0.30"
 # Display-width measurement for the log view's wrapping (ADR-0042): EAW-wide = 2,
-# zero-width = 0. Already resolved transitively via ratatui, so the version is pinned.
+# zero-width = 0. Also resolved transitively via ratatui, which requires `>=0.2.0`.
 unicode-width = "0.2"

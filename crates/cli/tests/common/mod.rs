@@ -452,7 +452,7 @@ impl CapturedTui {
             .map(|c| {
                 screen.cell(row, c).map_or_else(
                     || (String::new(), vt100::Color::Default),
-                    |cell| (cell.contents(), cell.fgcolor()),
+                    |cell| (cell.contents().to_owned(), cell.fgcolor()),
                 )
             })
             .collect()
@@ -474,7 +474,11 @@ impl CapturedTui {
         // column of a wide glyph empty, which a char-index slice of the joined text would lose.
         let cells = |r: u16| -> Vec<String> {
             (0..cols)
-                .map(|c| screen.cell(r, c).map_or_else(String::new, |x| x.contents()))
+                .map(|c| {
+                    screen
+                        .cell(r, c)
+                        .map_or_else(String::new, |x| x.contents().to_owned())
+                })
                 .collect()
         };
         let first_row = |needle: &str| -> Option<(u16, Vec<String>)> {
