@@ -1402,6 +1402,43 @@ mod tests {
         assert_eq!(forward.fs, vec![fs_entry("/a", FsMode::ReadOnly)]);
     }
 
+    // --- the published key vocabulary (§4) ---------------------------------
+
+    #[test]
+    fn settings_keys_is_the_sorted_vocabulary_the_validator_enforces() {
+        // The published list, by name and in sorted order (the sibling crates pin
+        // theirs the same way).
+        assert_eq!(settings_keys(), vec!["network", "read_only", "read_write"]);
+
+        // …and it is a view of the *same* vocabulary `LevelPolicy::validate`
+        // enforces, not a second hand-maintained copy of it: every published key is
+        // one an attachment may declare, and a key the list omits is rejected. The
+        // probe value `"none"` is both a legal `network` mode (§4.1) and a legal
+        // path string (§4.2), so one fixture serves all three keys without the test
+        // knowing which axis it is on.
+        for key in settings_keys() {
+            let stack = SandboxStack(vec![attach(vec![(key, scalar("none"), 1)])]);
+            assert_eq!(
+                validate(&stack),
+                Ok(()),
+                "published key `{key}` is rejected"
+            );
+        }
+        // The unpublished side: the removed `enforcement` (§5), a near-miss of a
+        // published key in the two shapes drift takes (case, separator), and the
+        // degenerate empty key.
+        for key in ["enforcement", "NETWORK", "read-only", "xyzzy", ""] {
+            let stack = SandboxStack(vec![attach(vec![(key, scalar("none"), 4)])]);
+            let err = validate(&stack).expect_err("unpublished key");
+            assert!(
+                err.message().contains(&format!("unknown setting `{key}`")),
+                "{}",
+                err.message()
+            );
+            assert_eq!(err.line(), 4);
+        }
+    }
+
     // --- validation errors (§6) --------------------------------------------
 
     #[test]
