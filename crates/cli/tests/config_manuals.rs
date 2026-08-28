@@ -408,7 +408,8 @@ const KEY_INVENTORY: &[(&str, &[&str])] = &[
     ),
     // `crates/gitea/src/settings.rs`, `crates/github/src/settings.rs`, and
     // `crates/gitlab/src/settings.rs`: the union of `ALLOWED_ISSUE_KEYS`,
-    // `ALLOWED_PR_KEYS`/`ALLOWED_MR_KEYS`, and the (identical) `LIFECYCLE_KEYS`.
+    // `ALLOWED_PR_KEYS`/`ALLOWED_MR_KEYS`, and `LIFECYCLE_KEYS` — now one copy, in
+    // `crates/forge/src/lifecycle.rs`, which all three chain into their own union.
     // The three vendors' target keys differ — `base_url`+`repo`|`org` (gitea),
     // `host`+`repo` (github), `base_url`+`project` (gitlab) — and `source_label`
     // is issue-only while `author_me` is review-only; `on_needs_input` and

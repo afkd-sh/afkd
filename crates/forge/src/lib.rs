@@ -2,7 +2,7 @@
 //! trigger providers share.
 //!
 //! Each forge vendor crate is a structural sibling (a `client.rs` HTTP seam, a
-//! `common.rs` claim helper, `settings.rs`, and two triggers). Five slices of that
+//! `common.rs` claim helper, `settings.rs`, and two triggers). Six slices of that
 //! are genuinely vendor-blind — they depend only on `afkd_config`/`afkd_engine` +
 //! std (plus the HTTP agent) and name no vendor concept, so they live here and the
 //! three vendors use one copy instead of maintaining three:
@@ -35,14 +35,23 @@
 //!   so two racing instances compute the same answer. Generic in the vendor's
 //!   comment-id type, since a forge's ids are numeric where Trello's are opaque
 //!   strings and a lexical compare of numbers would order them wrongly.
+//! - the **lifecycle-action vocabulary** and its parser ([`lifecycle`]): the six
+//!   actions an `on_claim`/`on_done`/`on_fail` block is written in, the flatten of
+//!   such a block into an ordered [`LifecycleAction`](lifecycle::LifecycleAction)
+//!   list, and the `@{run:…}` legality check a `comment` carries (ADR-0064) — one
+//!   key table and one set of faults, so a change to the run-fact vocabulary lands
+//!   once instead of in three `settings.rs` files. Only the vocabulary: which
+//!   moments exist and which of them receive the run's facts stays with the vendor
+//!   (gitea has a fourth, `on_needs_input`), as does the dispatch below.
 //!
 //! This is the *base*, not the variant. What stays per-vendor is what genuinely
 //! diverges: the eligibility rule and the target iteration (one repo, an org's
 //! repos, a project), how a win is *shown* on the unit once the shared decision
 //! above has been made — the credential vocabulary, the assignee/label/state
-//! strategies, and the lifecycle-action dispatch (Gitea's replace-set assignee vs
-//! GitHub's additive add/remove vs GitLab's id-set, by-id vs by-name label removal,
-//! the login vs user-record identity) — and the brief.
+//! strategies, and the lifecycle-action *dispatch*, which performs the parsed
+//! actions (Gitea's replace-set assignee vs GitHub's additive add/remove vs
+//! GitLab's id-set, by-id vs by-name label removal, the login vs user-record
+//! identity) — and the brief.
 //! So does the endpoint vocabulary itself — every path, payload and query key,
 //! and the host resolution that turns a configured base into an API root — which
 //! is why the spine takes a *finished* root and hands the request builder back
@@ -67,6 +76,7 @@ pub mod claim;
 pub mod drive;
 pub mod feedback;
 pub mod http;
+pub mod lifecycle;
 pub mod rfc3339;
 pub mod units;
 

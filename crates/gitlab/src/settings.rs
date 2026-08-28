@@ -1,38 +1,27 @@
-//! Validate a [`Trigger`]'s generic settings into a typed [`GitlabConfig`], and the
-//! provider-internal lifecycle vocabulary (ADR-0041).
+//! Validate a [`Trigger`]'s generic settings into a typed [`GitlabConfig`], and wire
+//! its lifecycle moments to the shared action vocabulary (ADR-0041).
 //!
 //! Pure: no I/O, no network. Each trigger factory calls [`issue_config`] /
 //! [`mr_review_config`] once at construction, so a bad setting becomes a
 //! configuration error (with a source line) before any poll. The two kinds share
 //! one config struct where their keys overlap (`base_url`/`project`/`token`/…) and
-//! reject against different allow-lists. [`LifecycleAction`] is GitLab vocabulary
-//! the core does not own (ADR-0006), parsed with the same flatten-to-leaf approach
-//! `crates/gitea` uses.
+//! reject against different allow-lists. The [`LifecycleAction`] vocabulary and its
+//! parser are the forge triplet's shared ones ([`afkd_forge::lifecycle`]); what this
+//! file owns of them is the wiring — which moments exist, and which of them receive
+//! the run's facts. The core names no vendor either way (ADR-0006).
 //!
 //! [`Trigger`]: afkd_config::Trigger
 
 use std::time::Duration;
 
-use afkd_config::{DurationSpec, SettingsEntry, SettingsError, SettingsTree, SettingsValue};
-use afkd_engine::run_ref::{self, RunRefFault};
+use afkd_config::{DurationSpec, SettingsError, SettingsTree};
+use afkd_forge::lifecycle::{parse_actions, settings_line, LIFECYCLE_KEYS};
 
-/// A lifecycle action performed on an issue/MR at a moment in its life. The
-/// settings parser flattens an `on_*` block into a flat, ordered list of these.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum LifecycleAction {
-    /// Assign the issue/MR to the bot (the token's own user).
-    AssignMe,
-    /// Clear the issue/MR's assignees (release for a human).
-    Unassign,
-    /// Add a named label.
-    LabelAdd(String),
-    /// Remove a named label (by name — never an all-clearing path).
-    LabelRemove(String),
-    /// Close the issue (`state_event=close`).
-    Close,
-    /// Post a literal comment on the issue/MR.
-    Comment(String),
-}
+/// The lifecycle action vocabulary an `on_*` block is written in — one copy for the
+/// three forge vendors, in [`afkd_forge::lifecycle`]. Re-exported so this provider's
+/// callers keep naming it `afkd_gitlab::LifecycleAction`; GitLab's own answer to it
+/// is the by-id dispatch in [`crate::common`].
+pub use afkd_forge::lifecycle::LifecycleAction;
 
 /// A validated GitLab trigger configuration, parsed from the generic settings tree
 /// the grammar built for the `trigger gitlab { … }` / `trigger gitlab_mr_review
@@ -129,23 +118,6 @@ const REPEATABLE_MR_KEYS: &[&str] = &[];
 /// spelling *is* its identity — a `source_label` named `1m` is not the label named `60s`.
 pub const DURATION_KEYS: &[&str] = &["poll_interval"];
 
-/// The lifecycle actions an `on_*` block recognizes.
-const LIFECYCLE_KEYS: &[&str] = &[
-    "assign_me",
-    "unassign",
-    "label_add",
-    "label_remove",
-    "close",
-    "comment",
-];
-
-/// Every lifecycle key may be written **more than once**: an `on_*` body is a
-/// *sequence* of actions, one per entry, so two `label_add` lines add two labels and
-/// two `comment` lines post two comments (the folded one-line form is rejected by
-/// `label_name`). A const alias of [`LIFECYCLE_KEYS`], so the fact stays true when a
-/// new action joins the vocabulary.
-const LIFECYCLE_REPEATABLE_KEYS: &[&str] = LIFECYCLE_KEYS;
-
 /// This provider's full settings vocabulary — the sorted union of the issue and
 /// MR-review key sets and the `on_*` block's [`LIFECYCLE_KEYS`]. The one queryable
 /// surface tooling needs to prove the grammar highlights every GitLab key (the VS
@@ -235,111 +207,12 @@ fn require_project(settings: &SettingsTree, project: &str) -> Result<(), Setting
     }
 }
 
-/// The line of the first entry (for a block-level fault), or 0 when empty.
-fn settings_line(settings: &SettingsTree) -> usize {
-    settings.entries().first().map_or(0, |e| e.line)
-}
-
-/// Parse a lifecycle `on_*` block into a flat, ordered list of leaf actions.
-///
-/// Each entry is a lifecycle action: a bare `assign_me`/`unassign`/`close` flag,
-/// or a `label_add`/`label_remove` whose own scalar value names the label. An
-/// absent block is an empty list.
-/// `run_refs_allowed` is whether this moment receives the run's facts (`true` for
-/// `on_done`/`on_fail`, `false` for the pre-run `on_claim`); it gates a `@{run:…}`
-/// reference in a `comment` (ADR-0064).
-fn parse_actions(
-    block: Option<&SettingsTree>,
-    run_refs_allowed: bool,
-) -> Result<Vec<LifecycleAction>, SettingsError> {
-    let Some(tree) = block else {
-        return Ok(Vec::new());
-    };
-    tree.reject_unknown(LIFECYCLE_KEYS, LIFECYCLE_REPEATABLE_KEYS)?;
-    let mut actions = Vec::with_capacity(tree.entries().len());
-    for entry in tree.entries() {
-        let action = match entry.key.as_str() {
-            "assign_me" => LifecycleAction::AssignMe,
-            "unassign" => LifecycleAction::Unassign,
-            "close" => LifecycleAction::Close,
-            "label_add" => LifecycleAction::LabelAdd(label_name(entry, "label_add")?),
-            "label_remove" => LifecycleAction::LabelRemove(label_name(entry, "label_remove")?),
-            "comment" => LifecycleAction::Comment(comment_text(entry, run_refs_allowed)?),
-            other => {
-                // reject_unknown already guards this, so it is unreachable in
-                // practice; fault defensively rather than silently dropping it.
-                return Err(SettingsError {
-                    key: other.to_string(),
-                    line: entry.line,
-                    problem: format!("unknown lifecycle action `{other}`"),
-                });
-            }
-        };
-        actions.push(action);
-    }
-    Ok(actions)
-}
-
-/// Read a `label_add`/`label_remove` entry's scalar value as the label name, or
-/// fault when it is missing.
-fn label_name(entry: &SettingsEntry, key: &str) -> Result<String, SettingsError> {
-    match &entry.value {
-        Some(SettingsValue::Scalar(name)) => Ok(name.clone()),
-        _ => Err(SettingsError {
-            key: key.to_string(),
-            line: entry.line,
-            problem: format!("`{key}` expects a label name"),
-        }),
-    }
-}
-
-/// Read a `comment` entry's scalar value as the comment text, or fault when it is
-/// missing. An empty string is accepted (the API rejects an empty body — not our
-/// business). The text is checked for `@{run:…}` legality (ADR-0064) given
-/// `run_refs_allowed`: a run reference in a claim-time comment, or an unknown run
-/// key, is a hard `path:line` fault here, never a silent empty string at run end.
-/// Substitution itself happens later, in `do_action` against the run's facts.
-fn comment_text(entry: &SettingsEntry, run_refs_allowed: bool) -> Result<String, SettingsError> {
-    let text = match &entry.value {
-        Some(SettingsValue::Scalar(text)) => text.clone(),
-        _ => {
-            return Err(SettingsError {
-                key: "comment".to_string(),
-                line: entry.line,
-                problem: "`comment` expects a comment".to_string(),
-            });
-        }
-    };
-    if let Err(fault) = run_ref::check(&text, run_refs_allowed) {
-        return Err(SettingsError {
-            key: "comment".to_string(),
-            line: entry.line,
-            problem: run_ref_problem(fault),
-        });
-    }
-    Ok(text)
-}
-
-/// Word a [`RunRefFault`] into a `comment` fault's `problem` (ADR-0064). The `path`
-/// half of `path:line` is stamped by the existing `SettingsError → ConfigError`
-/// conversion, exactly as `comment`'s other faults are located.
-fn run_ref_problem(fault: RunRefFault) -> String {
-    match fault {
-        RunRefFault::ReservedContext { key } => {
-            format!("`@{{run:{key}}}` references the run's facts, but no run happens at claim time")
-        }
-        RunRefFault::UnknownKey { key } => {
-            format!(
-                "unknown run fact `{key}` (valid: {})",
-                run_ref::KEYS.join(", ")
-            )
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    // The settings-tree constructors the fixtures below are built from; production no
+    // longer names them, since the entry-level parse moved to `afkd_forge::lifecycle`.
+    use afkd_config::{SettingsEntry, SettingsValue};
 
     /// The declared duration key is a key **both** triggers actually recognize, so renaming
     /// `poll_interval` cannot leave a stale declaration behind for the reload to canonicalize
@@ -474,8 +347,14 @@ mod tests {
         assert_unknown(mr_review_config(&tree(vec![block(&retired, vec![])])).unwrap_err());
     }
 
+    /// The half of the lifecycle parse this crate still owns: the **wiring**. The
+    /// vocabulary and every fault it can raise belong to `afkd_forge::lifecycle` and are
+    /// tested there once; what is only provable here is that each moment reaches that
+    /// parser under its own `run_refs_allowed` — `on_claim` runs before any fire, the
+    /// terminal pair after one — and that each block lands in its own field, in order.
     #[test]
-    fn lifecycle_block_parses_in_order_with_label_names() {
+    fn lifecycle_blocks_wire_each_moment_to_its_run_ref_rule() {
+        let terminal = "done in @{run:duration} — log @{run:name}";
         let cfg = issue_config(&tree(vec![
             scalar("project", "group/widgets"),
             scalar("token", "PAT"),
@@ -487,10 +366,7 @@ mod tests {
                 "on_fail",
                 vec![scalar("label_remove", "afkd::claimed"), flag("unassign")],
             ),
-            block(
-                "on_done",
-                vec![flag("close"), scalar("comment", "handled by afkd")],
-            ),
+            block("on_done", vec![flag("close"), scalar("comment", terminal)]),
         ]))
         .expect("valid");
         assert_eq!(
@@ -511,124 +387,29 @@ mod tests {
             cfg.on_done,
             vec![
                 LifecycleAction::Close,
-                LifecycleAction::Comment("handled by afkd".into()),
+                LifecycleAction::Comment(terminal.into()),
             ]
         );
-    }
 
-    #[test]
-    fn comment_without_text_faults() {
-        let err = issue_config(&tree(vec![
-            scalar("project", "group/widgets"),
-            block("on_done", vec![flag("comment")]),
-        ]))
-        .unwrap_err();
-        assert_eq!(err.key, "comment");
-        assert!(err.problem.contains("expects a comment"), "{}", err.problem);
-    }
-
-    #[test]
-    fn the_run_name_reference_is_terminal_only() {
-        // `name` is a POST-run key, so the realistic run-log idiom parses verbatim
-        // in a terminal moment and is a hard claim-time fault NAMING the key — the
-        // two-set split (ADR-0067) is what keeps those two answers apart.
-        let cfg = issue_config(&tree(vec![
-            scalar("project", "group/widgets"),
-            scalar("token", "PAT"),
-            block(
-                "on_done",
-                vec![scalar(
-                    "comment",
-                    "log: .afkd/runs/@{service}/@{run:name}/run.log",
-                )],
-            ),
-        ]))
-        .expect("valid");
-        assert_eq!(
-            cfg.on_done,
-            vec![LifecycleAction::Comment(
-                "log: .afkd/runs/@{service}/@{run:name}/run.log".into()
-            )]
-        );
-
-        let err = issue_config(&tree(vec![
-            scalar("project", "group/widgets"),
-            scalar("token", "PAT"),
-            block(
-                "on_claim",
-                vec![scalar(
-                    "comment",
-                    "log: .afkd/runs/@{service}/@{run:name}/run.log",
-                )],
-            ),
-        ]))
-        .unwrap_err();
-        assert_eq!(err.key, "comment");
-        assert_eq!(err.line, 3);
-        assert!(
-            err.problem.contains("`@{run:name}`")
-                && err.problem.contains("no run happens at claim time"),
-            "{}",
-            err.problem
-        );
-    }
-
-    #[test]
-    fn a_run_reference_in_a_claim_comment_faults() {
-        // No run at claim time: a `@{run:…}` reference in `on_claim` is a hard fault
-        // stamped at the comment's line (ADR-0064).
-        let err = issue_config(&tree(vec![
-            scalar("project", "group/widgets"),
-            scalar("token", "PAT"),
-            block("on_claim", vec![scalar("comment", "cost @{run:cost}")]),
-        ]))
-        .unwrap_err();
-        assert_eq!(err.key, "comment");
-        assert_eq!(err.line, 3);
-        assert!(
-            err.problem.contains("no run happens at claim time"),
-            "{}",
-            err.problem
-        );
-    }
-
-    #[test]
-    fn an_unknown_run_key_faults() {
-        // An unrecognized run fact is a loud parse fault naming the key and valid set.
-        let err = issue_config(&tree(vec![
-            scalar("project", "group/widgets"),
-            scalar("token", "PAT"),
-            block("on_done", vec![scalar("comment", "@{run:bogus}")]),
-        ]))
-        .unwrap_err();
-        assert_eq!(err.key, "comment");
-        assert!(
-            err.problem.contains("unknown run fact `bogus`")
-                && err.problem.contains("duration, cost, turns, name"),
-            "{}",
-            err.problem
-        );
-    }
-
-    #[test]
-    fn label_add_without_a_name_faults() {
-        let err = issue_config(&tree(vec![
-            scalar("project", "group/widgets"),
-            block("on_claim", vec![flag("label_add")]),
-        ]))
-        .unwrap_err();
-        assert_eq!(err.key, "label_add");
-        assert!(err.problem.contains("label name"), "{}", err.problem);
-    }
-
-    #[test]
-    fn unknown_lifecycle_action_is_rejected() {
-        let err = issue_config(&tree(vec![
-            scalar("project", "group/widgets"),
-            block("on_claim", vec![flag("teleport")]),
-        ]))
-        .unwrap_err();
-        assert_eq!(err.key, "teleport");
+        // The very same comment is a hard fault at claim time — and on both entry
+        // points, since they read `on_claim` through one shared body (ADR-0064).
+        for entry_point in [
+            issue_config as fn(&SettingsTree) -> Result<GitlabConfig, SettingsError>,
+            mr_review_config,
+        ] {
+            let err = entry_point(&tree(vec![
+                scalar("project", "group/widgets"),
+                scalar("token", "PAT"),
+                block("on_claim", vec![scalar("comment", terminal)]),
+            ]))
+            .unwrap_err();
+            assert_eq!(err.key, "comment");
+            assert!(
+                err.problem.contains("no run happens at claim time"),
+                "{}",
+                err.problem
+            );
+        }
     }
 
     #[test]
