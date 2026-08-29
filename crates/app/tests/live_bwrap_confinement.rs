@@ -242,6 +242,55 @@ fn confined_process_execs_and_filesystem_is_enforced() {
     );
 }
 
+/// A `read_write` grant for a path under `/dev` must reach the child as a usable
+/// **device**, not as a plain file. The policy binds are emitted after the mandatory
+/// `--dev /dev`, so a granted node lands inside bwrap's synthesized `/dev` tmpfs —
+/// and a plain `--bind` is remounted `nodev`, on which the kernel refuses to open any
+/// device node however writable the bind is. `--dev-bind` is the fix, and this is the
+/// live proof of it.
+///
+/// The stderr sink is a file in the bound working dir and **not** `/dev/null` —
+/// pointing the suppression at the very node under test would make the unfixed
+/// run's failure noisy rather than a clean `DEVNODE-FAIL`.
+///
+/// Gated like every case in this file: it needs a working user namespace, and skips
+/// loudly without one. The `afkd-bwrap` unit tests and `policy_argv.rs` carry the
+/// always-on argv proof.
+#[test]
+fn a_granted_device_node_is_openable_in_the_sandbox() {
+    if !can_run_live() {
+        return;
+    }
+    let work = tempfile::TempDir::new().expect("workdir");
+
+    let stack = stack_of(vec![
+        ("network", scalar("none")),
+        // `/usr` + `/etc/ssl`: the RO roots every case here needs to exec /bin/sh.
+        ("read_only", list(&["/usr", "/etc/ssl"])),
+        // The device grant under test.
+        ("read_write", scalar("/dev/null")),
+    ]);
+
+    let script = r#"
+        echo EXEC-OK
+        # Opening the granted node must succeed: on a `nodev` mount it does not,
+        # whatever the bind's mode. stderr goes to the bound working dir, never to
+        # the node under test.
+        ( echo probe > /dev/null ) 2>./devnode-err.txt && echo DEVNODE-OK || echo DEVNODE-FAIL
+    "#;
+
+    let (success, stdout) = run_confined(&stack, work.path(), script);
+    assert!(success, "confined sh must exit success; stdout=\n{stdout}");
+    assert!(stdout.contains("EXEC-OK"), "process did not exec: {stdout}");
+    let stderr = std::fs::read_to_string(work.path().join("devnode-err.txt")).unwrap_or_default();
+    assert!(
+        stdout.contains("DEVNODE-OK"),
+        "a granted device node must be openable inside the sandbox — a plain bind \
+         leaves it on a `nodev` mount as an unopenable file: stdout=\n{stdout}\n\
+         node stderr={stderr:?}"
+    );
+}
+
 /// The probe both scratch tests run. It writes a file in the bound working dir, the
 /// run's `run.log` into the per-run scratch dir (a sibling of the working dir, never
 /// inside it — the ADR-0050 relocated-runs layout), and a file in an un-granted

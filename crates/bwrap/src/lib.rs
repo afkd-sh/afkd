@@ -20,9 +20,11 @@
 //! - [`ResolvedPolicy::network`] → `--unshare-net` for [`NetworkMode::None`] /
 //!   [`NetworkMode::Loopback`]; nothing for [`NetworkMode::Host`].
 //! - [`ResolvedPolicy::fs`] entries → `--ro-bind P P` ([`FsMode::ReadOnly`]) /
-//!   `--bind P P` ([`FsMode::ReadWrite`]). The structural dirs are **already in
-//!   `fs`** (forced read-write by compose, §4.3), so this crate takes **no
-//!   `SpawnDirs`** and reads **no `SettingsTree`**.
+//!   `--bind P P` ([`FsMode::ReadWrite`]) / `--dev-bind P P` ([`FsMode::ReadWrite`]
+//!   at or under `/dev`, so a granted node still opens as a device — see
+//!   `bind_flag`). The structural dirs are **already in `fs`** (forced read-write
+//!   by compose, §4.3), so this crate takes **no `SpawnDirs`** and reads **no
+//!   `SettingsTree`**.
 //!
 //! ## The one host probe: usrmerge symlink reconstruction
 //!
@@ -99,8 +101,13 @@ impl Confiner for BwrapConfiner {
     /// | `network Host` | *(nothing — net not unshared)* |
     /// | `fs (P, ReadOnly)` | `--ro-bind P P` |
     /// | `fs (P, ReadWrite)` | `--bind P P` |
+    /// | `fs (P, ReadWrite)` with `P` at or under `/dev` | `--dev-bind P P` |
     /// | each host top-level usrmerge symlink over a bound RO root | `--symlink TARGET /<name>` |
     /// | always (terminator) | `--` |
+    ///
+    /// The device row is `bind_flag`'s doing and its rationale lives there: a plain
+    /// `--bind` inside the synthesized `/dev` is remounted `nodev`, so a granted
+    /// node arrives as a file nothing can open.
     ///
     /// Deny-by-default (ADR-0011 §4.2): nothing is bound that is not an `fs` entry,
     /// so a path absent from the composed grant is invisible to the child. The
@@ -173,13 +180,11 @@ fn to_launcher(policy: &ResolvedPolicy) -> Vec<String> {
     // Filesystem, deny-by-default (ADR-0011 §4.2). The composed `fs` is the whole
     // grant (sorted, one entry per visible path), already including the structural
     // dirs forced read-write (§4.3): read-only entries are visible but not
-    // writable; read-write entries are writable.
+    // writable; read-write entries are writable. The flag is `bind_flag`'s call —
+    // the one place a read-write grant under `/dev` becomes a *device* bind.
     for (path, mode) in &policy.fs {
         let p = path.to_string_lossy().into_owned();
-        match mode {
-            FsMode::ReadOnly => argv.push("--ro-bind".to_string()),
-            FsMode::ReadWrite => argv.push("--bind".to_string()),
-        }
+        argv.push(bind_flag(path, *mode).to_string());
         argv.push(p.clone());
         argv.push(p);
     }
@@ -384,6 +389,59 @@ fn unshares_net(mode: NetworkMode) -> bool {
     matches!(mode, NetworkMode::None | NetworkMode::Loopback)
 }
 
+/// The **pure**, I/O-free bind flag for one composed `fs` entry:
+///
+/// | mode | path | flag |
+/// |---|---|---|
+/// | [`FsMode::ReadOnly`] | any | `--ro-bind` |
+/// | [`FsMode::ReadWrite`] | at or under `/dev` | `--dev-bind` |
+/// | [`FsMode::ReadWrite`] | anything else | `--bind` |
+///
+/// **Why the device case exists.** The policy binds are emitted *after* the
+/// mandatory `--dev /dev`, so a granted node lands inside bwrap's synthesized
+/// `/dev` tmpfs — and bwrap remounts a plain `--bind` with `MS_NODEV`, on which the
+/// kernel refuses to open *any* device node. The grant is honored (the path is
+/// there, it is writable) but arrives as an unopenable file, which is why a config
+/// that hands a run the GPU node still rendered in software. `--dev-bind` is
+/// bwrap's own "bind, allowing device access", and the only bind that does not set
+/// that flag.
+///
+/// **Why only read-write.** bwrap has no read-only device bind; the pairing would
+/// be `--dev-bind` plus `--remount-ro`, and a read-only *mount* stops neither writes
+/// nor ioctls to a device node anyway — it would promise what it does not deliver.
+/// Device access is therefore what a `read_write` grant buys, and only that.
+///
+/// **Containment, not string prefix**: [`Path::starts_with`] compares components, so
+/// `/development` and `/dev-tools` do **not** match, while `/dev` itself does (it is
+/// reflexive). A `read_write "/dev"` wholesale is legal and dev-binds the *host*
+/// `/dev` over bwrap's own tmpfs — the policy binds come after `--dev`, so the later
+/// bind wins. That is an author asking for the host `/dev`, not an oversight. There
+/// are no carve-outs inside `/dev` either: a read-write `/dev/shm` or `/dev/pts`
+/// dev-binds too (a tmpfs of plain files, and a devpts mount that is *better* usable
+/// this way), and a special-case list would be one more thing to keep current.
+///
+/// Nothing is widened that the policy did not name: deny-by-default is untouched and
+/// the rule fires only on an explicit read-write grant, per path, by name.
+///
+/// **Two shapes set aside.** A `gpu none|host` **DSL key** would be platform-neutral
+/// but is a third axis in the algebra — `ALLOWED_KEYS`/`settings_keys()`, a mode enum
+/// with its own parse and meet, a `ResolvedPolicy` field, a `WideningAxis` variant
+/// with message and fix prose, both manuals' key tables, and the drift-guarded VS
+/// Code grammar — and it would *still* hard-code the device paths here, so `gpu host`
+/// would mean whatever that list happened to be: a config key whose meaning the
+/// config cannot state. A **stat-based rule** ("this path looks like a device node,
+/// so widen it") makes the widening depend on host state at spawn rather than on
+/// what the author wrote, and puts a host probe in an otherwise pure mapping. This
+/// rule is purely syntactic on the composed path, so a policy naming a node that does
+/// not exist on this host fails exactly as it fails today.
+fn bind_flag(path: &Path, mode: FsMode) -> &'static str {
+    match mode {
+        FsMode::ReadOnly => "--ro-bind",
+        FsMode::ReadWrite if path.starts_with("/dev") => "--dev-bind",
+        FsMode::ReadWrite => "--bind",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     //! Pure [`ResolvedPolicy`] → `bwrap` argv tests: each builds a composed policy
@@ -449,6 +507,121 @@ mod tests {
         let argv = launcher_for(resolved(NetworkMode::Host, &[("/data", FsMode::ReadWrite)]));
         let i = argv.iter().position(|a| a == "--bind").expect("bind");
         assert_eq!(&argv[i..i + 3], ["--bind", "/data", "/data"]);
+    }
+
+    #[test]
+    fn read_write_entry_under_dev_becomes_a_dev_bind() {
+        // A granted device node must arrive as a *device*: a plain `--bind` inside
+        // the synthesized `/dev` is remounted `nodev`, so `open()` on the node fails
+        // however writable the bind is.
+        let argv = launcher_for(resolved(
+            NetworkMode::None,
+            &[("/dev/dri/renderD128", FsMode::ReadWrite)],
+        ));
+        let i = argv
+            .iter()
+            .position(|a| a == "--dev-bind")
+            .expect("the device bind flag");
+        assert_eq!(
+            &argv[i..i + 3],
+            ["--dev-bind", "/dev/dri/renderD128", "/dev/dri/renderD128"]
+        );
+        assert!(
+            !argv.iter().any(|a| a == "--bind"),
+            "the plain bind must not also be emitted: {argv:?}"
+        );
+    }
+
+    #[test]
+    fn a_wholesale_dev_grant_is_also_a_dev_bind() {
+        // `starts_with` is reflexive, so `read_write "/dev"` matches itself: the host
+        // `/dev` dev-binds over bwrap's own tmpfs (the policy binds follow `--dev`,
+        // and the later bind wins). An author asking for the host /dev gets it.
+        let argv = launcher_for(resolved(NetworkMode::None, &[("/dev", FsMode::ReadWrite)]));
+        let i = argv
+            .iter()
+            .position(|a| a == "--dev-bind")
+            .expect("the device bind flag");
+        assert_eq!(&argv[i..i + 3], ["--dev-bind", "/dev", "/dev"]);
+        // The mandatory `--dev /dev` still leads: the policy bind layers over it.
+        let synthesized = argv
+            .windows(2)
+            .position(|w| w == ["--dev", "/dev"])
+            .expect("the synthesized /dev");
+        assert!(
+            synthesized < i,
+            "the policy dev-bind must follow bwrap's own --dev: {argv:?}"
+        );
+    }
+
+    #[test]
+    fn read_only_under_dev_stays_a_ro_bind() {
+        // bwrap has no read-only device bind, and a read-only *mount* stops neither
+        // writes nor ioctls to a node — so device access is what a read_write grant
+        // buys, and only that.
+        let argv = launcher_for(resolved(
+            NetworkMode::Host,
+            &[("/dev/dri", FsMode::ReadOnly)],
+        ));
+        let i = argv.iter().position(|a| a == "--ro-bind").expect("ro-bind");
+        assert_eq!(&argv[i..i + 3], ["--ro-bind", "/dev/dri", "/dev/dri"]);
+        assert!(
+            !argv.iter().any(|a| a == "--dev-bind"),
+            "a read-only grant gains no device access: {argv:?}"
+        );
+    }
+
+    #[test]
+    fn a_dev_prefixed_sibling_is_not_a_device_bind() {
+        // Containment is component-wise, not a string prefix: `/development` and
+        // `/dev-tools` share the four bytes and nothing else, and a trailing slash
+        // is a non-issue (`/dev/dri/` has the same components as `/dev/dri`).
+        let argv = launcher_for(resolved(
+            NetworkMode::None,
+            &[
+                ("/dev-tools", FsMode::ReadWrite),
+                ("/development", FsMode::ReadWrite),
+            ],
+        ));
+        assert!(
+            argv.windows(3)
+                .any(|w| w == ["--bind", "/dev-tools", "/dev-tools"]),
+            "/dev-tools stays a plain bind: {argv:?}"
+        );
+        assert!(
+            argv.windows(3)
+                .any(|w| w == ["--bind", "/development", "/development"]),
+            "/development stays a plain bind: {argv:?}"
+        );
+        assert!(
+            !argv.iter().any(|a| a == "--dev-bind"),
+            "a near miss must not buy device access: {argv:?}"
+        );
+    }
+
+    #[test]
+    fn a_dev_grant_does_not_disturb_the_other_binds() {
+        // The "byte for byte, including order" assertion: a mixed policy in the
+        // canonical sorted order. Only the flag token of the /dev entry may differ
+        // from what today's mapping emits — every other triple, and the prefix, is
+        // unchanged.
+        let argv = launcher_for(resolved(
+            NetworkMode::None,
+            &[
+                ("/data", FsMode::ReadWrite),
+                ("/dev/dri", FsMode::ReadWrite),
+                ("/usr", FsMode::ReadOnly),
+            ],
+        ));
+        assert_eq!(argv[0], "bwrap");
+        assert_eq!(argv[1], "--die-with-parent");
+        assert_eq!(&argv[2..4], ["--proc", "/proc"]);
+        assert_eq!(&argv[4..6], ["--dev", "/dev"]);
+        assert_eq!(argv[6], "--unshare-net");
+        assert_eq!(&argv[7..10], ["--bind", "/data", "/data"]);
+        assert_eq!(&argv[10..13], ["--dev-bind", "/dev/dri", "/dev/dri"]);
+        assert_eq!(&argv[13..16], ["--ro-bind", "/usr", "/usr"]);
+        assert_eq!(argv.last().unwrap(), "--");
     }
 
     #[test]

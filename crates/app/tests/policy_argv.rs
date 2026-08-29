@@ -138,6 +138,66 @@ fn a_read_write_grant_binds_read_write() {
     );
 }
 
+#[test]
+fn a_read_write_grant_under_dev_binds_as_a_device() {
+    // The GPU case, through the real compose → translate seam: a policy that names a
+    // render node read-write must reach `bwrap` as a *device* bind, or the node
+    // arrives on a `nodev` mount as a plain file the run cannot open (and the run
+    // falls back to software rasterisation). Three `read_write` lines under the one
+    // repeatable key, so the composer folds them the way a real config's do: the
+    // device node, an ordinary tree, and a `/dev`-prefixed near miss that must stay
+    // a plain bind.
+    let argv = argv(
+        &stack(&[
+            ("network", scalar("host")),
+            ("read_write", scalar("/dev/dri/renderD128")),
+            ("read_write", scalar("/development")),
+            ("read_write", scalar("/repo")),
+        ]),
+        &no_dirs(),
+    );
+    assert!(
+        has_flag_arg(&argv, "--dev-bind", "/dev/dri/renderD128"),
+        "a read_write grant under /dev is bound as a device; argv={argv:?}"
+    );
+    assert!(
+        !has_flag_arg(&argv, "--bind", "/dev/dri/renderD128"),
+        "the device node must not be bound as a plain file; argv={argv:?}"
+    );
+    assert!(
+        has_flag_arg(&argv, "--bind", "/repo"),
+        "an ordinary read_write grant keeps its plain bind; argv={argv:?}"
+    );
+    assert!(
+        has_flag_arg(&argv, "--bind", "/development")
+            && !has_flag_arg(&argv, "--dev-bind", "/development"),
+        "containment is component-wise: /development is not under /dev; argv={argv:?}"
+    );
+}
+
+#[test]
+fn a_read_only_grant_under_dev_gains_no_device_access() {
+    // The companion: the same node named `read_only` stays a plain read-only bind.
+    // bwrap has no read-only device bind, and a read-only *mount* would stop neither
+    // writes nor ioctls to a node — so device access is what a read_write grant
+    // buys, and only that.
+    let argv = argv(
+        &stack(&[
+            ("network", scalar("host")),
+            ("read_only", scalar("/dev/dri/renderD128")),
+        ]),
+        &no_dirs(),
+    );
+    assert!(
+        has_flag_arg(&argv, "--ro-bind", "/dev/dri/renderD128"),
+        "a read_only grant under /dev is bound read-only; argv={argv:?}"
+    );
+    assert!(
+        !argv.iter().any(|a| a == "--dev-bind"),
+        "no device bind is emitted for a read_only grant; argv={argv:?}"
+    );
+}
+
 /// The scratch dir the named/unnamed pair below both run against: a real stamped run
 /// dir under the central `runs_dir`, with a `::`-namespaced service segment.
 const SCRATCH: &str = "/home/u/.local/state/afkd/runs/afkd::selfdev/260721-024129-card-5rFcFYFa-1";

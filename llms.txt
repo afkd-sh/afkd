@@ -666,6 +666,12 @@ The worker kinds are `claude` and `codex`. See §9.
 | `read_only`  | absolute paths         | no       | nothing bound read-only     |
 | `read_write` | absolute paths         | no       | nothing bound read-write    |
 
+A `read_write` path at or under `/dev` is bound so the node still works as a device
+(the backend's device bind), so a confined step can open a granted GPU node; the same
+path under `read_only` is bound as a plain file, with no device access. Every sandbox
+gets the backend's own synthesized minimal `/dev`; no host device node beyond that set
+is reachable unless the policy names it.
+
 A sandbox that declares none of the three is rejected as empty. See §8.
 
 Paths must be absolute, with one exception: a `read_only`/`read_write` value that

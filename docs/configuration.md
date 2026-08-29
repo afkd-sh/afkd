@@ -1594,6 +1594,13 @@ step. On Linux the backend is Bubblewrap (`bwrap`). Recognized keys:
 | `read_only`  | one or more absolute paths             | bound read-only                        |
 | `read_write` | one or more absolute paths             | bound read-write                       |
 
+A `read_write` path at or under `/dev` is bound so the node still works as a
+**device** — `bwrap`'s `--dev-bind` rather than a plain bind — which is what lets a
+confined step open, say, a GPU node instead of finding an unopenable file. The same
+path under `read_only` is bound as a plain file, with no device access. Every sandbox
+already gets `bwrap`'s own synthesized minimal `/dev`; no **host** device node beyond
+that set is reachable unless the policy names it, by path.
+
 Paths must be **absolute** — relative paths are rejected. Policies compose by a
 **meet** algebra: nesting or attaching more only ever tightens the ceiling, never
 loosens it.
