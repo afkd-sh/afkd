@@ -359,6 +359,12 @@ pub struct CardModel {
     /// the daemon and seeded from the snapshot. Empty for a service naming no lane, which
     /// is why the info view's `Queue` row is conditional rather than a `none` placeholder.
     pub queue: String,
+    /// The level this service waits at on that lane, spelled with the config word
+    /// (`low`/`normal`/`high`), seeded from the snapshot and re-stamped by an
+    /// `Added`/`Changed` fold. Empty ⇒ the `Queue` row renders the bare lane: the daemon
+    /// sent no level (wire skew), or the card learned its lane from a live `Queued` event
+    /// and never saw config metadata.
+    pub queue_priority: String,
     /// The current state badge.
     pub badge: Badge,
     /// The most recent breadcrumb (the step last entered / last failure reason).
@@ -622,6 +628,9 @@ impl CardModel {
             // Seeded empty; `seed_from_snapshot` / an `Added`/`Changed` fold stamps the real
             // lane post-seed. Empty ⇒ the info view renders no `Queue` row.
             queue: String::new(),
+            // Likewise seeded empty; the level rides the same metadata seams as the lane.
+            // Empty ⇒ the `Queue` row shows the bare lane, with no parenthetical.
+            queue_priority: String::new(),
             badge: Badge::Starting,
             breadcrumb: String::new(),
             fires: 0,
@@ -3872,7 +3881,9 @@ impl DashboardModel {
                     // The lane the engine named at the instant of the wait. Assigning is
                     // idempotent for a card the snapshot already seeded from config, and
                     // it names the lane on the metadata-less husk entry the host appends
-                    // for a service the seed never saw.
+                    // for a service the seed never saw. The **level** is not learned
+                    // here: it is config metadata, and a husk has none — so its `Queue`
+                    // row names the lane with no parenthetical.
                     card.queue = queue;
                     // `enter` (which also clears the seeded `next_fire_at`), and
                     // deliberately **nothing else**: `in_flight_since` stays `None`, so
@@ -4082,6 +4093,7 @@ impl DashboardModel {
                 group,
                 icon,
                 queue,
+                queue_priority,
                 is_poller,
             } => {
                 // Inserted as Stopped (not auto-started): seed a fresh card and set its
@@ -4097,6 +4109,7 @@ impl DashboardModel {
                 card.group = group;
                 card.icon = icon;
                 card.queue = queue;
+                card.queue_priority = queue_priority;
                 card.is_poller = is_poller;
                 // Anchor the timing rows to the add instant (ADR-0034); `enter` stamps
                 // `state_entered_at` as the badge moves Starting → Stopped.
@@ -4116,6 +4129,7 @@ impl DashboardModel {
                 group,
                 icon,
                 queue,
+                queue_priority,
                 is_poller,
             } => {
                 if let Some(card) = self.card_mut(&service) {
@@ -4132,6 +4146,7 @@ impl DashboardModel {
                     card.group = group;
                     card.icon = icon;
                     card.queue = queue;
+                    card.queue_priority = queue_priority;
                     card.is_poller = is_poller;
                 }
             }
@@ -6564,6 +6579,7 @@ mod tests {
                 group: "new".into(),
                 icon: "🚀".into(),
                 queue: String::new(),
+                queue_priority: String::new(),
                 is_poller: false,
             },
             t + Duration::from_secs(1),
@@ -6597,6 +6613,7 @@ mod tests {
                 group: "new".into(),
                 icon: "🚀".into(),
                 queue: String::new(),
+                queue_priority: String::new(),
                 is_poller: false,
             },
             m.started,
@@ -8743,6 +8760,7 @@ mod tests {
                 group: "new.conf".into(),
                 icon: String::new(),
                 queue: String::new(),
+                queue_priority: String::new(),
                 is_poller: false,
             },
             Instant::now(),
@@ -8974,6 +8992,7 @@ mod tests {
                 group: "new.conf".into(),
                 icon: String::new(),
                 queue: String::new(),
+                queue_priority: String::new(),
                 is_poller: false,
             },
             Instant::now(),
@@ -9376,6 +9395,7 @@ mod tests {
                     group: "lunchbox".into(),
                     icon: String::new(),
                     queue: String::new(),
+                    queue_priority: String::new(),
                     is_poller: false,
                 },
                 Instant::now(),
@@ -11418,6 +11438,7 @@ mod tests {
                 group: "grp".into(),
                 icon: "📁".into(),
                 queue: String::new(),
+                queue_priority: String::new(),
                 is_poller: false,
             },
             Instant::now(),

@@ -39,8 +39,10 @@ labels pass this guard. It rejects an all-lowercase label; it is applied only to
 label sets that are Title-case by contract, never to the deliberately-lowercase
 key hints, config-state tags, or the **structured trigger sub-field values** —
 those echo the config vocabulary verbatim (`09:00`, `1m..3m`, a board name), the
-lowercase-data exemption. Their *labels* are not exempt: `trigger_rows` runs each
-config key through `infoview::pretty_key`, so they render `Board`, `Pick from`.
+lowercase-data exemption. The `Queue` row's value takes it too: the level in
+`ops::heavy (normal)` is the config word (`low`/`normal`/`high`), not a label.
+Their *labels* are not exempt: `trigger_rows` runs each config key through
+`infoview::pretty_key`, so they render `Board`, `Pick from`.
 
 The list's `Trigger` cell is likewise **not** data: it is a **described cadence**
 authored by afkd (`headless::trigger_label` — `Daily at 02:00`, `Every 10m`,

@@ -790,7 +790,7 @@ impl SocketHost {
             }
         }
         // Merge each changed service's fresh **metadata** onto its snapshot entry so a
-        // late attach reads the new group/trigger/sandbox rather than the boot seed —
+        // late attach reads the new group/trigger/sandbox/lane rather than the boot seed —
         // leaving the entry's live coarse `state`/`busy_ms` (a client's in-flight fire)
         // untouched — and, with the state, its `state_entered_at` dwell: a metadata merge is
         // not a transition. A name the seed never saw is pushed whole as a fallback.
@@ -804,6 +804,7 @@ impl SocketHost {
                     entry.group = svc.group;
                     entry.icon = svc.icon;
                     entry.queue = svc.queue;
+                    entry.queue_priority = svc.queue_priority;
                     entry.is_poller = svc.is_poller;
                 }
                 None => inner.services.push(svc),
@@ -1109,8 +1110,9 @@ impl BroadcastReporter {
                     group: String::new(),
                     icon: String::new(),
                     // A husk has no config metadata by construction — the name is one the
-                    // seed never saw — so it names no lane either.
+                    // seed never saw — so it names no lane, and no level on one, either.
                     queue: String::new(),
+                    queue_priority: String::new(),
                     orphan: false,
                     stale: false,
                     next_ms: None,
@@ -2503,6 +2505,7 @@ mod tests {
             group: String::new(),
             icon: String::new(),
             queue: String::new(),
+            queue_priority: String::new(),
             orphan: false,
             stale: false,
             next_ms: None,
@@ -2871,6 +2874,7 @@ mod tests {
             group: "web.conf".into(),
             icon: String::new(),
             queue: String::new(),
+            queue_priority: String::new(),
             orphan: false,
             stale: false,
             next_ms: None,
@@ -2933,6 +2937,7 @@ mod tests {
             group: "web.conf".into(),
             icon: String::new(),
             queue: String::new(),
+            queue_priority: String::new(),
             orphan: false,
             stale: false,
             next_ms: None,
@@ -3352,6 +3357,7 @@ mod tests {
             group: "worker.conf".into(),
             icon: String::new(),
             queue: String::new(),
+            queue_priority: String::new(),
             orphan: false,
             stale: false,
             next_ms: None,
@@ -3438,6 +3444,7 @@ mod tests {
                 group: String::new(),
                 icon: String::new(),
                 queue: String::new(),
+                queue_priority: String::new(),
                 orphan: false,
                 stale: false,
                 next_ms: None,
@@ -3465,6 +3472,7 @@ mod tests {
             group: "worker.conf".into(),
             icon: String::new(),
             queue: String::new(),
+            queue_priority: String::new(),
             orphan: false,
             stale: false,
             next_ms: None,
@@ -3530,6 +3538,10 @@ mod tests {
             // Likewise a stale boot-seed lane: a client attaching *after* the reload must read
             // the lane the edit moved `web` to, not the one it booted on.
             web.queue = "old::lane".into();
+            // …and a stale boot-seed **level** on it: a priority-only edit moves nothing but
+            // this word, so a merge that dropped it would leave a late attach reading the
+            // level the service booted at while the daemon has already re-ranked the lane.
+            web.queue_priority = "low".into();
             // And the boot-seed icon — the default a service that names none is seeded with.
             // A recolour is the *only* thing a cosmetic-only reload changes, so a merge that
             // dropped this field would leave a late attach reading the old glyph forever.
@@ -3548,6 +3560,7 @@ mod tests {
             group: "new".into(),
             icon: "🚀".into(),
             queue: "ops::heavy".into(),
+            queue_priority: "high".into(),
             orphan: false,
             stale: false,
             next_ms: None,
@@ -3614,6 +3627,11 @@ mod tests {
             "the new queue lane merged onto the durable entry — a late attach names the lane \
              the reload moved the service to, not the boot seed"
         );
+        assert_eq!(
+            web.queue_priority, "high",
+            "the new level merged onto the durable entry too — a client attaching *after* a \
+             priority-only reload reads the level the edit set, not the boot seed's"
+        );
         assert_eq!(web.state, "busy", "the live coarse state is preserved");
         assert_eq!(web.busy_ms, 5_000, "the in-flight elapsed is preserved");
         drop(inner);
@@ -3641,6 +3659,7 @@ mod tests {
             group: "lunchbox".into(),
             icon: String::new(),
             queue: String::new(),
+            queue_priority: String::new(),
             orphan: false,
             stale: false,
             next_ms: None,
@@ -3717,6 +3736,7 @@ mod tests {
                 group: "ghost.conf".into(),
                 icon: String::new(),
                 queue: String::new(),
+                queue_priority: String::new(),
                 orphan: false,
                 stale: false,
                 next_ms: None,
@@ -4874,6 +4894,7 @@ mod tests {
             group: "web.conf".into(),
             icon: String::new(),
             queue: String::new(),
+            queue_priority: String::new(),
             orphan: false,
             stale: false,
             next_ms: None,
@@ -4967,6 +4988,7 @@ mod tests {
             group: "web.conf".into(),
             icon: String::new(),
             queue: String::new(),
+            queue_priority: String::new(),
             orphan: false,
             stale: false,
             next_ms: None,
@@ -5158,6 +5180,7 @@ mod tests {
                 group: String::new(),
                 icon: String::new(),
                 queue: String::new(),
+                queue_priority: String::new(),
                 orphan: false,
                 stale: false,
                 next_ms: None,
@@ -5961,6 +5984,7 @@ mod tests {
             group: String::new(),
             icon: String::new(),
             queue: String::new(),
+            queue_priority: String::new(),
             orphan: false,
             stale: false,
             next_ms: None,

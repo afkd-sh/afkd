@@ -920,12 +920,20 @@ pub(crate) fn service_state(
         // `validate` stores the lane **resolved** (the namespace walk's canonical name), so
         // the seed is a plain unwrap of its name: a service naming no lane crosses as `""`,
         // which is the info view's "no `Queue` row" key. No resolution is repeated
-        // client-side, and the **level** deliberately does not cross — it changes who the
-        // lane goes to next, not what the row shows.
+        // client-side.
         queue: svc
             .queue
             .as_ref()
             .map(|q| q.name.clone())
+            .unwrap_or_default(),
+        // The **level** crosses beside the lane, because a place on a lane is the pair and
+        // the info view's `Queue` row names both (`ops::heavy (high)`). Spelled with the
+        // config word, the one vocabulary `QueuePriority` owns; a lane-less service crosses
+        // `""` here as it does for the lane.
+        queue_priority: svc
+            .queue
+            .as_ref()
+            .map(|q| q.priority.word().to_string())
             .unwrap_or_default(),
         // A boot/added service is never orphaned; the orphan bit is folded in later by
         // `broadcast_reload_result` when a running service falls out of the config.
@@ -986,13 +994,14 @@ fn is_poller(kind: &str) -> bool {
 
 /// A service's **wire metadata** — the [`ServiceState`] fields a card renders that are
 /// derived from config and not from the live run: the trigger label/detail, the sandbox
-/// flag, the dashboard group, the icon, and the `queue` lane. The reload's changed-set keys
-/// on these differing (not on `state`, which an autostart flip moves, nor `busy_ms`, which is
-/// per-fire), so a cosmetic-only drift — an icon recolour included — still pushes a
-/// `Changed`, and a state-only flip does not. A lane move is in the set because the info
-/// view's `Queue` row would otherwise freeze on an attached client's boot seed. Borrows to
-/// avoid a clone in the diff hot path.
-fn wire_meta(ss: &ServiceState) -> (&str, &str, bool, &str, &str, &str) {
+/// flag, the dashboard group, the icon, and the `queue` lane with the level it waits at.
+/// The reload's changed-set keys on these differing (not on `state`, which an autostart flip
+/// moves, nor `busy_ms`, which is per-fire), so a cosmetic-only drift — an icon recolour
+/// included — still pushes a `Changed`, and a state-only flip does not. A lane move is in
+/// the set because the info view's `Queue` row would otherwise freeze on an attached
+/// client's boot seed; the level is in for the same reason, since a `priority` edit changes
+/// that row's parenthetical and nothing else. Borrows to avoid a clone in the diff hot path.
+fn wire_meta(ss: &ServiceState) -> (&str, &str, bool, &str, &str, &str, &str) {
     (
         &ss.trigger_label,
         &ss.trigger_detail,
@@ -1000,13 +1009,14 @@ fn wire_meta(ss: &ServiceState) -> (&str, &str, bool, &str, &str, &str) {
         &ss.group,
         &ss.icon,
         &ss.queue,
+        &ss.queue_priority,
     )
 }
 
 /// The surviving services whose **wire metadata** ([`wire_meta`]) drifted between two
 /// configs, each carried as its fresh [`ServiceState`] — the cards a reload has to push.
 ///
-/// Keyed on the six wire fields differing, not on the reconcile's `stale`/`changed`
+/// Keyed on the seven wire fields differing, not on the reconcile's `stale`/`changed`
 /// verdict, so an icon or a cadence change updates the client's card while an
 /// autostart-only flip — which moves `state` but no wire field — does not spuriously push.
 /// Each side builds its own sandbox registry from its own config, so `old` yields the old
@@ -1869,6 +1879,7 @@ mod tests {
             group: "afkd.conf".into(),
             icon: "🔹".into(),
             queue: String::new(),
+            queue_priority: String::new(),
             orphan: false,
             stale: false,
             next_ms: None,
@@ -1927,6 +1938,7 @@ mod tests {
             group: "ops".into(),
             icon: "🔹".into(),
             queue: "ops::heavy".into(),
+            queue_priority: String::new(),
             orphan: false,
             stale: false,
             next_ms: None,
@@ -1979,6 +1991,81 @@ mod tests {
             wire_meta(&base),
             wire_meta(&busier),
             "a state/busy_ms/next_ms flip over a queued service is not a metadata drift"
+        );
+    }
+
+    #[test]
+    fn wire_meta_treats_a_level_change_as_a_drift() {
+        // The lane's other half, by the same argument: `wire_meta` carries `queue_priority`,
+        // so re-levelling a service on an unmoved lane compares unequal and the reload's
+        // changed-set picks it up. Without it the `Queue` row's parenthetical would freeze on
+        // an already-attached client's boot seed, which is exactly the fact that explains a
+        // long `Queued` dwell.
+        let base = ServiceState {
+            name: "s".into(),
+            state: "queued".into(),
+            trigger_label: "Every 1h".into(),
+            trigger_detail: "interval · every 1h".into(),
+            trigger_fields: Vec::new(),
+            confined: false,
+            busy_ms: 0,
+            group: "ops".into(),
+            icon: "🔹".into(),
+            queue: "ops::heavy".into(),
+            queue_priority: "normal".into(),
+            orphan: false,
+            stale: false,
+            next_ms: None,
+            last_activity_ms: None,
+            state_ms: None,
+            is_poller: false,
+            tokens: 0,
+            cost: 0.0,
+            turns: 0,
+            poisoned: false,
+            runs_total: 0,
+            run_failures_total: 0,
+            run_time_total_ms: 0,
+            ok_run_time_total_ms: 0,
+        };
+        let raised = ServiceState {
+            queue_priority: "high".into(),
+            ..base.clone()
+        };
+        assert_ne!(
+            wire_meta(&base),
+            wire_meta(&raised),
+            "a level change on an unmoved lane is a wire drift"
+        );
+        // Clearing the level (the degraded value) is a drift too — the row loses its
+        // parenthetical, which is a visible change.
+        let levelless = ServiceState {
+            queue_priority: String::new(),
+            ..base.clone()
+        };
+        assert_ne!(
+            wire_meta(&base),
+            wire_meta(&levelless),
+            "dropping the level is a wire drift"
+        );
+        // Two states equal *including* the level stay equal (no phantom drift)…
+        assert_eq!(
+            wire_meta(&base),
+            wire_meta(&base.clone()),
+            "an identical state is not a drift"
+        );
+        // …and live-state churn over a levelled base is still not a drift: a service waiting
+        // at its level must not push a `Changed` on every fire.
+        let busier = ServiceState {
+            state: "busy".into(),
+            busy_ms: 4200,
+            next_ms: Some(1_800_000),
+            ..base.clone()
+        };
+        assert_eq!(
+            wire_meta(&base),
+            wire_meta(&busier),
+            "a state/busy_ms/next_ms flip over a levelled service is not a metadata drift"
         );
     }
 
@@ -2127,6 +2214,12 @@ mod tests {
               trigger interval { every "1s" }
               run { run_cmd "true" }
             }
+            service ops::urgent {
+              work_dir "/repo"
+              queue heavy { priority high }
+              trigger interval { every "1s" }
+              run { run_cmd "true" }
+            }
             service unqueued {
               work_dir "/repo"
               trigger interval { every "1s" }
@@ -2135,14 +2228,15 @@ mod tests {
         "#,
         );
         let registry = sandbox_registry(&config.sandboxes);
-        let seed_of = |name: &str| {
+        let state_of = |name: &str| {
             let svc = config
                 .services
                 .iter()
                 .find(|s| s.name == name)
                 .unwrap_or_else(|| panic!("no service `{name}`"));
-            service_state(&config, svc, &registry).queue
+            service_state(&config, svc, &registry)
         };
+        let seed_of = |name: &str| state_of(name).queue;
         assert_eq!(
             seed_of("ops::a"),
             "ops::heavy",
@@ -2159,6 +2253,77 @@ mod tests {
             "both spellings seed one lane identity"
         );
         assert_eq!(seed_of("unqueued"), "", "a lane-less service seeds empty");
+
+        // The lane's other half seeds beside it, spelled with the config word: a place on a
+        // lane is the pair, and the info view's `Queue` row renders both. A **bare**
+        // `queue heavy` seeds `normal` — the level it actually carries — not `""`, so the row
+        // can never leave the operator guessing whether the daemon knows the level.
+        let level_of = |name: &str| state_of(name).queue_priority;
+        assert_eq!(
+            level_of("ops::a"),
+            "normal",
+            "a bare `queue NAME` seeds its default level, not an empty one"
+        );
+        assert_eq!(level_of("ops::urgent"), "high", "a declared level seeds it");
+        assert_eq!(
+            level_of("unqueued"),
+            "",
+            "a lane-less service has no level to seed"
+        );
+    }
+
+    #[test]
+    fn a_priority_only_edit_drifts_the_wire() {
+        // The seam a `priority` edit actually travels: `reload` asks `wire_drift` whether any
+        // card changed, and an edit that touches only the level must answer yes — otherwise
+        // an attached client's `Queue` row freezes on its boot seed while the daemon has
+        // already re-ranked the lane. Two configs from one fixture, differing in exactly the
+        // `{ priority … }` block of one service.
+        let fixture = |level: &str| {
+            format!(
+                r#"
+                queue ops::heavy
+                service ops::batch {{
+                  work_dir "/repo"
+                  queue heavy{level}
+                  trigger interval {{ every "1h" }}
+                  run {{ run_cmd "true" }}
+                }}
+                service ops::mate {{
+                  work_dir "/repo"
+                  queue heavy
+                  trigger interval {{ every "1h" }}
+                  run {{ run_cmd "true" }}
+                }}
+                "#
+            )
+        };
+        let bare = load_src(&fixture(""));
+        let raised = load_src(&fixture(" { priority high }"));
+
+        let drift = wire_drift(&bare, &raised, &[]);
+        assert_eq!(
+            drifted_names(&drift),
+            ["ops::batch"],
+            "only the re-levelled service drifts; its untouched lane-mate does not",
+        );
+        assert_eq!(
+            drift[0].queue_priority, "high",
+            "the fresh card carries the new level"
+        );
+        assert_eq!(
+            drift[0].queue, "ops::heavy",
+            "…on the same, unmoved lane — the level is the only thing that changed"
+        );
+        // The other direction pins what the *absent* block renders: `normal`, the level a
+        // bare `queue NAME` carries, which is why lowering a priority is a visible change
+        // rather than a fall back to nothing.
+        let back = wire_drift(&raised, &bare, &[]);
+        assert_eq!(drifted_names(&back), ["ops::batch"]);
+        assert_eq!(
+            back[0].queue_priority, "normal",
+            "dropping the block returns the service to the default level"
+        );
     }
 
     #[test]

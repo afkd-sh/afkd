@@ -594,6 +594,7 @@ mod tests {
             group: String::new(),
             icon: String::new(),
             queue: String::new(),
+            queue_priority: String::new(),
             orphan: false,
             stale: false,
             is_poller: false,

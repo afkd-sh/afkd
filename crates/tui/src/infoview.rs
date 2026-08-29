@@ -247,9 +247,21 @@ fn overview_rows(card: &CardModel, model: &DashboardModel, now: Instant) -> Vec<
     // common case and a `none` row would be noise (the `Config`/`Recovery` shape below). The
     // value is the daemon's **resolved** canonical name, rendered verbatim: two cards reading
     // the same string are provably on the same lane. It sits under `Group` so the namespace
-    // bucket and the exclusion bucket read as a pair.
+    // bucket and the exclusion bucket read as a pair. The lane carries the **level** it
+    // waits at as a parenthetical (`ops::heavy (high)`, the shape `Next run`/`Last run`
+    // already use), because a place on a lane is the pair: the level is what decides when a
+    // waiting service actually gets its turn, so it is the fact that explains a long
+    // `Queued` dwell. Shown for `normal` too — a bare `queue NAME` *is* normal, and hiding
+    // it would leave the operator guessing whether the daemon knows the level. A card whose
+    // lane is known but whose level is not (wire skew, or a husk that learned its lane from
+    // a live `Queued` event) renders the bare lane, with no empty parenthetical.
     if !card.queue.is_empty() {
-        rows.push(Row::Field(("Queue".to_string(), card.queue.clone())));
+        let lane = if card.queue_priority.is_empty() {
+            card.queue.clone()
+        } else {
+            format!("{} ({})", card.queue, card.queue_priority)
+        };
+        rows.push(Row::Field(("Queue".to_string(), lane)));
     }
     rows.push(Row::Field((
         "Next run".to_string(),
@@ -999,13 +1011,16 @@ mod tests {
 
         // The conditional `Queue` row is off the vector above (the fixture is lane-less), so
         // it goes through the very same guard on a queued fixture — a new label set copies the
-        // nearest guard (`docs/tui-style.md`), it does not get an exemption.
-        let queued = model_on_lane("ops::heavy");
+        // nearest guard (`docs/tui-style.md`), it does not get an exemption. The row's *value*
+        // carries the level word, which stays lowercase: it is config data echoed verbatim
+        // (the §1 exemption the structured trigger sub-field values already take), not a label.
+        let queued = model_on_lane_at("ops::heavy", "high");
         let v = info_view_stock(&queued, queued.started).unwrap();
         assert_eq!(
             section_labels(&v, "Overview"),
             vec!["State", "Group", "Queue", "Next run"],
         );
+        assert_eq!(row_value(&v, "Queue"), "ops::heavy (high)");
         let mut names: Vec<&str> = v.sections.iter().map(|s| s.header.as_str()).collect();
         names.extend(v.rows().map(|(l, _)| l.as_str()));
         crate::legend::assert_title_case_labels(&names);
@@ -1590,8 +1605,16 @@ mod tests {
 
     /// Fold a `queue` lane onto the `five()` fixture's selected card through the **real**
     /// `Changed` reducer — the seam a lane edit actually travels — and open the info view.
-    /// Everything but `queue` is the card's stock metadata, so the lane is the only variable.
+    /// The lane carries `normal`, the level a bare `queue NAME` buys and the one a real card
+    /// on a lane almost always has, so the lane stays the only variable.
     fn model_on_lane(lane: &str) -> DashboardModel {
+        model_on_lane_at(lane, "normal")
+    }
+
+    /// [`model_on_lane`] with the **level** named too, for the cases the level is the
+    /// variable: an explicit `priority high`, or the degraded `""` a client whose daemon
+    /// sent none carries. Everything else is the card's stock metadata.
+    fn model_on_lane_at(lane: &str, priority: &str) -> DashboardModel {
         let mut m = five();
         m.apply(
             ServiceEvent::Changed {
@@ -1603,6 +1626,7 @@ mod tests {
                 group: "ops".into(),
                 icon: "🔹".into(),
                 queue: lane.to_string(),
+                queue_priority: priority.to_string(),
                 is_poller: false,
             },
             m.started,
@@ -1629,14 +1653,23 @@ mod tests {
         // A service on a `queue` lane names it on the info view's Overview block, directly
         // under `Group` — the namespace bucket and the exclusion bucket read as a pair. The
         // lane crosses the *real* `Changed` fold, so this drives the reducer, not a poked field.
-        let m = model_on_lane("ops::heavy");
+        // The lane is named with the **level** it waits at, the pair being what decides when
+        // a waiting service gets its turn.
+        let m = model_on_lane_at("ops::heavy", "high");
         let v = info_view_stock(&m, m.started).unwrap();
-        assert_eq!(row_value(&v, "Queue"), "ops::heavy");
+        assert_eq!(row_value(&v, "Queue"), "ops::heavy (high)");
         assert_eq!(
             section_labels(&v, "Overview"),
             vec!["State", "Group", "Queue", "Next run"],
             "the `Queue` row sits between `Group` and `Next run`"
         );
+
+        // A bare `queue NAME` *is* `normal` (the config default), and the row says so rather
+        // than hiding it — otherwise the operator has to guess whether the daemon knows the
+        // level or the service simply has none.
+        let m = model_on_lane("ops::heavy");
+        let v = info_view_stock(&m, m.started).unwrap();
+        assert_eq!(row_value(&v, "Queue"), "ops::heavy (normal)");
 
         // The value is the lane identity, rendered **verbatim** — it is not trimmed against the
         // card's group, prettified, or case-folded. Driven with the names a real config
@@ -1650,7 +1683,11 @@ mod tests {
         ] {
             let m = model_on_lane(lane);
             let v = info_view_stock(&m, m.started).unwrap();
-            assert_eq!(row_value(&v, "Queue"), lane, "the lane renders verbatim");
+            assert_eq!(
+                row_value(&v, "Queue"),
+                format!("{lane} (normal)"),
+                "the lane renders verbatim, with the level suffixed"
+            );
             assert_eq!(
                 section_labels(&v, "Overview"),
                 vec!["State", "Group", "Queue", "Next run"],
@@ -1677,13 +1714,54 @@ mod tests {
         );
 
         // …and a lane the daemon cleared (the service left its queue across a reload) drops the
-        // row again rather than stranding the old name on the card.
+        // row again rather than stranding the old name on the card. The fold still carries a
+        // level, so this also proves a level can never conjure a row on its own.
         let m = model_on_lane("");
         let v = info_view_stock(&m, m.started).unwrap();
         assert!(
             v.rows().all(|(l, _)| l != "Queue"),
             "clearing the lane drops the row: {:?}",
             v.sections
+        );
+    }
+
+    #[test]
+    fn a_lane_with_no_level_renders_without_a_parenthetical() {
+        // The degraded pair: the lane is known but the level is not. Two ways in — a daemon
+        // older than the `queue_priority` field (wire skew, ADR-0060 §3), and the husk entry
+        // the host appends for a service the attach snapshot never saw, which learns its lane
+        // from a live `Queued` event and has no config metadata to read a level from. Both
+        // render the bare lane: no `()`, no `(unknown)`, no invented default.
+        for lane in [
+            "ops::heavy",
+            "インフラ::重いキュー",
+            "platform::release::a-very-long-serialising-lane-name-for-one-runner",
+        ] {
+            let m = model_on_lane_at(lane, "");
+            let v = info_view_stock(&m, m.started).unwrap();
+            assert_eq!(row_value(&v, "Queue"), lane, "no level, no parenthetical");
+            assert!(
+                !row_value(&v, "Queue").contains('('),
+                "an empty level renders no empty parenthetical"
+            );
+        }
+
+        // The husk path, over the *real* `Queued` fold: a card that never saw a `Changed`
+        // learns its lane from the live event and nothing else, so its row reads bare.
+        let mut m = five();
+        m.apply(
+            ServiceEvent::Queued {
+                service: "deploy_stage".into(),
+                queue: "ops::heavy".into(),
+            },
+            m.started,
+        );
+        open_info(&mut m);
+        let v = info_view_stock(&m, m.started).unwrap();
+        assert_eq!(
+            row_value(&v, "Queue"),
+            "ops::heavy",
+            "a lane learned live carries no level"
         );
     }
 

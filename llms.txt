@@ -789,7 +789,9 @@ wait is never billed as run time. `afkd status` prints it as `queued [queue NAME
 claim-bearing (forge) service waits before its poll, so winning the lane moves it to
 `◎ Checking <elapsed>` (`checking` in `afkd status`) while it asks its board for work,
 and from there to `▶ Busy` on a claim or back to `● Idle` on an empty board. Neither
-pre-fire state is billed as run time.
+pre-fire state is billed as run time. The info view (`i`) names the pair on a `Queue` row
+under `Group`, reading `<lane> (<level>)` — `ops::heavy (normal)` for a bare reference,
+since the level is always shown.
 
 ### `workflow`
 

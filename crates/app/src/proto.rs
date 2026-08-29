@@ -731,6 +731,16 @@ pub struct ServiceState {
     /// (ADR-0060 §3).
     #[serde(default)]
     pub queue: String,
+    /// The level this service waits at on its [`queue`](Self::queue) lane, spelled with the
+    /// config word — `"low"` / `"normal"` / `"high"` — which the info view's `Queue` row
+    /// suffixes the lane with (`ops::heavy (high)`). `""` when the daemon sent none, in
+    /// which case the client renders the bare lane: either wire skew, or a husk entry that
+    /// learned its lane from a live `Queued` event and has no config metadata to read a
+    /// level from. `#[serde(default)]` so an older daemon's snapshot (no field) still
+    /// decodes to `""` (§3 forward-compat); additive, so no `PROTO_VERSION` bump
+    /// (ADR-0060 §3).
+    #[serde(default)]
+    pub queue_priority: String,
     /// Whether this service is a removed-but-still-running **orphan** (the 🪦 marker).
     /// A reconcile verdict made durable on the snapshot entry so a late attach or a
     /// reconnect lights the sigil the live `Meta::Reloaded { orphaned }` broadcast lit,
@@ -1635,6 +1645,7 @@ mod tests {
                     group: "web.conf".into(),
                     icon: String::new(),
                     queue: String::new(),
+                    queue_priority: String::new(),
                     orphan: false,
                     stale: false,
                     next_ms: None,
@@ -1661,6 +1672,7 @@ mod tests {
                     group: "workers.conf".into(),
                     icon: String::new(),
                     queue: String::new(),
+                    queue_priority: String::new(),
                     orphan: true,
                     stale: false,
                     next_ms: None,
@@ -1713,6 +1725,7 @@ mod tests {
                 group: "web.conf".into(),
                 icon: String::new(),
                 queue: String::new(),
+                queue_priority: String::new(),
                 orphan: false,
                 stale: false,
                 next_ms: None,
@@ -1739,6 +1752,7 @@ mod tests {
                 group: "new".into(),
                 icon: String::new(),
                 queue: String::new(),
+                queue_priority: String::new(),
                 orphan: false,
                 stale: false,
                 next_ms: None,
@@ -1795,13 +1809,16 @@ mod tests {
     fn snapshot_wire_shape_is_pinned() {
         // The on-wire spelling of a full `ServiceState`-bearing snapshot is locked
         // exactly, so the seed field names (`trigger_label`/`trigger_detail`/`trigger_fields`/
-        // `confined`/`busy_ms`/`group`/`icon`/`queue`/`orphan`/`stale`/`is_poller`/`tokens`/
+        // `confined`/`busy_ms`/`group`/`icon`/`queue`/`queue_priority`/`orphan`/`stale`/
+        // `is_poller`/`tokens`/
         // `cost`/`turns`/`poisoned`/`runs_total`/`run_failures_total`/`run_time_total_ms`/
         // `ok_run_time_total_ms`) — which a client seeds its dashboard from — cannot drift. The
         // four run-history counters are spelled apart from the in-flight `busy_ms` beside them,
         // so no reader can confuse a cumulative with the current fire's elapsed.
-        // A lane-less service still spells `"queue":""` (the `group`/`icon` posture: no
-        // `skip_serializing_if`), which is what the empty value below pins.
+        // A lane-less service still spells `"queue":""` — and, beside it, `"queue_priority":""`
+        // (the `group`/`icon` posture: no `skip_serializing_if`), which is what the empty
+        // values below pin. The level sits directly after the lane it qualifies, so the pair
+        // reads together on the wire.
         let line = to_line(&Frame::Meta(Meta::Snapshot {
             services: vec![ServiceState {
                 name: "web".into(),
@@ -1814,6 +1831,7 @@ mod tests {
                 group: "web.conf".into(),
                 icon: "🔹".into(),
                 queue: String::new(),
+                queue_priority: String::new(),
                 orphan: true,
                 stale: false,
                 next_ms: None,
@@ -1835,7 +1853,7 @@ mod tests {
         }));
         assert_eq!(
             line,
-            r#"{"type":"meta","meta":"snapshot","services":[{"name":"web","state":"busy","trigger_label":"Every 30s","trigger_detail":"interval · every 30s","trigger_fields":[["every","30s"]],"confined":true,"busy_ms":4200,"group":"web.conf","icon":"🔹","queue":"","orphan":true,"stale":false,"is_poller":false,"tokens":20078,"cost":0.05,"turns":3,"poisoned":false,"runs_total":41,"run_failures_total":3,"run_time_total_ms":9512000,"ok_run_time_total_ms":8930000}],"uptime_ms":3600000}"#
+            r#"{"type":"meta","meta":"snapshot","services":[{"name":"web","state":"busy","trigger_label":"Every 30s","trigger_detail":"interval · every 30s","trigger_fields":[["every","30s"]],"confined":true,"busy_ms":4200,"group":"web.conf","icon":"🔹","queue":"","queue_priority":"","orphan":true,"stale":false,"is_poller":false,"tokens":20078,"cost":0.05,"turns":3,"poisoned":false,"runs_total":41,"run_failures_total":3,"run_time_total_ms":9512000,"ok_run_time_total_ms":8930000}],"uptime_ms":3600000}"#
         );
         // The daemon uptime crosses the wire as a **duration** (`uptime_ms`), never a
         // wall-clock start timestamp — so a client can never subtract a daemon wall-time from
@@ -1887,6 +1905,7 @@ mod tests {
                 group: "web.conf".into(),
                 icon: String::new(),
                 queue: String::new(),
+                queue_priority: String::new(),
                 orphan: false,
                 stale: false,
                 next_ms: Some(3_600_000),
@@ -1931,6 +1950,7 @@ mod tests {
                 group: "web.conf".into(),
                 icon: String::new(),
                 queue: String::new(),
+                queue_priority: String::new(),
                 orphan: false,
                 stale: false,
                 next_ms: None,
@@ -1981,6 +2001,7 @@ mod tests {
                 group: "web.conf".into(),
                 icon: String::new(),
                 queue: String::new(),
+                queue_priority: String::new(),
                 orphan: false,
                 stale: false,
                 next_ms: None,
@@ -2154,6 +2175,7 @@ mod tests {
                     group: String::new(),
                     icon: String::new(),
                     queue: String::new(),
+                    queue_priority: String::new(),
                     orphan: false,
                     stale: false,
                     next_ms: None,
@@ -2173,6 +2195,27 @@ mod tests {
                 uptime_ms: 0,
                 view: None,
             })
+        );
+
+        // The true skew shape for the newest of those fields: a daemon that knows **lanes**
+        // but not **levels** sends `queue` and no `queue_priority`. It decodes to `""`, which
+        // is the info view's "render the bare lane" key — the degraded row, not a fault and
+        // not an invented `normal`.
+        let line = r#"{"type":"meta","meta":"snapshot","services":[{"name":"web","state":"queued","queue":"ops::heavy"}]}"#;
+        let Frame::Meta(Meta::Snapshot { services, .. }) = from_line::<Frame>(line).unwrap() else {
+            panic!("not a snapshot: {line}");
+        };
+        assert_eq!(services[0].queue, "ops::heavy");
+        assert_eq!(
+            services[0].queue_priority, "",
+            "a lane without a level decodes to the empty level"
+        );
+
+        // …and the field is *additive*, which is the whole licence for decoding an older
+        // line at all: the protocol version does not move for it (ADR-0060 §3).
+        assert_eq!(
+            PROTO_VERSION, 1,
+            "an additive `#[serde(default)]` field never bumps the protocol version"
         );
     }
 

@@ -978,6 +978,17 @@ impl QueuePriority {
             _ => None,
         }
     }
+
+    /// The word this level is spelled with in config — the inverse of [`from_word`],
+    /// kept beside it so the vocabulary has one home. What the `afkd top` info view's
+    /// `Queue` row suffixes the lane with.
+    pub fn word(self) -> &'static str {
+        match self {
+            QueuePriority::Low => "low",
+            QueuePriority::Normal => "normal",
+            QueuePriority::High => "high",
+        }
+    }
 }
 
 impl Ord for QueuePriority {
@@ -1554,6 +1565,18 @@ mod tests {
             ("50", None),
         ] {
             assert_eq!(QueuePriority::from_word(word), level, "`{word}`");
+        }
+
+        // `word` is the inverse: every level spells the word it parses from, and the
+        // three spellings are pinned as literals so a re-spelling is a deliberate edit
+        // rather than a silent one that still round-trips.
+        for (level, word) in [
+            (QueuePriority::Low, "low"),
+            (QueuePriority::Normal, "normal"),
+            (QueuePriority::High, "high"),
+        ] {
+            assert_eq!(level.word(), word, "{level:?}");
+            assert_eq!(QueuePriority::from_word(level.word()), Some(level));
         }
     }
 }

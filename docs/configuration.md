@@ -1847,7 +1847,8 @@ Four rules go with that, and they are the whole of it:
 An `instances N` copy — and every copy of an `instances auto` pool — inherits the base's
 level, since they are minted from the one definition. Changing a service's level marks
 the running service stale on reload, exactly as re-queueing it does, and the new level
-takes effect when it re-arms.
+takes effect when it re-arms. To read a service's level off a running daemon, open its
+info view in `afkd top` — the `Queue` row names the lane and the level together (below).
 
 For a **claim-bearing** trigger — `trello` and the six forge issue/PR/MR kinds — the
 lane covers the **poll and the claim** as well as the run. Such a trigger takes a unit
@@ -1880,11 +1881,14 @@ claim take — tens of seconds against a busy board — and from there to `▶ B
 claimed something, or back to a plain `● Idle` with a fresh `Next Run` countdown if it
 did not.
 
-Which lane a service is on is on the page too: `afkd top`'s info view (`i`) names it on a
-`Queue` row in the **Overview** block, right under `Group`. The value is the *resolved*
-name, so a service inside `ops` writing the bare `queue heavy` and one outside writing
-`queue ops::heavy` both read `ops::heavy` — two cards showing the same string are on the
-same lane. A service that joined no queue has no `Queue` row at all.
+Which lane a service is on — and where it stands in it — is on the page too: `afkd top`'s
+info view (`i`) names both on a `Queue` row in the **Overview** block, right under
+`Group`, reading `ops::heavy (high)`. The lane is the *resolved* name, so a service inside
+`ops` writing the bare `queue heavy` and one outside writing `queue ops::heavy` both read
+`ops::heavy` — two cards showing the same string are on the same lane. The level in
+parentheses is the config word, and it is always there: a bare `queue ops::heavy` reads
+`ops::heavy (normal)`, since that is the level it actually waits at. A service that joined
+no queue has no `Queue` row at all.
 
 ---
 

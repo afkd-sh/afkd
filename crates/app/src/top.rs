@@ -1151,6 +1151,7 @@ where
                     group: service.group,
                     icon: service.icon,
                     queue: service.queue,
+                    queue_priority: service.queue_priority,
                     is_poller: service.is_poller,
                 },
                 now,
@@ -1190,6 +1191,7 @@ where
                         group: svc.group,
                         icon: svc.icon,
                         queue: svc.queue,
+                        queue_priority: svc.queue_priority,
                         is_poller: svc.is_poller,
                     },
                     now,
@@ -1206,6 +1208,7 @@ where
                         group: svc.group,
                         icon: svc.icon,
                         queue: svc.queue,
+                        queue_priority: svc.queue_priority,
                         is_poller: svc.is_poller,
                     },
                     now,
@@ -1758,6 +1761,9 @@ pub(crate) fn seed_from_snapshot(
             card.group.clone_from(&svc.group);
             card.icon.clone_from(&svc.icon);
             card.queue.clone_from(&svc.queue);
+            // The level rides beside the lane: a cold attach reads the pair the info view's
+            // `Queue` row renders, not just the bucket.
+            card.queue_priority.clone_from(&svc.queue_priority);
             // A removed-but-running orphan carries its 🪦 marker in the snapshot (host
             // folds the reconcile verdict into the entry), so a cold attach and a reconnect
             // both light it — not only a client attached at the reload instant.
@@ -2422,6 +2428,48 @@ mod tests {
     }
 
     #[test]
+    fn a_pool_mint_carries_the_lane_and_its_level() {
+        // The third metadata seam (ADR-0047): an `instances auto` pool mints a copy the
+        // config never named, and `Meta::Spawned` gives it the same **full** seed a reload-added
+        // service gets. The lane and the level ride it together — a minted copy contends on
+        // its base's lane at its base's level, so an operator asking "why is +1 waiting?" reads
+        // the same pair the base's card shows. A namespaced base, so the `::` and the `+1`
+        // suffix both survive the fold.
+        let mut model = model_with(vec![card("媒体::ingest", Badge::Idle)]);
+        let sink_for = |_: &str| -> Arc<dyn LogSink> { unreachable!("a meta frame mints no sink") };
+        let mut sinks: HashMap<String, Arc<dyn LogSink>> = HashMap::new();
+        apply_frame(
+            Frame::Meta(Meta::Spawned {
+                service: Box::new(ServiceState {
+                    name: "媒体::ingest+1".into(),
+                    group: "媒体".into(),
+                    icon: "🈶".into(),
+                    queue: "媒体::重いキュー".into(),
+                    queue_priority: "low".into(),
+                    ..uptime_seed_service()
+                }),
+                order: vec!["媒体::ingest".into(), "媒体::ingest+1".into()],
+            }),
+            &mut model,
+            &sink_for,
+            &mut sinks,
+        );
+        let minted = model
+            .cards
+            .iter()
+            .find(|c| c.name == "媒体::ingest+1")
+            .expect("the mint became a card");
+        assert_eq!(
+            minted.queue, "媒体::重いキュー",
+            "the minted copy's lane crossed the Spawned seam verbatim"
+        );
+        assert_eq!(
+            minted.queue_priority, "low",
+            "…and the level it waits at on that lane, so the info view names the pair"
+        );
+    }
+
+    #[test]
     fn a_reload_result_renders_added_changed_orphaned_and_adopted_verdicts() {
         // An applied `Meta::Reloaded` folds its per-service verdicts (ADR-0028 across the
         // ADR-0060 split): an added service becomes a card carrying its full trigger label +
@@ -2431,8 +2479,11 @@ mod tests {
         let mut web = card("web", Badge::Idle);
         web.group = "old".into();
         // A stale boot-seed lane, so the `Changed` fold has something to overwrite: a lane
-        // edit must repaint an already-attached client's `Queue` row, not freeze it.
+        // edit must repaint an already-attached client's `Queue` row, not freeze it. Its
+        // **level** is stale for the same reason — a priority-only edit moves nothing else,
+        // so the row's parenthetical is the whole visible change.
         web.queue = "old::lane".into();
+        web.queue_priority = "low".into();
         let mut model = model_with(vec![
             web,
             card("gone", Badge::Idle),
@@ -2455,6 +2506,7 @@ mod tests {
                     group: "fresh.conf".into(),
                     icon: "📁".into(),
                     queue: "fresh::lane".into(),
+                    queue_priority: "normal".into(),
                     orphan: false,
                     stale: false,
                     next_ms: None,
@@ -2481,6 +2533,7 @@ mod tests {
                     group: "new".into(),
                     icon: "🎯".into(),
                     queue: "ops::heavy".into(),
+                    queue_priority: "high".into(),
                     orphan: false,
                     stale: false,
                     next_ms: None,
@@ -2533,6 +2586,10 @@ mod tests {
             fresh.queue, "fresh::lane",
             "the added service's queue lane crossed the Added seam"
         );
+        assert_eq!(
+            fresh.queue_priority, "normal",
+            "…with the level it waits at — also distinct from the changed service's below"
+        );
         // The changed service's card metadata was overwritten in place: the regroup moved
         // it to `new` and its fresh trigger label/detail + sandbox flag landed.
         let web = model
@@ -2551,6 +2608,11 @@ mod tests {
         assert_eq!(
             web.queue, "ops::heavy",
             "the lane move crossed the Changed seam, overwriting the stale boot-seed lane"
+        );
+        assert_eq!(
+            web.queue_priority, "high",
+            "the new level overwrote the stale boot-seed one in place — an already-attached \
+             client re-renders the `Queue` row without a reconnect"
         );
         assert_eq!(web.trigger_label, "interval 45m");
         assert_eq!(web.trigger_detail, "interval · every 45m");
@@ -3338,6 +3400,7 @@ mod tests {
             group: "fresh.conf".into(),
             icon: "🔹".into(),
             queue: String::new(),
+            queue_priority: String::new(),
             orphan: false,
             stale: false,
             next_ms: None,
@@ -3443,6 +3506,7 @@ mod tests {
             group: group.into(),
             icon: String::new(),
             queue: String::new(),
+            queue_priority: String::new(),
             orphan: false,
             stale: false,
             next_ms: None,
@@ -3842,6 +3906,7 @@ mod tests {
             group: "web.conf".into(),
             icon: String::new(),
             queue: String::new(),
+            queue_priority: String::new(),
             orphan: false,
             stale: false,
             next_ms: None,
@@ -3885,6 +3950,7 @@ mod tests {
                 group: "web.conf".into(),
                 icon: "🚀".into(),
                 queue: "ops::heavy".into(),
+                queue_priority: "high".into(),
                 orphan: false,
                 stale: false,
                 next_ms: None,
@@ -3911,6 +3977,7 @@ mod tests {
                 group: "workers.conf".into(),
                 icon: String::new(),
                 queue: String::new(),
+                queue_priority: String::new(),
                 orphan: false,
                 stale: false,
                 next_ms: None,
@@ -3964,6 +4031,11 @@ mod tests {
             web.queue, "ops::heavy",
             "the snapshot queue lane is seeded onto the card"
         );
+        assert_eq!(
+            web.queue_priority, "high",
+            "…with the level it waits at, so a cold attach reads the pair the `Queue` row \
+             renders and not just the bucket"
+        );
         assert_eq!(web.badge, Badge::Stopped);
         // A non-firing card carries no in-flight marker.
         assert_eq!(web.in_flight_since, None);
@@ -3974,6 +4046,10 @@ mod tests {
         assert_eq!(
             worker.queue, "",
             "a lane-less service seeds an empty lane — the info view's no-row key"
+        );
+        assert_eq!(
+            worker.queue_priority, "",
+            "…and no level on it: a service off every lane has no standing to seed"
         );
         assert!(!worker.confined);
         assert_eq!(worker.badge, Badge::Busy);
@@ -4262,6 +4338,7 @@ mod tests {
             name: "reindexer".into(),
             state: "queued".into(),
             queue: "ops::heavy".into(),
+            queue_priority: "low".into(),
             state_ms: Some(120_000),
             busy_ms: 0,
             ..uptime_seed_service()
@@ -4280,6 +4357,11 @@ mod tests {
         let card = &model.cards[0];
         assert_eq!(card.badge, Badge::Queued);
         assert_eq!(card.queue, "ops::heavy", "the lane rides the snapshot");
+        assert_eq!(
+            card.queue_priority, "low",
+            "…and the level with it — the fact that explains why a 2m dwell is expected \
+             rather than a stuck lane"
+        );
         assert_eq!(
             card.in_flight_since, None,
             "a wait seeds no fire clock, so the run time cannot pick it up"
@@ -4386,6 +4468,7 @@ mod tests {
                 group: String::new(),
                 icon: String::new(),
                 queue: String::new(),
+                queue_priority: String::new(),
                 orphan: false,
                 stale: false,
                 next_ms: Some(40_000),
@@ -4412,6 +4495,7 @@ mod tests {
                 group: String::new(),
                 icon: String::new(),
                 queue: String::new(),
+                queue_priority: String::new(),
                 orphan: false,
                 stale: false,
                 next_ms: None,
@@ -4493,6 +4577,7 @@ mod tests {
                 group: "afkd.conf".into(),
                 icon: String::new(),
                 queue: String::new(),
+                queue_priority: String::new(),
                 orphan: true,
                 stale: false,
                 next_ms: None,
@@ -4519,6 +4604,7 @@ mod tests {
                 group: "afkd.conf".into(),
                 icon: String::new(),
                 queue: String::new(),
+                queue_priority: String::new(),
                 orphan: false,
                 stale: false,
                 next_ms: None,
@@ -4571,6 +4657,7 @@ mod tests {
                 group: "afkd.conf".into(),
                 icon: String::new(),
                 queue: String::new(),
+                queue_priority: String::new(),
                 orphan: false,
                 stale: true,
                 next_ms: None,
@@ -4597,6 +4684,7 @@ mod tests {
                 group: "afkd.conf".into(),
                 icon: String::new(),
                 queue: String::new(),
+                queue_priority: String::new(),
                 orphan: false,
                 stale: false,
                 next_ms: None,
@@ -4645,6 +4733,7 @@ mod tests {
             group: "web.conf".into(),
             icon: String::new(),
             queue: String::new(),
+            queue_priority: String::new(),
             orphan: false,
             stale: false,
             next_ms: None,
@@ -4741,6 +4830,7 @@ mod tests {
             group: "web.conf".into(),
             icon: String::new(),
             queue: String::new(),
+            queue_priority: String::new(),
             orphan: false,
             stale: false,
             next_ms: None,
@@ -4868,6 +4958,7 @@ mod tests {
             group: "web.conf".into(),
             icon: String::new(),
             queue: String::new(),
+            queue_priority: String::new(),
             orphan: false,
             stale: false,
             next_ms: None,
@@ -6782,6 +6873,7 @@ mod tests {
             group: "afkd.conf".into(),
             icon: String::new(),
             queue: String::new(),
+            queue_priority: String::new(),
             orphan: false,
             stale: false,
             next_ms: None,
@@ -7063,6 +7155,7 @@ mod tests {
             group: "afkd.conf".into(),
             icon: String::new(),
             queue: String::new(),
+            queue_priority: String::new(),
             orphan: false,
             stale: false,
             next_ms: None,

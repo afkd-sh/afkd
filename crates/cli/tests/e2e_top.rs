@@ -7632,16 +7632,19 @@ fn top_info_view_lays_out_the_structured_trigger_block() {
     detach_and_drain(tui, daemon);
 }
 
-/// The **`queue` lane** over the wire: the info view's Overview block names a
-/// joined service's mutual-exclusion lane on a `Queue` row, and the value is the *resolved*
-/// canonical name — so `ops::a`, which joins the lane with the bare in-namespace spelling
-/// `queue heavy`, and `b`, which joins it qualified as `queue ops::heavy`, both read
-/// `ops::heavy`. That equality is the whole point of the row: two cards showing one string are
-/// provably on one lane. A third, lane-less service shows no `Queue` row at all. Driving it
-/// over the real wire proves the whole daemon→snapshot→client plumbing (the field is brand new
-/// on `ServiceState`), not just the pure render.
+/// The **`queue` lane and the level on it** over the wire: the info view's
+/// Overview block names a joined service's place on its mutual-exclusion lane on one `Queue`
+/// row, `<lane> (<level>)`. The lane half is the *resolved* canonical name — so `ops::a`,
+/// which joins with the bare in-namespace spelling `queue heavy`, and `b`, which joins it
+/// qualified as `queue ops::heavy`, both name `ops::heavy`; that equality is what makes the
+/// row proof that two cards are on one lane. The level half is the config word, always shown:
+/// `ops::a` declares no `priority` and reads `(normal)` — the level it really waits at — while
+/// `b` declares `{ priority high }` and reads `(high)`, which is the fact that explains why one
+/// of the two is served first. A third, lane-less service shows no `Queue` row at all. Driving
+/// it over the real wire proves the whole daemon→snapshot→client plumbing, not just the pure
+/// render.
 #[test]
-fn top_info_view_names_the_shared_queue_lane() {
+fn top_info_view_names_the_shared_queue_lane_and_its_level() {
     let dir = dir_with_config(
         r#"
         queue ops::heavy
@@ -7652,7 +7655,7 @@ fn top_info_view_names_the_shared_queue_lane() {
           run { run_cmd "true" }
         }
         service b {
-          queue ops::heavy
+          queue ops::heavy { priority high }
           trigger interval { every "1h" }
           run { run_cmd "true" }
         }
@@ -7681,9 +7684,10 @@ fn top_info_view_names_the_shared_queue_lane() {
     tui.send(b"i");
     assert!(
         tui.wait_until(BUDGET, |s| {
-            s.contains("afkd › ops::a") && s.contains("Queue") && s.contains("ops::heavy")
+            s.contains("afkd › ops::a") && s.contains("Queue") && s.contains("ops::heavy (normal)")
         }),
-        "the bare-spelling service never named its resolved lane; last screen:\n{}",
+        "the bare-spelling service never named its resolved lane at its default level; \
+         last screen:\n{}",
         tui.screen()
     );
 
@@ -7698,9 +7702,10 @@ fn top_info_view_names_the_shared_queue_lane() {
     tui.send(b"i");
     assert!(
         tui.wait_until(BUDGET, |s| {
-            s.contains("afkd › b") && s.contains("Queue") && s.contains("ops::heavy")
+            s.contains("afkd › b") && s.contains("Queue") && s.contains("ops::heavy (high)")
         }),
-        "the qualified-spelling service never named the same lane; last screen:\n{}",
+        "the qualified-spelling service never named the same lane at its declared level; \
+         last screen:\n{}",
         tui.screen()
     );
 

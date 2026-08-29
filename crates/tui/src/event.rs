@@ -211,6 +211,10 @@ pub enum ServiceEvent {
         /// The `queue NAME` lane, resolved — the info view's `Queue` row. Empty for a service
         /// naming no lane, which renders no row at all.
         queue: String,
+        /// The level the service waits at on that lane, spelled with the config word
+        /// (`low`/`normal`/`high`) — the parenthetical the `Queue` row suffixes the lane
+        /// with. Empty ⇒ the row shows the bare lane.
+        queue_priority: String,
         /// Whether the new service's trigger is a poller (ADR-0070 §4b) — carried onto the
         /// card (parity with `group`/`icon`) but **render-unused**: the `~` sigil it once drew
         /// on the `Next` cell was dropped, so a poller renders the bare countdown.
@@ -240,6 +244,10 @@ pub enum ServiceEvent {
         /// The fresh `queue NAME` lane, resolved — re-stamps the info view's `Queue` row in
         /// place, so a lane move reaches an already-attached client. Empty ⇒ the row goes.
         queue: String,
+        /// The fresh level on that lane, spelled with the config word — re-stamps the
+        /// `Queue` row's parenthetical in place, so a `priority` edit reaches an
+        /// already-attached client too. Empty ⇒ the row shows the bare lane.
+        queue_priority: String,
         /// Whether the service's trigger is now a poller (ADR-0070 §4b) — a kind change
         /// re-stamps the card's bit in place. **Render-unused**: the `~` sigil it once tracked
         /// was dropped, so the reconfigure leaves the bare `Next` countdown unchanged.
