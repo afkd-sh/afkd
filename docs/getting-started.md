@@ -81,7 +81,7 @@ service in `[brackets]`, then the event. Here is a first run, start to `Ctrl-C`
 welcome - interval trigger, in /tmp
 260822 16:55:27.740 socket bound: path=/home/you/.local/state/afkd/sock
 afkd: supervising 1 service(s) - Ctrl-C to stop
-260822 16:55:27.740 started: version=0.1.509 pid=1019740 config=/home/you/.config/afkd/afkd.conf
+260822 16:55:27.740 started: version=0.2.0 pid=1019740 config=/home/you/.config/afkd/afkd.conf
 260822 16:55:27.740 loaded: armed=welcome parked=(none)
 260822 16:55:27.740 [welcome] [RUN] run_cmd: echo 'afkd is installed and running. …'
 260822 16:55:27.741 [welcome] [OK] run_cmd: echo 'afkd is installed and running. …' (exit 0, 0ms)
@@ -104,7 +104,7 @@ board to it — one row per service, with its state, its trigger, how long since
 last spoke and when it fires next:
 
 ```text
-afkd 0.1.509 · ● Running 6s · 1 up                                                     0 tok · $0.00
+afkd 0.2.0 · ● Running 6s · 1 up                                                       0 tok · $0.00
 
 Service      State                 Trigger            Last Activity   Next Run
 🔹 welcome   ● Idle                Every 1h                            59m 53s

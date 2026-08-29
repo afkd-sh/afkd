@@ -127,7 +127,7 @@ with its state, trigger, last activity and next run, plus a per-service run view
 with the log and the collapsible run tree.
 
 ```text
-afkd 0.1.509 · ● Running 6s · 1 up                                                     0 tok · $0.00
+afkd 0.2.0 · ● Running 6s · 1 up                                                       0 tok · $0.00
 
 Service      State                 Trigger            Last Activity   Next Run
 🔹 welcome   ● Idle                Every 1h                            59m 53s

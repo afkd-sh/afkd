@@ -2414,7 +2414,7 @@ fn afkd_invocations(doc: &str) -> Vec<(usize, String)> {
 ///
 /// `None` is the right answer for three real shapes: a bare `` `afkd` ``, the implicit
 /// run's `afkd [PATH]` (whose second word is metasyntax, not a command), and a console
-/// transcript's `afkd 0.1.509 · ● Running …` header. So the word is kept only when it is
+/// transcript's `afkd 0.2.0 · ● Running …` header. So the word is kept only when it is
 /// wholly `[a-z][a-z-]*` — which also rejects the `./validate` escape hatch and a
 /// positional such as `build_docs/260822-165218`.
 fn command_word(invocation: &str) -> Option<&str> {
