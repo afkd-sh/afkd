@@ -136,6 +136,7 @@ fn cfg(
         on_fail,
         on_needs_input: Vec::new(),
         discuss_with: None,
+        follow_comments: None,
     }
 }
 

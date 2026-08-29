@@ -41,6 +41,10 @@ use crate::{panic_message, unit_run_name, RunFileLog};
 /// non-fire `service_error` signal (never a raw terminal write). One copy of the
 /// `diagnose`/`log_err` pair each vendor trigger used to spell for itself, handed to
 /// the vendor half so its claim-time and lifecycle failures surface the same way.
+/// `Clone` because the mid-run watch (`crate::watch`) runs on its own thread beside
+/// the run and reports through the same channel the drive does; both halves are
+/// handles already, so a clone shares the sink and the report, never copies them.
+#[derive(Clone)]
 pub struct Diagnostics {
     sink: Arc<dyn LogSink>,
     report: ReportHandle,
@@ -138,6 +142,18 @@ pub struct SpineSettings {
     /// Credentials merged into every run's environment (token + host), under the
     /// per-unit keys [`ForgeUnits::unit_env`] adds.
     pub creds_env: BTreeMap<String, String>,
+    /// How often a claimed unit is re-read **while its run is in flight**, so a human
+    /// who speaks after the brief was written is heard by the agent already working
+    /// rather than only by the unit's next fire (`crate::watch`). `None` — the default
+    /// — runs no watcher at all: no extra polling, no live launch, byte-identical to
+    /// the pre-watch behaviour.
+    ///
+    /// A [`DurationSpec`] like [`poll_interval`](Self::poll_interval), so a range
+    /// (`30s..90s`) de-correlates the watches of concurrently-running units instead of
+    /// letting them hit the forge together.
+    ///
+    /// A vendor whose [`ForgeUnits::watch_unit`] yields nothing ignores this.
+    pub watch_interval: Option<DurationSpec>,
 }
 
 /// Why a claim attempt did not produce a unit: the fatal/transient verdict the spine
@@ -270,6 +286,39 @@ pub trait ForgeUnits: Send + Sync {
     /// Written in order, each entry's parent created first.
     fn scratch_layout(&self, unit: &Self::Unit) -> Vec<(PathBuf, String)>;
 
+    /// Open a **watch** on one claimed unit for the extent of its run: a live view
+    /// that reports whatever has been said on the unit since the last look, rendered
+    /// as text for the agent to read (`crate::watch`).
+    ///
+    /// The default yields `None` — no watch, so nothing polls mid-run and the run is
+    /// the monologue it always was. A vendor overrides it where its forge models a
+    /// unit as a conversation, and the spine only calls it at all when
+    /// [`SpineSettings::watch_interval`] is set.
+    ///
+    /// Called once per **attempt**, before the run and *after* the attempt's
+    /// [`scratch_layout`](Self::scratch_layout) has been written: the returned watcher owns its own
+    /// cursor, so it reports only what is new relative to the moment the attempt
+    /// started, never re-delivering the brief the attempt was already given. A vendor
+    /// needing the claim identity to tell its own words from a human's carries it on
+    /// the [`Unit`](Self::Unit) — the claim knew it, the watch would have to ask the
+    /// network for it again.
+    /// `scratch` is this attempt's directory, handed over so the watcher can **also
+    /// record** what it delivers into the brief it wrote there. Live delivery alone is
+    /// not enough: one run is often several agents (an implementer, a reviewer, another
+    /// implementer), the inbox hands each message to exactly one of them, and an
+    /// attempt's brief is written once at the start. Without a written record, a
+    /// message that happened to land while the *reviewer* was running would be consumed
+    /// by the reviewer and be invisible to every agent after it — which reads, to the
+    /// next agent, as a reviewer asking for something the task never mentioned.
+    fn watch_unit(
+        &self,
+        _unit: &Self::Unit,
+        _scratch: &Path,
+        _history: Arc<Mutex<Vec<String>>>,
+    ) -> Option<Box<dyn crate::watch::UnitWatcher>> {
+        None
+    }
+
     /// Reclassify one finished attempt, given the scratch dir it ran against. The
     /// default is the signal-only mapping ([`UnitOutcome::from_facts`]); a vendor with
     /// a clarification gate overrides it to read its own marker out of `scratch`.
@@ -322,6 +371,9 @@ pub struct UnitTrigger<U: ForgeUnits> {
     units: U,
     poll_interval: DurationSpec,
     max_attempts: u32,
+    /// How often a claimed unit is re-read while its run is in flight
+    /// (`crate::watch`), from [`SpineSettings::watch_interval`]. `None` ⇒ no watch.
+    watch_interval: Option<DurationSpec>,
     /// Root the per-unit-attempt scratch directories are created under.
     scratch_root: PathBuf,
     /// Working directory each run uses (the service root).
@@ -342,6 +394,15 @@ pub struct UnitTrigger<U: ForgeUnits> {
     /// The operator force-fire gate (`[t]`): a `request` wakes the poll wait for an
     /// immediate forced poll (a unit runs iff one is eligible right then).
     gate: FireGate,
+    /// The **poke handle of the watch currently in flight** (`crate::watch`), if any.
+    /// Set for the extent of one attempt's run and cleared on the way out.
+    ///
+    /// This is what makes a doorbell useful during a run. [`Trigger::fire`] — where an
+    /// inbound `webhook`, an `afkd_trigger` step and the operator's `[t]` key all
+    /// arrive — could previously do nothing for a *busy* trigger but queue one
+    /// follow-up fire behind the run in flight. Now it also wakes that run's watch, so
+    /// the same doorbell re-reads the unit the agent is working on.
+    live_watch: Mutex<Option<Arc<crate::watch::WatchPoke>>>,
     /// The claim journal binding (ADR-0059): records a unit in-flight when claimed and
     /// clears it when the fire completes, so a crash mid-fire is recoverable. `None` off
     /// the headless run path (interactive/`validate`/`doctor`), where no reaping happens.
@@ -382,6 +443,7 @@ impl<U: ForgeUnits> UnitTrigger<U> {
             units: U::new(client, cfg),
             poll_interval: settings.poll_interval,
             max_attempts: settings.max_attempts.max(1),
+            watch_interval: settings.watch_interval,
             scratch_root: scratch_root.into(),
             working_dir: working_dir.into(),
             creds_env: settings.creds_env,
@@ -390,6 +452,7 @@ impl<U: ForgeUnits> UnitTrigger<U> {
             run_log: None,
             trace_sink: None,
             gate: FireGate::new(),
+            live_watch: Mutex::new(None),
             claim_journal: None,
             undelivered: Mutex::new(HashSet::new()),
             queue: None,
@@ -626,8 +689,14 @@ impl<U: ForgeUnits> UnitTrigger<U> {
         unit: &U::Unit,
     ) -> (UnitOutcome, RunFacts) {
         let mut last = RunFacts::none();
+        // Every message the mid-run watch delivers on this unit, across all attempts
+        // (`crate::watch`). It is minted here — one claim, one history — because an
+        // attempt mints a *fresh* scratch and rewrites its brief from claim-time data,
+        // so without a carrier attempt 2 would start out having un-learned every
+        // correction attempt 1 was given. Empty and untouched when nothing watches.
+        let history: Arc<Mutex<Vec<String>>> = Arc::default();
         for n in 1..=self.max_attempts {
-            let (outcome, facts) = self.run_one_attempt(runner, stop, unit, n);
+            let (outcome, facts) = self.run_one_attempt(runner, stop, unit, n, &history);
             match outcome {
                 UnitOutcome::Clean | UnitOutcome::NeedsInput => return (outcome, facts),
                 UnitOutcome::Failed => {
@@ -650,6 +719,7 @@ impl<U: ForgeUnits> UnitTrigger<U> {
         stop: &StopToken,
         unit: &U::Unit,
         n: u32,
+        history: &Arc<Mutex<Vec<String>>>,
     ) -> (UnitOutcome, RunFacts) {
         // Mint the §5 run name (`…-<kind>-<id>-<attempt>`) once, shared by the dir and
         // the run token; `unit_key` stays the claim identity, untouched (§6a).
@@ -681,6 +751,33 @@ impl<U: ForgeUnits> UnitTrigger<U> {
         // `AFKD_SCRATCH_DIR` is exported centrally by `ServiceRunner::context_for`
         // for every trigger kind (ADR-0050 §5), so the vendor path no longer sets it.
         ctx = ctx.with_stop(stop.clone());
+        // Open the mid-run watch for the extent of this attempt (`crate::watch`), when
+        // the vendor offers one and the settings ask for it. Its inbox rides the
+        // context to the worker, which delivers what arrives into the live
+        // conversation; with no watch the inbox stays detached and the run is the
+        // monologue it has always been.
+        let watch = self.watch_interval.as_ref().and_then(|interval| {
+            self.units
+                .watch_unit(unit, &scratch, Arc::clone(history))
+                .map(|watcher| crate::watch::run_watch(watcher, *interval, stop, &self.diag))
+        });
+        // A guard, not a call after the run: `run_unit` catches an unwind *above* this
+        // frame, so a panicking run would otherwise skip the teardown and leave the
+        // poller thread talking to the forge — and a stale poke handle published — for
+        // the life of the daemon. Same discipline as `RunFileLog` and `CheckWindow`.
+        let _watch = match watch {
+            Some(watch) => {
+                ctx = ctx.with_inbox(watch.inbox());
+                // Publish the poke handle for the extent of the run, so a doorbell
+                // arriving now reaches this watch (see `Trigger::fire`).
+                *crate::lock(&self.live_watch) = Some(watch.poke_handle());
+                Some(LiveWatch {
+                    watch: Some(watch),
+                    published: &self.live_watch,
+                })
+            }
+            None => None,
+        };
         let facts = runner.run_once_facts(&ctx);
         // Classify against the SAME `scratch` handed to the agent above: it survives an
         // `in_worktree` teardown, and it belongs to this attempt alone, so no earlier
@@ -716,6 +813,29 @@ impl<U: ForgeUnits> UnitTrigger<U> {
             std::fs::write(path, contents)?;
         }
         Ok(())
+    }
+}
+
+/// Holds one attempt's mid-run watch for the extent of its run, and takes both halves
+/// of the teardown down with it on `Drop`: the published poke handle is cleared and the
+/// polling thread is stopped and joined.
+///
+/// A guard rather than a pair of calls because the run it brackets can panic — the
+/// spine catches that unwind one frame up, in [`UnitTrigger::run_unit`] — and a missed
+/// teardown here is not a cosmetic leak: the thread keeps polling the forge, and the
+/// stale handle means every later doorbell rings a watch whose run is long over.
+struct LiveWatch<'a> {
+    /// `Option` only so `Drop` can take it by value; always `Some` until then.
+    watch: Option<crate::watch::Watch>,
+    published: &'a Mutex<Option<Arc<crate::watch::WatchPoke>>>,
+}
+
+impl Drop for LiveWatch<'_> {
+    fn drop(&mut self) {
+        *crate::lock(self.published) = None;
+        if let Some(watch) = self.watch.take() {
+            watch.end();
+        }
     }
 }
 
@@ -849,7 +969,14 @@ impl<U: ForgeUnits> Trigger for UnitTrigger<U> {
     }
 
     fn fire(&self) {
+        // Wake an idle drive loop to poll now (unchanged)…
         self.gate.request();
+        // …and, when a run is in flight, its watch as well: on a busy trigger the gate
+        // alone only queues a follow-up fire behind the current run, which does nothing
+        // for the unit that run is working on.
+        if let Some(watch) = crate::lock(&self.live_watch).as_ref() {
+            watch.poke();
+        }
     }
 }
 
@@ -1011,6 +1138,7 @@ mod tests {
                 poll_interval: cfg.poll_interval,
                 max_attempts: cfg.max_attempts,
                 creds_env: BTreeMap::from([("SCRIPT_TOKEN".to_string(), "PAT".to_string())]),
+                watch_interval: None,
             }
         }
 
@@ -1563,7 +1691,7 @@ mod tests {
         let unit = ScriptUnit::new("acme/widgets", 7);
         let runner = ScriptRunner::new([Signal::Proceed]);
 
-        trigger.run_one_attempt(&runner, &StopToken::new(), &unit, 1);
+        trigger.run_one_attempt(&runner, &StopToken::new(), &unit, 1, &Arc::default());
 
         let dir = h.scratch_root.join("260708-094000-issue-7-1");
         assert!(dir.is_dir(), "the grammar-named scratch dir exists");
@@ -1608,6 +1736,7 @@ mod tests {
             &StopToken::new(),
             &ScriptUnit::new("acme/widgets", 7),
             1,
+            &Arc::default(),
         );
 
         assert!(
@@ -1623,8 +1752,13 @@ mod tests {
         let runner = ScriptRunner::new([Signal::Proceed]);
         let stop = StopToken::new();
 
-        h.trigger
-            .run_one_attempt(&runner, &stop, &ScriptUnit::new("acme/widgets", 7), 1);
+        h.trigger.run_one_attempt(
+            &runner,
+            &stop,
+            &ScriptUnit::new("acme/widgets", 7),
+            1,
+            &Arc::default(),
+        );
 
         let base = &runner.seen()[0];
         // The creds map and the per-unit keys are merged, neither losing the other.

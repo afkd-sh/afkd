@@ -391,6 +391,7 @@ const KEY_INVENTORY: &[(&str, &[&str])] = &[
             "without_label",
             "discuss_with",
             "min_age",
+            "follow_comments",
             "max_attempts",
             "poll_interval",
             "on_claim",
@@ -414,7 +415,9 @@ const KEY_INVENTORY: &[(&str, &[&str])] = &[
     // `host`+`repo` (github), `base_url`+`project` (gitlab) — and `source_label`
     // is issue-only while `author_me` is review-only; `on_needs_input` and
     // `discuss_with` are gitea's alone (and `discuss_with` is issue-only even there —
-    // `gitea_pr_review` rejects it). The doc must make all four asymmetries explicit.
+    // `gitea_pr_review` rejects it). `follow_comments` is the one key here that every
+    // trigger takes, trello's included. The doc must make all four asymmetries
+    // explicit.
     (
         "gitea|github|gitlab/settings.rs: trigger + lifecycle keys",
         &[
@@ -426,6 +429,7 @@ const KEY_INVENTORY: &[(&str, &[&str])] = &[
             "token",
             "source_label",
             "discuss_with",
+            "follow_comments",
             "author_me",
             "max_attempts",
             "poll_interval",

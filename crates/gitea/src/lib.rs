@@ -32,6 +32,7 @@ pub mod common;
 pub mod settings;
 pub mod trigger_issue;
 pub mod trigger_pr;
+mod watch_issue;
 
 pub use client::{
     Gitea, GiteaClient, GiteaError, Issue, IssueComment, Label, PullRequest, Repo, Review, User,

@@ -22,6 +22,7 @@
 
 pub mod args;
 pub mod plugin;
+pub(crate) mod pump;
 pub mod session;
 pub mod settings;
 pub mod stream;

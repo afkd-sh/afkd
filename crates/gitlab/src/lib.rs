@@ -39,6 +39,7 @@ pub mod common;
 pub mod settings;
 pub mod trigger_issue;
 pub mod trigger_mr;
+mod watch_unit;
 
 pub use client::{
     gitlab_api_base, Gitlab, GitlabClient, GitlabError, Issue, ItemKind, MergeRequest, Note,

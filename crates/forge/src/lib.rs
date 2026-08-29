@@ -79,6 +79,7 @@ pub mod http;
 pub mod lifecycle;
 pub mod rfc3339;
 pub mod units;
+pub mod watch;
 
 pub use drive::{ClaimFault, Diagnostics, ForgeUnits, SpineSettings, UnitOutcome, UnitTrigger};
 pub use feedback::{render_feedback_section, FeedbackItem};

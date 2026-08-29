@@ -949,6 +949,7 @@ signal suffices.
 | `token`         | `"<token>"`       | personal access token                              |
 | `source_label`  | `"<label>"`       | optional label gate; alternative to assigning bot  |
 | `discuss_with`  | `anyone \| <login>…` | claim an issue on first sight (afkd never commented) or when an allowed author comments after afkd last did; default unset (today's behavior) |
+| `follow_comments` | `<duration>`    | re-read the issue this often **while its run is in flight**, delivering new comments to the working agent; a range jitters (see [Durations](#durations)); default unset (no mid-run watch) |
 | `max_attempts`  | `<n>`             | retries per issue; default `1`                      |
 | `poll_interval` | `<duration>`      | default `30s` (note: *not* trello's `10s`); a range jitters (see [Durations](#durations)) |
 | `on_claim`       | `{ <actions> }`   | issue-lifecycle actions when work starts           |
@@ -1073,6 +1074,59 @@ at all outside the `afkd/awaiting-reply` re-arm above; `anyone` is an explicit v
 not the same as omitting it. `discuss_with` is an **issue-trigger** key:
 `gitea_pr_review` rejects it, because a review loop already re-fires off its own
 feedback watermark.
+
+**Talking to a run in progress.** Everything above happens *between* runs: the brief
+is a snapshot taken at claim time, so a comment posted while the agent is working is
+invisible to the run it is about — and on a repo whose `on_done` closes the issue, it
+is invisible for good. `follow_comments <duration>` closes that window. With it set,
+afkd re-reads the claimed issue on that interval for the extent of the run and hands
+any new comment to the agent **that is already working**, as another turn in the same
+conversation:
+
+<!-- validate: trigger -->
+```conf
+trigger gitea {
+  base_url        "https://git.example.com"
+  repo            "acme/widgets"
+  token           "REPLACE_ME"
+  poll_interval   4m..6m
+  follow_comments 60s          # the agent hears you mid-run
+}
+```
+
+Every delivered message is **also appended to the run's `task.md`**, which matters
+whenever a run is more than one agent. The live delivery goes to whichever agent is
+running at that moment — that may be a reviewer rather than the implementer — so the
+written brief is what carries it across the handover: the next agent reads the
+correction in the task itself instead of seeing only a reviewer asking for something
+the task never mentioned. It survives a retry too: a second attempt writes a fresh
+`task.md` from claim-time data, and afkd restores what earlier attempts were told on
+top of it.
+
+The agent picks a delivered message up at its next tool boundary, so a long-running
+run reacts within a tick or two rather than at the end. Comments are delivered once
+each, oldest-first, attributed exactly as a brief's `## New comments` section is;
+afkd's own comments and `[afkd-claim]` markers are never delivered back. A comment
+that lands in the moment the run is finishing is not lost — it simply misses this run
+and is read at the issue's next fire, as it was before the key existed.
+
+Cost: one extra comment read per interval **per running unit**, and nothing at all
+while no run is in flight.
+
+**Every unit trigger takes it**, reading whatever its forge calls a comment: `gitea`
+and `github` issue comments, `gitlab` notes, `trello` card comments, and the three
+review kinds over their PR/MR threads. The decision half — what counts as new, what is
+afkd's own, how it reaches the brief — is shared, so the six cannot drift; only the
+fetch differs.
+
+**A webhook reaches a run in progress.** A trigger's fire — an inbound `webhook`, an
+`afkd_trigger` step, or the operator's `[t]` key — already wakes an *idle* trigger to
+poll at once. On a **busy** one it could previously do nothing but queue one follow-up
+fire behind the run in flight; it now also wakes that run's watch. So with a
+webhook-backed forge the comment reaches the working agent in the time the HTTP request
+takes, rather than at the end of the interval — and `follow_comments` can then be set
+generously (`5m`, say) as a safety net rather than as the delivery mechanism. No payload
+is read: the delivery still says only "something changed, look again".
 
 ### `gitea_pr_review` (pull-request review)
 

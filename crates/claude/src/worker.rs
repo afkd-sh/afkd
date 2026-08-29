@@ -26,7 +26,7 @@ use afkd_engine::worker::{RunOutcome, Worker, WorkerError, WorkerTask};
 use afkd_system::prefix::emit_line;
 use afkd_system::{drain_capturing, source_prefix, ChildProcessGroups, SpawnSpec, SpawnStdio};
 
-use crate::args::build_args;
+use crate::args::{build_args, PromptDelivery};
 use crate::settings::ClaudeAgentConfig;
 
 /// The real worker: launches the `claude` CLI for each agent step, mapping each
@@ -187,6 +187,7 @@ fn drain_decoding(
     mut reader: impl BufRead,
     capture: Option<(&dyn LogSink, &[u8])>,
     trace: Option<(&afkd_engine::trace::TraceHandle, Option<u64>)>,
+    beat: Option<&crate::pump::TurnBeat>,
 ) -> Vec<u8> {
     // When tracing, one `StreamState` correlates the whole stream, drawing ids from the
     // handle's shared allocator (so tool node ids never collide with the interpreter's)
@@ -200,15 +201,24 @@ fn drain_decoding(
     loop {
         chunk.clear();
         match reader.read_until(b'\n', &mut chunk) {
-            Ok(0) | Err(_) => return acc,
+            Ok(0) | Err(_) => {
+                // EOF: the child is exiting, so a pump still waiting for a turn
+                // boundary will never get one. Release it (`crate::pump`).
+                if let Some(beat) = beat {
+                    beat.closed();
+                }
+                return acc;
+            }
             Ok(_) => {
                 // Route the line through the stateful correlator when tracing (it must
                 // run to emit events, capture or not), else the stateless decoder — but
                 // only when a capture sink wants the rendered lines. With neither, the
                 // fully-headless path skips decoding entirely and just accumulates bytes.
+                // Decoded once for the whole arm: the correlator, the stateless
+                // decoder and the result scan below all read the same text.
+                let line = String::from_utf8_lossy(&chunk);
                 match &mut state {
                     Some((handle, clock, state)) => {
-                        let line = String::from_utf8_lossy(&chunk);
                         let (rendered, events) = state.feed(&line, clock.now_local());
                         for ev in events {
                             handle.emit(ev);
@@ -219,10 +229,19 @@ fn drain_decoding(
                     }
                     None => {
                         if let Some((sink, prefix)) = capture {
-                            let rendered =
-                                crate::stream::decode_event(&String::from_utf8_lossy(&chunk));
+                            let rendered = crate::stream::decode_event(&line);
                             stream_rendered(sink, prefix, &rendered);
                         }
+                    }
+                }
+                // Tick the pump's turn beat on each terminal `result` envelope: under a
+                // streamed prompt that is the boundary at which fresh input can reach
+                // the agent, and the one at which the pipe may be closed. Scanned here,
+                // on the live stream, rather than from the accumulated bytes, which are
+                // only whole once the run is over.
+                if let Some(beat) = beat {
+                    if crate::stream::is_result_line(&line) {
+                        beat.turn_ended();
                     }
                 }
                 acc.extend_from_slice(&chunk);
@@ -299,6 +318,14 @@ impl Worker for ClaudeWorker {
         // here (try resume first), while `build_args` stays a pure emitter of the
         // decided flags.
         let session = plan_session(cfg, task);
+        // How the prompt reaches the CLI, decided once here and applied to both the
+        // resume attempt and any create respawn. An attached inbox is the whole
+        // condition: it means a producer exists that may have something to say
+        // mid-run, which is the only reason to pay for a launch that stays open.
+        let delivery = match task.inbox.is_attached() {
+            true => PromptDelivery::Streamed,
+            false => PromptDelivery::Positional,
+        };
         let mk_args = |session: Option<&crate::args::SessionArgs>| {
             build_args(
                 cfg,
@@ -310,6 +337,7 @@ impl Worker for ClaudeWorker {
                 &task.add_dir_paths(),
                 task.skill_staging_dir.as_deref(),
                 session,
+                delivery,
             )
         };
 
@@ -319,16 +347,16 @@ impl Worker for ClaudeWorker {
         // `--session-id` create mode. The miss costs milliseconds, not tokens: claude
         // fails before any API call.
         let collected = match &session {
-            None => self.spawn_and_collect(task, mk_args(None)),
+            None => self.spawn_and_collect(task, mk_args(None), delivery),
             Some(resume) => {
-                let first = self.spawn_and_collect(task, mk_args(Some(resume)));
+                let first = self.spawn_and_collect(task, mk_args(Some(resume)), delivery);
                 if is_resume_miss(&first) {
                     let create = crate::args::SessionArgs {
                         mode: crate::args::SessionMode::Create,
                         id: resume.id.clone(),
                         name: resume.name.clone(),
                     };
-                    self.spawn_and_collect(task, mk_args(Some(&create)))
+                    self.spawn_and_collect(task, mk_args(Some(&create)), delivery)
                 } else {
                     first
                 }
@@ -397,7 +425,12 @@ impl ClaudeWorker {
     /// so a second call is cheap. It does **not** log the stderr diagnostic — that is
     /// the caller's, applied to the finalized outcome only, so an intermediate
     /// resume-miss is not logged as a failure.
-    fn spawn_and_collect(&self, task: &WorkerTask, args: Vec<String>) -> Collected {
+    fn spawn_and_collect(
+        &self,
+        task: &WorkerTask,
+        args: Vec<String>,
+        delivery: PromptDelivery,
+    ) -> Collected {
         // The chokepoint builds the `Command` from this spec (ADR-0008 §7,
         // mechanism (b)): we describe the program, args, working dir, env, and
         // the capture stdio (null stdin, piped stdout+stderr) and let the one
@@ -422,7 +455,13 @@ impl ClaudeWorker {
             // The run context the composer late-binds a `@{run:scratch_dir}` policy path
             // against (ADR-0011 §4.3), built from the fire's `RunContext`, not this env.
             .sandbox_context(task.sandbox_context.clone())
-            .stdio(SpawnStdio::PipedCapture);
+            // A streamed prompt needs stdin to be a pipe afkd holds open and writes
+            // (`crate::pump`); every other launch keeps the null stdin an unattended
+            // child should have.
+            .stdio(match delivery {
+                PromptDelivery::Positional => SpawnStdio::PipedCapture,
+                PromptDelivery::Streamed => SpawnStdio::PipedDuplex,
+            });
 
         // Spawn through the one shared chokepoint (ADR-0008 §7): the adapter
         // owns process-group placement + registration there, so this launch and
@@ -468,6 +507,23 @@ impl ClaudeWorker {
         // the sink is an `Arc`, cloned per thread. `None` headless ⇒ no streaming.
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
+        // The pump half of a streamed launch (`crate::pump`): it owns the child's
+        // stdin, writes the prompt as the opening message, relays whatever the fire's
+        // inbox produces, and closes the pipe — which is what makes the child exit, so
+        // the reaper's `wait` below depends on this thread finishing. `None` on the
+        // positional path, where stdin is `/dev/null` and there is nothing to drive.
+        let beat = Arc::new(crate::pump::TurnBeat::new());
+        let pump = match delivery {
+            PromptDelivery::Positional => None,
+            PromptDelivery::Streamed => child.stdin.take().map(|stdin| {
+                let (beat, inbox, prompt) =
+                    (Arc::clone(&beat), task.inbox.clone(), task.prompt.clone());
+                thread::spawn(move || crate::pump::pump(stdin, &beat, &inbox, &prompt))
+            }),
+        };
+        // The drain ticks the beat only when a pump is listening; without one the
+        // scan is pure cost.
+        let drain_beat = pump.is_some().then(|| Arc::clone(&beat));
         let out_capture = task.log_capture.as_ref().map(|c| {
             (
                 Arc::clone(&c.sink),
@@ -505,8 +561,16 @@ impl ClaudeWorker {
                         .as_ref()
                         .map(|(sink, prefix)| (sink.as_ref(), prefix.as_slice())),
                     out_trace.as_ref().map(|handle| (handle, trace_parent)),
+                    drain_beat.as_deref(),
                 ),
-                None => Vec::new(),
+                None => {
+                    // No stdout to read means no EOF will ever be observed, so release
+                    // a waiting pump here instead.
+                    if let Some(beat) = &drain_beat {
+                        beat.closed();
+                    }
+                    Vec::new()
+                }
             };
             let errbuf = stderr_drain.join().unwrap_or_default();
             let _ = child.wait();
@@ -537,6 +601,14 @@ impl ClaudeWorker {
             },
         };
         let _ = reaper.join();
+        // Join the pump so its pipe is closed before we return; it has already finished
+        // on every path (it closes the pipe, the child exits, the drain hits EOF, the
+        // reaper reaps). Its count is deliberately not logged here: a raw `eprintln!`
+        // would corrupt the alternate screen under a capture sink (ADR-0027 OQ2), and
+        // the producer already narrates each delivery through the run's own sink.
+        if let Some(pump) = pump {
+            let _ = pump.join();
+        }
         self.process_groups.deregister(pgid);
         collected
     }
@@ -665,6 +737,7 @@ mod tests {
             &task.add_dir_paths(),
             None,
             None,
+            PromptDelivery::Positional,
         );
         for dir in [&scratch, &store] {
             let d = dir.to_string_lossy().into_owned();
@@ -953,7 +1026,7 @@ mod tests {
         // spurious empty from the CRLF pair (D6).
         for input in [&b"foo\rbar\n"[..], &b"foo\r\nbar\n"[..]] {
             let sink = RecordingSink::new();
-            drain_decoding(input, Some((&sink, b"[svc] ")), None);
+            drain_decoding(input, Some((&sink, b"[svc] ")), None, None);
             let lines = sink.texts();
             assert_eq!(
                 lines,
@@ -968,7 +1041,7 @@ mod tests {
         // With `None` capture, `drain_decoding` returns the input
         // bytes unchanged and streams nothing — the headless path is wholly untouched.
         let input = b"a\r\nb\n";
-        let acc = drain_decoding(&input[..], None, None);
+        let acc = drain_decoding(&input[..], None, None, None);
         assert_eq!(acc, input);
     }
 
@@ -1172,5 +1245,172 @@ mod tests {
         );
         assert_eq!(classify("not json"), RunOutcome::NoReply);
         assert_eq!(classify("   "), RunOutcome::NoReply);
+    }
+
+    // --- The streamed launch (`crate::pump`) ---
+
+    /// A stub that behaves like `claude --input-format stream-json`: it reads user
+    /// message frames off stdin, records each one, answers every frame with a terminal
+    /// `result` envelope, and exits when the pipe closes.
+    fn streaming_stub(record: &std::path::Path) -> (tempfile::TempDir, std::path::PathBuf) {
+        shell_stub(&format!(
+            r#"while IFS= read -r line; do
+  printf '%s\n' "$line" >> '{}'
+  printf '%s\n' '{}'
+done"#,
+            record.display(),
+            SUCCESS_ENVELOPE,
+        ))
+    }
+
+    /// The text of each user frame the stub recorded, in order.
+    fn recorded(path: &std::path::Path) -> Vec<String> {
+        let body = std::fs::read_to_string(path).unwrap_or_default();
+        body.lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| {
+                let v: serde_json::Value =
+                    serde_json::from_str(l).expect("one JSON frame per line");
+                v["message"]["content"][0]["text"]
+                    .as_str()
+                    .expect("a text block")
+                    .to_string()
+            })
+            .collect()
+    }
+
+    /// A task carrying an attached inbox, plus the queue to push into.
+    fn streamed_task(
+        dir: &std::path::Path,
+        prompt: &str,
+    ) -> (WorkerTask, Arc<afkd_engine::inbox::QueueInbox>) {
+        use afkd_engine::inbox::{Inbox, InboxSource, QueueInbox};
+        let queue = Arc::new(QueueInbox::new());
+        let task = WorkerTask::new("planner", "claude", prompt, dir)
+            .with_run_token("run-stream")
+            .with_inbox(Inbox::new(Arc::clone(&queue) as Arc<dyn InboxSource>));
+        (task, queue)
+    }
+
+    /// The end-to-end shape of a streamed launch with nothing to add: the prompt goes
+    /// over stdin as one frame, the child is released at the first turn boundary, and
+    /// the outcome is classified from the stream exactly as a positional run's is.
+    #[test]
+    fn a_streamed_launch_sends_the_prompt_on_stdin_and_closes_the_pipe() {
+        let recdir = tempfile::TempDir::new().unwrap();
+        let record = recdir.path().join("frames.jsonl");
+        let (_stub_dir, stub) = streaming_stub(&record);
+        let worker = ClaudeWorker::with_program(
+            stub.to_string_lossy().into_owned(),
+            ChildProcessGroups::new(),
+            BTreeMap::new(),
+        );
+        let (task, _queue) = streamed_task(recdir.path(), "do the thing");
+
+        let outcome = run_until_launched(&worker, &task);
+        assert!(
+            matches!(outcome, RunOutcome::Finished { .. }),
+            "the run classified from its stream: {outcome:?}"
+        );
+        assert_eq!(
+            recorded(&record),
+            vec!["do the thing".to_string()],
+            "the prompt reached the child as one stdin frame"
+        );
+    }
+
+    /// The whole point: something queued while the agent is working is delivered into
+    /// the same launch, as a second frame, before the pipe closes.
+    #[test]
+    fn a_message_queued_mid_run_reaches_the_same_launch() {
+        let recdir = tempfile::TempDir::new().unwrap();
+        let record = recdir.path().join("frames.jsonl");
+        let (_stub_dir, stub) = streaming_stub(&record);
+        let worker = ClaudeWorker::with_program(
+            stub.to_string_lossy().into_owned(),
+            ChildProcessGroups::new(),
+            BTreeMap::new(),
+        );
+        let (task, queue) = streamed_task(recdir.path(), "do the thing");
+        // Queued before the run starts, so it is waiting at the first turn boundary —
+        // the deterministic stand-in for a comment landing mid-run.
+        queue.push("also: keep the old flag working");
+
+        let outcome = run_until_launched(&worker, &task);
+        assert!(
+            matches!(outcome, RunOutcome::Finished { .. }),
+            "{outcome:?}"
+        );
+        assert_eq!(
+            recorded(&record),
+            vec![
+                "do the thing".to_string(),
+                "also: keep the old flag working".to_string()
+            ],
+            "both the brief and the mid-run message reached ONE launch"
+        );
+    }
+
+    /// A fire with no inbox takes the positional path unchanged: nothing is written to
+    /// stdin at all, and the prompt rides in the argument vector as it always did.
+    #[test]
+    fn a_fire_without_an_inbox_still_launches_positionally() {
+        let recdir = tempfile::TempDir::new().unwrap();
+        let record = recdir.path().join("frames.jsonl");
+        let (_stub_dir, stub) = streaming_stub(&record);
+        let worker = ClaudeWorker::with_program(
+            stub.to_string_lossy().into_owned(),
+            ChildProcessGroups::new(),
+            BTreeMap::new(),
+        );
+        // No `.with_inbox(…)`: the detached default.
+        let task = WorkerTask::new("planner", "claude", "do the thing", recdir.path())
+            .with_run_token("run-plain");
+        let _ = run_until_launched(&worker, &task);
+        assert!(
+            recorded(&record).is_empty(),
+            "a positional launch writes nothing to its child's stdin"
+        );
+    }
+
+    /// The production shape: a **confined** streamed launch. The chokepoint rebuilds
+    /// the `Command` behind a launcher prefix (bwrap in production, an `exec "$@"`
+    /// stub here), and the stdin pipe has to survive that reconstruction — if it did
+    /// not, a sandboxed agent would be launched with a stdin it could never read and
+    /// would hang until its deadline. Nothing about that failure is visible in the
+    /// unconfined tests above, which is why this one exists.
+    #[test]
+    fn a_streamed_launch_keeps_its_stdin_pipe_behind_a_launcher_prefix() {
+        use std::os::unix::fs::PermissionsExt;
+        let recdir = tempfile::TempDir::new().unwrap();
+        let record = recdir.path().join("frames.jsonl");
+        let (_stub_dir, stub) = streaming_stub(&record);
+
+        let launcher = recdir.path().join("fake-confiner");
+        std::fs::write(&launcher, "#!/bin/sh\nexec \"$@\"\n").unwrap();
+        std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let process_groups = ChildProcessGroups::with_confiner(Box::new(MarkingRecorder {
+            seen: Arc::new(Mutex::new(Vec::new())),
+            launcher,
+        }));
+        let worker = ClaudeWorker::with_program(
+            stub.to_string_lossy().into_owned(),
+            process_groups,
+            BTreeMap::new(),
+        );
+        let (task, queue) = streamed_task(recdir.path(), "do the thing");
+        let task = task.with_sandbox(sandboxed_stack());
+        queue.push("and one more thing");
+
+        let outcome = run_until_launched(&worker, &task);
+        assert!(
+            matches!(outcome, RunOutcome::Finished { .. }),
+            "{outcome:?}"
+        );
+        assert_eq!(
+            recorded(&record),
+            vec!["do the thing".to_string(), "and one more thing".to_string()],
+            "both frames crossed the launcher prefix into the confined child"
+        );
     }
 }

@@ -77,6 +77,15 @@ pub struct GiteaConfig {
     /// reads no comments at all; [`Anyone`](DiscussWith::Anyone) is an explicit
     /// value, not the same as omitting it.
     pub discuss_with: Option<DiscussWith>,
+    /// How often a claimed issue is re-read **while its run is in flight** (issue
+    /// trigger only), so a comment posted after the brief was written reaches the
+    /// agent already working rather than only the issue's next fire. `None` — the
+    /// unset key — runs no mid-run watch at all.
+    ///
+    /// A [`DurationSpec`], like `poll_interval`: a range (`30s..90s`) draws a fresh
+    /// wait before every tick, so the watches of several concurrently-running issues
+    /// de-correlate instead of hitting the forge in lockstep.
+    pub follow_comments: Option<DurationSpec>,
 }
 
 /// Redact `token` so a `{:?}` of a [`GiteaConfig`] can never spill it into a log
@@ -98,6 +107,7 @@ impl std::fmt::Debug for GiteaConfig {
             .field("on_fail", &self.on_fail)
             .field("on_needs_input", &self.on_needs_input)
             .field("discuss_with", &self.discuss_with)
+            .field("follow_comments", &self.follow_comments)
             .finish()
     }
 }
@@ -111,6 +121,7 @@ const ALLOWED_ISSUE_KEYS: &[&str] = &[
     "token",
     "source_label",
     "discuss_with",
+    "follow_comments",
     "max_attempts",
     "poll_interval",
     "on_claim",
@@ -127,6 +138,7 @@ const ALLOWED_PR_KEYS: &[&str] = &[
     "org",
     "token",
     "author_me",
+    "follow_comments",
     "max_attempts",
     "poll_interval",
     "on_claim",
@@ -147,7 +159,7 @@ const REPEATABLE_PR_KEYS: &[&str] = &[];
 /// the reload compares those by value rather than by spelling, so `poll_interval "60s"` and
 /// `poll_interval "1m"` are the same trigger. Every other key stays an opaque scalar whose
 /// spelling *is* its identity — a `source_label` named `1m` is not the label named `60s`.
-pub const DURATION_KEYS: &[&str] = &["poll_interval"];
+pub const DURATION_KEYS: &[&str] = &["poll_interval", "follow_comments"];
 
 /// This provider's full settings vocabulary — the sorted union of the issue and
 /// PR-review key sets and the `on_*` block's [`LIFECYCLE_KEYS`]. The one queryable
@@ -177,7 +189,19 @@ pub fn issue_config(settings: &SettingsTree) -> Result<GiteaConfig, SettingsErro
     // `on_needs_input` fires after a run that needs input, so its facts are available.
     cfg.on_needs_input = parse_actions(settings.block("on_needs_input"), true)?;
     cfg.discuss_with = parse_discuss_with(settings)?;
+    // The mid-run watch cadence. Unset ⇒ no watch, so an issue trigger costs exactly
+    // what it did before the seam existed.
+    cfg.follow_comments = parse_follow_comments(settings)?;
     Ok(cfg)
+}
+
+/// Parse the optional `follow_comments` mid-run watch cadence. Unset ⇒ `None` ⇒ no
+/// watch at all, which is the default on both trigger kinds.
+fn parse_follow_comments(settings: &SettingsTree) -> Result<Option<DurationSpec>, SettingsError> {
+    settings
+        .has("follow_comments")
+        .then(|| settings.opt_duration_spec("follow_comments", DurationSpec::default()))
+        .transpose()
 }
 
 /// Parse the optional `discuss_with` tail gate off the issue trigger's block. An
@@ -215,6 +239,7 @@ pub fn pr_review_config(settings: &SettingsTree) -> Result<GiteaConfig, Settings
     settings.reject_unknown(ALLOWED_PR_KEYS, REPEATABLE_PR_KEYS)?;
     let mut cfg = shared_config(settings)?;
     cfg.author_me = settings.has("author_me");
+    cfg.follow_comments = parse_follow_comments(settings)?;
     Ok(cfg)
 }
 
@@ -247,6 +272,7 @@ fn shared_config(settings: &SettingsTree) -> Result<GiteaConfig, SettingsError> 
         // Issue-only; `issue_config` fills them. The PR allow-list rejects both keys.
         on_needs_input: Vec::new(),
         discuss_with: None,
+        follow_comments: None,
     };
     // The forge `token` is required in the config (it flows config → child env with no
     // process-env fallback — an omitted token authenticates as `""`). Checked LAST, so
@@ -286,14 +312,29 @@ mod tests {
     // longer names them, since the entry-level parse moved to `afkd_forge::lifecycle`.
     use afkd_config::{SettingsEntry, SettingsValue};
 
-    /// The declared duration key is a key **both** triggers actually recognize, so renaming
-    /// `poll_interval` cannot leave a stale declaration behind for the reload to canonicalize
-    /// (ADR-0028 amendment).
+    /// Every declared duration key is one a gitea trigger actually recognizes, so
+    /// renaming one cannot leave a stale declaration behind for the reload to
+    /// canonicalize (ADR-0028 amendment).
+    ///
+    /// **At least one** of the two key sets, not both. The crate exports a single
+    /// `DURATION_KEYS` that the wiring registers under both trigger kinds, and
+    /// `follow_comments` is issue-only — but a key the PR trigger does not allow is
+    /// one `reject_unknown` refuses before any value exists to canonicalize, so
+    /// listing it under that kind is inert. What the anti-stale rule actually needs is
+    /// that no declared key is recognized by *neither*, which is what this asserts;
+    /// the per-set membership below then pins which trigger each one belongs to.
     #[test]
-    fn duration_keys_are_a_subset_of_both_allowed_key_sets() {
-        assert_eq!(DURATION_KEYS, ["poll_interval"]);
-        assert!(DURATION_KEYS.iter().all(|k| ALLOWED_ISSUE_KEYS.contains(k)));
-        assert!(DURATION_KEYS.iter().all(|k| ALLOWED_PR_KEYS.contains(k)));
+    fn every_duration_key_is_recognized_by_a_trigger() {
+        assert_eq!(DURATION_KEYS, ["poll_interval", "follow_comments"]);
+        assert!(DURATION_KEYS
+            .iter()
+            .all(|k| ALLOWED_ISSUE_KEYS.contains(k) || ALLOWED_PR_KEYS.contains(k)));
+        // `poll_interval` is shared; `follow_comments` is the issue trigger's alone.
+        assert!(ALLOWED_ISSUE_KEYS.contains(&"poll_interval"));
+        assert!(ALLOWED_PR_KEYS.contains(&"poll_interval"));
+        // `follow_comments` is shared too: both kinds run a mid-run comment watch.
+        assert!(ALLOWED_ISSUE_KEYS.contains(&"follow_comments"));
+        assert!(ALLOWED_PR_KEYS.contains(&"follow_comments"));
     }
 
     fn scalar(key: &str, value: &str) -> SettingsEntry {

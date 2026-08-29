@@ -85,6 +85,54 @@ pub enum FireWait {
     Interrupted,
 }
 
+/// [`wait_or_fire`] without a [`Clock`]: wait `dur` on the stop token's own timed
+/// wait, waking early on a real stop **or** a [`FireGate::request`].
+///
+/// Same seam, same disambiguation, for a waiter that is **not** a drive loop and so
+/// has no clock to hand — the forge crate's mid-run unit watch
+/// (`afkd_forge::watch`), which runs beside a fire rather than scheduling one. It
+/// exists here rather than there because [`FireGate::begin_wait`] is engine-private:
+/// the gate's wake child must be installed and cleared under the gate's own lock, and
+/// duplicating that outside the engine is exactly the drift this module prevents.
+pub fn wait_or_poke(gate: &FireGate, dur: Duration, stop: &StopToken) -> FireWait {
+    gated_wait(gate, stop, |wake| wake.wait_timeout(dur))
+}
+
+/// The shared body of [`wait_or_fire`] and [`wait_or_poke`]: install the gate's
+/// fire-scoped child, run `wait` on it, then disambiguate what woke it.
+///
+/// The two public functions differ only in *how* they wait (a [`Clock`], or the token's
+/// own timed wait). Everything after — and it is the subtle half: a stop **drains** a
+/// pending fire, because a shutdown is not a fire, so a pending fire cannot leak across
+/// a re-arm — lives here once. Two copies of that rule is exactly the drift this module
+/// exists to prevent.
+fn gated_wait(
+    gate: &FireGate,
+    stop: &StopToken,
+    wait: impl FnOnce(&StopToken) -> WaitOutcome,
+) -> FireWait {
+    let wake = gate.begin_wait(stop);
+    let outcome = wait(&wake);
+    gate.end_wait();
+    match outcome {
+        // The native wait ran to completion: a schedule tick / poll interval elapsed.
+        WaitOutcome::Elapsed => FireWait::Elapsed,
+        WaitOutcome::Interrupted => {
+            if stop.is_stopped() {
+                // A real shutdown: drain, discarding any still-pending fire.
+                gate.take();
+                FireWait::Interrupted
+            } else if gate.take() {
+                // The child was flipped by a `request`, not a stop.
+                FireWait::Fired
+            } else {
+                // A spurious/real interrupt with no fire pending: treat as a drain.
+                FireWait::Interrupted
+            }
+        }
+    }
+}
+
 /// Wait `dur` on `clock`, waking early on either a real stop **or** an operator fire —
 /// the shared force-fire seam every clock-based drive loop routes its wait through.
 ///
@@ -101,26 +149,7 @@ pub fn wait_or_fire(
     dur: Duration,
     stop: &StopToken,
 ) -> FireWait {
-    let wake = gate.begin_wait(stop);
-    let outcome = clock.wait(dur, &wake);
-    gate.end_wait();
-    match outcome {
-        // The native wait ran to completion: a schedule tick / poll interval elapsed.
-        WaitOutcome::Elapsed => FireWait::Elapsed,
-        WaitOutcome::Interrupted => {
-            if stop.is_stopped() {
-                // A real shutdown: drain, discarding any still-pending fire.
-                gate.take();
-                FireWait::Interrupted
-            } else if gate.take() {
-                // The operator fired: the child was flipped by a `request`, not a stop.
-                FireWait::Fired
-            } else {
-                // A spurious/real interrupt with no fire pending: treat as a drain.
-                FireWait::Interrupted
-            }
-        }
-    }
+    gated_wait(gate, stop, |wake| clock.wait(dur, wake))
 }
 
 /// Fires a service on a fixed interval: *interruptible wait → run once → wait*.

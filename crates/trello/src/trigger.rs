@@ -43,8 +43,8 @@
 //! [`try_claim_next`]: ForgeUnits::try_claim_next
 
 use std::collections::{BTreeMap, HashSet};
-use std::path::PathBuf;
-use std::sync::Mutex;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use afkd_engine::clock::{Clock, WaitOutcome};
@@ -55,6 +55,7 @@ use afkd_engine::sync::StopToken;
 use afkd_forge::claim::{
     claim_text, is_claim, won_claim, ClaimMarker, CLAIM_LIFETIME, CLAIM_SETTLE,
 };
+use afkd_forge::watch::WatchSpec;
 use afkd_forge::{
     lock, ClaimFault, Diagnostics, ForgeUnits, SpineSettings, UnitOutcome, UnitTrigger,
 };
@@ -204,7 +205,9 @@ impl TrelloTrigger {
 /// The card-board trigger's vendor half: the board seam, the intake gates, the
 /// comment-lock claim, the brief, and the three lifecycle action lists.
 pub struct TrelloCardUnits {
-    board: Box<dyn BoardClient>,
+    /// `Arc`, not `Box`: the mid-run watch polls the same board from its own thread
+    /// for the extent of a run, so the client is shared rather than owned outright.
+    board: Arc<dyn BoardClient>,
     board_id: String,
     /// Source list new work is claimed from.
     pick_from: String,
@@ -560,7 +563,7 @@ impl ForgeUnits for TrelloCardUnits {
 
     fn new((board, owner): Self::Client, cfg: &BoardConfig) -> Self {
         Self {
-            board,
+            board: Arc::from(board),
             board_id: cfg.board_id.clone(),
             pick_from: cfg.pick_from.clone(),
             require_member: cfg.require_member.clone(),
@@ -587,6 +590,7 @@ impl ForgeUnits for TrelloCardUnits {
                 (ENV_TOKEN.to_string(), cfg.token.clone()),
                 (ENV_BOARD_ID.to_string(), cfg.board_id.clone()),
             ]),
+            watch_interval: cfg.follow_comments,
         }
     }
 
@@ -821,6 +825,28 @@ impl ForgeUnits for TrelloCardUnits {
         {
             diag.err(&e);
         }
+    }
+
+    /// Open the mid-run watch over this claimed card (`crate::watch_card`).
+    /// The spine calls this only when `follow_comments` is set, so there is no
+    /// gate here: a vendor answers whether it *can* watch, never whether it should.
+    fn watch_unit(
+        &self,
+        unit: &Unit,
+        scratch: &Path,
+        history: Arc<Mutex<Vec<String>>>,
+    ) -> Option<Box<dyn afkd_forge::watch::UnitWatcher>> {
+        Some(Box::new(crate::watch_card::watcher(
+            Arc::clone(&self.board),
+            unit.card.id.clone(),
+            unit.comments.iter().map(|c| c.id.clone()).collect(),
+            WatchSpec {
+                me: unit.self_author.clone(),
+                scratch,
+                history,
+                noun: "this card",
+            },
+        )))
     }
 
     /// The terminal lifecycle: the moment's actions, the lease release, and then
@@ -1441,6 +1467,7 @@ mod tests {
             on_claim,
             on_done,
             on_fail,
+            follow_comments: None,
         }
     }
 
@@ -5158,6 +5185,7 @@ mod tests {
             &StopToken::new(),
             &unit_of(card, vec![], SELF_ID),
             1,
+            &Arc::default(),
         );
         assert_eq!(facts.outcome, Signal::Proceed);
 
@@ -5222,12 +5250,12 @@ mod tests {
         let unit = unit_of(card, vec![], SELF_ID);
         let other = unit_of(other, vec![], SELF_ID);
         h.trigger
-            .run_one_attempt(&runner, &StopToken::new(), &unit, 1);
+            .run_one_attempt(&runner, &StopToken::new(), &unit, 1, &Arc::default());
         h.trigger
-            .run_one_attempt(&runner, &StopToken::new(), &unit, 2);
+            .run_one_attempt(&runner, &StopToken::new(), &unit, 2, &Arc::default());
         let runner2 = ScriptRunner::new([Signal::Proceed]);
         h.trigger
-            .run_one_attempt(&runner2, &StopToken::new(), &other, 1);
+            .run_one_attempt(&runner2, &StopToken::new(), &other, 1, &Arc::default());
 
         let seen = runner.seen();
         // Stable across the two same-card fires.
@@ -5334,6 +5362,7 @@ mod tests {
             &StopToken::new(),
             &unit_of(card, comments, SELF_ID),
             1,
+            &Arc::default(),
         );
 
         let base = &runner.seen()[0];
@@ -5388,7 +5417,8 @@ mod tests {
             .expect("no fatal claim verdict")
             .expect("claimed");
         let runner = ScriptRunner::new([Signal::Proceed]);
-        h.trigger.run_one_attempt(&runner, &stop, &unit, 1);
+        h.trigger
+            .run_one_attempt(&runner, &stop, &unit, 1, &Arc::default());
 
         // The whole chain, end to end: `poll` resolves the self id off the claim it
         // posted, `Unit.self_author` carries it, and the brief keys on it — Alice and

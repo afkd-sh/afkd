@@ -110,6 +110,7 @@ fn cfg(
         on_claim,
         on_done,
         on_fail,
+        follow_comments: None,
     }
 }
 

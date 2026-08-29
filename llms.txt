@@ -1181,12 +1181,14 @@ only `gitea` has `org`.
 |----------------|-------------------------------|-------------------------------------------------------------|
 | `source_label` | optional label gate           | **rejected** — not a key here                               |
 | `discuss_with` | `gitea` only: the comment-tail gate | **rejected** — not a key here                         |
+| `follow_comments` | the mid-run comment watch     | the mid-run comment watch (both kinds take it)              |
 | `author_me`    | **rejected** — not a key here | optional flag: only the bot's own PRs/MRs                   |
 
 `on_needs_input` is a fourth lifecycle block that **only `gitea` has**. It is
 rejected by every other trigger, including `gitea_pr_review`. `discuss_with` is
 likewise `gitea`-issue-only: `github`, `gitlab`, and all three review kinds reject
-it.
+it. `follow_comments` is the opposite — the one key **every** unit trigger takes,
+`trello` included.
 
 **`gitea`'s `discuss_with` reply gate.** Without it, an issue that stays assigned to
 the bot is a candidate on *every* poll, so a finished run re-fires and the bot answers
@@ -1204,6 +1206,35 @@ written. Those same allowed replies are what the regenerated task brief hands th
 agent. Every gated turn ends with afkd as the last speaker: if the agent posts
 nothing, the trigger posts one terse backstop comment, which a `comment` in
 `on_done`/`on_fail`/`on_needs_input` suppresses.
+
+**The `follow_comments` mid-run watch (every unit trigger).** Every gate above decides things
+*between* runs. The task brief is a snapshot taken at claim time, so a comment posted while
+the agent is working is invisible to the run it is about — and where `on_done` closes the
+issue, invisible for good. `follow_comments <duration>` re-reads the claimed issue on that
+interval **for the extent of the run** and delivers each new comment to the agent that is
+already working, as another turn in the same conversation; the agent picks it up at its next
+tool boundary. Each delivery is **also appended to the run's `task.md`**: the live message
+reaches whichever agent is running at that instant (which may be a reviewer, not the
+implementer), so the written brief is what carries it to every agent after it, and to a retry
+attempt whose fresh `task.md` is otherwise rebuilt from claim-time data. The value is a
+duration spec, so a range (`30s..90s`) jitters like `poll_interval`, re-sampled before every
+tick so concurrently-running units de-correlate.
+
+All **six** unit triggers take it, reading whatever their forge calls a comment:
+`gitea`/`github` issue comments, `gitlab` notes, `trello` card comments, and the three
+review kinds over their PR/MR threads. The decision half is shared, so the six cannot
+drift; only the fetch is per-vendor.
+
+**Webhooks reach a run in progress.** A trigger's fire — an inbound `webhook`, an
+`afkd_trigger` step, or the operator's `[t]` key — already wakes an *idle* trigger to
+poll at once. On a **busy** one it could previously do nothing but queue one follow-up
+fire behind the run in flight. It now also wakes that run's watch, so a webhook-backed
+forge delivers a comment to the working agent in the time the HTTP request takes rather
+than at the end of the `follow_comments` interval. No payload is read: the delivery
+still says only "something changed, look again", which is what the doorbell always
+meant — so `follow_comments` is still required to arm the watch at all. A comment that lands as the run is finishing is not lost — it misses
+that run and is read at the issue's next fire. Unset (the default) runs no watch and
+costs nothing; set, it costs one extra comment read per interval per *running* issue.
 
 **Forge lifecycle actions are mostly not trello's.** All six forge triggers take
 the same six, and — apart from `comment` — they share no spelling with the trello
