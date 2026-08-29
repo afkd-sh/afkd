@@ -155,7 +155,10 @@ fn drift(old_src: &str, new_src: &str) -> Vec<String> {
 }
 
 /// Axis 1's assertion: the two sources differ textually, describe the **same config**
-/// (so the reload's "Config unchanged" fast path fires), and drift nothing.
+/// (the behavioural half of the reload's "Config unchanged" fast path), and drift nothing.
+/// Only the half: the fast path also requires an empty wire-metadata diff, and the
+/// `duration_millis` axis is exactly where the two come apart — it preserves meaning and
+/// changes the rendered cadence cell, so that reload is applied rather than short-circuited.
 fn assert_formatting_only(old_src: &str, new_src: &str) {
     assert_ne!(old_src, new_src, "the fixture does not actually differ");
     let (old, new) = (load_src(old_src), load_src(new_src));
@@ -3275,7 +3278,10 @@ mod style_axes {
     //!
     //! - **P1a** (`props::formatting_only_rewrites_never_drift`) — the rewrite preserves
     //!   `semantically_eq`, so *both* halves are asserted: the two renderings mean the same
-    //!   thing, and no service drifts. This is the reload's "Config unchanged" fast path.
+    //!   thing, and no service drifts. This is the *behavioural* half of the reload's
+    //!   "Config unchanged" fast path — the fast path also asks for an empty wire-metadata
+    //!   diff, and `duration_millis` is where the two halves come apart (a respelled
+    //!   duration means the same and renders a different cadence cell).
     //! - **P1b** (`props::reordered_definitions_never_drift`) — the rewrite permutes a
     //!   `Config` definition vector, so the two sides are **not** semantically equal. Only
     //!   "no service drifts" may be asserted, because an effective def resolves each
@@ -4690,7 +4696,9 @@ mod props {
         /// any two *preserving* styles, the two renderings load to configs that *behave* the
         /// same and reconcile to an empty `changed` and an empty `stale`. Equality is
         /// `behaves_the_same`, not `semantically_eq`, because the `duration_millis` axis
-        /// respells an opaque scalar the schema canonicalizes.
+        /// respells an opaque scalar the schema canonicalizes — and that axis is precisely
+        /// where the fast path's other half, an empty wire-metadata diff, says no: the
+        /// cadence cell it renders changes, so the reload is applied rather than skipped.
         #[test]
         fn formatting_only_rewrites_never_drift(cfg in arb_config(), s1 in arb_preserving_style(), s2 in arb_preserving_style()) {
             let old = load_rendered(&render(&cfg, &s1));

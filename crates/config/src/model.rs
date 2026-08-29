@@ -788,8 +788,7 @@ pub struct Service {
     /// The service's `afkd top` icon, rendered as `<icon> <name>` in the service cell.
     /// Defaults to 🔹 (U+1F539) when the service names none. Unlike [`Self::group`] this
     /// is **cosmetic, not identity** — a recoloured running service is the same
-    /// definition, not a stale one, so [`crate::semantic::StripSpans`] zeroes it (a
-    /// changed icon rides a `Changed` metadata drift, never an orphan+re-add).
+    /// definition, not a stale one, so [`crate::semantic::StripSpans`] zeroes it.
     pub icon: String,
     /// The **elastic pool** this service is the base of (`instances auto`), or `None`
     /// for every service today — including a fixed `instances N`, which expands at load

@@ -386,11 +386,17 @@ pub(crate) struct Reconcile {
     /// `afkd top` flashes.
     pub adopted: Vec<String>,
     pub stale: Vec<String>,
-    /// Every id whose effective definition drifted (the `stale` running subset plus the
-    /// stopped/adopted ones). Drives the reload summary's `changed` count: a metadata edit
-    /// on a stopped service — or a `group`/`icon` regroup on a running one — is a `changed`
-    /// drift that earns no 🕸️ marker (that is `stale`), but the summary must still name it,
-    /// so the count reads the full set here, not the running subset.
+    /// Every id whose **definition** drifted (the `stale` running subset plus the
+    /// stopped/adopted ones). A metadata edit on a stopped service is a `changed` drift that
+    /// earns no 🕸️ marker (that is `stale`), so the reload summary reads the full set here,
+    /// not the running subset.
+    ///
+    /// This is a *definition* verdict, and cannot be anything else: the [`EffectiveDef`] it
+    /// compares is stripped, so a purely cosmetic edit — a recoloured `icon`, a cadence
+    /// respelled `60s` for `1m` — is invisible to it by construction. Such an edit changes
+    /// the operator's card, and the reload's own wire-metadata diff (`headless::wire_drift`)
+    /// is what carries it. The summary's `changed` count is therefore this verdict **unioned
+    /// with** that diff, not this verdict alone (ADR-0028 amendment).
     pub changed: Vec<String>,
     /// The orphan-def stash for the config-of-record this reload is about to install:
     /// the surviving entries of `old.orphan_defs` plus the freshly `orphaned` ids, each

@@ -868,6 +868,185 @@ fn a_reload_applies_to_a_stopped_and_a_crashed_service() {
 }
 
 #[test]
+fn a_cosmetic_reload_recolours_the_card_without_restarting_the_service() {
+    // The reload's no-op fast path compared the config with cosmetics stripped, so an
+    // icon-only edit (and, by the other road, a cadence respelled `1000ms` for `1s`)
+    // looked identical to what was running.
+    //
+    // Four reloads over one attached socket, each synchronised on its own `meta:reloaded`
+    // frame: an added icon, a comment (the control — the fast path must survive), a
+    // respelled cadence, and a `top { … }` block no service's definition reaches. The
+    // service is a **live counting** one throughout, so "kept running, was never restaged"
+    // is measured rather than assumed.
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixStream;
+
+    let fires = "a.fires";
+    let service = |icon_line: &str, every: &str| {
+        format!(
+            r#"service a {{
+                 {icon_line}
+                 trigger interval {{ every {every} }}
+                 run {{ run_cmd "echo fired >> {fires}" }}
+               }}"#
+        )
+    };
+    let plain = service("", "1s");
+    let iconed = service(r#"icon "🚀""#, "1s");
+    let commented = format!("# the operator left a note\n{iconed}");
+    let respelled = format!(
+        "# the operator left a note\n{}",
+        service(r#"icon "🚀""#, "1000ms")
+    );
+    let with_top = format!("top {{ endpoint \"127.0.0.1:39999\" }}\n{respelled}");
+
+    let dir = dir_with_config(&plain);
+    let child = spawn_headless(dir.path(), &[]);
+    let fires_path = dir.path().join(fires);
+    assert!(
+        wait_for(&fires_path, Duration::from_secs(10)),
+        "service `a` must fire before the first reload"
+    );
+
+    let socket = socket_path(dir.path());
+    assert!(
+        wait_for(&socket, Duration::from_secs(10)),
+        "the daemon binds the control socket"
+    );
+    let stream = UnixStream::connect(&socket).expect("attach to the control socket");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    let mut writer = stream.try_clone().unwrap();
+    let mut reader = BufReader::new(stream);
+    writer
+        .write_all(b"{\"afkd\":\"hello\",\"proto\":1}\n")
+        .unwrap();
+    writer.flush().unwrap();
+    let mut welcome = String::new();
+    reader.read_line(&mut welcome).unwrap();
+    assert!(
+        welcome.contains(r#""afkd":"welcome""#),
+        "welcomed: {welcome}"
+    );
+    let mut snapshot = String::new();
+    reader.read_line(&mut snapshot).unwrap();
+    assert!(
+        snapshot.contains(r#""type":"meta""#),
+        "a seed snapshot follows the welcome: {snapshot}"
+    );
+
+    // Rewrite the config, ask for a reload, and hand back the `meta:reloaded` frame it
+    // broadcasts — the very frame an attached `afkd top` folds into its cards.
+    let mut reload = |body: &str| -> serde_json::Value {
+        write_sibling(dir.path(), "afkd.conf", body);
+        writer
+            .write_all(b"{\"type\":\"command\",\"command\":\"reload\"}\n")
+            .unwrap();
+        writer.flush().unwrap();
+        for _ in 0..64 {
+            let mut line = String::new();
+            match reader.read_line(&mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {
+                    if line.contains(r#""meta":"reloaded""#) {
+                        return serde_json::from_str(&line).expect("the frame is JSON");
+                    }
+                }
+            }
+        }
+        panic!("the daemon must broadcast a reload verdict for:\n{body}");
+    };
+
+    // 1. The icon-only edit: applied, counted, and the card carries the new glyph.
+    let recoloured = reload(&iconed);
+    assert_eq!(
+        recoloured["changed"][0]["name"], "a",
+        "the icon edit must name `a` as changed: {recoloured}"
+    );
+    assert_eq!(
+        recoloured["changed"][0]["icon"], "🚀",
+        "the changed card must carry the new glyph: {recoloured}"
+    );
+    assert!(
+        recoloured["message"]
+            .as_str()
+            .expect("a message")
+            .contains("Config reloaded: 1 changed"),
+        "the summary must count the recolour: {recoloured}"
+    );
+    assert!(
+        recoloured.get("stale").is_none(),
+        "a recolour raises no stale marker: {recoloured}"
+    );
+
+    // 2. The control, and the proof reload 1 really swapped the config-of-record: a
+    //    comment-only rewrite of the *same* file still takes the fast path. An unswapped
+    //    config would re-report the icon here.
+    let commented_frame = reload(&commented);
+    assert_eq!(
+        commented_frame["message"], "Config reloaded (no changes)",
+        "a genuine no-op still short-circuits, and the icon is not re-reported: \
+         {commented_frame}"
+    );
+
+    // 3. The other cosmetic road: a respelled cadence updates the list cell.
+    let respelled_frame = reload(&respelled);
+    assert_eq!(
+        respelled_frame["changed"][0]["trigger_label"], "Every 1000ms",
+        "the cadence cell reads the value as written: {respelled_frame}"
+    );
+    assert!(
+        respelled_frame["message"]
+            .as_str()
+            .expect("a message")
+            .contains("Config reloaded: 1 changed"),
+        "the respelling is counted too: {respelled_frame}"
+    );
+    assert!(
+        respelled_frame.get("stale").is_none(),
+        "a respelled cadence raises no stale marker: {respelled_frame}"
+    );
+
+    // 4. The second family: a top-level edit no service's effective definition reaches
+    //    still swaps the config-of-record, so it must not claim nothing changed.
+    let top_frame = reload(&with_top);
+    assert_eq!(
+        top_frame["message"], "Config reloaded (no service changes)",
+        "a top-level-only edit is applied, so the summary must not deny it: {top_frame}"
+    );
+
+    // The service kept firing across all four reloads, uninterrupted.
+    let kept_firing = wait_for_further_fires(&fires_path, fire_count(&fires_path), 2);
+
+    signal_child(&child, libc::SIGINT);
+    let out = wait_or_kill(child, Duration::from_secs(10));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        kept_firing,
+        "the recoloured service must keep firing past the reloads; stderr=\n{stderr}"
+    );
+
+    let log = std::fs::read_to_string(daemon_log(dir.path())).expect("the daemon log exists");
+    assert_eq!(
+        log.matches("Service `a` display changed; applied (no restart needed)")
+            .count(),
+        2,
+        "exactly the two cosmetic reloads name the service — the comment and the `top` \
+         block emit no per-service detail at all: {log}"
+    );
+    assert!(
+        !log.contains("staged (restart to adopt)") && !log.contains("takes effect on next start"),
+        "no cosmetic reload may restage the running service: {log}"
+    );
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "the reloaded supervisor still drains cleanly on SIGINT"
+    );
+}
+
+#[test]
 fn a_fire_on_a_staged_running_service_runs_its_live_recipe() {
     // The live-daemon repro, end to end: after a reload **stages** a changed running
     // service (ADR-0028 — it keeps its old recipe until an `r`/restart adopts the new one),

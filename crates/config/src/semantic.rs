@@ -145,8 +145,8 @@ impl StripSpans for Service {
             group: _,
             // A span-equivalent: unlike the namespace, `icon` is **cosmetic, not identity**. A
             // recoloured running service is the same definition, not a stale one, so it is
-            // zeroed — a changed icon then rides a `Changed` metadata drift (via
-            // `wire_meta`), never an orphan+re-add.
+            // zeroed — which makes a recolour invisible to the reconcile verdict altogether,
+            // never an orphan+re-add and never a drift.
             icon,
             // Not a span: `instances 3 → auto` (or back) is a real definition change —
             // the copies stop being materialized at load and start being minted at run

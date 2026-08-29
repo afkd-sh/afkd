@@ -573,14 +573,24 @@ fn headless_reload(
             config: new,
             services,
         }) => {
-            // No-op: the freshly built config *behaves* the same as the config-of-record
-            // (a comment, a reflow, or `every 1m` rewritten `every 60s` is not a change),
-            // compared span-blind and duration-blind through the same `BuiltinSchema`.
-            if behaves_the_same(&new, &cor.config, &BuiltinSchema) {
-                // All-zero verdicts *is* the honest summary of a `behaves_the_same`
-                // reload; route it through `reload_summary` so the no-op wording is
-                // owned in one place and can't drift from the applied arm's.
-                narrate(reload_summary(0, 0, 0, 0, 0));
+            // No-op: this reload changes nothing *for anyone*, which is two questions, not
+            // one. Does the config still **behave** the same — a comment or a reflow, judged
+            // span-blind and duration-blind through the same `BuiltinSchema` — **and** does
+            // every card still **render** the same? The two come apart precisely where the
+            // behavioural projection is blind: `StripSpans` zeroes `icon`, and the schema
+            // canonicalizes `every 1m` written `every 60s`. Both are the same instruction to
+            // the engine and a different cell on the dashboard, so they fall through to the
+            // applied arm — where reconcile still finds no drift, nothing is restaged and
+            // nothing is marked stale, but the config-of-record swaps and the fresh cards
+            // reach the clients. `&&` short-circuits, so the second pass only runs on a
+            // config that already behaves the same, on a path a human just triggered.
+            if behaves_the_same(&new, &cor.config, &BuiltinSchema)
+                && wire_drift(&cor.config, &new, &[]).is_empty()
+            {
+                // All-zero verdicts *is* the honest summary of a reload nobody can see;
+                // route it through `reload_summary` so the no-op wording is owned in one
+                // place and can't drift from the applied arm's.
+                narrate(reload_summary(0, 0, 0, 0, 0, false));
                 return;
             }
             let recipes: HashMap<String, SupervisedService> = services
@@ -670,6 +680,26 @@ fn headless_reload(
                 }
             }
 
+            // The surviving services whose **card** drifted, read while `cor.config` is
+            // still the OLD config (it moves into the config-of-record below). Hoisted here
+            // rather than beside the broadcast because the ones the reconcile verdict does
+            // *not* name earn a detail line of their own, and it belongs with the other
+            // per-service details.
+            let wire_changed = wire_drift(&cor.config, &new, &result.added);
+            for svc in &wire_changed {
+                if result.changed.contains(&svc.name) {
+                    continue;
+                }
+                // No `Restage`: nothing about the running or parked recipe is wrong. The
+                // engine's `SupervisedService` carries no icon and no rendered cadence at
+                // all, so the new card is the whole of what changed — hence "applied", with
+                // no restart to ask for and no 🕸️ to raise.
+                log_detail(&format!(
+                    "Service `{}` display changed; applied (no restart needed)",
+                    svc.name
+                ));
+            }
+
             // Removed services: an orphan (removed but still running) keeps running until
             // it stops on its own — afkd will not restart it. A dropped (removed + not
             // running) service's parked entry stays inert (Phase-1 limitation, ADR-0028).
@@ -687,35 +717,28 @@ fn headless_reload(
             // Built *before* `*new` moves into the config-of-record.
             let added_registry = sandbox_registry(&new.sandboxes);
             let added = added_service_states(&new, &result.added, &added_registry);
-            // Surviving services whose **wire metadata** drifted: build each one's fresh
-            // `ServiceState` via the SAME path, keyed on the six wire fields differing
-            // (not on the reconcile's `stale`/`changed` verdict), so an icon or a
-            // cadence change updates the client's card while an autostart-only flip — which
-            // moves `state` but no wire field — does not spuriously push. `cor.config` is
-            // still the OLD config here (moved into the config-of-record below), so its
-            // sandbox registry gives the old `confined`.
-            let old_registry = sandbox_registry(&cor.config.sandboxes);
-            let changed: Vec<ServiceState> = new
-                .services
-                .iter()
-                .filter(|svc| !result.added.contains(&svc.name))
-                .filter_map(|svc| {
-                    let new_ss = service_state(&new, svc, &added_registry);
-                    let old = cor.config.services.iter().find(|s| s.name == svc.name)?;
-                    let old_ss = service_state(&cor.config, old, &old_registry);
-                    (wire_meta(&old_ss) != wire_meta(&new_ss)).then_some(new_ss)
-                })
-                .collect();
             let orphaned = result.orphaned.clone();
             let adopted = result.adopted.clone();
             let dropped = result.dropped.clone();
             let stale = result.stale.clone();
+            // What the operator can *see* changed: the definition drifts the reconcile
+            // named, unioned with the ones only the card shows (a recolour, a respelled
+            // cadence). A name in both is counted once; `stale ⊆ result.changed`, so it
+            // stays a subset of this.
+            let changed_count = result
+                .changed
+                .iter()
+                .map(String::as_str)
+                .chain(wire_changed.iter().map(|svc| svc.name.as_str()))
+                .collect::<HashSet<_>>()
+                .len();
             let msg = reload_summary(
                 result.added.len(),
-                result.changed.len(),
+                changed_count,
                 result.dropped.len(),
                 result.orphaned.len(),
                 result.adopted.len(),
+                true,
             );
             // Hand the pool controller the new config and the verdict **before** the
             // config-of-record moves: it keeps a pool whose base survived unchanged,
@@ -748,7 +771,14 @@ fn headless_reload(
             daemon.reload(&msg);
             if let Some(host) = host {
                 host.broadcast_reload_result(
-                    msg, added, changed, orphaned, adopted, dropped, stale, order,
+                    msg,
+                    added,
+                    wire_changed,
+                    orphaned,
+                    adopted,
+                    dropped,
+                    stale,
+                    order,
                 );
             }
         }
@@ -783,11 +813,20 @@ fn bind_drifted(old: &Config, new: &Config) -> bool {
 ///
 /// The counts fold the reconcile verdicts into operator-legible words: `stale` is the
 /// *running* subset of `changed` (`stale ⊆ changed`), so it is not named separately —
-/// `changed` is the full drift set already. `removed` is `dropped` (a removed,
-/// not-running service); `orphaned` (removed but still running) stays its own verdict.
-/// Verdicts are listed in a fixed order and zero ones are dropped; all-zero — a genuine
-/// no-op reload — reads `Config reloaded (no changes)`. This is the single owner of that
-/// no-op text (both the fast path and the applied arm route through here).
+/// `changed` is the full drift set already. `changed` counts what the operator can see
+/// changed: a **definition** drift (the reconcile verdict) *or* a **card** drift (the
+/// reload's [`wire_drift`], which is what a recolour or a respelled cadence rides).
+/// `removed` is `dropped` (a removed, not-running service); `orphaned` (removed but still
+/// running) stays its own verdict. Verdicts are listed in a fixed order and zero ones are
+/// dropped.
+///
+/// All-zero splits on `applied`, because "nothing happened" and "nothing happened *to a
+/// service*" are different facts. The fast path (`applied: false`) reads `Config reloaded
+/// (no changes)`: nothing was even swapped. The applied arm (`applied: true`) reads `Config
+/// reloaded (no service changes)`: the config-of-record *did* swap — a top-level edit no
+/// service's effective definition reaches, a `bind` block, a `top` block — and saying "no
+/// changes" there would deny an edit that is now live. This is the single owner of both
+/// texts.
 ///
 /// `added` reads `N added (parked)`: a hot reload inserts but never arms, so the operator
 /// has a follow-up action to take, and this one line is the only reload text an attached
@@ -798,6 +837,7 @@ fn reload_summary(
     removed: usize,
     orphaned: usize,
     adopted: usize,
+    applied: bool,
 ) -> String {
     let parts: Vec<String> = [
         (added, "added (parked)"),
@@ -811,7 +851,11 @@ fn reload_summary(
     .map(|(n, word)| format!("{n} {word}"))
     .collect();
     if parts.is_empty() {
-        "Config reloaded (no changes)".to_string()
+        if applied {
+            "Config reloaded (no service changes)".to_string()
+        } else {
+            "Config reloaded (no changes)".to_string()
+        }
     } else {
         format!("Config reloaded: {}", parts.join(", "))
     }
@@ -957,6 +1001,38 @@ fn wire_meta(ss: &ServiceState) -> (&str, &str, bool, &str, &str, &str) {
         &ss.icon,
         &ss.queue,
     )
+}
+
+/// The surviving services whose **wire metadata** ([`wire_meta`]) drifted between two
+/// configs, each carried as its fresh [`ServiceState`] — the cards a reload has to push.
+///
+/// Keyed on the six wire fields differing, not on the reconcile's `stale`/`changed`
+/// verdict, so an icon or a cadence change updates the client's card while an
+/// autostart-only flip — which moves `state` but no wire field — does not spuriously push.
+/// Each side builds its own sandbox registry from its own config, so `old` yields the old
+/// `confined`; call it while `old` is still the config-of-record.
+///
+/// A name `new` has that `old` does not yields nothing: it is an *add*, not a drift, and
+/// the reload seeds it through [`added_service_states`] instead. `exclude` skips the names
+/// the reload already counted as added, which are the same set on the applied path and
+/// empty on the fast path — where the question is only "does any card change?".
+///
+/// The drift the reconcile verdict *cannot* see lives exactly here: `StripSpans` zeroes
+/// `icon` and the schema canonicalizes a declared duration, so a recolour and a respelled
+/// cadence are both `behaves_the_same` and both change the card (ADR-0028 amendment).
+fn wire_drift(old: &Config, new: &Config, exclude: &[String]) -> Vec<ServiceState> {
+    let new_registry = sandbox_registry(&new.sandboxes);
+    let old_registry = sandbox_registry(&old.sandboxes);
+    new.services
+        .iter()
+        .filter(|svc| !exclude.contains(&svc.name))
+        .filter_map(|svc| {
+            let new_ss = service_state(new, svc, &new_registry);
+            let old_svc = old.services.iter().find(|s| s.name == svc.name)?;
+            let old_ss = service_state(old, old_svc, &old_registry);
+            (wire_meta(&old_ss) != wire_meta(&new_ss)).then_some(new_ss)
+        })
+        .collect()
 }
 
 /// The Title-Cased display noun for a registered trigger `kind`, or `None` for a kind with
@@ -1906,6 +1982,129 @@ mod tests {
         );
     }
 
+    /// The cosmetic-edit fixture, parameterised on the two things a card renders that a
+    /// **stripped** definition cannot see: a service's `icon` (zeroed by `StripSpans`) and
+    /// its *written* cadence (canonicalized by the schema). Three namespaced services, so
+    /// the one that drifted is picked out of a set — and the two that must not drift are
+    /// the awkward ones: `lun::bänke` names a wide emoji and sits in a queue lane, and
+    /// `keeper` names **no** icon at all, so it renders the 🔹 default a real config is
+    /// mostly made of.
+    fn cosmetic_fixture(icon: Option<&str>, every: &str) -> String {
+        let icon_line = icon.map(|i| format!(r#"icon "{i}""#)).unwrap_or_default();
+        format!(
+            r#"
+            queue ops::heavy
+            service lun::vendor::refine {{
+              work_dir "/repo"
+              {icon_line}
+              trigger interval {{ every "{every}" }}
+              run {{ run_cmd "mongosh --quiet --eval 'db.serverStatus().uptime'" }}
+            }}
+            service lun::bänke {{
+              work_dir "/repo"
+              icon "🧹"
+              queue ops::heavy
+              trigger daily {{ at "02:00" }}
+              run {{ run_cmd "true" }}
+            }}
+            service keeper {{
+              work_dir "/repo"
+              trigger interval {{ every "1m..3m" }}
+              run {{ run_cmd "true" }}
+            }}
+            "#
+        )
+    }
+
+    /// The names [`wire_drift`] picked out, for an assertion that reads as a set.
+    fn drifted_names(drift: &[ServiceState]) -> Vec<String> {
+        drift.iter().map(|ss| ss.name.clone()).collect()
+    }
+
+    #[test]
+    fn an_icon_only_edit_behaves_the_same_but_drifts_the_wire() {
+        // The second question is the whole fix: the card really did change, and
+        // `wire_drift` is what sees it.
+        let old = load_src(&cosmetic_fixture(None, "1m"));
+        let new = load_src(&cosmetic_fixture(Some("🚀"), "1m"));
+        assert!(
+            behaves_the_same(&new, &old, &BuiltinSchema),
+            "an icon is cosmetic, so the behavioural half of the fast path must still say \
+             `unchanged` — the premise this fix rests on",
+        );
+        let drift = wire_drift(&old, &new, &[]);
+        assert_eq!(
+            drifted_names(&drift),
+            ["lun::vendor::refine"],
+            "only the recoloured service drifts: the emoji-iconed sibling and the \
+             default-iconed one are untouched",
+        );
+        assert_eq!(drift[0].icon, "🚀", "the fresh card carries the new glyph");
+        // The other direction pins what the *absent* side renders — the 🔹 default, which is
+        // why adding a first icon is a visible change at all rather than a no-op.
+        let back = wire_drift(&new, &old, &[]);
+        assert_eq!(
+            back[0].icon, "🔹",
+            "a service naming no icon renders the default"
+        );
+    }
+
+    #[test]
+    fn a_respelled_cadence_behaves_the_same_but_drifts_the_wire() {
+        // The same bug by the other road: `behaves_the_same` canonicalizes declared
+        // durations (ADR-0028), so `every 60s` for `every 1m` is deliberately not a change —
+        // while `trigger_label` echoes the value **exactly as written**, so the list cell
+        // says something else. The fast path used to keep the old cell until a restart.
+        let old = load_src(&cosmetic_fixture(Some("🚀"), "1m"));
+        let new = load_src(&cosmetic_fixture(Some("🚀"), "60s"));
+        assert!(
+            behaves_the_same(&new, &old, &BuiltinSchema),
+            "a respelled duration means the same cadence",
+        );
+        let drift = wire_drift(&old, &new, &[]);
+        assert_eq!(drifted_names(&drift), ["lun::vendor::refine"]);
+        assert_eq!(
+            drift[0].trigger_label, "Every 60s",
+            "the list cell reads the cadence as written, so it drifted",
+        );
+    }
+
+    #[test]
+    fn identical_configs_drift_no_wire_metadata() {
+        // No phantom: a genuine no-op reload must still take the fast path, so the second
+        // question has to answer "no" for a config compared against itself — including one
+        // carrying a lane, a wide emoji and a service with no icon at all.
+        let src = cosmetic_fixture(Some("🚀"), "1m");
+        let cfg = load_src(&src);
+        assert!(
+            wire_drift(&cfg, &load_src(&src), &[]).is_empty(),
+            "a config against itself drifts no card",
+        );
+        // A comment and a reflow are the same answer, through the load path a reload takes.
+        let restyled = load_src(&format!("# the operator's note\n{src}\n"));
+        assert!(
+            wire_drift(&cfg, &restyled, &[]).is_empty(),
+            "a comment-only rewrite drifts no card",
+        );
+        // An *added* service is an add, not a drift: the reload seeds it through
+        // `added_service_states` instead, and `wire_drift`'s `find` yields nothing for a
+        // name the old config never had.
+        let grown = load_src(&format!(
+            "{src}\nservice fresh {{ trigger interval {{ every \"5m\" }} run {{ run_cmd \"true\" }} }}"
+        ));
+        assert!(
+            wire_drift(&cfg, &grown, &[]).is_empty(),
+            "a name the old config lacks is an add, not a card drift",
+        );
+        // …and `exclude` is what the applied arm uses to say so explicitly, even when the
+        // name *is* on both sides.
+        let recoloured = load_src(&cosmetic_fixture(Some("🛠️"), "1m"));
+        assert!(
+            wire_drift(&cfg, &recoloured, &["lun::vendor::refine".to_string()],).is_empty(),
+            "an excluded name never drifts, however far its card moved",
+        );
+    }
+
     #[test]
     fn the_queue_seed_carries_the_resolved_lane_name() {
         // The wire seam of the lane's identity guarantee: `validate` stores the queue
@@ -2178,18 +2377,37 @@ mod tests {
             result.dropped.len(),
             result.orphaned.len(),
             result.adopted.len(),
+            true,
         );
         assert_eq!(msg, "Config reloaded: 1 changed");
     }
 
     #[test]
     fn reload_summary_reads_no_changes_when_all_zero() {
-        // A genuine no-op reload (all verdicts zero) reads "no changes" — the same
-        // string both no-op routes emit (the `behaves_the_same` fast path and the applied
-        // arm both route through `reload_summary`).
+        // A genuine no-op reload — the fast path, which swapped nothing — reads "no
+        // changes". The two all-zero routes say *different* things, and this is the one
+        // that means "nothing happened at all"; its sibling below is the applied arm's.
         assert_eq!(
-            reload_summary(0, 0, 0, 0, 0),
+            reload_summary(0, 0, 0, 0, 0, false),
             "Config reloaded (no changes)"
+        );
+    }
+
+    #[test]
+    fn reload_summary_splits_the_two_no_op_sentences() {
+        // The second family this change fixes: an edit no service's effective definition
+        // reaches — a `top { … }` block, a `bind` endpoint, an unreferenced agent — reaches
+        // the *applied* arm with every verdict zero. It really did swap the
+        // config-of-record, so "no changes" would deny a live edit; it reads "no service
+        // changes" instead. The fast path, which swapped nothing, keeps the old sentence.
+        assert_eq!(
+            reload_summary(0, 0, 0, 0, 0, true),
+            "Config reloaded (no service changes)"
+        );
+        assert_ne!(
+            reload_summary(0, 0, 0, 0, 0, true),
+            reload_summary(0, 0, 0, 0, 0, false),
+            "the two no-op routes must not report the same thing",
         );
     }
 
@@ -2198,13 +2416,13 @@ mod tests {
         // A mixed reload names each non-zero verdict in fixed order and drops the zero
         // ones — a leading `added` present, a middle `orphaned`/`adopted` absent.
         assert_eq!(
-            reload_summary(1, 2, 1, 0, 0),
+            reload_summary(1, 2, 1, 0, 0, true),
             "Config reloaded: 1 added (parked), 2 changed, 1 removed"
         );
         // The trailing verdicts, with all the leading ones dropped: proves the order holds
         // and zeros are elided regardless of position.
         assert_eq!(
-            reload_summary(0, 0, 0, 1, 1),
+            reload_summary(0, 0, 0, 1, 1, true),
             "Config reloaded: 1 orphaned, 1 adopted"
         );
     }
@@ -2215,7 +2433,7 @@ mod tests {
         // attached `afkd top` operator sees — names the follow-up action's premise. The
         // rename's own summary: the new name added (parked) beside the still-live orphan.
         assert_eq!(
-            reload_summary(1, 0, 0, 1, 0),
+            reload_summary(1, 0, 0, 1, 0, true),
             "Config reloaded: 1 added (parked), 1 orphaned"
         );
     }
@@ -2224,7 +2442,7 @@ mod tests {
     fn reload_summary_output_is_one_line() {
         // The summary feeds a one-line daemon-log line and the `afkd top` footer flash,
         // so it must never carry a newline for any verdict mix.
-        assert!(!reload_summary(1, 2, 1, 1, 1).contains('\n'));
+        assert!(!reload_summary(1, 2, 1, 1, 1, true).contains('\n'));
     }
 
     /// How many fires of `service` have ended, on either verdict — the one-shot guard's
@@ -2865,6 +3083,189 @@ mod tests {
             ["bosse", "bosse+1", "zulu"],
             "the grown copy sorts beside its base, not after `zulu`",
         );
+    }
+
+    /// A reload through the real `headless_reload` with a real `SocketHost` attached,
+    /// handing back the host's seed registry **entries** — the very cards a *late* attach
+    /// snapshots, where [`reload_order_with_a_live_ephemeral`] hands back only their names.
+    /// No pool and no live copy: the question here is what a surviving service's card reads
+    /// after the reload, not where it sorts.
+    fn reload_cards_with_a_live_host(old_src: &str, new_src: &str) -> Vec<ServiceState> {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("afkd.conf");
+        std::fs::write(&path, new_src).expect("write config");
+        let daemon = Arc::new(DaemonLog::disabled());
+        let reporter = Arc::new(HeadlessReporter::new(
+            Arc::new(InterruptInbox::new()),
+            Arc::new(SignalListener::install().expect("install")),
+            Arc::clone(&daemon),
+        ));
+        let (control, _control_rx) = control_channel();
+        let old = load_src(old_src);
+        // The daemon's own boot seed, in config order — what the registry starts as.
+        let registry = sandbox_registry(&old.sandboxes);
+        let seed: Vec<ServiceState> = old
+            .services
+            .iter()
+            .map(|svc| service_state(&old, svc, &registry))
+            .collect();
+        let host = SocketHost::start(
+            &dir.path().join("sock"),
+            control.clone(),
+            Arc::new(|| {}),
+            &seed,
+            None,
+            None,
+            None,
+        )
+        .expect("the host binds");
+        let mut cor = ConfigOfRecord {
+            config: old,
+            ..ConfigOfRecord::default()
+        };
+        let observer = Arc::new(RecordingReporter::new()) as Arc<dyn Reporter>;
+        headless_reload(
+            &path,
+            &ChildProcessGroups::new(),
+            &ActiveRuns::new(),
+            &QueueRegistry::new(),
+            &control,
+            &reporter,
+            &observer,
+            &mut cor,
+            LogFormat::Console,
+            Some(&host),
+            &daemon,
+            &test_autoscale(&reporter, &control, &daemon),
+        );
+        host.registry_cards()
+    }
+
+    #[test]
+    fn a_cosmetic_only_reload_repaints_the_card_a_late_attach_reads() {
+        // A client attaching *after* the reload reads the daemon's seed registry, so the
+        // recolour has to land there and not merely on the broadcast frame — which is what
+        // the fast path denied it, by returning before any broadcast at all.
+        let card = |cards: &[ServiceState], name: &str| {
+            cards
+                .iter()
+                .find(|s| s.name == name)
+                .unwrap_or_else(|| {
+                    panic!("`{name}` is in the registry: {:?}", drifted_names(cards))
+                })
+                .clone()
+        };
+        let recoloured = reload_cards_with_a_live_host(
+            &cosmetic_fixture(None, "1m"),
+            &cosmetic_fixture(Some("🚀"), "1m"),
+        );
+        assert_eq!(
+            card(&recoloured, "lun::vendor::refine").icon,
+            "🚀",
+            "a late attach reads the icon the reload added, with no daemon restart",
+        );
+        assert_eq!(
+            card(&recoloured, "lun::bänke").icon,
+            "🧹",
+            "an untouched sibling keeps its own glyph",
+        );
+        assert_eq!(
+            card(&recoloured, "keeper").icon,
+            "🔹",
+            "…and one that names no icon keeps the default",
+        );
+        // The same seam for the other cosmetic road, the respelled cadence: the list cell a
+        // late attach draws reads the value as written in the file it just reloaded.
+        let respelled = reload_cards_with_a_live_host(
+            &cosmetic_fixture(Some("🚀"), "1m"),
+            &cosmetic_fixture(Some("🚀"), "60s"),
+        );
+        assert_eq!(
+            card(&respelled, "lun::vendor::refine").trigger_label,
+            "Every 60s",
+            "a late attach reads the respelled cadence, not the boot seed's `Every 1m`",
+        );
+        assert_eq!(
+            card(&respelled, "lun::bänke").trigger_label,
+            "Daily at 02:00",
+            "an untouched sibling's cell is unmoved",
+        );
+    }
+
+    #[test]
+    fn a_cosmetic_only_reload_falls_through_the_fast_path_without_staging() {
+        // The gate itself, through the real `headless_reload`: a cosmetic-only edit must
+        // *stop* taking the fast path — it is applied, counted and named — while restaging
+        // nothing, because the engine's recipe has no icon and no rendered cadence in it.
+        // The running service keeps running on the recipe it was armed with.
+        let running = ["lun::vendor::refine"];
+        for (what, old, new) in [
+            (
+                "an added icon",
+                cosmetic_fixture(None, "1m"),
+                cosmetic_fixture(Some("🚀"), "1m"),
+            ),
+            (
+                "a respelled cadence",
+                cosmetic_fixture(Some("🚀"), "1m"),
+                cosmetic_fixture(Some("🚀"), "60s"),
+            ),
+        ] {
+            let (commands, log) = reload_run(&old, &new, &running, |_| {});
+            assert!(
+                log.iter().any(|l| l.contains(
+                    "Service `lun::vendor::refine` display changed; applied (no restart needed)"
+                )),
+                "{what} must name the service it repainted; log={log:?}",
+            );
+            assert!(
+                log.iter().any(|l| l.contains("Config reloaded: 1 changed")),
+                "{what} must be counted — the summary is what claimed nothing happened; \
+                 log={log:?}",
+            );
+            assert!(
+                commands.is_empty(),
+                "{what} must restage nothing: a recolour is not a recipe change; \
+                 commands={commands:?}",
+            );
+            assert!(
+                !log.iter().any(|l| l.contains("staged (restart to adopt)")),
+                "{what} must raise no stale marker; log={log:?}",
+            );
+        }
+        // The control: a genuine no-op still short-circuits, and says so.
+        let src = cosmetic_fixture(Some("🚀"), "1m");
+        let (commands, log) = reload_run(
+            &src,
+            &format!("# the operator reflowed a comment\n{src}\n"),
+            &running,
+            |_| {},
+        );
+        assert!(
+            log.iter()
+                .any(|l| l.contains("Config reloaded (no changes)")),
+            "a comment-only edit still takes the fast path; log={log:?}",
+        );
+        assert!(
+            !log.iter().any(|l| l.contains("display changed")),
+            "…and names nothing as repainted; log={log:?}",
+        );
+        assert!(commands.is_empty(), "commands={commands:?}");
+        // The other family: a top-level edit no service's effective definition reaches
+        // *is* applied — the config-of-record swaps — so it must not claim "no changes".
+        let (commands, log) = reload_run(
+            &src,
+            &format!("top {{ endpoint \"127.0.0.1:39999\" }}\n{src}"),
+            &running,
+            |_| {},
+        );
+        assert!(
+            log.iter()
+                .any(|l| l.contains("Config reloaded (no service changes)")),
+            "a top-level-only edit reached the applied arm, so it must not deny the edit; \
+             log={log:?}",
+        );
+        assert!(commands.is_empty(), "commands={commands:?}");
     }
 
     /// The `daemon.log` this run wrote, one entry per line (the stamp prefix included —

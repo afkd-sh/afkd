@@ -923,6 +923,17 @@ impl SocketHost {
             .collect()
     }
 
+    /// The seed registry's **cards**, in registry order — the same list [`registry_order`]
+    /// names, entries and all (test observability, read by the `headless` reload tests,
+    /// which assert a cosmetic-only reload's fresh `icon` lands on the snapshot a late
+    /// attach reads and not merely on the broadcast frame).
+    ///
+    /// [`registry_order`]: Self::registry_order
+    #[cfg(test)]
+    pub(crate) fn registry_cards(&self) -> Vec<ServiceState> {
+        lock(&self.shared).services.clone()
+    }
+
     /// The number of currently-attached clients (test observability).
     #[cfg(test)]
     fn client_count(&self) -> usize {
@@ -3519,6 +3530,10 @@ mod tests {
             // Likewise a stale boot-seed lane: a client attaching *after* the reload must read
             // the lane the edit moved `web` to, not the one it booted on.
             web.queue = "old::lane".into();
+            // And the boot-seed icon — the default a service that names none is seeded with.
+            // A recolour is the *only* thing a cosmetic-only reload changes, so a merge that
+            // dropped this field would leave a late attach reading the old glyph forever.
+            web.icon = "🔹".into();
         }
 
         let changed = ServiceState {
@@ -3531,7 +3546,7 @@ mod tests {
             confined: true,
             busy_ms: 0,
             group: "new".into(),
-            icon: String::new(),
+            icon: "🚀".into(),
             queue: "ops::heavy".into(),
             orphan: false,
             stale: false,
@@ -3589,6 +3604,11 @@ mod tests {
              the fresh block, not the stale boot seed"
         );
         assert!(web.confined, "the new sandbox flag merged in");
+        assert_eq!(
+            web.icon, "🚀",
+            "the new icon merged onto the durable entry — a late attach draws the glyph the \
+             reload repainted, not the boot seed's default"
+        );
         assert_eq!(
             web.queue, "ops::heavy",
             "the new queue lane merged onto the durable entry — a late attach names the lane \
