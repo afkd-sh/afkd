@@ -606,6 +606,115 @@ fn autostart_is_changed_but_never_stale() {
     assert!(stale.is_empty(), "`stale` is running-only");
 }
 
+// --- Axis 2 (process-global): `runs_dir` drifts EVERY service ---------------
+
+/// The process-global fixture: two services whose dependency closures are **disjoint** —
+/// `ops::api` reaches the agent and nothing else, `ops::sweeper` the sandbox and nothing
+/// else — so "every service drifted" is distinguishable from "the service that reaches the
+/// edited node", which is what every other Axis 2/3 row asserts.
+///
+/// The base is written through a `const`, the way an operator writes one (`runs_dir` is
+/// const-substituted at load, exactly like a `work_dir`), so the rows below edit a
+/// *substituted* value rather than a literal the loader hands straight through.
+const A2G: &str = r#"const ROOT "/srv/afkd"
+runs_dir "@{ROOT}/runs"
+sandbox strict { network none }
+agent coder { timeout 1m; worker claude { model opus } }
+service ops::api {
+  work_dir "/srv/api"
+  trigger interval { every "1m..3m" }
+  run { run_agent coder }
+}
+service ops::sweeper {
+  work_dir "/srv/sweeper"
+  trigger interval { every 45s }
+  run { in_sandbox strict { run_cmd "restic -r /srv/backups forget --keep-daily 7" } }
+}
+"#;
+
+const A2G_SERVICES: [&str; 2] = ["ops::api", "ops::sweeper"];
+
+/// Relocating the run base drifts **every** service, whatever it
+/// reaches — the base is not reached *from* anywhere, it is where every service's run tree
+/// is written on its next fire (ADR-0028 amendment).
+///
+/// Through [`drift`], so `stale == changed` is asserted for free: the base is read on every
+/// fire, not once at boot, so it takes the `persist_runs` shape and not `autostart`'s.
+/// [`drift_sets`] crosses it with both run states underneath.
+#[test]
+fn a_runs_dir_edit_drifts_every_service() {
+    let rows: &[(&str, String)] = &[
+        (
+            "a relocated base",
+            A2G.replace(r#"runs_dir "@{ROOT}/runs""#, r#"runs_dir "/mnt/nvme/runs""#),
+        ),
+        (
+            "a base that only moved a level down",
+            A2G.replace(
+                r#"runs_dir "@{ROOT}/runs""#,
+                r#"runs_dir "@{ROOT}/runs/live""#,
+            ),
+        ),
+        (
+            "the same const, resolving elsewhere",
+            A2G.replace(r#"const ROOT "/srv/afkd""#, r#"const ROOT "/srv/afkd2""#),
+        ),
+    ];
+    for (what, edited) in rows {
+        assert_eq!(
+            drift(A2G, edited),
+            names(&A2G_SERVICES),
+            "{what}: a `runs_dir` edit must drift every service, not only a reacher"
+        );
+    }
+}
+
+/// The two edges a plain value-compare gets wrong: the directive **appearing** (the daemon
+/// was on its default `<state dir>/runs` base and is now pinned) and **disappearing** (it
+/// falls back to that default). Both relocate every service's run tree, so both drift
+/// everything.
+#[test]
+fn adding_or_removing_the_runs_dir_directive_drifts_every_service() {
+    let without = A2G.replace("runs_dir \"@{ROOT}/runs\"\n", "");
+    assert_eq!(
+        drift(&without, A2G),
+        names(&A2G_SERVICES),
+        "`None → Some`: pinning the base relocates every service's run tree"
+    );
+    assert_eq!(
+        drift(A2G, &without),
+        names(&A2G_SERVICES),
+        "`Some → None`: dropping the directive falls back to the default base, equally"
+    );
+}
+
+/// Axis 1 for the new member: the process-global compares span-blind like the other four,
+/// so a directive that merely moved down a line is not drift. The guard against the false
+/// positive this whole matrix exists to prevent — and, since the field drifts *every*
+/// service, the one that would be loudest.
+#[test]
+fn a_runs_dir_directive_that_only_moved_drifts_nothing() {
+    assert_formatting_only(
+        A2G,
+        &A2G.replace(
+            "runs_dir \"@{ROOT}/runs\"",
+            "# the central run corpus, on the fast disk\nruns_dir  \"@{ROOT}/runs\" ;",
+        ),
+    );
+}
+
+/// A reload that touches neither the base nor the block behaves exactly as it did
+/// before the process-global joined the effective def — an ordinary service-body edit
+/// drifts its own service and no other, with a `runs_dir` directive present throughout.
+#[test]
+fn an_unrelated_edit_leaves_runs_dir_out_of_it() {
+    assert_eq!(
+        drift(A2G, &A2G.replace("--keep-daily 7", "--keep-daily 30")),
+        names(&["ops::sweeper"]),
+        "the process-global must not widen an ordinary edit's blast radius"
+    );
+}
+
 // --- Axes 3 + 4: reached dependencies drift, unreached ones do not ----------
 
 /// The Axis 3/4 fixture: two services with **disjoint** dependency closures. Every row
@@ -1150,6 +1259,11 @@ mod gen {
     /// once it is declared (`reject_relative_service_work_dir`).
     pub(crate) const WORK_DIRS: [&str; 3] = ["/w0", "/w1", "/w2"];
 
+    /// The top-level `runs_dir` a generated config declares — the one **process-global**
+    /// the mutation alphabet moves. Absolute, like [`WORK_DIRS`], and three, so a mutation
+    /// always has somewhere else to go.
+    pub(crate) const RUNS_DIRS: [&str; 3] = ["/r0", "/r1", "/r2"];
+
     /// An agent's `timeout`. Typed as a `Duration` by the loader, so these are three
     /// distinct *values*, not three spellings of one.
     pub(crate) const TIMEOUTS: [&str; 3] = ["1m", "2m", "3m"];
@@ -1337,6 +1451,10 @@ mod gen {
         pub agents: Vec<GenAgent>,
         pub workflows: Vec<Vec<GenStep>>,
         pub services: Vec<GenService>,
+        /// Index into [`RUNS_DIRS`]: the top-level `runs_dir` directive, the one
+        /// process-global slot. Not a definition group — there is exactly one of it — so
+        /// it is rendered ahead of the four rotatable groups and never permuted.
+        pub runs_dir: usize,
     }
 
     /// How a [`GenConfig`] is written out. Every axis is a *semantic no-op rewrite*: two
@@ -1479,6 +1597,7 @@ mod gen {
                 const_ref: None,
             });
         }
+        cfg.runs_dir %= RUNS_DIRS.len();
         let (nc, ns, na, nw) = (
             cfg.consts.len(),
             cfg.sandboxes.len(),
@@ -1884,6 +2003,16 @@ mod gen {
             })
             .collect();
 
+        // The process-global lead, ahead of the consts and untouched by `rotate`/
+        // `Interleaved`: there is one `runs_dir` slot, so moving it among the definition
+        // groups would model nothing. The axes that matter to it are the line-wise ones —
+        // `Comments`, `blank_lines`, `crlf`, `semicolons` — which still reach it here, and
+        // they are the whole risk of a field that must not compare by span. Under
+        // `Files::Split` it stays in the root file: `split_files` splits the *tail* off, so
+        // `defs[0]` never rides `p1.conf`/`p2.conf`, and no `include` coverage is claimed
+        // for the directive.
+        let runs_dir = Stmt::Leaf(format!("runs_dir \"{}\"", RUNS_DIRS[cfg.runs_dir]));
+
         // Consts lead, always, in index order — untouched by `rotate`/`Interleaved`.
         // A `const` must be declared before any body reference to it (ADR-0051's
         // declare-before-use rule), so const *position* is no longer a semantic no-op:
@@ -1905,7 +2034,10 @@ mod gen {
             Order::Source => groups.into_iter().flatten().collect(),
             Order::Interleaved => round_robin(groups),
         };
-        consts.into_iter().chain(rest).collect()
+        std::iter::once(runs_dir)
+            .chain(consts)
+            .chain(rest)
+            .collect()
     }
 
     fn model_stmt(cx: &Ctx, ag: &GenAgent) -> Stmt {
@@ -2210,17 +2342,18 @@ mod gen {
         pub(crate) const SKILL_ADDED: &str = "skill_added";
         pub(crate) const SKILL_REMOVED: &str = "skill_removed";
         pub(crate) const SKILL_REORDERED: &str = "skill_reordered";
+        pub(crate) const RUNS_DIR: &str = "runs_dir";
     }
 
     /// Every op, in [`Mutation::all_ops`] order.
     ///
     /// `OPS.len()` is the divisor for draws-per-op: `props::arb_mutation` draws **uniformly**
     /// over this table, so at the repo-wide `DEFAULT_PROPTEST_CASES` of 1024 each op is
-    /// expected **≈47 times** (`1024 / 22 = 46.5` — an expectation per run, not a guarantee).
-    /// Widening the alphabet at a fixed case count dilutes the sample by exactly that much;
-    /// the deep-fuzz CI job dials `PROPTEST_CASES` up without a source edit.
+    /// expected **≈44 times** (`1024 / 23`, integer division — an expectation per run, not a
+    /// guarantee). Widening the alphabet at a fixed case count dilutes the sample by exactly
+    /// that much; the deep-fuzz CI job dials `PROPTEST_CASES` up without a source edit.
     /// `props::draws_per_op_matches_the_configured_case_count` keeps that number honest.
-    pub(crate) const OPS: [&str; 22] = [
+    pub(crate) const OPS: [&str; 23] = [
         ops::SERVICE_BODY,
         ops::AGENT_SETTING,
         ops::WORKFLOW_BODY,
@@ -2243,6 +2376,7 @@ mod gen {
         ops::SKILL_ADDED,
         ops::SKILL_REMOVED,
         ops::SKILL_REORDERED,
+        ops::RUNS_DIR,
     ];
 
     /// One edit to exactly one node of the graph. Every op changes the *source*; all but
@@ -2292,6 +2426,13 @@ mod gen {
         /// semantic (ADR-0017 §3), so this drifts **nothing**, whatever reaches the agent.
         /// It is the randomized half of `super::drift_and_variant_name_agree_on_the_skills_axis`.
         SkillReordered(usize),
+
+        /// The **process-global** op: it relocates the top-level `runs_dir`, which no
+        /// service block reaches and every service's runs hang under, so its reaching set is
+        /// the whole config (ADR-0028 amendment). The one op carrying **no index**: there is
+        /// a single `runs_dir` slot, so there is no collection to address — it cycles that
+        /// slot through [`RUNS_DIRS`].
+        RunsDir,
     }
 
     impl Mutation {
@@ -2322,6 +2463,7 @@ mod gen {
                 Mutation::SkillAdded(_) => ops::SKILL_ADDED,
                 Mutation::SkillRemoved(_) => ops::SKILL_REMOVED,
                 Mutation::SkillReordered(_) => ops::SKILL_REORDERED,
+                Mutation::RunsDir => ops::RUNS_DIR,
             }
         }
 
@@ -2352,6 +2494,7 @@ mod gen {
                 Mutation::SkillAdded(i),
                 Mutation::SkillRemoved(i),
                 Mutation::SkillReordered(i),
+                Mutation::RunsDir,
             ]
         }
 
@@ -2386,6 +2529,10 @@ mod gen {
                 Mutation::WorkflowBody(i) => *i %= cfg.workflows.len(),
                 Mutation::SandboxPolicy(i) => *i %= cfg.sandboxes.len(),
                 Mutation::ConstValue(i) => *i %= cfg.consts.len(),
+                // The one op addressing no collection: `runs_dir` is a single
+                // process-global slot, so it carries no index and clamps to nothing. Written
+                // out rather than swept into a `_` arm the match deliberately lacks.
+                Mutation::RunsDir => {}
             }
         }
 
@@ -2487,6 +2634,9 @@ mod gen {
                 // two swapped are distinct: the *source* always changes. Its *meaning*
                 // never does, which is what makes this op the odd one out below.
                 Mutation::SkillReordered(i) => out.agents[i].skills.swap(0, 1),
+
+                // Three run bases, so the cycle always lands somewhere else.
+                Mutation::RunsDir => out.runs_dir = (cfg.runs_dir + 1) % RUNS_DIRS.len(),
             }
             out
         }
@@ -2536,6 +2686,10 @@ mod gen {
                 Mutation::WorkflowBody(i) => hits(&|r| r.workflows.contains(&i)),
                 Mutation::SandboxPolicy(i) => hits(&|r| r.sandboxes.contains(&i)),
                 Mutation::ConstValue(i) => hits(&|r| r.consts.contains(&i)),
+                // The one op whose reaching set is the whole config: the run base is not
+                // reached *from* anywhere, it is where every service's runs are written
+                // (ADR-0028 amendment), so relocating it changes what all of them do.
+                Mutation::RunsDir => hits(&|_| true),
             }
         }
 
@@ -2556,6 +2710,10 @@ mod gen {
                 // `persist_runs` governs every fire, not just boot: a running instance reads it
                 // each time, so a flip is stale exactly as it is changed.
                 Mutation::PersistRuns(_) => self.expect(cfg),
+                // The run base is read on every fire too — the `PersistRuns` shape, not the
+                // `Autostart` one — so every running service is stale, exactly as it is
+                // changed.
+                Mutation::RunsDir => self.expect(cfg),
                 Mutation::ServiceBody(_)
                 | Mutation::AgentSetting(_)
                 | Mutation::WorkflowBody(_)
@@ -2814,11 +2972,15 @@ mod surface {
     //! module doc). It is not redone here. This module asks the *next* question of the same
     //! field: granted it is semantic, can the property move it?
     //!
-    //! Two things sit outside the table. `const_value` names no model field at all: [`Config`]
-    //! has no `consts` — a const is substituted into its reference sites at load and then
-    //! vanishes — so nothing here gates it, and `every_covered_field_names_a_drawn_op_or_a_reason`
-    //! asserts it is the *only* such op. And `Config::runs_dir` is process-global, not
-    //! part of any service's effective def.
+    //! The table covers [`Config`]'s own top-level fields as well as each definition's:
+    //! `runs_dir` is process-global and reached from no service block, yet it is part of
+    //! every service's effective def (ADR-0028 amendment), so [`config`] destructures the
+    //! root type under the same rule.
+    //!
+    //! One thing sits outside the table. `const_value` names no model field at all:
+    //! [`Config`] has no `consts` — a const is substituted into its reference sites at load
+    //! and then vanishes — so nothing here gates it, and
+    //! `every_covered_field_names_a_drawn_op_or_a_reason` asserts it is the *only* such op.
     #![deny(unused_variables)]
 
     use afkd_config::{Agent, Config, EnvBinding, Sandbox, Service, Trigger, Workflow};
@@ -3043,12 +3205,62 @@ mod surface {
         ]
     }
 
-    /// Every field of every definition in `cfg`. An empty `env` contributes no
-    /// [`EnvBinding`] covers, so the fixture that walks this must declare one.
+    /// [`Config`]'s own top-level fields — the process-globals no per-definition walk
+    /// reaches, plus the four definition vectors the walk below does.
+    pub(crate) fn config(cfg: &Config) -> Vec<Cover> {
+        let Config {
+            workflows,
+            services,
+            agents,
+            sandboxes,
+            queues,
+            runs_dir,
+            bind,
+            top,
+            keymap,
+        } = cfg;
+        let walked = "a definition vector: walked element-wise by the per-kind covers below, \
+             each of which destructures its own type";
+        vec![
+            excused(workflows, walked),
+            excused(services, walked),
+            excused(agents, walked),
+            excused(sandboxes, walked),
+            excused(
+                queues,
+                "a bodyless declaration carrying no property (ADR-0072/0073): there is \
+                 nothing in a `queue NAME` to perturb, and the per-service *reference* to \
+                 one is the `Service::queue` row's already-excused axis",
+            ),
+            by(runs_dir, &[ops::RUNS_DIR]),
+            excused(
+                bind,
+                "the wiring layer's, not any service's: the socket host binds it once at \
+                 startup and rebinding a live listener under attached sessions is a \
+                 lifecycle change, so a `bind` edit earns a restart notice on reload rather \
+                 than drift (ADR-0028 amendment) — the deliberate asymmetry with the \
+                 `runs_dir` row above",
+            ),
+            excused(
+                top,
+                "the *client's* endpoint, not the daemon's: `afkd top` reads it at its own \
+                 startup (ADR-0060), so no reload of the daemon's config can make it drift a \
+                 service, exactly as the keymap below",
+            ),
+            excused(
+                keymap,
+                "the TUI's: a rebound key is semantic identity for the dashboard's key \
+                 dispatch and its legends, and nothing a supervised service reads",
+            ),
+        ]
+    }
+
+    /// Every field of `cfg` itself, and of every definition in it. An empty `env`
+    /// contributes no [`EnvBinding`] covers, so the fixture that walks this must declare one.
     pub(crate) fn of(cfg: &Config) -> Vec<Cover> {
-        cfg.services
-            .iter()
-            .flat_map(service)
+        config(cfg)
+            .into_iter()
+            .chain(cfg.services.iter().flat_map(service))
             .chain(cfg.agents.iter().flat_map(agent))
             .chain(cfg.sandboxes.iter().flat_map(sandbox))
             .chain(cfg.workflows.iter().flat_map(workflow))
@@ -3363,18 +3575,22 @@ mod props {
             prop::collection::vec(arb_agent(), 1..4),
             prop::collection::vec(arb_body(), 1..4),
             prop::collection::vec(arb_service(), 1..4),
+            0..gen::RUNS_DIRS.len(),
         )
-            .prop_map(|(consts, sandboxes, agents, workflows, services)| {
-                let mut cfg = GenConfig {
-                    consts,
-                    sandboxes,
-                    agents,
-                    workflows,
-                    services,
-                };
-                normalize(&mut cfg);
-                cfg
-            })
+            .prop_map(
+                |(consts, sandboxes, agents, workflows, services, runs_dir)| {
+                    let mut cfg = GenConfig {
+                        consts,
+                        sandboxes,
+                        agents,
+                        workflows,
+                        services,
+                        runs_dir,
+                    };
+                    normalize(&mut cfg);
+                    cfg
+                },
+            )
     }
 
     /// Load a rendered file set; `files[0]` is the root.
@@ -3472,12 +3688,12 @@ mod props {
         arb_style().prop_map(|st| Style { rotate: true, ..st })
     }
 
-    /// Drawn off [`Mutation::all_ops`] rather than a `prop_oneof!` of 22 arms: **uniform** by
+    /// Drawn off [`Mutation::all_ops`] rather than a `prop_oneof!` of 23 arms: **uniform** by
     /// construction rather than by a weighting nobody rechecks, and no arm can be forgotten.
     ///
-    /// Uniform gives `E[draws per op] = cases / OPS.len()` — **≈47 draws per op** at the
-    /// repo-wide `DEFAULT_PROPTEST_CASES` of 1024 (`1024 / 22 = 46.5`), an expectation each
-    /// run varies around, not a per-run count.
+    /// Uniform gives `E[draws per op] = cases / OPS.len()` — **≈44 draws per op** at the
+    /// repo-wide `DEFAULT_PROPTEST_CASES` of 1024 (`1024 / 23`, integer division), an
+    /// expectation each run varies around, not a per-run count.
     fn arb_mutation() -> impl Strategy<Value = Mutation> {
         (0..gen::OPS.len(), IDX).prop_map(|(op, i)| Mutation::all_ops(i).swap_remove(op))
     }
@@ -3488,8 +3704,8 @@ mod props {
     /// three deep, both `if` shapes are present (with and without an `else`), the two
     /// workflows call each other in a cycle, and every semantic field a [`Mutation`] can
     /// perturb is written out — a `fswatch` trigger beside an `interval` one, `autostart false`
-    /// beside the default, a two-binding `env` block, a skills list, and a non-default
-    /// `timeout`/`worker` kind.
+    /// beside the default, a two-binding `env` block, a skills list, a non-default
+    /// `timeout`/`worker` kind, and the top-level `runs_dir` directive.
     ///
     /// It also pins the three const-reference **sites**, one each, so no value of
     /// [`ConstForm`] renders identically to another: an agent's `model` (the one site a bare
@@ -3593,6 +3809,10 @@ mod props {
                     ],
                 },
             ],
+            // Not `RUNS_DIRS[0]`: the process-global is written out at a non-default index,
+            // like the `work_dir`/`timeout` choices above, so the style tests render a value
+            // someone chose.
+            runs_dir: 1,
         };
         normalize(&mut cfg);
         cfg
@@ -4146,9 +4366,9 @@ mod props {
     /// strategy never draws, and an op drawn without being listed.
     ///
     /// Then the *distribution*, because set equality alone would pass on an op drawn once in
-    /// 1024. The ≈47 written on `gen::OPS` and `arb_mutation` is only the truth if the draw is
+    /// 1024. The ≈44 written on `gen::OPS` and `arb_mutation` is only the truth if the draw is
     /// uniform, so no op may fall below half the expected count or rise above double it. The
-    /// band is wide on purpose: the exact counts (31…60 today) belong to
+    /// band is wide on purpose: the exact counts (36…54 today) belong to
     /// `TestRunner::deterministic`'s seed, while "no op is starved or hogged" is the property
     /// that backs the number. Widening `OPS` re-centres the band *and* shifts those counts —
     /// they are measured, never extrapolated from the new divisor.
@@ -4174,7 +4394,7 @@ mod props {
     }
 
     /// **Acceptance: the draws-per-op number is the truth.** `gen::OPS` and `Mutation::all_ops`
-    /// must agree (`arb_mutation` indexes one by the other), and the ≈47 written on both
+    /// must agree (`arb_mutation` indexes one by the other), and the ≈44 written on both
     /// `gen::OPS` and `arb_mutation` must be what the configured case count actually yields.
     ///
     /// `proptest_config()` is read rather than the constant, so a module-local `cases:` bump
@@ -4188,8 +4408,8 @@ mod props {
             gen::OPS,
             "`all_ops` must list every op, in `OPS` order"
         );
-        assert_eq!(gen::OPS.len(), 22);
-        assert_eq!(proptest_config().cases as usize / gen::OPS.len(), 46);
+        assert_eq!(gen::OPS.len(), 23);
+        assert_eq!(proptest_config().cases as usize / gen::OPS.len(), 44);
     }
 
     /// **Acceptance: no op silently no-ops.** `Mutation::apply`'s contract is that *every* arm

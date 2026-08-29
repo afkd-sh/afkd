@@ -34,7 +34,7 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
 
-use afkd_config::{Config, ConfigError, Service};
+use afkd_config::{Config, ConfigError, Service, StripSpans};
 use afkd_engine::active_runs::ActiveRuns;
 use afkd_engine::control::{control_channel, ControlSender, ServiceControl};
 use afkd_engine::interrupt::{Interrupt, SignalSource};
@@ -590,6 +590,15 @@ fn headless_reload(
             let running = reporter.running_snapshot();
             let result = reconcile(cor, &new, &running, &BuiltinSchema);
 
+            // The one process-global a reload cannot apply: the socket host bound its
+            // endpoint at startup and owns the accept loop plus every attached session, so
+            // re-binding it under live clients is a lifecycle change, not a field update
+            // (ADR-0028 amendment). Say so rather than change nothing silently — before the
+            // per-service details, because it is about the daemon, not about a service.
+            if bind_drifted(&cor.config, &new) {
+                log_detail(BIND_RESTART_NOTICE);
+            }
+
             // Added: insert the new service and park it — the `Insert` alone is the add,
             // never a `Start`. A hot reload is not boot: `autostart` is initial-state-only
             // (ADR-0043), read once by `arm_all`, and the `added` verdict's own doc states
@@ -744,6 +753,27 @@ fn headless_reload(
             }
         }
     }
+}
+
+/// The reload detail line a drifted `bind { … }` block earns: the honest minimum for the
+/// one process-global a reload cannot apply. Named once so the daemon log, the operator's
+/// stderr and the tests all read the same sentence.
+const BIND_RESTART_NOTICE: &str = "`bind` endpoint changed; the daemon keeps the endpoint \
+                                   it bound at startup (restart afkd to apply)";
+
+/// Whether the `bind { … }` block drifted between two configs, **span-blind** — a block
+/// that only moved down a line is not a change, exactly as an [`EffectiveDef`] compares.
+///
+/// The whole block, not its keys: `BindSetting.settings` is a vendor-blind
+/// [`SettingsTree`](afkd_config::SettingsTree) the core interprets no key of (ADR-0060),
+/// so reading `listen`/`password` here would duplicate `host::parse_tcp_endpoint`'s schema
+/// in a second place for a strictly narrower notice. A changed `listen`, a changed,
+/// removed or `none`-flipped `password`, and the block appearing or disappearing all read
+/// the same — which is what the reload has to say something about.
+///
+/// [`EffectiveDef`]: crate::reconcile::EffectiveDef
+fn bind_drifted(old: &Config, new: &Config) -> bool {
+    old.bind.clone().stripped() != new.bind.clone().stripped()
 }
 
 /// Render the one-line reload verdict summary that lands in the daemon log and the
@@ -3168,6 +3198,90 @@ mod tests {
         assert_eq!(seed.icon, "🛠️");
         assert_eq!(seed.group, "lun::vendor");
         assert_eq!(seed.trigger_label, "Every 1m..3m");
+    }
+
+    /// A `bind { … }` block with `settings` spliced in, beside the drift fixture's two
+    /// services — so every reload below reaches the applied arm through a *real* config,
+    /// with the block sitting where an operator writes it: at the top of the file.
+    fn bind_fixture(block: &str, init: &str) -> String {
+        format!("{block}\n{}", drift_fixture(false, init))
+    }
+
+    const BIND_A: &str = "bind {\n  listen \"127.0.0.1:8788\"\n  password \"a\"\n}";
+
+    /// An edit inside the `bind` block is noticed and reported. Every shape
+    /// the block can drift by — the password rotated, the listen address moved, the
+    /// password opted out with the bare `none`, the block appearing, the block
+    /// disappearing — reads the same to the reload, because `BindSetting.settings` is
+    /// opaque to config-core (ADR-0060) and the whole block is what a restart would
+    /// re-bind.
+    ///
+    /// Nothing binds a port here: the reload path never calls `parse_tcp_endpoint`, which
+    /// is the very gap this line exists to announce.
+    #[test]
+    fn a_bind_change_says_it_needs_a_daemon_restart() {
+        let rows: [(&str, &str, &str); 5] = [
+            (
+                "the password changed",
+                BIND_A,
+                "bind {\n  listen \"127.0.0.1:8788\"\n  password \"b\"\n}",
+            ),
+            (
+                "the listen address changed",
+                BIND_A,
+                "bind {\n  listen \"0.0.0.0:9999\"\n  password \"a\"\n}",
+            ),
+            (
+                "the password opted out",
+                BIND_A,
+                "bind {\n  listen \"127.0.0.1:8788\"\n  password none\n}",
+            ),
+            ("the block appeared", "", BIND_A),
+            ("the block disappeared", BIND_A, ""),
+        ];
+        for (what, old, new) in rows {
+            let (_, log) = reload_run(
+                &bind_fixture(old, OLD_INIT),
+                &bind_fixture(new, OLD_INIT),
+                &["infra::keeper"],
+                |_| {},
+            );
+            assert!(
+                log.iter().any(|l| l.contains(BIND_RESTART_NOTICE)),
+                "{what}: the operator must be told the endpoint needs a restart; log={log:?}"
+            );
+        }
+    }
+
+    /// A reload that leaves the block alone writes no `bind` line —
+    /// present and identical, absent from both, and (the span case) merely moved down a
+    /// line. Each rides a genuine service edit, so the reload lands on the applied arm
+    /// rather than passing vacuously on the `behaves_the_same` fast path.
+    #[test]
+    fn a_reload_that_leaves_bind_alone_logs_no_bind_line() {
+        let moved = format!("# the dashboard endpoint\n{BIND_A} ;");
+        let rows: [(&str, &str, &str); 3] = [
+            ("present and identical", BIND_A, BIND_A),
+            ("absent from both", "", ""),
+            ("only moved down a line", BIND_A, &moved),
+        ];
+        for (what, old, new) in rows {
+            let (commands, log) = reload_run(
+                &bind_fixture(old, OLD_INIT),
+                &bind_fixture(new, NEW_INIT),
+                &["infra::keeper"],
+                |_| {},
+            );
+            assert_eq!(
+                commands,
+                vec!["Restage:infra::mongo".to_string()],
+                "{what}: the service edit must still land, or the row proves nothing",
+            );
+            assert!(
+                !log.iter().any(|l| l.contains("`bind`")),
+                "{what}: an untouched `bind` block must say nothing; log={log:?}"
+            );
+        }
     }
 
     #[test]

@@ -1004,6 +1004,266 @@ fn a_fire_on_a_staged_running_service_runs_its_live_recipe() {
     );
 }
 
+/// Send one control command to the daemon rooted at `dir` over a freshly attached session:
+/// hello, block on the welcome, then the command. The two `runs_dir` tests below need the
+/// operator gestures a reload deliberately does **not** make for them — a parked service's
+/// `start`, a staged one's `restart` — and those travel this seam.
+fn send_control(dir: &std::path::Path, command: &str) {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixStream;
+
+    let socket = socket_path(dir);
+    assert!(
+        wait_for(&socket, Duration::from_secs(10)),
+        "the daemon binds the control socket"
+    );
+    let stream = UnixStream::connect(&socket).expect("attach to the control socket");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let mut writer = stream.try_clone().unwrap();
+    let mut reader = BufReader::new(stream);
+    writer
+        .write_all(b"{\"afkd\":\"hello\",\"proto\":1}\n")
+        .unwrap();
+    writer.flush().unwrap();
+    let mut welcome = String::new();
+    reader.read_line(&mut welcome).unwrap();
+    assert!(
+        welcome.contains(r#""afkd":"welcome""#),
+        "welcomed: {welcome}"
+    );
+    writer.write_all(command.as_bytes()).unwrap();
+    writer.write_all(b"\n").unwrap();
+    writer.flush().unwrap();
+}
+
+/// The run dirs a service has minted under `service_root` (`<runs_dir>/<service>`), and
+/// whether any of them holds a `run.log` — the "a run landed here" probe
+/// `e2e_run::runs_dir_relocates_the_whole_run_tree_out_of_work_dir` uses, counted as well
+/// as tested so a *rising* count can stand in for "it kept running where it was".
+fn run_dirs(service_root: &std::path::Path) -> usize {
+    std::fs::read_dir(service_root)
+        .map(|entries| entries.filter_map(Result::ok).count())
+        .unwrap_or(0)
+}
+
+fn has_run_log(service_root: &std::path::Path) -> bool {
+    std::fs::read_dir(service_root)
+        .map(|entries| {
+            entries
+                .filter_map(Result::ok)
+                .any(|e| e.path().join("run.log").is_file())
+        })
+        .unwrap_or(false)
+}
+
+/// Wait until a `run.log` has landed under `service_root`, returning whether it did inside
+/// the budget.
+fn wait_for_run_log(service_root: &std::path::Path, budget: Duration) -> bool {
+    let deadline = std::time::Instant::now() + budget;
+    loop {
+        if has_run_log(service_root) {
+            return true;
+        }
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// The `runs_dir` relocation fixture: the process-global base, a **running** counting
+/// service `a`, and a **parked** one `b` (`autostart false`). Both fire every 100ms, so
+/// each mints a run dir per fire under `<base>/<name>/` and the tree is observable within
+/// a bounded poll.
+fn runs_dir_fixture(base: &std::path::Path) -> String {
+    let running = counting_service("a", "a.fires");
+    format!(
+        r#"runs_dir "{}"
+           {running}
+           service b {{
+             autostart false
+             trigger interval {{ every 100ms }}
+             run {{ run_cmd "echo fired >> b.fires" }}
+           }}"#,
+        base.display()
+    )
+}
+
+#[test]
+fn a_runs_dir_edit_relocates_a_stopped_services_next_run() {
+    // A `runs_dir` edit is drift for a service that reaches
+    // nothing the edit touched, so the reload stages the new base onto the **parked** `b`
+    // and its next `start` writes under it — with no gesture beyond the start a parked
+    // service always needed. Before this change `runs_dir` was in no service's effective def,
+    // so the reload named nobody and `b` kept its boot-time base until a daemon restart.
+    let central = tempfile::TempDir::new().expect("central runs root");
+    let (runs_a, runs_b) = (central.path().join("runs-a"), central.path().join("runs-b"));
+    let dir = dir_with_config(&runs_dir_fixture(&runs_a));
+    let child = spawn_headless(dir.path(), &[]);
+
+    // The barrier: `a` has fired, so the supervisor is up and the *old* base is real.
+    assert!(
+        wait_for(&dir.path().join("a.fires"), Duration::from_secs(10)),
+        "the running service must fire before the reload"
+    );
+    assert!(
+        wait_for_run_log(&runs_a.join("a"), Duration::from_secs(10)),
+        "the pre-reload run tree lands under the configured base"
+    );
+
+    write_sibling(dir.path(), "afkd.conf", &runs_dir_fixture(&runs_b));
+    signal_child(&child, libc::SIGHUP);
+    let applied = wait_for_daemon_log(
+        dir.path(),
+        "Service `b` config changed; applied (takes effect on next start)",
+        1,
+    );
+
+    send_control(
+        dir.path(),
+        "{\"type\":\"command\",\"command\":\"start\",\"service\":\"b\"}",
+    );
+    let relocated = wait_for_run_log(&runs_b.join("b"), Duration::from_secs(10));
+    let stayed_put = runs_a.join("b").exists();
+
+    signal_child(&child, libc::SIGINT);
+    let out = wait_or_kill(child, Duration::from_secs(10));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        applied,
+        "a `runs_dir` edit must mark the parked service changed; stderr=\n{stderr}"
+    );
+    assert!(
+        relocated,
+        "the parked service's next run must land under the NEW base; stderr=\n{stderr}"
+    );
+    assert!(
+        !stayed_put,
+        "…and nothing of it under the old one; stderr=\n{stderr}"
+    );
+}
+
+#[test]
+fn a_runs_dir_edit_marks_a_running_service_stale_until_it_restarts() {
+    // A running service is **staged**, never bounced (ADR-0028) — so it
+    // keeps writing its run tree under the base it armed with, and adopts the new one on
+    // the operator's restart. The counting service's marker lives in its *work dir*, so a
+    // rising fire count alone would prove only that `a` still fires; the claim is about
+    // where its run tree lands, so the run dirs under each base are what is counted.
+    let central = tempfile::TempDir::new().expect("central runs root");
+    let (runs_a, runs_b) = (central.path().join("runs-a"), central.path().join("runs-b"));
+    let dir = dir_with_config(&runs_dir_fixture(&runs_a));
+    let child = spawn_headless(dir.path(), &[]);
+
+    let fires = dir.path().join("a.fires");
+    assert!(
+        wait_for(&fires, Duration::from_secs(10)),
+        "the running service must fire before the reload"
+    );
+
+    write_sibling(dir.path(), "afkd.conf", &runs_dir_fixture(&runs_b));
+    signal_child(&child, libc::SIGHUP);
+    let staged = wait_for_daemon_log(
+        dir.path(),
+        "Service `a` config changed; staged (restart to adopt)",
+        1,
+    );
+
+    // Let several more fires land — the daemon-driven barrier this file uses instead of a
+    // sleep — then read where they went. It sequences the observation; the claim below is
+    // the run-dir count, not the fire count.
+    let at_reload = run_dirs(&runs_a.join("a"));
+    let kept_firing = wait_for_further_fires(&fires, fire_count(&fires), 3);
+    let while_staged = run_dirs(&runs_a.join("a"));
+    let jumped_early = runs_b.join("a").exists();
+
+    send_control(
+        dir.path(),
+        "{\"type\":\"command\",\"command\":\"restart\",\"service\":\"a\"}",
+    );
+    let adopted = wait_for_run_log(&runs_b.join("a"), Duration::from_secs(10));
+
+    signal_child(&child, libc::SIGINT);
+    let out = wait_or_kill(child, Duration::from_secs(10));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        staged,
+        "a `runs_dir` edit must mark the running service stale; stderr=\n{stderr}"
+    );
+    assert!(
+        kept_firing,
+        "the staged service keeps firing; stderr=\n{stderr}"
+    );
+    assert!(
+        while_staged > at_reload,
+        "a staged service keeps writing under the base it armed with: {at_reload} → \
+         {while_staged} run dirs; stderr=\n{stderr}"
+    );
+    assert!(
+        !jumped_early,
+        "…and nothing under the new base until it restarts; stderr=\n{stderr}"
+    );
+    assert!(
+        adopted,
+        "the restart must adopt the new base; stderr=\n{stderr}"
+    );
+}
+
+#[test]
+fn a_bind_change_tells_the_operator_on_stderr_and_in_the_daemon_log() {
+    // The daemon binds its `bind { … }` endpoint once
+    // at startup, so a reloaded block is inert — but it must not be *silent*. One
+    // `log_detail` call writes the operator's stderr line and the daemon-log entry, and
+    // this pins that they stay one call: the same sentence has to be in both.
+    let port = free_loopback_port();
+    let endpoint = |password: &str| {
+        format!(
+            "bind {{\n  listen \"127.0.0.1:{port}\"\n  password \"{password}\"\n}}\n{}",
+            guarded_service("a")
+        )
+    };
+
+    let dir = dir_with_config(&endpoint("s3cret"));
+    let child = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&dir.path().join("a.marker"), Duration::from_secs(10)),
+        "the daemon must be up before the reload"
+    );
+
+    write_sibling(dir.path(), "afkd.conf", &endpoint("rotated"));
+    signal_child(&child, libc::SIGHUP);
+    let logged = wait_for_daemon_log(dir.path(), BIND_RESTART_NOTICE, 1);
+
+    signal_child(&child, libc::SIGINT);
+    let out = wait_or_kill(child, Duration::from_secs(10));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        logged,
+        "a `bind` change must be recorded in the daemon log; stderr=\n{stderr}"
+    );
+    assert!(
+        stderr.contains(&format!("afkd: reload: {BIND_RESTART_NOTICE}")),
+        "…and narrated to the operator on stderr, from the same call; stderr=\n{stderr}"
+    );
+}
+
+/// A free loopback port: bind `127.0.0.1:0`, read the port the kernel assigned, and release
+/// it so the daemon's own `bind { listen … }` can take it — `e2e_top`'s trick, for a config
+/// file that must name a known-free port.
+fn free_loopback_port() -> u16 {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind an ephemeral port");
+    let port = listener.local_addr().expect("local_addr").port();
+    drop(listener);
+    port
+}
+
+/// The reload detail line a drifted `bind { … }` block earns, as `headless_reload` spells
+/// it — the daemon has bound its endpoint and only a restart re-binds it.
+const BIND_RESTART_NOTICE: &str = "`bind` endpoint changed; the daemon keeps the endpoint \
+                                   it bound at startup (restart afkd to apply)";
+
 #[test]
 fn a_run_agent_streams_its_output_to_run_log_not_the_daemon_console() {
     // ADR-0059 (firehose split): under a daemon — stdout is a journald pipe, not a

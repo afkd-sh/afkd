@@ -81,6 +81,11 @@ bare or quoted and honours `@{HOME}` expansion like a `work_dir`; when omitted i
 defaults to the state directory's `runs/`. Declaring it more than once — in one file or
 across an `include` — is a hard error.
 
+Relocating it and reloading drifts **every** service, since it decides where each one's
+next run is written: a stopped service writes its next run under the new base with no
+gesture beyond the start it always needed, and a running one is marked stale and adopts
+the new base when you restart it.
+
 ---
 
 ## Including other files
@@ -2125,6 +2130,10 @@ disabled rather than open. The single way out is the bare word `password none`,
 which binds deliberately unauthenticated — a quoted `password "none"` is a literal
 four-letter password, so an interpolation can never open an endpoint by accident.
 A local `afkd top` attaches over the per-home socket and needs neither block.
+
+The daemon binds its endpoint **once, at startup**. A reload notices a changed `bind`
+block and says so — a line on the operator's stderr and in the daemon log — but only
+restarting afkd binds the new address or password.
 
 ---
 

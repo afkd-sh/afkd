@@ -6,8 +6,9 @@
 //! `orphaned`, `dropped`, `adopted` — and answers the two drift questions (`changed`,
 //! and its running-and-observable subset `stale`). [`effective_def`] computes the
 //! per-service definition those answers compare: the service block plus every shared
-//! definition it reaches, span-stripped, so drift means *semantic* drift and a reflowed
-//! comment costs no restart. [`ConfigOfRecord`] and its [`OrphanStash`] are the
+//! definition it reaches, **plus the process-global `runs_dir`** a run reads on every
+//! fire (ADR-0028 amendment), span-stripped, so drift means *semantic* drift and a
+//! reflowed comment costs no restart. [`ConfigOfRecord`] and its [`OrphanStash`] are the
 //! last-good baseline the reload path holds in between.
 //!
 //! The rest of the crate reaches this concern through a small `pub(crate)` seam:
@@ -25,7 +26,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use afkd_config::{
-    Agent, Config, Guard, Sandbox, Service, SettingsSchema, Step, StripSpans, Workflow,
+    Agent, Config, Guard, RunsDirSetting, Sandbox, Service, SettingsSchema, Step, StripSpans,
+    Workflow,
 };
 
 /// The app-held **config-of-record** (ADR-0028): the last-good [`Config`] plus the
@@ -99,9 +101,11 @@ impl OrphanStash {
 
 /// A service's **effective definition** (ADR-0028): the cloned service block plus the
 /// cloned definitions of every shared resource it reaches — the referenced agents,
-/// sandboxes, and reachable workflows. Two effective defs compare structurally (every
-/// config type is `Clone + Eq`), so a reload that edits a service **or any shared
-/// definition it depends on** is detectable as drift, marking a running service stale.
+/// sandboxes, and reachable workflows — **and** the process-global `runs_dir` every one
+/// of its runs is written under (ADR-0028 amendment). Two effective defs compare
+/// structurally (every config type is `Clone + Eq`), so a reload that edits a service,
+/// **any shared definition it depends on, or the run base** is detectable as drift,
+/// marking a running service stale.
 ///
 /// Usually computed twice from two configs and compared on the spot. It is also the value
 /// [`ConfigOfRecord::orphan_defs`] stashes when a service leaves the config while its
@@ -135,6 +139,14 @@ pub(crate) struct EffectiveDef {
     /// The referenced sandbox definitions, sorted by name, so an edit to a shared
     /// sandbox policy drifts every referencing service.
     sandboxes: Vec<Sandbox>,
+    /// The **process-global** run base (`Config::runs_dir`) — the one member no service
+    /// block reaches. It is here because it decides where every one of this service's runs
+    /// is written on its *next fire*, so relocating it changes what the service does, which
+    /// is the definition of drift (ADR-0028 amendment). Consequently a `runs_dir` edit
+    /// drifts **every** service, and — being read per fire rather than once at boot — it
+    /// survives the [`autostart_blind`](EffectiveDef::autostart_blind) projection, so a
+    /// running service is `stale` as well as `changed`.
+    runs_dir: Option<RunsDirSetting>,
 }
 
 impl EffectiveDef {
@@ -165,7 +177,9 @@ pub(crate) struct ReachableRefs {
 /// Compute a service's [`EffectiveDef`] (ADR-0028): walk its `init`/`on_trigger`/
 /// `cleanup` (descending into nested bodies and `run_workflow` targets once) for the
 /// shared resources it references, then snapshot those definitions resolved against
-/// `config`, span-stripped. Pure — no I/O, no host read.
+/// `config`, span-stripped — plus `config`'s process-global `runs_dir`, which no walk
+/// reaches and every service depends on (ADR-0028 amendment). Pure — no I/O, no host
+/// read.
 pub(crate) fn effective_def(config: &Config, service: &Service) -> EffectiveDef {
     let mut refs = ReachableRefs::default();
     let mut seen_workflows: Vec<&str> = Vec::new();
@@ -187,6 +201,10 @@ pub(crate) fn effective_def(config: &Config, service: &Service) -> EffectiveDef 
         workflows: resolve_sorted(&refs.workflows, &config.workflows, |w| &w.name).stripped(),
         agents: resolve_sorted(&refs.agents, &config.agents, |a| &a.name).stripped(),
         sandboxes: resolve_sorted(&refs.sandboxes, &config.sandboxes, |s| &s.name).stripped(),
+        // Stripped like the other four: `reconcile` hands us a canonical config, but the
+        // call sites that do not (the host's stop-edge fixture, this module's tests) must
+        // not get the one member that compares by source line.
+        runs_dir: config.runs_dir.clone().stripped(),
     }
 }
 
