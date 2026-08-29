@@ -644,6 +644,8 @@ const NON_KEY_TOKENS: &[&str] = &[
     "rmdir",
     "bwrap",
     "exec",
+    "setsid", // the escape a sandbox's pid namespace closes, named in both manuals
+    "ps",     // ditto — "sees only its own processes in `ps`/`/proc`"
     // Deliberately-named **non**-keys: written in code voice precisely to say they
     // do not exist. `docs/configuration.md` uses the same device for `recursive`.
     "recursive",     // `watch` has no such key — depth is the `glob`'s job

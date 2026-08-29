@@ -87,8 +87,17 @@ fn the_always_present_prefix_leads_every_argv() {
         "the sandbox ties its lifetime to the parent"
     );
     assert!(
+        argv.windows(2)
+            .any(|w| w == ["--die-with-parent", "--unshare-pid"]),
+        "the pid namespace is unshared right after the lifetime flag: it is what \
+         makes the whole confined tree die with the step (--die-with-parent is one \
+         PDEATHSIG, which a fork does not inherit) and what makes the /proc below a \
+         private procfs rather than the host's; argv={argv:?}"
+    );
+    assert!(
         has_flag_arg(&argv, "--proc", "/proc") && has_flag_arg(&argv, "--dev", "/dev"),
-        "a private /proc + /dev are always mounted; argv={argv:?}"
+        "/proc + /dev are always mounted — /dev synthesized by bwrap, /proc private \
+         by virtue of the unshared pid namespace; argv={argv:?}"
     );
     assert_eq!(
         argv.last().map(String::as_str),

@@ -1499,6 +1499,11 @@ group, so that pid *is* the group id; `exec` replaces the shell in place, keepin
 it. `kill -- -<pgid>` — a negative pid — reaps the whole group. A detached step
 narrates that it launched, never that it finished.
 
+This is an **unsandboxed** pattern: under a sandbox (§8) each step gets its own pid
+namespace, so the recorded pid is namespace-local and means nothing to the `cleanup`
+step that reads it back — but the teardown is not needed there, since a sandboxed
+detached child dies with its own step's sandbox.
+
 ---
 
 ## 8. Sandboxing
@@ -1514,6 +1519,11 @@ A `sandbox` names an OS confinement policy; on Linux the backend is Bubblewrap
   ceiling. An inner scope can never widen an outer one.
 - A service's `sandbox` carries down through `run_workflow` into `run_agent`, so an
   agent called from a confined service is confined.
+- A sandbox confines **processes**, not just a filesystem: every confined step runs in
+  its own pid namespace, so its whole process tree is torn down when the step ends
+  (nothing it backgrounds, daemonizes or `setsid`s survives) and it sees only its own
+  processes in `ps`/`/proc`. Pids and process groups inside a sandbox are therefore
+  **namespace-local** — a pid recorded in one step means nothing in another (§7).
 
 **The trap:** a sandboxed command runs with the service's `work_dir` as its working
 directory, and the backend binds only **absolute** paths. A service that omits

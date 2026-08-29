@@ -168,8 +168,11 @@ fn a_purely_tightening_nest_prints_no_widening_warning() {
 /// Skip-or-run gate: `bwrap` present AND unprivileged user namespaces usable here
 /// (a nested sandbox may deny `--unshare-net`/userns). Mirrors
 /// `live_bwrap_confinement::can_run_live` — skips loudly rather than silently
-/// passing or failing when the host cannot confine. The bind set mirrors the real
-/// launch plan (the backend reconstructs the host's usrmerge symlinks over `/usr`).
+/// passing or failing when the host cannot confine. The bind set **and the namespace
+/// flags** mirror the real launch plan (the backend reconstructs the host's usrmerge
+/// symlinks over `/usr`, and always unshares the pid namespace): a gate that probed
+/// less than the real spawn needs would let a host that denies `CLONE_NEWPID` past
+/// it, turning a legitimate skip into a red.
 fn can_confine() -> bool {
     let ok = std::process::Command::new("bwrap")
         .args([
@@ -190,6 +193,7 @@ fn can_confine() -> bool {
             "--proc",
             "/proc",
             "--unshare-net",
+            "--unshare-pid",
             "--unshare-user",
             "/usr/bin/true",
         ])

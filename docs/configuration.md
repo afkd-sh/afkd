@@ -1438,6 +1438,12 @@ signals the whole group, so it reaps `vite` and any children it spawned. (A `&`
 background job would not work: with job control off, `$!` is a child pid, not the
 group id.)
 
+This is an **unsandboxed** pattern. Under a [sandbox](#sandboxes) each step gets its own
+pid namespace, so the recorded pid is namespace-local and means nothing to the `cleanup`
+step that reads it back (nor would a `pkill -f` from a later step reach it) — but the
+teardown is not needed there anyway: a sandboxed detached child dies with its own step's
+sandbox.
+
 ---
 
 ## Agents and workers
@@ -1600,6 +1606,16 @@ confined step open, say, a GPU node instead of finding an unopenable file. The s
 path under `read_only` is bound as a plain file, with no device access. Every sandbox
 already gets `bwrap`'s own synthesized minimal `/dev`; no **host** device node beyond
 that set is reachable unless the policy names it, by path.
+
+**A sandbox confines processes, not just a filesystem.** Every confined step runs in its
+own **pid namespace**, so two things hold. First, when the step ends — normally, faulting,
+on its deadline, or on a forced quit — the step's *whole* process tree is torn down:
+nothing it backgrounded, daemonized or `setsid`'d survives it. Second, while it runs it
+sees only **its own** processes: `ps` and `/proc` list the sandbox's handful, never the
+host's. The consequence to plan for is that pids and process groups inside a sandbox are
+**namespace-local**, and every spawn gets a fresh namespace — so a pid recorded in one
+step means nothing in another (see the [`detached` teardown
+idiom](#run_cmd-cmd--detached-true-), which is therefore an *unsandboxed* pattern).
 
 Paths must be **absolute** — relative paths are rejected. Policies compose by a
 **meet** algebra: nesting or attaching more only ever tightens the ceiling, never

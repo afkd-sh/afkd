@@ -96,6 +96,7 @@ impl Confiner for BwrapConfiner {
     /// | composed input | `bwrap` argv |
     /// |---|---|
     /// | always | `bwrap --die-with-parent` |
+    /// | always | `--unshare-pid` |
     /// | always | `--proc /proc --dev /dev` |
     /// | `network None` / `Loopback` | `--unshare-net` |
     /// | `network Host` | *(nothing — net not unshared)* |
@@ -120,16 +121,41 @@ impl Confiner for BwrapConfiner {
     /// `bwrap`'s own options so the chokepoint's appended `program ++ args` is never
     /// mis-parsed.
     ///
+    /// ## Why the pid namespace is always unshared (ADR-0011 §4.4 amendment)
+    ///
+    /// `--unshare-pid` is **mechanism, not policy**: no DSL key, no axis, no
+    /// `ResolvedPolicy` field, no opt-out — exactly like `--die-with-parent` and the
+    /// mandatory `/proc`+`/dev`. It buys two things `--die-with-parent` alone cannot:
+    ///
+    /// - **The whole tree dies with the step.** `--die-with-parent` is a single
+    ///   `prctl(PR_SET_PDEATHSIG, SIGKILL)` on the process `bwrap` is about to exec,
+    ///   and PDEATHSIG is **not** inherited across a fork — so on its own it reaches
+    ///   bwrap's own child and nothing below it, and a backgrounded/`setsid`'d
+    ///   grandchild simply reparents to the nearest subreaper and outlives the run.
+    ///   With the pid namespace, bwrap forks inside it: the parent becomes **pid 1**
+    ///   (it takes the PDEATHSIG against the outer monitor) and the command runs as
+    ///   pid 2. When the command exits the monitor exits, pid 1 is SIGKILLed, and the
+    ///   kernel then kills **every** remaining process in the namespace.
+    /// - **A genuinely private `/proc`.** bubblewrap's `--proc` mount branches on the
+    ///   pid namespace: while it is shared it **bind-mounts the host's procfs**, so a
+    ///   confined step could enumerate, inspect and (as the same uid) signal every
+    ///   process on the box. It is the unshared pid namespace that makes the mount a
+    ///   fresh, private `proc` listing only the sandbox's own processes.
+    ///
+    /// The cost is that pids inside a sandbox are **namespace-local** and every spawn
+    /// gets its own namespace, so a pid recorded in one step means nothing in another.
+    ///
     /// ## Why `/proc` and `/dev` are always provided (ADR-0011 §4.2)
     ///
-    /// `--proc /proc` mounts a fresh `proc` and `--dev /dev` a minimal `devtmpfs`
-    /// (just `/dev/null`, `/dev/zero`, `/dev/random`, the tty, …) inside the
-    /// sandbox. These are **not** policy-declared and are **not** host bind-mounts
-    /// — `bwrap` synthesizes private, minimal instances — so they do not weaken
-    /// deny-by-default (the child sees its *own* `/proc`, not the host's
-    /// processes). They are nonetheless mandatory for a **usable** sandbox: without
-    /// `/dev/null` even stdio redirection (`> /dev/null`, and the chokepoint's own
-    /// `Stdio::null()` on stdin) fails with "No such file or directory", and most
+    /// `--proc /proc` mounts a `proc` and `--dev /dev` a minimal `devtmpfs` (just
+    /// `/dev/null`, `/dev/zero`, `/dev/random`, the tty, …) inside the sandbox.
+    /// Neither is policy-declared: `--dev` is synthesized by `bwrap` unconditionally,
+    /// and `--proc` is a fresh, private instance **because** the sandbox unshares the
+    /// pid namespace (see above — without that it would be the host's procfs), so
+    /// neither weakens deny-by-default: the child sees its *own* `/proc`, not the
+    /// host's processes. They are nonetheless mandatory for a **usable** sandbox:
+    /// without `/dev/null` even stdio redirection (`> /dev/null`, and the chokepoint's
+    /// own `Stdio::null()` on stdin) fails with "No such file or directory", and most
     /// runtimes/tools read `/proc`. The live confinement test proved a process that
     /// redirects to `/dev/null` cannot run without `--dev /dev`; these two lines are
     /// the minimal fix, kept narrow on purpose.
@@ -152,17 +178,29 @@ impl Confiner for BwrapConfiner {
 /// Assemble the `bwrap` argv prefix for an already-composed [`ResolvedPolicy`].
 fn to_launcher(policy: &ResolvedPolicy) -> Vec<String> {
     // The always-present prefix, in documented order:
-    // - `--die-with-parent` ties the sandbox's lifetime to ours, so no confined
-    //   child outlives its supervisor.
+    // - `--die-with-parent` is one `prctl(PR_SET_PDEATHSIG, SIGKILL)` on the process
+    //   bwrap execs. PDEATHSIG is NOT inherited across a fork, so on its own it ties
+    //   only bwrap's own child to us — anything that child backgrounds, daemonizes or
+    //   `setsid`s survives us.
+    // - `--unshare-pid` is what makes the WHOLE tree die with the step: bwrap forks
+    //   into the new namespace, the parent becomes pid 1 (carrying the PDEATHSIG
+    //   above) and the command runs as pid 2; when the command exits the monitor
+    //   exits, pid 1 is killed, and the kernel tears down every process left in the
+    //   namespace. It is also what makes the `--proc` mount below *private*:
+    //   bubblewrap bind-mounts the HOST's procfs while the pid namespace is shared.
+    //   Mechanism, not policy — no DSL key, no axis, no opt-out (ADR-0011 §4.4
+    //   amendment). The cost is that pids inside a sandbox are namespace-local.
     // - `--proc /proc` + `--dev /dev` give the child a **private, minimal** `/proc`
-    //   and `/dev` (ADR-0011 §4.2): synthesized by bwrap, NOT host bind-mounts, so
-    //   deny-by-default holds (the child sees its own proc/dev, not the host's).
-    //   Mandatory for a *usable* sandbox: without `/dev/null`, stdio redirection —
-    //   including the chokepoint's own null stdin — fails, and most tooling reads
-    //   `/proc`. Proven necessary by the live test; kept to these two mounts only.
+    //   and `/dev` (ADR-0011 §4.2): `/dev` synthesized by bwrap and `/proc` private by
+    //   virtue of the pid namespace, NOT host bind-mounts, so deny-by-default holds
+    //   (the child sees its own proc/dev, not the host's). Mandatory for a *usable*
+    //   sandbox: without `/dev/null`, stdio redirection — including the chokepoint's
+    //   own null stdin — fails, and most tooling reads `/proc`. Proven necessary by
+    //   the live test; kept to these two mounts only.
     let mut argv: Vec<String> = vec![
         BWRAP.to_string(),
         "--die-with-parent".to_string(),
+        "--unshare-pid".to_string(),
         "--proc".to_string(),
         "/proc".to_string(),
         "--dev".to_string(),
@@ -600,6 +638,49 @@ mod tests {
     }
 
     #[test]
+    fn every_policy_unshares_the_pid_namespace() {
+        // `--unshare-pid` is *mechanism*, not policy: it is emitted for every network
+        // mode and every fs grant, with no key to turn it off. It is what makes the
+        // whole confined tree die with the step (`--die-with-parent` is a single
+        // PDEATHSIG that a fork does not inherit) and what makes the `--proc` mount a
+        // private procfs rather than the host's — so a future reader tempted to make
+        // it an axis would be weakening two guarantees at once.
+        let cases = [
+            // `Host` emits no `--unshare-net` at all: the pid unshare is independent
+            // of the network axis, not a side effect of it.
+            (
+                "network host",
+                resolved(NetworkMode::Host, &[("/usr", FsMode::ReadOnly)]),
+            ),
+            (
+                "network none",
+                resolved(NetworkMode::None, &[("/usr", FsMode::ReadOnly)]),
+            ),
+            (
+                "network loopback",
+                resolved(NetworkMode::Loopback, &[("/usr", FsMode::ReadOnly)]),
+            ),
+            // An empty grant binds nothing: independent of the fs axis too.
+            ("empty fs grant", resolved(NetworkMode::None, &[])),
+        ];
+        for (what, policy) in cases {
+            let argv = launcher_for(policy);
+            assert_eq!(argv[1], "--die-with-parent", "{what}: argv = {argv:?}");
+            assert_eq!(
+                argv[2], "--unshare-pid",
+                "{what}: the pid namespace is unshared directly after the lifetime \
+                 flag, before the mounts: argv = {argv:?}"
+            );
+            assert_eq!(
+                &argv[3..5],
+                ["--proc", "/proc"],
+                "{what}: the private /proc follows the pid unshare that makes it \
+                 private: argv = {argv:?}"
+            );
+        }
+    }
+
+    #[test]
     fn a_dev_grant_does_not_disturb_the_other_binds() {
         // The "byte for byte, including order" assertion: a mixed policy in the
         // canonical sorted order. Only the flag token of the /dev entry may differ
@@ -615,12 +696,13 @@ mod tests {
         ));
         assert_eq!(argv[0], "bwrap");
         assert_eq!(argv[1], "--die-with-parent");
-        assert_eq!(&argv[2..4], ["--proc", "/proc"]);
-        assert_eq!(&argv[4..6], ["--dev", "/dev"]);
-        assert_eq!(argv[6], "--unshare-net");
-        assert_eq!(&argv[7..10], ["--bind", "/data", "/data"]);
-        assert_eq!(&argv[10..13], ["--dev-bind", "/dev/dri", "/dev/dri"]);
-        assert_eq!(&argv[13..16], ["--ro-bind", "/usr", "/usr"]);
+        assert_eq!(argv[2], "--unshare-pid");
+        assert_eq!(&argv[3..5], ["--proc", "/proc"]);
+        assert_eq!(&argv[5..7], ["--dev", "/dev"]);
+        assert_eq!(argv[7], "--unshare-net");
+        assert_eq!(&argv[8..11], ["--bind", "/data", "/data"]);
+        assert_eq!(&argv[11..14], ["--dev-bind", "/dev/dri", "/dev/dri"]);
+        assert_eq!(&argv[14..17], ["--ro-bind", "/usr", "/usr"]);
         assert_eq!(argv.last().unwrap(), "--");
     }
 
@@ -641,29 +723,33 @@ mod tests {
 
     #[test]
     fn full_policy_assembles_in_documented_order() {
-        // die-with-parent + private proc/dev + network + ro + rw, terminated by
-        // `--`, deny-by-default. The composed fs is sorted by path.
+        // die-with-parent + pid unshare + private proc/dev + network + ro + rw,
+        // terminated by `--`, deny-by-default. The composed fs is sorted by path.
         let argv = launcher_for(resolved(
             NetworkMode::None,
             &[("/data", FsMode::ReadWrite), ("/usr", FsMode::ReadOnly)],
         ));
         assert_eq!(argv[0], "bwrap");
         assert_eq!(argv[1], "--die-with-parent");
-        // Private, minimal /proc and /dev are always mounted (ADR-0011 §4.2): bwrap
-        // synthesizes them, so they precede the fs binds and do not weaken
-        // deny-by-default.
-        assert_eq!(&argv[2..4], ["--proc", "/proc"]);
-        assert_eq!(&argv[4..6], ["--dev", "/dev"]);
-        assert_eq!(argv[6], "--unshare-net");
+        // The pid namespace is unshared before the mounts, and is what makes the
+        // `/proc` below private (bubblewrap bind-mounts the host's procfs while the
+        // pid namespace is shared) as well as what tears the whole tree down.
+        assert_eq!(argv[2], "--unshare-pid");
+        // Minimal /proc and /dev are always mounted (ADR-0011 §4.2): bwrap
+        // synthesizes /dev and the pid namespace makes /proc private, so they precede
+        // the fs binds and do not weaken deny-by-default.
+        assert_eq!(&argv[3..5], ["--proc", "/proc"]);
+        assert_eq!(&argv[5..7], ["--dev", "/dev"]);
+        assert_eq!(argv[7], "--unshare-net");
         // fs entries are emitted in `policy.fs` order (here as given to `resolved`).
-        assert_eq!(&argv[7..10], ["--bind", "/data", "/data"]);
-        assert_eq!(&argv[10..13], ["--ro-bind", "/usr", "/usr"]);
+        assert_eq!(&argv[8..11], ["--bind", "/data", "/data"]);
+        assert_eq!(&argv[11..14], ["--ro-bind", "/usr", "/usr"]);
         // After the binds the (host-dependent) usrmerge `--symlink` block may appear,
         // then the terminator `--` is always LAST. We assert the documented order of
         // everything up to and including the binds plus the terminator position
         // host-independently (the symlink block itself is proven by its own tests).
         assert_eq!(argv.last().unwrap(), "--");
-        let bind_end = 13; // first index after the two binds
+        let bind_end = 14; // first index after the two binds
         let terminator = argv.iter().position(|a| a == "--").expect("terminator");
         assert!(
             terminator >= bind_end,
@@ -716,10 +802,13 @@ mod tests {
     fn empty_fs_binds_nothing_but_proc_dev() {
         // Both halves of the name over one fixture. Deny-by-default: an empty
         // composed grant binds NO host path. And `/proc`/`/dev` are nonetheless
-        // always mounted — private, bwrap-synthesized instances rather than host
-        // binds, so they make the sandbox usable (stdio redirection needs
-        // `/dev/null`) without weakening deny-by-default.
+        // always mounted — a bwrap-synthesized `/dev` and a `/proc` that is private
+        // because the pid namespace is unshared (with it shared, bubblewrap would
+        // bind-mount the host's procfs), rather than host binds — so they make the
+        // sandbox usable (stdio redirection needs `/dev/null`) without weakening
+        // deny-by-default.
         let argv = launcher_for(resolved(NetworkMode::None, &[]));
+        assert!(argv.contains(&"--unshare-pid".to_string()));
         assert!(argv.windows(2).any(|w| w == ["--proc", "/proc"]));
         assert!(argv.windows(2).any(|w| w == ["--dev", "/dev"]));
         assert!(

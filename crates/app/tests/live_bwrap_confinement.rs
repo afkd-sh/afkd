@@ -11,14 +11,18 @@
 //!   needed: without `/dev/null`, stdio redirection fails);
 //! - **filesystem**: it can write inside a declared `read_write` dir, and CANNOT
 //!   write a path that was not granted; it can read a declared `read_only` path;
-//! - **network `none`**: a connectivity attempt fails (the net namespace is empty).
+//! - **network `none`**: a connectivity attempt fails (the net namespace is empty);
+//! - **process teardown**: a job the step backgrounded is gone once the step
+//!   returns — the always-on `--unshare-pid` means the whole tree dies with the
+//!   sandbox, not just the one process `--die-with-parent` reaches.
 //!
 //! ## Gating (no silent pass)
 //!
 //! Confinement depends on facilities the host may lack — `bwrap` may be absent,
 //! and unprivileged user namespaces may be **denied**, in particular when the test
 //! itself already runs *inside* a sandbox (it may use
-//! bwrap/namespaces, and a nested `--unshare-net` can be refused). When the host
+//! bwrap/namespaces, and a nested `--unshare-pid`/`--unshare-net` can be refused).
+//! When the host
 //! cannot sandbox, the test **skips loudly** (an explicit `eprintln!`) rather than
 //! failing the suite or pretending it ran. The deterministic unit tests remain the
 //! always-on proof.
@@ -36,6 +40,7 @@
 use std::io::Write;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use afkd_app::bwrap_available;
 use afkd_bwrap::BwrapConfiner;
@@ -91,10 +96,13 @@ fn run_confined(stack: &SandboxStack, working_dir: &Path, script: &str) -> (bool
     )
 }
 
-/// Whether unprivileged user namespaces actually work here: exec a trivial
-/// confined `true` (with the same `--proc`/`--dev`/`--unshare-net` the real plan
-/// uses). If bwrap cannot set up the namespace (nested sandbox, sysctl disabled),
-/// this returns `false` and the live test skips loudly. The minimal RO bind it
+/// Whether unprivileged namespaces actually work here: exec a trivial confined
+/// `true` **through the real launch plan**, so the probe carries exactly the
+/// namespace flags a real spawn does (`--unshare-pid` and `--unshare-net`) rather
+/// than a hand-written subset that could pass where the real spawn would fail. If
+/// bwrap cannot set the namespaces up (nested sandbox, sysctl disabled, a kernel
+/// denying `CLONE_NEWPID`), this returns `false` and the live tests skip loudly.
+/// The minimal RO bind it
 /// needs to exec `/bin/sh` is just `/usr` — the backend reconstructs the host's
 /// `/bin`/`/lib*` usrmerge symlinks over it (the fix under test), so no `/bin
 /// /lib /lib64` workaround is granted here.
@@ -133,10 +141,10 @@ fn can_run_live() -> bool {
     }
     if !user_namespaces_work() {
         skip_or_fail(
-            "SKIP live_bwrap_confinement: bwrap is installed but unprivileged user \
+            "SKIP live_bwrap_confinement: bwrap is installed but unprivileged \
              namespaces are not usable here (likely nested inside a sandbox, \
-             where `--unshare-net`/userns is denied). \
-             The deterministic afkd-bwrap unit tests remain the proof.",
+             where userns / `--unshare-pid` / `--unshare-net` is \
+             denied). The deterministic afkd-bwrap unit tests remain the proof.",
         );
         return false;
     }
@@ -744,9 +752,12 @@ fn confined_worktree_cannot_inject_core_hookspath_via_config_worktree() {
 
 /// `network none` must isolate the net namespace: no connectivity, because the
 /// namespace is fresh and empty (only loopback). We read `/proc/net/dev` from the
-/// **private** `--proc` mount the backend always provides — it reflects the
-/// *namespace's* interface list, not the host's (a host `/sys` bind would still
-/// show host NICs and is deliberately not used). With `--unshare-net` the only
+/// `--proc` mount the backend always provides — a **private** procfs, because the
+/// backend also always unshares the pid namespace (without that, bubblewrap
+/// bind-mounts the host's `/proc` instead). `/proc/net/*` reflects the reader's
+/// *net* namespace, so the file lists the sandbox's interfaces, not the host's (a
+/// host `/sys` bind would still show host NICs and is deliberately not used). With
+/// `--unshare-net` the only
 /// interface is `lo`; without it, the host's NICs appear. So the absence of any
 /// non-loopback interface is direct, host-independent proof the net namespace was
 /// unshared and there is no path to the network.
@@ -761,8 +772,9 @@ fn network_none_isolates_the_net_namespace() {
         ("read_only", list(&["/usr", "/etc/ssl"])),
     ]);
 
-    // `/proc/net/dev` (from the private --proc mount) lists exactly the namespace's
-    // interfaces: with `network none` it is `lo` only. We print each interface name
+    // `/proc/net/dev` (from the --proc mount, private by virtue of the always-on pid
+    // unshare) lists exactly the net namespace's interfaces: with `network none` it
+    // is `lo` only. We print each interface name
     // (the leading token before `:`) and flag any non-loopback one as a leak.
     let script = r#"
         echo EXEC-OK
@@ -787,6 +799,129 @@ fn network_none_isolates_the_net_namespace() {
     assert!(
         !stdout.contains("NONLO="),
         "network none must expose no non-loopback interface (net namespace not \
+         unshared?); stdout=\n{stdout}"
+    );
+}
+
+/// A job the confined step **backgrounded** must be gone once the step returns.
+///
+/// `--die-with-parent` cannot deliver that on its own: it is a single
+/// `prctl(PR_SET_PDEATHSIG)` on the process bwrap execs, and PDEATHSIG is not
+/// inherited across a fork — so a grandchild reparents to the nearest subreaper and
+/// outlives the run (what this test pins). The always-on `--unshare-pid` is
+/// what closes it: the command runs inside its own pid namespace, whose pid 1 is
+/// bwrap's own init, and when the monitor goes away the kernel tears down every
+/// process left in that namespace.
+///
+/// The heartbeat writes into the bound working dir, so the proof is read from the
+/// **host** after the step returned, not from anything inside the sandbox. Three
+/// details of the fixture are deliberate:
+///
+/// - the loop is **bounded** (~10 s), so an unfixed tree *fails this assertion*
+///   rather than leaking a forever-process into whoever ran the suite;
+/// - it writes a monotonic **counter** via `tmp` + `mv -f` (atomic within the dir),
+///   so "unchanged" is unambiguous and a host read never catches a partial write;
+/// - its stdio is redirected to a **file**, so it holds neither capture pipe — what
+///   is under test is the namespace teardown, not `output_tracked` reaching EOF.
+#[test]
+fn a_backgrounded_grandchild_does_not_outlive_the_confined_step() {
+    if !can_run_live() {
+        return;
+    }
+    let work = tempfile::TempDir::new().expect("workdir");
+    // `network host` on purpose: the teardown is independent of the network axis,
+    // and this way the test does not also depend on `--unshare-net` working here.
+    let stack = stack_of(vec![
+        ("network", scalar("host")),
+        ("read_only", list(&["/usr", "/etc/ssl"])),
+    ]);
+
+    let script = r#"
+        ( i=0
+          while [ $i -lt 200 ]; do
+            i=$((i+1)); echo $i > ./beat.tmp; mv -f ./beat.tmp ./beat; sleep 0.05
+          done ) >./bg.log 2>&1 &
+        # Wait for the first beat, so the host's observation can never be vacuous.
+        n=0
+        while [ ! -f ./beat ] && [ $n -lt 100 ]; do n=$((n+1)); sleep 0.05; done
+        echo LAUNCHED
+        exit 0
+    "#;
+
+    let (success, stdout) = run_confined(&stack, work.path(), script);
+    assert!(success, "confined sh must exit success; stdout=\n{stdout}");
+    assert!(
+        stdout.contains("LAUNCHED"),
+        "the step did not reach its own exit: {stdout}"
+    );
+
+    let beat = work.path().join("beat");
+    let read_beat = |when: &str| -> String {
+        std::fs::read_to_string(&beat)
+            .unwrap_or_else(|e| panic!("reading the heartbeat {when} the step: {e}"))
+            .trim()
+            .to_string()
+    };
+
+    // Give a survivor a couple of ticks to prove it is still running, then latch.
+    std::thread::sleep(Duration::from_millis(300));
+    let first = read_beat("just after");
+    assert!(
+        first.parse::<u32>().is_ok_and(|n| n >= 1),
+        "the heartbeat must have run at least once, else the equality below would \
+         pass vacuously: beat={first:?}"
+    );
+
+    // ~20 further increments' worth of wall clock: a survivor cannot stay still.
+    std::thread::sleep(Duration::from_secs(1));
+    let second = read_beat("a second after");
+    assert_eq!(
+        first, second,
+        "the backgrounded heartbeat kept writing after the confined step returned — \
+         the pid namespace did not tear the step's process tree down"
+    );
+}
+
+/// A confined step must see **only its own** processes: the always-mounted `--proc`
+/// is a private procfs, and it is private *because* the pid namespace is unshared —
+/// while it is shared, bubblewrap bind-mounts the **host's** `/proc` and a confined
+/// step can enumerate, inspect and (as the same uid) signal every process on the box.
+///
+/// The probe is this test harness's own pid, which is by construction a live host
+/// process: inside the sandbox that pid must not exist. Pids in a fresh namespace are
+/// handed out from 1, so a host pid cannot collide with one. The process count is
+/// reported too — a handful inside, hundreds on the host — so a failure says which
+/// `/proc` was mounted rather than only that the probe was visible.
+#[test]
+fn a_confined_step_sees_only_its_own_processes() {
+    if !can_run_live() {
+        return;
+    }
+    let work = tempfile::TempDir::new().expect("workdir");
+    let stack = stack_of(vec![
+        ("network", scalar("host")),
+        ("read_only", list(&["/usr", "/etc/ssl"])),
+    ]);
+
+    let host_pid = std::process::id();
+    let script = format!(
+        r#"
+        echo EXEC-OK
+        # The harness's pid is alive on the host; a private /proc must not carry it.
+        if [ -d /proc/{host_pid} ]; then echo HOST-PID-VISIBLE; else echo HOST-PID-HIDDEN; fi
+        echo "PIDS=$(ls -d /proc/[0-9]* 2>/dev/null | wc -l)"
+        echo DONE
+    "#
+    );
+
+    let (success, stdout) = run_confined(&stack, work.path(), &script);
+    assert!(success, "confined sh must exit success; stdout=\n{stdout}");
+    assert!(stdout.contains("EXEC-OK"), "process did not exec: {stdout}");
+    assert!(stdout.contains("DONE"), "script did not complete: {stdout}");
+    assert!(
+        stdout.contains("HOST-PID-HIDDEN"),
+        "the confined step can see the test harness's host pid {host_pid}: the \
+         --proc mount is the HOST's procfs, not a private one (pid namespace not \
          unshared?); stdout=\n{stdout}"
     );
 }
