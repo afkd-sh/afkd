@@ -5,56 +5,47 @@
 # afkd
 
 **A supervisor for AI agents: one config, a sandbox, a trace.**
-A service is a trigger, a workflow and an agent in one block. afkd fires it,
-runs every command through a fail-closed sandbox, and writes a trace that
-replays. Linux and bubblewrap, built from source.
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-![Built with Rust](https://img.shields.io/badge/Built%20with-Rust-orange.svg)
-![Platform: Linux](https://img.shields.io/badge/Platform-Linux-lightgrey.svg)
+[![Manual: afkd.sh](https://img.shields.io/badge/manual-afkd.sh-1f6feb?style=for-the-badge)](https://afkd.sh) [![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=for-the-badge)](LICENSE) ![Built with Rust](https://img.shields.io/badge/built%20with-Rust-orange?style=for-the-badge) ![Platform: Linux](https://img.shields.io/badge/platform-Linux-lightgrey?style=for-the-badge)
 
-**[afkd.sh](https://afkd.sh)** — the manual, published from this repo.
+![Worker: Claude Code](https://img.shields.io/badge/worker-Claude%20Code-8a6dd4) ![Worker: Codex](https://img.shields.io/badge/worker-Codex-555555) ![Sandbox: Bubblewrap](https://img.shields.io/badge/sandbox-Bubblewrap-2f7d32)
 
 *Linux-only (Bubblewrap) · built from source · not public yet · two wired workers, Claude Code and Codex · pre-1.0 (`0.2.x`) — expect rough edges.*
 
 </div>
 
-You describe *what* should happen in one **vendor-blind DSL** — triggers,
-workflows, agents, sandboxes. afkd supervises the rest, and every command an
-agent runs passes through a single **fail-closed confinement chokepoint** that
-keeps it inside the box you drew. That is the whole thesis of the mascot up
-there: **the daemon works while you're away from keyboard.**
+A service is a trigger, a workflow and an agent in one block. You describe *what*
+should happen in one **vendor-blind DSL**; afkd fires it, runs every command
+through a single **fail-closed confinement chokepoint**, and writes a trace that
+replays — because the daemon works while you're away from keyboard.
 
----
+## Quick start
 
-## 🔒 The agent stays in the box
+afkd is a Cargo workspace, so you build it yourself. The fourth line is the whole
+first run — with no config in place afkd writes one and starts supervising it, and
+`afkd top` in a second terminal attaches the dashboard below.
+[`docs/getting-started.md`](docs/getting-started.md) is the canonical walkthrough.
 
-**Confinement is one seam, not a scatter of checks.** Every agent command
-crosses a single port — [`Confiner::confine`](crates/sandbox/src/lib.rs#L262)
-(`crates/sandbox/src/lib.rs:262`) — wired once in
-[`crates/app/src/confinement.rs`](crates/app/src/confinement.rs). It is
-**fail-closed by construction**: if a composed policy needs confinement but no
-backend is installed, the spawn fails *closed* rather than leaking out. Every
-restriction you attach is a ceiling, never a loophole — and because there is
-exactly one chokepoint, there is exactly one thing to audit.
+```sh
+git clone https://github.com/afkd-sh/afkd afkd
+cd afkd
+cargo install --path crates/cli      # provides the `afkd` command
+afkd                                  # seeds ~/.config/afkd/afkd.conf, then supervises
+```
 
----
+```text
+afkd 0.2.0 · ● Running 6s · 1 up                                                       0 tok · $0.00
 
-## 🧩 Vendor-blind by construction
+Service      State                 Trigger            Last Activity   Next Run
+🔹 welcome   ● Idle                Every 1h                            59m 53s
 
-**The core names no model, no tool, no secret.** The `config`, `engine`, and
-`sandbox` crates know nothing about Claude, Trello, or any forge — the layering
-is spelled out in the workspace manifest ([`Cargo.toml:3-36`](Cargo.toml#L3)):
-core → effects → backends → vendor triggers/workers → frontend.
-[Claude Code](https://docs.anthropic.com/en/docs/claude-code) and the forges are
-**pluggable providers behind a system boundary**, not assumptions baked into the
-grammar. Swap the vendor without touching the language.
-
----
+s start  t trigger    o output  Enter peek    g/G first/last  / find    Ctrl+R reload  q quit
+x stop   r restart    i info                  v grouped                 ? help
+```
 
 ## ⚡ One DSL, no glue
 
-**A whole service is a few lines.** No cron lines, no shell wrappers, no SDK to
+**A whole service is a few lines.** No cron entries, no shell wrappers, no SDK to
 import, nothing to babysit. This one echoes a heartbeat once an hour:
 
 ```conf
@@ -66,37 +57,40 @@ service welcome {
 }
 ```
 
-```sh
-afkd                     # supervise the services in ~/.config/afkd/afkd.conf
-```
-
-Every step narrates itself into a per-service log with a compact `[tag]` — starts,
-results, and region boundaries, each on one line. Below is the plain `afkd`
-console: a `yymmdd hh:mm:ss.sss` stamp, the aligned `[service]` prefix, then the
-event. `afkd top` renders the *same* events in a live TUI, trimmed for the terminal
-(no service label, time-only stamps) — the same stream, not an identical layout:
+Every step narrates itself with a compact `[tag]` — starts, results, and region
+boundaries, one to a line. Below, abridged, is the plain `afkd` console; `afkd top`
+renders the *same* events trimmed for the terminal — one stream, two layouts:
 
 ```text
 260701 14:32:01.004 [selfdev] [wf] run_workflow selfdev_task: start
 260701 14:32:01.007 [selfdev] [sbox] enter selfdev_sandbox
-260701 14:32:01.051 [selfdev] [wt] enter in_worktree origin/main
-260701 14:32:01.102 [selfdev] [RUN] run_cmd: cargo build
-260701 14:32:13.502 [selfdev] [OK] run_cmd: cargo build (exit 0, 12.40s)
 260701 14:32:13.510 [selfdev] [RUN] run_agent: fixer  prompt_file=docs/agents/fixer.md
 260701 14:35:02.720 [selfdev] [OK] run_agent: fixer  prompt_file=docs/agents/fixer.md (14 turns, 2m49s, $0.83)
-260701 14:35:02.730 [selfdev] [RUN] run_cmd: cargo test
 260701 14:35:13.440 [selfdev] [ERR] run_cmd: cargo test (exit 101, 10.71s)
-260701 14:35:13.446 [selfdev] [if] cargo test -> false (else)
-260701 14:35:13.490 [selfdev] [BG] run_cmd: ./scripts/serve.sh --port 8080
-260701 14:35:13.540 [selfdev] [wt] leave in_worktree origin/main
-260701 14:35:13.550 [selfdev] [sbox] leave selfdev_sandbox
 260701 14:35:13.560 [selfdev] [wf] run_workflow selfdev_task: finished (3m12s, $0.83)
 ```
 
-Two more, each a trimmed excerpt of a runnable gallery config:
+## 🔒 The agent stays in the box
 
-**Rebuild docs the moment a file changes** — a `fswatch` trigger is an edit/save
-loop instead of a clock ([`05-watch-rebuild.conf`](examples/gallery/05-watch-rebuild.conf)):
+**Confinement is one seam, not a scatter of checks.** Every agent command crosses
+[`Confiner::confine`](crates/sandbox/src/lib.rs#L262)
+(`crates/sandbox/src/lib.rs:262`), wired once in
+[`crates/app/src/confinement.rs`](crates/app/src/confinement.rs) and **fail-closed
+by construction**: a policy that wants confinement on a box with no backend fails
+the spawn closed. One chokepoint, one thing to audit.
+
+## 🧩 Vendor-blind by construction
+
+**The core names no model, no tool, no secret.** The `config`, `engine` and
+`sandbox` crates know nothing about Claude, Trello or any forge; the layering is
+the workspace manifest's ([`Cargo.toml:3-36`](Cargo.toml#L3)): core → effects →
+backends → vendor triggers/workers → frontend.
+[Claude Code](https://docs.anthropic.com/en/docs/claude-code) and the forges are
+**pluggable providers behind a system boundary** — swap one, keep the language.
+
+Two more, trimmed from runnable gallery lessons. **Rebuild docs the moment a file
+changes** — a `fswatch` trigger is an edit/save loop instead of a clock
+([`05-watch-rebuild.conf`](examples/gallery/05-watch-rebuild.conf)):
 
 ```conf
 service rebuild_docs {
@@ -111,9 +105,8 @@ service rebuild_docs {
 }
 ```
 
-**A self-healing test loop** — cut a throwaway worktree, let an agent edit, and
-stop as soon as the suite is green
-([`07-worktree.conf`](examples/gallery/07-worktree.conf)):
+**A self-healing test loop** — cut a throwaway worktree, let an agent edit, and stop
+as soon as the suite is green ([`07-worktree.conf`](examples/gallery/07-worktree.conf)):
 
 ```conf
 # The agent the service below calls. Minimal, so this snippet validates on its own.
@@ -133,15 +126,25 @@ service fix_flaky {
 }
 ```
 
----
+## 🔁 It ships itself, critique-gated
+
+**afkd grooms and ships its own Trello board.** A `trello` trigger draws cards from
+a list and runs a workflow per card, moving each card across the board as work
+starts, finishes, or fails. The pipeline that ships afkd's own changes runs **in-repo
+under an OS sandbox**: a builder works, a critic signs each phase off, a human reviews.
+
+```text
+  interpret → critique → plan → critique → implement → critique → commit
+                  │                 │                      │
+                  └─────────────────┴──────────────────────┴─ no marker: the phase runs again
+```
 
 ## 🎛️ Every trigger kind, working today
 
-**Not a roadmap — every one of these fires now, each with a single-feature
-gallery config to copy from.** The [`examples/gallery/`](examples/gallery/) holds
-**29 focused, single-feature configs** (`01`–`29`), one per trigger and construct
-(`shared-agents.conf` is an include fragment and `conf.d/` holds lesson 28's two
-drop-ins — neither is a lesson):
+**Not a roadmap — every one of these fires now.** The
+[`examples/gallery/`](examples/gallery/) holds **29 focused, single-feature
+configs** (`01`–`29`), one per trigger and construct (`shared-agents.conf` is an
+include fragment and `conf.d/` holds lesson 28's two drop-ins — neither is one):
 
 | Trigger        | Fires when…                                   | Copy from |
 |----------------|-----------------------------------------------|-----------|
@@ -157,26 +160,19 @@ drop-ins — neither is a lesson):
 | `gitlab`       | a GitLab issue / MR needs work                | [`18-gitlab-workflow.conf`](examples/gallery/18-gitlab-workflow.conf) |
 | `github`       | a GitHub issue / PR needs work                | [`17-github-workflow.conf`](examples/gallery/17-github-workflow.conf) |
 
-The rest of the gallery covers sandboxes, worktrees, parallelism, background
-services, constants, includes, environment, control flow, service instances,
-file guards, and config reload — one lesson per file.
-
----
+The rest cover sandboxes, worktrees, parallelism, includes, control flow, service
+instances, file guards and config reload — one lesson per file.
 
 ## 🏗️ A layered workspace of 16 product crates
 
 **The dependency arrows only point one way.** Sixteen product crates, grouped
 core → effects → backends → vendor → frontend, anchored to the members list in
-[`Cargo.toml:3-36`](Cargo.toml#L3) (`xtask` is dev tooling, outside the product
-DAG):
+[`Cargo.toml:3-36`](Cargo.toml#L3) (`xtask` is dev tooling, outside the DAG):
 
 ```mermaid
 flowchart TD
   subgraph core["core — pure logic, vendor-blind"]
-    config[config]
-    config_derive[config-derive]
-    engine[engine]
-    sandbox[sandbox]
+    config[config]; config_derive[config-derive]; engine[engine]; sandbox[sandbox]
   end
   subgraph effects["effects"]
     system[system]
@@ -185,51 +181,23 @@ flowchart TD
     bwrap[bwrap]
   end
   subgraph vendor["vendor — triggers · workers"]
-    forge[forge]
-    trello[trello]
-    gitea[gitea]
-    gitlab[gitlab]
-    github[github]
-    claude[claude]
-    codex[codex]
+    forge[forge]; trello[trello]; gitea[gitea]; gitlab[gitlab]; github[github]; claude[claude]; codex[codex]
   end
   subgraph frontend["frontend — the shipped product"]
-    tui[tui]
-    app[app]
-    cli[cli]
+    tui[tui]; app[app]; cli[cli]
   end
-
   core --> effects --> backends --> vendor --> frontend
 ```
 
 Quality is enforced, not aspirational: **190+ test files across the workspace**,
 and `tools/bcx` runs fmt-check, clippy, build, and test exactly as CI does.
 
----
-
-## 🔁 Self-hosting, critique-gated pipeline
-
-**afkd grooms and ships its own Trello board.** Its roadmap lives on a Trello
-board, and afkd runs the board: a `trello` trigger draws cards from a list and
-runs a workflow per card, moving each card across the board as work starts,
-finishes, or fails.
-
-The pipeline that ships afkd's own changes runs **in-repo under an OS sandbox**
-as a **critique-gated** loop: a builder agent does the work, a strict read-mostly
-critic reviews each phase against its feedback, and finished work lands in a
-**Review** column for a human to check
-(`interpret → critique → plan → critique → implement → critique → commit`). It is
-supervised, not unattended. See [`examples/gallery/`](examples/gallery/) and the
-ADRs for the confinement, worktree, and control-flow steps this relies on.
-
----
-
 ## 🛡️ Offline safety net
 
 **Check a config before you depend on it — no network, no agents.** `validate`
-loads and constructs a config entirely offline, and `doctor` adds a
-host-readiness probe; `trace` re-renders any completed run from the
-`trace.jsonl` it left behind:
+loads and constructs one entirely offline; `doctor` adds a host-readiness probe,
+which is where you learn which per-feature prerequisites *your* config wants; and
+`trace` re-renders any completed run from the `trace.jsonl` it left behind:
 
 ```sh
 afkd validate path/to/your.conf     # exit 0 = valid, 1 = config error, 2 = usage
@@ -237,241 +205,51 @@ afkd doctor   path/to/your.conf     # validate + probe host; exit 3 = host not r
 afkd trace <service>/<run>          # replay a completed run's tree, e.g. nightly/260714-093015
 ```
 
-> **Prerequisites are per-feature, not up-front.** The core supervisor needs
-> nothing beyond the binary. You only need the `claude` CLI when a workflow runs
-> an agent (`run_agent`), Bubblewrap (`bwrap`) when a step enters an `in_sandbox`
-> region on Linux, and a `git` checkout when a step opens an `in_worktree`. A
-> workflow that just runs shell commands needs none of them — and `doctor` tells
-> you what's missing before you rely on it.
+## 📺 afkd top
 
----
+**Attach a dashboard to a running daemon, or peek at it across the network.** A local
+`afkd top` seeds each service's run tree, activity peek and log view from its latest
+persisted run on attach, then extends all three live. Every key, the icon ladder and
+the split run view are in [the CLI reference](docs/cli.md#the-afkd-top-dashboard).
 
-## 📺 afkd top — a live TUI, local and over TCP
+<details>
+<summary>🐰 <b>AFK mode</b> — the other eight moods</summary>
 
-**Attach a dashboard to a running daemon, or peek at it across the network.**
+<p align="center"><img src="docs/images/afkd-fishing.png" alt="fishing" width="120" /> <img src="docs/images/afkd-camping.png" alt="camping" width="120" /> <img src="docs/images/afkd-bath.png" alt="bathing" width="120" /> <img src="docs/images/afkd-beach.png" alt="beach" width="120" /> <img src="docs/images/afkd-gardening.png" alt="gardening" width="120" /> <img src="docs/images/afkd-porch.png" alt="porch" width="120" /> <img src="docs/images/afkd-sleep.png" alt="sleeping" width="120" /> <img src="docs/images/afkd-stargazing.png" alt="stargazing" width="120" /></p>
 
-```sh
-afkd top         # live TUI: per-service status, logs, start/stop, reload
-```
+</details>
 
-A local `afkd top` **seeds each service's run tree, activity peek, and log view from
-its latest persisted run** on attach — so a run that fired while nothing was watching,
-and a closed-and-reopened `afkd top`, still show the most recent run (not an empty
-board). Live events extend all three from there. The rich keybinding surface — a
-list view, a full-screen run view, filters, follow-mode, and per-node log scoping — is
-[in full below](#tui-keybindings) and every key is rebindable.
+<details>
+<summary><b>Run on a server</b></summary>
 
----
+A bare `afkd` is already headless: **SIGTERM** drains in-flight agents before exit,
+**SIGHUP** hot-reloads the config. The reference unit is
+[`packaging/afkd.service`](packaging/afkd.service); the
+[manual](docs/cli.md#running-under-a-service-manager) has the whole recipe.
 
-## 🐰 AFK mode
-
-The daemon works while you're away from keyboard. Nine moods, one thesis:
-
-<table>
-<tr>
-<td><img src="docs/images/afkd-gaming.png" alt="gaming" width="150" /></td>
-<td><img src="docs/images/afkd-fishing.png" alt="fishing" width="150" /></td>
-<td><img src="docs/images/afkd-camping.png" alt="camping" width="150" /></td>
-</tr>
-<tr>
-<td><img src="docs/images/afkd-bath.png" alt="bathing" width="150" /></td>
-<td><img src="docs/images/afkd-beach.png" alt="beach" width="150" /></td>
-<td><img src="docs/images/afkd-gardening.png" alt="gardening" width="150" /></td>
-</tr>
-<tr>
-<td><img src="docs/images/afkd-porch.png" alt="porch" width="150" /></td>
-<td><img src="docs/images/afkd-sleep.png" alt="sleeping" width="150" /></td>
-<td><img src="docs/images/afkd-stargazing.png" alt="stargazing" width="150" /></td>
-</tr>
-</table>
-
----
-
-## Quick start
-
-**[`docs/getting-started.md`](docs/getting-started.md) is the walkthrough**, and it
-is canonical — the install lines live there, not here, and it is the page
-[afkd.sh/docs](https://afkd.sh) opens on.
-
-In three sentences: afkd is a Cargo workspace, so clone it and
-`cargo install --path crates/cli`. Then run `afkd`, which seeds
-`~/.config/afkd/afkd.conf` on first run and starts supervising the one harmless
-`welcome` service it found there. `afkd top` in a second terminal watches it.
-
----
+</details>
 
 ## Where next
 
-- **[afkd.sh](https://afkd.sh)** — afkd's official site: the whole manual below —
-  getting started, concepts, the configuration and CLI references, the glossary
-  and the gallery — published from this repo at build time.
-- **[Getting started](docs/getting-started.md)** — prerequisites, the install
-  lines, the first run, and how to check an edit before you trust it.
-- **[Concepts](docs/concepts.md)** — what a service, a trigger, a run, an agent
-  and a sandbox are, and how they fit together. Read before the grammar.
-- **[CLI reference](docs/cli.md)** — the six commands, the options, where afkd
-  keeps its files, and the exit codes.
-- **[Configuration / DSL reference](docs/configuration.md)** — the complete
-  vocabulary: services, lifecycle hooks, every trigger kind — time-based
-  (`interval`, `daily`, `hourly`, `monthly`), filesystem (`fswatch`), inbound
-  (`webhook`), on-demand (`none`), and work-source (`trello`, `gitea`, `gitlab`,
-  `github`) — agent/worker fields, workflow steps, constants, sandboxes,
-  environment, and skills.
-- **[`llms.txt`](llms.txt)** — the whole DSL and CLI surface as one self-contained
-  file, written so an LLM can author a valid config without reading anything else.
-- **[Glossary](docs/glossary.md)** — one canonical word per concept (service,
-  trigger, fire, run, step, worker, claim, seam, daemon, client, …) and the
-  deliberate overloads to not confuse them with.
+- **[afkd.sh](https://afkd.sh)** — the official site: the whole manual, published from this repo at build time.
+- **[Getting started](docs/getting-started.md)** — prerequisites, the install lines, the first run, the first edit.
+- **[Configuration / DSL reference](docs/configuration.md)** — the complete vocabulary, construct by construct.
 - **[`examples/gallery/`](examples/gallery/)** — 29 focused, single-feature
   configs (`01`–`29`), one per trigger and construct (`shared-agents.conf` is an
-  include fragment and `conf.d/` holds lesson 28's two drop-ins — neither is a
-  lesson).
-- **[`examples/afkd.conf`](examples/afkd.conf)** /
-  **[`examples/agents.conf`](examples/agents.conf)** — fuller,
-  separately-validated reference configs.
-- **[`examples/keys.conf`](examples/keys.conf)** — every `afkd top` action at its
-  stock binding, as a copy-paste `keys` block.
-- **[Architecture Decision Records](docs/adr/README.md)** — the design story, one
-  record at a time.
-- **[`docs/README.md`](docs/README.md)** — the docs index: what is true at HEAD,
-  what is a running ledger, and what is frozen in `archive/`.
+  include fragment and `conf.d/` holds lesson 28's two drop-ins — neither is a lesson).
 
-### CLI at a glance
+<details>
+<summary>The rest of the manual</summary>
 
-**[`docs/cli.md`](docs/cli.md) is the CLI reference** — all six commands with
-their arguments and real output, the options, the two XDG directories afkd keeps
-its files in, `$AFKD_HOME`, and the exit codes. In one line: `afkd [PATH]`
-supervises (the default action, and the only mode that seeds a config);
-`afkd validate` / `afkd doctor` check one offline; `afkd status`, `afkd top` and
-`afkd trace` report on what a daemon did.
+- **[Concepts](docs/concepts.md)** — service, trigger, run, agent, sandbox: what each is, and how they fit. Read before the grammar.
+- **[CLI reference](docs/cli.md)** — every command with its real output, the `afkd top` dashboard, the options, where afkd keeps its files, the exit codes.
+- **[`llms.txt`](llms.txt)** / **[Glossary](docs/glossary.md)** — the whole DSL and CLI surface as one self-contained file an LLM can author from, and one canonical word per concept with the deliberate overloads to not confuse it with.
+- **[`examples/afkd.conf`](examples/afkd.conf)** / **[`examples/agents.conf`](examples/agents.conf)** / **[`examples/keys.conf`](examples/keys.conf)** — fuller reference configs, and every `afkd top` action at its stock binding.
+- **[Architecture Decision Records](docs/adr/README.md)** / **[`docs/README.md`](docs/README.md)** — the design story one record at a time, and the docs index: what is true at HEAD, what is a running ledger, what is frozen in `archive/`.
 
-### Run on a server
+</details>
 
-A bare `afkd` is already headless: no TTY, structured logs to stdout, signals
-handled. **SIGTERM** drains in-flight agents before exit, **SIGHUP** hot-reloads
-the config. A lock (`~/.local/state/afkd/lock`, pid-stamped) refuses a second
-instance on the same state directory; `afkd status` prints what it's doing from
-`~/.local/state/afkd/status.json`.
+## Contributing · License
 
-To run it unattended under systemd, use the reference unit at
-[`packaging/afkd.service`](packaging/afkd.service): it wires SIGHUP to
-`systemctl reload`, respawns on the `75` restart-exit, and gives the drain a
-generous stop timeout. Point `--log-format json` at journald and pipe through
-`jq`. Keep API keys and forge tokens in the unit's `EnvironmentFile`, never in
-the committed config.
-
-Under a daemon, `journalctl -u afkd -f -o cat` is the live tail of afkd's own
-narration — `[RUN]`/`[OK]` step lines and faults, what each service is *doing*.
-Each fire's *verbatim* agent and command transcript is deliberately kept off the
-journal (it is a firehose) and lives complete in that run's `run.log`, under the
-service's run tree in `runs_dir`. Running `afkd` **by hand** on a terminal still
-prints that transcript to your terminal as before.
-
-### TUI keybindings
-
-In the service list, plus the keys that work everywhere:
-
-| Key         | Action                                             |
-|-------------|----------------------------------------------------|
-| `j` / `k` (or `↓` / `↑`) | Move the selection                    |
-| `g` / `G`   | Jump to the first / last service                   |
-| `Enter` / `Space` | On a group: collapse / expand it. On a service: peek its recent activity |
-| `h` / `←`   | Collapse the group (from a member, folds its parent) |
-| `l` / `→`   | Expand the group                                   |
-| `H` / `L`   | Collapse all / expand all groups                   |
-| `v`         | Switch to the grouped tree, or back to the flat, fully-qualified list |
-| `/`         | Filter the list (`Esc` clears it)                  |
-| `s` / `x`   | Start / stop the selected service                  |
-| `t`         | Force one run of an idle service now (the only way to fire a `none` service) |
-| `r`         | Restart the selected service                       |
-| `o`         | Open the selected service's run view (on the log)  |
-| `i`         | Open the info / detail view (`i` / `Esc` back)     |
-| `Ctrl-R`    | Cold-reload the config to adopt changes            |
-| `?`         | Toggle the help overlay                            |
-| `q`         | Quit (detach; the daemon keeps running)            |
-
-While a confirm modal is up it owns the keyboard: `y` accepts, `n` or `Esc`
-dismisses.
-
-In the run view (`o` from the list, `o` / `Esc` back). The frame keys work whichever
-pane is shown; the rest act on that pane:
-
-| Key         | Action                                             |
-|-------------|----------------------------------------------------|
-| `Tab`       | Switch between the log and the tree                |
-| `s`         | Tree: scope the log to the node under the cursor and show it · Log: un-scope back to the whole service |
-| `j` / `k` (or `↓` / `↑`) | Move the tree cursor · scroll the log a line |
-| `Enter` / `Space` | Tree: collapse / expand the node             |
-| `h` / `←` · `l` / `→` | Tree: collapse / expand the node         |
-| `H` / `L`   | Tree: collapse / expand the whole tree             |
-| `g`         | Tree: jump to the first node · Log: jump to the top |
-| `G`         | Tree: jump to the frontier and follow · Log: jump to the bottom and follow |
-| `f`         | Toggle follow mode in the shown pane               |
-| `Ctrl-U` / `Ctrl-D` | Log: scroll half a page                    |
-| `PageUp` / `PageDown` | Log: scroll a page                       |
-
-Every one of these is rebindable — see the
-[`keys` block](docs/configuration.md#keybindings-the-keys-block) in the config
-reference, and [`examples/keys.conf`](examples/keys.conf) for the whole table at
-its stock defaults.
-
-Shift amplifies scope: `H` / `L` fold **every** group the way `h` / `l` fold the one
-under the cursor, mirroring how `g` / `G` jump to the first / last service.
-
-A **bare, non-namespaced** service renders at the top level of the tree, in no bucket;
-`h` / `l` are inert on it — it has no group to fold — but `Enter` / `Space` still
-peeks it, exactly like a grouped service.
-
-A default-icon service's diamond carries two cues, health × activity. It **grows** to
-the large diamond (🔹 → 🔷) while the service is executing its own code — `init` (arming),
-a fire (`run`), or cleanup — and shrinks back when parked; it turns **orange** (🔹/🔷 →
-🔸/🔶) while it has had a failed fire **or** crashed since it started, clearing when the
-fault does — the fail counter resets and the crash re-arms on restart. So the leftmost
-icon strip alone answers "is anything running?" and "is anything in trouble?": 🔹
-parked-clean, 🔸 parked-troubled (failed or crashed), 🔷 executing-clean, 🔶
-executing-failed. A crash is terminal (never executing), so it only ever shows the small
-🔸, never the large 🔶. A **stopped** service leaves the diamonds entirely and shows ◾, so
-the strip also answers "is anything switched off?" — trouble outranks off, though, so a
-stopped service that failed since it armed keeps 🔸 rather than hiding the alarm, and a
-draining one is still executing, so it keeps 🔷 until the drain ends. A custom `icon` is
-left as chosen — never recolored or resized.
-
-The dashboard tree is a **third expand level** deep: a group folds to hide its members,
-and any *service* can be expanded with `Enter` / `Space` to reveal a rolling peek of its
-last few **activity** lines (tool/narration events, not raw stdout) inline beneath it —
-non-selectable rows the cursor jumps over, refreshed once a second. Each peek line spans
-the full list width like the run tree: the label left-flushes (shedding to `…` first) and
-the `OUT` / `TOOK` / `ST` metadata rail (result glyph, duration, and output/cost where the
-node has them) right-flushes on a fixed right column, aligned with the `o` tree — so the
-peek reads as a compact slice of it. The result glyph is always shown, and a running node's
-duration ticks on the heartbeat. A service with no captured activity yet (e.g. just after attach) shows a
-single dim-italic `empty` placeholder instead. It is the ambient glance: for the full
-picture, `o` opens the run view.
-
-The per-service run view shows **one** full-screen pane at a time (`o` to enter from the
-list, `o` / `Esc` to leave): the selected service's own list row pinned as a header, then
-either the flat **log** or the collapsible run **tree** filling the whole body, and a single
-footer. `o` lands on the log; `Tab` swaps to the tree and back — the footer swaps to that
-pane's legend, and each pane keeps its own scroll position. `s` on the tree scopes the log to
-the node under the cursor **and** shows it (its title reads `Log · <node>` instead of
-`Log · all`); the scope tracks the cursor as it moves, and `s` on the log un-scopes.
-
-Each pane **follows the live frontier**: as a run opens nodes the tree auto-scrolls to keep
-the deepest active node in view, and the log tails. `f` toggles follow in the shown pane,
-`G` jumps to the frontier (tree) or the tail (log) and follows, any manual move
-(`j` / `k` / `g`) disengages, and a `●` / `○` in the footer shows the state. When a pane's
-content is taller than the pane a 1-column `░` track / `█` thumb scrollbar rides its right
-edge — proportional to what is on screen, tracking the scroll offset (and the frontier
-under follow), hidden when everything fits.
-
----
-
-## Contributing
-
-afkd is a Cargo workspace; build and test with `cargo build` / `cargo test`.
-`tools/bcx` runs fmt-check, clippy, build, and test exactly as CI does — a green
-`bcx` predicts a green CI.
-
-## License
-
-MIT. See [LICENSE](LICENSE).
+afkd is a Cargo workspace; build and test with `cargo build` / `cargo test`, and
+`tools/bcx` runs the CI gate locally. MIT, see [LICENSE](LICENSE).

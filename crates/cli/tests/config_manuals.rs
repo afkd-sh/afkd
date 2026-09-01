@@ -2494,14 +2494,17 @@ fn section(doc: &str, heading: &str) -> String {
         .to_string()
 }
 
-/// The first ```` ```text ```` block on `doc` containing `needle`, body only.
-fn text_block_containing(doc: &str, needle: &str) -> Option<String> {
+/// The first ```` ``` ````-fenced block of language `lang` on `doc` containing `needle`,
+/// body only. The language is a parameter because two families of block are held to their
+/// canonical copy this way: the `text` run-tree captures, and the `sh` install lines.
+fn fenced_block_containing(doc: &str, lang: &str, needle: &str) -> Option<String> {
+    let fence = format!("```{lang}");
     let mut open: Option<Vec<&str>> = None;
     for line in doc.lines() {
         let trimmed = line.trim_end();
         match &mut open {
             None => {
-                if trimmed == "```text" {
+                if trimmed == fence {
                     open = Some(Vec::new());
                 }
             }
@@ -2529,7 +2532,7 @@ fn both_pages_show_the_same_run_tree_and_it_is_the_renderer_s_own_width() {
     // makes it a real dump: `render_run_tree` lays out to a fixed width, so every rail
     // lands on the same column and a retyped or re-flowed copy cannot survive.
     let of = |name: &str, doc: &str| {
-        text_block_containing(doc, "in_parallel")
+        fenced_block_containing(doc, "text", "in_parallel")
             .unwrap_or_else(|| panic!("{name} shows no `text` run tree"))
     };
     let cli = of("docs/cli.md", CLI_MD);
@@ -2548,6 +2551,45 @@ fn both_pages_show_the_same_run_tree_and_it_is_the_renderer_s_own_width() {
             columns, width,
             "a run-tree line lays out to {columns} columns, not the renderer's {width} — \
              the block was re-flowed by hand:\n{line}"
+        );
+    }
+}
+
+#[test]
+fn the_readme_reprints_the_install_lines_and_the_dashboard_frame_verbatim() {
+    // So the README holds a copy, and this is the keeper that makes it a copy rather than a
+    // paraphrase — a refreshed capture that lands on one page alone reddens here.
+    for (lang, needle, canon, canon_doc) in [
+        (
+            "sh",
+            "cargo install",
+            "docs/getting-started.md",
+            GETTING_STARTED_MD,
+        ),
+        ("text", "Next Run", "docs/cli.md", CLI_MD),
+    ] {
+        let of = |name: &str, doc: &str| {
+            fenced_block_containing(doc, lang, needle)
+                .unwrap_or_else(|| panic!("{name} holds no ```{lang} block containing {needle:?}"))
+        };
+        let readme = of("README.md", README);
+        let canonical = of(canon, canon_doc);
+        // Non-vacuity: an empty fence or a one-liner would satisfy the equality below while
+        // proving nothing. The floor is a constant rather than the canonical block's own
+        // length, which would make it tautological — `docs/getting-started.md`'s install is
+        // exactly four lines, so for that row the floor *is* the datum and must not be
+        // raised; the frame clears it with three to spare.
+        assert!(
+            readme.lines().count() >= 4,
+            "the README's ```{lang} block containing {needle:?} folds to {} line(s) — it is \
+             not the block {canon} owns:\n{readme}",
+            readme.lines().count()
+        );
+        assert_eq!(
+            readme, canonical,
+            "README.md and {canon} have drifted on the ```{lang} block containing {needle:?}; \
+             {canon} is canonical and the README reprints it byte for byte, so both move \
+             together or neither does"
         );
     }
 }

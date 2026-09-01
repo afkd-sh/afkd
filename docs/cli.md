@@ -147,7 +147,8 @@ afkd top 10.0.0.4:8787
 
 `q` detaches and leaves the daemon running. Every binding shown in the footer is
 rebindable through a [`keys` block](configuration.md#keybindings-the-keys-block).
-Exits `1` if no daemon is reachable.
+Exits `1` if no daemon is reachable. Every key, the icon ladder and the run view
+are in [The afkd top dashboard](#the-afkd-top-dashboard) below.
 
 ### `afkd unpack-skills` — copy the bundled skills out
 
@@ -196,6 +197,106 @@ which run. A target that resolves to nothing exits `1`.
 
 ---
 
+## The afkd top dashboard
+
+Every key `afkd top` answers to, and what the screen is telling you. In the
+service list, plus the keys that work everywhere:
+
+| Key         | Action                                             |
+|-------------|----------------------------------------------------|
+| `j` / `k` (or `↓` / `↑`) | Move the selection                    |
+| `g` / `G`   | Jump to the first / last service                   |
+| `Enter` / `Space` | On a group: collapse / expand it. On a service: peek its recent activity |
+| `h` / `←`   | Collapse the group (from a member, folds its parent) |
+| `l` / `→`   | Expand the group                                   |
+| `H` / `L`   | Collapse all / expand all groups                   |
+| `v`         | Switch to the grouped tree, or back to the flat, fully-qualified list |
+| `/`         | Filter the list (`Esc` clears it)                  |
+| `s` / `x`   | Start / stop the selected service                  |
+| `t`         | Force one run of an idle service now (the only way to fire a `none` service) |
+| `r`         | Restart the selected service                       |
+| `o`         | Open the selected service's run view (on the log)  |
+| `i`         | Open the info / detail view (`i` / `Esc` back)     |
+| `Ctrl-R`    | Cold-reload the config to adopt changes            |
+| `?`         | Toggle the help overlay                            |
+| `q`         | Quit (detach; the daemon keeps running)            |
+
+While a confirm modal is up it owns the keyboard: `y` accepts, `n` or `Esc`
+dismisses.
+
+In the run view (`o` from the list, `o` / `Esc` back). The frame keys work whichever
+pane is shown; the rest act on that pane:
+
+| Key         | Action                                             |
+|-------------|----------------------------------------------------|
+| `Tab`       | Switch between the log and the tree                |
+| `s`         | Tree: scope the log to the node under the cursor and show it · Log: un-scope back to the whole service |
+| `j` / `k` (or `↓` / `↑`) | Move the tree cursor · scroll the log a line |
+| `Enter` / `Space` | Tree: collapse / expand the node             |
+| `h` / `←` · `l` / `→` | Tree: collapse / expand the node         |
+| `H` / `L`   | Tree: collapse / expand the whole tree             |
+| `g`         | Tree: jump to the first node · Log: jump to the top |
+| `G`         | Tree: jump to the frontier and follow · Log: jump to the bottom and follow |
+| `f`         | Toggle follow mode in the shown pane               |
+| `Ctrl-U` / `Ctrl-D` | Log: scroll half a page                    |
+| `PageUp` / `PageDown` | Log: scroll a page                       |
+
+Every one of these is rebindable — see the
+[`keys` block](configuration.md#keybindings-the-keys-block) in the config
+reference, and [`examples/keys.conf`](../examples/keys.conf) for the whole table
+at its stock defaults.
+
+Shift amplifies scope: `H` / `L` fold **every** group the way `h` / `l` fold the one
+under the cursor, mirroring how `g` / `G` jump to the first / last service.
+
+A **bare, non-namespaced** service renders at the top level of the tree, in no bucket;
+`h` / `l` are inert on it — it has no group to fold — but `Enter` / `Space` still
+peeks it, exactly like a grouped service.
+
+A default-icon service's diamond carries two cues, health × activity. It **grows** to
+the large diamond (🔹 → 🔷) while the service is executing its own code — `init` (arming),
+a fire (`run`), or cleanup — and shrinks back when parked; it turns **orange** (🔹/🔷 →
+🔸/🔶) while it has had a failed fire **or** crashed since it started, clearing when the
+fault does — the fail counter resets and the crash re-arms on restart. So the leftmost
+icon strip alone answers "is anything running?" and "is anything in trouble?": 🔹
+parked-clean, 🔸 parked-troubled (failed or crashed), 🔷 executing-clean, 🔶
+executing-failed. A crash is terminal (never executing), so it only ever shows the small
+🔸, never the large 🔶. A **stopped** service leaves the diamonds entirely and shows ◾, so
+the strip also answers "is anything switched off?" — trouble outranks off, though, so a
+stopped service that failed since it armed keeps 🔸 rather than hiding the alarm, and a
+draining one is still executing, so it keeps 🔷 until the drain ends. A custom `icon` is
+left as chosen — never recolored or resized.
+
+The dashboard tree is a **third expand level** deep: a group folds to hide its members,
+and any *service* can be expanded with `Enter` / `Space` to reveal a rolling peek of its
+last few **activity** lines (tool/narration events, not raw stdout) inline beneath it —
+non-selectable rows the cursor jumps over, refreshed once a second. Each peek line spans
+the full list width like the run tree: the label left-flushes (shedding to `…` first) and
+the `OUT` / `TOOK` / `ST` metadata rail (result glyph, duration, and output/cost where the
+node has them) right-flushes on a fixed right column, aligned with the `o` tree — so the
+peek reads as a compact slice of it. The result glyph is always shown, and a running node's
+duration ticks on the heartbeat. A service with no captured activity yet (e.g. just after
+attach) shows a single dim-italic `empty` placeholder instead. It is the ambient glance:
+for the full picture, `o` opens the run view.
+
+The per-service run view shows **one** full-screen pane at a time (`o` to enter from the
+list, `o` / `Esc` to leave): the selected service's own list row pinned as a header, then
+either the flat **log** or the collapsible run **tree** filling the whole body, and a single
+footer. `o` lands on the log; `Tab` swaps to the tree and back — the footer swaps to that
+pane's legend, and each pane keeps its own scroll position. `s` on the tree scopes the log to
+the node under the cursor **and** shows it (its title reads `Log · <node>` instead of
+`Log · all`); the scope tracks the cursor as it moves, and `s` on the log un-scopes.
+
+Each pane **follows the live frontier**: as a run opens nodes the tree auto-scrolls to keep
+the deepest active node in view, and the log tails. `f` toggles follow in the shown pane,
+`G` jumps to the frontier (tree) or the tail (log) and follows, any manual move
+(`j` / `k` / `g`) disengages, and a `●` / `○` in the footer shows the state. When a pane's
+content is taller than the pane a 1-column `░` track / `█` thumb scrollbar rides its right
+edge — proportional to what is on screen, tracking the scroll offset (and the frontier
+under follow), hidden when everything fits.
+
+---
+
 ## Options
 
 | Option | Where | What it does |
@@ -236,6 +337,35 @@ user reaches for. A relative or blank value of any of these counts as unset.
 
 Only one daemon may own a given **state** directory at a time, whatever config it
 loads: a second one refuses on the lock.
+
+---
+
+## Running under a service manager
+
+A bare `afkd` is already headless: no TTY, structured logs to stdout, signals
+handled. **SIGTERM** drains in-flight agents before exit, **SIGHUP** hot-reloads
+the config, and the pid-stamped state lock above refuses a second instance;
+`afkd status` prints what a running one is doing, from the `status.json` beside
+that lock.
+
+To run it unattended under systemd, use the reference unit at
+[`packaging/afkd.service`](../packaging/afkd.service): it wires SIGHUP to
+`systemctl reload`, respawns on the `75` restart-exit, and gives the drain a
+generous stop timeout. Point `--log-format json` at journald and pipe through
+`jq`. Keep API keys and forge tokens in the unit's `EnvironmentFile`, never in
+the committed config.
+
+Under a daemon, the live tail of afkd's own narration is the journal:
+
+```sh
+journalctl -u afkd -f -o cat
+```
+
+That is the `[RUN]`/`[OK]` step lines and faults — what each service is *doing*.
+Each fire's *verbatim* agent and command transcript is deliberately kept off the
+journal (it is a firehose) and lives complete in that run's `run.log`, under the
+service's run tree in `runs_dir`. Running `afkd` **by hand** on a terminal still
+prints that transcript where you can see it.
 
 ---
 
