@@ -2645,10 +2645,10 @@ mod tests {
     ///
     /// Deterministic on the same terms as its siblings below: `every "1h"` plus
     /// [`ServiceControl::Fire`] instead of a beat — [`afkd_engine::trigger::IntervalTrigger`]
-    /// anchors its deadline *before* the first wait and a forced fire leaves it untouched,
-    /// and the [`ManualClock`] is handed to [`Autoscale::install`] alone while
-    /// `crate::build_first` builds the services on the system clock, so `clock.advance`
-    /// provokes no beat. Nothing therefore fires on its own, and no stray `fire_ok` can
+    /// anchors its deadline *before* the first wait and a forced fire re-anchors it a fresh hour
+    /// out — strictly *further* from firing, never nearer — and the [`ManualClock`] is handed to
+    /// [`Autoscale::install`] alone while `crate::build_first` builds the services on the system
+    /// clock, so `clock.advance` provokes no beat. Nothing therefore fires on its own, and no stray `fire_ok` can
     /// re-stamp an idle spell between an `advance` and a `tick`. The guards are
     /// per-instance (`hold-$AFKD_INSTANCE`), so only the copy the test has made a FIFO for
     /// ever blocks.
@@ -2800,9 +2800,10 @@ mod tests {
     ///
     /// Deterministic throughout. `every "1h"` plus [`ServiceControl::Fire`] instead of a
     /// beat: [`afkd_engine::trigger::IntervalTrigger`] anchors its deadline *before* the
-    /// first wait, so nothing fires on its own and a forced fire inserts exactly one run
-    /// without shifting it. No spontaneous fire can flicker a member `Busy` at a tick, and
-    /// no `fire_ok` can reset an idle clock between an `advance` and a `tick`. Every wait
+    /// first wait, so nothing fires on its own, and a forced fire inserts exactly one run and
+    /// pushes its next fire a fresh hour past that run — further out, never nearer. No
+    /// spontaneous fire can flicker a member `Busy` at a tick, and no `fire_ok` can reset an
+    /// idle clock between an `advance` and a `tick`. Every wait
     /// is a FIFO rendezvous or a bounded `wait_for`, so a regression fails rather than
     /// wedging. The guards are per-instance (`hold-$AFKD_INSTANCE`), so only the copy the
     /// test has made a FIFO for ever blocks.

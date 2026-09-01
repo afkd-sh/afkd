@@ -158,10 +158,11 @@ pub fn wait_or_fire(
 /// only begins after the current run finishes, so runs are strictly serialized
 /// and never overlap. A stop during the wait ends the loop with no further run.
 ///
-/// The loop is **deadline-based** so an operator `[t]` force-fire *inserts* a run
-/// without resetting the cadence: a native elapse re-anchors the next deadline from the
-/// run, but a forced fire runs once and leaves the pending deadline untouched, so the
-/// next scheduled run still lands on its original instant.
+/// A forced fire is a fire: an operator `[t]` force-fire *inserts* a run — no scheduled
+/// run is dropped — and then starts a **fresh** period, re-sampled and measured from that
+/// run, exactly as a native elapse does. The loop is **deadline-based** because the
+/// absolute anchor is what the reported countdown and the next wait are both derived
+/// from, in one re-read of the clock per beat.
 ///
 /// With a [`DueTracker`] bound (`catch_up`), the deadline **survives a restart**: the
 /// arm restores the recorded remaining wait instead of a fresh full period, so an
@@ -172,7 +173,8 @@ pub struct IntervalTrigger {
     /// (a plain `Fixed` samples to the same value every time — the old behaviour).
     every: DurationSpec,
     base: RunContext,
-    /// The operator force-fire gate (`[t]`): a `request` wakes the wait to insert a run.
+    /// The operator force-fire gate (`[t]`): a `request` wakes the wait to run now and
+    /// start a fresh period.
     gate: FireGate,
     /// The observer the drive loop reports the next-fire countdown to each beat
     /// (ADR-0070). Defaults to the no-op handle, so a bare trigger reports nothing.
@@ -228,10 +230,11 @@ impl Trigger for IntervalTrigger {
         clock: &dyn Clock,
         stop: &StopToken,
     ) -> DriveOutcome {
-        // Anchor the next run on an absolute deadline so a forced fire can insert a run
-        // without shifting it: `Elapsed` re-anchors from the run (the "gap between runs"
-        // contract), `Fired` leaves the deadline where it was. Each anchor re-samples
-        // `every`, so a `2m..3m` range draws a fresh gap per cycle (jitter).
+        // Anchor the next run on an absolute deadline: every fire — native or forced —
+        // re-anchors it from the moment the run returned (the "gap between runs"
+        // contract), and the loop head re-reads `now()` so the reported countdown and the
+        // wait come from one instant. Each anchor re-samples `every`, so a `2m..3m` range
+        // draws a fresh gap per cycle (jitter).
         let mut wait = crate::jitter::sample(&self.every);
         if let Some(due) = &self.due {
             // `catch_up`: restore the recorded remaining instead of starting the period
@@ -247,20 +250,22 @@ impl Trigger for IntervalTrigger {
         let mut deadline = clock.now() + wait;
         loop {
             let gap = deadline.saturating_duration_since(clock.now());
-            // Report the pending deadline as the next-fire countdown (ADR-0070). A `Fired`
-            // beat leaves `deadline` untouched, so the next iteration re-reports the same
-            // un-moved instant — a `[t]` force-fire never shifts the countdown.
+            // Report the pending deadline as the next-fire countdown (ADR-0070). Every
+            // fire re-anchors `deadline`, so the beat after a forced run reports a
+            // **fresh** in-range draw — an operator watching `Next` sees it jump.
             self.report.next_fire(Some(gap));
             match wait_or_fire(&self.gate, clock, gap, stop) {
                 // Stop arrived during the wait: end the loop, no further run.
                 FireWait::Interrupted => return DriveOutcome::Drained,
-                // The gap elapsed: run exactly once, then re-anchor the deadline. The
-                // call is synchronous, so the next wait cannot overlap this run.
+                // The gap elapsed, or the operator pressed `[t]`: run exactly once, then
+                // re-anchor the deadline. The call is synchronous, so the next wait cannot
+                // overlap this run — and `now()` is read *after* it returns, so the fresh
+                // period is measured from the end of the run either way.
                 //
                 // Stamp this loop's `stop` onto the per-run context (ADR-0009 §8) so the
                 // interpreter can observe a graceful-shutdown flip — the same token this
                 // trigger already waits on.
-                FireWait::Elapsed => {
+                FireWait::Elapsed | FireWait::Fired => {
                     let _ = runner.run_once(&self.base.clone().with_stop(stop.clone()));
                     let next = crate::jitter::sample(&self.every);
                     // Re-anchor the durable record on every fire — ordinary, made-up, and
@@ -270,12 +275,6 @@ impl Trigger for IntervalTrigger {
                         due.set_due_in(next);
                     }
                     deadline = clock.now() + next;
-                }
-                // The operator pressed `[t]`: run once **now**, but leave the deadline
-                // untouched so the pending scheduled run still lands on its instant — the
-                // forced run is inserted, not a cadence restart.
-                FireWait::Fired => {
-                    let _ = runner.run_once(&self.base.clone().with_stop(stop.clone()));
                 }
             }
         }
@@ -1838,14 +1837,16 @@ mod tests {
     }
 
     #[test]
-    fn interval_force_fire_does_not_move_the_reported_deadline() {
-        // An interval service exports its pending deadline as the next-fire
-        // countdown, and a `[t]` force-fire does NOT move it — the whole point of the
-        // deadline-based loop. A `Range` re-samples the deadline on a native `Elapsed`
-        // but not on a `Fired`, so the report *before* the forced beat equalling the one
-        // *after* it is decisive: the deadline held. Pre-`fire()`; the first `UntilStop`
-        // beat is woken by that fire (a forced run, deadline untouched), then native
-        // `Elapsed` beats each re-anchor.
+    fn interval_force_fire_redraws_the_deadline() {
+        // An interval service exports its pending deadline as the next-fire countdown, and
+        // a `[t]` force-fire re-draws it: the forced run starts a fresh period, jitter and
+        // all, measured from that run. Every beat re-samples the `120s..180s` range, whose
+        // sample is millisecond-granular (60 001 distinct values), so the report *before*
+        // the forced beat differing from the one *after* it is decisive — an accidental
+        // equality is a 1-in-60 001 event, the same argument `jitter.rs` already leans on
+        // in the other direction. Pre-`fire()`; the first `UntilStop` beat is woken by that
+        // fire (a forced run, deadline re-drawn), then native `Elapsed` beats each
+        // re-anchor. `FakeClock::now` is constant, so each reported gap *is* the draw.
         let recorder = next_fire_recorder();
         let trigger = IntervalTrigger::new(
             DurationSpec::Range {
@@ -1862,13 +1863,27 @@ mod tests {
         ticks.push(Tick::Interrupted);
         trigger.drive(&runner, &FakeClock::new(ticks), &StopToken::new());
 
-        let reports = recorder.next_fires();
-        // The report before the Fired beat (iteration 1) equals the one after it
-        // (iteration 2): the forced fire left the deadline where it was.
         assert_eq!(
-            reports[0], reports[1],
-            "a forced fire must not move the reported deadline: {reports:?}"
+            runner.runs(),
+            17,
+            "one forced run plus every native tick, none dropped"
         );
+        let reports = recorder.next_fires();
+        // The report before the Fired beat (iteration 1) differs from the one after it
+        // (iteration 2): the forced fire re-anchored the deadline on a fresh draw.
+        assert_ne!(
+            reports[0], reports[1],
+            "a forced fire re-draws the reported deadline: {reports:?}"
+        );
+        // And the beat after the forced run reports a *valid* fresh draw, not the
+        // remainder of the pre-fire deadline.
+        for report in [reports[0], reports[1]] {
+            let gap = report.expect("an interval beat always reports a countdown");
+            assert!(
+                (Duration::from_secs(120)..=Duration::from_secs(180)).contains(&gap),
+                "each reported countdown is a fresh in-range sample: {reports:?}"
+            );
+        }
         // The native `Elapsed` beats re-anchor a fresh `Range` sample each cycle, so the
         // countdown varies across them — the deadline is live, not frozen.
         let distinct = reports
@@ -2129,10 +2144,11 @@ mod tests {
     }
 
     #[test]
-    fn a_forced_fire_leaves_the_recorded_instant_untouched() {
-        // `[t]` inserts a run without touching the cadence,
-        // and the durable record is part of the cadence: a forced run must not re-anchor
-        // it, or an operator poking a service would silently postpone its real fire.
+    fn a_forced_fire_re_anchors_the_recorded_instant() {
+        // The durable record is part of the cadence, and a forced fire re-anchors it like
+        // any other: a daemon restarted right after an operator poke waits out *that*
+        // fresh period rather than resuming the pre-fire instant. `FakeClock::now` is
+        // constant, so each recorded wait is the gap that was written.
         let journal = Arc::new(RecordingDueJournal::seeded(OWNER, DAY / 2));
         let trigger = interval_with_due(&journal);
         trigger.fire(); // the operator pressed `t` before the loop parks
@@ -2144,13 +2160,13 @@ mod tests {
         assert_eq!(runner.runs(), 1, "the forced run happened");
         assert_eq!(
             writes(&journal),
-            vec![format!("set:{OWNER}:43200s")],
-            "only the arm write — no re-anchor on a forced fire",
+            vec![format!("set:{OWNER}:43200s"), format!("set:{OWNER}:86400s")],
+            "the arm write of the restored remainder, then the forced fire's fresh period",
         );
         assert_eq!(
             clock.waits(),
-            vec![DAY / 2, DAY / 2],
-            "the pending deadline is unmoved, so the real fire still lands on its instant",
+            vec![DAY / 2, DAY],
+            "the restored remainder waited, then a whole fresh period after the forced run",
         );
     }
 

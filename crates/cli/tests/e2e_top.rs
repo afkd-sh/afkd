@@ -925,6 +925,83 @@ fn top_renders_the_next_countdown_in_the_two_unit_form() {
     );
 }
 
+/// A `[t]` force-fire **re-bases** an interval service's gap, watched where an operator watches
+/// it: the `Next Run` countdown. A daemon runs one autostart `interval { every 5m }` service; the
+/// client attaches, and the countdown descends off its own 1 Hz heartbeat. Once it has visibly
+/// decayed a clear margin below the full period, `t` forces a run — and the beat after that run
+/// re-anchors on a **fresh** period measured from it, which the daemon re-reports live
+/// (`service_next_fire` → `ServiceNextFire` → `stamp_next_fire`), so the cell snaps back to the
+/// **whole 5 minutes**. Nothing else can put it there inside the budget: the countdown otherwise
+/// only descends, and the natural fire is five minutes out. Before the fix the forced run left
+/// the pending deadline standing and the cell carried on down through it — observed at `4m 53s`
+/// before the press and `4m 53s`…`4m 47s` after, against `5m` here.
+#[test]
+fn top_trigger_key_re_bases_an_interval_services_next_countdown() {
+    // A `Fixed` period, not a range: the assertion is that the cell returns to the *full* period,
+    // and a jittered draw would spread the post-fire read across a band instead. `every 5m` also
+    // puts the natural re-arm far past the budget, so the jump is the forced fire's alone.
+    let dir = dir_with_config(
+        r#"
+        service grp::svc {
+          trigger interval { every 5m }
+          run { run_cmd "true" }
+        }
+        "#,
+    );
+
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    let tui = attach_and_wait_for_board(dir.path());
+    // `Next Run` renders `format_elapsed` — `4m 55s`, and `5m` at the whole minute — read out of
+    // its own grid column (the `Last Activity` age beside it renders the same shape) and parsed
+    // back to seconds, so the two reads compare as numbers rather than as strings.
+    let countdown = || -> Option<u64> {
+        let cell = tui.column_cell("Next Run", "svc")?;
+        (!cell.is_empty())
+            .then(|| {
+                cell.split_whitespace().try_fold(0u64, |acc, tok| {
+                    let (n, unit) = tok.split_at(tok.len() - 1);
+                    let n: u64 = n.parse().ok()?;
+                    Some(acc + n * if unit == "m" { 60 } else { 1 })
+                })
+            })
+            .flatten()
+    };
+
+    // Let the countdown decay a clear margin below the full 300 s period before pressing. The
+    // margin is what makes the read below decisive: re-stamping a deadline rounds, so even the
+    // *unfixed* daemon blips the rendered token up by a second on the beat after a forced run
+    // (observed: `4m 53s` → `4m 54s` → back down). A bare "rose at all" would pass on that
+    // rounding artefact; "came back to within `SLACK` of the whole period" cannot.
+    const PRE_FIRE_CEILING: u64 = 294;
+    const SLACK: u64 = 2;
+    assert!(
+        tui.wait_until(BUDGET, |_| countdown()
+            .is_some_and(|secs| secs <= PRE_FIRE_CEILING)),
+        "the svc Next countdown never decayed to {PRE_FIRE_CEILING}s; last screen:\n{}",
+        tui.screen()
+    );
+    let before = countdown().expect("the Idle svc row carries a Next countdown");
+
+    // `t` → wire `Fire` → the daemon runs the body and re-anchors on a fresh 5 minutes measured
+    // from that run, which it re-reports live: the cell snaps back to `5m`/`4m 59s` instead of
+    // resuming its descent from `before`.
+    tui.send(b"t");
+    assert!(
+        tui.wait_until(BUDGET, |_| countdown()
+            .is_some_and(|secs| secs >= 5 * 60 - SLACK)),
+        "the svc Next countdown never re-based to a fresh period after the forced fire (pre-fire \
+         read {before}s); last screen:\n{}",
+        tui.screen()
+    );
+
+    detach_and_drain(tui, daemon);
+}
+
 /// The **one-pane output view** end-to-end (ADR-0076): `o` opens ONE view showing ONE pane —
 /// a pinned list-row **header** over the full-screen **log** — and `Tab` swaps the body to the
 /// full-screen **tree**, the log gone from the screen entirely. A daemon runs a short-interval

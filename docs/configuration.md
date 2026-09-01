@@ -542,7 +542,10 @@ wait only begins after a run finishes, so runs are strictly serialized and never
 overlap. The **first fire is after one full period**, not at startup — firing
 immediately at startup is `init`'s job. With `catch_up` set the first fire after a
 restart comes after the *remaining* period, not a fresh one — and at once if that
-period already elapsed while afkd was down.
+period already elapsed while afkd was down. A **manual fire counts as a run**:
+the `t` key or an `afkd_trigger` step starts a fresh full period — a fresh
+jitter draw for a range — measured from that run, so poking an `every 24h`
+service postpones its next fire by a whole new day.
 
 An unrecognized key inside the block is a load error with a "did you mean …?"
 hint, like every other trigger kind.
@@ -819,9 +822,12 @@ applies: an `autostart false` `none` service is parked `stopped` at boot (start 
 with `s`, then fire with `t`); by default it is armed and idle, waiting for `t`.
 
 The **`t`** key is not limited to `none` services: it force-runs **any** started,
-idle service — pressing it on a scheduled or provider service inserts one immediate
-run without disturbing its schedule. The `t trigger` hint appears in the footer
-whenever the selected service is idle.
+idle service. The forced run is always *inserted* — no scheduled run is
+dropped — and what happens to the schedule after it depends on the kind: an
+`interval` service starts a fresh period from that run (a fresh jitter draw for
+a range), a provider poller likewise re-bases its next check, while `daily`,
+`hourly` and `monthly` keep their civil target untouched. The `t trigger` hint
+appears in the footer whenever the selected service is idle.
 
 ### `trello`
 
