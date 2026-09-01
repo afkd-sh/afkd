@@ -4,10 +4,10 @@
 
 # afkd
 
-**Point AI agents at your work, close the laptop, and walk away.**
-A Rust supervisor that runs sandboxed AI agents from a single config file —
-scheduled, confined, self-narrating automation with no cron lines, no shell
-glue, and no SDK wiring.
+**A supervisor for AI agents: one config, a sandbox, a trace.**
+A service is a trigger, a workflow and an agent in one block. afkd fires it,
+runs every command through a fail-closed sandbox, and writes a trace that
+replays. Linux and bubblewrap, built from source.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 ![Built with Rust](https://img.shields.io/badge/Built%20with-Rust-orange.svg)
