@@ -451,6 +451,7 @@ A service is the unit of supervision. Recognized keys (any other is rejected):
 | `sandbox`      | `NAME`                         | optional; confine the *whole* service under a top-level [`sandbox`](#sandboxes) policy — strict sugar over wrapping every lifecycle body in `in_sandbox NAME`. Absent ⇒ unconfined |
 | `queue`        | `NAME { priority … }?`         | optional; put the service's `run` fires on a top-level [`queue`](#queues) lane, so no fire of it ever overlaps a fire of another service on that lane. The optional same-line bag names the level this service waits at — `high`, `normal` or `low`, defaulting to `normal` — which decides who a freed lane goes to next. `init`/`cleanup` are not on the lane. Absent ⇒ no lane |
 | `icon`         | `"<string>"`                   | optional service icon in `afkd top`, rendered `<icon> <name>`; interpolable; any string ≤ 8 display cells, no control chars. Absent ⇒ 🔹. Measured with `unicode-width`, so an ambiguous-width or VS16 glyph (e.g. `⚙️`) may render one cell off from the reserved column on a terminal that disagrees with the crate; the default 🔹 is VS16-free |
+| `description`  | `"<string>"`                   | optional one-sentence description of what the service is *for*, shown as the full-width `About` band at the top of its info page in `afkd top` (`i` from the list); interpolable; 1–200 characters, no control chars. Absent ⇒ no band, and no row spent on it. Quote it: the value is one token, so an unquoted multi-word description strands its tail as unknown service properties. Cosmetic like `icon` — editing one and reloading repaints the card with no restart asked for |
 
 **Every key above is single-instance.** Writing one twice in a service keeps the
 first occurrence and is a duplicate fault naming the property and both lines. That
@@ -475,7 +476,8 @@ as `· N services ·` while the header is selected.
 
 ```conf
 service rebuild_docs {
-  work_dir "/path/to/repo"
+  work_dir    "/path/to/repo"
+  description "rebuilds the published docs whenever a source page changes"
 
   trigger fswatch {
     paths  "docs" "README.md"

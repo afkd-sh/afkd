@@ -917,6 +917,9 @@ pub(crate) fn service_state(
         busy_ms: 0,
         group: svc.group.clone(),
         icon: svc.icon.clone(),
+        // The service's own sentence, `""` when it names none — the info view's "no
+        // `About` band" key, exactly as an empty `queue` is its "no `Queue` row" key.
+        description: svc.description.clone(),
         // `validate` stores the lane **resolved** (the namespace walk's canonical name), so
         // the seed is a plain unwrap of its name: a service naming no lane crosses as `""`,
         // which is the info view's "no `Queue` row" key. No resolution is repeated
@@ -994,20 +997,22 @@ fn is_poller(kind: &str) -> bool {
 
 /// A service's **wire metadata** — the [`ServiceState`] fields a card renders that are
 /// derived from config and not from the live run: the trigger label/detail, the sandbox
-/// flag, the dashboard group, the icon, and the `queue` lane with the level it waits at.
+/// flag, the dashboard group, the icon, the service's own sentence, and the `queue` lane
+/// with the level it waits at.
 /// The reload's changed-set keys on these differing (not on `state`, which an autostart flip
 /// moves, nor `busy_ms`, which is per-fire), so a cosmetic-only drift — an icon recolour
 /// included — still pushes a `Changed`, and a state-only flip does not. A lane move is in
 /// the set because the info view's `Queue` row would otherwise freeze on an attached
 /// client's boot seed; the level is in for the same reason, since a `priority` edit changes
 /// that row's parenthetical and nothing else. Borrows to avoid a clone in the diff hot path.
-fn wire_meta(ss: &ServiceState) -> (&str, &str, bool, &str, &str, &str, &str) {
+fn wire_meta(ss: &ServiceState) -> (&str, &str, bool, &str, &str, &str, &str, &str) {
     (
         &ss.trigger_label,
         &ss.trigger_detail,
         ss.confined,
         &ss.group,
         &ss.icon,
+        &ss.description,
         &ss.queue,
         &ss.queue_priority,
     )
@@ -1016,7 +1021,7 @@ fn wire_meta(ss: &ServiceState) -> (&str, &str, bool, &str, &str, &str, &str) {
 /// The surviving services whose **wire metadata** ([`wire_meta`]) drifted between two
 /// configs, each carried as its fresh [`ServiceState`] — the cards a reload has to push.
 ///
-/// Keyed on the seven wire fields differing, not on the reconcile's `stale`/`changed`
+/// Keyed on the eight wire fields differing, not on the reconcile's `stale`/`changed`
 /// verdict, so an icon or a cadence change updates the client's card while an
 /// autostart-only flip — which moves `state` but no wire field — does not spuriously push.
 /// Each side builds its own sandbox registry from its own config, so `old` yields the old
@@ -1028,8 +1033,9 @@ fn wire_meta(ss: &ServiceState) -> (&str, &str, bool, &str, &str, &str, &str) {
 /// empty on the fast path — where the question is only "does any card change?".
 ///
 /// The drift the reconcile verdict *cannot* see lives exactly here: `StripSpans` zeroes
-/// `icon` and the schema canonicalizes a declared duration, so a recolour and a respelled
-/// cadence are both `behaves_the_same` and both change the card (ADR-0028 amendment).
+/// `icon` and `description` and the schema canonicalizes a declared duration, so a
+/// recolour, a re-wording and a respelled cadence are all `behaves_the_same` and all change
+/// the card (ADR-0028 amendment).
 fn wire_drift(old: &Config, new: &Config, exclude: &[String]) -> Vec<ServiceState> {
     let new_registry = sandbox_registry(&new.sandboxes);
     let old_registry = sandbox_registry(&old.sandboxes);
@@ -1878,6 +1884,7 @@ mod tests {
             busy_ms: 0,
             group: "afkd.conf".into(),
             icon: "🔹".into(),
+            description: String::new(),
             queue: String::new(),
             queue_priority: String::new(),
             orphan: false,
@@ -1937,6 +1944,7 @@ mod tests {
             busy_ms: 0,
             group: "ops".into(),
             icon: "🔹".into(),
+            description: String::new(),
             queue: "ops::heavy".into(),
             queue_priority: String::new(),
             orphan: false,
@@ -2011,6 +2019,7 @@ mod tests {
             busy_ms: 0,
             group: "ops".into(),
             icon: "🔹".into(),
+            description: String::new(),
             queue: "ops::heavy".into(),
             queue_priority: "normal".into(),
             orphan: false,
@@ -2069,21 +2078,25 @@ mod tests {
         );
     }
 
-    /// The cosmetic-edit fixture, parameterised on the two things a card renders that a
-    /// **stripped** definition cannot see: a service's `icon` (zeroed by `StripSpans`) and
-    /// its *written* cadence (canonicalized by the schema). Three namespaced services, so
-    /// the one that drifted is picked out of a set — and the two that must not drift are
-    /// the awkward ones: `lun::bänke` names a wide emoji and sits in a queue lane, and
-    /// `keeper` names **no** icon at all, so it renders the 🔹 default a real config is
-    /// mostly made of.
-    fn cosmetic_fixture(icon: Option<&str>, every: &str) -> String {
+    /// The cosmetic-edit fixture, parameterised on the three things a card renders that a
+    /// **stripped** definition cannot see: a service's `icon` and its `description` (both
+    /// zeroed by `StripSpans`) and its *written* cadence (canonicalized by the schema).
+    /// Three namespaced services, so the one that drifted is picked out of a set — and the
+    /// two that must not drift are the awkward ones: `lun::bänke` names a wide emoji and
+    /// sits in a queue lane, and `keeper` names **no** icon and **no** description at all,
+    /// so it renders the 🔹 default (and no `About` band) a real config is mostly made of.
+    fn cosmetic_fixture(icon: Option<&str>, description: Option<&str>, every: &str) -> String {
         let icon_line = icon.map(|i| format!(r#"icon "{i}""#)).unwrap_or_default();
+        let description_line = description
+            .map(|d| format!(r#"description "{d}""#))
+            .unwrap_or_default();
         format!(
             r#"
             queue ops::heavy
             service lun::vendor::refine {{
               work_dir "/repo"
               {icon_line}
+              {description_line}
               trigger interval {{ every "{every}" }}
               run {{ run_cmd "mongosh --quiet --eval 'db.serverStatus().uptime'" }}
             }}
@@ -2112,8 +2125,8 @@ mod tests {
     fn an_icon_only_edit_behaves_the_same_but_drifts_the_wire() {
         // The second question is the whole fix: the card really did change, and
         // `wire_drift` is what sees it.
-        let old = load_src(&cosmetic_fixture(None, "1m"));
-        let new = load_src(&cosmetic_fixture(Some("🚀"), "1m"));
+        let old = load_src(&cosmetic_fixture(None, None, "1m"));
+        let new = load_src(&cosmetic_fixture(Some("🚀"), None, "1m"));
         assert!(
             behaves_the_same(&new, &old, &BuiltinSchema),
             "an icon is cosmetic, so the behavioural half of the fast path must still say \
@@ -2136,14 +2149,57 @@ mod tests {
         );
     }
 
+    /// An adversarial description for the reload tests: CJK, an emoji, and a **doubled**
+    /// interior space, so a value that gets trimmed, re-collapsed or re-encoded anywhere on
+    /// either attach road shows up rather than being absorbed.
+    const ADVERSARIAL_DESCRIPTION: &str = "重要  ✓ mails the 每日 digest to ops";
+
+    #[test]
+    fn a_description_only_edit_behaves_the_same_but_drifts_the_wire() {
+        // The `icon` case's exact shape, one field over: a `description` is prose about the
+        // service, not part of what it does, so `StripSpans` zeroes it and the reload's
+        // behavioural question answers "no-op". The card really did change, though, and
+        // `wire_drift` is the only thing that can see it — which is what keeps a re-worded
+        // service off the 🕸️ stale path.
+        let old = load_src(&cosmetic_fixture(Some("🚀"), None, "1m"));
+        let new = load_src(&cosmetic_fixture(
+            Some("🚀"),
+            Some(ADVERSARIAL_DESCRIPTION),
+            "1m",
+        ));
+        assert!(
+            behaves_the_same(&new, &old, &BuiltinSchema),
+            "a description is cosmetic, so the behavioural half of the fast path must still \
+             say `unchanged` — the premise the no-restart repaint rests on",
+        );
+        let drift = wire_drift(&old, &new, &[]);
+        assert_eq!(
+            drifted_names(&drift),
+            ["lun::vendor::refine"],
+            "only the described service drifts: its two siblings name no description",
+        );
+        assert_eq!(
+            drift[0].description, ADVERSARIAL_DESCRIPTION,
+            "the fresh card carries the sentence verbatim — untrimmed, and with its \
+             doubled interior space intact",
+        );
+        // The other direction pins what the *absent* side renders: the empty string, which
+        // is the info view's "no `About` band" key.
+        let back = wire_drift(&new, &old, &[]);
+        assert_eq!(
+            back[0].description, "",
+            "a service naming no description crosses empty, so the band goes",
+        );
+    }
+
     #[test]
     fn a_respelled_cadence_behaves_the_same_but_drifts_the_wire() {
         // The same bug by the other road: `behaves_the_same` canonicalizes declared
         // durations (ADR-0028), so `every 60s` for `every 1m` is deliberately not a change —
         // while `trigger_label` echoes the value **exactly as written**, so the list cell
         // says something else. The fast path used to keep the old cell until a restart.
-        let old = load_src(&cosmetic_fixture(Some("🚀"), "1m"));
-        let new = load_src(&cosmetic_fixture(Some("🚀"), "60s"));
+        let old = load_src(&cosmetic_fixture(Some("🚀"), None, "1m"));
+        let new = load_src(&cosmetic_fixture(Some("🚀"), None, "60s"));
         assert!(
             behaves_the_same(&new, &old, &BuiltinSchema),
             "a respelled duration means the same cadence",
@@ -2161,7 +2217,7 @@ mod tests {
         // No phantom: a genuine no-op reload must still take the fast path, so the second
         // question has to answer "no" for a config compared against itself — including one
         // carrying a lane, a wide emoji and a service with no icon at all.
-        let src = cosmetic_fixture(Some("🚀"), "1m");
+        let src = cosmetic_fixture(Some("🚀"), None, "1m");
         let cfg = load_src(&src);
         assert!(
             wire_drift(&cfg, &load_src(&src), &[]).is_empty(),
@@ -2185,7 +2241,7 @@ mod tests {
         );
         // …and `exclude` is what the applied arm uses to say so explicitly, even when the
         // name *is* on both sides.
-        let recoloured = load_src(&cosmetic_fixture(Some("🛠️"), "1m"));
+        let recoloured = load_src(&cosmetic_fixture(Some("🛠️"), None, "1m"));
         assert!(
             wire_drift(&cfg, &recoloured, &["lun::vendor::refine".to_string()],).is_empty(),
             "an excluded name never drifts, however far its card moved",
@@ -3321,8 +3377,8 @@ mod tests {
                 .clone()
         };
         let recoloured = reload_cards_with_a_live_host(
-            &cosmetic_fixture(None, "1m"),
-            &cosmetic_fixture(Some("🚀"), "1m"),
+            &cosmetic_fixture(None, None, "1m"),
+            &cosmetic_fixture(Some("🚀"), None, "1m"),
         );
         assert_eq!(
             card(&recoloured, "lun::vendor::refine").icon,
@@ -3342,8 +3398,8 @@ mod tests {
         // The same seam for the other cosmetic road, the respelled cadence: the list cell a
         // late attach draws reads the value as written in the file it just reloaded.
         let respelled = reload_cards_with_a_live_host(
-            &cosmetic_fixture(Some("🚀"), "1m"),
-            &cosmetic_fixture(Some("🚀"), "60s"),
+            &cosmetic_fixture(Some("🚀"), None, "1m"),
+            &cosmetic_fixture(Some("🚀"), None, "60s"),
         );
         assert_eq!(
             card(&respelled, "lun::vendor::refine").trigger_label,
@@ -3358,6 +3414,60 @@ mod tests {
     }
 
     #[test]
+    fn both_attach_paths_read_the_same_description() {
+        // A client attached **across** the reload and one attaching
+        // **after** it must read the same sentence. The two are not two rendering functions
+        // but two timelines, so the test pairs the two seams that carry them over one
+        // shared fixture, rather than two hand-written expected strings:
+        //
+        //  - attached-across is `wire_drift(&old, &new, &[])`. That vector *is* the
+        //    broadcast payload — `headless_reload` computes it as `wire_changed` and hands
+        //    exactly it to `broadcast_reload_result` as the `Reloaded.changed` cards an
+        //    attached client folds.
+        //  - late-attach is `reload_cards_with_a_live_host`'s registry card, which is what
+        //    `SocketHost` hands a client that connects after the reload.
+        let old_src = cosmetic_fixture(Some("🚀"), None, "1m");
+        let new_src = cosmetic_fixture(Some("🚀"), Some(ADVERSARIAL_DESCRIPTION), "1m");
+
+        let broadcast = wire_drift(&load_src(&old_src), &load_src(&new_src), &[]);
+        let registry = reload_cards_with_a_live_host(&old_src, &new_src);
+        let card = |cards: &[ServiceState], name: &str| {
+            cards
+                .iter()
+                .find(|s| s.name == name)
+                .unwrap_or_else(|| panic!("`{name}` is in the set: {:?}", drifted_names(cards)))
+                .clone()
+        };
+
+        let across = card(&broadcast, "lun::vendor::refine").description;
+        let after = card(&registry, "lun::vendor::refine").description;
+        assert_eq!(
+            across, after,
+            "the two attach roads must read one sentence, or the page says different \
+             things depending on when you opened it",
+        );
+        // …and that one sentence is the one the operator wrote: the doubled interior space
+        // and the wide glyphs survive un-trimmed and un-collapsed on both roads.
+        assert_eq!(across, ADVERSARIAL_DESCRIPTION);
+
+        // The controls: neither sibling was described, so both read `""` on the road that
+        // carries them — the untouched siblings never drift at all, so only the registry
+        // (which holds every service) can speak for them.
+        for name in ["lun::bänke", "keeper"] {
+            assert_eq!(
+                card(&registry, name).description,
+                "",
+                "`{name}` names no description, so its card draws no band",
+            );
+        }
+        assert_eq!(
+            drifted_names(&broadcast),
+            ["lun::vendor::refine"],
+            "…and neither sibling is even pushed",
+        );
+    }
+
+    #[test]
     fn a_cosmetic_only_reload_falls_through_the_fast_path_without_staging() {
         // The gate itself, through the real `headless_reload`: a cosmetic-only edit must
         // *stop* taking the fast path — it is applied, counted and named — while restaging
@@ -3367,13 +3477,18 @@ mod tests {
         for (what, old, new) in [
             (
                 "an added icon",
-                cosmetic_fixture(None, "1m"),
-                cosmetic_fixture(Some("🚀"), "1m"),
+                cosmetic_fixture(None, None, "1m"),
+                cosmetic_fixture(Some("🚀"), None, "1m"),
             ),
             (
                 "a respelled cadence",
-                cosmetic_fixture(Some("🚀"), "1m"),
-                cosmetic_fixture(Some("🚀"), "60s"),
+                cosmetic_fixture(Some("🚀"), None, "1m"),
+                cosmetic_fixture(Some("🚀"), None, "60s"),
+            ),
+            (
+                "an added description",
+                cosmetic_fixture(Some("🚀"), None, "1m"),
+                cosmetic_fixture(Some("🚀"), Some(ADVERSARIAL_DESCRIPTION), "1m"),
             ),
         ] {
             let (commands, log) = reload_run(&old, &new, &running, |_| {});
@@ -3399,7 +3514,7 @@ mod tests {
             );
         }
         // The control: a genuine no-op still short-circuits, and says so.
-        let src = cosmetic_fixture(Some("🚀"), "1m");
+        let src = cosmetic_fixture(Some("🚀"), None, "1m");
         let (commands, log) = reload_run(
             &src,
             &format!("# the operator reflowed a comment\n{src}\n"),

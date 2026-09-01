@@ -208,6 +208,9 @@ pub enum ServiceEvent {
         /// The service icon — paints the service cell (parity with `Changed`; without it the
         /// added card would fall back to the 🔹 default).
         icon: String,
+        /// The service's own sentence — the info view's `About` band. Empty for a service
+        /// naming no description, which draws no band at all (parity with `Changed`).
+        description: String,
         /// The `queue NAME` lane, resolved — the info view's `Queue` row. Empty for a service
         /// naming no lane, which renders no row at all.
         queue: String,
@@ -241,6 +244,11 @@ pub enum ServiceEvent {
         /// The fresh service icon — repaints the service cell in place (a recolour is a
         /// `Changed`, not an orphan+re-add, since the icon is cosmetic, not identity).
         icon: String,
+        /// The fresh sentence — re-stamps the info view's `About` band in place, so a
+        /// re-worded service reaches an already-attached client (a re-wording is a
+        /// `Changed`, not a stale mark, since the description is cosmetic, not identity).
+        /// Empty ⇒ the band goes.
+        description: String,
         /// The fresh `queue NAME` lane, resolved — re-stamps the info view's `Queue` row in
         /// place, so a lane move reaches an already-attached client. Empty ⇒ the row goes.
         queue: String,

@@ -593,6 +593,7 @@ mod tests {
             busy_ms,
             group: String::new(),
             icon: String::new(),
+            description: String::new(),
             queue: String::new(),
             queue_priority: String::new(),
             orphan: false,

@@ -56,6 +56,13 @@ pub(crate) const DEFAULT_ICON: &str = "🔹";
 /// name. Referenced by [`crate::error::ConfigError::InvalidIcon`]'s hint too.
 pub(crate) const MAX_ICON_WIDTH: usize = 8;
 
+/// The inclusive upper bound on a `description`'s length, in **characters** (not display
+/// cells). A longer value is a hard `InvalidDescription` fault. Derived from the render
+/// budget: the info page's `About` band wraps to at most two rows of a ~100-cell body, so
+/// a sentence past this is one the operator cannot read in full. Referenced by
+/// [`crate::error::ConfigError::InvalidDescription`]'s hint too.
+pub(crate) const MAX_DESCRIPTION_LEN: usize = 200;
+
 /// The two env vars baked onto each expanded instance copy's `env` baseline
 /// (ADR-0047 decision #5), following the `AFKD_*` naming convention. `AFKD_INSTANCE`
 /// is the 0-based index matching the visible `+<i>` name suffix; `AFKD_INSTANCE_COUNT`
@@ -713,6 +720,26 @@ fn lower_services(
             }
             None => DEFAULT_ICON.to_string(),
         };
+        // The service's own sentence, empty when it names none (the info page then draws
+        // no `About` band). An explicit `description STRING` is carried verbatim but
+        // checked for the band-hostile shapes (control chars, empty/whitespace-only,
+        // past the character cap), located at the service's origin file like the icon.
+        let description = match svc.description {
+            Some(value) => {
+                if let Some(fault) = description_fault(&value) {
+                    errors.push(Finding {
+                        file: svc.file.clone(),
+                        error: ConfigError::InvalidDescription {
+                            value: value.clone(),
+                            fault,
+                            line: svc.line,
+                        },
+                    });
+                }
+                value
+            }
+            None => String::new(),
+        };
         // Carry the service's origin file forward on the `Located` wrapper so the
         // body-walk dispatchers can batch-wrap a service-body fault with it (the public
         // `Service` deliberately gains no `file`).
@@ -744,6 +771,7 @@ fn lower_services(
                 cleanup: svc.cleanup,
                 group,
                 icon,
+                description,
                 // Stamped by `expand_instances`, the only place that reads the authored
                 // `instances` operand (ADR-0047 decision #1: nothing here knows it).
                 pool: None,
@@ -773,6 +801,31 @@ fn icon_fault(value: &str) -> Option<crate::error::IconFault> {
     }
     if width > MAX_ICON_WIDTH {
         return Some(IconFault::TooWide);
+    }
+    None
+}
+
+/// Judge an **explicit** service description against the three band-safety rules,
+/// returning the first [`DescriptionFault`] it breaks (or `None` when it renders). The
+/// order mirrors [`icon_fault`]: a control char first (newline and tab included — the
+/// band is one wrapped sentence, not a document), so the emptiness check only ever sees
+/// spaces; then an empty or whitespace-only value (a value that renders nothing is a
+/// mistake worth naming, not a silent no-op); then one past [`MAX_DESCRIPTION_LEN`]
+/// **characters** — the cap is a character count, not a display width, so a CJK sentence
+/// is admitted up to the same number of words as an ASCII one.
+///
+/// [`DescriptionFault`]: crate::error::DescriptionFault
+fn description_fault(value: &str) -> Option<crate::error::DescriptionFault> {
+    use crate::error::DescriptionFault;
+
+    if value.chars().any(char::is_control) {
+        return Some(DescriptionFault::ControlChar);
+    }
+    if value.trim().is_empty() {
+        return Some(DescriptionFault::Empty);
+    }
+    if value.chars().count() > MAX_DESCRIPTION_LEN {
+        return Some(DescriptionFault::TooLong);
     }
     None
 }

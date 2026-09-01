@@ -148,6 +148,11 @@ impl StripSpans for Service {
             // zeroed — which makes a recolour invisible to the reconcile verdict altogether,
             // never an orphan+re-add and never a drift.
             icon,
+            // A span-equivalent for the same reason `icon` is: a `description` is prose
+            // about the service, not part of what it does. A re-worded running service is
+            // the same definition, not a stale one, so it is zeroed here and the reconcile
+            // verdict never sees it.
+            description,
             // Not a span: `instances 3 → auto` (or back) is a real definition change —
             // the copies stop being materialized at load and start being minted at run
             // time — so the running base is correctly marked stale and adopted by a
@@ -156,6 +161,7 @@ impl StripSpans for Service {
         } = self;
         *line = 0;
         *icon = String::new();
+        *description = String::new();
         trigger.strip_spans();
         env.strip_spans();
         // Not a span: env binding order is not semantic. The runtime resolves bindings

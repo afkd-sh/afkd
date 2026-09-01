@@ -3027,6 +3027,7 @@ mod surface {
             cleanup,
             group,
             icon,
+            description,
             pool,
         } = svc;
         let bodies = "the generator renders only `run`. `effective_def` walks `init`/`run`/\
@@ -3074,6 +3075,13 @@ mod surface {
                 "cosmetic, not identity: `StripSpans` zeroes it before comparison, so no op \
                  makes it a reconcile drift axis — an icon recolour rides the `wire_meta` \
                  `Changed` seam, not this stripped-config compare",
+            ),
+            excused(
+                description,
+                "cosmetic, not identity — the identical posture as `icon` one field up: \
+                 `StripSpans` zeroes it before comparison, so no op makes it a reconcile \
+                 drift axis. A re-worded service rides the `wire_meta` `Changed` seam, \
+                 which is why editing a description never asks for a restart",
             ),
             excused(
                 pool,

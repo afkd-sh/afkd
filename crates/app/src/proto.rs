@@ -723,6 +723,13 @@ pub struct ServiceState {
     /// `PROTO_VERSION` bump (ADR-0060 §3).
     #[serde(default)]
     pub icon: String,
+    /// The service's own sentence (`description STRING`) — the `About` band at the top of
+    /// its info page — or `""` when the service names none, in which case the info view
+    /// draws no band and spends no row on it. `#[serde(default)]` so an older daemon's
+    /// snapshot (no field) still decodes to `""` (§3 forward-compat); additive, so no
+    /// `PROTO_VERSION` bump (ADR-0060 §3).
+    #[serde(default)]
+    pub description: String,
     /// The service's `queue NAME` lane — the resolved, canonical name `validate` computed
     /// (so a bare in-namespace reference and its qualified spelling cross as the same
     /// string), or `""` when the service names none, in which case the info view renders no
@@ -1644,6 +1651,7 @@ mod tests {
                     busy_ms: 0,
                     group: "web.conf".into(),
                     icon: String::new(),
+                    description: String::new(),
                     queue: String::new(),
                     queue_priority: String::new(),
                     orphan: false,
@@ -1671,6 +1679,7 @@ mod tests {
                     busy_ms: 4200,
                     group: "workers.conf".into(),
                     icon: String::new(),
+                    description: String::new(),
                     queue: String::new(),
                     queue_priority: String::new(),
                     orphan: true,
@@ -1724,6 +1733,7 @@ mod tests {
                 busy_ms: 0,
                 group: "web.conf".into(),
                 icon: String::new(),
+                description: String::new(),
                 queue: String::new(),
                 queue_priority: String::new(),
                 orphan: false,
@@ -1751,6 +1761,7 @@ mod tests {
                 busy_ms: 0,
                 group: "new".into(),
                 icon: String::new(),
+                description: String::new(),
                 queue: String::new(),
                 queue_priority: String::new(),
                 orphan: false,
@@ -1809,16 +1820,18 @@ mod tests {
     fn snapshot_wire_shape_is_pinned() {
         // The on-wire spelling of a full `ServiceState`-bearing snapshot is locked
         // exactly, so the seed field names (`trigger_label`/`trigger_detail`/`trigger_fields`/
-        // `confined`/`busy_ms`/`group`/`icon`/`queue`/`queue_priority`/`orphan`/`stale`/
-        // `is_poller`/`tokens`/
+        // `confined`/`busy_ms`/`group`/`icon`/`description`/`queue`/`queue_priority`/`orphan`/
+        // `stale`/`is_poller`/`tokens`/
         // `cost`/`turns`/`poisoned`/`runs_total`/`run_failures_total`/`run_time_total_ms`/
         // `ok_run_time_total_ms`) — which a client seeds its dashboard from — cannot drift. The
         // four run-history counters are spelled apart from the in-flight `busy_ms` beside them,
         // so no reader can confuse a cumulative with the current fire's elapsed.
-        // A lane-less service still spells `"queue":""` — and, beside it, `"queue_priority":""`
-        // (the `group`/`icon` posture: no `skip_serializing_if`), which is what the empty
-        // values below pin. The level sits directly after the lane it qualifies, so the pair
-        // reads together on the wire.
+        // A lane-less service still spells `"queue":""` — and, beside it, `"queue_priority":""`,
+        // as an undescribed one still spells `"description":""` (the `group`/`icon` posture: no
+        // `skip_serializing_if`), which is what the empty values below pin: spelling the key
+        // rather than omitting it is what keeps `#[serde(default)]` purely additive, so
+        // `PROTO_VERSION` stands still (ADR-0060 §3). The level sits directly after the lane it
+        // qualifies, so the pair reads together on the wire.
         let line = to_line(&Frame::Meta(Meta::Snapshot {
             services: vec![ServiceState {
                 name: "web".into(),
@@ -1830,6 +1843,7 @@ mod tests {
                 busy_ms: 4200,
                 group: "web.conf".into(),
                 icon: "🔹".into(),
+                description: String::new(),
                 queue: String::new(),
                 queue_priority: String::new(),
                 orphan: true,
@@ -1853,7 +1867,7 @@ mod tests {
         }));
         assert_eq!(
             line,
-            r#"{"type":"meta","meta":"snapshot","services":[{"name":"web","state":"busy","trigger_label":"Every 30s","trigger_detail":"interval · every 30s","trigger_fields":[["every","30s"]],"confined":true,"busy_ms":4200,"group":"web.conf","icon":"🔹","queue":"","queue_priority":"","orphan":true,"stale":false,"is_poller":false,"tokens":20078,"cost":0.05,"turns":3,"poisoned":false,"runs_total":41,"run_failures_total":3,"run_time_total_ms":9512000,"ok_run_time_total_ms":8930000}],"uptime_ms":3600000}"#
+            r#"{"type":"meta","meta":"snapshot","services":[{"name":"web","state":"busy","trigger_label":"Every 30s","trigger_detail":"interval · every 30s","trigger_fields":[["every","30s"]],"confined":true,"busy_ms":4200,"group":"web.conf","icon":"🔹","description":"","queue":"","queue_priority":"","orphan":true,"stale":false,"is_poller":false,"tokens":20078,"cost":0.05,"turns":3,"poisoned":false,"runs_total":41,"run_failures_total":3,"run_time_total_ms":9512000,"ok_run_time_total_ms":8930000}],"uptime_ms":3600000}"#
         );
         // The daemon uptime crosses the wire as a **duration** (`uptime_ms`), never a
         // wall-clock start timestamp — so a client can never subtract a daemon wall-time from
@@ -1904,6 +1918,7 @@ mod tests {
                 busy_ms: 0,
                 group: "web.conf".into(),
                 icon: String::new(),
+                description: String::new(),
                 queue: String::new(),
                 queue_priority: String::new(),
                 orphan: false,
@@ -1949,6 +1964,7 @@ mod tests {
                 busy_ms: 0,
                 group: "web.conf".into(),
                 icon: String::new(),
+                description: String::new(),
                 queue: String::new(),
                 queue_priority: String::new(),
                 orphan: false,
@@ -2000,6 +2016,7 @@ mod tests {
                 busy_ms: 0,
                 group: "web.conf".into(),
                 icon: String::new(),
+                description: String::new(),
                 queue: String::new(),
                 queue_priority: String::new(),
                 orphan: false,
@@ -2174,6 +2191,7 @@ mod tests {
                     busy_ms: 0,
                     group: String::new(),
                     icon: String::new(),
+                    description: String::new(),
                     queue: String::new(),
                     queue_priority: String::new(),
                     orphan: false,

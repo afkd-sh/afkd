@@ -162,6 +162,7 @@ pub(crate) const SERVICE_KEYS: &[&str] = &[
     "queue",
     "instances",
     "icon",
+    "description",
 ];
 /// The bare-word `password` sentinel that opts a `bind { … }` TCP endpoint **out**
 /// of its shared secret, leaving it deliberately unauthenticated (ADR-0060 §6
@@ -569,6 +570,12 @@ pub(crate) struct RawService {
     /// namespace it is cosmetic, not identity. `validate` rejects control chars, an
     /// empty/zero-width value, and one wider than 8 display cells.
     pub icon: Option<String>,
+    /// The service's own sentence (`description STRING`), or `None` when the service
+    /// names none — lowering then defaults it to the empty string and the info page
+    /// draws no `About` band. A free interpolable scalar, cosmetic like [`Self::icon`];
+    /// `validate` rejects control chars, an empty/whitespace-only value, and one past
+    /// 200 characters.
+    pub description: Option<String>,
     /// The body run once at service start (`init`, ADR-0012 §2); empty by default.
     pub init: Vec<Step>,
     /// The body run each time the trigger fires. Declared with the `run` key (the
@@ -1165,6 +1172,9 @@ impl<'t> Productions<'t> {
         // The optional `icon STRING` — the service's `afkd top` icon; absent ⇒ `None`,
         // which lowering defaults to 🔹.
         let mut icon: Option<String> = None;
+        // The optional `description STRING` — the service's own sentence; absent ⇒
+        // `None`, which lowering defaults to the empty string (no `About` band).
+        let mut description: Option<String> = None;
 
         // The claim flags: one per single-instance service key, each holding the line
         // its key was first written on. `claim_key` reads them to keep the first
@@ -1186,6 +1196,7 @@ impl<'t> Productions<'t> {
         let mut saw_queue: Option<usize> = None;
         let mut saw_instances: Option<usize> = None;
         let mut saw_icon: Option<usize> = None;
+        let mut saw_description: Option<usize> = None;
 
         let mut first = true;
         loop {
@@ -1436,6 +1447,31 @@ impl<'t> Productions<'t> {
                             icon = Some(value);
                         }
                     }
+                    // The whole-service `description STRING` — the `icon` arm's shape
+                    // exactly. `read_opt_value` consumes one token, so a description with
+                    // spaces is quoted; an unquoted multi-word one binds its first word
+                    // and leaves the rest to `skip_unknown` as unknown service
+                    // properties, the shared scalar-key behaviour. The value's shape
+                    // (length, control chars) is `validate`'s job.
+                    "description" => {
+                        self.cur.bump();
+                        let Some(value) = read_opt_value(&mut self.cur) else {
+                            return Err(ConfigError::InvalidServiceProp {
+                                prop: "description",
+                                value: String::new(),
+                                line: tok.line,
+                            });
+                        };
+                        if self.claim_key(
+                            &mut saw_description,
+                            "description",
+                            "service",
+                            &name,
+                            tok.line,
+                        ) {
+                            description = Some(value);
+                        }
+                    }
                     // ADR-0047: the instance sizing — the word `auto`, or a whole
                     // number — read through `read_opt_value` (a bare or quoted value is
                     // accepted). A truly-absent operand (newline/`;`/`}`/EOF) yields
@@ -1515,6 +1551,7 @@ impl<'t> Productions<'t> {
             // The line the `queue` key was written on — `None` iff it was absent.
             queue_line: saw_queue,
             icon,
+            description,
             init,
             on_trigger,
             cleanup,
@@ -5988,7 +6025,7 @@ service s {
     // --- every core property is single-instance ----------------------------------
     //
     // A repeated service/agent key used to keep the **last** occurrence in silence
-    // for nine of the thirteen service keys (and agent `timeout`), the exact
+    // for nine of the fourteen service keys (and agent `timeout`), the exact
     // opposite of the `trigger`/`sandbox`/`queue`/`icon` half, which faulted. The
     // rule now has one spelling (`Parser::claim_key`) and holds for every key:
     // first wins, every repeat is a `DuplicateBlock`.
@@ -6015,6 +6052,11 @@ service s {
         ("queue", "queue heavy", "queue heavy"),
         ("instances", "instances 4", ""),
         ("icon", "icon \"🎬\"", ""),
+        (
+            "description",
+            "description \"mails the daily listing summary\"",
+            "",
+        ),
     ];
 
     /// A service writing `stmt` twice, on lines 2 and 3, with whichever of
@@ -6033,9 +6075,9 @@ service s {
         src
     }
 
-    /// Every one of the thirteen service keys faults on its repeat, naming the
+    /// Every one of the fourteen service keys faults on its repeat, naming the
     /// definition, the property, the line that first set it and the line that
-    /// repeated it. The set-equality guard makes a fourteenth key join the table.
+    /// repeated it. The set-equality guard makes a fifteenth key join the table.
     #[test]
     fn every_single_instance_service_key_faults_on_its_repeat() {
         let covered: BTreeSet<&str> = SERVICE_KEY_CASES.iter().map(|(key, ..)| *key).collect();
@@ -6206,7 +6248,7 @@ service s {
         );
     }
 
-    /// The no-regression half: a service declaring each of the thirteen keys
+    /// The no-regression half: a service declaring each of the fourteen keys
     /// **once** lowers exactly as before — bare and quoted operands, an absolute
     /// `work_dir`, non-empty lifecycle bodies, a resolved sandbox and queue.
     #[test]
@@ -6228,6 +6270,7 @@ service 媒体-ingest {
   queue heavy
   instances 2
   icon \"🎬\"
+  description \"ingests the 媒体 drop into the catalogue\"
 }
 ",
         )
@@ -6264,6 +6307,7 @@ service 媒体-ingest {
             })
         );
         assert_eq!(svc.icon, "🎬");
+        assert_eq!(svc.description, "ingests the 媒体 drop into the catalogue");
         assert_eq!(cfg.services.len(), 2, "instances 2 mints one sibling");
     }
 
@@ -7832,6 +7876,147 @@ workflow w { run_agent a { prompt "hi" } }"#,
                 ..
             }
         ));
+    }
+
+    /// The service-level `description STRING` property takes the `icon` scalar idiom — a
+    /// bare or quoted value lowers verbatim, absent lowers to the empty string (no `About`
+    /// band), a missing value is a malformed scalar prop, and a second `description` line
+    /// is a `DuplicateBlock`. An **unquoted** multi-word description is deliberately not
+    /// special-cased: `read_opt_value` binds its first word and the rest fall to the
+    /// shared unknown-service-property fault, exactly as they would after any scalar key.
+    #[test]
+    fn service_description_property() {
+        // A bare single word lexes as one token and lowers verbatim.
+        let cfg = load("service s { trigger interval { } description digest }").unwrap();
+        assert_eq!(cfg.services[0].description, "digest");
+
+        // A quoted sentence — the shape the docs teach — keeps its spaces and non-ASCII.
+        let cfg = load(
+            "service s { trigger interval { } description \"mails the 每日 listing summary ✓\" }",
+        )
+        .unwrap();
+        assert_eq!(
+            cfg.services[0].description,
+            "mails the 每日 listing summary ✓"
+        );
+
+        // Absent ⇒ the empty string, which is the "no band, no row spent" key.
+        let cfg = load("service s { trigger interval { } }").unwrap();
+        assert_eq!(cfg.services[0].description, "");
+
+        // A second `description` line is a duplicate service key naming both lines.
+        match load("service s {\n  trigger interval { }\n  description a\n  description b\n}\n")
+            .unwrap_err()
+        {
+            ConfigError::DuplicateBlock {
+                keyword,
+                first_line,
+                second_line,
+                ..
+            } => {
+                assert_eq!(keyword, "description");
+                assert_eq!((first_line, second_line), (3, 4));
+            }
+            other => panic!("expected DuplicateBlock, got {other:?}"),
+        }
+
+        // A missing value is a malformed scalar prop.
+        assert!(matches!(
+            load("service s { trigger interval { } description }").unwrap_err(),
+            ConfigError::InvalidServiceProp {
+                prop: "description",
+                ..
+            }
+        ));
+    }
+
+    /// An unquoted multi-word description binds its **first word** and strands the rest,
+    /// which then fault exactly as they would after any other scalar key — the shared
+    /// boundary, documented rather than special-cased. Asserted as *parity* with `icon`
+    /// over the same stranded tail rather than against a hand-written expectation, so the
+    /// two keys can never drift apart: a description with spaces must be quoted.
+    #[test]
+    fn an_unquoted_multi_word_description_faults_like_every_other_scalar_key() {
+        let body = |key: &str| {
+            format!("service s {{\n  trigger interval {{ }}\n  {key} mails the daily summary\n}}\n")
+        };
+        let described = load(&body("description")).unwrap_err();
+        let iconed = load(&body("icon")).unwrap_err();
+        assert_eq!(
+            format!("{described}"),
+            format!("{iconed}"),
+            "an unquoted multi-word value faults the same after either scalar key"
+        );
+        assert_eq!(described.line(), Some(3), "located on the line as written");
+
+        // Quoted, the same sentence is one token and lowers whole.
+        let cfg =
+            load("service s { trigger interval { } description \"mails the daily summary\" }")
+                .unwrap();
+        assert_eq!(cfg.services[0].description, "mails the daily summary");
+    }
+
+    /// `validate` rejects the band-hostile description shapes with an
+    /// `InvalidDescription` carrying the specific [`DescriptionFault`], the value as
+    /// written and the service's line — a control char (newline or tab), an
+    /// empty/whitespace-only value, and one past the character cap. The cap counts
+    /// **characters**, so a 200-char CJK sentence loads even though it paints 400 cells.
+    ///
+    /// [`DescriptionFault`]: crate::error::DescriptionFault
+    #[test]
+    fn a_layout_hostile_description_is_a_load_error() {
+        use crate::error::DescriptionFault;
+        use crate::validate::MAX_DESCRIPTION_LEN;
+
+        // Value as written (post-unescape) ⇒ the fault it must draw.
+        let cases: &[(&str, DescriptionFault)] = &[
+            (
+                "mails the digest\\nto the ops list",
+                DescriptionFault::ControlChar,
+            ),
+            (
+                "mails the digest\\tto the ops list",
+                DescriptionFault::ControlChar,
+            ),
+            ("", DescriptionFault::Empty),
+            ("   ", DescriptionFault::Empty),
+        ];
+        for (written, want) in cases {
+            let src = format!(
+                "service s {{\n  trigger interval {{ }}\n  description \"{written}\"\n}}\n"
+            );
+            match load(&src).unwrap_err() {
+                ConfigError::InvalidDescription { value, fault, line } => {
+                    assert_eq!(fault, *want, "for {written:?}");
+                    // The value is echoed post-unescape, never trimmed.
+                    assert_eq!(value, written.replace("\\n", "\n").replace("\\t", "\t"));
+                    // Located at the service's block header, like the icon fault.
+                    assert_eq!(line, 1, "for {written:?}");
+                }
+                other => panic!("expected InvalidDescription for {written:?}, got {other:?}"),
+            }
+        }
+
+        // The cap is a character count, not a display width: 201 CJK characters (402
+        // cells) is `TooLong`, and exactly 200 of them loads clean.
+        let over = "媒".repeat(MAX_DESCRIPTION_LEN + 1);
+        match load(&format!(
+            "service s {{ trigger interval {{ }} description \"{over}\" }}"
+        ))
+        .unwrap_err()
+        {
+            ConfigError::InvalidDescription { value, fault, .. } => {
+                assert_eq!(fault, DescriptionFault::TooLong);
+                assert_eq!(value.chars().count(), MAX_DESCRIPTION_LEN + 1);
+            }
+            other => panic!("expected InvalidDescription, got {other:?}"),
+        }
+        let at_cap = "媒".repeat(MAX_DESCRIPTION_LEN);
+        let cfg = load(&format!(
+            "service s {{ trigger interval {{ }} description \"{at_cap}\" }}"
+        ))
+        .unwrap();
+        assert_eq!(cfg.services[0].description, at_cap);
     }
 
     /// A namespaced service groups under its namespace; a bare (non-namespaced) service

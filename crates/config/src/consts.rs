@@ -1413,6 +1413,11 @@ fn substitute_tree(
         if let Some(i) = &mut svc.icon {
             subst_scalar(i, resolver, names, &ctx.site(def_line), errors);
         }
+        // The `description STRING` is an interpolable scalar too, sited at the service
+        // header like the icon (the key records no line of its own).
+        if let Some(d) = &mut svc.description {
+            subst_scalar(d, resolver, names, &ctx.site(def_line), errors);
+        }
         walk_steps(&mut svc.init, resolver, names, &ctx, def_line, errors);
         walk_steps(&mut svc.on_trigger, resolver, names, &ctx, def_line, errors);
         walk_steps(&mut svc.cleanup, resolver, names, &ctx, def_line, errors);
@@ -1882,6 +1887,26 @@ mod tests {
         )
         .unwrap();
         assert_eq!(cfg.services[0].icon, "⭐");
+    }
+
+    #[test]
+    fn a_description_interpolates_a_const_and_an_env_reference() {
+        // `description` is an interpolable scalar walked by the const pass, so **both**
+        // reference mechanisms resolve inside one value: a `@{CONST}` and ADR-0056's
+        // `@{env:NAME}`. A missing arm leaves the `@{…}` literal in the sentence, which
+        // passes `description_fault` unharmed — so the assertion is on the lowered text,
+        // not on the load succeeding.
+        let cfg = load_env(
+            "const NOTE \"mails the 每日 listing summary\"\n\
+             service s { description \"@{NOTE} to @{env:TEAM}\"; trigger interval { every 1h } \
+             run { run_cmd \"true\" } }",
+            &[("TEAM", "ops ✓")],
+        )
+        .unwrap();
+        assert_eq!(
+            cfg.services[0].description,
+            "mails the 每日 listing summary to ops ✓"
+        );
     }
 
     #[test]

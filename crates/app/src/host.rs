@@ -803,6 +803,7 @@ impl SocketHost {
                     entry.confined = svc.confined;
                     entry.group = svc.group;
                     entry.icon = svc.icon;
+                    entry.description = svc.description;
                     entry.queue = svc.queue;
                     entry.queue_priority = svc.queue_priority;
                     entry.is_poller = svc.is_poller;
@@ -1110,7 +1111,9 @@ impl BroadcastReporter {
                     group: String::new(),
                     icon: String::new(),
                     // A husk has no config metadata by construction — the name is one the
-                    // seed never saw — so it names no lane, and no level on one, either.
+                    // seed never saw — so it names no lane, no level on one, and no
+                    // sentence (which is the info view's "no `About` band" key).
+                    description: String::new(),
                     queue: String::new(),
                     queue_priority: String::new(),
                     orphan: false,
@@ -2504,6 +2507,7 @@ mod tests {
             busy_ms: 0,
             group: String::new(),
             icon: String::new(),
+            description: String::new(),
             queue: String::new(),
             queue_priority: String::new(),
             orphan: false,
@@ -2873,6 +2877,7 @@ mod tests {
             busy_ms: 0,
             group: "web.conf".into(),
             icon: String::new(),
+            description: String::new(),
             queue: String::new(),
             queue_priority: String::new(),
             orphan: false,
@@ -2936,6 +2941,7 @@ mod tests {
             busy_ms: 0,
             group: "web.conf".into(),
             icon: String::new(),
+            description: String::new(),
             queue: String::new(),
             queue_priority: String::new(),
             orphan: false,
@@ -3356,6 +3362,7 @@ mod tests {
             busy_ms: 0,
             group: "worker.conf".into(),
             icon: String::new(),
+            description: String::new(),
             queue: String::new(),
             queue_priority: String::new(),
             orphan: false,
@@ -3443,6 +3450,7 @@ mod tests {
                 busy_ms: 0,
                 group: String::new(),
                 icon: String::new(),
+                description: String::new(),
                 queue: String::new(),
                 queue_priority: String::new(),
                 orphan: false,
@@ -3471,6 +3479,7 @@ mod tests {
             busy_ms: 0,
             group: "worker.conf".into(),
             icon: String::new(),
+            description: String::new(),
             queue: String::new(),
             queue_priority: String::new(),
             orphan: false,
@@ -3559,6 +3568,7 @@ mod tests {
             busy_ms: 0,
             group: "new".into(),
             icon: "🚀".into(),
+            description: String::new(),
             queue: "ops::heavy".into(),
             queue_priority: "high".into(),
             orphan: false,
@@ -3658,6 +3668,7 @@ mod tests {
             busy_ms: 0,
             group: "lunchbox".into(),
             icon: String::new(),
+            description: String::new(),
             queue: String::new(),
             queue_priority: String::new(),
             orphan: false,
@@ -3735,6 +3746,7 @@ mod tests {
                 busy_ms: 0,
                 group: "ghost.conf".into(),
                 icon: String::new(),
+                description: String::new(),
                 queue: String::new(),
                 queue_priority: String::new(),
                 orphan: false,
@@ -4893,6 +4905,7 @@ mod tests {
             busy_ms: 0,
             group: "web.conf".into(),
             icon: String::new(),
+            description: String::new(),
             queue: String::new(),
             queue_priority: String::new(),
             orphan: false,
@@ -4987,6 +5000,7 @@ mod tests {
             busy_ms: 0,
             group: "web.conf".into(),
             icon: String::new(),
+            description: String::new(),
             queue: String::new(),
             queue_priority: String::new(),
             orphan: false,
@@ -5179,6 +5193,7 @@ mod tests {
                 busy_ms: 0,
                 group: String::new(),
                 icon: String::new(),
+                description: String::new(),
                 queue: String::new(),
                 queue_priority: String::new(),
                 orphan: false,
@@ -5983,6 +5998,7 @@ mod tests {
             busy_ms: 0,
             group: String::new(),
             icon: String::new(),
+            description: String::new(),
             queue: String::new(),
             queue_priority: String::new(),
             orphan: false,

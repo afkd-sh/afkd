@@ -17,6 +17,16 @@ use crate::model::{Badge, CardModel, DashboardModel, POISON_RECOVERY};
 /// Seconds in a day — the modulus the wall-clock projection wraps on (ADR-0034).
 const SECS_PER_DAY: u32 = 86_400;
 
+/// The header on the full-width `About` band (ADR-0030 amendment, 2026-09-01). Hoisted so
+/// the shell that draws it and the Title-case drift guard read one source, the way every
+/// other info-view header does.
+pub(crate) const ABOUT_HEADER: &str = "About";
+
+/// How many rows the `About` band wraps to before it elides. Two: the band is one
+/// sentence, and the info page's height budget is already tight (a one-line band costs 3
+/// body rows, a two-line one 4).
+pub(crate) const ABOUT_MAX_ROWS: usize = 2;
+
 /// One labelled group of detail rows in the info view (ADR-0030): a Title-case section
 /// `header` followed by its laid-out [`Row`]s. The shell draws each section as a bordered
 /// panel with the header riding its top border (the k9s/lazygit look), pads each `Field`
@@ -66,6 +76,12 @@ impl Row {
 pub struct InfoView {
     /// The title-bar text: `afkd › <name> · <state>`.
     pub title: String,
+    /// The service's own sentence (its `description` key) for the full-width `About` band
+    /// above the panel grid, or `None` when the service names none — then no band is drawn
+    /// and no row is spent on it. Deliberately **not** a [`Section`]: the band is not a
+    /// row, so ADR-0034 §C's locked row set is untouched. Raw and unwrapped — the shell
+    /// hands the width to [`wrap_about`], which keeps this side terminal-free.
+    pub about: Option<String>,
     /// The grouped detail sections, in display order (Overview → Health).
     pub sections: Vec<Section>,
     /// The detailed service's badge — the accent the shell layers on the `State` row value
@@ -217,10 +233,73 @@ pub(crate) fn info_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) ->
 
     Some(InfoView {
         title,
+        // The card's own sentence, when it has one. Empty ⇒ `None` ⇒ no band: the same
+        // "empty means absent" key the conditional `Queue` row folds on, so a husk card
+        // (which carries no config metadata) draws nothing rather than an empty box.
+        about: (!card.description.is_empty()).then(|| card.description.clone()),
         sections: vec![overview, trigger, activity, usage, health],
         state_badge: card.badge,
         footer: footer(keys),
     })
+}
+
+/// Wrap the `About` band's sentence to at most [`ABOUT_MAX_ROWS`] rows of `width` display
+/// cells, greedy word wrap; when text is left over, the leftover words are re-joined onto
+/// the last row and that row is ellipsized through [`treeview::truncate_width`], so the `…`
+/// appears exactly when something was lost. Every emitted row goes through the same
+/// truncation (identity when it fits), so a single word wider than the band elides rather
+/// than overflowing its panel.
+///
+/// Width is **display** width, not `chars`, so a CJK or emoji sentence breaks where it
+/// paints. A zero `width` or a whitespace-only text yields no rows at all and the shell
+/// then draws no band. **Pure** — the width is data, exactly as
+/// [`legend::wrap_hints`](crate::legend) takes it for the footer, so this is unit-tested
+/// without a terminal.
+///
+/// [`treeview::truncate_width`]: crate::treeview
+pub(crate) fn wrap_about(text: &str, width: usize) -> Vec<String> {
+    use unicode_width::UnicodeWidthStr;
+
+    // Validation forbids control characters, so `split_whitespace` loses nothing but runs
+    // of spaces — there are no newlines or tabs to preserve.
+    let words: Vec<&str> = text.split_whitespace().collect();
+    if width == 0 || words.is_empty() {
+        return Vec::new();
+    }
+
+    let mut rows: Vec<String> = Vec::new();
+    let mut current = String::new();
+    let mut leftover: Vec<&str> = Vec::new();
+    for (i, word) in words.iter().enumerate() {
+        // The cost of appending: the word, plus the separating space when the row is
+        // already non-empty.
+        let addition = UnicodeWidthStr::width(*word)
+            + usize::from(!current.is_empty())
+            + UnicodeWidthStr::width(current.as_str());
+        if current.is_empty() || addition <= width {
+            if !current.is_empty() {
+                current.push(' ');
+            }
+            current.push_str(word);
+            continue;
+        }
+        // The word does not fit: close the row. If that was the last row we may draw,
+        // everything from here on rides it and gets elided away.
+        if rows.len() + 1 == ABOUT_MAX_ROWS {
+            leftover = words[i..].to_vec();
+            break;
+        }
+        rows.push(std::mem::take(&mut current));
+        current.push_str(word);
+    }
+    if !leftover.is_empty() {
+        current.push(' ');
+        current.push_str(&leftover.join(" "));
+    }
+    rows.push(current);
+    rows.iter()
+        .map(|row| crate::treeview::truncate_width(row, width))
+        .collect()
 }
 
 /// The `Group` row value (ADR-0066): the card's dashboard group, or `top-level` for an
@@ -961,6 +1040,101 @@ mod tests {
         assert_eq!(after, before, "restart must not rewrite the usage history");
     }
 
+    /// A description shows up as `InfoView::about` and — the second half of the claim —
+    /// costs the page **nothing** when it is absent: the same model, laid out with and
+    /// without a description, produces byte-identical section headers and row labels, so
+    /// ADR-0034 §C's locked row set is provably untouched by the band.
+    #[test]
+    fn a_described_service_carries_an_about_band_and_an_undescribed_one_does_not() {
+        let sentence = "mails the 每日 listing summary ✓ to the ops list";
+
+        let mut bare = five();
+        open_info(&mut bare);
+        let without = info_view_stock(&bare, bare.started).unwrap();
+        assert_eq!(without.about, None, "no description ⇒ no band");
+
+        let mut described = five();
+        described.cards[0].description = sentence.to_string();
+        open_info(&mut described);
+        let with = info_view_stock(&described, described.started).unwrap();
+        // Raw and unwrapped: the width is the shell's business, not the pure layout's.
+        assert_eq!(with.about.as_deref(), Some(sentence));
+
+        // Not one label moved, not one section appeared: the band is not a row.
+        let shape = |v: &InfoView| -> Vec<String> {
+            v.sections
+                .iter()
+                .flat_map(|s| {
+                    std::iter::once(s.header.clone())
+                        .chain(s.rows.iter().flat_map(Row::cells).map(|(l, _)| l.clone()))
+                })
+                .collect()
+        };
+        assert_eq!(shape(&with), shape(&without));
+    }
+
+    /// The pure wrap helper, with no terminal — the `wrap_hints` posture. Realistic and
+    /// adversarial inputs throughout: a sentence that fits, one that needs both rows, one
+    /// that overruns and must elide, a CJK/emoji one where a `chars`-based wrap would split
+    /// somewhere else entirely, a single word wider than the band, and the two degenerate
+    /// inputs (zero width, whitespace-only text).
+    #[test]
+    fn wrap_about_fills_two_rows_then_elides() {
+        use unicode_width::UnicodeWidthStr;
+
+        // One row when it fits, with no padding and no ellipsis.
+        assert_eq!(
+            wrap_about("mails the daily listing summary", 40),
+            vec!["mails the daily listing summary"]
+        );
+
+        // Two rows when it does not, greedily filled, with every word kept.
+        let two = wrap_about("mails the daily listing summary to the ops list", 24);
+        assert_eq!(
+            two,
+            vec!["mails the daily listing", "summary to the ops list"]
+        );
+        assert!(two.iter().all(|r| UnicodeWidthStr::width(r.as_str()) <= 24));
+        assert!(two.iter().all(|r| !r.ends_with('…')));
+
+        // Past two rows the leftover rides row 2 and is elided — the `…` marks the loss.
+        let long = "mails the daily listing summary to the ops list every morning at a \
+                    quarter past the hour without fail";
+        let elided = wrap_about(long, 24);
+        assert_eq!(elided.len(), ABOUT_MAX_ROWS);
+        assert!(elided[1].ends_with('…'), "row 2 is {:?}", elided[1]);
+        assert!(elided
+            .iter()
+            .all(|r| UnicodeWidthStr::width(r.as_str()) <= 24));
+
+        // Width is **display** width, not `chars`: each 每日 glyph paints two cells, so a
+        // 20-cell band takes far fewer characters than 20. A `chars`-based wrap would put
+        // more words on row 1 and overflow the panel.
+        let cjk = wrap_about("每日 每日 每日 每日 每日 每日", 12);
+        assert!(cjk.iter().all(|r| UnicodeWidthStr::width(r.as_str()) <= 12));
+        assert!(
+            cjk[0].chars().count() < 12,
+            "a chars-based wrap would have fitted more: {:?}",
+            cjk[0]
+        );
+        // The same sentence with an emoji, which is also two cells wide.
+        let emoji = wrap_about("📬 mails the 每日 digest ✓ to ops", 16);
+        assert!(emoji
+            .iter()
+            .all(|r| UnicodeWidthStr::width(r.as_str()) <= 16));
+
+        // A single word wider than the band elides rather than overflowing it.
+        let word = wrap_about("supercalifragilisticexpialidocious", 12);
+        assert_eq!(word.len(), 1);
+        assert!(word[0].ends_with('…'));
+        assert!(UnicodeWidthStr::width(word[0].as_str()) <= 12);
+
+        // Degenerate: no width to draw in, and nothing to say — no rows, so no band.
+        assert!(wrap_about("mails the digest", 0).is_empty());
+        assert!(wrap_about("   ", 40).is_empty());
+        assert!(wrap_about("", 40).is_empty());
+    }
+
     #[test]
     fn field_labels_are_title_case() {
         // The info-view field labels + section headers obey the house Title/sentence-case rule
@@ -1024,6 +1198,10 @@ mod tests {
         let mut names: Vec<&str> = v.sections.iter().map(|s| s.header.as_str()).collect();
         names.extend(v.rows().map(|(l, _)| l.as_str()));
         crate::legend::assert_title_case_labels(&names);
+
+        // The `About` band's header is off the vector above too (it is not a section), so it
+        // goes through the very same guard rather than taking an exemption.
+        crate::legend::assert_title_case_labels(&[ABOUT_HEADER]);
     }
 
     #[test]
@@ -1625,6 +1803,7 @@ mod tests {
                 confined: false,
                 group: "ops".into(),
                 icon: "🔹".into(),
+                description: String::new(),
                 queue: lane.to_string(),
                 queue_priority: priority.to_string(),
                 is_poller: false,

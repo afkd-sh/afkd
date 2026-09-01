@@ -355,6 +355,12 @@ pub struct CardModel {
     /// in the service cell. Empty until stamped by `seed_from_snapshot` or a `Changed`;
     /// the layout falls back to 🔹 at the render point for an empty value.
     pub icon: String,
+    /// The service's own sentence (the service `description` key) — what the info view's
+    /// `About` band renders. Empty until stamped by `seed_from_snapshot` or an
+    /// `Added`/`Changed` fold, and empty for a service naming no description, which is why
+    /// the band is conditional rather than a placeholder: an empty value draws no band and
+    /// spends no row, the same posture [`Self::queue`] takes for the `Queue` row.
+    pub description: String,
     /// The service's `queue NAME` mutual-exclusion lane, resolved to its canonical name by
     /// the daemon and seeded from the snapshot. Empty for a service naming no lane, which
     /// is why the info view's `Queue` row is conditional rather than a `none` placeholder.
@@ -625,6 +631,9 @@ impl CardModel {
             group: String::new(),
             // Seeded empty; the render fallback covers it (🔹) until stamped.
             icon: String::new(),
+            // Seeded empty; `seed_from_snapshot` / an `Added`/`Changed` fold stamps the real
+            // sentence post-seed. Empty ⇒ the info view draws no `About` band.
+            description: String::new(),
             // Seeded empty; `seed_from_snapshot` / an `Added`/`Changed` fold stamps the real
             // lane post-seed. Empty ⇒ the info view renders no `Queue` row.
             queue: String::new(),
@@ -4092,6 +4101,7 @@ impl DashboardModel {
                 confined,
                 group,
                 icon,
+                description,
                 queue,
                 queue_priority,
                 is_poller,
@@ -4102,12 +4112,13 @@ impl DashboardModel {
                 let mut card = CardModel::seed(service, trigger_label, confined);
                 card.trigger_detail = trigger_detail;
                 card.trigger_fields = trigger_fields;
-                // Stamp the config-derived group/icon/queue post-seed (the seed leaves them
-                // empty by design) so a reload-added card renders under its declared
-                // group — and names its lane — without a client restart; parity with the
-                // `Changed` path.
+                // Stamp the config-derived group/icon/description/queue post-seed (the seed
+                // leaves them empty by design) so a reload-added card renders under its
+                // declared group — and names its lane and its sentence — without a client
+                // restart; parity with the `Changed` path.
                 card.group = group;
                 card.icon = icon;
+                card.description = description;
                 card.queue = queue;
                 card.queue_priority = queue_priority;
                 card.is_poller = is_poller;
@@ -4128,14 +4139,17 @@ impl DashboardModel {
                 confined,
                 group,
                 icon,
+                description,
                 queue,
                 queue_priority,
                 is_poller,
             } => {
                 if let Some(card) = self.card_mut(&service) {
                     // Overwrite only the config-derived metadata; a regroup moves the card
-                    // to its new bucket on the next render and an icon recolour repaints in
-                    // place. The badge, ring, timing, and in-flight marker are the *live*
+                    // to its new bucket on the next render, and an icon recolour or a
+                    // re-worded description repaints in place — both are cosmetic, so
+                    // neither arrives as a stale mark. The badge, ring, timing, and
+                    // in-flight marker are the *live*
                     // state and stay untouched. An absent service is a no-op (mirrors
                     // `Orphaned`), so a `changed` for a card this client never seeded folds
                     // to nothing.
@@ -4145,6 +4159,7 @@ impl DashboardModel {
                     card.confined = confined;
                     card.group = group;
                     card.icon = icon;
+                    card.description = description;
                     card.queue = queue;
                     card.queue_priority = queue_priority;
                     card.is_poller = is_poller;
@@ -6578,6 +6593,7 @@ mod tests {
                 confined: true,
                 group: "new".into(),
                 icon: "🚀".into(),
+                description: String::new(),
                 queue: String::new(),
                 queue_priority: String::new(),
                 is_poller: false,
@@ -6612,6 +6628,7 @@ mod tests {
                 confined: true,
                 group: "new".into(),
                 icon: "🚀".into(),
+                description: String::new(),
                 queue: String::new(),
                 queue_priority: String::new(),
                 is_poller: false,
@@ -8759,6 +8776,7 @@ mod tests {
                 confined: false,
                 group: "new.conf".into(),
                 icon: String::new(),
+                description: String::new(),
                 queue: String::new(),
                 queue_priority: String::new(),
                 is_poller: false,
@@ -8991,6 +9009,7 @@ mod tests {
                 confined: false,
                 group: "new.conf".into(),
                 icon: String::new(),
+                description: String::new(),
                 queue: String::new(),
                 queue_priority: String::new(),
                 is_poller: false,
@@ -9394,6 +9413,7 @@ mod tests {
                     confined: true,
                     group: "lunchbox".into(),
                     icon: String::new(),
+                    description: String::new(),
                     queue: String::new(),
                     queue_priority: String::new(),
                     is_poller: false,
@@ -11437,6 +11457,7 @@ mod tests {
                 confined: true,
                 group: "grp".into(),
                 icon: "📁".into(),
+                description: String::new(),
                 queue: String::new(),
                 queue_priority: String::new(),
                 is_poller: false,

@@ -475,6 +475,9 @@ fn subst_item(item: &mut Item, binding: &Binding) {
             if let Some(i) = &mut svc.icon {
                 interp(i, binding);
             }
+            if let Some(d) = &mut svc.description {
+                interp(d, binding);
+            }
             subst_steps(&mut svc.init, binding);
             subst_steps(&mut svc.on_trigger, binding);
             subst_steps(&mut svc.cleanup, binding);
@@ -894,6 +897,7 @@ mod tests {
                service \"@{repo}\" {\n    \
                  work_dir \"/w/@{repo}\"\n    \
                  icon \"@{icon}\"\n    \
+                 description \"@{note}\"\n    \
                  sandbox \"@{repo}-box\"\n    \
                  queue \"@{repo}-lane\"\n    \
                  trigger gitea { repo \"@{repo}\"; filter { branch \"@{note}\" } }\n    \
@@ -957,6 +961,11 @@ mod tests {
             let svc = service(&cfg, repo);
             assert_eq!(svc.root, std::path::PathBuf::from(format!("/w/{repo}")));
             assert_eq!(svc.icon, icon);
+            // `description` is walked by the same `Item::Service` arm, and — like
+            // `icon` — is not exhaustively destructured, so a missing arm would lower the
+            // literal `@{note}` (which `description_fault` happily accepts). Only this
+            // assertion catches it.
+            assert_eq!(svc.description, note);
             assert_eq!(svc.sandbox.as_deref(), Some(&*format!("{repo}-box")));
             // The `queue` *reference* on the service — a second substitution site from
             // the declaration above, and one the compiler cannot notice is missing (the

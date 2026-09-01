@@ -62,6 +62,24 @@ pub enum IconFault {
     TooWide,
 }
 
+/// Why an explicit `description STRING` was rejected at load, so the wording layer can
+/// diagnose the specific fault (mirroring [`IconFault`]):
+/// - [`DescriptionFault::ControlChar`] — the value carries a control char (newline and
+///   tab included; the `About` band is one wrapped sentence, not a document);
+/// - [`DescriptionFault::Empty`] — the value is empty or whitespace-only, so it would
+///   draw a band with nothing in it;
+/// - [`DescriptionFault::TooLong`] — the value is past the character cap, so the band
+///   could only ever show it elided.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DescriptionFault {
+    /// A control character in the value.
+    ControlChar,
+    /// An empty or whitespace-only value.
+    Empty,
+    /// A value past the description cap.
+    TooLong,
+}
+
 /// A fault detected while loading or validating a configuration.
 #[derive(Debug, Error)]
 pub enum ConfigError {
@@ -579,6 +597,26 @@ pub enum ConfigError {
         /// Which shape rule the value broke, selecting the diagnostic.
         fault: IconFault,
         /// Line on which the `icon` key appears.
+        line: usize,
+    },
+
+    /// An explicit `description STRING` carried a value the `About` band can't render: a
+    /// control char, an empty/whitespace-only value, or one past the cap
+    /// ([`crate::validate::MAX_DESCRIPTION_LEN`] characters). The band is one wrapped
+    /// sentence at the top of the info page, so a value that would draw nothing, break
+    /// the band's rows, or only ever show elided is rejected at load rather than silently
+    /// trimmed. A recoverable semantic rejection carrying the offending value, the
+    /// [`DescriptionFault`], and the line.
+    #[error(
+        "invalid description on service: `{value}` ({}) (line {line})",
+        description_fault_word(*fault)
+    )]
+    InvalidDescription {
+        /// The offending value as written.
+        value: String,
+        /// Which shape rule the value broke, selecting the diagnostic.
+        fault: DescriptionFault,
+        /// Line of the service's block header.
         line: usize,
     },
 
@@ -1312,6 +1350,7 @@ impl ConfigError {
             | ConfigError::InvalidQueuePriority { line, .. }
             | ConfigError::ReservedInstanceName { line, .. }
             | ConfigError::InvalidIcon { line, .. }
+            | ConfigError::InvalidDescription { line, .. }
             | ConfigError::MutuallyExclusiveProps { line, .. }
             | ConfigError::GuardNotCommand { line, .. }
             | ConfigError::GuardBagInCompound { line }
@@ -1502,6 +1541,12 @@ impl ConfigError {
             } => format!("`{name}` is reserved by `{base}`'s copies (base at line {base_line})"),
             ConfigError::InvalidIcon { value, fault, .. } => {
                 format!("Icon `{value}` is {}", fault_word(*fault))
+            }
+            ConfigError::InvalidDescription { value, fault, .. } => {
+                format!(
+                    "Description `{value}` is {}",
+                    description_fault_word(*fault)
+                )
             }
             ConfigError::MutuallyExclusiveProps { step, a, b, .. } => {
                 format!("`{step}`: `{a}` and `{b}` conflict")
@@ -1748,6 +1793,10 @@ impl ConfigError {
                 "Use a short icon: 1–{} display cells, no control characters",
                 crate::validate::MAX_ICON_WIDTH
             ),
+            ConfigError::InvalidDescription { .. } => format!(
+                "Write one sentence: 1–{} characters, no control characters",
+                crate::validate::MAX_DESCRIPTION_LEN
+            ),
             ConfigError::MutuallyExclusiveProps { b, .. } => {
                 format!("A detached step never waits; drop `{b}`")
             }
@@ -1927,6 +1976,17 @@ fn fault_word(fault: IconFault) -> &'static str {
         IconFault::ControlChar => "control character",
         IconFault::ZeroWidth => "zero-width",
         IconFault::TooWide => "too wide",
+    }
+}
+
+/// The per-fault clause naming why an [`ConfigError::InvalidDescription`] value was
+/// rejected — shared by the [`Display`] one-liner and [`ConfigError::card_message`],
+/// exactly as [`fault_word`] is for the icon.
+fn description_fault_word(fault: DescriptionFault) -> &'static str {
+    match fault {
+        DescriptionFault::ControlChar => "control character",
+        DescriptionFault::Empty => "empty",
+        DescriptionFault::TooLong => "too long",
     }
 }
 
@@ -2213,6 +2273,11 @@ mod tests {
                 fault: IconFault::ZeroWidth,
                 line: 1,
             },
+            ConfigError::InvalidDescription {
+                value: String::new(),
+                fault: DescriptionFault::Empty,
+                line: 1,
+            },
             ConfigError::MutuallyExclusiveProps {
                 step: "run_cmd",
                 a: "detached",
@@ -2473,6 +2538,40 @@ mod tests {
             "An empty sandbox confines nothing new; write `network none` \
              (+ any read_only/read_write) to state the policy"
         );
+
+        // A rejected `description` names the property, echoes the value **as written**
+        // (never trimmed, so an all-whitespace one is visibly empty in the card) and reads
+        // the fault word, in the `Icon is {word}` shape. The fix note names the cap
+        // through the constant, so the number cannot drift out of the hint.
+        let description = |value: &str, fault| ConfigError::InvalidDescription {
+            value: value.into(),
+            fault,
+            line: 22,
+        };
+        let too_long = description("重要 ".repeat(60).trim_end(), DescriptionFault::TooLong);
+        assert_eq!(
+            too_long.card_message(),
+            format!(
+                "Description `{}` is too long",
+                "重要 ".repeat(60).trim_end()
+            )
+        );
+        assert_eq!(
+            too_long.fix_note(),
+            format!(
+                "Write one sentence: 1–{} characters, no control characters",
+                crate::validate::MAX_DESCRIPTION_LEN
+            )
+        );
+        assert_eq!(
+            description("mails\tthe digest", DescriptionFault::ControlChar).card_message(),
+            "Description `mails\tthe digest` is control character"
+        );
+        assert_eq!(
+            description("   ", DescriptionFault::Empty).card_message(),
+            "Description `   ` is empty"
+        );
+        assert_eq!(too_long.line(), Some(22));
 
         // A bareword guard names the bareword and lists the guard commands, not
         // the misleading `run_cmd` nudge (a non-command bareword like `frobnicate`).
@@ -2954,6 +3053,7 @@ mod tests {
             ConfigError::InvalidQueuePriority { .. } => "InvalidQueuePriority",
             ConfigError::ReservedInstanceName { .. } => "ReservedInstanceName",
             ConfigError::InvalidIcon { .. } => "InvalidIcon",
+            ConfigError::InvalidDescription { .. } => "InvalidDescription",
             ConfigError::MutuallyExclusiveProps { .. } => "MutuallyExclusiveProps",
             ConfigError::GuardNotCommand { .. } => "GuardNotCommand",
             ConfigError::GuardBagInCompound { .. } => "GuardBagInCompound",
@@ -3002,7 +3102,7 @@ mod tests {
     }
 
     /// The number of [`ConfigError`] variants [`specimens`] must witness.
-    const VARIANT_COUNT: usize = 80;
+    const VARIANT_COUNT: usize = 81;
 
     /// The four **path-located** variants: [`ConfigError::line`] answers `None` and a
     /// [`Finding`](crate::Finding) renders their location as the bare path.
@@ -3015,7 +3115,8 @@ mod tests {
 
     /// One specimen per [`ConfigError`] variant, plus a second (or third) wherever an
     /// arm **branches internally** and words each branch differently: the `include`
-    /// half of `UnexpectedTopLevel`, each [`IconFault`] and [`GuardLead`],
+    /// half of `UnexpectedTopLevel`, each [`IconFault`], [`DescriptionFault`] and
+    /// [`GuardLead`],
     /// `InvalidStepProp`'s duration/boolean/other kinds, `MissingRequiredBlock`'s
     /// `worker` special case, and every suggestion-carrying variant both with and
     /// without a candidate.
@@ -3252,6 +3353,21 @@ mod tests {
             ConfigError::InvalidIcon {
                 value: "媒体📝".into(),
                 fault: IconFault::TooWide,
+                line: 22,
+            },
+            ConfigError::InvalidDescription {
+                value: "mails the digest\tto ops".into(),
+                fault: DescriptionFault::ControlChar,
+                line: 22,
+            },
+            ConfigError::InvalidDescription {
+                value: "   ".into(),
+                fault: DescriptionFault::Empty,
+                line: 22,
+            },
+            ConfigError::InvalidDescription {
+                value: "媒体 ✓ ".repeat(40),
+                fault: DescriptionFault::TooLong,
                 line: 22,
             },
             ConfigError::MutuallyExclusiveProps {

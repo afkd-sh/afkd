@@ -733,6 +733,62 @@ fn doctor_reports_host_readiness_only_without_the_config_verdict() {
 }
 
 #[test]
+fn validate_and_doctor_accept_a_described_service() {
+    // `afkd validate` and `afkd doctor` accept a
+    // service carrying a `description`, and a band-hostile value is a load error naming
+    // the property, the value and the line, with a fix note — never a silent trim.
+    let described = "service ops::digest {\n  \
+                       description \"mails the 每日 listing summary ✓ to the ops list\"\n  \
+                       icon \"📬\"\n  \
+                       trigger interval { every \"1h\" }\n  \
+                       run { run_cmd \"true\" }\n\
+                     }\n";
+    let dir = dir_with_config(described);
+    let (stdout, stderr, code) = validate(dir.path());
+    assert_eq!(code, Some(0), "a described service loads: {stderr}");
+    assert!(stdout.contains(": valid"), "{stdout}");
+    assert!(
+        stderr.is_empty(),
+        "no notices on a described service: {stderr:?}"
+    );
+
+    // `doctor` reads the same config through the same loader — a probe-free config is
+    // vacuously ready, so the new key must not make it fault.
+    let out = run_subcommand(dir.path(), "doctor");
+    let doctor = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "{doctor}");
+    assert!(doctor.contains("ready — 0 of 0 checks passed"), "{doctor}");
+
+    // A tab inside the sentence is a control character: the band is one wrapped line, not
+    // a document. Exit 1, with the property, the offending value and the line all named.
+    let dir = dir_with_config(
+        "service ops::digest {\n  \
+           description \"mails the digest\\tto the ops list\"\n  \
+           trigger interval { every \"1h\" }\n  \
+           run { run_cmd \"true\" }\n\
+         }\n",
+    );
+    let (stdout, stderr, code) = validate(dir.path());
+    assert_eq!(code, Some(1), "a control char is a load error: {stdout}");
+    assert!(
+        stderr.contains("Description") && stderr.contains("control character"),
+        "the card names the property and the fault: {stderr}"
+    );
+    assert!(
+        stderr.contains("mails the digest"),
+        "…and echoes the value as written: {stderr}"
+    );
+    assert!(
+        stderr.contains(":1") || stderr.contains("line 1"),
+        "…and locates it at the service's line: {stderr}"
+    );
+    assert!(
+        stderr.contains("Write one sentence"),
+        "…and carries the fix note: {stderr}"
+    );
+}
+
+#[test]
 fn a_warnings_only_config_keeps_the_warning_card_and_stays_valid() {
     // A warnings-only config still verdicts `✓ valid` (exit 0) with the `⚠` card on
     // stderr. An empty workflow is a non-fatal nudge, so the load stays clean of errors.

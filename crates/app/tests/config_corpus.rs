@@ -370,6 +370,7 @@ fn error_category(err: &ConfigError) -> &'static str {
         ConfigError::InvalidQueuePriority { .. } => "InvalidQueuePriority",
         ConfigError::ReservedInstanceName { .. } => "ReservedInstanceName",
         ConfigError::InvalidIcon { .. } => "InvalidIcon",
+        ConfigError::InvalidDescription { .. } => "InvalidDescription",
         ConfigError::MutuallyExclusiveProps { .. } => "MutuallyExclusiveProps",
         ConfigError::GuardNotCommand { .. } => "GuardNotCommand",
         ConfigError::GuardBagInCompound { .. } => "GuardBagInCompound",

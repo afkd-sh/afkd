@@ -35,7 +35,9 @@ use ratatui::{backend::CrosstermBackend, Terminal};
 use unicode_width::UnicodeWidthStr;
 
 use crate::help::help_lines;
-use crate::infoview::{info_view, InfoView, Row as InfoRow, Section as InfoSection};
+use crate::infoview::{
+    info_view, wrap_about, InfoView, Row as InfoRow, Section as InfoSection, ABOUT_HEADER,
+};
 use crate::keys::{self, act, Keys};
 use crate::layout::{
     self, card_icon, list_view, plan_header, Align, Column, ListView, Row, RowKind, COLUMN_ORDER,
@@ -1504,6 +1506,43 @@ fn render_info(frame: &mut ratatui::Frame, view: &InfoView, color: bool) {
     // Inset the body by one column each side so the panel borders never touch the terminal
     // perimeter (the info view draws no *outer* frame — `base_screens_draw_no_outer_frame`).
     let body = chunks[1].inner(Margin::new(1, 0));
+
+    // The full-width `About` band above the panel grid (ADR-0030 amendment, 2026-09-01):
+    // one wrapped sentence, at most `ABOUT_MAX_ROWS` rows, in a bordered panel spanning the
+    // whole body — *not* a row inside Overview, whose ~48-cell column would ellipsize a
+    // sentence into uselessness. Wrapped against the panel **interior** (`Block::inner`
+    // gives back the body minus its two border columns). A service naming no description
+    // has `about: None`: no split happens at all, so the grid starts on the same row it
+    // always did and no row is spent on the band.
+    let band = view
+        .about
+        .as_deref()
+        .map(|text| wrap_about(text, body.width.saturating_sub(2) as usize))
+        .filter(|rows| !rows.is_empty());
+    let (band_area, body) = match &band {
+        Some(rows) => {
+            let split = Layout::vertical([
+                Constraint::Length(rows.len() as u16 + 2),
+                Constraint::Min(0),
+            ])
+            .split(body);
+            (Some(split[0]), split[1])
+        }
+        None => (None, body),
+    };
+    if let (Some(rows), Some(area)) = (&band, band_area) {
+        // The same bordered, un-padded panel a section gets — header bold and
+        // color-independent — but neutral throughout: `State` stays the page's one colored
+        // accent.
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .title(Span::styled(format!(" {ABOUT_HEADER} "), bold));
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+        let lines: Vec<Line> = rows.iter().map(|row| Line::from(row.clone())).collect();
+        frame.render_widget(Paragraph::new(lines), inner);
+    }
+
     let cols = if body.width >= INFO_TWO_COL_MIN_WIDTH {
         2
     } else {
@@ -7012,6 +7051,7 @@ mod tests {
         use ratatui::backend::TestBackend;
         let view = InfoView {
             title: "afkd › svc · idle".to_string(),
+            about: None,
             sections: vec![crate::infoview::Section {
                 header: "Identity".to_string(),
                 rows: vec![InfoRow::Field(("state".to_string(), "idle".to_string()))],
@@ -9438,6 +9478,164 @@ mod tests {
             state_v - state_l,
             board_v - board_l
         );
+    }
+
+    /// The info page for `one_service_model()`'s service, described with `sentence`, laid
+    /// out at `w`×`h` and read back as screen rows. Driven through the **real**
+    /// `info_view` + `render_info`, not a hand-built fixture, so the band is observed on
+    /// the same path the app takes.
+    /// `s` as the test backend paints it: a 2-cell glyph occupies two buffer cells, whose
+    /// continuation reads back as a space, so `row_text` renders `每日` as `"每 日 "`.
+    /// Modelling that here keeps the band assertions exact instead of ASCII-only.
+    fn as_painted(s: &str) -> String {
+        use unicode_width::UnicodeWidthChar;
+        let mut out = String::new();
+        for ch in s.chars() {
+            out.push(ch);
+            if UnicodeWidthChar::width(ch) == Some(2) {
+                out.push(' ');
+            }
+        }
+        out
+    }
+
+    fn described_info_lines(sentence: &str, w: u16, h: u16) -> Vec<String> {
+        use ratatui::backend::TestBackend;
+        let mut m = one_service_model();
+        m.cards[0].description = sentence.to_string();
+        m.apply_intent(UiIntent::InfoToggle);
+        let view = info_view(&m, m.started, stock()).expect("the info view is open");
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+        terminal
+            .draw(|frame| render_info(frame, &view, false))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        (0..h).map(|y| row_text(buf, y, w)).collect()
+    }
+
+    #[test]
+    fn the_about_band_takes_the_body_width_above_the_panel_grid() {
+        // A described service opens with a full-width `About` band above the grid; an
+        // undescribed one draws no band and loses no row to it. The band's top border is the
+        // body's first row and the first grid header moves down by exactly the band's height
+        // — proof it is a full-width band, not a row inside Overview.
+        use ratatui::backend::TestBackend;
+        let (w, h) = (100u16, 24u16);
+        let sentence = "mails the 每日 listing summary ✓ to the ops list";
+        let with = described_info_lines(sentence, w, h);
+
+        // Row 0 is the title, row 1 the blank spacer (TITLE_ROWS), so the body starts at 2.
+        assert!(
+            with[2].contains(ABOUT_HEADER) && with[2].contains('┌'),
+            "the About header rides the band's top border on the first body row: {:?}",
+            with[2]
+        );
+        assert!(
+            with[3].contains(&as_painted(sentence)),
+            "the sentence renders inside the band: {:?}",
+            with[3]
+        );
+        assert!(
+            with[4].contains('└'),
+            "a one-row band closes on row 4: {:?}",
+            with[4]
+        );
+        // The band spans the whole inset body: it is wider than either grid column, which a
+        // two-column page proves by carrying a header past mid-width *below* the band.
+        let band_top: Vec<char> = with[2].chars().collect();
+        let band_width = band_top.iter().rposition(|&c| c == '┐').unwrap()
+            - band_top.iter().position(|&c| c == '┌').unwrap();
+        assert!(
+            band_width as u16 > w / 2,
+            "the band spans the body, not a grid column ({band_width} of {w})"
+        );
+
+        // Without a description the grid starts where the band's top border was, and the
+        // page is otherwise unchanged below its own offset.
+        let mut bare = one_service_model();
+        bare.apply_intent(UiIntent::InfoToggle);
+        let view = info_view(&bare, bare.started, stock()).expect("the info view is open");
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+        terminal
+            .draw(|frame| render_info(frame, &view, false))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let without: Vec<String> = (0..h).map(|y| row_text(buf, y, w)).collect();
+        assert!(
+            !without.concat().contains(ABOUT_HEADER),
+            "no description ⇒ no band anywhere on the page: {without:?}"
+        );
+        assert!(
+            without[2].contains("Overview"),
+            "the grid keeps the body's first row when there is no band: {:?}",
+            without[2]
+        );
+        // The band cost exactly its own height and nothing else: the grid's first row moved
+        // down by 3 (border, sentence, border) and is otherwise identical.
+        assert_eq!(
+            with[5], without[2],
+            "the grid is unshifted apart from the band"
+        );
+    }
+
+    #[test]
+    fn a_long_about_band_stays_inside_its_panel() {
+        // A description longer than the band wraps to a second row and then elides; it
+        // never overwrites a panel border and never widens the page. Adversarial input: CJK
+        // and emoji (two cells each), a word longer than the narrow band, and enough text to
+        // overrun two rows at both widths.
+        // 178 characters (under the 200 cap) but 203 display cells — so it overruns two
+        // rows of even a 100-cell page's band, and a `chars`-based wrap would not notice.
+        let sentence = "📬 mails the 每日 listing summary to the \
+                        ops-distribution-list-that-nobody-unsubscribed-from every morning at \
+                        a quarter past the hour, and files 重要事項 for the 媒体運用チーム \
+                        検索索引 再構築 監査記録 ✓";
+        for (w, h) in [(100u16, 24u16), (40u16, 24u16)] {
+            let lines = described_info_lines(sentence, w, h);
+            let top = lines
+                .iter()
+                .position(|l| l.contains(ABOUT_HEADER) && l.contains('┌'))
+                .unwrap_or_else(|| panic!("the band renders at {w}×{h}: {lines:?}"));
+            let bottom = (top + 1..lines.len())
+                .find(|&y| lines[y].contains('└'))
+                .unwrap_or_else(|| panic!("the band closes at {w}×{h}: {lines:?}"));
+            // Two content rows plus its two borders: the band never grows past its budget.
+            assert_eq!(
+                bottom - top + 1,
+                crate::infoview::ABOUT_MAX_ROWS + 2,
+                "the band is {} rows at {w}×{h}: {lines:?}",
+                bottom - top + 1
+            );
+            // Every content row sits *inside* the band's borders — the sentence never
+            // overwrites the frame.
+            for line in &lines[top + 1..bottom] {
+                let chars: Vec<char> = line.chars().collect();
+                let first = chars.iter().position(|c| !c.is_whitespace()).unwrap();
+                let last = chars.iter().rposition(|c| !c.is_whitespace()).unwrap();
+                assert_eq!(
+                    (chars[first], chars[last]),
+                    ('│', '│'),
+                    "a band row is bounded by its borders at {w}×{h}: {line:?}"
+                );
+            }
+            // Text was lost, so the last content row ends in the ellipsis.
+            let last_row = &lines[bottom - 1];
+            assert!(
+                last_row.trim_end_matches(['│', ' ']).ends_with('…'),
+                "the overflowing band elides at {w}×{h}: {last_row:?}"
+            );
+            // The page is not widened: the one-column inset `render_info` keeps means
+            // nothing is ever painted in screen column 0 or `w-1`.
+            for line in &lines[top..=bottom] {
+                let chars: Vec<char> = line.chars().collect();
+                assert_eq!(chars[0], ' ', "column 0 stays clear at {w}×{h}: {line:?}");
+                assert_eq!(
+                    chars[w as usize - 1],
+                    ' ',
+                    "the last column stays clear at {w}×{h}: {line:?}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -13075,6 +13273,9 @@ mod tests {
         use crate::infoview::Section;
         InfoView {
             title: "afkd › svc · idle".to_string(),
+            // No `About` band by default — the band-specific tests clone this and set it,
+            // so every existing render assertion keeps its unshifted row numbers.
+            about: None,
             sections: vec![
                 Section {
                     header: "Identity".to_string(),

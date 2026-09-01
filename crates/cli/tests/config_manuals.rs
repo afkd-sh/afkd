@@ -272,6 +272,7 @@ const KEY_INVENTORY: &[(&str, &[&str])] = &[
             "queue",
             "instances",
             "icon",
+            "description",
         ],
     ),
     // `crates/config/src/grammar.rs` `AGENT_KEYS`, and `skills`, which the grammar

@@ -284,7 +284,8 @@ sandbox repo_only {
 }
 
 service build {
-  work_dir @REPO
+  work_dir    @REPO
+  description "type-checks @{REPO} in the sandbox every couple of hours"
   trigger interval { every 2h }
   run { in_sandbox repo_only { run_cmd "cargo build --manifest-path @{REPO}/Cargo.toml" } }
 }
@@ -551,6 +552,7 @@ service noop {
 | `queue`      | a `queue` name, plus an optional same-line `{ priority high\|normal\|low }` | no | no lane (runs whenever) |
 | `instances`  | integer `1`–`10`, or `auto` | no | `1`                       |
 | `icon`       | string (interpolable) | no     | 🔹                            |
+| `description` | string (interpolable) | no    | none (no `About` band)        |
 
 A service with no `trigger`, or with no `run`, is rejected. Every key above is
 single-instance: writing any of them twice in one service keeps the first and is a
@@ -644,6 +646,20 @@ not just an emoji, and is interpolable. It is measured with
 wider than 8 display cells is a load error. Unlike the namespace, an icon is
 cosmetic — recolouring a running service is a metadata change, not a
 re-identification.
+
+`description STRING` says what the service is **for**, in one sentence. It is
+rendered as a full-width `About` band at the top of the service's info page in
+`afkd top` (`i` from the list), above the panel grid — a service naming none
+draws no band and spends no row on it. **Quote it**: the value is exactly one
+token, so an unquoted multi-word sentence binds its first word and strands the
+rest as unknown service properties — the same boundary every other scalar key
+has, deliberately not special-cased. It
+is interpolable (a `const`, an `@{env:NAME}` reference, a `foreach` variable),
+and is 1–200 characters with no control characters: an empty or whitespace-only
+value, a newline or tab, or a longer sentence is a load error rather than a
+silent trim. The band wraps to at most two rows and then elides. Like `icon`, a
+description is cosmetic — re-wording a running service repaints its card on
+reload with no restart asked for and no stale mark.
 
 > **Removed spellings.** `work_dir` was once `root`, `run` was once `on_trigger`,
 > and the per-fire body was once `steps`. All three old names were removed outright

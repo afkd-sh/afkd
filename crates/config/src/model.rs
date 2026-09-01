@@ -790,6 +790,14 @@ pub struct Service {
     /// is **cosmetic, not identity** — a recoloured running service is the same
     /// definition, not a stale one, so [`crate::semantic::StripSpans`] zeroes it.
     pub icon: String,
+    /// The service's own sentence — what it exists *for*, rendered as the `About` band at
+    /// the top of its `afkd top` info page. Empty when the service names no
+    /// `description`, which is the "no band, no row spent" key (the `queue == ""` ⇒ no
+    /// `Queue` row convention). Cosmetic, not identity, exactly like [`Self::icon`]:
+    /// [`crate::semantic::StripSpans`] zeroes it, so a re-worded service is the same
+    /// definition rather than a stale one, and the new wording rides the *reload's* own
+    /// wire-metadata diff.
+    pub description: String,
     /// The **elastic pool** this service is the base of (`instances auto`), or `None`
     /// for every service today — including a fixed `instances N`, which expands at load
     /// and leaves nothing for runtime to know.
