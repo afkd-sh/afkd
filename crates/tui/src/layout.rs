@@ -1154,9 +1154,12 @@ pub(crate) const EXEC_WARN_ICON: &str = "🔶";
 /// `unicode-width` measures as 2, asserted alongside the diamonds. [`STALE_MARKER`] (🕸️) already
 /// carries the same dependency. The const is spelled as escapes because a lone VS16 in source is
 /// invisible. Accepted caveat: a terminal that ignores VS16 paints one cell where afkd reserved
-/// two, shifting that row's name column — the same caveat `docs/configuration.md`'s `icon` row
-/// already records for user-supplied glyphs. Deliberate, and deliberately **not** met with a
-/// runtime terminal probe or a fallback-glyph mechanism.
+/// two, so the second reserved cell is never covered — and since `shell`'s frame-final
+/// `pin_wide_glyph_widths` no longer repaints it either, ink an earlier view left there survives,
+/// redrawing the row included. The row's name column itself holds, which is the point of the pin.
+/// That is the same caveat `docs/configuration.md`'s `icon` row records for
+/// user-supplied glyphs. Deliberate, and deliberately **not** met with a runtime terminal probe
+/// or a fallback-glyph mechanism.
 ///
 /// Deliberately *not* used for `Crashed` (terminal breakage is 🔸, a different fact an operator
 /// acts on differently) nor for `Stopping` (a drain still executes, so it keeps the large 🔷 until

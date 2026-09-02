@@ -14,12 +14,16 @@
 
 use std::ffi::OsStr;
 use std::io::{self, Stdout};
+use std::num::NonZeroU16;
 use std::ops::Range;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use afkd_config::{KeyChord, KeyToken, Keymap, NamedKey, Scope};
 use afkd_engine::logclock::{LogClock, StampTime};
+// `CellWidth` is a trait: it must be in scope for `cell.cell_width()`. The buffer `Cell` is
+// deliberately **not** imported — `ratatui::widgets::Cell` already owns that name below.
+use ratatui::buffer::{CellDiffOption, CellWidth};
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyModifiers};
 use ratatui::crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
@@ -755,7 +759,7 @@ impl Shell {
         let overlay: &DashboardModel = model;
         self.terminal.draw(|frame| {
             render_list(frame, &view, table_state, run_state, color);
-            render_overlays(frame, overlay, color, keys);
+            finish_frame(frame, overlay, color, keys);
         })?;
         Ok(())
     }
@@ -838,7 +842,7 @@ impl Shell {
                 focus,
                 color,
             );
-            render_overlays(frame, overlay, color, keys);
+            finish_frame(frame, overlay, color, keys);
         })?;
         Ok(())
     }
@@ -861,7 +865,7 @@ impl Shell {
         let overlay: &DashboardModel = model;
         self.terminal.draw(|frame| {
             render_info(frame, &view, color);
-            render_overlays(frame, overlay, color, keys);
+            finish_frame(frame, overlay, color, keys);
         })?;
         Ok(())
     }
@@ -1918,12 +1922,68 @@ fn confirm_target_line<'a>(model: &DashboardModel, name: &str) -> Line<'a> {
     }
 }
 
+/// The single tail every draw closure ends with: layer the capturing overlay, then pin the
+/// frame's wide VS16 glyphs. One seam, so a fourth view cannot silently skip the pin — and the
+/// order matters, because an overlay repaints cells and the pin must see the finished frame.
+fn finish_frame(frame: &mut ratatui::Frame, model: &DashboardModel, color: bool, keys: Keys<'_>) {
+    render_overlays(frame, model, color, keys);
+    pin_wide_glyph_widths(frame.buffer_mut());
+}
+
+/// Declare, on every wide **VS16** cell of the finished frame, the width `unicode-width` already
+/// measured for it — the width afkd's whole column layout is budgeted against.
+///
+/// Without it such a row paints one column right of where afkd put it, from the space after the
+/// icon to the end of the line, until something repaints that line from column 0 (moving the
+/// selection onto it is the heal an operator sees). Two `ratatui` behaviours compose into that:
+/// the buffer diff does **not** skip a wide glyph's trailing column when the symbol contains
+/// U+FE0F — it re-emits that column whenever the previous frame held a non-space there, as a
+/// workaround for terminals that fail to blank the second half of a VS16 sequence — and the
+/// crossterm backend emits `MoveTo` only for a cell that is *not* contiguous with the last one.
+/// So on a terminal that does paint the glyph two columns wide, the cursor is already past the
+/// trailing column when that column is printed with no `MoveTo`, and every contiguous cell after
+/// it inherits the `+1`.
+///
+/// `CellDiffOption::ForcedWidth` is matched *before* the branch that owns the workaround, so a
+/// pinned cell's trailing column is skipped exactly as a VS16-free `🔹`/`📦` already is, the next
+/// emitted cell is non-contiguous, and the backend emits its `MoveTo`. Reading `cell_width()`
+/// *before* assigning is what keeps this honest: it yields the measurement the layout budgeted,
+/// so the pass declares nothing new — it only makes an existing assumption legible to the diff.
+/// The `NonZeroU16` + `> 1` guard leaves the degenerate cases alone (a lone VS16 measures 0, and
+/// a width-1 sequence owns no trailing column to claim).
+///
+/// Whole-frame rather than per-row, so [`STALE_MARKER`](crate::layout::STALE_MARKER) in the `?`
+/// legend, a VS16 glyph on the info page and an emoji arriving in a log line are all covered by
+/// the one loop, and no future surface has to remember it exists.
+///
+/// **The trade, stated.** The cursor's position after a VS16 glyph is the terminal's call, not
+/// afkd's, so no byte stream is right on both classes at once. Skipping the trailing column is
+/// what buys the `MoveTo` that re-synchronizes the row, and the price is paid by the *other*
+/// class: a terminal that **ignores** VS16 paints only the first of the two cells afkd reserved,
+/// and afkd no longer repaints the second — a pinned cell's trailing column is skipped by every
+/// diff, so ink an earlier view left there survives, redrawing the row included. The row's own
+/// columns hold, which is the point of the pin. That is one stale cell instead of a misaligned row
+/// and it lands on the same terminals [`STOPPED_ICON`](crate::layout::STOPPED_ICON) already
+/// names as the accepted caveat, which is why the trade is taken in this direction.
+fn pin_wide_glyph_widths(buf: &mut ratatui::buffer::Buffer) {
+    for cell in &mut buf.content {
+        let symbol = cell.symbol();
+        // The byte-length test short-circuits the blank/ASCII cell the frame is mostly made of,
+        // before the scan for the selector.
+        if symbol.len() > 1 && symbol.contains('\u{FE0F}') {
+            if let Some(width) = NonZeroU16::new(cell.cell_width()).filter(|w| w.get() > 1) {
+                cell.set_diff_option(CellDiffOption::ForcedWidth(width));
+            }
+        }
+    }
+}
+
 /// Draw the active **capturing overlay** on top of the base frame, if any (the `?` help
-/// overlay). Called **last** inside each of the three draw closures (list/log/info) — and
-/// both list-fallback frames — so the overlay layers over the base render in *every* mode
-/// (a second `terminal.draw` cannot layer over the first, and the help flag does not
-/// change `ViewMode`, so a single shared helper invoked from all three closures is what
-/// makes `?` work in the log/info views, not only the list).
+/// overlay). Called **last** by [`finish_frame`], which is the tail of each of the three draw
+/// closures (list/log/info) — and of both list-fallback frames — so the overlay layers over
+/// the base render in *every* mode (a second `terminal.draw` cannot layer over the first, and
+/// the help flag does not change `ViewMode`, so a single shared helper reached from all three
+/// closures is what makes `?` work in the log/info views, not only the list).
 ///
 /// Each overlay is `Clear` + a bordered `Block` + a `Paragraph`, centered on the frame.
 fn render_overlays(
@@ -15366,5 +15426,289 @@ mod tests {
             !screen(&log_shown).contains("Tree"),
             "the hidden tree pane draws no title"
         );
+    }
+
+    // ---- a VS16 glyph keeps the column afkd measured for it -------------------------
+
+    /// `icon` is stamped on every card; `None` leaves [`layout::card_icon`] to resolve
+    /// one, which is how the `Badge::Stopped` board exercises afkd's own ▪️
+    /// [`layout::STOPPED_ICON`] with no operator input at all. `stale` marks the last
+    /// row, adding afkd's other shipped VS16 glyph — the 🕸️ [`layout::STALE_MARKER`] —
+    /// *mid*-row rather than at column 0.
+    ///
+    /// Groups are left empty deliberately: the reported rows sit at top level, which is what
+    /// puts the icon at column 0 — so its trailing column is column 1, which is where the info
+    /// page's `Overview` panel draws its left border in the frame the list is diffed against.
+    fn vs16_board(icon: Option<&str>, badge: Option<Badge>, stale: bool) -> DashboardModel {
+        use crate::model::CardModel;
+        let card = |name: &str, own: Badge, stale: bool| {
+            let mut c = CardModel::seed(name, "Trello", false);
+            c.badge = badge.unwrap_or(own);
+            c.stale = stale;
+            if let Some(icon) = icon {
+                c.icon = icon.to_string();
+            }
+            c
+        };
+        let mut m = DashboardModel::seed(
+            "afkd.conf",
+            Instant::now(),
+            vec![
+                card("autochill::develop", Badge::Queued, false),
+                card("autochill::discuss", Badge::Idle, false),
+                card("watch::監視サービス", Badge::Busy, false),
+                card("watch::café_wörker", Badge::Idle, stale),
+            ],
+        );
+        m.select_initial();
+        m
+    }
+
+    /// Two consecutive frames, drawn through **one** terminal so the
+    /// second `draw` diffs against the first exactly as the live loop does: the info page,
+    /// then the list — the `i`-then-back move that repaints every list row over different
+    /// content. `finish` picks the tail the draw closures run: the production
+    /// [`finish_frame`] (which pins), or the bare [`render_overlays`] they ran before it,
+    /// which is the un-pinned arm the no-op and drift checks compare against. The first
+    /// frame's buffer borrows the terminal, so it is cloned before the second is drawn.
+    fn vs16_frames(
+        m: &DashboardModel,
+        w: u16,
+        h: u16,
+        finish: bool,
+    ) -> (ratatui::buffer::Buffer, ratatui::buffer::Buffer) {
+        use ratatui::backend::TestBackend;
+        let tail = |frame: &mut ratatui::Frame, model: &DashboardModel| {
+            if finish {
+                finish_frame(frame, model, false, stock());
+            } else {
+                render_overlays(frame, model, false, stock());
+            }
+        };
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+
+        let mut info = m.clone();
+        info.apply_intent(UiIntent::InfoToggle);
+        let iview = info_view(&info, info.started, stock()).expect("the info view is open");
+        let prev = terminal
+            .draw(|frame| {
+                render_info(frame, &iview, false);
+                tail(frame, &info);
+            })
+            .unwrap()
+            .buffer
+            .clone();
+
+        let lview = list_view(m, m.started, stock());
+        let mut state = TableState::default();
+        state.select(lview.selected);
+        let next = terminal
+            .draw(|frame| {
+                render_list(frame, &lview, &mut state, m.run_state, false);
+                tail(frame, m);
+            })
+            .unwrap()
+            .buffer
+            .clone();
+        (prev, next)
+    }
+
+    /// Replay the crossterm backend's cursor rule over a frame diff: it emits `MoveTo` only
+    /// for a cell that is **not** contiguous with the last one, and otherwise just prints,
+    /// letting the terminal's own advance carry the cursor. One entry per emitted cell —
+    /// `(buffer_x, y, symbol, printed_column)` — so an entry whose printed column is not its
+    /// buffer column is exactly the drift the report describes. This is the only way to see
+    /// the bug from a test: `TestBackend::draw` writes every cell at its own coordinates and
+    /// models no cursor advance, so a screen snapshot is blind to it.
+    fn printed_columns(
+        prev: &ratatui::buffer::Buffer,
+        next: &ratatui::buffer::Buffer,
+    ) -> Vec<(u16, u16, String, u16)> {
+        let (mut cursor, mut last) = (0u16, None::<(u16, u16)>);
+        prev.diff(next)
+            .into_iter()
+            .map(|(x, y, cell)| {
+                if !matches!(last, Some((px, py)) if x == px + 1 && y == py) {
+                    cursor = x;
+                }
+                last = Some((x, y));
+                let emitted = (x, y, cell.symbol().to_string(), cursor);
+                cursor = cursor.saturating_add(cell.cell_width());
+                emitted
+            })
+            .collect()
+    }
+
+    /// Every wide VS16 cell of `buf`, in reading order.
+    fn vs16_cells(buf: &ratatui::buffer::Buffer, w: u16, h: u16) -> Vec<(u16, u16, String)> {
+        (0..h)
+            .flat_map(|y| (0..w).map(move |x| (x, y)))
+            .filter_map(|(x, y)| {
+                let cell = buf.cell((x, y))?;
+                let symbol = cell.symbol();
+                (symbol.contains('\u{FE0F}') && cell.cell_width() > 1)
+                    .then(|| (x, y, symbol.to_string()))
+            })
+            .collect()
+    }
+
+    /// The row's symbols from `x` rightward, concatenated — a wide glyph's continuation cell
+    /// carries an empty symbol, so the string reads as the terminal would print it.
+    fn row_from(buf: &ratatui::buffer::Buffer, x: u16, y: u16, w: u16) -> String {
+        (x..w)
+            .map(|cx| buf.cell((cx, y)).map(|c| c.symbol()).unwrap_or(""))
+            .collect()
+    }
+
+    #[test]
+    fn a_vs16_icon_row_prints_where_the_buffer_put_it() {
+        let (w, h) = (120u16, 24u16);
+        // (a) an operator's custom ❄️ and (b) afkd's own ▪️, resolved by `card_icon` from the
+        // badge with no `icon` set at all — so the guard covers a shipped glyph, not only a
+        // user-supplied one.
+        let cases = [
+            (
+                "custom ❄️",
+                vs16_board(Some("\u{2744}\u{FE0F}"), None, true),
+                vs16_board(Some("🔹"), None, true),
+            ),
+            (
+                "stock ▪️",
+                vs16_board(None, Some(Badge::Stopped), true),
+                vs16_board(Some("🔷"), Some(Badge::Stopped), true),
+            ),
+        ];
+
+        for (what, board, twin) in cases {
+            let (prev, next) = vs16_frames(&board, w, h, true);
+
+            // Precondition 1 — the fixture paints what it claims to: an icon on every service
+            // row *and* the 🕸️ marker mid-row, so the pass is exercised at column 0 and away
+            // from it.
+            let vs16 = vs16_cells(&next, w, h);
+            let rows: std::collections::BTreeSet<u16> = vs16.iter().map(|(_, y, _)| *y).collect();
+            assert_eq!(
+                rows.len(),
+                4,
+                "{what}: all four service rows carry a wide VS16 glyph: {vs16:?}"
+            );
+            assert!(
+                vs16.iter().any(|(_, _, s)| s == layout::STALE_MARKER),
+                "{what}: the stale row paints the 🕸️ marker: {vs16:?}"
+            );
+
+            // Precondition 2 — the *mechanism*: the info frame left a non-space at the
+            // trailing column of at least one of those glyphs, which is the per-line
+            // condition that makes the diff re-emit that column at all. Asserted rather than
+            // assumed, because whether the previous page happens to paint ink there is an
+            // accident of its layout: if the info page moves, this fails loudly instead of
+            // letting the guard below pass over a frame that cannot drift. (Only "at least
+            // one": the 🕸️ marker's trailing column lands wherever the name pushes it, and
+            // one drifting glyph is all the row needs.)
+            let over_ink: Vec<&(u16, u16, String)> = vs16
+                .iter()
+                .filter(|(x, y, _)| prev.cell((x + 1, *y)).is_some_and(|c| c.symbol() != " "))
+                .collect();
+            assert!(
+                !over_ink.is_empty(),
+                "{what}: the info frame leaves ink under a VS16 glyph's trailing column \
+                 (the condition the re-emission needs); VS16 cells were {vs16:?}"
+            );
+
+            // Precondition 3 — the *effect*: the same two frames, drawn through the tail the
+            // closures ran before this fix, really do drift. Without this the guard could go
+            // green on a fixture that never reproduced the report.
+            let (raw_prev, raw_next) = vs16_frames(&board, w, h, false);
+            let drifted: Vec<(u16, u16, String, u16)> = printed_columns(&raw_prev, &raw_next)
+                .into_iter()
+                .filter(|(x, _, _, printed)| printed != x)
+                .collect();
+            assert!(
+                !drifted.is_empty(),
+                "{what}: un-pinned, the fixture reproduces the reported drift"
+            );
+
+            // The guard: replayed over the pinned frames, every emitted cell prints at
+            // the column the buffer put it in.
+            for (x, y, symbol, printed) in printed_columns(&prev, &next) {
+                assert_eq!(
+                    printed, x,
+                    "{what}: cell {symbol:?} at ({x},{y}) prints at column {printed}"
+                );
+            }
+
+            // The icon is the leftmost VS16 cell of its row (the 🕸️ marker sits right of
+            // it, hard against the name).
+            let mut icons: Vec<(u16, u16, String)> = vs16.clone();
+            icons.dedup_by_key(|(_, y, _)| *y);
+            for (x, y, symbol) in &icons {
+                let width = next.cell((*x, *y)).map(|c| c.cell_width()).unwrap_or(0);
+                assert_eq!(
+                    width, 2,
+                    "{what}: the icon {symbol:?} on row {y} reserves two columns"
+                );
+                // `x + 1` is the glyph's own trailing column, which is never printed — that
+                // is the fix — so the *printed* gap is what the cells from `x + 2` hold.
+                let gap = row_from(&next, x + 2, *y, w);
+                assert!(
+                    gap.starts_with(' ') && !gap[1..].starts_with(' '),
+                    "{what}: exactly one space between the icon and the name on row {y}: \
+                     {:?}",
+                    row_from(&next, *x, *y, w)
+                );
+            }
+
+            // Read off both real renders of one shared fixture, not two hand-written
+            // expectations; the icon's own two columns are skipped because that is the cell
+            // that legitimately differs.
+            let (_, twin_next) = vs16_frames(&twin, w, h, true);
+            let icon_at: Vec<(u16, u16)> = icons.iter().map(|(x, y, _)| (*x, *y)).collect();
+            assert!(
+                vs16_cells(&twin_next, w, h)
+                    .iter()
+                    .all(|(x, y, _)| !icon_at.contains(&(*x, *y))),
+                "{what}: the twin's icons are VS16-free, so it is a real control (it keeps \
+                 the same 🕸️ marker, or the rows would not line up in the first place)"
+            );
+            for y in 0..h {
+                assert_eq!(
+                    row_from(&next, 2, y, w),
+                    row_from(&twin_next, 2, y, w),
+                    "{what}: row {y} past the icon sits where the VS16-free twin's does"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn pinning_leaves_vs16_free_glyphs_byte_identical() {
+        let (w, h) = (120u16, 24u16);
+        // Every VS16-free wide glyph afkd renders as a status icon, plus the two markers.
+        // A frame holding none of them must diff **cell for cell** the same with the pass and
+        // without it — full cells, not just symbols, so a stray `diff_option` left on an
+        // unrelated cell would fail here too.
+        for icon in ["🔹", "🔸", "🔷", "🔶", "📦", "📜", "🪦"] {
+            let m = vs16_board(Some(icon), None, false);
+            let (prev, next) = vs16_frames(&m, w, h, false);
+            let (pinned_prev, pinned_next) = vs16_frames(&m, w, h, true);
+            assert!(
+                vs16_cells(&next, w, h).is_empty() && vs16_cells(&prev, w, h).is_empty(),
+                "{icon}: neither frame carries a VS16 glyph, so the pass has nothing to do"
+            );
+            let before: Vec<(u16, u16, ratatui::buffer::Cell)> = prev
+                .diff(&next)
+                .into_iter()
+                .map(|(x, y, c)| (x, y, c.clone()))
+                .collect();
+            let after: Vec<(u16, u16, ratatui::buffer::Cell)> = pinned_prev
+                .diff(&pinned_next)
+                .into_iter()
+                .map(|(x, y, c)| (x, y, c.clone()))
+                .collect();
+            assert_eq!(
+                before, after,
+                "{icon}: a VS16-free frame's diff is untouched by the pass"
+            );
+        }
     }
 }
