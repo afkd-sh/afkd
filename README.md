@@ -43,10 +43,8 @@ s start  t trigger    o output  Enter peek    g/G first/last  / find    Ctrl+R r
 x stop   r restart    i info                  v grouped                 ? help
 ```
 
-## ⚡ One DSL, no glue
-
-**A whole service is a few lines.** No cron entries, no shell wrappers, no SDK to
-import, nothing to babysit. This one echoes a heartbeat once an hour:
+The `welcome` row in that frame is the service the first run seeded — it works in
+`/tmp`, writes no files, needs no credentials and cannot fail:
 
 ```conf
 service welcome {
@@ -54,6 +52,22 @@ service welcome {
   init       { run_cmd "echo 'afkd is installed and running.'" }
   trigger interval { every 1h }
   run { run_cmd "echo 'afkd heartbeat: still running.'" }
+}
+```
+
+## ⚡ One DSL, no glue
+
+**A whole service is a few lines.** No cron entries, no shell wrappers, no SDK to
+import, nothing to babysit. This one wakes an agent every morning and hands it
+the checkout:
+
+```conf
+agent reviewer { worker claude { model sonnet } }
+
+service standup_digest {
+  work_dir "/path/to/repo"
+  trigger daily { at "09:00" }
+  run { run_agent reviewer { prompt """Summarize yesterday's commits.""" } }
 }
 ```
 

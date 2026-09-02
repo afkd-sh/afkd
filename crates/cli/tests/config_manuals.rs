@@ -226,7 +226,7 @@ const MIN_CONF_SNIPPETS: usize = 12;
 const SNIPPET_PAGES: &[(&str, &str, usize)] = &[
     ("llms.txt", LLMS_TXT, MIN_CONF_SNIPPETS),
     ("docs/configuration.md", CONFIGURATION_MD, 40),
-    ("README.md", README, 3),
+    ("README.md", README, 4),
     ("docs/concepts.md", CONCEPTS_MD, 3),
 ];
 
