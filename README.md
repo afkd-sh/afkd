@@ -62,12 +62,18 @@ import, nothing to babysit. This one wakes an agent every morning and hands it
 the checkout:
 
 ```conf
-agent reviewer { worker claude { model sonnet } }
+agent reviewer {
+  worker claude { model sonnet }
+}
 
 service standup_digest {
   work_dir "/path/to/repo"
   trigger daily { at "09:00" }
-  run { run_agent reviewer { prompt """Summarize yesterday's commits.""" } }
+  run {
+    run_agent reviewer {
+      prompt "Summarize yesterday."
+    }
+  }
 }
 ```
 
@@ -76,12 +82,12 @@ boundaries, one to a line. Below, abridged, is the plain `afkd` console; `afkd t
 renders the *same* events trimmed for the terminal — one stream, two layouts:
 
 ```text
-260701 14:32:01.004 [selfdev] [wf] run_workflow selfdev_task: start
-260701 14:32:01.007 [selfdev] [sbox] enter selfdev_sandbox
-260701 14:32:13.510 [selfdev] [RUN] run_agent: fixer  prompt_file=docs/agents/fixer.md
-260701 14:35:02.720 [selfdev] [OK] run_agent: fixer  prompt_file=docs/agents/fixer.md (14 turns, 2m49s, $0.83)
-260701 14:35:13.440 [selfdev] [ERR] run_cmd: cargo test (exit 101, 10.71s)
-260701 14:35:13.560 [selfdev] [wf] run_workflow selfdev_task: finished (3m12s, $0.83)
+260701 14:32:01.004 [backlog] [wf] run_workflow backlog_task: start
+260701 14:32:01.007 [backlog] [sbox] enter backlog_sandbox
+260701 14:32:13.510 [backlog] [RUN] run_agent: fixer  prompt_file=docs/agents/fixer.md
+260701 14:35:02.720 [backlog] [OK] run_agent: fixer  prompt_file=docs/agents/fixer.md (14 turns, 2m49s, $0.83)
+260701 14:35:13.440 [backlog] [ERR] run_cmd: cargo test (exit 101, 10.71s)
+260701 14:35:13.560 [backlog] [wf] run_workflow backlog_task: finished (3m12s, $0.83)
 ```
 
 ## 🔒 The agent stays in the box
