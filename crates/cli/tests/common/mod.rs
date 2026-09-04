@@ -706,8 +706,14 @@ pub(crate) fn run_subcommand_args(dir: &Path, args: &[&str]) -> Output {
 }
 
 /// The one spawn every one-shot subcommand helper above routes through: `$HOME` pinned to
-/// `dir`, every other anchor cleared, `extra_env` applied on top.
-fn run_subcommand_args_with_env(dir: &Path, args: &[&str], extra_env: &[(&str, &str)]) -> Output {
+/// `dir`, every other anchor cleared, `extra_env` applied on top. `pub(crate)` for the
+/// callers that need **both** axes at once — a control verb with its service positional and
+/// a test-only wait override (`e2e_control.rs`).
+pub(crate) fn run_subcommand_args_with_env(
+    dir: &Path,
+    args: &[&str],
+    extra_env: &[(&str, &str)],
+) -> Output {
     let mut cmd = Command::new(bin_path());
     clear_layout_env(&mut cmd)
         .current_dir(dir)

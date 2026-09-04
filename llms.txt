@@ -42,6 +42,7 @@ afkd doctor [PATH]     validate, then probe whether this host can run it
 afkd status            report whether a daemon is up for this state dir, per-service
 afkd unpack-skills     write every bundled skill into ~/.config/afkd/skills
 afkd trace <svc>/<run> render a completed run's tree offline from its trace.jsonl
+afkd [@host] start|stop|restart|fire|force SERVICE   send one operator verb to a daemon and report what it did
 afkd --version         (or -V)
 afkd --help            (or -h)
 ```
@@ -57,7 +58,18 @@ the executable bit set the config runs directly (`./afkd.conf`).
 The daemon tees its own transcript to `~/.local/state/afkd/daemon.log`, rotated on
 each start (ADR-0065). `--log-format json` (ADR-0059) switches both that console
 stream and the file to one JSON object per line; the default is `console`, and the
-flag is run-only (`validate`/`doctor`/`status`/`top`/`unpack-skills`/`trace` reject it).
+flag is run-only (every command word rejects it, `validate` and the control verbs alike).
+
+The five **control verbs** (ADR-0079 §2a) send the daemon exactly what the dashboard's
+`s`/`x`/`r`/`t` keys send, one command per invocation, with no TUI — for a deploy step, a
+systemd `ExecStartPre`, or another service's `run_cmd`. Each takes one required service
+name, qualified as the daemon knows it, and may carry the `@host[:port]` target. Each
+prints one line and exits 0 when the daemon did what was asked — or had already done it,
+so repeating a verb is safe — and 1 when it declined, when the name is not one the daemon
+has, or when a start's `init` faulted (its text is the line). A start reports the service
+armed only once that `init` has **succeeded**; work still in flight after 30s is reported
+as such, at exit 0. `reload` is deliberately not a verb: its wire outcome carries no
+machine-readable status, so `SIGHUP` stays the scripted reload.
 
 `--managed` (ADR-0058) is the other run-only flag: it declares that this daemon was
 launched by a process manager — the shipped systemd unit sets it in `ExecStart` — so

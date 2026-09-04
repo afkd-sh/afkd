@@ -1,0 +1,741 @@
+//! End-to-end **one-shot control verb** tests (ADR-0079 §2a): `afkd start|stop|restart|
+//! fire|force <service>` driven as a real process against a real daemon over a real socket.
+//!
+//! The sibling of `e2e_top.rs`, minus the PTY: these verbs have no terminal, so the
+//! observables are the process's own stdout/stderr, its exit code, and the daemon's own
+//! transcript (`<state dir>/daemon.log`, ADR-0065) — which records every control it is
+//! handed **before** it acts, so the log is also how "no command was sent at all" is proved.
+//!
+//! ## The two waits, and why the suite overrides them
+//!
+//! A control verb holds the daemon to two deadlines: **accept** (5s — something about this
+//! service must arrive) and **settle** (30s — the terminal edge, matching the daemon's own
+//! `CONTROL_ACK_WAIT`). Two cases below deliberately outrun the settle one — a `start` whose
+//! `init` is a long `sleep`, and a `stop` onto a drain that cannot finish — so they shorten
+//! it with `AFKD_CONTROL_SETTLE_MS` on the child rather than each paying 30 seconds of wall
+//! clock. That is the `AFKD_FAKE_NOW` idiom: a test-only knob, set on the child only, so a
+//! parallel test cannot race the axis.
+
+mod common;
+
+use std::time::Duration;
+
+use common::*;
+
+/// A generous bounded budget for every on-disk / process wait, matching `e2e_top.rs`: a
+/// never-satisfied predicate fails loudly well before the test binary's own timeout.
+const BUDGET: Duration = Duration::from_secs(10);
+
+/// The service every fixture names — **qualified**, as the daemon really knows one, so the
+/// name survives the argv, the wire and the daemon log in one piece.
+const SVC: &str = "lunchbox::develop";
+
+/// Start a daemon on a fresh home holding `config`, and wait for its control socket. The
+/// prologue of every case below.
+fn daemon_with(config: &str) -> (tempfile::TempDir, Daemon) {
+    let dir = dir_with_config(config);
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+    (dir, daemon)
+}
+
+/// Run one control verb against the daemon in `dir` and return `(exit code, stdout,
+/// stderr)`. Each invocation is its own process — that *is* the surface under test.
+fn control(dir: &std::path::Path, args: &[&str]) -> (Option<i32>, String, String) {
+    control_with_env(dir, args, &[])
+}
+
+/// [`control`], with extra environment on the child — the two wait overrides, and a
+/// `HOME` the caller has already seeded (the TCP cases run the client from a *second*
+/// home, so its config carries only `top { }`).
+fn control_with_env(
+    dir: &std::path::Path,
+    args: &[&str],
+    env: &[(&str, &str)],
+) -> (Option<i32>, String, String) {
+    let out = run_subcommand_args_with_env(dir, args, env);
+    (
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout).trim_end().to_string(),
+        String::from_utf8_lossy(&out.stderr).trim_end().to_string(),
+    )
+}
+
+/// The daemon's transcript so far.
+fn log(dir: &std::path::Path) -> String {
+    std::fs::read_to_string(daemon_log(dir)).unwrap_or_default()
+}
+
+/// Poll the daemon's transcript until `needle` appears, up to [`BUDGET`] — the daemon-side
+/// barrier `e2e_top.rs` uses, so a case never races the daemon's own progress.
+fn wait_for_log(dir: &std::path::Path, needle: &str) -> bool {
+    let deadline = std::time::Instant::now() + BUDGET;
+    loop {
+        if log(dir).contains(needle) {
+            return true;
+        }
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// A daemon whose stderr is **streamed**, for the two cases whose fixture is wedged by
+/// construction (a `sleep` in `init` or in a fire): their teardown has to force the quit,
+/// and the second interrupt is gated on the daemon's own drain notice so the two arrive as
+/// distinct events rather than coalescing.
+fn wedged_daemon_with(config: &str) -> (tempfile::TempDir, StreamingDaemon) {
+    let dir = dir_with_config(config);
+    let daemon = spawn_headless_streaming(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+    (dir, daemon)
+}
+
+/// Force-quit a wedged daemon and assert the escalation landed: a first interrupt begins
+/// the drain it cannot finish, a second forces it, exit 130.
+fn force_quit(daemon: StreamingDaemon) {
+    daemon.signal(libc::SIGINT);
+    assert!(
+        daemon.wait_for_stderr_line(DRAIN_NOTICE, BUDGET),
+        "the first interrupt never began the drain"
+    );
+    daemon.signal(libc::SIGINT);
+    assert_eq!(
+        daemon.reap(BUDGET).status.code(),
+        Some(130),
+        "the forced quit exits 130"
+    );
+}
+
+/// Drain the daemon and assert it exited cleanly — the teardown every case ends with, so a
+/// verb that wedged the daemon is caught here rather than leaking into the next test.
+fn drain(daemon: Daemon) {
+    signal_child(&daemon, libc::SIGINT);
+    let out = wait_or_kill(daemon, BUDGET);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "the daemon drains cleanly after the control verbs; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+// --- Against a live local daemon ------------------------------------------------
+
+/// The round trip an operator actually types: stop a running service, stop it again, start
+/// it back. Three properties in one, because they only mean anything together:
+///
+/// 1. the stop **worked** — the line says so, the exit is 0, and the daemon recorded the
+///    control it was handed (`control from client #N: stop <svc>`, ADR-0065);
+/// 2. the second stop is **idempotent** — `already stopped`, exit 0, as in any service
+///    manager, and *not* a failure just because the daemon did nothing;
+/// 3. the start brings it back, so the stop was a park and not a wedge.
+#[test]
+fn control_stop_start_round_trips_against_a_live_daemon() {
+    let (dir, daemon) = daemon_with(
+        r#"
+        service lunchbox::develop {
+          trigger interval { every 1h }
+          run { run_cmd "true" }
+        }
+        "#,
+    );
+    assert!(
+        wait_for_log(dir.path(), "service lunchbox::develop: armed"),
+        "the service never armed; log=\n{}",
+        log(dir.path())
+    );
+
+    let (code, out, err) = control(dir.path(), &["stop", SVC]);
+    assert_eq!(
+        code,
+        Some(0),
+        "a stop of a running service exits 0; stderr=\n{err}"
+    );
+    assert_eq!(out, format!("{SVC}: stopped"));
+    assert!(
+        log(dir.path()).contains(&format!("control from client #0: stop {SVC}")),
+        "the daemon did not record the control it was handed; log=\n{}",
+        log(dir.path())
+    );
+
+    let (code, out, err) = control(dir.path(), &["stop", SVC]);
+    assert_eq!(
+        code,
+        Some(0),
+        "a repeated stop is idempotent; stderr=\n{err}"
+    );
+    assert_eq!(out, format!("{SVC}: already stopped"));
+
+    let (code, out, err) = control(dir.path(), &["start", SVC]);
+    assert_eq!(code, Some(0), "the start re-arms it; stderr=\n{err}");
+    assert_eq!(out, format!("{SVC}: armed"));
+    // …and the daemon agrees, on its own transcript — not only on the client's word.
+    assert!(
+        wait_for_log(dir.path(), "service lunchbox::develop: armed"),
+        "log=\n{}",
+        log(dir.path())
+    );
+
+    drain(daemon);
+}
+
+/// The honesty leg, and the reason `start` settles on `ServiceArmed` rather than on the
+/// admission the daemon emits first: a service whose `init` faults **never** emits `armed`.
+///
+/// Both legs, so the failure is not a permanently-red artefact: the `init`'s precondition is
+/// then created and the same command exits 0.
+#[test]
+fn control_start_of_a_faulting_init_exits_one_with_the_fault_text() {
+    let (dir, daemon) = daemon_with(
+        r#"
+        service lunchbox::develop {
+          autostart false
+          trigger interval { every 1h }
+          init { run_cmd "test -f ready" }
+          run { run_cmd "true" }
+        }
+        "#,
+    );
+    assert!(
+        wait_for_log(dir.path(), "loaded:"),
+        "the daemon never finished loading; log=\n{}",
+        log(dir.path())
+    );
+
+    let (code, out, err) = control(dir.path(), &["start", SVC]);
+    assert_eq!(
+        code,
+        Some(1),
+        "a start whose init faults must not report success; stdout=\n{out}\nstderr=\n{err}"
+    );
+    assert!(
+        err.starts_with(&format!("{SVC}: init faulted - ")) && err.contains("test -f ready"),
+        "the line must carry the fault's own text, naming what failed; stderr=\n{err}"
+    );
+    assert!(
+        out.is_empty(),
+        "a failure says nothing on stdout; stdout=\n{out}"
+    );
+
+    // The park has to have joined the crashed thread before a re-`start` is admissible —
+    // the daemon announces the same crash a second time on that edge.
+    assert!(
+        wait_for_log(dir.path(), "service lunchbox::develop: crashed"),
+        "log=\n{}",
+        log(dir.path())
+    );
+    std::fs::write(dir.path().join("ready"), b"").expect("create the init's precondition");
+    let deadline = std::time::Instant::now() + BUDGET;
+    let armed = loop {
+        let (code, out, _) = control(dir.path(), &["start", SVC]);
+        if code == Some(0) {
+            break out;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the fixed service never re-armed; log=\n{}",
+            log(dir.path())
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(armed, format!("{SVC}: armed"));
+
+    drain(daemon);
+}
+
+/// The leg that proves the daemon-side widening (`host::awaited_service` now covers
+/// `fire`/`force`): a fire at a parked service is a supervisor no-op that emits **no event
+/// at all**. Without an ack for those two verbs nothing would carry that decline to the
+/// client, and a scripted `afkd fire` would sit out its whole accept deadline and report a
+/// daemon that never answered — for a command the daemon consciously refused.
+///
+/// So the assertion is as much about the **latency** as the text: the invocation must come
+/// back well inside the 5s accept wait, which it can only do if a frame arrived.
+#[test]
+fn control_fire_at_a_stopped_service_declines_promptly() {
+    let (dir, daemon) = daemon_with(
+        r#"
+        service lunchbox::develop {
+          autostart false
+          trigger none {}
+          run { run_cmd "true" }
+        }
+        "#,
+    );
+    assert!(
+        wait_for_log(dir.path(), "loaded:"),
+        "the daemon never finished loading; log=\n{}",
+        log(dir.path())
+    );
+
+    let started = std::time::Instant::now();
+    let (code, out, err) = control(dir.path(), &["fire", SVC]);
+    let elapsed = started.elapsed();
+    assert_eq!(
+        code,
+        Some(1),
+        "a declined fire is a failure; stdout=\n{out}"
+    );
+    assert_eq!(
+        err,
+        format!("{SVC}: the daemon did not fire it (state: stopped)"),
+        "the line names the verb and the state it was declined from"
+    );
+    assert!(
+        elapsed < Duration::from_secs(3),
+        "the decline took {elapsed:?} — that is the accept deadline expiring, not an answer"
+    );
+    // The daemon did receive and act on it: this is a decline, not a command that never
+    // arrived (which is what the unknown-service case below asserts instead).
+    assert!(
+        log(dir.path()).contains(&format!("control from client #0: fire {SVC}")),
+        "log=\n{}",
+        log(dir.path())
+    );
+
+    drain(daemon);
+}
+
+/// A `start` whose `init` outlives the settle wait. The daemon **admitted** the command —
+/// `rearm` reported the un-pause and spawned the thread — so reporting a failure (or a
+/// daemon that did not answer) would be a lie; the honest report is that it is starting and
+/// `init` has not finished, exit 0.
+///
+/// Driven with a wait override rather than a 30s `init`, and the daemon's own transcript is
+/// asserted to have the `start` on it, so the exit-0 is not passing through some path that
+/// never reached the daemon at all.
+#[test]
+fn control_start_of_a_slow_init_reports_in_flight_and_exits_zero() {
+    let (dir, daemon) = wedged_daemon_with(
+        r#"
+        service lunchbox::develop {
+          autostart false
+          trigger interval { every 1h }
+          init { run_cmd "sleep 45" }
+          run { run_cmd "true" }
+        }
+        "#,
+    );
+    assert!(
+        wait_for_log(dir.path(), "loaded:"),
+        "the daemon never finished loading; log=\n{}",
+        log(dir.path())
+    );
+
+    let (code, out, err) = control_with_env(
+        dir.path(),
+        &["start", SVC],
+        &[("AFKD_CONTROL_SETTLE_MS", "1500")],
+    );
+    assert_eq!(
+        code,
+        Some(0),
+        "a daemon that admitted the arm has not failed; stderr=\n{err}"
+    );
+    assert_eq!(out, format!("{SVC}: starting - init has not finished"));
+    assert!(
+        log(dir.path()).contains(&format!("control from client #0: start {SVC}")),
+        "the daemon really was handed the start; log=\n{}",
+        log(dir.path())
+    );
+
+    // The arm is parked in its `sleep 45`, so the graceful drain cannot complete.
+    force_quit(daemon);
+}
+
+/// A second `stop` landing on an in-flight drain. The supervisor joins it to the waiters
+/// already parked there and emits **nothing** until the join, so this verb has no prompt
+/// frame to wait for at all — the accept deadline is skipped for it, and the report is the
+/// drain in flight, exit 0. (Under an accept deadline it would read `the daemon did not
+/// answer` and exit 1, for a command the daemon accepted.)
+#[test]
+fn control_stop_onto_an_in_flight_drain_reports_draining_and_exits_zero() {
+    let (dir, daemon) = wedged_daemon_with(
+        r#"
+        service lunchbox::develop {
+          trigger interval { every 100ms }
+          run {
+            if run_cmd "test ! -f started.marker" {
+              run_cmd "touch started.marker"
+              run_cmd "sleep 30"
+            }
+          }
+        }
+        "#,
+    );
+    assert!(
+        wait_for(&dir.path().join("started.marker"), BUDGET),
+        "the wedged fire never started; log=\n{}",
+        log(dir.path())
+    );
+
+    // The first stop begins a drain that cannot finish inside the settle wait: the fire is
+    // parked in a `sleep 30`.
+    let (code, out, err) = control_with_env(
+        dir.path(),
+        &["stop", SVC],
+        &[("AFKD_CONTROL_SETTLE_MS", "1500")],
+    );
+    assert_eq!(code, Some(0), "the drain was accepted; stderr=\n{err}");
+    assert_eq!(out, format!("{SVC}: draining a run in flight"));
+
+    // The second one joins that same drain — the case with no frame of its own to hear.
+    let (code, out, err) = control_with_env(
+        dir.path(),
+        &["stop", SVC],
+        &[("AFKD_CONTROL_SETTLE_MS", "1500")],
+    );
+    assert_eq!(
+        code,
+        Some(0),
+        "joining an in-flight drain is not a failure; stderr=\n{err}"
+    );
+    assert_eq!(out, format!("{SVC}: draining a run in flight"));
+    assert_eq!(
+        log(dir.path())
+            .matches(&format!("control from client #1: stop {SVC}"))
+            .count(),
+        1,
+        "the second stop reached the daemon on its own connection; log=\n{}",
+        log(dir.path())
+    );
+
+    // The fire is parked in a `sleep 30`, so the graceful drain cannot complete.
+    force_quit(daemon);
+}
+
+// --- An unknown service never reaches the daemon --------------------------------
+
+/// A mistyped name is caught **client-side**, against the attach snapshot, and no command
+/// frame is written at all. That is load-bearing rather than a nicety: the supervisor
+/// answers a control naming an unknown service with a plain `NoOp` — and, for a stop, a
+/// `service_paused(true)` too — so on the wire a typo is indistinguishable from "already
+/// stopped", and a client that skipped the check would report success for a service that
+/// does not exist.
+///
+/// Proved on the daemon's own transcript, which records every control **before** it acts:
+/// absence there is proof nothing was sent. Non-vacuously — the same log is asserted to
+/// carry this client's `attached` record, so an empty or unwritten log cannot pass it.
+#[test]
+fn control_of_an_unknown_service_never_reaches_the_daemon() {
+    let (dir, daemon) = daemon_with(
+        r#"
+        service lunchbox::develop {
+          trigger interval { every 1h }
+          run { run_cmd "true" }
+        }
+        "#,
+    );
+    assert!(
+        wait_for_log(dir.path(), "service lunchbox::develop: armed"),
+        "log=\n{}",
+        log(dir.path())
+    );
+
+    let (code, out, err) = control(dir.path(), &["stop", "lunchbox::nope"]);
+    assert_eq!(
+        code,
+        Some(1),
+        "an unknown service is a failure; stdout=\n{out}"
+    );
+    assert!(
+        err.contains("lunchbox::nope")
+            && err.contains(&socket_path(dir.path()).display().to_string()),
+        "the refusal names both the service and the endpoint it asked; stderr=\n{err}"
+    );
+
+    let transcript = log(dir.path());
+    assert!(
+        transcript.contains("client #0: attached"),
+        "the client did attach, so the absence below is meaningful; log=\n{transcript}"
+    );
+    assert!(
+        !transcript.contains("control from client"),
+        "a command frame reached the daemon for a service that does not exist; \
+         log=\n{transcript}"
+    );
+
+    drain(daemon);
+}
+
+// --- No daemon reachable ---------------------------------------------------------
+
+/// With nothing listening, **every** verb refuses with the same line `afkd top` prints —
+/// the same `AttachError::unreachable`, naming the resolved socket path and how to start a
+/// daemon. Swept over all five so a verb cannot quietly grow its own wording.
+#[test]
+fn every_control_verb_with_no_daemon_exits_one_with_the_pointer() {
+    let dir = dir_with_config(
+        r#"
+        service lunchbox::develop {
+          trigger interval { every 1h }
+          run { run_cmd "true" }
+        }
+        "#,
+    );
+    let expected = socket_path(dir.path());
+
+    for verb in ["start", "stop", "restart", "fire", "force"] {
+        let (code, out, err) = control(dir.path(), &[verb, SVC]);
+        assert_eq!(
+            code,
+            Some(1),
+            "`afkd {verb}` with no daemon; stdout=\n{out}"
+        );
+        assert!(
+            err.contains("no afkd daemon reachable")
+                && err.contains("start one with `afkd`")
+                && err.contains(&expected.display().to_string()),
+            "`afkd {verb}` must print the same pointer `afkd top` does, naming the socket \
+             it resolved; stderr=\n{err}"
+        );
+        assert!(
+            err.starts_with(&format!("afkd {verb}: ")),
+            "a diagnostic about the invocation names the verb; stderr=\n{err}"
+        );
+    }
+}
+
+/// The TCP end of the same refusal: an `@host` target reaches the dial and names the
+/// **address**, not the socket path. The address is a bare IPv6 out of RFC 3849's
+/// documentation prefix for the reason `e2e_top.rs` states — it is never routed, needs no
+/// resolver, and cannot meet a real daemon (a `0.0.0.0:8788` listener on this host answers
+/// on every local address, `127.x` included).
+#[test]
+fn a_control_verb_at_an_unreachable_target_names_the_tcp_address() {
+    let dir = dir_with_config(
+        r#"
+        service lunchbox::develop {
+          trigger interval { every 1h }
+          run { run_cmd "true" }
+        }
+        "#,
+    );
+
+    let (code, out, err) = control(dir.path(), &["@2001:db8::1", "stop", SVC]);
+    assert_eq!(
+        code,
+        Some(1),
+        "an unreachable target fails at connect; stdout=\n{out}"
+    );
+    assert!(
+        err.contains("no afkd daemon reachable at [2001:db8::1]:8788"),
+        "the target reaches the dial with its default port; stderr=\n{err}"
+    );
+    assert!(
+        err.contains("`bind` endpoint"),
+        "a TCP miss points at the daemon's `bind` block, not at `afkd`; stderr=\n{err}"
+    );
+    assert!(
+        !err.contains("refusing unrecognized input"),
+        "the selector is accepted on a control verb; stderr=\n{err}"
+    );
+}
+
+// --- A password-gated TCP endpoint -----------------------------------------------
+
+/// A free loopback port, taken by binding `:0` and releasing it (the `e2e_top.rs` idiom).
+fn free_loopback_port() -> u16 {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind an ephemeral port");
+    let port = listener.local_addr().expect("local_addr").port();
+    drop(listener);
+    port
+}
+
+/// The two-home TCP pattern: a daemon behind a password-gated `bind` endpoint, and a client
+/// run from a **second** home whose config carries only `top { password }` — so the password
+/// can only have come from config, and the client's own state directory holds no daemon at
+/// all. The verb succeeds over TCP and never prompts.
+#[test]
+fn control_over_a_gated_tcp_endpoint_uses_the_stored_password() {
+    let port = free_loopback_port();
+    let (dir, daemon) = daemon_with(&format!(
+        r#"
+        bind {{
+          listen "127.0.0.1:{port}"
+          password "s3cret"
+        }}
+        service lunchbox::develop {{
+          trigger interval {{ every 1h }}
+          run {{ run_cmd "true" }}
+        }}
+        "#
+    ));
+    assert!(
+        wait_for_log(dir.path(), "tcp endpoint bound"),
+        "the daemon never bound its TCP endpoint; log=\n{}",
+        log(dir.path())
+    );
+
+    let client = dir_with_config("top {\n  password \"s3cret\"\n}\n");
+    let target = format!("@127.0.0.1:{port}");
+    let (code, out, err) = control(client.path(), &[&target, "stop", SVC]);
+    assert_eq!(code, Some(0), "the gated stop succeeds; stderr=\n{err}");
+    assert_eq!(out, format!("{SVC}: stopped"));
+    assert!(
+        !out.contains("Password") && !err.contains("Password"),
+        "a stored password must never prompt; stdout=\n{out}\nstderr=\n{err}"
+    );
+    // The remote daemon really did it — read off its own transcript, not the client's word.
+    assert!(
+        wait_for_log(dir.path(), &format!("control from client #0: stop {SVC}")),
+        "log=\n{}",
+        log(dir.path())
+    );
+
+    drain(daemon);
+}
+
+/// The same endpoint from a home with **no** stored password and no stdin. The daemon
+/// challenges, the prompt reads EOF (an empty answer), and the verb exits 1 naming the
+/// endpoint and the config key to set — rather than redialling with an empty password and
+/// reporting the daemon's generic reject, and rather than hanging on a terminal that is not
+/// there. The bounded reap is what proves it never hangs.
+#[test]
+fn control_over_a_gated_endpoint_with_no_password_exits_one_naming_it() {
+    let port = free_loopback_port();
+    let (dir, daemon) = daemon_with(&format!(
+        r#"
+        bind {{
+          listen "127.0.0.1:{port}"
+          password "s3cret"
+        }}
+        service lunchbox::develop {{
+          trigger interval {{ every 1h }}
+          run {{ run_cmd "true" }}
+        }}
+        "#
+    ));
+    assert!(
+        wait_for_log(dir.path(), "tcp endpoint bound"),
+        "the daemon never bound its TCP endpoint; log=\n{}",
+        log(dir.path())
+    );
+
+    // A client home with no `top { password }` at all, and stdin on /dev/null.
+    let client = dir_with_config(
+        "service placeholder {\n  trigger none {}\n  run { run_cmd \"true\" }\n}\n",
+    );
+    let endpoint = format!("127.0.0.1:{port}");
+    let mut cmd = std::process::Command::new(bin_path());
+    clear_layout_env(&mut cmd)
+        .current_dir(client.path())
+        .env("HOME", client.path())
+        .args([&format!("@{endpoint}"), "stop", SVC])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let child = Daemon::new(cmd.spawn().expect("spawn afkd stop"));
+    // Bounded: a client that parked on a prompt it can never answer is killed here and the
+    // test fails loudly rather than hanging the binary.
+    let out = wait_or_kill(child, BUDGET);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "a gated endpoint with no password fails; stderr=\n{err}"
+    );
+    assert!(
+        err.contains(&endpoint) && err.contains("top { password }"),
+        "the refusal names the endpoint and the key to set; stderr=\n{err}"
+    );
+    // The daemon was never handed the command — the challenge came first.
+    assert!(
+        !log(dir.path()).contains("control from client"),
+        "log=\n{}",
+        log(dir.path())
+    );
+
+    drain(daemon);
+}
+
+// --- Usage / grammar at the real binary ------------------------------------------
+
+/// The two grammar refusals, at the binary rather than at the parser: a verb with no
+/// service is a usage line and exit **2** (a control verb has to be told which service),
+/// and a surplus positional refuses naming the offender. Neither reaches a daemon — there
+/// is none here — so a refusal that fell through to the attach would exit 1 and be caught.
+#[test]
+fn a_control_verb_refuses_a_missing_or_surplus_service() {
+    let dir = dir_with_config(
+        r#"
+        service lunchbox::develop {
+          trigger interval { every 1h }
+          run { run_cmd "true" }
+        }
+        "#,
+    );
+
+    for verb in ["start", "stop", "restart", "fire", "force"] {
+        let (code, out, err) = control(dir.path(), &[verb]);
+        assert_eq!(
+            code,
+            Some(2),
+            "`afkd {verb}` with no service; stdout=\n{out}"
+        );
+        assert_eq!(
+            err,
+            format!("afkd: {verb} needs a service: afkd {verb} SERVICE (as the daemon names it)")
+        );
+    }
+
+    let (code, _, err) = control(dir.path(), &["stop", SVC, "lunchbox::staging"]);
+    assert_eq!(
+        code,
+        Some(2),
+        "a second positional is a usage error; stderr=\n{err}"
+    );
+    assert_eq!(
+        err, "afkd: refusing unrecognized input: lunchbox::staging",
+        "the surplus is named, with no `→` hint (that belongs to `top`'s retired positional)"
+    );
+}
+
+/// The selector is position-free on a control verb too: both orders are the same
+/// invocation, proved by driving both against **one** live daemon and asserting they
+/// produce the same observable outcome rather than two hand-written expectations.
+#[test]
+fn a_control_verbs_target_reads_the_same_either_side_of_the_verb() {
+    let port = free_loopback_port();
+    let (dir, daemon) = daemon_with(&format!(
+        r#"
+        bind {{
+          listen "127.0.0.1:{port}"
+          password "s3cret"
+        }}
+        service lunchbox::develop {{
+          autostart false
+          trigger interval {{ every 1h }}
+          run {{ run_cmd "true" }}
+        }}
+        "#
+    ));
+    assert!(
+        wait_for_log(dir.path(), "tcp endpoint bound"),
+        "the daemon never bound its TCP endpoint; log=\n{}",
+        log(dir.path())
+    );
+
+    let client = dir_with_config("top {\n  password \"s3cret\"\n}\n");
+    let target = format!("@127.0.0.1:{port}");
+    // The service is parked, so a stop is the idempotent case — repeatable, and identical
+    // whichever order the two arguments were typed in.
+    let before = control(client.path(), &[&target, "stop", SVC]);
+    let after = control(client.path(), &["stop", SVC, &target]);
+    assert_eq!(
+        before, after,
+        "`afkd @host stop svc` and `afkd stop svc @host` are not the same invocation"
+    );
+    assert_eq!(before.0, Some(0));
+    assert_eq!(before.1, format!("{SVC}: already stopped"));
+
+    drain(daemon);
+}

@@ -26,12 +26,23 @@ run; this page is the reference.
 | `afkd top` | nothing | Attaches the live dashboard to a running daemon — the local socket, or the daemon an `@host` target names. |
 | `afkd unpack-skills` | nothing | Writes a copy of every bundled skill into your config directory, to read or override. |
 | `afkd trace [PATH]` | a run to render | Re-renders a completed run's tree from its persisted trace, offline. |
+| `afkd start SERVICE` | one service name | Re-arms a stopped service on a running daemon, and reports what happened. |
+| `afkd stop SERVICE` | one service name | Parks a service, draining whatever it has in flight. |
+| `afkd restart SERVICE` | one service name | Drains a service and re-arms it, in one command. |
+| `afkd fire SERVICE` | one service name | Forces one run of an armed service now. |
+| `afkd force SERVICE` | one service name | Force-abandons a service wedged in a stop. |
 
 Where a command takes an optional `PATH` and none is given, afkd uses the default
 config (`~/.config/afkd/afkd.conf`). At most one positional argument is accepted:
 a second one is a usage error, and so is any positional at all after `status`,
 `top` or `unpack-skills`, which act on the whole directory or on a named daemon
-rather than on one file.
+rather than on one file. The five control verbs take one positional too, but a
+**required** one — the service to act on, spelled the way the daemon knows it
+(`namespace::service` for a namespaced one) — and omitting it is a usage error.
+
+Every command word is reserved, so a config file that happens to share one of
+their names is spelled with a path: `afkd ./stop` runs a file called `stop`,
+exactly as `afkd ./validate` runs one called `validate`.
 
 One argument belongs to the invocation rather than to a command: a value written
 `@host[:port]` is the **target**, the daemon to aim at. It can go anywhere in the
@@ -160,6 +171,110 @@ pointing at the target spelling.
 rebindable through a [`keys` block](configuration.md#keybindings-the-keys-block).
 Exits `1` if no daemon is reachable. Every key, the icon ladder and the run view
 are in [The afkd top dashboard](#the-afkd-top-dashboard) below.
+
+### The control verbs — drive a daemon from a script
+
+`start`, `stop`, `restart`, `fire` and `force` send the daemon exactly what the
+dashboard's `s` / `x` / `r` / `t` keys send, one command per invocation, with no
+TUI. They are what goes in a deploy step, a systemd `ExecStartPre`, or another
+service's `run_cmd`:
+
+```sh
+afkd stop lunchbox::develop            # the local daemon
+afkd @orion stop lunchbox::develop     # orion:8788
+afkd @orion:9000 restart noodles::discuss
+afkd start lunchbox::develop @orion    # the target is position-free
+```
+
+Each takes exactly one service, named as the daemon names it. The name is checked
+against the daemon's own service list before anything is sent, so a typo is
+refused rather than silently doing nothing:
+
+```text
+afkd stop: no service named lunchbox::develp at /home/you/.local/state/afkd/sock
+```
+
+Each prints one line and exits `0` when the daemon did what was asked — or had
+already done it — and `1` when it did not:
+
+```text
+lunchbox::develop: stopped
+lunchbox::develop: already stopped
+lunchbox::develop: the daemon did not fire it (state: stopped)
+```
+
+Repeating a verb is safe: stopping a stopped service, or starting a running one,
+says so and exits `0`, the way any service manager behaves. A verb the daemon
+considered and declined names the state it declined from, and exits `1`.
+
+### `afkd start SERVICE` — re-arm a stopped service
+
+Reports `armed` only once the service's `init` has actually **succeeded** — which
+is the whole point of the verb over a blind "command sent". A service whose `init`
+fails prints the fault's own text and exits `1`:
+
+```text
+lunchbox::develop: init faulted - run_cmd `docker start lunchbox-mongodb` failed
+```
+
+An `init` that is merely slow is not a failure. If it is still running after 30
+seconds the verb says so and exits `0` — the daemon accepted the arm and is
+working on it:
+
+```text
+lunchbox::develop: starting - init has not finished
+```
+
+So `afkd start x && deploy` proceeds on an accepted arm; a script that needs the
+stronger guarantee should look for the word `armed` in the output.
+
+### `afkd stop SERVICE` — park a service
+
+Drains the in-flight fire, runs `cleanup`, and parks the service. Reports
+`stopped` on the park. A drain that is still running after 30 seconds is reported
+in flight, exit `0` — the stop was accepted, and the run is finishing:
+
+```text
+lunchbox::develop: draining a run in flight
+```
+
+The service stays parked until something starts it: a `stop` survives a reload,
+and only a `start`, a `restart` or a daemon restart re-arms it.
+
+### `afkd restart SERVICE` — drain and re-arm
+
+`stop` then `start`, decided by the daemon so the two cannot interleave with
+anything else. It reports `restarted` once the fresh `init` has succeeded, and —
+like `start` — an `init` fault exits `1` with the fault's text.
+
+### `afkd fire SERVICE` — force one run now
+
+Forces one run of an armed service whatever its trigger says, and it is the only
+way to run a `trigger none` service at all — the shell equivalent of the
+dashboard's `t`. It reports `fired` when the run begins:
+
+```text
+afkd fire ops::nightly_backup
+```
+
+A service that is stopped, crashed or draining has nothing to fire, so the daemon
+declines and the verb exits `1`. A service that is already working takes the fire
+but cannot start it until the run in flight ends, which is reported as
+`fired - the run has not started yet`.
+
+### `afkd force SERVICE` — abandon a wedged stop
+
+The escape hatch for a service stuck draining because its own work will not stop:
+the daemon force-settles it, kills the run's process group, and leaks the wedged
+thread rather than waiting on it. Reports `abandoned`. It is valid **only** on a
+service that is mid-stop; anywhere else the daemon declines and it exits `1`.
+
+An abandoned service is poisoned until its leaked thread finally exits, and until
+then `start` and `restart` refuse it:
+
+```text
+lunchbox::develop: force-abandoned - the daemon will not re-arm it until its thread joins
+```
 
 ### `afkd unpack-skills` — copy the bundled skills out
 
@@ -313,7 +428,7 @@ under follow), hidden when everything fits.
 
 | Option | Where | What it does |
 |---|---|---|
-| `@host[:port]` | `afkd top` | Names the daemon to aim at, anywhere in the arguments — `afkd @orion top` and `afkd top @orion` are the same invocation. The port defaults to `8788`. Given to anything but `top`, which is the only command with a daemon to name, it is unrecognised input. |
+| `@host[:port]` | `afkd top` and the control verbs | Names the daemon to aim at, anywhere in the arguments — `afkd @orion top` and `afkd top @orion` are the same invocation. The port defaults to `8788`. Given to a command with no daemon to name — `validate`, `doctor`, `status`, `unpack-skills`, `trace`, or the bare run — it is unrecognised input. |
 | `--log-format console\|json` | the bare run only | Format for afkd's **own** records — the console stream and the daemon log. `console` is the default; `json` emits one object per line, for a journal. Child output is passed through unchanged either way, so a run log is unaffected. |
 | `--managed` | the bare run only | Marks the daemon as running under a process manager, which lets it sweep its own control group at exit. The packaged systemd unit sets it; never type it by hand. |
 | `-h`, `--help` | anywhere | Prints the usage screen and exits `0`. |
@@ -386,9 +501,9 @@ prints that transcript where you can see it.
 
 | Code | Meaning |
 |---|---|
-| `0` | Success — a clean validate, a ready host, a reachable daemon, or a run that drained gracefully. |
-| `1` | Failure — the config did not load or construct, a daemon could not be reached, a trace could not be read, or an unexpected fault escaped. |
-| `2` | Usage error — an unknown switch, a surplus positional, a run-only option behind a command word, or a `trace` with nothing to render. |
+| `0` | Success — a clean validate, a ready host, a reachable daemon, a control verb the daemon did (or had already done), or a run that drained gracefully. |
+| `1` | Failure — the config did not load or construct, a daemon could not be reached, a trace could not be read, a control verb was declined or named a service the daemon does not have, or an unexpected fault escaped. |
+| `2` | Usage error — an unknown switch, a surplus positional, a run-only option behind a command word, a `trace` with nothing to render, or a control verb with no service. |
 | `3` | Host not ready — `doctor` only: the config is valid, but a readiness probe failed or could not be determined. |
 | `130` | Forced quit — a second interrupt during the drain. |
 

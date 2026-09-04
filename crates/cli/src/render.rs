@@ -81,6 +81,10 @@ fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
         out,
         "  afkd @host[:port] top    Aim the dashboard at a daemon on another host."
     )?;
+    writeln!(
+        out,
+        "  afkd stop SERVICE        Send one control verb to a daemon, without the dashboard."
+    )?;
     writeln!(out)?;
 
     header(out, "COMMANDS")?;
@@ -118,6 +122,39 @@ fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
         out,
         "trace [PATH]",
         "Render a past run's tree from its trace.jsonl (offline; no daemon).",
+        ITEM_WIDTH,
+    )?;
+    // The five one-shot control verbs (ADR-0079 §2a). `SERVICE` is bare, not `<SERVICE>`:
+    // brackets mean *optional* in this file and the positional is required, and the bare
+    // form keeps the longest label (`restart SERVICE`, 15) inside ITEM_WIDTH's column.
+    row(
+        out,
+        "start SERVICE",
+        "Re-arm one stopped service on a running daemon.",
+        ITEM_WIDTH,
+    )?;
+    row(
+        out,
+        "stop SERVICE",
+        "Park one service, draining whatever it has in flight.",
+        ITEM_WIDTH,
+    )?;
+    row(
+        out,
+        "restart SERVICE",
+        "Drain one service and re-arm it, in one command.",
+        ITEM_WIDTH,
+    )?;
+    row(
+        out,
+        "fire SERVICE",
+        "Force one run of an armed service now (the only way to fire a none trigger).",
+        ITEM_WIDTH,
+    )?;
+    row(
+        out,
+        "force SERVICE",
+        "Force-abandon a service wedged in a stop, leaking its thread.",
         ITEM_WIDTH,
     )?;
     writeln!(out)?;
@@ -168,6 +205,12 @@ fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
         out,
         "afkd @10.0.0.4 top",
         "Attach to a remote daemon's TCP bind endpoint.",
+        EXAMPLE_WIDTH,
+    )?;
+    row(
+        out,
+        "afkd @orion stop web",
+        "Stop one service on another host's daemon.",
         EXAMPLE_WIDTH,
     )?;
     row(
@@ -265,6 +308,20 @@ pub(crate) fn unpack_skills_error(err: &UnpackSkillsError) {
 /// unrecognized-input refusal idiom; the caller exits 2 (usage).
 pub(crate) fn trace_usage() {
     eprintln!("afkd: trace needs a run: a trace.jsonl path, a run dir, or <service>/<run>");
+}
+
+/// The usage line for a control verb given no service (ADR-0079 §2a), written to stderr —
+/// `afkd stop` needs to be told *which* service. The [`trace_usage`] twin: plain
+/// `afkd: <message>`, the unrecognized-input refusal idiom; the caller exits 2 (usage).
+pub(crate) fn control_usage(verb: afkd_app::ControlVerb) {
+    eprintln!("{}", control_usage_line(verb));
+}
+
+/// The exact usage line for a control verb, split from [`control_usage`] so a unit test
+/// pins the wording without capturing process stderr (the [`refusal_lines`] idiom).
+pub(crate) fn control_usage_line(verb: afkd_app::ControlVerb) -> String {
+    let word = verb.word();
+    format!("afkd: {word} needs a service: afkd {word} SERVICE (as the daemon names it)")
 }
 
 /// Render an `afkd trace` failure to stderr (ADR-0068): a HOME-unset / not-found / I/O
@@ -1033,6 +1090,80 @@ mod tests {
         let text = plain("0.1.0");
         assert!(text.contains("validate [PATH]  Check"), "{text}");
         assert!(text.contains("afkd trace svc/260714-...  Render"), "{text}");
+    }
+
+    /// The rows of a named help section, as `(label, description-start-column)`. The split
+    /// is the gutter itself — the first run of two-or-more spaces — so the column is read
+    /// off the rendered text rather than recomputed from `ITEM_WIDTH`, which is the whole
+    /// point of the alignment assertion below.
+    fn section_rows(text: &str, header: &str, next: &str) -> Vec<(String, usize)> {
+        let section = text
+            .split(&format!("\n{header}\n"))
+            .nth(1)
+            .and_then(|s| s.split(&format!("\n{next}\n")).next())
+            .unwrap_or_else(|| panic!("{header} section present"));
+        section
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| {
+                let rest = line.strip_prefix("  ").expect("every row is indented");
+                let gap = rest
+                    .find("  ")
+                    .expect("label and description are gutter-split");
+                let pad = rest[gap..].chars().take_while(|c| *c == ' ').count();
+                (rest[..gap].to_string(), 2 + gap + pad)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_commands_section_lists_every_control_verb_in_one_column() {
+        // ADR-0079 §2a: the five one-shot control verbs are commands, so they are in
+        // COMMANDS with the `SERVICE` positional their grammar requires — and an example
+        // shows the target alongside one.
+        let text = plain("0.1.0");
+        let commands = section_rows(&text, "COMMANDS", "OPTIONS");
+        let labels: Vec<&str> = commands.iter().map(|(label, _)| label.as_str()).collect();
+        for verb in ["start", "stop", "restart", "fire", "force"] {
+            assert!(
+                labels.contains(&format!("{verb} SERVICE").as_str()),
+                "`{verb} SERVICE` is not a COMMANDS row: {labels:?}"
+            );
+        }
+        assert!(
+            text.contains("afkd @orion stop web"),
+            "the EXAMPLES row: {text}"
+        );
+        // The alignment property `ITEM_WIDTH` exists for, which nothing pinned before: every
+        // row's description starts at the same column. A label at or past the width silently
+        // pushes its own description out (`row` clamps the gutter to 2), so the block would
+        // misalign with no test failing — `restart SERVICE` is 15 and clears 17 by two.
+        for section in [("COMMANDS", "OPTIONS"), ("OPTIONS", "EXAMPLES")] {
+            let rows = section_rows(&text, section.0, section.1);
+            let columns: std::collections::BTreeSet<usize> =
+                rows.iter().map(|(_, col)| *col).collect();
+            assert_eq!(
+                columns,
+                std::collections::BTreeSet::from([2 + ITEM_WIDTH]),
+                "{} descriptions do not share one column: {rows:?}",
+                section.0
+            );
+        }
+    }
+
+    #[test]
+    fn a_control_verb_with_no_service_names_itself_in_its_usage_line() {
+        // The `trace_usage` twin (ADR-0079 §2a): the line names the verb the operator
+        // actually typed and the argument it is missing, so five verbs give five lines
+        // rather than one generic refusal.
+        assert_eq!(
+            control_usage_line(afkd_app::ControlVerb::Stop),
+            "afkd: stop needs a service: afkd stop SERVICE (as the daemon names it)"
+        );
+        assert_eq!(
+            control_usage_line(afkd_app::ControlVerb::Restart),
+            "afkd: restart needs a service: afkd restart SERVICE (as the daemon names it)"
+        );
     }
 
     #[test]

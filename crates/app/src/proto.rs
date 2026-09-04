@@ -490,20 +490,26 @@ pub enum Meta {
     /// alike, not only the last. Additive unit variant, so an older client decodes it to
     /// [`Unknown`](Meta::Unknown) and ignores it (§3 skew) — no [`PROTO_VERSION`] bump.
     Quitting,
-    /// A `start`/`stop`/`restart` the daemon resolved
+    /// An operator command the daemon resolved
     /// [`NoOp`](afkd_engine::control::LifecycleOutcome::NoOp) — it did nothing at all
-    /// (an unknown service, a gated state, a poisoned entry). Sent **only to the client
-    /// that issued the command**, because the optimistic transitional badge it undoes
-    /// (ADR-0026) exists only there: it is the losing branch of the bet `[s]`/`[x]`/`[r]`
-    /// makes, without which the card sits mid-transition forever. Not an
-    /// [`Event`](Frame::Event) — the `Event` variants are the
+    /// (an unknown service, a gated state, a poisoned entry). Every operator verb produces
+    /// it: `start`/`stop`/`restart` because a `NoOp` is the losing branch of the optimistic
+    /// transitional badge `[s]`/`[x]`/`[r]` mint (ADR-0026), without which the card sits
+    /// mid-transition forever; and `fire`/`force` because a **scripted** client (`afkd stop
+    /// <svc>` and its siblings, ADR-0079) reads its whole verdict off this connection, so a
+    /// declined verb that sent nothing would be indistinguishable from a daemon that never
+    /// answered. Sent **only to the client that issued the command** — nobody else has a bet
+    /// to settle. Not an [`Event`](Frame::Event) — the `Event` variants are the
     /// [`Reporter`](afkd_engine::report::Reporter) surface 1:1
     /// and a command outcome is not a reporter call ([`Reloaded`](Meta::Reloaded), the
-    /// outcome of a `reload`, is the precedent). The verb is deliberately absent: the
-    /// client's revert is keyed on the card's pending optimistic edge, and only the three
-    /// edge-minting verbs ever produce this frame. Additive variant, so an older client
-    /// decodes it to [`Unknown`](Meta::Unknown) and ignores it (§3 skew) — no
-    /// [`PROTO_VERSION`] bump.
+    /// outcome of a `reload`, is the precedent).
+    ///
+    /// The verb is deliberately absent, and stays so: a dashboard's revert is keyed on the
+    /// card's pending optimistic edge, and a verb would not disambiguate two invocations of
+    /// the *same* verb anyway — only a per-command id would, which this frame does not carry.
+    /// A scripted client needs no verb either: it has exactly one command outstanding.
+    /// Additive variant, so an older client decodes it to [`Unknown`](Meta::Unknown) and
+    /// ignores it (§3 skew) — no [`PROTO_VERSION`] bump.
     ControlNoOp {
         /// The service the no-op'd command named.
         service: String,

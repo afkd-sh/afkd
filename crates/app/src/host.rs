@@ -2120,9 +2120,9 @@ fn handle_connection(
     //    to a `ServiceControl` and is funneled into the shared receiver; everything else
     //    (event/meta/unknown/unknown-command) is ignored (the §3 skew rule). Each read is
     //    capped at `MAX_LINE`: an over-cap line is drained in bounded chunks (each failing
-    //    to decode, ignored) rather than buffered unboundedly — no wedge, no OOM. The
-    //    three edge-minting verbs additionally carry an ack (see `spawn_ack_watch`), whose
-    //    waits hang off this connection's own stop token so they die with the connection.
+    //    to decode, ignored) rather than buffered unboundedly — no wedge, no OOM. Every
+    //    operator verb additionally carries an ack (see `spawn_ack_watch`), whose waits hang
+    //    off this connection's own stop token so they die with the connection.
     let conn_stop = StopToken::new();
     loop {
         let mut line = String::new();
@@ -2161,10 +2161,11 @@ fn handle_connection(
                         other => {
                             if let Some(control_command) = to_service_control(other) {
                                 match awaited_service(&control_command).map(str::to_string) {
-                                    // One of the three verbs the client mints an optimistic
-                                    // badge for: await the outcome so a `NoOp` — which emits
-                                    // no event at all, and would otherwise leave that badge
-                                    // ticking forever — is reported back to *this* client.
+                                    // An operator verb: await the outcome so a `NoOp` — which
+                                    // emits no event at all, and would otherwise leave a
+                                    // dashboard's optimistic badge ticking forever and a
+                                    // scripted client waiting out its accept deadline — is
+                                    // reported back to *this* client.
                                     Some(service) => spawn_ack_watch(
                                         control_command,
                                         service,
@@ -2172,7 +2173,7 @@ fn handle_connection(
                                         &conn_stop,
                                         refuse_tx.clone(),
                                     ),
-                                    // Every other verb mints no edge: fire and forget.
+                                    // The engine-internal verbs have no client: fire and forget.
                                     None => control.send(control_command),
                                 }
                             }
@@ -2361,16 +2362,31 @@ fn to_service_control(command: Command) -> Option<ServiceControl> {
     }
 }
 
-/// The service named by a command the client mints an **optimistic** transitional badge
-/// for (`start`/`stop`/`restart`, ADR-0026) — the only commands whose outcome the host
-/// awaits, because they are the only ones a `NoOp` can leave a card wedged in.
-/// `Fire`/`Force` (and the engine-internal `Crashed`) resolve `NoOp` routinely but mint no
-/// edge, so awaiting them would only risk reverting an unrelated pending edge for the same
-/// service.
+/// The service named by an **operator** command — every verb the wire carries for a human
+/// to send (`start`/`stop`/`restart`/`fire`/`force`), each of which gets its outcome awaited
+/// so a [`LifecycleOutcome::NoOp`] is reported back to the client that issued it.
+///
+/// The set used to be the three *edge-minting* verbs alone (ADR-0026's optimistic badges),
+/// on the reasoning that a `Fire`/`Force` no-op has no badge to revert and awaiting it could
+/// only revert an unrelated pending edge for the same service. That reasoning served the
+/// dashboard, which is no longer the only client: a **scripted** one
+/// ([`run_control`](crate::run_control), ADR-0079's control verbs) has no optimistic badge at
+/// all and reads its whole verdict off this connection, so a declined `fire` or `force` that
+/// sent no frame would sit out the client's accept wait and be reported a timeout — a command
+/// the daemon consciously refused, reported as a daemon that did not answer.
+///
+/// The cross-verb revert this opens is accepted, not new: the three edge-minting verbs
+/// already race it (an `x` whose late `ControlNoOp` lands after an `s` has overwritten the
+/// pending edge reverts the *start*'s badge), a verb on the frame would not disambiguate two
+/// invocations of the same verb anyway, and the flicker is transient — the other command's
+/// own settle edge restores the badge. `ServiceControl::Crashed` stays excluded: it is
+/// engine-internal and has no client to answer.
 fn awaited_service(control: &ServiceControl) -> Option<&str> {
     match control {
         ServiceControl::Start { name, .. } | ServiceControl::Restart { name } => Some(name),
         ServiceControl::Stop(name) => Some(name),
+        ServiceControl::Fire { name } => Some(name),
+        ServiceControl::Force(name) => Some(name),
         _ => None,
     }
 }
@@ -5790,10 +5806,13 @@ mod tests {
     }
 
     #[test]
-    fn fire_and_force_carry_no_ack() {
-        // The two verbs that resolve `NoOp` routinely but mint no optimistic edge: awaiting
-        // them would risk reverting an unrelated pending edge for the same service, so they
-        // keep the fire-and-forget path.
+    fn a_no_op_fire_or_force_tells_the_originating_client() {
+        // The two verbs that used to be fire-and-forget (ADR-0079 §2a). The supervisor
+        // no-ops both routinely — a `fire` at a service that is not running, a `force` at
+        // one that is not mid-stop — and with no ack that decline reached nobody: a scripted
+        // `afkd fire <svc>` would sit out its accept deadline and report a daemon that never
+        // answered, for a command the daemon consciously refused. Both now carry an ack, and
+        // a resolved `NoOp` answers the issuing client at once.
         let (host, path, rx, _dir) = started(&["lunchbox::develop"]);
         let mut client = TestClient::connect(&path);
         client.attach();
@@ -5806,13 +5825,63 @@ mod tests {
                 service: "lunchbox::develop".into(),
             },
         ] {
-            client.send(&Frame::Command(command));
-            assert!(
-                recv_request(&rx).ack.is_none(),
-                "a non-edge-minting verb is fire-and-forget",
+            client.send(&Frame::Command(command.clone()));
+            recv_request(&rx)
+                .ack
+                .unwrap_or_else(|| panic!("{command:?} carries an ack"))
+                .resolve(LifecycleOutcome::NoOp);
+            assert_eq!(
+                client.read::<Frame>(),
+                Frame::Meta(Meta::ControlNoOp {
+                    service: "lunchbox::develop".into(),
+                }),
+                "{command:?} was declined and said so",
             );
         }
+
+        // …and a fire the supervisor really delivered says nothing: `Completed` is not a
+        // decline, so the client hears the run's own events and no revert frame ahead of them.
+        client.send(&Frame::Command(Command::Fire {
+            service: "lunchbox::develop".into(),
+        }));
+        recv_request(&rx)
+            .ack
+            .expect("an awaited verb carries an ack")
+            .resolve(LifecycleOutcome::Completed);
+        let broadcast = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
+        broadcast.fire_started("lunchbox::develop");
+        assert_eq!(
+            client.read::<Frame>(),
+            Frame::Event(Event::FireStarted {
+                service: "lunchbox::develop".into(),
+            }),
+        );
         drop(host);
+    }
+
+    #[test]
+    fn every_control_verbs_word_is_the_label_the_daemon_log_records() {
+        // The two surfaces that spell an operator verb: the CLI word an operator types
+        // (`ControlVerb::word`) and the label the daemon writes to its own transcript
+        // (`command_label`, ADR-0065). They are what makes `afkd stop <svc>` auditable as
+        // `control from client #N: stop <svc>`, so they are asserted against each other over
+        // the shared `ControlVerb::command` mapping rather than as two hand-written strings.
+        // A qualified name, since that is what the daemon really knows a service by.
+        let service = "lunchbox::develop";
+        for verb in [
+            crate::ControlVerb::Start,
+            crate::ControlVerb::Stop,
+            crate::ControlVerb::Restart,
+            crate::ControlVerb::Fire,
+            crate::ControlVerb::Force,
+        ] {
+            assert_eq!(
+                command_label(&verb.command(service)),
+                Some(format!("{} {service}", verb.word())),
+                "the daemon log and the CLI disagree about `{}`",
+                verb.word()
+            );
+        }
     }
 
     #[test]

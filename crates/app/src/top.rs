@@ -64,9 +64,10 @@ use crate::{default_config_path, socket_path, DefaultConfigPathError, Outcome};
 /// configured TCP endpoint. The reader/writer/drive path owns a `ClientStream` rather than a
 /// concrete socket, so the handshake read-timeout toggling stays inherent (a boxed `dyn Read`
 /// would lose it) and no generics thread through the session loop. The mirror of
-/// [`crate::host`]'s `ServerStream`.
+/// [`crate::host`]'s `ServerStream`. `pub(crate)` because [`read_loop`] and [`Attached`] name
+/// it, and both are shared with the one-shot control client ([`crate::control`]).
 #[derive(Debug)]
-enum ClientStream {
+pub(crate) enum ClientStream {
     Uds(UnixStream),
     Tcp(TcpStream),
 }
@@ -136,8 +137,9 @@ pub(crate) enum Target {
 
 impl Target {
     /// The dashboard header / unreachable-message label for this endpoint (the socket path
-    /// or the TCP address) — there is no config path on the wire.
-    fn label(&self) -> String {
+    /// or the TCP address) — there is no config path on the wire. Also what `afkd stop` and
+    /// its siblings name in every diagnostic they print ([`crate::control`]).
+    pub(crate) fn label(&self) -> String {
         match self {
             Target::Uds(path) => path.display().to_string(),
             Target::Tcp { addr, .. } => addr.clone(),
@@ -179,11 +181,11 @@ impl Target {
 /// local UDS (`None`); the stored password always comes from `top { password }`, independent
 /// of where the address came from (§6/§7 precedence). A `None` address ⇒ UDS (no password).
 #[derive(Debug, PartialEq, Eq)]
-struct TargetSpec {
+pub(crate) struct TargetSpec {
     /// The resolved TCP address, or `None` for the local UDS.
-    addr: Option<String>,
+    pub(crate) addr: Option<String>,
     /// The stored password from `top { password }`, if any (used only for a TCP address).
-    stored_password: Option<String>,
+    pub(crate) stored_password: Option<String>,
 }
 
 /// Resolve the endpoint + stored password from the CLI arg and the client `top { }` config
@@ -195,8 +197,9 @@ struct TargetSpec {
 /// address dials [`DEFAULT_TOP_PORT`](crate::endpoint::DEFAULT_TOP_PORT) — the very port a
 /// portless `bind { listen }` binds. Normalizing *here*, before [`Target::Tcp`] is built,
 /// means the dial, the header label, and the unreachable-daemon message all name the
-/// resolved `host:port`.
-fn resolve_target(arg: Option<String>, config: Option<&Config>) -> TargetSpec {
+/// resolved `host:port`. Shared verbatim with [`crate::control::run_control`], so the
+/// one-shot verbs and the dashboard cannot drift on endpoint precedence.
+pub(crate) fn resolve_target(arg: Option<String>, config: Option<&Config>) -> TargetSpec {
     let top = config.and_then(|c| c.top.as_ref());
     let configured_endpoint = top.and_then(|t| t.settings.opt_scalar("endpoint").map(String::from));
     let stored_password = top.and_then(|t| t.settings.opt_scalar("password").map(String::from));
@@ -225,12 +228,13 @@ const RECONNECT_INTERVAL: Duration = Duration::from_millis(500);
 /// A live attachment to the daemon: the buffered reader positioned **past** the seed
 /// snapshot (its handshake read-timeout cleared, streaming reads block), the socket's
 /// write half, and the snapshot's service vector for the seed. Produced by [`attach`]
-/// for both the initial connect and every reconnect.
+/// for both the initial connect and every reconnect — and by the one-shot control client,
+/// which reads its `services` snapshot and then drives the same reader/write half.
 #[derive(Debug)]
-struct Attached {
-    reader: BufReader<ClientStream>,
-    write_half: ClientStream,
-    services: Vec<ServiceState>,
+pub(crate) struct Attached {
+    pub(crate) reader: BufReader<ClientStream>,
+    pub(crate) write_half: ClientStream,
+    pub(crate) services: Vec<ServiceState>,
     /// How long the daemon had been draining at attach time (the snapshot's `quitting_ms`),
     /// `None` when it was not. Seeds the model into `Quitting` so a re-attach mid-drain
     /// still reads it, back-dated by this age so the header shows the drain's true age.
@@ -259,15 +263,15 @@ struct Attached {
 /// version mismatch). The initial attach ignores the flag (any miss exits 1 with the
 /// message); only the reconnect loop acts on it.
 #[derive(Debug)]
-struct AttachError {
-    message: String,
+pub(crate) struct AttachError {
+    pub(crate) message: String,
     retryable: bool,
     /// The daemon answered a password-less `Hello` with a [`Handshake::Challenge`]: the
     /// endpoint is gated and the client has no password yet (§6 amendment). Fatal like any
     /// other completed-handshake refusal — retrying the same password-less dial cannot fix
     /// it — but the one fault [`run_top`] answers by prompting and dialling once more,
     /// rather than by exiting. `false` on every other constructor.
-    challenged: bool,
+    pub(crate) challenged: bool,
 }
 
 impl AttachError {
@@ -389,8 +393,10 @@ fn classify_snapshot(reply: Result<Frame, io::Error>) -> Result<Seed, AttachErro
 /// Connect + handshake + seed-snapshot, with the handshake read-timeout applied then
 /// cleared for streaming — the pure-of-TTY attach used identically at startup and on
 /// every reconnect. Failures carry an [`AttachError`] whose `retryable` flag the
-/// reconnect loop reads (the initial attach just reports the message and exits 1).
-fn attach(target: &Target) -> Result<Attached, AttachError> {
+/// reconnect loop reads (the initial attach just reports the message and exits 1). Shared
+/// verbatim with [`crate::control::run_control`], which needs the same connect + snapshot and
+/// nothing else.
+pub(crate) fn attach(target: &Target) -> Result<Attached, AttachError> {
     // Connect over the target's transport; a TCP target carries the password to send in the
     // `Hello`, a UDS target sends none (local trust, §6).
     let (stream, password) = match target {
@@ -457,7 +463,7 @@ fn attach(target: &Target) -> Result<Attached, AttachError> {
 /// stdin), like `Shell::enter`; the prompt-vs-stored *decision* is `resolve_target` /
 /// `run_top` (unit-tested), and the authenticated wire path is proven by the `host`
 /// stored-password integration tests.
-fn prompt_password() -> io::Result<String> {
+pub(crate) fn prompt_password() -> io::Result<String> {
     use std::io::BufRead as _;
 
     eprint!("Password: ");
@@ -1271,8 +1277,9 @@ fn read_capped_line<R: BufRead>(reader: &mut R, line: &mut String) -> io::Result
 
 /// The reader thread body: decode each `\n`-delimited line to a [`Frame`] and forward
 /// it, skipping a lone malformed line (§3 skew rule) and exiting on EOF / read error or
-/// once the receiver is gone.
-fn read_loop(mut reader: BufReader<ClientStream>, frames: mpsc::Sender<Frame>) {
+/// once the receiver is gone. Shared with [`crate::control`], whose one-shot driver reads its
+/// verdict off the same channel seam.
+pub(crate) fn read_loop(mut reader: BufReader<ClientStream>, frames: mpsc::Sender<Frame>) {
     loop {
         let mut line = String::new();
         match read_capped_line(&mut reader, &mut line) {
@@ -2155,7 +2162,7 @@ pub(crate) fn stamp_to_engine(at: TraceStamp) -> StampTime {
 
 /// Frame `msg` as a JSONL line and write it (`to_line` + `\n` + flush) — the framing
 /// the codec leaves to the I/O layer.
-fn write_frame<W: Write, T: serde::Serialize>(w: &mut W, msg: &T) -> io::Result<()> {
+pub(crate) fn write_frame<W: Write, T: serde::Serialize>(w: &mut W, msg: &T) -> io::Result<()> {
     w.write_all(proto::to_line(msg).as_bytes())?;
     w.write_all(b"\n")?;
     w.flush()
@@ -6737,6 +6744,37 @@ mod tests {
         let plain = card("a", Badge::Crashed);
         assert!(command_for_card(&Control::StartSelected, &plain).is_some());
         assert!(command_for_card(&Control::RestartSelected, &plain).is_some());
+    }
+
+    #[test]
+    fn fire_and_force_mint_no_optimistic_edge() {
+        // The premise the `awaited_service` widening rests on (ADR-0079 §2a): `[t]` and the
+        // force confirm dispatch a command and fold **nothing** locally, so the
+        // `Meta::ControlNoOp` they now earn has no edge of their own to revert. Asserted
+        // beside `[s]`/`[x]`, whose edges are `Some`, so the test cannot pass by every arm
+        // returning `None`.
+        let idle = card("lunchbox::develop", Badge::Idle);
+        let stopping = card("lunchbox::develop", Badge::Stopping);
+        let edge = command_for_card;
+        assert!(
+            matches!(edge(&Control::FireSelected, &idle), Some((_, None))),
+            "`t` sends a fire and folds nothing"
+        );
+        assert!(
+            matches!(edge(&Control::ForceConfirmed, &stopping), Some((_, None))),
+            "the force confirm sends a force and folds nothing"
+        );
+        assert!(
+            matches!(
+                edge(&Control::StartSelected, &card("a", Badge::Stopped)),
+                Some((_, Some(_)))
+            ),
+            "`s` still mints its optimistic edge"
+        );
+        assert!(
+            matches!(edge(&Control::StopSelected, &idle), Some((_, Some(_)))),
+            "`x` still mints its optimistic edge"
+        );
     }
 
     #[test]

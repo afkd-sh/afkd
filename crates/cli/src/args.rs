@@ -3,25 +3,31 @@
 //! We classify the raw arguments into a single [`Route`], deciding routing and
 //! exit code explicitly rather than letting a parser library impose its own
 //! help/version/error behavior. Running is the **default action** (ADR-0029):
-//! `validate`, `doctor`, `status`, `top`, `unpack-skills` and `trace` are the
-//! public command words, and the bare invocation is the only way to run. Help is
+//! `validate`, `doctor`, `status`, `top`, `unpack-skills`, `trace` and the five
+//! control verbs (`start`, `stop`, `restart`, `fire`, `force`) are the public command
+//! words, and the bare invocation is the only way to run. Help is
 //! the idiomatic `-h`/`--help` flag, not a command. The **first** bare value is
 //! reserved-word-or-positional-`PATH`: a word we do not recognize is the config
 //! `PATH` for the implicit run, **not** a refusal (so `afkd srvices` runs
 //! `./srvices` and faults on load, and `./validate` names a file). The implicit run,
 //! `validate`, `doctor` and `trace` each accept one optional positional `PATH`;
-//! `status`, `top` and `unpack-skills` accept none. A surplus positional — or any
+//! `status`, `top` and `unpack-skills` accept none; each control verb takes one
+//! **required** positional, the service name. A surplus positional — or any
 //! positional at all to a command that takes none — is unrecognized input, and so are
-//! unknown **switches**.
+//! unknown **switches**. The five verbs join the reserved set like every command word
+//! before them, so a config file named `stop` is now spelled `./stop` (ADR-0029's
+//! escape hatch, unchanged).
 //!
 //! One argument belongs to the **invocation** rather than to a command: a value spelled
 //! `@host[:port]` is the **target**, the daemon to aim at (ADR-0079). It is decided
 //! before the first-bare-value rule runs, so it is position-free (`afkd @orion top` and
-//! `afkd top @orion` are the same invocation) and never consumes the `PATH` slot. Only
-//! `top` has a daemon to name today; anywhere else the selector is unrecognized input,
-//! refused by the token as typed. The sigil is reserved like a command word, so a config
-//! file literally named `@thing` is spelled `./@thing`, exactly as `./validate` is.
+//! `afkd top @orion` are the same invocation) and never consumes the `PATH` slot. The
+//! daemon-facing commands may name a daemon — `top` and the five control verbs
+//! (ADR-0079 §2a); anywhere else the selector is unrecognized input, refused by the token
+//! as typed. The sigil is reserved like a command word, so a config file literally named
+//! `@thing` is spelled `./@thing`, exactly as `./validate` is.
 
+use afkd_app::ControlVerb;
 use anyhow::Result;
 use lexopt::prelude::*;
 
@@ -85,6 +91,22 @@ pub(crate) enum Route {
     /// `--log-format` (run-only) and refuses a surplus second positional, like
     /// `validate`.
     Trace(Option<String>),
+    /// Send one operator verb to a running daemon over its control wire and report what it
+    /// did (ADR-0079 §2a) — the scripted counterpart of the dashboard's `s`/`x`/`r`/`t` keys,
+    /// with no TUI. Takes **one required** positional (the service, qualified as the daemon
+    /// knows it): `None` is a usage line + exit 2, and a second value is a surplus refusal.
+    /// Carries the invocation's `@host[:port]` target like `top` does; `None` ⇒ the local
+    /// control socket (or the client `top { endpoint }` default). Takes no `--log-format`
+    /// (run-only).
+    Control {
+        /// Which of the five verbs was typed.
+        verb: ControlVerb,
+        /// The service to act on, or `None` when none was given (a usage refusal).
+        service: Option<String>,
+        /// The `@host[:port]` target with its sigil stripped; `None` ⇒ local UDS /
+        /// configured default.
+        target: Option<String>,
+    },
     /// One or more switches (or a surplus positional) we do not recognize; refuse
     /// with the offenders, and — where the refusal has a spelling to point at — a
     /// one-line hint.
@@ -122,6 +144,9 @@ enum Command {
     UnpackSkills,
     /// Render a past run's tree from its `trace.jsonl` offline (`trace`, ADR-0068).
     Trace,
+    /// One of the five one-shot control verbs (`start`/`stop`/`restart`/`fire`/`force`,
+    /// ADR-0079 §2a), carrying which verb was typed.
+    Control(ControlVerb),
 }
 
 /// Parse the process arguments into a [`Route`].
@@ -227,6 +252,14 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
                         "top" => command = Some(Command::Top),
                         "unpack-skills" => command = Some(Command::UnpackSkills),
                         "trace" => command = Some(Command::Trace),
+                        // The five control verbs (ADR-0079 §2a) are ordinary command words:
+                        // reserved here, so `./stop` is how a config file of that name is
+                        // named, and each takes the one positional as its *service*.
+                        "start" => command = Some(Command::Control(ControlVerb::Start)),
+                        "stop" => command = Some(Command::Control(ControlVerb::Stop)),
+                        "restart" => command = Some(Command::Control(ControlVerb::Restart)),
+                        "fire" => command = Some(Command::Control(ControlVerb::Fire)),
+                        "force" => command = Some(Command::Control(ControlVerb::Force)),
                         _ => positional = Some(word),
                     }
                 } else if positional.is_none() {
@@ -253,6 +286,7 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
                 | Command::Top
                 | Command::UnpackSkills
                 | Command::Trace
+                | Command::Control(_)
         )
     ) {
         // The offender **this block** names is the canonical flag name, never the value
@@ -268,12 +302,13 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
             unrecognized.push("--managed".to_string());
         }
     }
-    // A target names a daemon, and `top` is the only command with a daemon to name.
-    // Anywhere else — including the implicit run — the selector is unrecognized input,
-    // refused by the token as typed, sigil included. Placed before the refusal check
-    // below, so `afkd @orion` and `afkd @orion --help` refuse rather than running or
-    // printing help: that precedence is the existing one, inherited, not re-implemented.
-    if !matches!(command, Some(Command::Top)) {
+    // A target names a daemon, so only the daemon-facing commands may consume it: `top` and
+    // the five control verbs (ADR-0079 §2a). Anywhere else — including the implicit run —
+    // the selector is unrecognized input, refused by the token as typed, sigil included.
+    // Placed before the refusal check below, so `afkd @orion` and `afkd @orion --help`
+    // refuse rather than running or printing help: that precedence is the existing one,
+    // inherited, not re-implemented.
+    if !matches!(command, Some(Command::Top | Command::Control(_))) {
         if let Some(token) = target_token {
             unrecognized.push(token);
         }
@@ -335,6 +370,15 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
         // `trace` takes one optional positional (a `trace.jsonl` path / run dir /
         // `<service>/<run>`), like `validate`; a surplus second positional refused above.
         Some(Command::Trace) => Ok(Route::Trace(positional)),
+        // A control verb takes the positional as its **service** and the invocation's
+        // target as its daemon (ADR-0079 §2a). A missing service is `None` here and a usage
+        // line in `main` — the parser stays a pure classifier (ADR-0003) — and a second
+        // value already refused above through the ordinary surplus arm.
+        Some(Command::Control(verb)) => Ok(Route::Control {
+            verb,
+            service: positional,
+            target,
+        }),
     }
 }
 
@@ -780,6 +824,125 @@ mod tests {
             route(&["trace", "--log-format=json"]),
             Route::unrecognized(vec!["--log-format".into()])
         );
+    }
+
+    /// The five control verbs and the word each is typed as — the table the cases below
+    /// sweep, so a verb added to `Command` without a parse arm has nowhere to hide.
+    const CONTROL_VERBS: [(&str, ControlVerb); 5] = [
+        ("start", ControlVerb::Start),
+        ("stop", ControlVerb::Stop),
+        ("restart", ControlVerb::Restart),
+        ("fire", ControlVerb::Fire),
+        ("force", ControlVerb::Force),
+    ];
+
+    #[test]
+    fn every_control_verb_carries_its_service_and_no_target() {
+        // ADR-0079 §2a: each verb takes the one positional as its **service** — the name
+        // qualified as the daemon knows it, which is the shape that must survive the parse
+        // untouched — and no target means the local daemon.
+        for (word, verb) in CONTROL_VERBS {
+            assert_eq!(
+                route(&[word, "lunchbox::develop"]),
+                Route::Control {
+                    verb,
+                    service: Some("lunchbox::develop".into()),
+                    target: None,
+                },
+                "`afkd {word} lunchbox::develop`"
+            );
+        }
+    }
+
+    #[test]
+    fn a_control_verb_with_no_service_carries_none() {
+        // A pure classifier (ADR-0003) cannot render, so the missing positional crosses as
+        // `None` and `main` prints the usage line (exit 2) — the `trace` precedent.
+        for (word, verb) in CONTROL_VERBS {
+            assert_eq!(
+                route(&[word]),
+                Route::Control {
+                    verb,
+                    service: None,
+                    target: None,
+                },
+                "`afkd {word}`"
+            );
+        }
+    }
+
+    #[test]
+    fn a_control_verbs_target_is_position_free() {
+        // The selector belongs to the invocation, so the two orders are the SAME
+        // invocation — asserted as a parity check between the two parses rather than two
+        // hand-written expectations. The fixtures are the shapes that break an address
+        // parser, and the service name is qualified (its `::` must not be read as a port).
+        for host in ["orion", "orion:9000", "[::1]:9000", "münchen.example"] {
+            let token = format!("@{host}");
+            for (word, verb) in CONTROL_VERBS {
+                let before = route(&[&token, word, "lunchbox::develop"]);
+                let after = route(&[word, "lunchbox::develop", &token]);
+                assert_eq!(
+                    before, after,
+                    "the two orders differ for `{word}` `{token}`"
+                );
+                assert_eq!(
+                    before,
+                    Route::Control {
+                        verb,
+                        service: Some("lunchbox::develop".into()),
+                        target: Some(host.into()),
+                    }
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_control_verb_with_two_positionals_refuses_the_surplus() {
+        // The first positional is the service; a second is an ordinary surplus refusal,
+        // naming the offender. Deliberately NOT hinted: `top`'s surplus is the one refusal
+        // with a retired spelling to point at, and this must not inherit its `→` line.
+        assert_eq!(
+            route(&["stop", "a", "b"]),
+            Route::Unrecognized {
+                words: vec!["b".into()],
+                hint: None,
+            }
+        );
+    }
+
+    #[test]
+    fn a_control_verb_rejects_the_run_only_flags() {
+        // `--log-format` and `--managed` are run-only: behind a control verb they are
+        // unrecognized input, refused by the canonical flag name like every other command
+        // word.
+        assert_eq!(
+            route(&["stop", "--log-format=json", "svc"]),
+            Route::unrecognized(vec!["--log-format".into()])
+        );
+        assert_eq!(
+            route(&["restart", "--managed", "svc"]),
+            Route::unrecognized(vec!["--managed".into()])
+        );
+    }
+
+    #[test]
+    fn a_path_qualified_control_verb_is_a_config_path() {
+        // ADR-0029's escape hatch, unchanged by the five new reserved words: only the BARE
+        // word is the verb, so a config file named `stop` is spelled `./stop` — exactly as
+        // `./validate` names a file called `validate` (ADR-0069: no alias, no compat).
+        for (word, _) in CONTROL_VERBS {
+            assert_eq!(
+                route(&[&format!("./{word}")]),
+                Route::Run {
+                    path: Some(format!("./{word}")),
+                    json: false,
+                    managed: false
+                },
+                "./{word}"
+            );
+        }
     }
 
     #[test]

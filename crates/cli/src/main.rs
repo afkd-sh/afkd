@@ -5,7 +5,8 @@
 //! the services **headlessly** (the server/daemon path); the live dashboard is the
 //! separate `afkd top` client (ADR-0060), not a flag on the run. The run path and the
 //! `validate`/`doctor` modes load configuration through the CLI (ADR-0010/0014); `top`
-//! reads it best-effort inside `afkd-app` for its client defaults, while
+//! and the five control verbs (`start`/`stop`/`restart`/`fire`/`force`, ADR-0079 §2a) read
+//! it best-effort inside `afkd-app` for their client defaults, while
 //! `status`/`trace`/`unpack-skills` never load config (they do read the home). The
 //! version and help paths resolve entirely from the parsed arguments and the
 //! compile-time version string, and never touch the filesystem.
@@ -96,7 +97,35 @@ fn run() -> Result<Outcome> {
         Route::Top { target } => top_mode(target),
         Route::UnpackSkills => unpack_skills_mode(),
         Route::Trace(arg) => trace_mode(arg),
+        Route::Control {
+            verb,
+            service,
+            target,
+        } => control_mode(verb, service, target),
     }
+}
+
+/// The one-shot control modes (ADR-0079 §2a): `afkd start|stop|restart|fire|force
+/// <service>`, each sending one operator verb to a running daemon over the same control wire
+/// `afkd top` attaches to. All the resolve/attach/send/report logic lives in
+/// `afkd-app::run_control`; the CLI only routes here.
+///
+/// A missing service name is a usage refusal (exit 2), like `trace`: a control verb needs to
+/// be told *which* service. Given one, the outcome line and the exit code are the app's
+/// (0 when the daemon did what was asked — or had already done it — 1 otherwise).
+fn control_mode(
+    verb: afkd_app::ControlVerb,
+    service: Option<String>,
+    target: Option<String>,
+) -> Result<Outcome> {
+    let Some(service) = service else {
+        render::control_usage(verb);
+        return Ok(Outcome::Usage);
+    };
+    // `run_control`'s only fallible pre-flight is resolving the socket path (HOME-unset);
+    // its `DefaultConfigPathError` propagates through this `?` to `main`'s config banner
+    // (exit 1), exactly as `top_mode`'s does.
+    Ok(afkd_app::run_control(verb, &service, target)?)
 }
 
 /// The `afkd trace` mode (ADR-0068 decision 5): render a completed run's tree from its

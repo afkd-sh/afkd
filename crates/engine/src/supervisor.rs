@@ -7060,6 +7060,171 @@ mod tests {
         );
     }
 
+    // --- the admission edges a control client reads (ADR-0079 §2a) ----------------
+
+    /// Dispatch one command **with an ack** against `services`, returning the reporter calls
+    /// it made before returning and the ack's outcome (`None` = still parked). The seam
+    /// [`the_admission_edges_a_control_client_reads`] reads: both halves of what a client
+    /// hears back, taken synchronously, with no supervisor loop to race.
+    fn dispatch_and_hear(
+        command: ServiceControl,
+        services: &mut HashMap<String, Service>,
+        tx: &mpsc::Sender<Event>,
+        reporter: &Arc<dyn Reporter>,
+        events: &Arc<Mutex<Vec<String>>>,
+        sender: &ControlSender,
+    ) -> (Vec<String>, Option<LifecycleOutcome>) {
+        events.lock().unwrap().clear();
+        let conn = StopToken::new();
+        let (ack, waiter) = crate::control::AckWaiter::pair(&conn);
+        dispatch_control(
+            ControlRequest {
+                command,
+                ack: Some(ack),
+            },
+            services,
+            tx,
+            reporter,
+            sender,
+            &MockProcessGroups::new(),
+            &ActiveRuns::new(),
+            None,
+        );
+        // The fixture's own service threads announce `armed` from *their* thread whenever
+        // their `init` finishes, which is not a dispatch edge and can land at any moment.
+        // Dropping it is the point rather than a convenience: `armed` is the **outcome** a
+        // client settles on, and this test is about what the dispatch itself says.
+        let said: Vec<String> = events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|e| !e.starts_with("armed:"))
+            .cloned()
+            .collect();
+        // A zero-budget probe: `wait` reads the cell *after* one `clock.wait`, and this
+        // clock's script returns at once — so a resolved ack yields its outcome and an
+        // unresolved one yields `TimedOut`, which no dispatch arm ever resolves.
+        let settled = match waiter.wait(
+            &FakeClock::new(vec![Tick::Elapsed]),
+            &StopToken::new(),
+            Some(std::time::Duration::ZERO),
+        ) {
+            LifecycleOutcome::TimedOut => None,
+            other => Some(other),
+        };
+        (said, settled)
+    }
+
+    #[test]
+    fn the_admission_edges_a_control_client_reads() {
+        // The drift guard for `afkd stop <svc>` and its siblings (ADR-0079 §2a). A one-shot
+        // control client cannot see the service table: it decides how long to wait from a
+        // matrix of "which (verb, state) pairs does the daemon answer *promptly*", derived
+        // from these very arms. Each cell below is one row of that matrix, asserted as the
+        // reporter calls made **before dispatch returns** plus the ack's state — so a future
+        // edit that moves an emit (or silences one) reddens here rather than silently
+        // turning a CLI verb's report into a lie.
+        let recorder = Arc::new(StoppingRecorder::new());
+        let events = recorder.events();
+        let reporter: Arc<dyn Reporter> = recorder;
+        let (sender, _inbox) = control_channel();
+        let (tx, _rx) = mpsc::channel();
+        let name = "lunchbox::develop";
+        let mut services = armed_table(&[name], &reporter, &sender);
+
+        // `stop` at a live service: announced synchronously at the token flip, and the ack
+        // parks on the join. **Prompt** — the client hears `ServiceStopping` at once.
+        let (said, settled) = dispatch_and_hear(
+            ServiceControl::Stop(name.into()),
+            &mut services,
+            &tx,
+            &reporter,
+            &events,
+            &sender,
+        );
+        assert_eq!(said, vec![format!("stopping:{name}")]);
+        assert_eq!(settled, None, "a live stop parks its waiter on the join");
+
+        // `stop` onto that in-flight stop: the waiters join and **nothing at all** is
+        // emitted until the join lands. **Drains** — holding this to an accept deadline
+        // would report a daemon that did not answer for a command it accepted.
+        let (said, settled) = dispatch_and_hear(
+            ServiceControl::Stop(name.into()),
+            &mut services,
+            &tx,
+            &reporter,
+            &events,
+            &sender,
+        );
+        assert!(
+            said.is_empty(),
+            "a joining stop announces nothing: {said:?}"
+        );
+        assert_eq!(settled, None, "…and its ack parks alongside the first one");
+
+        // The service parks for real, and the two waiters settle together.
+        assert!(finish_stop(name, &mut services, None));
+        assert!(
+            events
+                .lock()
+                .unwrap()
+                .contains(&format!("paused:{name}:true")),
+            "the join is the edge that finally answers both stops"
+        );
+
+        // `fire` and `force` at a **parked** service, which can take neither: both resolve `NoOp`
+        // **immediately** and emit nothing. **Prompt** — and it is only the daemon's ack
+        // watch that carries that decline to the client (`host::awaited_service`), which is
+        // why those two verbs are now awaited.
+        for command in [
+            ServiceControl::Fire { name: name.into() },
+            ServiceControl::Force(name.into()),
+        ] {
+            let label = format!("{command:?}");
+            let (said, settled) =
+                dispatch_and_hear(command, &mut services, &tx, &reporter, &events, &sender);
+            assert!(said.is_empty(), "{label} announced something: {said:?}");
+            assert_eq!(settled, Some(LifecycleOutcome::NoOp), "{label}");
+        }
+
+        // `start` from `Stopped`: `rearm` reports the un-pause **synchronously, before** it
+        // spawns the thread. **Prompt** — and `paused(false)` is the *admission*, not the
+        // outcome: `armed` only follows once `init` succeeds, on the new thread.
+        let (said, settled) = dispatch_and_hear(
+            ServiceControl::Start {
+                name: name.into(),
+                recipe: None,
+            },
+            &mut services,
+            &tx,
+            &reporter,
+            &events,
+            &sender,
+        );
+        assert_eq!(said, vec![format!("paused:{name}:false")]);
+        assert_eq!(settled, Some(LifecycleOutcome::Completed));
+
+        // `restart` of a live service: the drain arm, which — unlike `Stop`'s — announces
+        // **nothing**. **Drains**; its first frame is the `paused(false)` the post-drain
+        // re-arm produces.
+        let (said, settled) = dispatch_and_hear(
+            ServiceControl::Restart { name: name.into() },
+            &mut services,
+            &tx,
+            &reporter,
+            &events,
+            &sender,
+        );
+        assert!(
+            said.is_empty(),
+            "a live restart announces nothing: {said:?}"
+        );
+        assert_eq!(settled, None, "…and parks its waiter on the re-arm");
+
+        // Release the restart's parked thread so the test leaves nothing running.
+        assert!(finish_stop(name, &mut services, None));
+    }
+
     /// Dispatch one ack-less command straight against `services` — the state-level seam the
     /// crash-park tests drive, without racing a live supervisor loop.
     fn dispatch(

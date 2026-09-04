@@ -11510,6 +11510,110 @@ mod tests {
     }
 
     #[test]
+    fn a_no_op_with_no_pending_edge_leaves_a_fired_or_forced_card_untouched() {
+        // The dashboard half of ADR-0079 §2a: `fire`/`force` now earn a `Meta::ControlNoOp`
+        // of their own, so the frame can land on a card the operator reached with `[t]` or
+        // the force confirm. Neither mints an optimistic edge, so neither has anything to
+        // revert — and this asserts the *whole* card, not only its badge: `CardModel` has no
+        // `PartialEq`, so the `{:?}` renderings are compared, which covers every field
+        // including the private `optimistic`.
+        let at = Instant::now();
+        for badge in [Badge::Busy, Badge::Stopping] {
+            let mut m = no_op_model(at);
+            let event = match badge {
+                Badge::Busy => ServiceEvent::FireStarted {
+                    service: "lunchbox::develop".into(),
+                },
+                _ => ServiceEvent::Draining {
+                    service: "lunchbox::develop".into(),
+                },
+            };
+            m.apply(event, at);
+            let before = format!("{:?}", card(&m, "lunchbox::develop"));
+            assert_eq!(card(&m, "lunchbox::develop").badge, badge);
+            m.apply(
+                ServiceEvent::ControlNoOp {
+                    service: "lunchbox::develop".into(),
+                },
+                at + Duration::from_secs(4),
+            );
+            assert_eq!(
+                format!("{:?}", card(&m, "lunchbox::develop")),
+                before,
+                "the {badge:?} card moved under a no-op it has no edge for"
+            );
+        }
+        // Non-vacuity: the same fixture *does* move when the event carries real news, so
+        // the equality above is not passing on an inert model.
+        let mut m = no_op_model(at);
+        let before = format!("{:?}", card(&m, "lunchbox::develop"));
+        m.apply(
+            ServiceEvent::Draining {
+                service: "lunchbox::develop".into(),
+            },
+            at,
+        );
+        assert_ne!(format!("{:?}", card(&m, "lunchbox::develop")), before);
+    }
+
+    #[test]
+    fn a_no_op_reverts_whichever_edge_is_pending_and_the_settle_heals_it() {
+        // The cross-verb revert the widened ack set is accepted against (ADR-0079 §2a) —
+        // reproduced here with **today's three edge-minting verbs and no widening at all**,
+        // which is the point: it is a pre-existing property of a frame that carries no verb,
+        // not something `fire`/`force` introduce.
+        //
+        // `x` mints a `Stopping` edge; the daemon's `paused(true)` settles the badge to
+        // `Stopped` while that edge is still pending; `s` is now offered, and overwrites the
+        // pending edge with a `Starting` one. The stop's late `ControlNoOp` then reverts the
+        // **start**'s edge.
+        let at = Instant::now();
+        let mut m = no_op_model(at);
+        let svc = || "lunchbox::develop".to_string();
+        m.apply(ServiceEvent::Armed { service: svc() }, at);
+        m.apply(
+            ServiceEvent::Stopping { service: svc() },
+            at + Duration::from_secs(1),
+        );
+        m.apply(
+            ServiceEvent::Paused {
+                service: svc(),
+                paused: true,
+            },
+            at + Duration::from_secs(2),
+        );
+        assert_eq!(card(&m, "lunchbox::develop").badge, Badge::Stopped);
+        m.apply(
+            ServiceEvent::Starting { service: svc() },
+            at + Duration::from_secs(3),
+        );
+        assert_eq!(card(&m, "lunchbox::develop").badge, Badge::Starting);
+        m.apply(
+            ServiceEvent::ControlNoOp { service: svc() },
+            at + Duration::from_secs(4),
+        );
+        assert_eq!(
+            card(&m, "lunchbox::develop").badge,
+            Badge::Stopped,
+            "the stop's late no-op took the start's optimistic badge back",
+        );
+        // …and it is self-healing, which is the reason it is tolerated: the other command's
+        // own settle edges put the card where it really is, with no user action.
+        m.apply(
+            ServiceEvent::Paused {
+                service: svc(),
+                paused: false,
+            },
+            at + Duration::from_secs(5),
+        );
+        m.apply(
+            ServiceEvent::Armed { service: svc() },
+            at + Duration::from_secs(6),
+        );
+        assert_eq!(card(&m, "lunchbox::develop").badge, Badge::Idle);
+    }
+
+    #[test]
     fn toggle_help_opens_and_closes() {
         // The `?` help overlay flag: toggle opens then closes; `close_help` is an explicit
         // close; `begin_quitting` drops an open help overlay.

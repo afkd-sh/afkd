@@ -124,6 +124,11 @@ mod host;
 mod top;
 pub use top::{run_top, trace_to_engine};
 
+/// The one-shot control client (ADR-0079 §2a): `afkd start|stop|restart|fire|force
+/// <service>`, sending one operator verb over the same control wire the dashboard uses.
+mod control;
+pub use control::{run_control, ControlVerb};
+
 mod tracefile;
 pub use tracefile::{render_run_tree, TraceReadError, TRACE_RENDER_WIDTH};
 

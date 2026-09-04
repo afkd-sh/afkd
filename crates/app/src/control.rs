@@ -1,0 +1,1291 @@
+//! The one-shot **control client** (ADR-0079 §2a): `afkd stop <service>` and its four
+//! siblings, the operator verbs the daemon has always accepted on its control wire with no
+//! way to send one but the dashboard's keymap.
+//!
+//! It is [`run_top`](crate::run_top)'s pre-flight without the TUI — the same
+//! [`resolve_target`] precedence, the same [`attach`], the same reader seam — followed by one
+//! command frame and a read to a verdict. Three things make that read non-trivial, and each
+//! is a pure function below so the whole table is testable without a daemon:
+//!
+//! - **The daemon never acks success.** It sends [`Meta::ControlNoOp`] only for a command it
+//!   resolved as doing *nothing*; a command that worked is announced on the ordinary event
+//!   stream. So each verb settles on its own edge — [`Event::ServiceArmed`] for a `start`
+//!   (emitted only *after* `init` succeeds, and never when it faults), `ServicePaused
+//!   { paused: true }` for a `stop`, and so on — which is what makes `afkd start x` honest
+//!   about an `init` that is failing rather than reporting the arm the daemon merely began.
+//! - **A `NoOp` is ambiguous on the wire.** The supervisor answers a control naming an
+//!   unknown service with a plain `NoOp` (and, for a stop, `service_paused(true)` too), so a
+//!   mistyped name is indistinguishable from "already stopped". Two guards: the name is
+//!   checked against the attach snapshot *before* anything is written, and the outcome of a
+//!   `NoOp` is read against that snapshot's state ([`pre_report`]) rather than off whichever
+//!   frame won the race.
+//! - **Not every verb produces a prompt frame.** A stop joining an in-flight drain, or a
+//!   restart of a running service, emits nothing at all until the drain settles. The
+//!   [`admission`] matrix — derived from the supervisor's own dispatch arms — says which
+//!   (verb, state) pairs *must* answer promptly, and only those are held to the accept
+//!   deadline.
+
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use crate::proto::{self, Event, Frame, Meta};
+use crate::top::{
+    attach, prompt_password, read_loop, resolve_target, write_frame, Attached, Target,
+};
+use crate::{default_config_path, socket_path, DefaultConfigPathError, Outcome};
+
+/// One of the five operator verbs the CLI exposes (ADR-0079 §2a) — the wire's
+/// [`proto::Command`] operator subset minus `reload`, whose outcome carries no
+/// machine-readable status. Lives here rather than in the CLI because both crates name it:
+/// `afkd-cli`'s parser classifies into it and [`run_control`] takes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ControlVerb {
+    /// Re-arm a stopped service (`afkd start <service>`).
+    Start,
+    /// Park a running service, draining its in-flight fire (`afkd stop <service>`).
+    Stop,
+    /// Drain and re-arm in one command (`afkd restart <service>`).
+    Restart,
+    /// Force one run of an armed service now (`afkd fire <service>`).
+    Fire,
+    /// Force-abandon a service wedged in a stop (`afkd force <service>`).
+    Force,
+}
+
+impl ControlVerb {
+    /// The word the operator types, and the word every diagnostic names the verb by.
+    pub fn word(self) -> &'static str {
+        match self {
+            ControlVerb::Start => "start",
+            ControlVerb::Stop => "stop",
+            ControlVerb::Restart => "restart",
+            ControlVerb::Fire => "fire",
+            ControlVerb::Force => "force",
+        }
+    }
+
+    /// The settled wording — what the service *is* once the verb's terminal edge lands. The
+    /// success line is `<service>: <past>`, so the five read `armed` / `stopped` /
+    /// `restarted` / `fired` / `abandoned`.
+    fn past(self) -> &'static str {
+        match self {
+            ControlVerb::Start => "armed",
+            ControlVerb::Stop => "stopped",
+            ControlVerb::Restart => "restarted",
+            ControlVerb::Fire => "fired",
+            ControlVerb::Force => "abandoned",
+        }
+    }
+
+    /// The wire command this verb sends for `service`. `pub(crate)` so the daemon-log
+    /// parity test in [`crate::host`] can hold `command_label`'s record against
+    /// [`word`](Self::word) over this one mapping.
+    pub(crate) fn command(self, service: &str) -> proto::Command {
+        let service = service.to_string();
+        match self {
+            ControlVerb::Start => proto::Command::Start { service },
+            ControlVerb::Stop => proto::Command::Stop { service },
+            ControlVerb::Restart => proto::Command::Restart { service },
+            ControlVerb::Fire => proto::Command::Fire { service },
+            ControlVerb::Force => proto::Command::Force { service },
+        }
+    }
+}
+
+/// How long the first frame *about this service* may take, for the (verb, state) pairs
+/// [`admission`] proves must produce one. Nothing within it means the daemon is not
+/// answering — a distinct fault from "the work is taking a while", which is
+/// [`SETTLE_WAIT`]'s business.
+///
+/// Overridable with `AFKD_CONTROL_ACCEPT_MS` (**test-only**, like `AFKD_FAKE_NOW`): the
+/// suite drives the two expiry paths, and paying 5s + 30s of wall clock for each would be
+/// worse for the suite than a read of the environment here. Not documented in
+/// `docs/cli.md` — it is not an operator knob.
+const ACCEPT_WAIT: Duration = Duration::from_secs(5);
+
+/// How long the terminal edge may take, matching the daemon's own `CONTROL_ACK_WAIT`
+/// (`host.rs`) so the client gives up exactly when the daemon's ack watch does. Work that
+/// outlives it is reported **in flight** and exits 0 — the daemon accepted the command and
+/// is still on it. Overridable with `AFKD_CONTROL_SETTLE_MS` (test-only, see
+/// [`ACCEPT_WAIT`]).
+const SETTLE_WAIT: Duration = Duration::from_secs(30);
+
+/// The environment names for the two waits above.
+const ACCEPT_WAIT_ENV: &str = "AFKD_CONTROL_ACCEPT_MS";
+const SETTLE_WAIT_ENV: &str = "AFKD_CONTROL_SETTLE_MS";
+
+/// The service's state in the **attach snapshot**, taken before the command is sent: the
+/// daemon's coarse badge label (`starting`/`armed`/`busy`/`queued`/`checking`/`stopping`/
+/// `stopped`/`crashed`) plus the poison bit a force-abandon sets. Both the "already …"
+/// decision ([`pre_report`]) and the deadline structure ([`admission`]) read it, so a
+/// command's verdict never depends on which of two racing frames arrived first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Pre {
+    state: String,
+    poisoned: bool,
+}
+
+impl Pre {
+    /// Whether the service was live — armed, working, or still arming. The states a `stop`
+    /// acts on and a `start` declines, spelled once.
+    fn is_live(&self) -> bool {
+        matches!(
+            self.state.as_str(),
+            "starting" | "armed" | "busy" | "queued" | "checking"
+        )
+    }
+
+    /// Whether the service was **force-abandoned** — poisoned, its leaked thread not yet
+    /// joined, so the daemon refuses to re-arm it. The bit is only meaningful on a
+    /// `crashed` entry, which is where the daemon sets it.
+    fn is_abandoned(&self) -> bool {
+        self.state == "crashed" && self.poisoned
+    }
+}
+
+/// Whether the daemon **must** say something promptly about this (verb, state) pair, or is
+/// joining/starting a drain that emits nothing until it settles.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Admission {
+    /// A frame naming the service is due within [`ACCEPT_WAIT`] — the supervisor's arm
+    /// either reports synchronously or resolves the ack `NoOp`.
+    Prompt,
+    /// The supervisor accepted the command into a drain that announces nothing until it
+    /// ends. The accept deadline is skipped and the command counts as accepted.
+    Drains,
+}
+
+/// What one inbound frame means for the command in flight.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Verdict {
+    /// Nothing to do with this command — keep reading.
+    Ignore,
+    /// The daemon admitted the command but has not finished it (a `start`'s
+    /// `paused(false)`, a `stop`'s `ServiceStopping`). Keep reading, and report **in
+    /// flight** rather than failed if the settle wait expires.
+    Admitted,
+    /// The command resolved: print this and exit.
+    Done(Report),
+}
+
+/// The one line a control verb prints, and whether it is a success (exit 0, stdout) or a
+/// failure (exit 1, stderr).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Report {
+    line: String,
+    ok: bool,
+}
+
+impl Report {
+    /// A success: the line goes to stdout and the process exits 0.
+    fn ok(line: impl Into<String>) -> Self {
+        Report {
+            line: line.into(),
+            ok: true,
+        }
+    }
+
+    /// A failure: the line goes to stderr and the process exits 1.
+    fn fail(line: impl Into<String>) -> Self {
+        Report {
+            line: line.into(),
+            ok: false,
+        }
+    }
+}
+
+/// Which deadline expired, and how long the settle one was (so the diagnostic can name it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Deadline {
+    Accept,
+    Settle(Duration),
+}
+
+/// The verdict the **snapshot state alone** settles, or `None` when the daemon's answer is
+/// still needed. Consulted before any resolving frame is read, which is what makes the
+/// outcome deterministic: the supervisor emits `service_paused(true)` *and* resolves `NoOp`
+/// for a stop it declines, and those two travel different seams, so reading whichever
+/// arrived first would print a different line on different days.
+///
+/// The rows are the ordinary service-manager idempotence — a stop of a stopped service is a
+/// success, not a failure — plus the two poison rows the snapshot's `poisoned` bit makes
+/// distinguishable: the daemon genuinely refuses to re-arm a force-abandoned service until
+/// its leaked thread joins (`supervisor.rs`'s `Start` guard), so that is exit 1, while
+/// stopping one is exit 0 (there is nothing running to stop).
+fn pre_report(verb: ControlVerb, pre: &Pre, service: &str) -> Option<Report> {
+    let abandoned = pre.is_abandoned();
+    match verb {
+        ControlVerb::Start if pre.is_live() => {
+            Some(Report::ok(format!("{service}: already running")))
+        }
+        ControlVerb::Start | ControlVerb::Restart if abandoned => Some(Report::fail(format!(
+            "{service}: force-abandoned - the daemon will not re-arm it until its thread joins"
+        ))),
+        ControlVerb::Stop if abandoned => Some(Report::ok(format!(
+            "{service}: already stopped (force-abandoned)"
+        ))),
+        ControlVerb::Stop if pre.state == "stopped" || pre.state == "crashed" => {
+            Some(Report::ok(format!("{service}: already stopped")))
+        }
+        _ => None,
+    }
+}
+
+/// The line for a `NoOp` the pre-state does **not** explain: the daemon considered the
+/// command and declined it, so the state it declined from is what the operator needs.
+fn declined(verb: ControlVerb, pre: &Pre, service: &str) -> Report {
+    Report::fail(format!(
+        "{service}: the daemon did not {} it (state: {})",
+        verb.word(),
+        pre.state
+    ))
+}
+
+/// Whether the daemon owes a prompt frame for this (verb, state) pair, derived arm by arm
+/// from the supervisor's `dispatch_control` (`crates/engine/src/supervisor.rs`):
+///
+/// - a `stop` onto a service already `stopping` joins the in-flight waiters and reports
+///   nothing until the join,
+/// - a `restart` of a live service takes the drain arm, which — unlike `Stop`'s — emits no
+///   `ServiceStopping` at all; its first frame is the `paused(false)` the post-drain re-arm
+///   produces,
+/// - a `fire` at a service that is *not* parked at its gate (starting, busy, queued,
+///   checking) is delivered but wakes nothing observable until the run in flight ends.
+///
+/// Everything else answers at once — synchronously through the reporter (a `start`'s
+/// `paused(false)`, a `stop`'s `ServiceStopping`, a `force`'s poisoned crash) or through the
+/// ack thread's `Meta::ControlNoOp`. `Drains` skips the accept deadline entirely and starts
+/// the command out accepted: the daemon *has* taken it, and there is nothing for it to say
+/// yet. `crates/engine`'s `the_admission_edges_a_control_client_reads` pins the cells, so a
+/// supervisor edit that moves one reddens there rather than silently turning a verb's report
+/// into a lie.
+fn admission(verb: ControlVerb, pre: &Pre) -> Admission {
+    match verb {
+        ControlVerb::Stop if pre.state == "stopping" => Admission::Drains,
+        ControlVerb::Restart if pre.is_live() => Admission::Drains,
+        ControlVerb::Fire if pre.is_live() && pre.state != "armed" => Admission::Drains,
+        _ => Admission::Prompt,
+    }
+}
+
+/// The service a wire [`Event`] is about, or `None` for the skew-rule catch-all.
+fn event_service(event: &Event) -> Option<&str> {
+    let service = match event {
+        Event::ServiceArmed { service }
+        | Event::ServicePaused { service, .. }
+        | Event::ServiceStopping { service }
+        | Event::ServiceQueued { service, .. }
+        | Event::ServiceChecking { service }
+        | Event::ServiceCheckDone { service }
+        | Event::FireStarted { service }
+        | Event::StepEntered { service, .. }
+        | Event::FireOk { service, .. }
+        | Event::FireFailed { service, .. }
+        | Event::AgentFinished { service, .. }
+        | Event::ServiceError { service, .. }
+        | Event::ServiceCrashed { service, .. }
+        | Event::ServiceNextFire { service, .. } => service,
+        Event::Unknown => return None,
+    };
+    Some(service.as_str())
+}
+
+/// Whether `frame` is the daemon saying *something* about `service` — the weak signal the
+/// accept deadline is armed against ("is this daemon answering at all?"), as opposed to the
+/// resolving edges [`classify`] reads.
+///
+/// The two **backfill** frame kinds are deliberately excluded: a TCP attach bursts a
+/// service's whole persisted history ahead of the live stream, which would satisfy the
+/// accept deadline with pre-command history and defeat the very check it exists for.
+fn frame_names(frame: &Frame, service: &str) -> bool {
+    match frame {
+        Frame::Event(event) => event_service(event) == Some(service),
+        Frame::Log(log) => log.service == service,
+        Frame::Trace(trace) => trace.service == service,
+        Frame::Meta(Meta::ControlNoOp { service: named }) => named == service,
+        _ => false,
+    }
+}
+
+/// Classify one inbound frame against the command in flight. Every frame that is not this
+/// command's business is [`Verdict::Ignore`]d — log lines, trace nodes, a TCP attach's
+/// backfill burst, and other services' events all flow on this same connection.
+fn classify(verb: ControlVerb, pre: &Pre, service: &str, frame: &Frame) -> Verdict {
+    match frame {
+        // The daemon is draining: it refuses every operator verb with its own text.
+        Frame::Meta(Meta::Error { message }) => {
+            Verdict::Done(Report::fail(format!("afkd {}: {message}", verb.word())))
+        }
+        // The daemon consciously did nothing. What that *means* is read off the snapshot,
+        // never off the frame — which carries no verb and no reason, by design.
+        Frame::Meta(Meta::ControlNoOp { service: named }) if named == service => Verdict::Done(
+            pre_report(verb, pre, service).unwrap_or_else(|| declined(verb, pre, service)),
+        ),
+        Frame::Event(event) if event_service(event) == Some(service) => {
+            classify_event(verb, pre, service, event)
+        }
+        _ => Verdict::Ignore,
+    }
+}
+
+/// [`classify`]'s event half: the per-verb settle edge.
+///
+/// `ServicePaused { paused: false }` is **admission, never the outcome**, for both `start`
+/// and `restart`: `rearm` reports it synchronously *before* it spawns the thread, so it says
+/// the daemon began the arm — `ServiceArmed` (emitted only after `init` succeeds) or the
+/// crash is what says how the arm went. A `poisoned: true` crash is ignored for those two:
+/// it is a concurrent force landing, not this command's outcome.
+fn classify_event(verb: ControlVerb, pre: &Pre, service: &str, event: &Event) -> Verdict {
+    // Any resolving edge is read against the snapshot first, for the reason `pre_report`
+    // states — the settle and the `NoOp` must not disagree about the same command.
+    let settled = |report: Report| Verdict::Done(pre_report(verb, pre, service).unwrap_or(report));
+    match (verb, event) {
+        (ControlVerb::Start | ControlVerb::Restart, Event::ServicePaused { paused: false, .. }) => {
+            Verdict::Admitted
+        }
+        (ControlVerb::Start | ControlVerb::Restart, Event::ServiceArmed { .. }) => {
+            settled(Report::ok(format!("{service}: {}", verb.past())))
+        }
+        (
+            ControlVerb::Start | ControlVerb::Restart,
+            Event::ServiceCrashed {
+                reason,
+                poisoned: false,
+                ..
+            },
+        ) => settled(Report::fail(format!("{service}: init faulted - {reason}"))),
+        (ControlVerb::Stop, Event::ServiceStopping { .. }) => Verdict::Admitted,
+        (ControlVerb::Stop, Event::ServicePaused { paused: true, .. }) => {
+            settled(Report::ok(format!("{service}: {}", verb.past())))
+        }
+        // All three are the same evidence that the beat woke; which one arrives depends on
+        // the trigger kind (a poller checks, a queued service waits at its lane door).
+        (
+            ControlVerb::Fire,
+            Event::FireStarted { .. } | Event::ServiceQueued { .. } | Event::ServiceChecking { .. },
+        ) => settled(Report::ok(format!("{service}: {}", verb.past()))),
+        (ControlVerb::Force, Event::ServiceCrashed { poisoned: true, .. }) => {
+            settled(Report::ok(format!("{service}: {}", verb.past())))
+        }
+        _ => Verdict::Ignore,
+    }
+}
+
+/// The honest "the daemon accepted it and is working" line for a verb whose work outlives
+/// [`SETTLE_WAIT`] — exit 0, because the daemon *did* take the command. `None` for `force`,
+/// which has no admitting frame at all (its only frame is terminal) and so can never reach
+/// this path.
+fn in_flight_line(verb: ControlVerb, service: &str) -> Option<String> {
+    Some(match verb {
+        ControlVerb::Start => format!("{service}: starting - init has not finished"),
+        ControlVerb::Restart => format!("{service}: restarting - not armed yet"),
+        ControlVerb::Stop => format!("{service}: draining a run in flight"),
+        ControlVerb::Fire => format!("{service}: fired - the run has not started yet"),
+        ControlVerb::Force => return None,
+    })
+}
+
+/// The report for a deadline that expired: the daemon never answered at all (accept), the
+/// work it admitted is still in flight (settle, accepted), or it took the command and said
+/// nothing this client could resolve (settle, not accepted).
+fn expired(
+    verb: ControlVerb,
+    pre: &Pre,
+    service: &str,
+    deadline: Deadline,
+    accepted: bool,
+) -> Report {
+    match deadline {
+        Deadline::Accept => Report::fail(format!("{service}: the daemon did not answer")),
+        Deadline::Settle(wait) => match accepted.then(|| in_flight_line(verb, service)).flatten() {
+            Some(line) => Report::ok(line),
+            None => Report::fail(format!(
+                "{service}: no {} outcome within {}s (state at attach: {})",
+                verb.word(),
+                wait.as_secs(),
+                pre.state
+            )),
+        },
+    }
+}
+
+/// Read frames to a verdict: the command's whole outcome, decided by the pure functions
+/// above against the two deadlines.
+///
+/// Held apart from [`run_control`]'s socket work so it is drivable from a plain channel —
+/// which is how the outcome table is tested without a daemon. `heard` is the accept
+/// deadline's subject (any frame naming the service), `accepted` the settle deadline's (the
+/// daemon admitted the command, or [`admission`] proved it never announces one).
+fn drive(
+    verb: ControlVerb,
+    pre: &Pre,
+    service: &str,
+    frames: &mpsc::Receiver<Frame>,
+    accept: Duration,
+    settle: Duration,
+) -> Report {
+    let started = Instant::now();
+    let mut heard = false;
+    let mut accepted = admission(verb, pre) == Admission::Drains;
+    loop {
+        // The accept deadline governs only until the daemon has said something about this
+        // service, and only where a prompt frame is due at all; past that it is the settle
+        // deadline all the way down.
+        let deadline = if heard || accepted {
+            Deadline::Settle(settle)
+        } else {
+            Deadline::Accept
+        };
+        let elapsed = started.elapsed();
+        let budget = match deadline {
+            Deadline::Accept => accept,
+            Deadline::Settle(wait) => wait,
+        };
+        let Some(remaining) = budget.checked_sub(elapsed) else {
+            return expired(verb, pre, service, deadline, accepted);
+        };
+        match frames.recv_timeout(remaining) {
+            Ok(frame) => {
+                heard |= frame_names(&frame, service);
+                match classify(verb, pre, service, &frame) {
+                    Verdict::Ignore => {}
+                    Verdict::Admitted => accepted = true,
+                    Verdict::Done(report) => return report,
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                return expired(verb, pre, service, deadline, accepted)
+            }
+            // The reader thread is gone: the daemon closed the connection (or dropped
+            // mid-command), so no verdict is coming. Distinct from a silent daemon.
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                return Report::fail(format!(
+                    "afkd {}: the daemon closed the connection",
+                    verb.word()
+                ))
+            }
+        }
+    }
+}
+
+/// One of the two waits, in milliseconds, from its test-only environment override — or
+/// `default` when it is unset or unparseable (a typo must not silently disarm a deadline).
+fn wait_from_env(key: &str, default: Duration) -> Duration {
+    std::env::var(key)
+        .ok()
+        .and_then(|raw| raw.parse::<u64>().ok())
+        .map_or(default, Duration::from_millis)
+}
+
+/// Send one operator verb to a daemon and report what it did (ADR-0079 §2a) — no terminal,
+/// no dashboard, one line on stdout (exit 0) or stderr (exit 1).
+///
+/// The endpoint is resolved exactly as `afkd top` resolves it: the invocation's `@host[:port]`
+/// target wins, else the client `top { endpoint }`, else the local control socket. HOME-unset
+/// propagates through `socket_path`'s `?` to `main`'s config banner (exit 1), like every other
+/// mode.
+///
+/// The service name is checked against the **attach snapshot** before anything is written.
+/// That is load-bearing, not a nicety: the supervisor answers a control naming an unknown
+/// service with a plain `NoOp`, which is indistinguishable on the wire from "already
+/// stopped" — so a client that skipped the check would cheerfully report success for a
+/// service that does not exist.
+///
+/// coverage: Category-A effectful exclusion — this body needs a live daemon socket (and, on a
+/// gated endpoint, a real terminal for the password prompt). The liftable decision logic is
+/// `admission` / `pre_report` / `classify` / `expired` / `in_flight_line` and the `drive`
+/// loop over a plain channel, all unit-tested below; `resolve_target` and `attach` are
+/// `top.rs`'s, already covered; and `crates/cli/tests/e2e_control.rs` drives the whole thing
+/// against a real daemon over a real socket.
+pub fn run_control(
+    verb: ControlVerb,
+    service: &str,
+    target: Option<String>,
+) -> Result<Outcome, DefaultConfigPathError> {
+    // Read afkd.conf best-effort for the client `top { }` defaults, exactly as `run_top`
+    // does: a load failure just means no configured endpoint/password, not a fatal.
+    let config = default_config_path().ok().and_then(|p| crate::load(p).ok());
+    let spec = resolve_target(target, config.as_ref());
+    let mut target = match spec.addr {
+        Some(addr) => Target::Tcp {
+            addr,
+            password: spec.stored_password,
+        },
+        None => Target::Uds(socket_path()?),
+    };
+
+    let attached = match attach(&target) {
+        Ok(attached) => attached,
+        // The endpoint is gated and this dial carried no password (§6 amendment): prompt
+        // once and redial, the two-step `run_top` takes. `prompt_password` is best-effort
+        // about the terminal, so a piped secret works — but an **empty** answer (an EOF on
+        // a scripted invocation, which reads back as `Ok("")`) must not be redialled with:
+        // that would send an empty password and report the daemon's generic reject instead
+        // of the missing-credential fault the operator actually has.
+        Err(err) if err.challenged => {
+            let entered = prompt_password().unwrap_or_default();
+            if entered.is_empty() {
+                eprintln!(
+                    "afkd {}: {} requires a password - set it in the client's `top {{ password }}`",
+                    verb.word(),
+                    target.label()
+                );
+                return Ok(Outcome::Failure);
+            }
+            if let Target::Tcp { password, .. } = &mut target {
+                *password = Some(entered);
+            }
+            match attach(&target) {
+                Ok(attached) => attached,
+                Err(err) => return Ok(refuse(verb, &err.message)),
+            }
+        }
+        Err(err) => return Ok(refuse(verb, &err.message)),
+    };
+
+    let Attached {
+        reader,
+        mut write_half,
+        services,
+        ..
+    } = attached;
+    let Some(entry) = services.iter().find(|s| s.name == service) else {
+        return Ok(refuse(
+            verb,
+            &format!("no service named {service} at {}", target.label()),
+        ));
+    };
+    let pre = Pre {
+        state: entry.state.clone(),
+        poisoned: entry.poisoned,
+    };
+
+    if let Err(err) = write_frame(&mut write_half, &Frame::Command(verb.command(service))) {
+        return Ok(refuse(verb, &format!("cannot send the command: {err}")));
+    }
+    // The reader runs on its own thread over the client's one line reader, rather than a
+    // read timeout on the socket: a timeout mid-line would leave `read_line`'s partial bytes
+    // in an unspecified state, while `read_loop` already caps every line and skips malformed
+    // ones. It is detached and dies with this one-shot process.
+    let (frames_tx, frames_rx) = mpsc::channel::<Frame>();
+    thread::Builder::new()
+        .name("afkd-control-read".into())
+        .spawn(move || read_loop(reader, frames_tx))
+        .ok();
+
+    let report = drive(
+        verb,
+        &pre,
+        service,
+        &frames_rx,
+        wait_from_env(ACCEPT_WAIT_ENV, ACCEPT_WAIT),
+        wait_from_env(SETTLE_WAIT_ENV, SETTLE_WAIT),
+    );
+    if report.ok {
+        println!("{}", report.line);
+        Ok(Outcome::Success)
+    } else {
+        eprintln!("{}", report.line);
+        Ok(Outcome::Failure)
+    }
+}
+
+/// Print a diagnostic **about the invocation** — an unreachable daemon, an unknown service
+/// name, a socket that would not take the command — and fail. Prefixed `afkd <verb>: ` like
+/// `afkd top: `, which is what separates it from the unprefixed `<service>: <outcome>` lines
+/// that report on the service itself.
+fn refuse(verb: ControlVerb, message: &str) -> Outcome {
+    eprintln!("afkd {}: {message}", verb.word());
+    Outcome::Failure
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::proto::{Log, LogStream, Trace, TraceEvent};
+
+    /// The service the whole table is driven against: a **qualified** name (the shape the
+    /// daemon actually knows, `<namespace>::<service>`), which is also the shape a naive
+    /// `split(':')` would mangle.
+    const SVC: &str = "lunchbox::develop";
+
+    /// A second, adversarial name: non-ASCII, wide CJK, and long. Every line this module
+    /// prints interpolates the name, so the formatting is exercised on something that is not
+    /// a 3-letter ASCII placeholder.
+    const WIDE: &str = "München::строка::日本語-a-very-long-service-name";
+
+    /// A crash reason as the engine really produces one: multi-line, with the failing
+    /// command and its output quoted. The `init faulted - <reason>` line embeds it verbatim.
+    const MULTILINE_REASON: &str = "init faulted: run_cmd `docker start lunchbox-mongodb`\n  \
+                                    Error response from daemon: No such container\n  exit 1";
+
+    fn pre(state: &str) -> Pre {
+        Pre {
+            state: state.to_string(),
+            poisoned: false,
+        }
+    }
+
+    fn poisoned(state: &str) -> Pre {
+        Pre {
+            state: state.to_string(),
+            poisoned: true,
+        }
+    }
+
+    /// Every coarse badge label the daemon puts on a snapshot entry
+    /// (`host::BroadcastReporter::emit`'s vocabulary, `top::badge_from_state`'s inverse).
+    const STATES: &[&str] = &[
+        "starting", "armed", "busy", "queued", "checking", "stopping", "stopped", "crashed",
+    ];
+
+    const VERBS: &[ControlVerb] = &[
+        ControlVerb::Start,
+        ControlVerb::Stop,
+        ControlVerb::Restart,
+        ControlVerb::Fire,
+        ControlVerb::Force,
+    ];
+
+    fn armed(service: &str) -> Frame {
+        Frame::Event(Event::ServiceArmed {
+            service: service.to_string(),
+        })
+    }
+
+    fn paused(service: &str, paused: bool) -> Frame {
+        Frame::Event(Event::ServicePaused {
+            service: service.to_string(),
+            paused,
+        })
+    }
+
+    fn crashed(service: &str, reason: &str, poisoned: bool) -> Frame {
+        Frame::Event(Event::ServiceCrashed {
+            service: service.to_string(),
+            reason: reason.to_string(),
+            poisoned,
+        })
+    }
+
+    fn no_op(service: &str) -> Frame {
+        Frame::Meta(Meta::ControlNoOp {
+            service: service.to_string(),
+        })
+    }
+
+    /// The resolved line for a `(verb, pre, frame)` triple, or `None` when the frame does
+    /// not resolve the command — the table-driven shape the rows below read.
+    fn resolved(verb: ControlVerb, pre: &Pre, service: &str, frame: &Frame) -> Option<Report> {
+        match classify(verb, pre, service, frame) {
+            Verdict::Done(report) => Some(report),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn the_already_rows_are_read_off_the_snapshot_not_the_frame() {
+        // D3: the "already …" set, per verb, read from the attach snapshot. This is what
+        // makes a declined stop deterministic — the supervisor emits `service_paused(true)`
+        // *and* resolves `NoOp` for one, on two different seams, so a client that read
+        // whichever arrived first would print a different line on different days. Both
+        // frames are driven here and must produce the identical report.
+        for frame in [no_op(SVC), paused(SVC, true)] {
+            assert_eq!(
+                resolved(ControlVerb::Stop, &pre("stopped"), SVC, &frame),
+                Some(Report::ok(format!("{SVC}: already stopped"))),
+                "a stop of a stopped service is idempotent, whichever frame lands first"
+            );
+        }
+        // A clean (re-armable) crash is stopped too — nothing is running to stop.
+        assert_eq!(
+            resolved(ControlVerb::Stop, &pre("crashed"), SVC, &no_op(SVC)),
+            Some(Report::ok(format!("{SVC}: already stopped")))
+        );
+        // …and a **poisoned** one says so, still exit 0: the thread is leaked, but there is
+        // nothing left running that a stop could park.
+        assert_eq!(
+            resolved(ControlVerb::Stop, &poisoned("crashed"), SVC, &no_op(SVC)),
+            Some(Report::ok(format!(
+                "{SVC}: already stopped (force-abandoned)"
+            )))
+        );
+        // Every live state answers a `start` with `already running`, exit 0.
+        for state in ["starting", "armed", "busy", "queued", "checking"] {
+            let report = resolved(ControlVerb::Start, &pre(state), SVC, &no_op(SVC))
+                .expect("a NoOp always resolves");
+            assert_eq!(
+                report,
+                Report::ok(format!("{SVC}: already running")),
+                "{state}"
+            );
+        }
+        // The two poison rows that are **not** idempotent: the daemon genuinely refuses to
+        // re-arm a force-abandoned service until its leaked thread joins, so exit 1.
+        for verb in [ControlVerb::Start, ControlVerb::Restart] {
+            let report = resolved(verb, &poisoned("crashed"), WIDE, &no_op(WIDE))
+                .expect("a NoOp always resolves");
+            assert_eq!(
+                report,
+                Report::fail(format!(
+                    "{WIDE}: force-abandoned - the daemon will not re-arm it until its thread joins"
+                )),
+                "{}",
+                verb.word()
+            );
+            assert!(!report.ok);
+        }
+    }
+
+    #[test]
+    fn a_no_op_the_snapshot_does_not_explain_names_the_verb_and_the_state() {
+        // The fallback row: the daemon considered the command and declined it, so the line
+        // carries both the verb and the state it declined from. `restart`/`fire`/`force`
+        // have an empty "already" set, so this is their whole `NoOp` story.
+        assert_eq!(
+            resolved(ControlVerb::Restart, &pre("stopping"), SVC, &no_op(SVC)),
+            Some(Report::fail(format!(
+                "{SVC}: the daemon did not restart it (state: stopping)"
+            )))
+        );
+        assert_eq!(
+            resolved(ControlVerb::Fire, &pre("stopped"), SVC, &no_op(SVC)),
+            Some(Report::fail(format!(
+                "{SVC}: the daemon did not fire it (state: stopped)"
+            )))
+        );
+        assert_eq!(
+            resolved(ControlVerb::Force, &pre("armed"), SVC, &no_op(SVC)),
+            Some(Report::fail(format!(
+                "{SVC}: the daemon did not force it (state: armed)"
+            )))
+        );
+    }
+
+    #[test]
+    fn each_verb_settles_on_its_own_edge() {
+        // The §Approach-4 table.
+        assert_eq!(
+            resolved(ControlVerb::Start, &pre("stopped"), SVC, &armed(SVC)),
+            Some(Report::ok(format!("{SVC}: armed")))
+        );
+        assert_eq!(
+            resolved(ControlVerb::Restart, &pre("stopped"), SVC, &armed(SVC)),
+            Some(Report::ok(format!("{SVC}: restarted")))
+        );
+        // A faulting `init` carries the fault's own text, multi-line and all: the operator
+        // reads the reason, not "it did not start".
+        let faulted = resolved(
+            ControlVerb::Start,
+            &pre("stopped"),
+            SVC,
+            &crashed(SVC, MULTILINE_REASON, false),
+        )
+        .expect("a crash resolves a start");
+        assert_eq!(
+            faulted,
+            Report::fail(format!("{SVC}: init faulted - {MULTILINE_REASON}"))
+        );
+        assert!(
+            faulted.line.contains("No such container") && faulted.line.lines().count() == 3,
+            "the fault's own multi-line text survives verbatim: {:?}",
+            faulted.line
+        );
+        // An **empty** reason is the degenerate input, and must still read as a fault
+        // rather than a dangling dash with nothing after it.
+        assert_eq!(
+            resolved(
+                ControlVerb::Restart,
+                &pre("stopped"),
+                SVC,
+                &crashed(SVC, "", false)
+            ),
+            Some(Report::fail(format!("{SVC}: init faulted - ")))
+        );
+        assert_eq!(
+            resolved(ControlVerb::Stop, &pre("armed"), SVC, &paused(SVC, true)),
+            Some(Report::ok(format!("{SVC}: stopped")))
+        );
+        // A fire settles on any of the three "the beat woke" edges — which one arrives
+        // depends on the trigger kind.
+        for frame in [
+            Frame::Event(Event::FireStarted {
+                service: SVC.into(),
+            }),
+            Frame::Event(Event::ServiceQueued {
+                service: SVC.into(),
+                queue: "ops::heavy".into(),
+            }),
+            Frame::Event(Event::ServiceChecking {
+                service: SVC.into(),
+            }),
+        ] {
+            assert_eq!(
+                resolved(ControlVerb::Fire, &pre("armed"), SVC, &frame),
+                Some(Report::ok(format!("{SVC}: fired"))),
+                "{frame:?}"
+            );
+        }
+        assert_eq!(
+            resolved(
+                ControlVerb::Force,
+                &pre("stopping"),
+                SVC,
+                &crashed(SVC, "force-abandoned by the operator", true)
+            ),
+            Some(Report::ok(format!("{SVC}: abandoned")))
+        );
+    }
+
+    #[test]
+    fn an_admitting_frame_is_never_the_outcome() {
+        // The distinction the whole `start` report turns on: `rearm` reports
+        // `paused(false)` synchronously, *before* it spawns the thread, so it says the
+        // daemon began the arm — not that `init` finished.
+        for verb in [ControlVerb::Start, ControlVerb::Restart] {
+            assert_eq!(
+                classify(verb, &pre("stopped"), SVC, &paused(SVC, false)),
+                Verdict::Admitted,
+                "{}",
+                verb.word()
+            );
+        }
+        assert_eq!(
+            classify(
+                ControlVerb::Stop,
+                &pre("armed"),
+                SVC,
+                &Frame::Event(Event::ServiceStopping {
+                    service: SVC.into()
+                })
+            ),
+            Verdict::Admitted
+        );
+        // A poisoned crash is a concurrent force landing, not a start's outcome.
+        assert_eq!(
+            classify(
+                ControlVerb::Start,
+                &pre("stopped"),
+                SVC,
+                &crashed(SVC, "force-abandoned by the operator", true)
+            ),
+            Verdict::Ignore
+        );
+    }
+
+    #[test]
+    fn a_frame_about_another_service_is_ignored_whatever_it_says() {
+        // Every frame on this connection flows past: other services' events, log lines,
+        // trace nodes. None of them may resolve — including the *same* settle edge for a
+        // neighbour, and including a `ControlNoOp` naming a different service.
+        let other = "lunchbox::staging";
+        for frame in [
+            armed(other),
+            paused(other, true),
+            no_op(other),
+            crashed(other, MULTILINE_REASON, false),
+            Frame::Log(Log {
+                service: SVC.into(),
+                stream: LogStream::Stdout,
+                line: "[lunchbox::develop] building…".into(),
+                node: None,
+            }),
+            Frame::Event(Event::StepEntered {
+                service: SVC.into(),
+                breadcrumb: "run_cmd".into(),
+            }),
+            Frame::Meta(Meta::Quitting),
+        ] {
+            assert_eq!(
+                classify(ControlVerb::Stop, &pre("armed"), SVC, &frame),
+                Verdict::Ignore,
+                "{frame:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_daemons_own_refusal_text_is_what_the_verb_prints() {
+        // A draining daemon answers every operator verb with `Meta::Error`. Its text is the
+        // daemon's, not a re-worded client guess — prefixed `afkd <verb>: ` because it is a
+        // diagnostic about the invocation, not about the service's state.
+        assert_eq!(
+            resolved(
+                ControlVerb::Fire,
+                &pre("armed"),
+                SVC,
+                &Frame::Meta(Meta::Error {
+                    message: "The daemon is shutting down".into()
+                })
+            ),
+            Some(Report::fail("afkd fire: The daemon is shutting down"))
+        );
+    }
+
+    #[test]
+    fn the_admission_matrix_names_the_three_arms_that_announce_nothing() {
+        // D6, cell by cell. The three `Drains` cells are exactly the supervisor arms that
+        // report nothing until a drain (or a run in flight) ends: a stop joining an
+        // in-flight stop, a restart of a live service, and a fire at a service that is not
+        // parked at its gate. Everything else must answer promptly, and is held to the
+        // accept deadline.
+        let drains = |verb: ControlVerb, state: &str| admission(verb, &pre(state));
+        assert_eq!(drains(ControlVerb::Stop, "stopping"), Admission::Drains);
+        for state in ["starting", "armed", "busy", "queued", "checking"] {
+            assert_eq!(
+                drains(ControlVerb::Restart, state),
+                Admission::Drains,
+                "restart of a live service takes the silent drain arm ({state})"
+            );
+            assert_eq!(
+                drains(ControlVerb::Stop, state),
+                Admission::Prompt,
+                "a stop announces `ServiceStopping` synchronously ({state})"
+            );
+        }
+        for state in ["starting", "busy", "queued", "checking"] {
+            assert_eq!(
+                drains(ControlVerb::Fire, state),
+                Admission::Drains,
+                "a fire at a service already working wakes nothing observable ({state})"
+            );
+        }
+        assert_eq!(
+            drains(ControlVerb::Fire, "armed"),
+            Admission::Prompt,
+            "a fire at a parked-armed service starts a run at once"
+        );
+        // Everything not named above is `Prompt` — including every `force`, which is why it
+        // can never reach the in-flight report.
+        for state in STATES {
+            assert_eq!(
+                drains(ControlVerb::Force, state),
+                Admission::Prompt,
+                "{state}"
+            );
+            assert_eq!(
+                drains(ControlVerb::Start, state),
+                Admission::Prompt,
+                "{state}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_expiry_has_a_line() {
+        // The accept deadline: nothing at all about this service.
+        assert_eq!(
+            expired(
+                ControlVerb::Stop,
+                &pre("armed"),
+                SVC,
+                Deadline::Accept,
+                false
+            ),
+            Report::fail(format!("{SVC}: the daemon did not answer"))
+        );
+        // The settle deadline on an **accepted** command: honest in-flight, exit 0. The
+        // daemon took it and is working; a script that needs the stronger guarantee greps
+        // for the settled word.
+        let settle = Deadline::Settle(SETTLE_WAIT);
+        assert_eq!(
+            expired(ControlVerb::Start, &pre("stopped"), SVC, settle, true),
+            Report::ok(format!("{SVC}: starting - init has not finished"))
+        );
+        assert_eq!(
+            expired(ControlVerb::Restart, &pre("armed"), SVC, settle, true),
+            Report::ok(format!("{SVC}: restarting - not armed yet"))
+        );
+        assert_eq!(
+            expired(ControlVerb::Stop, &pre("stopping"), SVC, settle, true),
+            Report::ok(format!("{SVC}: draining a run in flight"))
+        );
+        assert_eq!(
+            expired(ControlVerb::Fire, &pre("busy"), SVC, settle, true),
+            Report::ok(format!("{SVC}: fired - the run has not started yet"))
+        );
+        // …and the settle deadline on a command nothing ever admitted: the state at attach
+        // is named, since that is the only thing the client can still say about it. `force`
+        // has no in-flight line at all, so it lands here even when marked accepted.
+        assert_eq!(
+            expired(ControlVerb::Force, &pre("stopping"), SVC, settle, true),
+            Report::fail(format!(
+                "{SVC}: no force outcome within 30s (state at attach: stopping)"
+            ))
+        );
+        assert_eq!(
+            expired(ControlVerb::Fire, &pre("armed"), WIDE, settle, false),
+            Report::fail(format!(
+                "{WIDE}: no fire outcome within 30s (state at attach: armed)"
+            ))
+        );
+        // The named wait is the one actually waited, not a hard-coded 30: an overridden
+        // deadline must not print a lie.
+        assert!(expired(
+            ControlVerb::Fire,
+            &pre("armed"),
+            SVC,
+            Deadline::Settle(Duration::from_millis(2500)),
+            false
+        )
+        .line
+        .contains("within 2s"));
+    }
+
+    /// A channel pre-loaded with `frames`, with its sender **kept alive** (a dropped sender
+    /// would disconnect the receiver and short-circuit the deadline paths under test).
+    fn channel(frames: Vec<Frame>) -> (mpsc::Sender<Frame>, mpsc::Receiver<Frame>) {
+        let (tx, rx) = mpsc::channel();
+        for frame in frames {
+            tx.send(frame).expect("the receiver is alive");
+        }
+        (tx, rx)
+    }
+
+    /// The two waits, short enough that the deadline tests cost milliseconds.
+    const FAST_ACCEPT: Duration = Duration::from_millis(120);
+    const FAST_SETTLE: Duration = Duration::from_millis(240);
+
+    #[test]
+    fn the_driver_reads_past_the_noise_to_the_settle_edge() {
+        // A realistic stream: the daemon's live chatter for this service and its
+        // neighbours, then the edge. Only the edge resolves, and the noise ahead of it does
+        // not make the driver report early.
+        let (_tx, rx) = channel(vec![
+            Frame::Log(Log {
+                service: SVC.into(),
+                stream: LogStream::Stderr,
+                line: "[lunchbox::develop] docker: pulling…".into(),
+                node: Some(7),
+            }),
+            armed("lunchbox::staging"),
+            Frame::Event(Event::ServiceStopping {
+                service: SVC.into(),
+            }),
+            Frame::Event(Event::ServiceNextFire {
+                service: "lunchbox::staging".into(),
+                next_ms: Some(1_800_000),
+            }),
+            paused(SVC, true),
+            armed(SVC),
+        ]);
+        assert_eq!(
+            drive(
+                ControlVerb::Stop,
+                &pre("busy"),
+                SVC,
+                &rx,
+                FAST_ACCEPT,
+                FAST_SETTLE
+            ),
+            Report::ok(format!("{SVC}: stopped")),
+            "the stop settles on its own edge, not on the neighbour's or the trailing armed"
+        );
+    }
+
+    #[test]
+    fn a_silent_daemon_is_reported_at_the_accept_deadline() {
+        // A verb the matrix proves must answer promptly, met with silence: the daemon is
+        // not answering, which is a different fault from slow work.
+        let (_tx, rx) = channel(Vec::new());
+        let started = Instant::now();
+        assert_eq!(
+            drive(
+                ControlVerb::Stop,
+                &pre("armed"),
+                SVC,
+                &rx,
+                FAST_ACCEPT,
+                FAST_SETTLE
+            ),
+            Report::fail(format!("{SVC}: the daemon did not answer"))
+        );
+        assert!(
+            started.elapsed() < FAST_SETTLE,
+            "the accept deadline, not the settle one, is what expired"
+        );
+    }
+
+    #[test]
+    fn a_backfill_burst_does_not_pass_for_an_answer() {
+        // A TCP attach bursts the service's whole persisted history ahead of the live
+        // stream. It names the service, but it is *history* — counting it as an answer
+        // would silently disarm the accept deadline for every remote invocation.
+        let (_tx, rx) = channel(vec![
+            Frame::Backfill(Trace {
+                service: SVC.into(),
+                event: TraceEvent::Unknown,
+            }),
+            Frame::Backfill(Trace {
+                service: SVC.into(),
+                event: TraceEvent::Unknown,
+            }),
+        ]);
+        assert_eq!(
+            drive(
+                ControlVerb::Force,
+                &pre("stopping"),
+                SVC,
+                &rx,
+                FAST_ACCEPT,
+                FAST_SETTLE
+            ),
+            Report::fail(format!("{SVC}: the daemon did not answer"))
+        );
+    }
+
+    #[test]
+    fn a_live_frame_about_the_service_buys_the_settle_wait() {
+        // The accept deadline asks "is this daemon answering *about this service*?", so any
+        // live frame naming it satisfies it — after which the command has the full settle
+        // wait to resolve. Here nothing ever resolves it, so the not-accepted settle row is
+        // what reports.
+        let (_tx, rx) = channel(vec![Frame::Trace(Trace {
+            service: SVC.into(),
+            event: TraceEvent::Unknown,
+        })]);
+        let started = Instant::now();
+        assert_eq!(
+            drive(
+                ControlVerb::Fire,
+                &pre("armed"),
+                SVC,
+                &rx,
+                FAST_ACCEPT,
+                FAST_SETTLE
+            ),
+            Report::fail(format!(
+                "{SVC}: no fire outcome within 0s (state at attach: armed)"
+            ))
+        );
+        assert!(
+            started.elapsed() >= FAST_SETTLE,
+            "the trace frame bought the full settle wait"
+        );
+    }
+
+    #[test]
+    fn a_draining_verb_skips_the_accept_deadline_and_reports_in_flight() {
+        // The B2 case: a second `stop` onto an in-flight drain joins the waiters and the
+        // supervisor reports *nothing* until the join. Holding it to the accept deadline
+        // would report "the daemon did not answer" for a command the daemon accepted.
+        let (_tx, rx) = channel(Vec::new());
+        let started = Instant::now();
+        assert_eq!(
+            drive(
+                ControlVerb::Stop,
+                &pre("stopping"),
+                SVC,
+                &rx,
+                FAST_ACCEPT,
+                FAST_SETTLE
+            ),
+            Report::ok(format!("{SVC}: draining a run in flight"))
+        );
+        assert!(
+            started.elapsed() >= FAST_SETTLE,
+            "the accept deadline was skipped, so the settle one is what expired"
+        );
+    }
+
+    #[test]
+    fn an_admitted_start_whose_init_outruns_the_settle_wait_reports_in_flight() {
+        // The B1 case: `init` is a long-running command, so the arm is admitted
+        // (`paused(false)`) and `ServiceArmed` is minutes away. Exit 0 with a line that
+        // says plainly that `init` has not finished — never a false "did not answer".
+        let (_tx, rx) = channel(vec![paused(SVC, false)]);
+        assert_eq!(
+            drive(
+                ControlVerb::Start,
+                &pre("stopped"),
+                SVC,
+                &rx,
+                FAST_ACCEPT,
+                FAST_SETTLE
+            ),
+            Report::ok(format!("{SVC}: starting - init has not finished"))
+        );
+    }
+
+    #[test]
+    fn a_closed_connection_is_reported_as_itself() {
+        // The reader thread ends on EOF, dropping its sender. That is the daemon going away
+        // mid-command — not a silent daemon, and not an outcome.
+        let (tx, rx) = channel(Vec::new());
+        drop(tx);
+        assert_eq!(
+            drive(
+                ControlVerb::Stop,
+                &pre("armed"),
+                SVC,
+                &rx,
+                FAST_ACCEPT,
+                FAST_SETTLE
+            ),
+            Report::fail("afkd stop: the daemon closed the connection")
+        );
+    }
+
+    #[test]
+    fn every_verb_maps_to_its_own_wire_command_and_word() {
+        // The five words, the five wire commands, and the five settled spellings — no two
+        // verbs share any of them (a copy-paste in `command`/`word`/`past` would collapse
+        // one pair and be invisible in every other test here).
+        let words: std::collections::BTreeSet<_> = VERBS.iter().map(|v| v.word()).collect();
+        let pasts: std::collections::BTreeSet<_> = VERBS.iter().map(|v| v.past()).collect();
+        assert_eq!(words.len(), VERBS.len());
+        assert_eq!(pasts.len(), VERBS.len());
+        assert_eq!(
+            ControlVerb::Stop.command(WIDE),
+            proto::Command::Stop {
+                service: WIDE.into()
+            },
+            "the wire command carries the name verbatim, qualifiers and all"
+        );
+        let wire: Vec<proto::Command> = VERBS.iter().map(|v| v.command(SVC)).collect();
+        assert_eq!(
+            wire,
+            vec![
+                proto::Command::Start {
+                    service: SVC.into()
+                },
+                proto::Command::Stop {
+                    service: SVC.into()
+                },
+                proto::Command::Restart {
+                    service: SVC.into()
+                },
+                proto::Command::Fire {
+                    service: SVC.into()
+                },
+                proto::Command::Force {
+                    service: SVC.into()
+                },
+            ],
+            "each verb sends its own wire command, in the order the enum declares them"
+        );
+    }
+
+    #[test]
+    fn the_waits_read_their_test_only_overrides() {
+        // Driven against the **real** key names, so the two knobs `e2e_control.rs` sets are
+        // proven to be the ones `run_control` reads. Unset ⇒ the shipped default; a value ⇒
+        // that many milliseconds; garbage ⇒ the default again (a typo must never silently
+        // disarm a deadline). The two keys are distinct, so one cannot shadow the other.
+        assert_ne!(ACCEPT_WAIT_ENV, SETTLE_WAIT_ENV);
+        for (key, default) in [
+            (ACCEPT_WAIT_ENV, ACCEPT_WAIT),
+            (SETTLE_WAIT_ENV, SETTLE_WAIT),
+        ] {
+            assert_eq!(wait_from_env(key, default), default, "{key} unset");
+            // SAFETY: nothing else in this binary reads or writes these two keys — only
+            // `run_control`, which no unit test drives.
+            unsafe { std::env::set_var(key, "250") };
+            assert_eq!(wait_from_env(key, default), Duration::from_millis(250));
+            unsafe { std::env::set_var(key, "soon") };
+            assert_eq!(wait_from_env(key, default), default, "{key} misspelled");
+            unsafe { std::env::remove_var(key) };
+        }
+    }
+}
