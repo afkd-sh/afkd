@@ -19,13 +19,15 @@ use std::time::Duration;
 
 use afkd_config::{
     daily_config, fswatch_config, hourly_config, interval_config, monthly_config, none_config,
-    webhook_config, Agent, ConfigError, ConfigWarning, DurationSpec, EventKindToken,
-    OrdinalDayToken, OrdinalToken, SettingsError, SettingsSchema, SettingsTree,
+    webhook_config, Agent, ConfigError, ConfigWarning, DayTargetToken, DurationSpec,
+    EventKindToken, OrdinalDayToken, OrdinalToken, SettingsError, SettingsSchema, SettingsTree,
 };
 use afkd_engine::context::{RunContext, RunToken};
 use afkd_engine::fswatch::EventKind;
 use afkd_engine::readiness::HostRequirement;
-use afkd_engine::schedule::{DailySchedule, HourlySchedule, MonthlySchedule, Nth, OrdinalDay};
+use afkd_engine::schedule::{
+    DailySchedule, DayTarget, HourlySchedule, MonthlySchedule, Nth, OrdinalDay,
+};
 use afkd_engine::sync::StopToken;
 use afkd_engine::trigger::{
     DailyTrigger, HourlyTrigger, IntervalTrigger, MonthlyTrigger, NoneTrigger, Trigger,
@@ -763,8 +765,8 @@ fn days_to_weekdays(days: &[u8]) -> Vec<Weekday> {
 }
 
 /// Lower the config layer's [`OrdinalDayToken`]s to the engine's [`OrdinalDay`]s — the
-/// `monthly` `<ordinal>-<weekday>` seam (ADR-0054), a sibling of [`days_to_weekdays`]
-/// which it reuses for the weekday half.
+/// `monthly` `<ordinal>-<weekday>` seam (ADR-0054, ADR-0078), a sibling of
+/// [`days_to_weekdays`] which it reuses for the named half.
 fn ordinal_days(ordinals: &[OrdinalDayToken]) -> Vec<OrdinalDay> {
     ordinals
         .iter()
@@ -777,7 +779,10 @@ fn ordinal_days(ordinals: &[OrdinalDayToken]) -> Vec<OrdinalDay> {
                 OrdinalToken::Fifth => Nth::Fifth,
                 OrdinalToken::Last => Nth::Last,
             },
-            weekday: days_to_weekdays(&[o.weekday])[0],
+            target: match o.target {
+                DayTargetToken::Named(weekday) => DayTarget::Named(days_to_weekdays(&[weekday])[0]),
+                DayTargetToken::Business => DayTarget::Business,
+            },
         })
         .collect()
 }
@@ -1356,8 +1361,9 @@ mod tests {
 
     #[test]
     fn ordinal_days_maps_every_ordinal_token() {
-        // Each config `OrdinalToken` lowers to its engine `Nth`, and the weekday half
-        // reuses `days_to_weekdays`.
+        // Each config `OrdinalToken` lowers to its engine `Nth`, over both halves the
+        // target takes: a named weekday (through `days_to_weekdays`) and the Mon–Fri
+        // class, which carries no weekday at all (ADR-0078).
         let tokens = [
             (OrdinalToken::First, Nth::First),
             (OrdinalToken::Second, Nth::Second),
@@ -1370,11 +1376,21 @@ mod tests {
             assert_eq!(
                 ordinal_days(&[OrdinalDayToken {
                     ordinal,
-                    weekday: 4
+                    target: DayTargetToken::Named(4)
                 }]),
                 vec![OrdinalDay {
                     nth,
-                    weekday: Weekday::Fri
+                    target: DayTarget::Named(Weekday::Fri)
+                }]
+            );
+            assert_eq!(
+                ordinal_days(&[OrdinalDayToken {
+                    ordinal,
+                    target: DayTargetToken::Business
+                }]),
+                vec![OrdinalDay {
+                    nth,
+                    target: DayTarget::Business
                 }]
             );
         }

@@ -335,6 +335,56 @@ fn hourly_trigger_fires_on_each_hour_boundary() {
     assert_eq!(read_trimmed(dir.path(), "result.txt"), "fired");
 }
 
+/// ADR-0078 — a `monthly` `day` token over the `weekday` **class** fires on the month's
+/// business days, driven end-to-end through the binary on the same `AFKD_FAKE_NOW` seam
+/// the daily/hourly cases use (pinned one second before the `09:00` UTC target, so the
+/// drive loop waits ~1s on the real monotonic clock and fires).
+///
+/// Three pins, each a month where the class token disagrees with an *existing* one, so
+/// no combination of the tokens that already shipped explains the fires together:
+///
+/// - `first-weekday` on **2026-08-03**: August opens on a Saturday, so the first business
+///   day is the 3rd — a `day 1` schedule would have fired two days earlier, on a weekend.
+/// - `first-weekday` on **2026-09-01**: September opens on a Tuesday, so the first
+///   business day is the 1st — a `first-mon` schedule would not fire until the 7th.
+/// - `last-weekday` on **2026-05-29**: May ends on a Sunday, so the last business day is
+///   the 29th — a `day last` schedule would not fire until the 31st.
+#[test]
+fn monthly_weekday_class_fires_on_the_months_business_days() {
+    for (token, fake_now) in [
+        ("first-weekday", "2026-08-03T08:59:59Z"),
+        ("first-weekday", "2026-09-01T08:59:59Z"),
+        ("last-weekday", "2026-05-29T08:59:59Z"),
+    ] {
+        let dir = dir_with_config(&format!(
+            r#"
+            service worker {{
+              trigger monthly {{ day {token}; at "09:00"; timezone "UTC" }}
+              run {{
+                if run_cmd "test ! -f done.marker" {{
+                  run_cmd "echo fired > result.txt"
+                  run_cmd "touch done.marker"
+                }}
+              }}
+            }}
+            "#
+        ));
+
+        let out = run_observing_bare_at(dir.path(), DONE, fake_now);
+
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "graceful drain exits 0 for `day {token}` at {fake_now}"
+        );
+        assert_eq!(
+            read_trimmed(dir.path(), "result.txt"),
+            "fired",
+            "`day {token}` did not fire at {fake_now}"
+        );
+    }
+}
+
 /// A `break` placed **partway through** a `times` body (a `run_cmd` follows it)
 /// stops the loop mid-iteration. Distinct from
 /// `break_exits_the_loop_after_one_iteration` (break at the body's end): here the

@@ -585,6 +585,10 @@ const NON_KEY_TOKENS: &[&str] = &[
     "fri",
     "sat",
     "sun",
+    // The `monthly`-only class word a `day` ordinal token's weekday half also accepts
+    // (`crates/config/src/triggers.rs` `DAY_CLASS_TOKENS`) — a value, not a key, and
+    // deliberately not part of `days`' vocabulary above.
+    "weekday",
     // The ordinal half of a `monthly` `day` ordinal-weekday token
     // (`crates/config/src/triggers.rs` `ORDINAL_TOKENS`); `first` and `last` are in the
     // inventory as keymap action names.

@@ -614,7 +614,7 @@ Fires at wall-clock times, on chosen day(s)-of-month.
 
 | Key        | Value                          | Notes                                       |
 |------------|--------------------------------|---------------------------------------------|
-| `day`      | `1`..`31`, `last`, and/or `<ordinal>-<weekday>` (one or more) | required; `last` = each month's real last day |
+| `day`      | `1`..`31`, `last`, and/or `<ordinal>-<weekday>` — a named weekday or the `weekday` class (one or more) | required; `last` = each month's real last day |
 | `at`       | `"HH:MM"` (one or more)        | required; 24-hour wall-clock times          |
 | `timezone` | IANA zone name                 | e.g. `"Asia/Kolkata"`; absent ⇒ system-local |
 | `catch_up` | boolean                        | make up one instant missed while afkd was down or the host asleep; absent ⇒ `no` (see [`catch_up`](#catch-up)) |
@@ -632,13 +632,25 @@ Monday of each month and `last-fri` the last Friday. The spelling is **one way o
 — lowercase word ordinal, hyphen, three-letter weekday — so `1st-mon`, `mon-first`,
 `first-monday`, and `first_mon` are all rejected, each with a "did you mean …?" hint.
 
-`day` is a **set**: the month's firing days are the union of every token, sorted and
-de-duplicated. On a month whose 1st is a Monday, `day 1 first-mon` fires once, not
-twice.
+**Business days.** The weekday half also accepts one **class** word, `weekday`, meaning
+any of Mon–Fri. So `first-weekday` is the month's first business day — the 3rd in a
+month that opens on a Saturday, the 1st in one that opens on a Monday — and
+`second-` … `fifth-weekday` are the 2nd … 5th, `last-weekday` the last. It is the one
+word `daily`'s `days` does **not** share: write `days mon tue wed thu fri` there. The
+same one-way spelling rule applies, so `first-workday`, `first-business-day`,
+`1st-weekday` and a bare `weekday` are rejected with a hint naming `first-weekday`.
 
-**`last` and `last-fri` are different tokens** and do not interact. `last` is the
-month's real last day, whatever weekday that falls on; `last-fri` is the last Friday.
-The hyphen is the whole difference.
+`day` is a **set**: the month's firing days are the union of every token, sorted and
+de-duplicated. On a month whose 1st is a Monday, `day 1 first-mon first-weekday` fires
+once, not three times.
+
+**`last`, `last-fri` and `last-weekday` are three different tokens** and do not
+interact. `last` is the month's real last day, whatever weekday that falls on;
+`last-fri` is the last Friday; `last-weekday` is the last Mon–Fri day. The last one
+always *coincides* with one of the other two — but which one flips month to month, so
+neither of them tracks it. May 2026 ends on a Sunday: `last` is the 31st and
+`last-weekday` the 29th. June 2026 ends on a Tuesday: `last` is the 30th and so is
+`last-weekday`, while `last-fri` is the 26th.
 
 **Overshoot.** A numeric `day` above 28 (`29`/`30`/`31`) is accepted but does not
 occur in every month: it earns a load-time **warning** and at runtime simply fires
@@ -652,10 +664,16 @@ warns at load and at runtime fires only in the months that do. `first-` … `fou
 always occur, and `last-<weekday>` always exists, so none of them ever warns — use
 `last-mon` when you mean "the last Monday of every month".
 
+**`fifth-weekday` is the exception that never warns.** The shortest possible month is 28
+days = exactly four weeks = exactly 20 business days, and every longer month holds at
+least that, so all of `first-` … `fifth-weekday` and `last-weekday` occur in every month
+of every year. The class ordinals never overshoot and never earn the warning
+`fifth-mon` does.
+
 <!-- validate: trigger -->
 ```conf
 trigger monthly {
-  day      1 last first-mon last-fri
+  day      1 last first-mon last-fri last-weekday
   at       "09:00"
   timezone "Asia/Kolkata"
 }

@@ -86,6 +86,8 @@ const SEARCH_DAYS: u32 = 8;
 ///   `None` for the rest of the fire month. As soon as `now` rolls into the following
 ///   month the fire sits at offset 3, back in range, and the countdown resumes — the fire
 ///   still happens on time, only its uncapped countdown is briefly absent.
+/// - A [`DayTarget::Business`] ordinal (ADR-0078) occurs in **every** month, so its next
+///   fire is never past offset 1 and the horizon is not even tight for it.
 ///
 /// A degenerate all-overshoot schedule with no `last` that reaches no real day in the
 /// horizon degrades to the same capped re-poll, never an infinite loop.
@@ -287,26 +289,41 @@ pub enum Nth {
     Third,
     /// The 4th such weekday.
     Fourth,
-    /// The 5th such weekday; does **not** occur in every month.
+    /// The 5th such weekday; does **not** occur in every month — for a *named* weekday.
+    /// Over [`DayTarget::Business`] it always does (20 business days fit even a 28-day
+    /// month), which is why the config layer exempts it from the overshoot warning.
     Fifth,
     /// The final such weekday, whichever occurrence that is. Always exists.
     Last,
 }
 
-/// An **ordinal weekday** target: "the first Monday", "the last Friday" (ADR-0054).
-/// Resolved against a concrete month by [`resolve_ordinal`], which answers `None` when
-/// that month has no such occurrence (a `Fifth` in a short month).
+/// Which days an [`OrdinalDay`]'s occurrences are counted over: one named weekday
+/// (ADR-0054), or the Mon–Fri business-day class (ADR-0078) — the engine-side mirror of
+/// the config's `DayTargetToken`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum DayTarget {
+    /// One weekday: `first-mon` counts Mondays.
+    Named(Weekday),
+    /// The Mon–Fri class: `first-weekday` counts business days.
+    Business,
+}
+
+/// An **ordinal weekday** target: "the first Monday", "the last Friday" (ADR-0054), "the
+/// first business day" (ADR-0078). Resolved against a concrete month by
+/// [`resolve_ordinal`], which answers `None` when that month has no such occurrence (a
+/// `Fifth` over a named weekday in a short month; a class target always resolves).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct OrdinalDay {
     /// Which occurrence within the month.
     pub nth: Nth,
-    /// The weekday selected.
-    pub weekday: Weekday,
+    /// The days the occurrence is counted over.
+    pub target: DayTarget,
 }
 
 /// A validated `monthly` schedule: fire at one or more wall-clock times of day, on an
 /// allowed set of days-of-month — numeric `1..=31`, an optional `last` (= each month's
-/// real last day), and ordinal weekdays (`first-mon`, `last-fri`) — in a named zone
+/// real last day), and ordinal weekdays, over one named weekday (`first-mon`,
+/// `last-fri`) or the Mon–Fri class (`first-weekday`, ADR-0078) — in a named zone
 /// (ADR-0048, ADR-0054). The three kinds union into each month's firing set.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MonthlySchedule {
@@ -443,24 +460,42 @@ fn weekday_of_first(year: i32, month: u8) -> u8 {
 }
 
 /// The day-of-month an [`OrdinalDay`] resolves to in `(year, month)`, or `None` when
-/// that month has no such occurrence — the `Nth::Fifth` overshoot (ADR-0054).
+/// that month has no such occurrence — the `Nth::Fifth` overshoot over a named weekday
+/// (ADR-0054).
 ///
-/// The first occurrence of the weekday is `1 + ((wd - weekday_of_1st) mod 7)`, and the
-/// `n`-th is `first + 7*(n-1)`, kept only when it fits the month. `Nth::Last` steps as
-/// far as the month allows, so it always resolves (`first <= 7 <= days_in_month`).
+/// The month's days are walked once, kept when they match the target, and indexed by the
+/// ordinal. This **subsumes** the closed form it replaces (ADR-0078): for a named weekday
+/// the kept sequence is exactly `first, first+7, first+14, …` with
+/// `first = 1 + ((wd - weekday_of_1st) mod 7)`, so every result is unchanged — while a
+/// [`DayTarget::Business`] target, whose five residues no single-residue arithmetic can
+/// express, falls out of the same walk. `Nth::Last` takes the sequence's final element,
+/// so it always resolves; a class target always resolves at every ordinal, since even a
+/// 28-day month holds exactly 20 business days.
+///
+/// The cost is O(31) per ordinal per month rather than O(1), inside a walk that is
+/// already O(days × `at` × [`SEARCH_MONTHS`]).
 fn resolve_ordinal(year: i32, month: u8, od: OrdinalDay) -> Option<u8> {
     let dim = days_in_month(year, month);
-    let shift = (od.weekday.index() + 7 - weekday_of_first(year, month)) % 7;
-    let first = 1 + shift;
-    let day = match od.nth {
-        Nth::First => first,
-        Nth::Second => first + 7,
-        Nth::Third => first + 14,
-        Nth::Fourth => first + 21,
-        Nth::Fifth => first + 28,
-        Nth::Last => first + 7 * ((dim - first) / 7),
-    };
-    (day <= dim).then_some(day)
+    let first_wd = weekday_of_first(year, month);
+    // `first_wd <= 6` and `day <= 31`, so the sum stays well inside `u8`.
+    let mut hits = (1..=dim).filter(|&day| {
+        let wd = (first_wd + day - 1) % 7;
+        match od.target {
+            // `Weekday::index()` is Monday-first, which is why the class is `< 5`.
+            DayTarget::Named(w) => wd == w.index(),
+            DayTarget::Business => wd < 5,
+        }
+    });
+    match od.nth {
+        Nth::First => hits.next(),
+        Nth::Second => hits.nth(1),
+        Nth::Third => hits.nth(2),
+        Nth::Fourth => hits.nth(3),
+        Nth::Fifth => hits.nth(4),
+        // `next_back`, not `last`: the range is double-ended, so the final match is
+        // found by walking back from the month's end rather than to it.
+        Nth::Last => hits.next_back(),
+    }
 }
 
 /// The `(year, month)` reached by advancing `(year, month)` forward by `offset`
@@ -1013,9 +1048,20 @@ mod tests {
 
     // --- monthly ordinal weekdays (ADR-0054) -------------------------------
 
-    /// Shorthand for an ordinal-weekday target.
+    /// Shorthand for an ordinal-weekday target over one named weekday.
     fn od(nth: Nth, weekday: Weekday) -> OrdinalDay {
-        OrdinalDay { nth, weekday }
+        OrdinalDay {
+            nth,
+            target: DayTarget::Named(weekday),
+        }
+    }
+
+    /// Shorthand for an ordinal target over the Mon–Fri class (`first-weekday`).
+    fn od_class(nth: Nth) -> OrdinalDay {
+        OrdinalDay {
+            nth,
+            target: DayTarget::Business,
+        }
     }
 
     /// A monthly schedule over ordinals alone, at 09:00.
@@ -1274,6 +1320,143 @@ mod tests {
             fri.next_gap(&civ_on(2026, 12, 31, 23, 59, 30)),
             reaching(30)
         );
+    }
+
+    // --- the monthly weekday class (ADR-0078) ------------------------------
+
+    /// `first-weekday` is the month's earliest Mon–Fri day, whichever weekday the
+    /// 1st falls on — Aug 2026 opens on a Saturday (⇒ the 3rd), Nov 2026 on a Sunday
+    /// (⇒ the 2nd), Jun 2026 on a Monday (⇒ the 1st, where `day 1` agrees by accident).
+    /// Driven through `fire_days`/`next_gap` too, so "schedules onto" is asserted and not
+    /// just "resolves to": the Saturday 1st of August is **not** a firing day.
+    #[test]
+    fn resolve_ordinal_finds_the_first_business_day() {
+        for (month, expected) in [(8, 3), (11, 2), (6, 1)] {
+            assert_eq!(
+                resolve_ordinal(2026, month, od_class(Nth::First)),
+                Some(expected),
+                "first-weekday of 2026-{month:02}"
+            );
+        }
+        let sched = ordinal_sched(vec![od_class(Nth::First)]);
+        assert_eq!(sched.fire_days(2026, 8), vec![3]);
+        assert_eq!(sched.next_gap(&civ_on(2026, 8, 3, 8, 59, 30)), reaching(30));
+        // The 1st is a Saturday: a `day 1` schedule would fire there, this one does not.
+        assert_eq!(sched.next_gap(&civ_on(2026, 8, 1, 8, 59, 30)), capped());
+    }
+
+    /// The last business day coincides with a *different* existing token each month,
+    /// which is the whole reason the class has to exist. May 2026 ends on a Sunday — the
+    /// last business day is the 29th, where `day last` is the 31st and `last-fri` agrees.
+    /// June 2026 ends on a Tuesday — the last business day is the 30th, where `day last`
+    /// agrees and `last-fri` is the 26th. Neither existing token is right in both.
+    #[test]
+    fn resolve_ordinal_last_business_day_agrees_with_a_different_token_each_month() {
+        // May 2026: 31 days, the 31st a Sunday.
+        assert_eq!(resolve_ordinal(2026, 5, od_class(Nth::Last)), Some(29));
+        assert_eq!(days_in_month(2026, 5), 31);
+        assert_eq!(
+            resolve_ordinal(2026, 5, od(Nth::Last, Weekday::Fri)),
+            Some(29)
+        );
+        // June 2026: 30 days, the 30th a Tuesday.
+        assert_eq!(resolve_ordinal(2026, 6, od_class(Nth::Last)), Some(30));
+        assert_eq!(days_in_month(2026, 6), 30);
+        assert_eq!(
+            resolve_ordinal(2026, 6, od(Nth::Last, Weekday::Fri)),
+            Some(26)
+        );
+        // And it fires on each, at the same instant a `last`/`last-fri` schedule would
+        // have missed one of them.
+        let sched = ordinal_sched(vec![od_class(Nth::Last)]);
+        assert_eq!(
+            sched.next_gap(&civ_on(2026, 5, 29, 8, 59, 30)),
+            reaching(30)
+        );
+        assert_eq!(
+            sched.next_gap(&civ_on(2026, 6, 30, 8, 59, 30)),
+            reaching(30)
+        );
+        assert_eq!(sched.next_gap(&civ_on(2026, 5, 31, 8, 59, 30)), capped());
+    }
+
+    /// `first-` … `fifth-weekday` walk a month's business days in order — over
+    /// August 2026, whose 1st is a Saturday (⇒ 3/4/5/6/7), and June 2026, whose 1st is a
+    /// Monday (⇒ 1/2/3/4/5). `Nth::Last` is the month's final one in each.
+    #[test]
+    fn resolve_ordinal_walks_a_months_business_days() {
+        let ordinals = [Nth::First, Nth::Second, Nth::Third, Nth::Fourth, Nth::Fifth];
+        for (month, expected, last) in [(8, [3, 4, 5, 6, 7], 31), (6, [1, 2, 3, 4, 5], 30)] {
+            let walked: Vec<Option<u8>> = ordinals
+                .iter()
+                .map(|&nth| resolve_ordinal(2026, month, od_class(nth)))
+                .collect();
+            assert_eq!(
+                walked,
+                expected.map(Some).to_vec(),
+                "the business days of 2026-{month:02}"
+            );
+            assert_eq!(
+                resolve_ordinal(2026, month, od_class(Nth::Last)),
+                Some(last),
+                "last-weekday of 2026-{month:02}"
+            );
+        }
+    }
+
+    /// The class **never** overshoots, unlike `fifth-mon`: the shortest possible month is
+    /// 28 days = exactly four weeks = exactly 20 business days, so every ordinal resolves
+    /// in every month of every year — the property the config layer's overshoot exemption
+    /// rests on (ADR-0078 §5.3). Swept over four years, leap Februaries included.
+    #[test]
+    fn every_class_ordinal_resolves_in_every_month() {
+        let ordinals = [
+            Nth::First,
+            Nth::Second,
+            Nth::Third,
+            Nth::Fourth,
+            Nth::Fifth,
+            Nth::Last,
+        ];
+        for year in 2024..=2027 {
+            for month in 1..=12u8 {
+                for nth in ordinals {
+                    let day = resolve_ordinal(year, month, od_class(nth))
+                        .unwrap_or_else(|| panic!("{nth:?}-weekday of {year}-{month:02}"));
+                    assert!(
+                        day <= days_in_month(year, month),
+                        "{nth:?}-weekday of {year}-{month:02} is {day}"
+                    );
+                }
+                // The fifth business day is never later than the 7th: at worst the month
+                // opens on a Saturday and its business days start on the 3rd.
+                assert!(
+                    resolve_ordinal(year, month, od_class(Nth::Fifth)) <= Some(7),
+                    "{year}-{month:02}"
+                );
+            }
+        }
+        // The tightest case in the calendar: a 28-day February holding exactly 20
+        // business days, so even `fifth-weekday` and `last-weekday` land.
+        assert_eq!(days_in_month(2027, 2), 28);
+        assert_eq!(resolve_ordinal(2027, 2, od_class(Nth::Fifth)), Some(5));
+        assert_eq!(resolve_ordinal(2027, 2, od_class(Nth::Last)), Some(26));
+    }
+
+    /// The union de-duplicates **across** the token kinds. June 2026 opens on a
+    /// Monday, so `day 1 first-mon first-weekday` names the same day three ways — and
+    /// `fire_days` yields it once, so the schedule fires once, not three times.
+    #[test]
+    fn monthly_fire_days_dedupe_a_numeric_named_and_class_day() {
+        let sched = MonthlySchedule::new(
+            vec![540],
+            vec![1],
+            false,
+            vec![od(Nth::First, Weekday::Mon), od_class(Nth::First)],
+            String::new(),
+        );
+        assert_eq!(sched.fire_days(2026, 6), vec![1]);
+        assert_eq!(sched.next_gap(&civ_on(2026, 6, 1, 8, 59, 30)), reaching(30));
     }
 
     #[test]

@@ -2711,7 +2711,7 @@ mod tests {
         },
         ExpectedConfig {
             file: "gallery/19-monthly-report.conf",
-            disposition: Disposition::Standalone(&["monthly", "monthly"]),
+            disposition: Disposition::Standalone(&["monthly", "monthly", "monthly"]),
         },
         ExpectedConfig {
             file: "gallery/20-self-update.conf",

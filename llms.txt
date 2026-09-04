@@ -894,21 +894,30 @@ service deploy {
 
 | Key        | Type                                 | Required | Default      |
 |------------|--------------------------------------|----------|--------------|
-| `day`      | one or more of `1`–`31`, `last`, and/or `<ordinal>-<weekday>` | **yes** | — |
+| `day`      | one or more of `1`–`31`, `last`, and/or `<ordinal>-<weekday>`, the weekday half a named day or the `weekday` class | **yes** | — |
 | `at`       | one or more `"HH:MM"`                | **yes**  | —            |
 | `timezone` | IANA zone name                       | no       | system-local |
 | `catch_up` | boolean                              | no       | `no`         |
 
 A `day` token may name an ordinal weekday: `<ordinal>-<weekday>` with the ordinal one
 of `first` `second` `third` `fourth` `fifth` `last` and the weekday one of `mon` `tue`
-`wed` `thu` `fri` `sat` `sun` — `first-mon`, `last-fri`. That exact spelling only
-(`1st-mon`, `mon-first`, `first-monday` are rejected). `day` is a set: the firing days
-are the union of every token, de-duplicated. `last` (the month's real last day) and
-`last-fri` (the last Friday) are **different tokens**.
+`wed` `thu` `fri` `sat` `sun` — `first-mon`, `last-fri`. The weekday half also accepts
+the class word `weekday`, meaning any of Mon–Fri, so `first-weekday` is the month's
+first business day (the 3rd in a month opening on a Saturday) and `last-weekday` its
+last. That word belongs to `monthly`'s `day` only — `daily`/`hourly`'s `days` still
+wants `mon tue wed thu fri`. That exact spelling only (`1st-mon`, `mon-first`,
+`first-monday`, `first-workday` are rejected, each with a hint). `day` is a set: the
+firing days are the union of every token, de-duplicated. `last` (the month's real last
+day), `last-fri` (the last Friday) and `last-weekday` (the last Mon–Fri day) are three
+**different tokens**: May 2026 ends on a Sunday, so `last` is the 31st and
+`last-weekday` the 29th; June 2026 ends on a Tuesday, so `last` and `last-weekday` are
+both the 30th while `last-fri` is the 26th.
 
-A numeric `day` above 28, or a `fifth-<weekday>`, warns at load and simply does not
-fire in months without that day — no clamp, no shift. Use `last` for "the last day of
-every month" and `last-mon` for "the last Monday"; neither ever warns.
+A numeric `day` above 28, or a `fifth-<weekday>` over a named day, warns at load and
+simply does not fire in months without that day — no clamp, no shift. Use `last` for
+"the last day of every month" and `last-mon` for "the last Monday"; neither ever warns.
+`fifth-weekday` never warns either: the shortest month is 28 days = exactly 20 business
+days, so every class ordinal occurs in every month.
 
 The three wall-clock kinds are **edge-triggered with no catch-up**: a target that
 passed unrun is skipped, never replayed — unless `catch_up` is set on that trigger,

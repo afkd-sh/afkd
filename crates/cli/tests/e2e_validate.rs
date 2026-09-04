@@ -548,6 +548,60 @@ fn monthly_ordinal_weekdays_parse_and_stay_silent() {
 }
 
 #[test]
+fn monthly_weekday_class_is_valid_and_never_warns() {
+    // ADR-0078: a `weekday`-class `day` list loads and validates, and — unlike
+    // `fifth-mon` above — `fifth-weekday` raises **no** `⚠` at all, because every month
+    // holds 20 business days. The list mixes all four token kinds so the class travels
+    // beside the tokens it is confusable with (`last`, `last-fri`).
+    let dir = dir_with_config(
+        "service kickoff { trigger monthly { day 1 last first-weekday fifth-weekday \
+         last-fri last-weekday; at \"08:30\" } run { run_cmd \"true\" } }\n",
+    );
+    let (stdout, stderr, code) = validate(dir.path());
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(stdout.contains(": valid"), "{stdout}");
+    assert!(
+        !stderr.contains('⚠'),
+        "a weekday-class monthly warns about nothing: {stderr:?}"
+    );
+}
+
+#[test]
+fn monthly_misspelled_weekday_class_is_an_error_with_a_hint() {
+    // ADR-0078: the class spelling is one way only. A two-word `first-business-day`
+    // — three parts once split, the shape the structural suggester would otherwise miss
+    // — faults with an aligned `✗`, exit 1, and a hint naming `first-weekday`.
+    let dir = dir_with_config(
+        "service s { trigger monthly { day first-business-day; at \"09:00\" } \
+         run { run_cmd \"true\" } }\n",
+    );
+    let (stdout, stderr, code) = validate(dir.path());
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(stderr.contains("did you mean `first-weekday`?"), "{stderr}");
+    assert!(
+        stderr.trim_start().starts_with('✗'),
+        "an aligned ✗ line: {stderr}"
+    );
+    assert!(!stdout.contains(": valid"), "{stdout}");
+}
+
+#[test]
+fn daily_days_still_rejects_the_monthly_weekday_class() {
+    // ADR-0078: the class word did not leak into `daily`'s shared `days` vocabulary
+    // — `days weekday` is still a load fault, driven end to end through `afkd validate`.
+    let dir = dir_with_config(
+        "service s { trigger daily { at \"09:00\"; days weekday } run { run_cmd \"true\" } }\n",
+    );
+    let (stdout, stderr, code) = validate(dir.path());
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(
+        stderr.contains("`weekday` is not a weekday (mon tue wed thu fri sat sun)"),
+        "{stderr}"
+    );
+    assert!(!stdout.contains(": valid"), "{stdout}");
+}
+
+#[test]
 fn monthly_misspelled_ordinal_is_an_error_with_a_hint() {
     // ADR-0054: the spelling is one way only — `1st-mon` faults with an aligned `✗`,
     // exit 1, and a "did you mean …?" hint naming the valid token.
