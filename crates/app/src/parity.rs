@@ -77,6 +77,15 @@
 //!     the two paths must land on the same four card counters over one disk — else the page
 //!     would read one history locally and another remotely.
 //!
+//! 15. [`the_local_and_remote_status_reports_render_one_document_the_same_way`] — `afkd
+//!     status` prints one report over two transports: the local snapshot file, and the same
+//!     document served off another daemon's wire (ADR-0079 §2b). Both end at
+//!     [`render_status`](crate::render_status), so the *only* difference the endpoint may
+//!     make is the header's `afkd@<endpoint>:` prefix — every service line must be
+//!     byte-identical over one shared document. Byte-identity is provable here and only
+//!     here: two *live* reports move (`fires`, `run …` and `last … ago` all advance between
+//!     two invocations), so the e2e asserts the remote report's columns by name instead.
+//!
 //! The fixture ([`parity_events`]) is deliberately realistic/adversarial (multi-line and
 //! unicode/long labels, an empty and a rich detail, a guard/zero-output node, an open and a
 //! closed-with-cost node) — the inputs that actually break things. It lives in `app` because
@@ -1954,5 +1963,78 @@ fn codex_and_claude_resolve_a_session_key_identically() {
             .iter()
             .any(|(raw, thread)| afkd_codex::session::resolve_key(raw, *thread).is_none()),
         "the fixture covers the threadless cold-start fallback",
+    );
+}
+
+/// One status document as a *live* daemon serves it — the fixture criterion 15 renders twice.
+/// Deliberately adversarial where the report actually formats: two `::`-qualified names, one
+/// service mid-fire with a non-ASCII breadcrumb and a live `fire_started_ms` (the `run` column's
+/// moving half) beside one settled with a completed fire and a `last_fire` age, non-zero
+/// tokens/cost on both (so the header's usage clause and the per-service `$` column are on the
+/// line at all), and a failure count that is not zero.
+fn status_document(now_ms: u64) -> String {
+    let started = now_ms - (2 * 3600 + 14 * 60) * 1000;
+    let last_ok = now_ms - 8_000;
+    let fire_started = now_ms - 41 * 60 * 1000 - 3_000;
+    format!(
+        r#"{{"pid":8123,"config_path":"/h/.config/afkd/afkd.conf","started_ms":{started},
+          "updated_ms":{now_ms},"exited_ms":null,"exit_reason":null,"services":[
+          {{"name":"lunchbox::develop","state":"busy","fires":12,"failures":0,"errors":0,
+            "breadcrumb":"claim card · München","last_error":null,"last_fire":null,
+            "tokens":184320,"turns":9,"cost":3.10,"busy_ms":0,"fire_started_ms":{fire_started}}},
+          {{"name":"noodles::discuss","state":"idle","fires":3,"failures":1,"errors":0,
+            "breadcrumb":null,"last_error":"run_cmd `sh -c \"boom\"` failed","last_fire":
+              {{"at_ms":{last_ok},"outcome":"ok","duration_ms":372000}},
+            "tokens":4096,"turns":2,"cost":0.92,"busy_ms":372000,"fire_started_ms":null}}]}}"#
+    )
+}
+
+#[test]
+fn the_local_and_remote_status_reports_render_one_document_the_same_way() {
+    // Criterion 15: `afkd status` reads one document over two transports — off the local
+    // snapshot file, or off the wire from the daemon an `@host` target names — and prints one
+    // report either way. So the endpoint may buy exactly one thing, the header's `afkd@…:`
+    // prefix; every service line must come out byte-identical.
+    const NOW: u64 = 1_756_908_000_000;
+    const ENDPOINT: &str = "orion:8788";
+    let document = status_document(NOW);
+
+    let local = crate::render_status(Some(&document), Some(8123), NOW, None);
+    let remote = crate::render_status(Some(&document), Some(8123), NOW, Some(ENDPOINT));
+
+    assert_eq!(
+        local.running, remote.running,
+        "the liveness verdict is the document's, not the transport's"
+    );
+    assert_eq!(
+        local.lines[1..],
+        remote.lines[1..],
+        "the two transports formatted the service lines differently"
+    );
+    assert_eq!(
+        remote.lines[0],
+        local.lines[0].replacen("afkd:", &format!("afkd@{ENDPOINT}:"), 1),
+        "the headers differ by more than the endpoint insertion"
+    );
+    // Not vacuous: the fixture really puts every moving column on the lines being compared —
+    // the live `run` tail, the `$` cost column, the unicode breadcrumb, a non-zero `fail`, and
+    // an age that is `now`-relative.
+    let busy = &local.lines[1];
+    assert!(
+        busy.contains("fires 12")
+            && busy.contains("run 41m03s")
+            && busy.contains("$3.10")
+            && busy.contains("[claim card · München]"),
+        "the busy line lost a column: {busy:?}"
+    );
+    let idle = &local.lines[2];
+    assert!(
+        idle.contains("fail 1") && idle.contains("$0.92") && idle.contains("last ok 8s ago"),
+        "the idle line lost a column: {idle:?}"
+    );
+    assert!(
+        local.lines[0].contains("up 2h14m") && local.lines[0].contains("188416 tok · $4.02"),
+        "the header lost its uptime or usage clause: {:?}",
+        local.lines[0]
     );
 }

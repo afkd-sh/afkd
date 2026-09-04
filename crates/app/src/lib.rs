@@ -129,6 +129,11 @@ pub use top::{run_top, trace_to_engine};
 mod control;
 pub use control::{run_control, ControlVerb};
 
+/// The `afkd status` read (ADR-0079 §2b): the local snapshot file, or the status document
+/// the daemon an `@host[:port]` target names serves over that same control wire.
+mod statusclient;
+pub use statusclient::{query_status, StatusAnswer};
+
 mod tracefile;
 pub use tracefile::{render_run_tree, TraceReadError, TRACE_RENDER_WIDTH};
 

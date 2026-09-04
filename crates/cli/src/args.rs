@@ -22,10 +22,10 @@
 //! `@host[:port]` is the **target**, the daemon to aim at (ADR-0079). It is decided
 //! before the first-bare-value rule runs, so it is position-free (`afkd @orion top` and
 //! `afkd top @orion` are the same invocation) and never consumes the `PATH` slot. The
-//! daemon-facing commands may name a daemon — `top` and the five control verbs
-//! (ADR-0079 §2a); anywhere else the selector is unrecognized input, refused by the token
-//! as typed. The sigil is reserved like a command word, so a config file literally named
-//! `@thing` is spelled `./@thing`, exactly as `./validate` is.
+//! daemon-facing commands may name a daemon — `top`, `status` and the five control verbs
+//! (ADR-0079 §2a/§2b); anywhere else the selector is unrecognized input, refused by the
+//! token as typed. The sigil is reserved like a command word, so a config file literally
+//! named `@thing` is spelled `./@thing`, exactly as `./validate` is.
 
 use afkd_app::ControlVerb;
 use anyhow::Result;
@@ -66,10 +66,15 @@ pub(crate) enum Route {
     /// the same optional positional `PATH` as `validate`. `None` ⇒ the default
     /// `afkd.conf`; `Some(path)` ⇒ the config at `path`.
     Doctor(Option<String>),
-    /// Query a running daemon's status (ADR-0059): read the per-home status snapshot
-    /// and the run-lock, and report liveness + per-service state. Takes no positional
-    /// (the snapshot is per-home, not per-config).
-    Status,
+    /// Query a daemon's status (ADR-0059, ADR-0079 §2b): the local per-home snapshot plus
+    /// the run-lock, or — when the invocation names a daemon — the status document that
+    /// daemon serves over its control wire. Takes no positional (the snapshot is per-home,
+    /// not per-config); the daemon to ask is the invocation's `@host[:port]` target.
+    Status {
+        /// The `@host[:port]` target with its sigil stripped; `None` ⇒ the local snapshot
+        /// (or the client `top { endpoint }` default).
+        target: Option<String>,
+    },
     /// Attach the live dashboard to a running daemon (ADR-0060 §1/§7): the `afkd top`
     /// client. Takes **no** positional — the daemon to attach to is named by the
     /// invocation's `@host[:port]` target (ADR-0079), whose port defaults to 8788;
@@ -302,13 +307,17 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
             unrecognized.push("--managed".to_string());
         }
     }
-    // A target names a daemon, so only the daemon-facing commands may consume it: `top` and
-    // the five control verbs (ADR-0079 §2a). Anywhere else — including the implicit run —
-    // the selector is unrecognized input, refused by the token as typed, sigil included.
+    // A target names a daemon, so only the daemon-facing commands may consume it: `top`,
+    // `status` and the five control verbs (ADR-0079 §2a/§2b). Anywhere else — including the
+    // implicit run — the selector is unrecognized input, refused by the token as typed,
+    // sigil included.
     // Placed before the refusal check below, so `afkd @orion` and `afkd @orion --help`
     // refuse rather than running or printing help: that precedence is the existing one,
     // inherited, not re-implemented.
-    if !matches!(command, Some(Command::Top | Command::Control(_))) {
+    if !matches!(
+        command,
+        Some(Command::Top | Command::Status | Command::Control(_))
+    ) {
         if let Some(token) = target_token {
             unrecognized.push(token);
         }
@@ -359,8 +368,9 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
         Some(Command::Validate) => Ok(Route::Validate(positional)),
         // `doctor` mirrors `validate`'s optional-PATH handling exactly.
         Some(Command::Doctor) => Ok(Route::Doctor(positional)),
-        // `status` carries no positional (surplus already refused above).
-        Some(Command::Status) => Ok(Route::Status),
+        // `status` carries the invocation's `@host[:port]` target (ADR-0079 §2b) — `None`
+        // for the local snapshot — and no positional (surplus already refused above).
+        Some(Command::Status) => Ok(Route::Status { target }),
         // `top` carries the invocation's `@host[:port]` target (ADR-0079) — sigil already
         // stripped — or `None` for the local UDS / configured default. It takes no
         // positional; one was refused above with the selector hint.
@@ -575,8 +585,40 @@ mod tests {
 
     #[test]
     fn status_word_routes_to_status() {
-        // ADR-0059: `status` queries a running daemon; it takes no positional.
-        assert_eq!(route(&["status"]), Route::Status);
+        // ADR-0059: `status` queries a running daemon; it takes no positional, and with no
+        // target it reads the local snapshot.
+        assert_eq!(route(&["status"]), Route::Status { target: None });
+    }
+
+    #[test]
+    fn status_carries_the_target_in_either_position() {
+        // ADR-0079 §2b: `status` joins the daemon-facing set, so the selector belongs to the
+        // invocation here too — the two orders are the SAME invocation, asserted as a parity
+        // check between the parses rather than two hand-written expectations. The fixtures
+        // are the shapes that break an address parser.
+        for host in ["orion", "orion:9000", "[::1]:9000", "münchen.example"] {
+            let token = format!("@{host}");
+            let before = route(&[&token, "status"]);
+            let after = route(&["status", &token]);
+            assert_eq!(before, after, "the two orders differ for `{token}`");
+            assert_eq!(
+                before,
+                Route::Status {
+                    target: Some(host.into())
+                },
+                "`{token}` did not carry `{host}`"
+            );
+        }
+    }
+
+    #[test]
+    fn a_targeted_status_still_takes_no_positional() {
+        // The target is not a positional: naming a daemon does not open the PATH slot the
+        // snapshot never had. `afkd @orion status x.conf` is still a surplus refusal.
+        assert_eq!(
+            route(&["@orion", "status", "x.conf"]),
+            Route::unrecognized(vec!["x.conf".into()])
+        );
     }
 
     #[test]
@@ -684,14 +726,13 @@ mod tests {
 
     #[test]
     fn a_target_on_a_command_that_takes_none_is_unrecognized() {
-        // `top` is the only command with a daemon to name. Everywhere else — the implicit
-        // run included — the selector is unrecognized input, refused by the `@…` token
-        // itself, sigil included.
+        // `top`, `status` and the five control verbs are the commands with a daemon to name.
+        // Everywhere else — the implicit run included — the selector is unrecognized input,
+        // refused by the `@…` token itself, sigil included.
         for command in [
             &[][..],
             &["validate"],
             &["doctor"],
-            &["status"],
             &["unpack-skills"],
             &["trace"],
         ] {

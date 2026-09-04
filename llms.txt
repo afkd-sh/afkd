@@ -39,7 +39,7 @@ afkd [PATH] --managed  the same run, declared to be under a process manager
 afkd [@host[:port]] top   attach the dashboard, locally or to the daemon the @target names; a local attach seeds each service's tree/peek/log from its latest persisted run
 afkd validate [PATH]   parse + type-check the config offline, then exit
 afkd doctor [PATH]     validate, then probe whether this host can run it
-afkd status            report whether a daemon is up for this state dir, per-service
+afkd [@host[:port]] status   report whether a daemon is up and what each service is doing — this state dir's daemon, or the one the @target names
 afkd unpack-skills     write every bundled skill into ~/.config/afkd/skills
 afkd trace <svc>/<run> render a completed run's tree offline from its trace.jsonl
 afkd [@host] start|stop|restart|fire|force SERVICE   send one operator verb to a daemon and report what it did
@@ -70,6 +70,12 @@ has, or when a start's `init` faulted (its text is the line). A start reports th
 armed only once that `init` has **succeeded**; work still in flight after 30s is reported
 as such, at exit 0. `reload` is deliberately not a verb: its wire outcome carries no
 machine-readable status, so `SIGHUP` stays the scripted reload.
+
+`afkd status` takes the same target (ADR-0079 §2b): with one, the daemon serves its own
+status document over that wire and the client prints the identical report, with the
+endpoint on the header line. Every relative age in it is computed on the answering
+daemon's clock, so a skewed client still reads them right; exit 0 when the daemon
+answered, 1 when it could not be reached.
 
 `--managed` (ADR-0058) is the other run-only flag: it declares that this daemon was
 launched by a process manager — the shipped systemd unit sets it in `ExecStart` — so

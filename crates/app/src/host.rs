@@ -428,6 +428,14 @@ struct Inner {
     /// recorded here. `None` on the non-daemon paths (unit tests, `validate`/`doctor`),
     /// so those never touch a log. Cloned out under the lock, emitted outside it.
     daemon_log: Option<Arc<DaemonLog>>,
+    /// The daemon's own status handle (ADR-0059), the document a
+    /// [`Command::Status`] query is answered from (ADR-0079 §2b). Set by `run_headless`
+    /// through [`SocketHost::set_status`] the moment the handle is minted; `None` until
+    /// then, and for good on a daemon whose home path did not resolve (and on every
+    /// non-daemon path), which answers the query `Meta::Error` instead. Cloned out under
+    /// the lock and **serialized outside it**, like every other I/O this registry hands
+    /// out.
+    status: Option<Arc<crate::status::StatusHandle>>,
 }
 
 /// The registry behind an `Arc<Mutex<…>>`, shared by the [`SocketHost`], its accept
@@ -580,6 +588,7 @@ impl SocketHost {
             quitting_since: None,
             runs_base,
             daemon_log,
+            status: None,
         }));
         let stop = Arc::new(AtomicBool::new(false));
         let mut handles = Vec::new();
@@ -911,6 +920,14 @@ impl SocketHost {
     /// pass-through (see [`tap_log_broadcast`]).
     pub(crate) fn install_log_broadcast(&self) {
         let _ = LOG_BROADCAST.set(Arc::clone(&self.shared));
+    }
+
+    /// Hand the registry the daemon's status handle (ADR-0079 §2b), so a
+    /// [`Command::Status`] query is answered from the *live* model rather than from the
+    /// file it happens to have flushed. Called once by `run_headless` where the handle is
+    /// minted; a host that is never given one answers the query with a `Meta::Error`.
+    pub(crate) fn set_status(&self, status: Arc<crate::status::StatusHandle>) {
+        lock(&self.shared).status = Some(status);
     }
 
     /// The seed registry's service names, in registry order — what a **late** attach
@@ -1979,11 +1996,12 @@ fn handle_connection(
         return; // the writer already went away — abandon this connection
     }
 
-    // A sender back to this client, set when it registers below — used only by the mux's
-    // drain refusal to reply `Meta::Error` on the very connection whose command it drops.
-    // Cloned from the **live** sender: `seed_tx` is dropped the moment the seed is written,
-    // long before any command can be refused.
-    let refuse_tx: SyncSender<Arc<str>>;
+    // A sender back to this client, set when it registers below — used by the mux for the
+    // two frames addressed to *this* connection alone: the drain refusal that replies
+    // `Meta::Error` on the very connection whose command it drops, and the `Meta::Status`
+    // answer to a status query (ADR-0079 §2b). Cloned from the **live** sender: `seed_tx` is
+    // dropped the moment the seed is written, long before either can be sent.
+    let reply_tx: SyncSender<Arc<str>>;
     // Every seeded service's name **and** its busy state, cloned out of the snapshot walk under
     // the one lock so the served backfill below never retakes it (nor re-walks `inner.services`),
     // and the runs base it reads them from. The busy bit rides along so the served **log** tail
@@ -2073,9 +2091,10 @@ fn handle_connection(
         runs_base = inner.runs_base.clone();
         let id = inner.next_id;
         inner.next_id += 1;
-        // Keep a sender to this client for the mux's drain refusal (below) — `tx` itself
-        // moves into the registry here, but a refused command must reach this same client.
-        refuse_tx = tx.clone();
+        // Keep a sender to this client for the mux's own replies (below) — `tx` itself
+        // moves into the registry here, but a refusal or an answer must reach this same
+        // client and no other.
+        reply_tx = tx.clone();
         inner.clients.push(Client { id, tx });
         id
     };
@@ -2141,6 +2160,16 @@ fn handle_connection(
                         // An unrecognised command was never acted on — ignore it (§3 skew),
                         // draining or not.
                         Command::Unknown => {}
+                        // The status query (ADR-0079 §2b), answered on this client's own
+                        // queue and nobody else's. Placed **before** the drain guard on
+                        // purpose: that guard exists so a *mutating* command is not forwarded
+                        // into a loop that would silently drop it, and a read-only query has
+                        // nothing to drop — "what is it doing?" is exactly the question asked
+                        // of a daemon that is winding down, and the report's own `state`
+                        // column shows the drain.
+                        Command::Status => {
+                            let _ = reply_tx.try_send(status_answer(&shared));
+                        }
                         // While draining, refuse every operator command *and* `reload`
                         // rather than forward it into a loop that would silently drop it (or
                         // kick off a reconcile against a draining supervisor). Reply
@@ -2155,7 +2184,7 @@ fn handle_connection(
                                 }))
                             )
                             .into();
-                            let _ = refuse_tx.try_send(refusal);
+                            let _ = reply_tx.try_send(refusal);
                         }
                         Command::Reload => reload(),
                         other => {
@@ -2171,7 +2200,7 @@ fn handle_connection(
                                         service,
                                         &control,
                                         &conn_stop,
-                                        refuse_tx.clone(),
+                                        reply_tx.clone(),
                                     ),
                                     // The engine-internal verbs have no client: fire and forget.
                                     None => control.send(control_command),
@@ -2326,10 +2355,52 @@ fn challenge(stream: &mut ServerStream) {
     let _ = stream.flush();
 }
 
+/// The pre-framed answer to one [`Command::Status`] query (ADR-0079 §2b): the daemon's own
+/// status document, served compact, stamped with the daemon's wall clock so every relative
+/// age in the report is computed in *this* machine's clock domain.
+///
+/// Two refusals, both `Meta::Error` so the asking client prints a reason rather than timing
+/// out on silence: a daemon holding no status handle (its home path did not resolve —
+/// `headless.rs`'s best-effort mint — or a non-daemon host), and a document too large for the
+/// codec's [`MAX_LINE`] frame cap. The second bites only past ~150 services, and naming the
+/// size is strictly better than writing a line the client cannot decode.
+///
+/// The handle is cloned out under the registry lock and serialized **outside** it, the
+/// discipline this module's docs state for every I/O the registry hands out.
+fn status_answer(shared: &Shared) -> Arc<str> {
+    let framed = |meta| format!("{}\n", proto::to_line(&Frame::Meta(meta)));
+    let Some(handle) = lock(shared).status.clone() else {
+        return framed(Meta::Error {
+            message: "this daemon has no status snapshot".to_string(),
+        })
+        .into();
+    };
+    let json = handle.compact_json();
+    let document = json.len();
+    // Measured on the **framed** line, escaping and all — that is what the client's capped
+    // `read_line` has to swallow — while the message names the document's own size, which is
+    // the number an operator can act on (fewer services, or a `top` on this daemon instead).
+    let line = framed(Meta::Status {
+        json,
+        now_ms: crate::status::now_ms(),
+    });
+    if line.len() > MAX_LINE {
+        return framed(Meta::Error {
+            message: format!(
+                "the status document is {document} bytes, over the wire's {MAX_LINE}-byte frame limit"
+            ),
+        })
+        .into();
+    }
+    line.into()
+}
+
 /// A stable, human-readable label for a control [`Command`], for the daemon log (ADR-0065).
 /// `Unknown` returns `None` — an unrecognised tag is ignored by the mux, so nothing was
-/// acted on to record. `reload` is labelled here too (it is logged as a control command
-/// even though it routes to the reload path, not a `ServiceControl`).
+/// acted on to record — and so does `status`: it is a read-only query, not a control, and the
+/// attach that carried it is already on the transcript. `reload` is labelled here too (it is
+/// logged as a control command even though it routes to the reload path, not a
+/// `ServiceControl`).
 fn command_label(command: &Command) -> Option<String> {
     Some(match command {
         Command::Start { service } => format!("start {service}"),
@@ -2338,7 +2409,7 @@ fn command_label(command: &Command) -> Option<String> {
         Command::Fire { service } => format!("fire {service}"),
         Command::Force { service } => format!("force {service}"),
         Command::Reload => "reload".to_string(),
-        Command::Unknown => return None,
+        Command::Status | Command::Unknown => return None,
     })
 }
 
@@ -2355,9 +2426,10 @@ fn to_service_control(command: Command) -> Option<ServiceControl> {
         Command::Restart { service } => Some(ServiceControl::Restart { name: service }),
         Command::Fire { service } => Some(ServiceControl::Fire { name: service }),
         Command::Force { service } => Some(ServiceControl::Force(service)),
-        // Reload is intercepted by the mux before this maps (it is not a
-        // `ServiceControl`, §2); the arm keeps the match total.
-        Command::Reload => None,
+        // Reload and the status query are both intercepted by the mux before this maps
+        // (neither is a `ServiceControl`: §2, and ADR-0079 §2b); the arms keep the match
+        // total.
+        Command::Reload | Command::Status => None,
         Command::Unknown => None,
     }
 }
@@ -6146,6 +6218,144 @@ mod tests {
     }
 
     #[test]
+    fn a_status_query_is_answered_from_the_daemons_own_document() {
+        // ADR-0079 §2b, two-sided over a real socket: a client attaches, asks
+        // `Command::Status`, and gets the daemon's *live* status document back on its own
+        // connection — parseable, carrying the services the handle folded, stamped with the
+        // daemon's clock. The handle is fed a realistic fold first (a qualified name, a
+        // completed fire with usage, a unicode breadcrumb mid-fire) so the answer is a real
+        // document rather than an empty seed.
+        let home = tempfile::tempdir().unwrap();
+        let status = Arc::new(crate::status::StatusHandle::new(
+            home.path().join("status.json"),
+            Path::new("/h/.config/afkd/afkd.conf"),
+            &[
+                "lunchbox::develop".to_string(),
+                "noodles::discuss".to_string(),
+            ],
+        ));
+        status.fire_started("noodles::discuss");
+        status.fire_ok("noodles::discuss", 1_200);
+        status.agent_finished("noodles::discuss", Some(3), Some(184_320), Some(4.02));
+        status.fire_started("lunchbox::develop");
+        status.step_entered("lunchbox::develop", "claim card · München");
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sock");
+        let (sender, rx) = control_channel();
+        let host =
+            SocketHost::start(&path, sender, Arc::new(|| {}), &[], None, None, None).unwrap();
+        host.set_status(Arc::clone(&status));
+
+        let before = crate::status::now_ms();
+        let mut client = TestClient::connect(&path);
+        client.attach();
+        client.send(&Frame::Command(Command::Status));
+
+        let Frame::Meta(Meta::Status { json, now_ms }) = client.read::<Frame>() else {
+            panic!("the query is answered with the status document");
+        };
+        let value: serde_json::Value = serde_json::from_str(&json).expect("a parseable document");
+        assert_eq!(value["pid"], std::process::id());
+        let names: Vec<&str> = value["services"]
+            .as_array()
+            .expect("services")
+            .iter()
+            .map(|s| s["name"].as_str().unwrap_or(""))
+            .collect();
+        assert_eq!(names, vec!["noodles::discuss", "lunchbox::develop"]);
+        assert!(
+            json.contains("claim card · München"),
+            "the live fold crossed the wire: {json}"
+        );
+        assert!(!json.contains("\n"), "the wire spelling is compact: {json}");
+        assert!(
+            (before..=crate::status::now_ms()).contains(&now_ms),
+            "the daemon's own clock rides with the document: {now_ms}"
+        );
+        // A read-only query is not a control: nothing was muxed into the supervisor.
+        assert!(
+            rx.recv_timeout(Duration::from_millis(300)).is_err(),
+            "a status query must not mux into a ServiceControl"
+        );
+        assert_eq!(
+            command_label(&Command::Status),
+            None,
+            "a read-only query stays out of the control audit"
+        );
+        drop(host);
+    }
+
+    #[test]
+    fn a_daemon_with_no_status_handle_refuses_the_query() {
+        // The twin: a host nobody handed a handle to (a home path that did not resolve, or
+        // any non-daemon host) answers `Meta::Error` — so the client prints a reason and
+        // exits, rather than waiting out its whole answer deadline on silence.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sock");
+        let (sender, _rx) = control_channel();
+        let host =
+            SocketHost::start(&path, sender, Arc::new(|| {}), &[], None, None, None).unwrap();
+        let mut client = TestClient::connect(&path);
+        client.attach();
+
+        client.send(&Frame::Command(Command::Status));
+        assert_eq!(
+            client.read::<Frame>(),
+            Frame::Meta(Meta::Error {
+                message: "this daemon has no status snapshot".into(),
+            })
+        );
+        drop(host);
+    }
+
+    #[test]
+    fn a_draining_daemon_still_answers_the_status_query() {
+        // D1: the drain guard refuses every *mutating* command, because forwarding one into
+        // a draining loop would silently drop it. A read-only query has nothing to drop —
+        // and "what is it doing?" is exactly the question asked of a daemon that is winding
+        // down — so it is answered, with the drain visible in the document's own states.
+        let home = tempfile::tempdir().unwrap();
+        let status = Arc::new(crate::status::StatusHandle::new(
+            home.path().join("status.json"),
+            Path::new("/h/.config/afkd/afkd.conf"),
+            &["lunchbox::develop".to_string()],
+        ));
+        status.stopping("lunchbox::develop");
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sock");
+        let (sender, _rx) = control_channel();
+        let host =
+            SocketHost::start(&path, sender, Arc::new(|| {}), &[], None, None, None).unwrap();
+        host.set_status(status);
+        let observer = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
+        let mut client = TestClient::connect(&path);
+        client.attach();
+
+        observer.draining();
+        assert_eq!(client.read::<Frame>(), Frame::Meta(Meta::Quitting));
+
+        client.send(&Frame::Command(Command::Status));
+        let Frame::Meta(Meta::Status { json, .. }) = client.read::<Frame>() else {
+            panic!("a draining daemon still answers the query");
+        };
+        assert!(
+            json.contains(r#""state":"stopping""#),
+            "the report shows the drain: {json}"
+        );
+        // …while a mutating command on the same connection is still refused.
+        client.send(&Frame::Command(Command::Reload));
+        assert_eq!(
+            client.read::<Frame>(),
+            Frame::Meta(Meta::Error {
+                message: "The daemon is shutting down".into(),
+            })
+        );
+        drop(host);
+    }
+
+    #[test]
     fn client_attach_control_and_detach_are_logged() {
         // ADR-0065: a client's attach (with its auth), each control command it sends (named
         // with the client id), and its detach are recorded in the daemon log. Drive the real
@@ -6609,6 +6819,7 @@ mod tests {
             quitting_since: None,
             runs_base: None,
             daemon_log: None,
+            status: None,
         }));
 
         // A log frame to the full client is dropped; the client stays registered, and
@@ -6663,6 +6874,7 @@ mod tests {
             quitting_since: None,
             runs_base: None,
             daemon_log: None,
+            status: None,
         }));
 
         let reporter = BroadcastReporter {
@@ -6815,6 +7027,7 @@ mod tests {
             quitting_since: None,
             runs_base: None,
             daemon_log: None,
+            status: None,
         }));
 
         // A trace frame to the full client is dropped; the client stays registered.

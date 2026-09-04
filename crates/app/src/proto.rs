@@ -429,6 +429,15 @@ pub enum Command {
     /// config on the wire; the host routes it into the daemon's config-reload path,
     /// which mints every recipe from the config it re-reads itself.
     Reload,
+    /// Ask the daemon for its **own status document** — the read a scripted `afkd @host
+    /// status` performs (ADR-0079 §2b). A read-only query, **not** a `ServiceControl` and
+    /// not an operator verb: it mutates nothing, is answered on the asking client's own
+    /// queue as [`Meta::Status`], and is deliberately kept out of the daemon's control
+    /// audit (the attach that carries it is already recorded, ADR-0065). Additive unit
+    /// variant, so an older daemon decodes it to [`Unknown`](Command::Unknown) and ignores
+    /// it (§3 skew) — **no [`PROTO_VERSION`] bump**, and the asking client times out
+    /// honestly.
+    Status,
     /// An unrecognised command tag — ignored by the receiver (§3).
     #[serde(other)]
     Unknown,
@@ -439,8 +448,9 @@ pub enum Command {
 /// client renders a full dashboard immediately, the [`Quitting`](Meta::Quitting)
 /// drain announcement, an out-of-band [`Error`](Meta::Error), and the
 /// [`Reloaded`](Meta::Reloaded) outcome the daemon broadcasts after a `reload` so
-/// `Ctrl+R` lands in the client footer — plus the one frame addressed to a **single**
-/// client, [`ControlNoOp`](Meta::ControlNoOp), the outcome of a command it issued.
+/// `Ctrl+R` lands in the client footer — plus the two frames addressed to a **single**
+/// client: [`ControlNoOp`](Meta::ControlNoOp), the outcome of a command it issued, and
+/// [`Status`](Meta::Status), the status document it asked for.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "meta", rename_all = "snake_case")]
 pub enum Meta {
@@ -551,6 +561,25 @@ pub enum Meta {
         /// copies spliced in after their base), which the consumers normalize against.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         order: Vec<String>,
+    },
+    /// The daemon's own **status document**, the answer to a [`Command::Status`] query
+    /// (ADR-0079 §2b). Sent only to the client that asked — nobody else has a question
+    /// outstanding — and never broadcast. Additive variant, so an older client decodes it to
+    /// [`Unknown`](Meta::Unknown) and ignores it (§3 skew) — no [`PROTO_VERSION`] bump.
+    Status {
+        /// The status document, the same shape `status.json` holds, served **compact**
+        /// (the pretty spelling is the on-disk one, for an operator's `cat`). Carried as an
+        /// opaque string rather than a typed mirror: it has one producer
+        /// (`StatusModel::to_value`) and one consumer (`render_status`, which already reads
+        /// it untyped off disk), so a wire struct would be a third spelling to keep in step.
+        json: String,
+        /// The **daemon's** wall clock (epoch ms) at send time. The document is entirely
+        /// absolute epoch stamps and the client must never subtract its own clock from
+        /// another host's, so this rides along and is passed straight through as
+        /// `render_status`'s `now` — every relative age ("up 2h14m", "last ok 8s ago") is
+        /// then computed inside the daemon's own clock domain. The same skew-free posture
+        /// [`Snapshot`](Meta::Snapshot)'s `uptime_ms` and [`ServiceState::next_ms`] take.
+        now_ms: u64,
     },
     /// An out-of-band error message the server sends to a client.
     Error {
@@ -1498,11 +1527,65 @@ mod tests {
                 service: "a".into(),
             },
             Command::Reload,
+            Command::Status,
         ] {
             let frame = Frame::Command(cmd.clone());
             let back: Frame = from_line(&to_line(&frame)).unwrap();
             assert_eq!(frame, back);
         }
+    }
+
+    #[test]
+    fn command_status_wire_tag_and_round_trips() {
+        // The status query is a bare unit variant tagged `status` and carries nothing —
+        // it names no service, because it asks about the whole daemon. Additive, so an
+        // older daemon decodes it to `Command::Unknown` (the mechanism
+        // `unknown_command_tag_decodes_to_the_catch_all` pins) and the asking client times
+        // out honestly; `PROTO_VERSION` does **not** move.
+        let query = Frame::Command(Command::Status);
+        let line = to_line(&query);
+        assert_eq!(line, r#"{"type":"command","command":"status"}"#);
+        assert_eq!(from_line::<Frame>(&line).unwrap(), query);
+        assert_eq!(
+            PROTO_VERSION, 1,
+            "the status query is additive — no version bump"
+        );
+    }
+
+    #[test]
+    fn meta_status_wire_tag_and_round_trips() {
+        // The answer: the daemon's own status document plus the daemon's clock. Additive,
+        // so an older client decodes it to `Meta::Unknown` and ignores it (the mechanism
+        // `unknown_meta_tag_decodes_to_the_catch_all` pins) — no PROTO_VERSION bump. Driven
+        // over a **realistic** document — `::`-qualified names, a unicode breadcrumb, an
+        // embedded quote and a backslash in a last-error — because the payload is JSON
+        // *inside* JSON and a `foo`/`bar` fixture would miss the escaping entirely.
+        let document = r#"{"pid":8123,"config_path":"/h/.config/afkd/afkd.conf","started_ms":1756900000000,"updated_ms":1756908000000,"exited_ms":null,"exit_reason":null,"services":[{"name":"lunchbox::develop","state":"busy","fires":12,"failures":0,"errors":0,"breadcrumb":"claim card · München","last_error":null,"last_fire":null,"tokens":184320,"turns":9,"cost":4.02,"busy_ms":2463000,"fire_started_ms":1756907000000},{"name":"noodles::discuss","state":"idle","fires":3,"failures":1,"errors":0,"breadcrumb":null,"last_error":"run_cmd `sh -c \"echo \\\"boom\\\"\"` failed","last_fire":{"at_ms":1756907992000,"outcome":"ok","duration_ms":372000},"tokens":0,"turns":0,"cost":0.92,"busy_ms":372000,"fire_started_ms":null}]}"#;
+        let answer = Frame::Meta(Meta::Status {
+            json: document.to_string(),
+            now_ms: 1_756_908_000_000,
+        });
+        let line = to_line(&answer);
+        assert!(
+            line.starts_with(r#"{"type":"meta","meta":"status","json":"#),
+            "the tag and field order: {line}"
+        );
+        assert!(
+            line.ends_with(r#","now_ms":1756908000000}"#),
+            "the daemon's clock rides along: {line}"
+        );
+        // The whole document survives the nesting byte for byte — quotes, backslashes and
+        // the non-ASCII breadcrumb alike.
+        let back = from_line::<Frame>(&line).unwrap();
+        assert_eq!(back, answer);
+        let Frame::Meta(Meta::Status { json, .. }) = back else {
+            panic!("the frame decodes as the status answer");
+        };
+        assert_eq!(json, document);
+        assert!(
+            serde_json::from_str::<serde_json::Value>(&json).is_ok(),
+            "the payload is still parseable JSON after the round trip"
+        );
     }
 
     #[test]

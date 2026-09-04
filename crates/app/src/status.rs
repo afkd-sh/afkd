@@ -126,8 +126,11 @@ impl StatusModel {
         self.services.entry(name.to_string()).or_default()
     }
 
-    /// Serialize to the on-disk JSON document.
-    fn to_json(&self) -> String {
+    /// The status document as a value — the one place its shape is spelled. Both
+    /// spellings below render *this*: [`to_json`](Self::to_json) for the file and
+    /// [`to_compact_json`](Self::to_compact_json) for the wire, so the two transports
+    /// cannot describe a daemon differently.
+    fn to_value(&self) -> serde_json::Value {
         let services: Vec<serde_json::Value> = self
             .services
             .iter()
@@ -156,7 +159,7 @@ impl StatusModel {
                 })
             })
             .collect();
-        let value = serde_json::json!({
+        serde_json::json!({
             "pid": self.pid,
             "config_path": self.config_path,
             "started_ms": self.started_ms,
@@ -164,7 +167,12 @@ impl StatusModel {
             "exited_ms": self.exited_ms,
             "exit_reason": self.exit_reason,
             "services": services,
-        });
+        })
+    }
+
+    /// Serialize to the **on-disk** JSON document.
+    fn to_json(&self) -> String {
+        let value = self.to_value();
         // Pretty-print: these are operator-`cat`ed diagnostic files. Fall back to
         // compact on the can't-happen serialize error rather than panic — `flush`
         // is best-effort. Trailing newline is the "text file ends in \n" nicety;
@@ -172,6 +180,14 @@ impl StatusModel {
         let mut s = serde_json::to_string_pretty(&value).unwrap_or_else(|_| value.to_string());
         s.push('\n');
         s
+    }
+
+    /// Serialize to the **wire** JSON document (ADR-0079 §2b): the same value, compact and
+    /// with no trailing newline. Nothing reads it as a text file — it rides inside one
+    /// `Meta::Status` frame, which the codec caps at `MAX_LINE` — so the disk form's
+    /// indentation would be paid for on every service and bought nothing.
+    fn to_compact_json(&self) -> String {
+        self.to_value().to_string()
     }
 }
 
@@ -216,6 +232,15 @@ impl StatusHandle {
             model.to_json()
         };
         crate::atomic::write_atomic_json(&self.path, json.as_bytes());
+    }
+
+    /// The current model as the **wire** status document (ADR-0079 §2b) — what the host
+    /// answers a [`Command::Status`](crate::proto::Command::Status) query with. Takes the
+    /// model lock, renders, releases: the caller frames and sends outside every lock it
+    /// holds, exactly as the host's other fan-out seams do.
+    pub(crate) fn compact_json(&self) -> String {
+        let model = self.model.lock().unwrap_or_else(|p| p.into_inner());
+        model.to_compact_json()
     }
 
     // --- the folds, one per meaningful Reporter event -----------------------
@@ -419,34 +444,42 @@ pub struct StatusReport {
 /// is missing) and the live pid (`Some` iff a daemon holds the run-lock). `now_ms` is
 /// injected so the relative ages are testable. Never fails: a missing/garbled file
 /// still yields a truthful "not running / no snapshot" report.
+///
+/// `endpoint` names the daemon that answered when the document came off the **wire** —
+/// a remote `afkd @orion status` (ADR-0079 §2b) — and prefixes the header line
+/// `afkd@orion:8788: …` so nothing is silent about which daemon reported. `None` is the
+/// local read, whose header stays the bare `afkd: …`. Only the header takes it: the
+/// service lines are one document rendered one way on both transports.
 pub fn render_status(
     snapshot: Option<&str>,
     running_pid: Option<u32>,
     now_ms: u64,
+    endpoint: Option<&str>,
 ) -> StatusReport {
     let running = running_pid.is_some();
     let value = snapshot.and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok());
+    let who = endpoint.map_or_else(|| "afkd".to_string(), |e| format!("afkd@{e}"));
 
     let mut lines = Vec::new();
     match (&value, running_pid) {
         (Some(v), Some(pid)) => {
             let up = now_ms.saturating_sub(v["started_ms"].as_u64().unwrap_or(now_ms));
             lines.push(format!(
-                "afkd: running (pid {pid}, up {})",
+                "{who}: running (pid {pid}, up {})",
                 human_duration(up)
             ));
         }
         (Some(v), None) => {
             let ago = now_ms.saturating_sub(v["updated_ms"].as_u64().unwrap_or(now_ms));
             lines.push(format!(
-                "afkd: not running (last seen {} ago)",
+                "{who}: not running (last seen {} ago)",
                 human_duration(ago)
             ));
         }
-        (None, Some(pid)) => {
-            lines.push(format!("afkd: running (pid {pid}); no status snapshot yet"))
-        }
-        (None, None) => lines.push("afkd: not running".to_string()),
+        (None, Some(pid)) => lines.push(format!(
+            "{who}: running (pid {pid}); no status snapshot yet"
+        )),
+        (None, None) => lines.push(format!("{who}: not running")),
     }
 
     if let Some(v) = &value {
@@ -694,7 +727,7 @@ mod tests {
         // `busy` service uses for its step — and no `run` figure at all. Observed with the
         // daemon **running** (`Some(pid)`), which is when a live tail would be added.
         let snapshot = std::fs::read_to_string(&path).unwrap();
-        let report = render_status(Some(&snapshot), Some(7), now_ms() + 600_000);
+        let report = render_status(Some(&snapshot), Some(7), now_ms() + 600_000, None);
         let line = report
             .lines
             .iter()
@@ -754,7 +787,7 @@ mod tests {
         );
         // The rendered line names the state and trails no lane.
         let snapshot = std::fs::read_to_string(&path).unwrap();
-        let report = render_status(Some(&snapshot), Some(7), now_ms() + 600_000);
+        let report = render_status(Some(&snapshot), Some(7), now_ms() + 600_000, None);
         let line = report
             .lines
             .iter()
@@ -843,10 +876,10 @@ mod tests {
               "breadcrumb":null,"last_error":null,"last_fire":null,
               "tokens":0,"turns":0,"cost":0.0,"busy_ms":5000,"fire_started_ms":1000}]}"#;
         // Running: completed 5s + live 10s == 15s.
-        let live = render_status(Some(snapshot), Some(7), 11_000);
+        let live = render_status(Some(snapshot), Some(7), 11_000, None);
         assert!(live.lines[1].contains("run 15s"), "{:?}", live.lines);
         // Stopped: the dead fire's clock is frozen — completed time only.
-        let dead = render_status(Some(snapshot), None, 11_000);
+        let dead = render_status(Some(snapshot), None, 11_000, None);
         assert!(dead.lines[1].contains("run 5s"), "{:?}", dead.lines);
         assert!(!dead.lines[1].contains("run 15s"), "{:?}", dead.lines);
     }
@@ -861,7 +894,7 @@ mod tests {
               {"name":"b","state":"idle","fires":0,"failures":0,"errors":0,
                "breadcrumb":null,"last_error":null,"last_fire":null,
                "tokens":400,"turns":0,"cost":0.55,"busy_ms":0,"fire_started_ms":null}]}"#;
-        let report = render_status(Some(snapshot), Some(7), 1000);
+        let report = render_status(Some(snapshot), Some(7), 1000, None);
         assert!(report.lines[0].contains("500 tok"), "{:?}", report.lines);
         assert!(report.lines[0].contains("$1.75"), "{:?}", report.lines);
         // Never-fired services stay calm: no `run` token on their lines.
@@ -876,7 +909,7 @@ mod tests {
             "services":[{"name":"stlkr2","state":"busy","fires":12,"failures":1,"errors":0,
               "breadcrumb":"run_agent","last_error":null,"last_fire":null,
               "tokens":0,"turns":0,"cost":18.4}]}"#;
-        let report = render_status(Some(snapshot), Some(4123), 1000 + 2 * 3600 * 1000);
+        let report = render_status(Some(snapshot), Some(4123), 1000 + 2 * 3600 * 1000, None);
         assert!(report.running);
         assert!(
             report.lines[0].contains("running (pid 4123, up 2h00m)"),
@@ -893,7 +926,7 @@ mod tests {
     fn render_reports_not_running_when_lock_is_free() {
         let snapshot =
             r#"{"pid":9,"config_path":"c","started_ms":0,"updated_ms":1000,"services":[]}"#;
-        let report = render_status(Some(snapshot), None, 61_000);
+        let report = render_status(Some(snapshot), None, 61_000, None);
         assert!(!report.running);
         assert!(
             report.lines[0].contains("not running"),
@@ -905,8 +938,87 @@ mod tests {
 
     #[test]
     fn render_handles_a_missing_snapshot() {
-        assert!(render_status(None, None, 0).lines[0].contains("not running"));
-        assert!(render_status(None, Some(7), 0).lines[0].contains("no status snapshot"));
+        assert!(render_status(None, None, 0, None).lines[0].contains("not running"));
+        assert!(render_status(None, Some(7), 0, None).lines[0].contains("no status snapshot"));
+    }
+
+    #[test]
+    fn a_remote_header_names_the_endpoint_and_a_local_one_stays_bare() {
+        // ADR-0079 §2b: a report read off another daemon's wire says whose it is, in the
+        // header and nowhere else. Driven over every header arm — a snapshot with a live
+        // pid, a snapshot without one, and both no-snapshot arms — because each formats its
+        // own line and a missed one would silently report as the local daemon.
+        let snapshot =
+            r#"{"pid":8123,"config_path":"c","started_ms":0,"updated_ms":1000,"services":[]}"#;
+        let endpoint = "orion:8788";
+        for (snap, pid) in [
+            (Some(snapshot), Some(8123)),
+            (Some(snapshot), None),
+            (None, Some(8123)),
+            (None, None),
+        ] {
+            let local = render_status(snap, pid, 61_000, None);
+            let remote = render_status(snap, pid, 61_000, Some(endpoint));
+            assert!(
+                local.lines[0].starts_with("afkd: "),
+                "the local header stays bare: {:?}",
+                local.lines[0]
+            );
+            assert!(
+                !local.lines[0].contains('@'),
+                "a local report names no endpoint: {:?}",
+                local.lines[0]
+            );
+            assert_eq!(
+                remote.lines[0],
+                local.lines[0].replacen("afkd:", &format!("afkd@{endpoint}:"), 1),
+                "the two headers differ only by the endpoint insertion"
+            );
+        }
+    }
+
+    #[test]
+    fn the_wire_spelling_is_compact_and_the_disk_one_is_pretty() {
+        // The pair, pinned together: one model, two renderings of the *same* value. The
+        // file is pretty and newline-terminated because an operator `cat`s it
+        // (`fold_tracks_fires_failures_and_state` guards that half independently); the wire
+        // form rides inside one framed JSON line, where an indent would be paid per service
+        // and bought nothing. A future edit that "unifies" them reddens here.
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let handle = StatusHandle::new(
+            dir.path().join("status.json"),
+            Path::new("/h/.config/afkd/afkd.conf"),
+            &[
+                "lunchbox::develop".to_string(),
+                "noodles::discuss".to_string(),
+            ],
+        );
+        // One service mid-fire, carrying a non-ASCII breadcrumb; one settled, carrying a
+        // completed fire and its agent usage. Both halves of the document's shape, and the
+        // escaping a compact rendering has to survive.
+        handle.fire_started("lunchbox::develop");
+        handle.step_entered("lunchbox::develop", "claim card · München");
+        handle.fire_started("noodles::discuss");
+        handle.fire_ok("noodles::discuss", 1_200);
+        handle.agent_finished("noodles::discuss", Some(3), Some(184_320), Some(4.02));
+
+        let disk = std::fs::read_to_string(dir.path().join("status.json")).expect("written");
+        let wire = handle.compact_json();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&wire).expect("wire json"),
+            serde_json::from_str::<serde_json::Value>(&disk).expect("disk json"),
+            "the two spellings must describe the same daemon"
+        );
+        assert!(!wire.ends_with('\n'), "the wire form is one line: {wire:?}");
+        assert!(
+            !wire.contains("\n  \""),
+            "the wire form is compact: {wire:?}"
+        );
+        assert!(disk.ends_with('\n'), "the disk form ends in a newline");
+        assert!(disk.contains("\n  \""), "the disk form is 2-space indented");
+        // The non-ASCII breadcrumb crosses both spellings intact — the wire one is what a
+        // remote report renders from.
+        assert!(wire.contains("München"), "{wire}");
     }
 
     #[test]

@@ -1255,8 +1255,9 @@ where
             Repaint::Now
         }
         // `View` and `Command` are inbound-only (the client pushes them, the daemon never
-        // sends them); a second `Snapshot` and an unknown type are ignored (§3 skew).
-        Frame::Meta(Meta::Snapshot { .. } | Meta::Unknown)
+        // sends them); a second `Snapshot`, the status answer only the one-shot `afkd status`
+        // client ever asks for (ADR-0079 §2b), and an unknown type are ignored (§3 skew).
+        Frame::Meta(Meta::Snapshot { .. } | Meta::Status { .. } | Meta::Unknown)
         | Frame::Command(_)
         | Frame::View(_)
         | Frame::Unknown => Repaint::None,
@@ -1457,8 +1458,8 @@ fn command_for_card(
     }
 }
 
-/// The service a per-service wire [`Command`] names — `Reload`, the one global verb, names
-/// none (nor does an unknown tag).
+/// The service a per-service wire [`Command`] names — `Reload` and `Status`, the two global
+/// ones, name none (nor does an unknown tag).
 fn command_service(command: &proto::Command) -> Option<&str> {
     match command {
         Command::Start { service }
@@ -1466,7 +1467,7 @@ fn command_service(command: &proto::Command) -> Option<&str> {
         | Command::Fire { service }
         | Command::Restart { service }
         | Command::Force { service } => Some(service.as_str()),
-        Command::Reload | Command::Unknown => None,
+        Command::Reload | Command::Status | Command::Unknown => None,
     }
 }
 

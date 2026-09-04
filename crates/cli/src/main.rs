@@ -4,10 +4,10 @@
 //! any escaping error. Running is the **default action**: a bare `afkd` supervises
 //! the services **headlessly** (the server/daemon path); the live dashboard is the
 //! separate `afkd top` client (ADR-0060), not a flag on the run. The run path and the
-//! `validate`/`doctor` modes load configuration through the CLI (ADR-0010/0014); `top`
-//! and the five control verbs (`start`/`stop`/`restart`/`fire`/`force`, ADR-0079 §2a) read
-//! it best-effort inside `afkd-app` for their client defaults, while
-//! `status`/`trace`/`unpack-skills` never load config (they do read the home). The
+//! `validate`/`doctor` modes load configuration through the CLI (ADR-0010/0014); `top`,
+//! `status` and the five control verbs (`start`/`stop`/`restart`/`fire`/`force`, ADR-0079
+//! §2a/§2b) read it best-effort inside `afkd-app` for their client defaults, while
+//! `trace`/`unpack-skills` never load config (they do read the home). The
 //! version and help paths resolve entirely from the parsed arguments and the
 //! compile-time version string, and never touch the filesystem.
 
@@ -93,7 +93,7 @@ fn run() -> Result<Outcome> {
         }
         Route::Validate(path) => validate_mode(path),
         Route::Doctor(path) => doctor_mode(path),
-        Route::Status => status_mode(),
+        Route::Status { target } => status_mode(target),
         Route::Top { target } => top_mode(target),
         Route::UnpackSkills => unpack_skills_mode(),
         Route::Trace(arg) => trace_mode(arg),
@@ -186,21 +186,32 @@ fn top_mode(target: Option<String>) -> Result<Outcome> {
     Ok(afkd_app::run_top(target)?)
 }
 
-/// The status mode (ADR-0059): read the per-home status snapshot and the run-lock,
-/// then print liveness + per-service state. A read-only diagnostic like
-/// `validate`/`doctor` — it never loads config or bootstraps. Exit 0 when a daemon is
-/// running, 1 when none is (so a scripted `afkd status && …` gates on liveness).
-fn status_mode() -> Result<Outcome> {
-    let snapshot = afkd_app::status_file_path()
-        .ok()
-        .and_then(|path| std::fs::read_to_string(path).ok());
-    let pid = afkd_app::running_instance_pid();
-    let report = afkd_app::render_status(snapshot.as_deref(), pid, afkd_app::now_ms());
-    render::status_report(&report);
-    if report.running {
-        Ok(Outcome::Success)
-    } else {
-        Ok(Outcome::Failure)
+/// The status mode (ADR-0059, ADR-0079 §2b): report a daemon's liveness and per-service
+/// state — the local per-home snapshot plus the run-lock, or, when the invocation names a
+/// daemon, the status document that daemon serves over its control wire. All the
+/// resolve/read/render logic lives in `afkd-app::query_status`; the CLI only routes here and
+/// prints, which is what keeps the local report's bytes exactly what they were.
+///
+/// Exit 0 when a daemon answered (locally: is running), 1 when none did — so a scripted
+/// `afkd status && …` gates on liveness, aimed at this host or another. Unlike the other
+/// daemon-facing modes there is no HOME-unset `?` here: neither arm needs the socket path,
+/// and a home that does not resolve degrades the local read to its "not running" report.
+fn status_mode(target: Option<String>) -> Result<Outcome> {
+    match afkd_app::query_status(target) {
+        afkd_app::StatusAnswer::Report(report) => {
+            render::status_report(&report);
+            if report.running {
+                Ok(Outcome::Success)
+            } else {
+                Ok(Outcome::Failure)
+            }
+        }
+        // No report at all: an unreachable, refusing or silent daemon is a diagnostic about
+        // the invocation, on stderr, and exit 1.
+        afkd_app::StatusAnswer::Unanswered(message) => {
+            render::status_error(&message);
+            Ok(Outcome::Failure)
+        }
     }
 }
 

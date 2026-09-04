@@ -332,12 +332,18 @@ pub fn run_headless(
     // `afkd status` can report per-service state from the first event. A home-path fault
     // degrades to no status file rather than failing the run (it is observability, not
     // run state).
+    //
+    // One handle, two receivers — the `set_status` calls below take different types and
+    // serve different surfaces: the **reporter** folds every event into the model and writes
+    // the file, while the **socket host** answers a remote `afkd @host status` off that same
+    // live model over the wire (ADR-0079 §2b). A daemon whose socket never came up simply
+    // does not answer the query.
     if let Ok(status_path) = status_file_path() {
-        reporter.set_status(Arc::new(StatusHandle::new(
-            status_path,
-            config_path,
-            &names,
-        )));
+        let status = Arc::new(StatusHandle::new(status_path, config_path, &names));
+        if let Some(host) = &socket_host {
+            host.set_status(Arc::clone(&status));
+        }
+        reporter.set_status(status);
     }
 
     // Hand the controller the retained build handles: a mint builds its copy against the

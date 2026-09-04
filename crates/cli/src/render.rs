@@ -103,7 +103,7 @@ fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
     row(
         out,
         "status",
-        "Report a running daemon's liveness and per-service state.",
+        "Report a daemon's liveness and per-service state (local, or the @host target).",
         ITEM_WIDTH,
     )?;
     row(
@@ -338,6 +338,15 @@ pub(crate) fn status_report(report: &StatusReport) {
     for line in &report.lines {
         println!("{line}");
     }
+}
+
+/// Render an `afkd status` failure to stderr (ADR-0079 §2b): a daemon that could not be
+/// reached, refused the query, or never answered it. Prefixed `afkd status: ` — the
+/// `afkd <verb>: ` shape the control verbs' diagnostics use, which is what separates a
+/// statement about the *invocation* from the report itself. The caller exits 1, and prints
+/// no report.
+pub(crate) fn status_error(message: &str) {
+    eprintln!("afkd status: {message}");
 }
 
 /// One descriptive line per configured service (name, trigger kind, working
@@ -1037,6 +1046,15 @@ mod tests {
         assert!(text.contains("afkd @host[:port] top"));
         assert!(text.contains("@host[:port]  "), "the OPTIONS row: {text}");
         assert!(text.contains("afkd @10.0.0.4 top"));
+        // ADR-0079 §2b: `status` answers for a named daemon too, so its COMMANDS row says
+        // so — the same clause `top`'s row carries, since they resolve one endpoint the
+        // same way.
+        assert!(
+            text.contains(
+                "Report a daemon's liveness and per-service state (local, or the @host target)."
+            ),
+            "the status row does not name the target: {text}"
+        );
         assert!(!text.contains("top [<ip:port>]"));
         assert!(!text.contains("afkd top 10.0.0.4:8787"));
         // The `<command>` line points at the COMMANDS section rather than enumerating a
