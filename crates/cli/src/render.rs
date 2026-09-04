@@ -77,6 +77,10 @@ fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
         out,
         "  afkd <command> [PATH]    Run one of the COMMANDS below (not all take a PATH)."
     )?;
+    writeln!(
+        out,
+        "  afkd @host[:port] top    Aim the dashboard at a daemon on another host."
+    )?;
     writeln!(out)?;
 
     header(out, "COMMANDS")?;
@@ -100,8 +104,8 @@ fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
     )?;
     row(
         out,
-        "top [<ip:port>]",
-        "Attach the live dashboard to a running daemon (local, or a TCP endpoint).",
+        "top",
+        "Attach the live dashboard to a running daemon (local, or the @host target).",
         ITEM_WIDTH,
     )?;
     row(
@@ -119,6 +123,12 @@ fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
     writeln!(out)?;
 
     header(out, "OPTIONS")?;
+    row(
+        out,
+        "@host[:port]",
+        "Name the daemon to aim at, anywhere in the arguments; the port defaults to 8788.",
+        ITEM_WIDTH,
+    )?;
     row(
         out,
         "--log-format",
@@ -156,7 +166,7 @@ fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
     )?;
     row(
         out,
-        "afkd top 10.0.0.4:8787",
+        "afkd @10.0.0.4 top",
         "Attach to a remote daemon's TCP bind endpoint.",
         EXAMPLE_WIDTH,
     )?;
@@ -197,9 +207,27 @@ fn bold(out: &mut dyn WriteColor, text: &str) -> io::Result<()> {
     out.reset()
 }
 
-/// Refuse unrecognized input, naming the offending words; written to stderr.
-pub(crate) fn refusal(words: &[String]) {
-    eprintln!("afkd: refusing unrecognized input: {}", words.join(" "));
+/// Refuse unrecognized input, naming the offending words; written to stderr. A refusal
+/// with a spelling to point at adds the `→` line under it (ADR-0074's shape: the body
+/// states the fault, the arrow states what to type).
+pub(crate) fn refusal(words: &[String], hint: Option<&str>) {
+    for line in refusal_lines(words, hint) {
+        eprintln!("{line}");
+    }
+}
+
+/// The exact refusal lines: the body, then the `→` hint when there is one. Split from
+/// [`refusal`] so a unit test pins the text without capturing process stderr (the
+/// [`service_plan_line`] idiom).
+pub(crate) fn refusal_lines(words: &[String], hint: Option<&str>) -> Vec<String> {
+    let mut lines = vec![format!(
+        "afkd: refusing unrecognized input: {}",
+        words.join(" ")
+    )];
+    if let Some(hint) = hint {
+        lines.push(format!("  → {hint}"));
+    }
+    lines
 }
 
 /// The run-mode refusal when no runnable service is configured.
@@ -946,6 +974,14 @@ mod tests {
         assert!(!text.contains("--interactive"));
         assert!(text.contains("afkd top"));
         assert!(text.contains("afkd <command> [PATH]"));
+        // ADR-0079: the daemon's address is the invocation's `@host[:port]` target, shown
+        // in USAGE, listed in OPTIONS and exemplified — and `top`'s retired `<ip:port>`
+        // positional appears nowhere, in either the COMMANDS row or the examples.
+        assert!(text.contains("afkd @host[:port] top"));
+        assert!(text.contains("@host[:port]  "), "the OPTIONS row: {text}");
+        assert!(text.contains("afkd @10.0.0.4 top"));
+        assert!(!text.contains("top [<ip:port>]"));
+        assert!(!text.contains("afkd top 10.0.0.4:8787"));
         // The `<command>` line points at the COMMANDS section rather than enumerating a
         // two-command CLI: six commands are listed below it, one of which writes and
         // three of which take no PATH.
@@ -988,11 +1024,38 @@ mod tests {
     }
 
     #[test]
-    fn the_three_wide_labels_separate_from_their_descriptions() {
+    fn the_boundary_width_labels_separate_from_their_descriptions() {
+        // A *shipped* label on each width boundary, so the min-gutter rule is exercised by
+        // the real help screen and not only by `row`'s synthetic tests: `validate [PATH]`
+        // sits 2 short of ITEM_WIDTH (the exactly-2 gutter) and the `trace` example
+        // overruns EXAMPLE_WIDTH (the clamped-to-2 gutter). Both used to be `top` rows,
+        // which ADR-0079 retired along with its `<ip:port>` positional.
         let text = plain("0.1.0");
         assert!(text.contains("validate [PATH]  Check"), "{text}");
-        assert!(text.contains("top [<ip:port>]  Attach"), "{text}");
-        assert!(text.contains("afkd top 10.0.0.4:8787  Attach"), "{text}");
+        assert!(text.contains("afkd trace svc/260714-...  Render"), "{text}");
+    }
+
+    #[test]
+    fn a_hinted_refusal_prints_the_arrow_line_after_the_body() {
+        // ADR-0074's shape, reused by the retired-`top`-positional refusal (ADR-0079): the
+        // body names the offenders, the `→` line names what to type instead. The hint
+        // carries the operator's own word, so it is worth typing.
+        assert_eq!(
+            refusal_lines(
+                &["orion".to_string()],
+                Some("name the daemon with a target: afkd @orion top")
+            ),
+            vec![
+                "afkd: refusing unrecognized input: orion".to_string(),
+                "  → name the daemon with a target: afkd @orion top".to_string(),
+            ]
+        );
+        // …and without a hint it is still ONE line: the arrow cannot leak into every
+        // refusal. Multiple offenders share the single body line, space-joined.
+        assert_eq!(
+            refusal_lines(&["--bogus".to_string(), "-z".to_string()], None),
+            vec!["afkd: refusing unrecognized input: --bogus -z".to_string()]
+        );
     }
 
     #[test]
@@ -1510,7 +1573,8 @@ mod tests {
         // lines main.rs prints on its refusal/usage paths. Drive each so its body is
         // not dead; the exact wording is pinned end-to-end in the CLI integration
         // tests.
-        refusal(&["--frob".to_string(), "bar".to_string()]);
+        refusal(&["--frob".to_string(), "bar".to_string()], None);
+        refusal(&["bar".to_string()], Some("type this instead"));
         no_service();
     }
 

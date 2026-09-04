@@ -68,8 +68,8 @@ fn run() -> Result<Outcome> {
             println!("{VERSION}");
             Ok(Outcome::Success)
         }
-        Route::Unrecognized(words) => {
-            render::refusal(&words);
+        Route::Unrecognized { words, hint } => {
+            render::refusal(&words, hint.as_deref());
             Ok(Outcome::Usage)
         }
         Route::Run {
@@ -93,7 +93,7 @@ fn run() -> Result<Outcome> {
         Route::Validate(path) => validate_mode(path),
         Route::Doctor(path) => doctor_mode(path),
         Route::Status => status_mode(),
-        Route::Top { endpoint } => top_mode(endpoint),
+        Route::Top { target } => top_mode(target),
         Route::UnpackSkills => unpack_skills_mode(),
         Route::Trace(arg) => trace_mode(arg),
     }
@@ -144,16 +144,17 @@ fn unpack_skills_mode() -> Result<Outcome> {
 }
 
 /// The `afkd top` client mode (ADR-0060 §1/§7): attach the live dashboard to a running
-/// daemon — the local control socket by default, or the `<ip:port>` TCP endpoint when given
-/// (else the client `top { endpoint }` default) — drive it as a pure observer, and return
-/// its exit intent. All the wire/attach/TUI orchestration lives in `afkd-app`; the CLI only
-/// routes here (no socket or dashboard knowledge). A missing/unreachable daemon prints a
-/// start-a-daemon pointer and exits 1; a clean detach exits 0.
-fn top_mode(endpoint: Option<String>) -> Result<Outcome> {
+/// daemon — the local control socket by default, or the TCP endpoint the invocation's
+/// `@host[:port]` target names (ADR-0079; else the client `top { endpoint }` default) —
+/// drive it as a pure observer, and return its exit intent. All the wire/attach/TUI
+/// orchestration lives in `afkd-app`; the CLI only routes here (no socket or dashboard
+/// knowledge). A missing/unreachable daemon prints a start-a-daemon pointer and exits 1; a
+/// clean detach exits 0.
+fn top_mode(target: Option<String>) -> Result<Outcome> {
     // `run_top`'s only fallible pre-flight is resolving the socket path (HOME-unset);
     // its `DefaultConfigPathError` propagates through this `?` to `main`'s config banner
     // (exit 1), the same downcast every other mode's HOME-unset fault takes.
-    Ok(afkd_app::run_top(endpoint)?)
+    Ok(afkd_app::run_top(target)?)
 }
 
 /// The status mode (ADR-0059): read the per-home status snapshot and the run-lock,

@@ -2831,7 +2831,7 @@ fn top_tcp_attach_backfills_the_in_progress_tree() {
     );
 
     let client_home = tcp_client_home();
-    let remote = spawn_captured(client_home.path(), &["top", &format!("127.0.0.1:{port}")]);
+    let remote = spawn_captured(client_home.path(), &[&format!("@127.0.0.1:{port}"), "top"]);
     // The board boots flat (ADR-0066 amendment): the service is a top-level qualified row with the
     // boot cursor on it, so `o` drills in with no header to open or step off.
     assert!(
@@ -2907,7 +2907,7 @@ fn top_tcp_attach_paints_the_restored_peek_before_the_heartbeat() {
     // detaches. The board boots flat (ADR-0066 amendment), so `busy` is already the selected
     // top-level row: no `l`, no `j`. `q` pushes the peek to the daemon.
     let client_home = tcp_client_home();
-    let primer = spawn_captured(client_home.path(), &["top", &format!("127.0.0.1:{port}")]);
+    let primer = spawn_captured(client_home.path(), &[&format!("@127.0.0.1:{port}"), "top"]);
     assert!(
         primer.wait_until(BUDGET, |s| s.contains("busy")),
         "the primer never rendered the busy row; last screen:\n{}",
@@ -2932,7 +2932,7 @@ fn top_tcp_attach_paints_the_restored_peek_before_the_heartbeat() {
     // independent of the backfill — which anchors the sub-heartbeat window to the attach, not to
     // spawn. (Under the bug this frame carries the `empty` placeholder, the backfill still folding
     // silently as coalesced telemetry.)
-    let remote = spawn_captured(client_home.path(), &["top", &format!("127.0.0.1:{port}")]);
+    let remote = spawn_captured(client_home.path(), &[&format!("@127.0.0.1:{port}"), "top"]);
     assert!(
         remote.wait_until(BUDGET, |s| s.contains("busy")),
         "the observed client never attached with its restored fold; last screen:\n{}",
@@ -2978,7 +2978,7 @@ fn top_tcp_reconnect_reseeds_the_run_tree() {
     );
 
     let client_home = tcp_client_home();
-    let remote = spawn_captured(client_home.path(), &["top", &format!("127.0.0.1:{port}")]);
+    let remote = spawn_captured(client_home.path(), &[&format!("@127.0.0.1:{port}"), "top"]);
     assert!(
         remote.wait_until(BUDGET, |s| s.contains("Service")),
         "the remote client never attached over TCP; last screen:\n{}",
@@ -3643,8 +3643,8 @@ fn top_with_no_daemon_exits_one_with_a_pointer() {
 }
 
 /// A TCP endpoint that refuses the connection → exit 1 with the `bind`-endpoint pointer
-/// (ADR-0060 §7). `afkd top 127.0.0.1:1` targets port 1 (always refused, no free-port probe
-/// needed): the client resolves the `<ip:port>` arg as a TCP target, uses the config's stored
+/// (ADR-0060 §7). `afkd @127.0.0.1:1 top` targets port 1 (always refused, no free-port probe
+/// needed): the client resolves the `@host[:port]` target as a TCP target, uses the config's stored
 /// `top { password }` (so no interactive prompt), fails the connect, and exits 1 on plain
 /// stderr — proving the TCP client path + the no-daemon exit code deterministically. A green
 /// TCP attach is proven by the `host`/`top` two-sided integration tests (a concrete free port
@@ -3667,10 +3667,10 @@ fn top_tcp_endpoint_unreachable_exits_one() {
     let out = clear_layout_env(&mut cmd)
         .current_dir(dir.path())
         .env("HOME", dir.path())
-        .args(["top", "127.0.0.1:1"])
+        .args(["@127.0.0.1:1", "top"])
         .stdin(std::process::Stdio::null())
         .output()
-        .expect("run afkd top <ip:port>");
+        .expect("run afkd @host[:port] top");
     assert_eq!(
         out.status.code(),
         Some(1),
@@ -3706,7 +3706,7 @@ fn top_tcp_without_a_stored_password_never_prompts() {
 
     // stdin and stdout on the PTY slave (so a prompt *could* render and a read *could*
     // block); stderr is the pipe the prompt would land on.
-    let tui = spawn_captured(dir.path(), &["top", "127.0.0.1:1"]);
+    let tui = spawn_captured(dir.path(), &["@127.0.0.1:1", "top"]);
     let out = tui.wait_exit(Duration::from_secs(10));
     let stderr = String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr);
     assert_eq!(
@@ -3722,6 +3722,91 @@ fn top_tcp_without_a_stored_password_never_prompts() {
         stderr.contains("no afkd daemon reachable at 127.0.0.1:1")
             && stderr.contains("`bind` endpoint"),
         "stderr still points at the daemon's bind endpoint; output=\n{stderr}"
+    );
+}
+
+/// No daemon and no socket — the refusal is decided in the parser, before any attach is
+/// attempted (an *accepted* argument would exit 1 on the connect instead, which is what makes
+/// the exit code load-bearing here).
+#[test]
+fn top_with_a_positional_host_refuses_and_names_the_selector() {
+    let dir = dir_with_config(
+        r#"
+        service grp::svc {
+          trigger interval { every 1h }
+          run { run_cmd "true" }
+        }
+        "#,
+    );
+
+    for host in ["orion", "10.0.0.4:8787"] {
+        let mut cmd = std::process::Command::new(bin_path());
+        let out = clear_layout_env(&mut cmd)
+            .current_dir(dir.path())
+            .env("HOME", dir.path())
+            .args(["top", host])
+            .stdin(std::process::Stdio::null())
+            .output()
+            .expect("run afkd top <host>");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "`afkd top {host}` is a usage refusal, not an attach; stderr=\n{stderr}"
+        );
+        assert!(
+            stderr.contains(&format!("refusing unrecognized input: {host}")),
+            "the refusal must name the offending word; stderr=\n{stderr}"
+        );
+        assert!(
+            stderr.contains(&format!(
+                "→ name the daemon with a target: afkd @{host} top"
+            )),
+            "the refusal must point at the selector with the operator's own word; \
+             stderr=\n{stderr}"
+        );
+        assert!(
+            !stderr.contains("no afkd daemon reachable"),
+            "the positional must be refused before any attach; stderr=\n{stderr}"
+        );
+    }
+}
+
+/// The selector's own end of that refusal: `afkd @<host> top` is **accepted** by the parser and
+/// reaches the dial, so a word that refuses as a positional gets past the grammar as a target —
+/// and it reaches it **portless**, which is the default-port leg the parser hands to
+/// `with_default_port`. The address is a bare IPv6 out of RFC 3849's documentation prefix
+/// (`2001:db8::/32`), which is chosen for three properties at once: it is never routed, so the
+/// connect fails promptly; it needs no resolver and no free-port probe; and it cannot meet a
+/// real daemon, unlike a loopback address — any `0.0.0.0:8788` listener on the host answers on
+/// **every** local address, `127.0.0.2` included. The client exits `1` with the no-daemon
+/// pointer naming `[2001:db8::1]:8788` — bracketed, and carrying the port the argument never
+/// spelled.
+#[test]
+fn top_with_a_target_reaches_the_dial() {
+    let dir = dir_with_config("top { password \"s3cret\" }\n");
+
+    let mut cmd = std::process::Command::new(bin_path());
+    let out = clear_layout_env(&mut cmd)
+        .current_dir(dir.path())
+        .env("HOME", dir.path())
+        .args(["@2001:db8::1", "top"])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("run afkd @host top");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "an accepted target dials and fails at connect; stderr=\n{stderr}"
+    );
+    assert!(
+        stderr.contains("no afkd daemon reachable at [2001:db8::1]:8788"),
+        "the target must reach the dial with its default port; stderr=\n{stderr}"
+    );
+    assert!(
+        !stderr.contains("refusing unrecognized input"),
+        "the selector must not be refused; stderr=\n{stderr}"
     );
 }
 

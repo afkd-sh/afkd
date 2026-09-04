@@ -153,7 +153,7 @@ pub trait Reporter: Send + Sync {
     /// never call this, so their cell stays blank by construction). Emitted from the
     /// drive loop each beat, so a late attach reads a live countdown rather than a
     /// boot-time freeze; the value is a **remaining duration**, not an absolute instant,
-    /// so `afkd top <ip:port>` never imports a foreign clock's skew (ADR-0070 §2).
+    /// so `afkd @<ip:port> top` never imports a foreign clock's skew (ADR-0070 §2).
     /// Defaulted to a no-op so every existing `Reporter` (and test-double) keeps
     /// compiling untouched — only the daemon host's `BroadcastReporter` overrides it (to
     /// store the deadline the attach snapshot stamps).

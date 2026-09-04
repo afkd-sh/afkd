@@ -771,7 +771,7 @@ pub struct ServiceState {
     /// countdown, not a boot-time freeze (ADR-0070 §1/§2). `None` — omitted from the wire
     /// — for a service with no schedule (`watch`/`webhook`/`none`) or one that is stopped,
     /// crashed, or in-flight; **never** a fabricated `0`. Carried as a remaining duration,
-    /// not an absolute instant, so `afkd top <ip:port>` never imports the daemon's clock
+    /// not an absolute instant, so `afkd @<ip:port> top` never imports the daemon's clock
     /// skew; the client counts down locally and re-anchors on each snapshot. `#[serde(default,
     /// skip_serializing_if)]` so it is absent when `None` and an older daemon's snapshot
     /// (no field) still decodes; additive, so no `PROTO_VERSION` bump (ADR-0060 §3).
@@ -788,7 +788,7 @@ pub struct ServiceState {
     /// with no run on disk that has not run since boot (or an older daemon with no field),
     /// leaving the card's activity blank.
     /// Carried as a remaining-style duration, not an absolute instant (the `next_ms`
-    /// posture), so `afkd top <ip:port>` never imports the daemon's clock skew — the client
+    /// posture), so `afkd @<ip:port> top` never imports the daemon's clock skew — the client
     /// re-anchors it on its own monotonic clock. `#[serde(default, skip_serializing_if)]` so
     /// it is absent when `None` and an older daemon's snapshot still decodes; additive, so
     /// no `PROTO_VERSION` bump (ADR-0060 §3).
@@ -804,7 +804,7 @@ pub struct ServiceState {
     /// for (or an older daemon with no field), in which case the client falls back to
     /// the attach instant, i.e. today's behaviour. Carried as a remaining-style duration,
     /// not an absolute instant (the `next_ms`/`last_activity_ms` posture), so
-    /// `afkd top <ip:port>` never imports the daemon's clock skew — the client re-anchors
+    /// `afkd @<ip:port> top` never imports the daemon's clock skew — the client re-anchors
     /// it on its own monotonic clock. `#[serde(default, skip_serializing_if)]` so it is
     /// absent when `None` and an older daemon's snapshot still decodes; additive, so no
     /// `PROTO_VERSION` bump (ADR-0060 §3).

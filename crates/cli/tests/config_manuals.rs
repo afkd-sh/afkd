@@ -2701,6 +2701,107 @@ fn every_option_the_cli_pages_name_is_accepted() {
 }
 
 #[test]
+fn the_cli_pages_name_the_target_selector_and_no_retired_top_positional() {
+    // ADR-0079 moved the daemon's address off `top`'s positional and onto the invocation's
+    // `@host[:port]` target. `is_option_token` needs a leading dash, so the selector is
+    // invisible to the option sweep above — this is the gate that holds the pages to it.
+    //
+    // Two directions, like every other page property here. **Backwards:** no page may write
+    // `afkd top <host>` again, since the binary now refuses it. **Forwards:** every `@…` a
+    // page tells an operator to type is handed to the real binary and must survive the
+    // grammar.
+    //
+    // The probe appends `--bogus` so the target is *parsed* and then the invocation refuses
+    // on the flag — no dial is ever attempted (an accepted `afkd @host top` would sit in a
+    // TCP connect). An accepted target is therefore "refused, but not named"; a rejected one
+    // names itself alongside the flag.
+    let dir = dir_with_config("service noop { trigger none {}; run { run_cmd \"true\" } }\n");
+    let probe = |target: &str| {
+        let out = run_subcommand_args(dir.path(), &[target, "top", REFUSED_EXAMPLE_FLAG]);
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "`afkd {target} top {REFUSED_EXAMPLE_FLAG}` must refuse on the flag"
+        );
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    };
+
+    // The probe is proved to deny before it is trusted to accept: a bare `@` names no host,
+    // so the binary refuses it *by name* beside the flag. Without this the assertion below
+    // would pass for a selector the parser had quietly dropped on the floor.
+    let denied = probe("@");
+    assert!(
+        denied.contains("refusing unrecognized input:") && denied.contains('@'),
+        "a bare `@` must be named in the refusal, or the probe proves nothing: {denied}"
+    );
+
+    let mut targets = BTreeSet::new();
+    for (name, doc) in CLI_PAGES {
+        for (line, invocation) in afkd_invocations(doc) {
+            let words: Vec<&str> = invocation.split_whitespace().collect();
+            // Backwards: with the (position-free) targets taken out, `afkd top` must be the
+            // whole invocation — the retired `<ip:port>` positional is a usage refusal now,
+            // so a page naming one is telling an operator to type something that exits 2.
+            let bare: Vec<&str> = words
+                .iter()
+                .copied()
+                .filter(|w| !w.starts_with('@'))
+                .collect();
+            if bare.get(1) == Some(&"top") {
+                assert!(
+                    bare.len() == 2,
+                    "{name}:{line}: `{invocation}` gives `top` the positional `{}`, which \
+                     ADR-0079 retired — write it as a target instead",
+                    bare[2]
+                );
+            }
+            targets.extend(
+                words
+                    .iter()
+                    .filter(|w| w.starts_with('@'))
+                    .map(|w| w.to_string()),
+            );
+        }
+    }
+
+    // Forwards: every target the pages print survives the real binary's grammar.
+    for target in &targets {
+        let stderr = probe(target);
+        assert!(
+            !stderr.contains(target),
+            "the CLI pages name the target `{target}`, which the binary refuses: {stderr}"
+        );
+    }
+    // …and the pages really do document the selector, in **both** positions, so the sweep
+    // above is not a loop over an empty set and the position-free claim is written down.
+    assert!(
+        targets.len() >= 2,
+        "the CLI pages name {} target(s) — they are supposed to document the selector: \
+         {targets:?}",
+        targets.len()
+    );
+    let names_both_orders = CLI_PAGES.iter().any(|(_, doc)| {
+        let invocations = afkd_invocations(doc);
+        let leading = invocations.iter().any(|(_, i)| {
+            i.split_whitespace()
+                .nth(1)
+                .is_some_and(|w| w.starts_with('@'))
+        });
+        let trailing = invocations.iter().any(|(_, i)| {
+            i.split_whitespace()
+                .nth(2)
+                .is_some_and(|w| w.starts_with('@'))
+        });
+        leading && trailing
+    });
+    assert!(
+        names_both_orders,
+        "no CLI page shows the target both before and after the command word — the \
+         selector is position-free and the pages have to say so: {targets:?}"
+    );
+}
+
+#[test]
 fn the_cli_page_tabulates_exactly_the_exit_codes_the_binary_returns() {
     // Every code in `docs/cli.md`'s `## Exit codes` table is one a probe of the real binary
     // produced, and every code a probe produced is in the table. Both directions, so

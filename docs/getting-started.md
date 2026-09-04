@@ -122,6 +122,10 @@ start and stop a service, `t` fires one now, `o` opens its run view (the log and
 the collapsible run tree), and `?` lists the rest. Every binding is rebindable
 through a [`keys` block](configuration.md#keybindings-the-keys-block).
 
+The board does not have to be on this machine: a daemon configured to listen is
+named by an `@host[:port]` target, so `afkd @orion top` watches the one on
+`orion` ([CLI reference](cli.md#options)).
+
 ### Check an edit before you trust it
 
 Now edit the config — uncomment a block, or add a service of your own — and check

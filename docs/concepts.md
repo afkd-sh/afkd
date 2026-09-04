@@ -156,8 +156,10 @@ one may own a given state directory at a time.
 
 `afkd top` is a **client**: it attaches to a running daemon — over a local socket,
 or a TCP endpoint if the daemon was configured to listen on one — and renders what
-it is doing. Attaching changes nothing; detaching with `q` leaves the daemon
-running. `afkd status` is the one-shot version of the same question.
+it is doing. Which daemon is a property of the invocation, written `@host[:port]`
+anywhere in the line: `afkd @orion top` watches the one on `orion`. Attaching
+changes nothing; detaching with `q` leaves the daemon running. `afkd status` is
+the one-shot version of the same question.
 
 This split is why the dashboard can be closed and reopened without interrupting
 work, and why a run that fired while nothing was watching is still there when you

@@ -36,7 +36,7 @@ scheduling, serialization, logging, and teardown.
 afkd [PATH]            supervise the config headlessly (the server/daemon path)
 afkd [PATH] --log-format json   the same run, one JSON object per log line
 afkd [PATH] --managed  the same run, declared to be under a process manager
-afkd top [<host[:port]>]   attach the dashboard; a local attach seeds each service's tree/peek/log from its latest persisted run
+afkd [@host[:port]] top   attach the dashboard, locally or to the daemon the @target names; a local attach seeds each service's tree/peek/log from its latest persisted run
 afkd validate [PATH]   parse + type-check the config offline, then exit
 afkd doctor [PATH]     validate, then probe whether this host can run it
 afkd status            report whether a daemon is up for this state dir, per-service
@@ -415,11 +415,11 @@ wiring reads a small vocabulary — the `bind` host block takes `listen`
 `afkd top` over the per-home socket needs neither.
 
 The `:port` is optional on both ends and defaults to **8788**: `bind { listen
-"0.0.0.0" }` binds `0.0.0.0:8788`, and `afkd top 198.51.100.39` (or `top { endpoint
+"0.0.0.0" }` binds `0.0.0.0:8788`, and `afkd @198.51.100.39 top` (or `top { endpoint
 "198.51.100.39" }`) dials `198.51.100.39:8788`. An IPv6 address takes the default
 the same way (`::1` ⇒ `[::1]:8788`); write it bracketed to give it an explicit port
-(`[::1]:9000`). One value, both ends — the daemon's default and the client's are
-the same number by construction.
+(`[::1]:9000`). One value, both ends — the daemon's default and the client's are the
+same number by construction.
 
 A TCP `bind` requires a `password`: a missing or empty one leaves the TCP endpoint
 disabled. The one way out is the bare word `password none`, which binds the endpoint

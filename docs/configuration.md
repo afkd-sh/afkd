@@ -2201,10 +2201,10 @@ bind { listen "0.0.0.0"; password "s3cret" }   # binds 0.0.0.0:8788
 top  { endpoint "198.51.100.39" }              # dials 198.51.100.39:8788
 ```
 
-`afkd top 198.51.100.39` does the same from the command line, and wins over a
+`afkd @198.51.100.39 top` does the same from the command line, and wins over a
 configured `endpoint`. Write an explicit port when you want one — `listen
-"0.0.0.0:9000"`, `afkd top 198.51.100.39:9000` — and bracket an IPv6 address to
-give it one (`[::1]:9000`); a bare `::1` takes the default, as `[::1]:8788`.
+"0.0.0.0:9000"`, `afkd @198.51.100.39:9000 top` — and bracket an IPv6 address to
+give it one (`@[::1]:9000`); a bare `::1` takes the default, as `[::1]:8788`.
 
 The daemon's `listen`, by contrast, wants a numeric address — it binds one, so it
 does not resolve a name.

@@ -24,7 +24,7 @@
 //!
 //! **Local by default, remote over TCP when configured (ADR-0060 §7).** With no argument
 //! `afkd top` attaches to the default local UDS the daemon binds ([`crate::socket_path`]),
-//! or to the client `top { endpoint }` default; `afkd top <ip:port>` (or a `top { endpoint }`
+//! or to the client `top { endpoint }` default; `afkd @<ip:port> top` (or a `top { endpoint }`
 //! address) attaches over TCP, supplying the password from `top { password }` or an
 //! interactive no-echo prompt (§6). The UDS never uses a password (local trust).
 
@@ -1259,7 +1259,7 @@ where
 
 /// Read one `\n`-delimited line, capping the buffer at [`proto::MAX_LINE`] the same way
 /// the daemon does (`host.rs` handshake / mux loop). A hostile or buggy daemon — the real
-/// threat model for `afkd top <remote-tcp>` — could otherwise send a huge line with no
+/// threat model for `afkd @<remote-tcp> top` — could otherwise send a huge line with no
 /// newline and make `BufReader::read_line` grow the client's buffer unboundedly. `take`
 /// bounds each read to `MAX_LINE` bytes, so an over-cap line is drained in bounded chunks
 /// that each fail to decode (skipped in [`read_loop`]) or error the handshake

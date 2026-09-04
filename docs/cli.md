@@ -23,14 +23,19 @@ run; this page is the reference.
 | `afkd validate [PATH]` | an optional config path | Loads and constructs the config offline, then reports. No network, no daemon, no agents. |
 | `afkd doctor [PATH]` | an optional config path | `validate`, plus a host-readiness probe: can *this* box run what the config asks for? |
 | `afkd status` | nothing | Reports a running daemon's liveness and per-service state, from the on-disk snapshot. |
-| `afkd top [<host[:port]>]` | an optional TCP endpoint | Attaches the live dashboard to a running daemon — the local socket, or the given endpoint. |
+| `afkd top` | nothing | Attaches the live dashboard to a running daemon — the local socket, or the daemon an `@host` target names. |
 | `afkd unpack-skills` | nothing | Writes a copy of every bundled skill into your config directory, to read or override. |
 | `afkd trace [PATH]` | a run to render | Re-renders a completed run's tree from its persisted trace, offline. |
 
 Where a command takes an optional `PATH` and none is given, afkd uses the default
 config (`~/.config/afkd/afkd.conf`). At most one positional argument is accepted:
-a second one is a usage error, and so is any positional at all after `status` or
-`unpack-skills`, which act on the whole directory rather than one file.
+a second one is a usage error, and so is any positional at all after `status`,
+`top` or `unpack-skills`, which act on the whole directory or on a named daemon
+rather than on one file.
+
+One argument belongs to the invocation rather than to a command: a value written
+`@host[:port]` is the **target**, the daemon to aim at. It can go anywhere in the
+line — see [Options](#options) below.
 
 ### `afkd [PATH]` — supervise
 
@@ -120,7 +125,7 @@ afkd: not running (last seen 5s ago) · 0 tok · $0.00
   welcome              stopped   fires 0  fail 0
 ```
 
-### `afkd top [<host[:port]>]` — the live dashboard
+### `afkd top` — the live dashboard
 
 Attaches a full-screen TUI to a running daemon and drives it: one row per service
 with its state, trigger, last activity and next run, plus a per-service run view
@@ -136,14 +141,20 @@ s start  t trigger    o output  Enter peek    g/G first/last  / find    Ctrl+R r
 x stop   r restart    i info                  v grouped                 ? help
 ```
 
-With no argument it attaches over the local control socket (or whatever the
-config's `top` block names). Given a `host:port` it attaches over TCP instead —
-the port defaults to `8788`, and the daemon must have been configured to listen
-with a `bind` block:
+With no target it attaches over the local control socket (or whatever the
+config's `top` block names). Name a daemon with an `@host[:port]` target and it
+attaches over TCP instead — the port defaults to `8788`, and that daemon must
+have been configured to listen with a `bind` block:
 
 ```sh
-afkd top 10.0.0.4:8787
+afkd @10.0.0.4:8787 top
 ```
+
+The target is position-free: `afkd top @10.0.0.4:8787` is the same invocation.
+It takes an IPv4 or IPv6 address (bracket a v6 that carries a port,
+`@[::1]:9000`) or a DNS name, and it wins over a configured `top { endpoint }`.
+`top` itself takes no positional, so a bare address after it is a usage error
+pointing at the target spelling.
 
 `q` detaches and leaves the daemon running. Every binding shown in the footer is
 rebindable through a [`keys` block](configuration.md#keybindings-the-keys-block).
@@ -301,6 +312,7 @@ under follow), hidden when everything fits.
 
 | Option | Where | What it does |
 |---|---|---|
+| `@host[:port]` | `afkd top` | Names the daemon to aim at, anywhere in the arguments — `afkd @orion top` and `afkd top @orion` are the same invocation. The port defaults to `8788`. Given to anything but `top`, which is the only command with a daemon to name, it is unrecognised input. |
 | `--log-format console\|json` | the bare run only | Format for afkd's **own** records — the console stream and the daemon log. `console` is the default; `json` emits one object per line, for a journal. Child output is passed through unchanged either way, so a run log is unaffected. |
 | `--managed` | the bare run only | Marks the daemon as running under a process manager, which lets it sweep its own control group at exit. The packaged systemd unit sets it; never type it by hand. |
 | `-h`, `--help` | anywhere | Prints the usage screen and exits `0`. |

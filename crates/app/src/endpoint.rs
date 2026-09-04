@@ -1,7 +1,7 @@
 //! The dashboard TCP transport's default port (ADR-0060 §5/§6).
 //!
 //! Both ends of `afkd top`'s TCP wire name an address: the daemon's
-//! `bind { listen … }` (parsed in `host.rs`) and the client's `afkd top <ip>` /
+//! `bind { listen … }` (parsed in `host.rs`) and the client's `afkd @<ip> top` /
 //! `top { endpoint … }` (resolved in `top.rs`). Requiring an explicit `:port` on
 //! both meant repeating the same number in two places, and the two ends could
 //! silently disagree about which number that was.

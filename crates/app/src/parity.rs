@@ -718,7 +718,8 @@ fn fold_served_backfill(home: &std::path::Path, services: &[(&str, bool)]) -> Da
 fn remote_served_tree_equals_local_backfilled_tree() {
     // Criterion 5: a **local** client reads the daemon's `<state dir>/runs` itself; a
     // **remote** one cannot, so the daemon performs that read and serves the events over the
-    // wire.
+    // wire. Two paths, one datum — they must build the same tree, or `afkd @orion:8788 top`
+    // renders a different history than `afkd top` on the same daemon.
     //
     // One shared on-disk fixture covering both shapes the reader has to get right: a busy
     // service mid-fire (`web`, the adversarial `parity_events` in a single in-progress run dir,
@@ -1002,10 +1003,12 @@ fn backfilled_log_text_equals_live_folded_log_text() {
 
 #[test]
 fn remote_served_log_equals_local_backfilled_log() {
-    // Criterion: the log ring is seeded from two places for the *same* run.log — a **local**
-    // client reads the file itself (`backfill_latest_runs`), a **remote** one has the daemon read
-    // it and serve the tail over the wire (`served_backfill_lines` → `Frame::BackfillLog` →
-    // `apply_served_log`).
+    // Criterion: the log ring is seeded from two places for the *same* run.log
+    // — a **local** client reads the file itself (`backfill_latest_runs`), a **remote** one has
+    // the daemon read it and serve the tail over the wire (`served_backfill_lines` →
+    // `Frame::BackfillLog` → `apply_served_log`). Both must reach the ring as byte-identical text,
+    // or `afkd @orion:8788 top` renders a mid-fire scrollback differently from `afkd top` on the
+    // same daemon — and the content-keyed seam could never match across the transports.
     //
     // One shared on-disk fixture: an adversarial `run.log` written through the **real**
     // `StampingSink` (via `RunFileTee`'s file branch, exactly the daemon's own wiring) from the
