@@ -77,6 +77,8 @@ pub(crate) mod act {
     pub(crate) const LIST_FILTER: Action = (Scope::Overview, "filter");
     /// Clear an active filter.
     pub(crate) const LIST_FILTER_CLEAR: Action = (Scope::Overview, "filter_clear");
+    /// Lens the overview to the services that are working or crashed.
+    pub(crate) const LIST_FILTER_BUSY: Action = (Scope::Overview, "filter_busy");
 
     /// Swap which of the run view's panes is shown.
     pub(crate) const RUN_FOCUS_NEXT: Action = (Scope::Output, "focus_next");
@@ -160,6 +162,7 @@ pub(crate) mod act {
         LIST_LAST,
         LIST_FILTER,
         LIST_FILTER_CLEAR,
+        LIST_FILTER_BUSY,
         RUN_FOCUS_NEXT,
         RUN_SCOPE,
         RUN_BACK,
@@ -751,5 +754,13 @@ mod tests {
         assert!(REFUSED_WHILE_QUITTING
             .iter()
             .all(|&a| live.primary(a).is_some()));
+        // Named explicitly because it is a decision, not an omission: the busy lens is a pure
+        // view toggle like `view` — it never reaches the daemon, so `top_command`'s blanket
+        // quitting refusal is not in play, and the drain must not swallow it. A lensed board
+        // is exactly how an operator watches a drain finish.
+        for kept in [act::LIST_FILTER_BUSY, act::LIST_VIEW] {
+            assert!(!refused_while_quitting(kept), "{kept:?} survives the drain");
+            assert_eq!(drained.hint(kept, "x"), live.hint(kept, "x"), "{kept:?}");
+        }
     }
 }

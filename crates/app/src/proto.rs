@@ -642,10 +642,11 @@ impl Meta {
 }
 
 /// The client's dashboard view state on the wire (ADR-0066 amendment): which groups are
-/// expanded, which services' activity peeks are open, and whether the overview renders the
-/// grouped tree. Pushed inbound as a [`Frame::View`] whenever it changes and replayed on the
+/// expanded, which services' activity peeks are open, whether the overview renders the
+/// grouped tree, and whether it is lensed to the busy services. Pushed inbound as a
+/// [`Frame::View`] whenever it changes and replayed on the
 /// attach [`Snapshot`](Meta::Snapshot), so the fold survives a reconnect. The daemon holds one
-/// such blob in memory and never interprets it — neither the names nor the view flag — the
+/// such blob in memory and never interprets it — neither the names nor the view flags — the
 /// names being the client's identities (group **paths** like `a::b`, service **names**),
 /// and a name the config has since dropped is simply inert on the restoring client. Both
 /// vectors are sorted by construction on the sending side (they come off a `BTreeSet`), so
@@ -663,11 +664,15 @@ pub struct ViewState {
     /// (absent ⇒ flat, today's default).
     #[serde(default, skip_serializing_if = "is_false")]
     pub grouped: bool,
+    /// Whether the overview is lensed to the services that are working or crashed, rather
+    /// than showing the whole board (absent ⇒ the whole board, today's default).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub busy_only: bool,
 }
 
-/// Skip predicate for [`ViewState::grouped`], the bool twin of the `"Vec::is_empty"` beside
-/// it: the flat case is the default, so it stays silent on the wire and a flat client's frame
-/// is byte-identical to one from a peer that never knew the field.
+/// Skip predicate for [`ViewState`]'s two bools, the twin of the `"Vec::is_empty"` beside
+/// them: flat and unlensed are the defaults, so they stay silent on the wire and such a
+/// client's frame is byte-identical to one from a peer that never knew the field.
 fn is_false(b: &bool) -> bool {
     !*b
 }
@@ -2082,6 +2087,7 @@ mod tests {
                 "top-level-service".into(),
             ],
             grouped: true,
+            busy_only: true,
         };
         // (a) The inbound push survives the codec whole.
         let frame = Frame::View(view.clone());
@@ -2111,9 +2117,14 @@ mod tests {
         };
         assert_eq!(view, None, "no `view` key ⇒ no daemon-held fold state");
         // The *default* board costs no bytes. An empty blob is not spelled on the wire at
-        // all (both vecs skip when empty, and a flat board skips `grouped`), so a daemon holding
-        // a default flat board sends the same short line an older one does.
+        // all (both vecs skip when empty, and a flat board skips `grouped`, an unlensed one
+        // `busy_only`), so a daemon holding a default flat board sends the same short line an
+        // older one does.
         let empty = to_line(&Frame::View(ViewState::default()));
+        assert_eq!(
+            empty, r#"{"type":"view"}"#,
+            "the default board is spelled with no view keys at all"
+        );
         assert!(
             !empty.contains("expanded"),
             "an empty fold state carries no keys"
@@ -2123,12 +2134,30 @@ mod tests {
             "and a flat board is silent about the view"
         );
         assert!(
-            !to_line(&Frame::View(ViewState {
-                expanded: vec!["infra".into()],
+            !empty.contains("busy_only"),
+            "and an unlensed board is silent about the lens"
+        );
+        let folded = to_line(&Frame::View(ViewState {
+            expanded: vec!["infra".into()],
+            ..ViewState::default()
+        }));
+        assert!(
+            !folded.contains("grouped"),
+            "a flat board with folds is still silent about the view"
+        );
+        assert!(
+            !folded.contains("busy_only"),
+            "an unlensed board with folds is still silent about the lens: a lens-off client's \
+             frame is byte-identical to a peer's that never knew the field"
+        );
+        // …and the lens *on* does reach the wire, so a reconnect can restore it.
+        assert!(
+            to_line(&Frame::View(ViewState {
+                busy_only: true,
                 ..ViewState::default()
             }))
-            .contains("grouped"),
-            "a flat board with folds is still silent about the view"
+            .contains(r#""busy_only":true"#),
+            "a lensed board spells the lens"
         );
 
         assert_eq!(
@@ -2137,8 +2166,9 @@ mod tests {
                 expanded: vec!["infra".into()],
                 peeked: Vec::new(),
                 grouped: false,
+                busy_only: false,
             }),
-            "no view key ⇒ the restored board is flat"
+            "no view key ⇒ the restored board is flat and unlensed"
         );
         // …and a *stale* blob still spelling the retired `flat` key decodes to that same flat
         // board: `ViewState` carries no `deny_unknown_fields`, so the dead key is ignored rather
@@ -2150,6 +2180,7 @@ mod tests {
                 expanded: vec!["infra".into()],
                 peeked: Vec::new(),
                 grouped: false,
+                busy_only: false,
             }),
             "the retired `flat` key is an unknown field, not a view choice"
         );

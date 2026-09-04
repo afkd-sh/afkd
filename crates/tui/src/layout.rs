@@ -1568,6 +1568,19 @@ fn footer(
         }
         _ => None,
     };
+    // The busy lens's state rides its own key cell — the `f follow ●/○` convention
+    // (`docs/tui-style.md` §7), the glyph in the *label* so only the key whitens. Built once
+    // for all three arms: it is the last cell of the movement/view category on each, and a
+    // board lensed to zero rows lands on the **no-selection** arm, where this cell is the
+    // only thing naming the key that undoes it.
+    let busy = keys.hint(
+        act::LIST_FILTER_BUSY,
+        if model.is_busy_only() {
+            "busy ●"
+        } else {
+            "busy ○"
+        },
+    );
     match selected.and_then(|i| rows.get(i)) {
         // A group header is selected: no operator/log/info keys apply (they are inert on a
         // group), so its footer carries only the keys that do work there — the collapse
@@ -1603,6 +1616,7 @@ fn footer(
                     // always names the direction it can go: `flat`.
                     keys.hint(act::LIST_VIEW, "flat"),
                     keys.hint_pair(act::LIST_FIRST, act::LIST_LAST, "first/last"),
+                    busy,
                     keys.hint(act::LIST_FILTER, "find"),
                 ]
                 .into_iter()
@@ -1694,6 +1708,7 @@ fn footer(
                         act::LIST_VIEW,
                         if model.is_flat() { "grouped" } else { "flat" },
                     ),
+                    busy,
                     keys.hint(act::LIST_FILTER, "find"),
                 ]
                 .into_iter()
@@ -1733,6 +1748,7 @@ fn footer(
             hints.extend(
                 [
                     keys.hint_pair(act::LIST_FIRST, act::LIST_LAST, "first/last"),
+                    busy,
                     keys.hint(act::LIST_FILTER, "find"),
                 ]
                 .into_iter()
@@ -4038,6 +4054,249 @@ mod tests {
         }
     }
 
+    /// One footer arm the list can land on: a name for the failure message, plus the keys
+    /// that seat the model on it. Mirrors `shell::tests::Surface`'s shape — one definition,
+    /// so the lens's two arm-walking tests can never disagree about which arms exist.
+    type FooterArm = (&'static str, fn(&mut DashboardModel));
+
+    #[test]
+    fn the_footer_reports_the_lens_state_on_every_arm() {
+        // The lens's state rides its own key cell — `b busy ○` off, `b busy ●` on, never
+        // both — on the service-row, group-header **and** no-selection arms, and always as the
+        // last cell of the movement/view category, immediately before `/ find`. Over the
+        // adversarial namespaced fixture (colliding leaves, a bare service, a depth-3 wide-CJK
+        // name), so the arms are reached the way a real board reaches them.
+        let mut m = crate::model::testkit::ambiguous_leaves();
+        park(&mut m);
+        m.apply_intent(crate::model::UiIntent::GroupExpandAll);
+        // Two of the five survive the lens — a `Busy` member of `lunchbox` and the wide-CJK
+        // `Crashed` alarm — so the group-header and service-row arms are reachable with the
+        // lens both off and on, and the lens is really hiding the other three rather than
+        // being a no-op over the fixture.
+        m.cards[0].badge = Badge::Busy; // lunchbox::refine
+        m.cards[4].badge = Badge::Crashed; // ops::db::backup::夜間
+
+        // The three arms: a group header, a service row, and no selection at all (a needle
+        // nothing matches, which is also the board a lens can empty).
+        let arms: [FooterArm; 3] = [
+            ("group header", |m| {
+                select_named(m, "lunchbox");
+            }),
+            ("service row", |m| {
+                select_named(m, "ops::db::backup::夜間");
+            }),
+            ("no selection", |m| {
+                m.apply_intent(crate::model::UiIntent::FilterBegin);
+                for c in "zzz".chars() {
+                    m.apply_intent(crate::model::UiIntent::FilterPush(c));
+                }
+                m.apply_intent(crate::model::UiIntent::FilterConfirm);
+            }),
+        ];
+        for (arm, seat) in arms {
+            // Seat the cursor on the unlensed board, so the arm under test is the one the
+            // name picks rather than whatever the previous arm left the lens on.
+            if m.is_busy_only() {
+                m.apply_intent(crate::model::UiIntent::FilterBusyToggle);
+            }
+            seat(&mut m);
+            for (lensed, want, other) in [
+                (false, "b busy ○", "b busy ●"),
+                (true, "b busy ●", "b busy ○"),
+            ] {
+                if m.is_busy_only() != lensed {
+                    m.apply_intent(crate::model::UiIntent::FilterBusyToggle);
+                }
+                let v = view(&m, m.started);
+                assert_eq!(
+                    v.footer_cell(want),
+                    Some(true),
+                    "{arm}: the lens cell reads {want:?}: {:?}",
+                    v.footer_text()
+                );
+                assert_eq!(
+                    v.footer_cell(other),
+                    None,
+                    "{arm}: and never both glyphs at once: {:?}",
+                    v.footer_text()
+                );
+                let text = v.footer_text();
+                let (at_busy, at_find) = (
+                    text.find(want).expect("the lens cell is painted"),
+                    text.find("/ find").expect("the find cell is painted"),
+                );
+                assert!(
+                    at_busy < at_find,
+                    "{arm}: the lens cell closes the movement category, before `/ find`: \
+                     {text:?}"
+                );
+            }
+            // Load-bearing on the arm a lensed-to-zero board lands on: that arm carries no
+            // view cell at all today, so without this the key that undoes the lens would be
+            // nowhere on screen.
+            if arm == "no selection" {
+                let v = view(&m, m.started);
+                assert!(v.rows.is_empty(), "the arm under test really has no rows");
+                assert_eq!(
+                    v.footer_cell("b busy ●"),
+                    Some(true),
+                    "an empty board still advertises the key that undoes the lens: {:?}",
+                    v.footer_text()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_footer_and_the_legend_name_the_same_lens_key() {
+        // The contextual footer and the `?` legend read the *same* lens state
+        // through the *same* `Keys` table, so they can never disagree about the glyph. One
+        // shared fixture (the production boot model), the glyph taken **from** the table
+        // rather than hardcoded, read on both surfaces across one `FilterBusyToggle`.
+        let mut m = crate::model::testkit::namespaced_boot();
+        park(&mut m);
+        // Something has to survive the lens or the service arm goes away mid-test.
+        m.cards[0].badge = Badge::Busy;
+        let keys = stock();
+        let glyph = match keys
+            .hint(crate::keys::act::LIST_FILTER_BUSY, "x")
+            .expect("the lens toggle is bound")
+        {
+            crate::legend::Hint::Key { keys, .. } => keys,
+            other => panic!("the lens hint is a pressable key: {other:?}"),
+        };
+        for want_footer in ["busy ○", "busy ●"] {
+            select_named(&mut m, "lunchbox::refine");
+            let footer = view(&m, m.started).footer_text();
+            let legend = crate::legend::render_text(&crate::help::help_lines(
+                m.ui.view(),
+                m.is_flat(),
+                keys,
+            ));
+            assert!(
+                footer.contains(&format!("{glyph} {want_footer}")),
+                "footer names the lens state: {footer:?}"
+            );
+            // The legend row is **static** — it names what the key does, not which way the
+            // lens currently points — so it reads the same on both passes, off the same glyph.
+            assert!(
+                legend.contains(&format!("{glyph} Show only busy or crashed services")),
+                "legend names the same key: {legend:?}"
+            );
+            m.apply_intent(crate::model::UiIntent::FilterBusyToggle);
+        }
+    }
+
+    #[test]
+    fn a_rebound_lens_key_moves_on_every_arm_and_an_unbound_one_renders_nothing() {
+        // `keys { overview { filter_busy "F" } }`
+        // moves the advertised glyph on all three footer arms *and* in the `?` legend —
+        // nothing hardcodes `b` — while `keys { overview { filter_busy } }` leaves the action
+        // bound to nothing, and a footer must never advertise an unpressable key, so the cell
+        // (and the legend row) vanishes outright rather than printing an empty glyph.
+        let rebound = keymap_of("keys { overview { filter_busy \"F\" } }");
+        let unbound = keymap_of("keys { overview { filter_busy } }");
+        let mut m = crate::model::testkit::ambiguous_leaves();
+        park(&mut m);
+        m.apply_intent(crate::model::UiIntent::GroupExpandAll);
+        let arms: [FooterArm; 3] = [
+            ("group header", |m| {
+                select_named(m, "lunchbox");
+            }),
+            ("service row", |m| {
+                select_named(m, "ops::db::backup::夜間");
+            }),
+            ("no selection", |m| {
+                m.apply_intent(crate::model::UiIntent::FilterBegin);
+                for c in "zzz".chars() {
+                    m.apply_intent(crate::model::UiIntent::FilterPush(c));
+                }
+                m.apply_intent(crate::model::UiIntent::FilterConfirm);
+            }),
+        ];
+        for (arm, seat) in arms {
+            seat(&mut m);
+            let moved = list_view(&m, m.started, Keys::from(&rebound)).footer_text();
+            assert!(moved.contains("F busy ○"), "{arm}: {moved:?}");
+            assert!(!moved.contains("b busy"), "{arm}: {moved:?}");
+            let gone = list_view(&m, m.started, Keys::from(&unbound)).footer_text();
+            assert!(
+                !gone.contains("busy"),
+                "{arm}: an unbound lens renders no hint at all: {gone:?}"
+            );
+            assert!(
+                gone.contains("/ find"),
+                "{arm}: and drops only its own cell: {gone:?}"
+            );
+        }
+        let legend = |keymap: &afkd_config::Keymap| {
+            crate::legend::render_text(&crate::help::help_lines(
+                &crate::model::ViewMode::List,
+                true,
+                Keys::from(keymap),
+            ))
+        };
+        assert!(legend(&rebound).contains("F Show only busy or crashed services"));
+        assert!(
+            !legend(&unbound).contains("Show only busy or crashed services"),
+            "an unbound lens drops its legend row too: {:?}",
+            legend(&unbound)
+        );
+    }
+
+    #[test]
+    fn the_lens_survives_the_drain_and_keeps_what_has_not_settled() {
+        // The drain refuses the operator verbs, never a view toggle — so a quitting
+        // board still advertises `b busy ○` while `s`/`x`/`t`/`r` are gone, and lensing it
+        // shows exactly the services that have not yet settled `Stopped`. The badges are the
+        // ones the engine really produces mid-drain: `Stopping` until each thread joins, then
+        // `Stopped` (`service_paused(true)`), with a `Crashed` alarm riding along.
+        let mut m = crate::model::testkit::ambiguous_leaves();
+        m.apply_intent(crate::model::UiIntent::GroupExpandAll);
+        for (card, badge) in m.cards.iter_mut().zip([
+            Badge::Stopping,
+            Badge::Stopped,
+            Badge::Busy,
+            Badge::Crashed,
+            Badge::Stopped,
+        ]) {
+            card.badge = badge;
+        }
+        m.begin_quitting(m.started);
+        m.apply_intent(crate::model::UiIntent::FilterBusyToggle);
+        select_named(&mut m, "lunchbox::refine");
+        let v = view(&m, m.started);
+        assert_eq!(
+            v.footer_cell("b busy ●"),
+            Some(true),
+            "the drain does not swallow the lens: {:?}",
+            v.footer_text()
+        );
+        for refused in ["s start", "x stop", "t trigger", "r restart"] {
+            assert_eq!(
+                v.footer_cell(refused),
+                None,
+                "{refused:?} is refused while draining: {:?}",
+                v.footer_text()
+            );
+        }
+        let painted: Vec<&str> = v
+            .rows
+            .iter()
+            .filter(|r| matches!(r.kind, RowKind::Service { .. }))
+            .map(|r| r.name.as_str())
+            .collect();
+        assert_eq!(
+            painted,
+            [
+                "lunchbox::refine", // Stopping — still tearing down
+                "internal::refine", // Busy
+                "standalone",       // Crashed — the alarm stays
+            ],
+            "the lensed quitting board is exactly what has not settled Stopped",
+        );
+    }
+
     #[test]
     fn a_nested_services_peek_descends_through_every_ancestor_guide() {
         // The activity peek is indented by the same reconstructed columns its parent row is:
@@ -5500,7 +5759,7 @@ mod tests {
             [
                 "s start  x stop  t trigger  r restart",
                 "o output  i info  Enter peek",
-                "g/G first/last  v flat  / find",
+                "g/G first/last  v flat  b busy ○  / find",
                 "Ctrl+R reload  ? help  q quit",
             ]
         );
@@ -5521,7 +5780,7 @@ mod tests {
             categories(&list_view_stock(&g, g.started).footer),
             [
                 "s start  x stop  t trigger  r restart",
-                "Enter/h collapse  H/L fold all  v flat  g/G first/last  / find",
+                "Enter/h collapse  H/L fold all  v flat  g/G first/last  b busy ○  / find",
                 "Ctrl+R reload  ? help  q quit",
             ]
         );
@@ -5536,7 +5795,7 @@ mod tests {
             categories(&view(&empty, empty.started).footer),
             [
                 "o output  i info",
-                "g/G first/last  / find",
+                "g/G first/last  b busy ○  / find",
                 "Ctrl+R reload  ? help  q quit · /zzz (esc)",
             ]
         );
@@ -6999,7 +7258,7 @@ mod tests {
             "the header is where the drain count is reported: {:?}",
             header_text(&v),
         );
-        for prose in ["Quitting", "draining", "busy", "version"] {
+        for prose in ["Quitting", "draining", "(1 busy)", "version"] {
             assert!(
                 !v.footer_text().contains(prose),
                 "the footer carries no {prose:?} prose: {:?}",
@@ -7007,12 +7266,20 @@ mod tests {
             );
         }
         // AC: the drain count appears exactly once on screen — the header states it, the
-        // footer spends its line on the legend instead of restating it.
+        // footer spends its line on the legend instead of restating it. The footer's own
+        // `b busy ○` lens cell is not a restatement: it is a key hint whose `○` reports the
+        // lens, and it names no count — so the *count*, not the word, is what is counted here.
         let screen = format!("{}\n{}", header_text(&v), v.footer_text());
         assert_eq!(
-            screen.matches("busy").count(),
+            screen.matches("busy)").count(),
             1,
             "the drain is reported once, by the header: {screen:?}"
+        );
+        assert_eq!(
+            v.footer_text().matches("busy").count(),
+            1,
+            "the footer's only `busy` is the lens key cell: {:?}",
+            v.footer_text()
         );
     }
 

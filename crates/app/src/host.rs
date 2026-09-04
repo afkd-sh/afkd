@@ -5854,9 +5854,11 @@ mod tests {
                 "a-group-the-config-dropped".into(),
             ],
             peeked: vec!["web".into()],
-            // The daemon stores the blob opaquely, the view flag included: it neither reads nor
-            // rewrites it, so a client that pushed the grouped tree gets grouped back.
+            // The daemon stores the blob opaquely, the view flags included: it neither reads nor
+            // rewrites them, so a client that pushed the grouped tree and the busy lens gets both
+            // back.
             grouped: true,
+            busy_only: true,
         };
 
         let mut first = TestClient::connect(&path);
@@ -5885,6 +5887,7 @@ mod tests {
             expanded: vec!["afkd".into()],
             peeked: Vec::new(),
             grouped: false,
+            busy_only: false,
         };
         second.send(&Frame::View(overwritten.clone()));
         wait_until(|| lock(&host.shared).view_state.as_ref() == Some(&overwritten));

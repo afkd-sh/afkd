@@ -1920,6 +1920,7 @@ fn view_to_wire(view: &ViewState) -> proto::ViewState {
         expanded: view.expanded.clone(),
         peeked: view.peeked.clone(),
         grouped: view.grouped,
+        busy_only: view.busy_only,
     }
 }
 
@@ -1931,6 +1932,7 @@ fn view_from_wire(view: &proto::ViewState) -> ViewState {
         expanded: view.expanded.clone(),
         peeked: view.peeked.clone(),
         grouped: view.grouped,
+        busy_only: view.busy_only,
     }
 }
 
@@ -3634,6 +3636,7 @@ mod tests {
                 "a_service_the_config_dropped".into(),
             ],
             grouped: true,
+            busy_only: false,
         };
         let seed = classify_snapshot(Ok(Frame::Meta(Meta::Snapshot {
             services: services.clone(),
@@ -3746,16 +3749,19 @@ mod tests {
                     expanded: vec!["grp".into()],
                     peeked: Vec::new(),
                     grouped: true,
+                    busy_only: false,
                 }),
                 Frame::View(proto::ViewState {
                     expanded: vec!["grp".into()],
                     peeked: vec!["a".into()],
                     grouped: true,
+                    busy_only: false,
                 }),
                 Frame::View(proto::ViewState {
                     expanded: Vec::new(),
                     peeked: vec!["a".into()],
                     grouped: true,
+                    busy_only: false,
                 }),
             ],
             "one push per real fold change, none for a selection move",
@@ -3809,6 +3815,7 @@ mod tests {
                 expanded: vec!["grp".into()],
                 peeked: vec!["lunchbox::reports_📈_début".into()],
                 grouped,
+                busy_only: false,
             })
         };
         assert_eq!(
@@ -3818,6 +3825,7 @@ mod tests {
                     expanded: vec!["grp".into()],
                     peeked: Vec::new(),
                     grouped: true,
+                    busy_only: false,
                 }),
                 fold(true),
                 fold(false),
@@ -3825,6 +3833,93 @@ mod tests {
             ],
             "each `v` pushes the flag it flipped to, fold intact and no push for the move",
         );
+    }
+
+    #[test]
+    fn the_busy_lens_pushes_itself_and_round_trips_the_wire_both_ways() {
+        // `b` is a pure `UiIntent`, not a dispatched *control*, so it
+        // reaches the change-detected push exactly as `v` does — one `Frame::View` per real
+        // flip, none for a selection move — and `view_to_wire`/`view_from_wire` carry the flag
+        // in both directions beside the fold. Over the wide/emoji and long names a real board
+        // has to spell out, one of them `Busy` so the lens is not a no-op over the fixture.
+        let mut model = grouped_model(vec![
+            card("lunchbox::reports_📈_début", Badge::Idle),
+            card(
+                "lunchbox::print_weekly_résumé_for_every_subscribers",
+                Badge::Busy,
+            ),
+        ]);
+        // As production does (`session`'s `last_view = model.view_state()`): the dedupe starts
+        // from the state the model is already in.
+        let mut last_view = model.view_state();
+        let mut recorded: Vec<Frame> = Vec::new();
+        {
+            let mut writer = |frame: &Frame| -> io::Result<()> {
+                recorded.push(frame.clone());
+                Ok(())
+            };
+            let mut press = |control: Control, model: &mut DashboardModel| {
+                dispatch_top_control(
+                    Ok(control),
+                    model,
+                    &mut writer,
+                    Instant::now(),
+                    &mut last_view,
+                )
+            };
+            // Build a fold worth carrying (the group open, a member peeked), then lens the
+            // board and clear it again — a selection move in between still writes nothing.
+            press(Control::Intent(UiIntent::ToggleCollapse), &mut model);
+            press(Control::Intent(UiIntent::SelectDown), &mut model);
+            press(Control::Intent(UiIntent::ToggleCollapse), &mut model);
+            press(Control::Intent(UiIntent::FilterBusyToggle), &mut model);
+            press(Control::Intent(UiIntent::SelectDown), &mut model);
+            press(Control::Intent(UiIntent::FilterBusyToggle), &mut model);
+        }
+        let lens = |busy_only: bool| {
+            Frame::View(proto::ViewState {
+                expanded: vec!["grp".into()],
+                peeked: vec!["lunchbox::reports_📈_début".into()],
+                grouped: true,
+                busy_only,
+            })
+        };
+        assert_eq!(
+            recorded,
+            vec![
+                Frame::View(proto::ViewState {
+                    expanded: vec!["grp".into()],
+                    peeked: Vec::new(),
+                    grouped: true,
+                    busy_only: false,
+                }),
+                lens(false),
+                lens(true),
+                lens(false),
+            ],
+            "each `b` pushes the lens it flipped to, fold intact and no push for the move",
+        );
+
+        // The seam itself, both directions, over the same realistic blob.
+        let lensed = ViewState {
+            expanded: vec!["lunchbox".into(), "研究 · агенты 🧪".into()],
+            peeked: vec!["lunchbox::reports_📈_début".into()],
+            grouped: true,
+            busy_only: true,
+        };
+        let wire = view_to_wire(&lensed);
+        assert!(wire.busy_only, "the lens reaches the wire: {wire:?}");
+        assert_eq!(
+            view_from_wire(&wire),
+            lensed,
+            "and comes back whole, beside the fold and the view flag",
+        );
+        let unlensed = ViewState {
+            busy_only: false,
+            ..lensed
+        };
+        assert!(!view_to_wire(&unlensed).busy_only);
+        assert_eq!(view_from_wire(&view_to_wire(&unlensed)), unlensed);
     }
 
     #[test]

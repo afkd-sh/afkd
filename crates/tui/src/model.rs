@@ -174,6 +174,20 @@ impl Badge {
         )
     }
 
+    /// Whether the service is **quiet by design**: `Idle` (armed, waiting for the next
+    /// fire) and `Stopped` (terminal until a `Start`) are the two states nothing is
+    /// expected to happen in, so the overview's busy lens (`b`) hides exactly them and
+    /// keeps everything else — the mid-flight states plus `Crashed`.
+    ///
+    /// Deliberately **not** `!is_alive`, which answers a different question — "does this
+    /// count toward the header's `up N`". As a hide-predicate it would part from this one on
+    /// two variants, and both ways round: it would hide `Crashed`, the board's alarm state,
+    /// and a lens that can hide an alarm is a trap; and it would *keep* every `Idle`, which
+    /// is the very row the lens exists to get out of the way. Two predicates, one job each.
+    pub(crate) fn is_quiet(self) -> bool {
+        matches!(self, Badge::Idle | Badge::Stopped)
+    }
+
     /// The leading status glyph for the `state` cell: `◌` starting (dotted circle =
     /// forming/not-yet-armed), `●` idle (full circle = armed), `▷` queued, `◎` checking
     /// (hollow-target circle = looking), `▶` busy, `■` stopping (filled square = actively
@@ -759,6 +773,10 @@ pub enum UiIntent {
     FilterConfirm,
     /// Clear the filter entirely back to `Off` (Esc — from either typing or active).
     FilterClear,
+    /// Flip the overview's **busy lens** (`b`): hide every service that is quiet by design
+    /// ([`Badge::is_quiet`]) or show the whole board again. A second axis beside the needle,
+    /// not a replacement — it leaves the [`Filter`] exactly as it found it.
+    FilterBusyToggle,
     /// Scroll the log view up one line (`i`/`↑`), toward older lines — disengages
     /// follow. A no-op outside the log view.
     LogScrollUp,
@@ -1615,6 +1633,18 @@ pub struct UiState {
     /// restored on re-attach, the coarser choice riding beside the fold rather than being
     /// forgotten while the fold survives.
     grouped: bool,
+    /// Whether the overview is **lensed to the busy services** (`b`): with it set, every
+    /// card whose badge is [quiet by design](Badge::is_quiet) — `Idle`/`Stopped` — drops
+    /// out of [`visible_cards`](DashboardModel::visible_cards), leaving the mid-flight ones
+    /// and the `Crashed` alarms. `false` (the whole board) is the boot default.
+    ///
+    /// A second, independent axis beside the `/` needle rather than a replacement for it:
+    /// the needle matches names, the lens matches state, and a card must satisfy both. Like
+    /// [`grouped`](Self::grouped) it is a pure display choice that never reads or writes
+    /// [`expanded`](Self::expanded) — though, like a non-empty needle, it force-expands the
+    /// groups that survive it so a busy member inside a folded group is shown. It travels in
+    /// [`view_state`](DashboardModel::view_state), so a reconnect comes back lensed.
+    busy_only: bool,
     /// The **explicit** collapse overrides in the run-tree view (ADR-0068 amendment),
     /// `id → collapsed?`. A node **absent** from the map reads its per-kind default — an
     /// `Agent` is collapsed (its tool subtree is opt-in detail), everything else expanded —
@@ -1749,8 +1779,9 @@ impl UiState {
 }
 
 /// The dashboard's **view state** lifted out of [`UiState`]: the expanded group paths, the
-/// services whose activity peek is open, and whether the overview is grouped (ADR-0066
-/// amendment). The one piece of UI state that leaves the client — under `afkd top` the app
+/// services whose activity peek is open, whether the overview is grouped, and whether it is
+/// lensed to the busy services (ADR-0066 amendment, ADR-0025 amendment). The one piece of UI
+/// state that leaves the client — under `afkd top` the app
 /// pushes it to the daemon on every change and restores it from the attach snapshot, so a
 /// reconnect no longer boots back on the flat board with its folds forgotten.
 ///
@@ -1767,6 +1798,9 @@ pub struct ViewState {
     /// Whether the overview renders the grouped tree instead of flat (`false` ⇒ flat, the
     /// boot default).
     pub grouped: bool,
+    /// Whether the overview is lensed to the busy services (`false` ⇒ the whole board, the
+    /// boot default).
+    pub busy_only: bool,
 }
 
 /// How long a [`Flash`] stays visible before it auto-expires (R1). A single tunable
@@ -2141,6 +2175,15 @@ impl DashboardModel {
         !self.ui.grouped
     }
 
+    /// Whether the overview is lensed to the busy services — the
+    /// [`FilterBusyToggle`](UiIntent::FilterBusyToggle) state (`b`), `false` on boot. Read by
+    /// the footer so its key cell can report the lens (`busy ●` / `busy ○`), the way the run
+    /// view's `f follow ●/○` reports its own toggle; [`UiState`]'s fields are private to this
+    /// module, so this is the seam, as [`is_flat`](Self::is_flat) is for the view flag.
+    pub(crate) fn is_busy_only(&self) -> bool {
+        self.ui.busy_only
+    }
+
     /// Flag the dashboard as disconnected — the driver calls this on entering the
     /// reconnect wait. Raises the overlay; the flag is cleared by the wholesale reseed on
     /// re-attach (a fresh [`UiState`] is born `false`), so there is no explicit clear.
@@ -2149,28 +2192,31 @@ impl DashboardModel {
     }
 
     /// The dashboard's current view state — the expanded groups and open peeks in
-    /// `BTreeSet` order, plus whether the overview is grouped (ADR-0066 amendment). The app
-    /// reads it after every dispatched control and pushes it to the daemon when it differs
-    /// from the last pushed value, so the daemon can hand it back at the next attach.
+    /// `BTreeSet` order, plus whether the overview is grouped and whether it is lensed to the
+    /// busy services (ADR-0066 amendment). The app reads it after every dispatched control
+    /// and pushes it to the daemon when it differs from the last pushed value, so the daemon
+    /// can hand it back at the next attach.
     pub fn view_state(&self) -> ViewState {
         ViewState {
             expanded: self.ui.expanded.iter().cloned().collect(),
             peeked: self.ui.peeked.iter().cloned().collect(),
             grouped: self.ui.grouped,
+            busy_only: self.ui.busy_only,
         }
     }
 
     /// Restore a previously-pushed view state onto a freshly-seeded model (ADR-0066
     /// amendment) — the re-attach counterpart of [`view_state`](Self::view_state).
-    /// **Replaces** all three fields rather than merging: every call site is a model built
+    /// **Replaces** all four fields rather than merging: every call site is a model built
     /// by the snapshot seed moments earlier, so there is nothing to merge with.
     ///
     /// The names are taken verbatim and never validated against the card set: both sets are
     /// lookup-only (`is_collapsed`/`is_peeked`), so a name the config dropped between
     /// attaches is inert — it renders no row and faults nothing, and if the service comes
-    /// back its fold comes back with it. Reinstating `grouped` likewise never touches
-    /// `expanded`: a client that reconnects into flat view still carries the folds it left,
-    /// so toggling back to grouped lands on the same board.
+    /// back its fold comes back with it. Reinstating `grouped` and `busy_only` likewise never
+    /// touches `expanded`: a client that reconnects into flat view still carries the folds it
+    /// left, so toggling back to grouped lands on the same board, and one that reconnects
+    /// lensed still carries them under the lens's force-expand.
     ///
     /// Replacing `expanded` also means a restored blob **wins over**
     /// [`seed_expanded_groups`](Self::seed_expanded_groups) — correct, since it is the fold the
@@ -2180,6 +2226,7 @@ impl DashboardModel {
         self.ui.expanded = view.expanded.iter().cloned().collect();
         self.ui.peeked = view.peeked.iter().cloned().collect();
         self.ui.grouped = view.grouped;
+        self.ui.busy_only = view.busy_only;
     }
 
     /// How many services are still **in-flight** — the drain count the quitting header
@@ -2215,18 +2262,33 @@ impl DashboardModel {
     /// no headers, so a group-name match surfaces its members alone — a display toggle must
     /// not make a matched card vanish). The `OR` yields each card at
     /// most once, so a group whose name *and* member match still lists the member once.
-    /// With no filter, every card is visible. This is the set the selection resolves against
-    /// (and the aliveness gate its fallback cascade consults); the layout renumbers `1..N`
-    /// (ADR-0025 filter).
+    /// With no filter, every card is visible.
+    ///
+    /// The board shrinks on **two independent axes**, and they intersect: the needle above
+    /// matches *names*, the busy lens ([`is_busy_only`](Self::is_busy_only), `b`) matches
+    /// *state* — dropping every card that is [quiet by design](Badge::is_quiet) — and a card
+    /// survives only if it satisfies both. Filtering here rather than at the row builder is
+    /// what makes the lens reach every consumer at once: the row sequence, the
+    /// [`expanded_rows`](Self::expanded_rows) column measurement, a group's
+    /// [`selected_targets`](Self::selected_targets) rollup and the selection resolution all
+    /// read this one funnel — so under the lens a group header rolls up only its surviving
+    /// members, exactly as it already does under a needle.
+    ///
+    /// This is the set the selection resolves against (and the aliveness gate its fallback
+    /// cascade consults); the layout renumbers `1..N` (ADR-0025 filter).
     pub fn visible_cards(&self) -> impl Iterator<Item = &CardModel> {
         let needle = self.ui.filter().needle().map(str::to_lowercase);
-        self.cards.iter().filter(move |c| match &needle {
-            None => true,
-            Some(needle) => {
-                c.name.to_lowercase().contains(needle.as_str())
-                    || c.group.to_lowercase().contains(needle.as_str())
-            }
-        })
+        let busy_only = self.ui.busy_only;
+        self.cards
+            .iter()
+            .filter(move |c| match &needle {
+                None => true,
+                Some(needle) => {
+                    c.name.to_lowercase().contains(needle.as_str())
+                        || c.group.to_lowercase().contains(needle.as_str())
+                }
+            })
+            .filter(move |c| !busy_only || !c.badge.is_quiet())
     }
 
     /// The flattened tree rows (ADR-0066) currently visible. In the default **flat** view
@@ -2248,7 +2310,10 @@ impl DashboardModel {
     /// rows read `collapsed: false`) so a match inside a folded group is shown — this
     /// overrides the collapse set for display only, never mutating it, so clearing the
     /// filter restores the user's true collapse state. An empty needle (`/` just pressed)
-    /// does not force-expand: the collapse state stands.
+    /// does not force-expand: the collapse state stands. The busy lens
+    /// ([`is_busy_only`](Self::is_busy_only)) force-expands on exactly the same terms and for
+    /// exactly the same reason — lensing a grouped board must not leave a folded header
+    /// hiding the very busy member it was pressed to find — and is likewise display-only.
     ///
     /// This is the sequence the selection resolves into ([`selected_index`],
     /// [`selected_card`]) and the sequence the layout renders: every visible
@@ -2259,9 +2324,11 @@ impl DashboardModel {
     /// [`selected_index`]: Self::selected_index
     /// [`selected_card`]: Self::selected_card
     pub fn visible_rows(&self) -> Vec<VisibleRow<'_>> {
-        // A non-empty needle force-expands every surviving group for display, so a match
-        // inside a folded group is shown; the persistent collapse set is left untouched.
-        let filtering = self.ui.filter().needle().is_some_and(|n| !n.is_empty());
+        // A non-empty needle — or the busy lens — force-expands every surviving group for
+        // display, so a survivor inside a folded group is shown; the persistent collapse set
+        // is left untouched either way.
+        let filtering =
+            self.ui.filter().needle().is_some_and(|n| !n.is_empty()) || self.ui.busy_only;
         self.build_rows(self.visible_cards(), filtering)
     }
 
@@ -2870,6 +2937,9 @@ impl DashboardModel {
             UiIntent::FilterPop => self.ui.filter.pop(),
             UiIntent::FilterConfirm => self.ui.filter.confirm(),
             UiIntent::FilterClear => self.ui.filter.clear(),
+            // The lens is state-only and the needle is name-only, so the toggle touches
+            // neither the filter nor the collapse set — the two axes stay independent.
+            UiIntent::FilterBusyToggle => self.ui.busy_only = !self.ui.busy_only,
             UiIntent::LogScrollUp => {
                 if self.ui.view.is_log() {
                     self.ui.log_scroll.scroll_up_by(1, lines, viewport);
@@ -7919,6 +7989,7 @@ mod tests {
             expanded: expanded.clone(),
             peeked: vec!["s1".to_string()],
             grouped: true,
+            busy_only: false,
         });
         m.refresh_peek();
         assert!(
@@ -7935,6 +8006,7 @@ mod tests {
             expanded,
             peeked: Vec::new(),
             grouped: true,
+            busy_only: false,
         });
         m.refresh_peek();
         assert_eq!(
@@ -8954,6 +9026,7 @@ mod tests {
             expanded: vec!["infra".into()],
             peeked: Vec::new(),
             grouped: true,
+            busy_only: false,
         };
         let with_ghosts = ViewState {
             expanded: vec![
@@ -8964,6 +9037,7 @@ mod tests {
             ],
             peeked: vec!["a-service-the-config-dropped".into(), "🧪".into()],
             grouped: true,
+            busy_only: false,
         };
 
         let mut expected = folded_fixture();
@@ -10013,6 +10087,367 @@ mod tests {
         let mut m = grouped();
         type_needle(&mut m, "zzz");
         assert!(m.visible_rows().is_empty());
+    }
+
+    /// A board carrying **all eight** badges at once, over the names a real config produces:
+    /// nested namespaces, a wide-CJK leaf, an emoji/Cyrillic group, a long Swedish service
+    /// name, and one bare top-level service. Config order is deliberately neither alphabetical
+    /// nor badge-ordered, so a lens that quietly re-sorted the board would be visible. Parks
+    /// **grouped**, with every group expanded, because the lens's group behaviour is half of
+    /// what it does; a test that wants folds collapses what it needs.
+    fn every_badge_board() -> DashboardModel {
+        let cards = [
+            ("lunchbox::reports_📈_début", "lunchbox", Badge::Idle),
+            ("ops::db::backup::夜間", "ops::db::backup", Badge::Busy),
+            ("afkd::selfdev::builder", "afkd::selfdev", Badge::Queued),
+            ("internal::refine", "internal", Badge::Checking),
+            ("printouts", "", Badge::Crashed),
+            (
+                "lunchbox::print_weekly_résumé_for_every_subscribers",
+                "lunchbox",
+                Badge::Stopping,
+            ),
+            (
+                "研究 · агенты 🧪::wörker",
+                "研究 · агенты 🧪",
+                Badge::Starting,
+            ),
+            ("internal::deploy", "internal", Badge::Stopped),
+        ];
+        let mut m = DashboardModel::seed(
+            "root.conf",
+            Instant::now(),
+            cards
+                .iter()
+                .map(|(name, _, _)| CardModel::seed(*name, "Every 1h", false))
+                .collect(),
+        );
+        for (card, (_, group, badge)) in m.cards.iter_mut().zip(cards.iter()) {
+            card.group = group.to_string();
+            card.badge = *badge;
+        }
+        m.apply_intent(UiIntent::ViewToggle); // the grouped board
+        m.apply_intent(UiIntent::GroupExpandAll);
+        m.select_initial();
+        m
+    }
+
+    /// The names `m` currently shows, in config order — owned, so a snapshot taken before a
+    /// toggle can be compared with one taken after it.
+    fn visible_names(m: &DashboardModel) -> Vec<String> {
+        m.visible_cards().map(|c| c.name.clone()).collect()
+    }
+
+    #[test]
+    fn the_busy_lens_hides_only_the_badges_that_are_quiet_by_design() {
+        // `b` hides every `Idle` and `Stopped` service and keeps everything else — the
+        // five mid-flight states **plus** `Crashed`, which is the board's alarm and may never
+        // be lensed away. Driven over a board that carries all eight badges at once, so the
+        // rule is exercised on every variant in one pass rather than on a chosen pair.
+        let mut m = every_badge_board();
+        let whole = visible_names(&m);
+        assert_eq!(
+            whole.len(),
+            8,
+            "the fixture shows the whole board: {whole:?}"
+        );
+
+        m.apply_intent(UiIntent::FilterBusyToggle);
+        assert!(m.is_busy_only(), "the lens is on");
+        assert_eq!(
+            visible_names(&m),
+            [
+                "ops::db::backup::夜間",                               // Busy
+                "afkd::selfdev::builder",                              // Queued
+                "internal::refine",                                    // Checking
+                "printouts",                                           // Crashed
+                "lunchbox::print_weekly_résumé_for_every_subscribers", // Stopping
+                "研究 · агенты 🧪::wörker",                            // Starting
+            ],
+            "the lens keeps the six non-quiet services, in config order",
+        );
+        assert!(
+            visible_names(&m).iter().any(|n| n == "printouts"),
+            "a Crashed service stays visible: a lens that can hide an alarm is a trap",
+        );
+
+        m.apply_intent(UiIntent::FilterBusyToggle);
+        assert!(!m.is_busy_only(), "a second press clears the lens");
+        assert_eq!(
+            visible_names(&m),
+            whole,
+            "and the whole board comes back, in the order it left in",
+        );
+    }
+
+    #[test]
+    fn is_quiet_names_exactly_the_two_states_nothing_is_expected_to_happen_in() {
+        // The lens's single predicate, pinned over **every** `Badge` variant so a new one
+        // forces a decision rather than defaulting onto the visible side. It is deliberately
+        // not `!is_alive`: the two disagree on exactly `Crashed`, which `is_alive` calls dead
+        // (it is not `up`) while the lens keeps it on screen.
+        for badge in [
+            Badge::Starting,
+            Badge::Idle,
+            Badge::Queued,
+            Badge::Checking,
+            Badge::Busy,
+            Badge::Stopping,
+            Badge::Stopped,
+            Badge::Crashed,
+        ] {
+            assert_eq!(
+                badge.is_quiet(),
+                matches!(badge, Badge::Idle | Badge::Stopped),
+                "{badge:?} is quiet by design iff it is Idle or Stopped",
+            );
+        }
+        // …and as a *hide*-predicate the two part both ways round, on two variants — the
+        // reason `is_quiet` is its own function rather than a negation at the call site.
+        let part: Vec<Badge> = [
+            Badge::Starting,
+            Badge::Idle,
+            Badge::Queued,
+            Badge::Checking,
+            Badge::Busy,
+            Badge::Stopping,
+            Badge::Stopped,
+            Badge::Crashed,
+        ]
+        .into_iter()
+        .filter(|b| b.is_quiet() != !b.is_alive())
+        .collect();
+        assert_eq!(
+            part,
+            [Badge::Idle, Badge::Crashed],
+            "`!is_alive` would hide the Crashed alarm and keep every Idle — the two rows the \
+             lens most has to get right",
+        );
+    }
+
+    #[test]
+    fn the_busy_lens_and_the_needle_intersect() {
+        // The two axes are independent and a card must satisfy **both**. The needle
+        // `internal` matches a group whose two members straddle the lens (`refine` is
+        // `Checking`, `deploy` is `Stopped`), so the intersection is strictly smaller than
+        // either axis alone — a fixture where one axis subsumed the other would prove nothing.
+        let mut m = every_badge_board();
+        type_needle(&mut m, "internal");
+        m.apply_intent(UiIntent::FilterConfirm);
+        assert_eq!(
+            visible_names(&m),
+            ["internal::refine", "internal::deploy"],
+            "the needle alone keeps both members",
+        );
+        let needle = m.ui.filter().clone();
+
+        m.apply_intent(UiIntent::FilterBusyToggle);
+        assert_eq!(
+            visible_names(&m),
+            ["internal::refine"],
+            "with the lens on, a card must match the needle *and* be working",
+        );
+        assert_eq!(
+            m.ui.filter(),
+            &needle,
+            "the lens toggle left the needle exactly as it found it",
+        );
+
+        // Esc clears the needle and leaves the lens standing.
+        m.apply_intent(UiIntent::FilterClear);
+        assert_eq!(m.ui.filter(), &Filter::Off, "the needle is gone");
+        assert!(m.is_busy_only(), "and the lens is not");
+        assert_eq!(
+            visible_names(&m).len(),
+            6,
+            "so the whole board's six non-quiet services are back",
+        );
+    }
+
+    #[test]
+    fn the_busy_lens_force_expands_surviving_groups_and_drops_empty_ones() {
+        // Over a **collapsed** grouped board, the lens emits no header for a group whose
+        // every member is quiet, and force-expands the ones that survive so a busy member
+        // inside a folded group is actually shown — display-only, so clearing the lens gives
+        // the folds back. `lunchbox` straddles it (a quiet `rapport` and a `Stopping` promo);
+        // `internal` too; the ops/afkd/研究 groups survive whole.
+        let mut m = every_badge_board();
+        m.apply_intent(UiIntent::GroupCollapseAll);
+        for path in ["lunchbox", "internal", "研究 · агенты 🧪"] {
+            assert!(m.ui.is_collapsed(path), "{path} parks collapsed");
+        }
+        // Collapsed, every group shows a header and no member.
+        assert!(
+            m.visible_rows().iter().all(
+                |row| !matches!(row, VisibleRow::Service { card, .. } if !card.group.is_empty())
+            ),
+            "the folded board hides every grouped member: {:?}",
+            m.visible_rows()
+        );
+
+        m.apply_intent(UiIntent::FilterBusyToggle);
+        let rows = m.visible_rows();
+        let groups: Vec<(&str, usize, bool)> = rows
+            .iter()
+            .filter_map(|row| match row {
+                VisibleRow::Group {
+                    name,
+                    members,
+                    collapsed,
+                    ..
+                } => Some((*name, *members, *collapsed)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            groups,
+            [
+                ("ops", 1, false),
+                ("ops::db", 1, false),
+                ("ops::db::backup", 1, false),
+                ("afkd", 1, false),
+                ("afkd::selfdev", 1, false),
+                ("internal", 1, false),
+                ("lunchbox", 1, false),
+                ("研究 · агенты 🧪", 1, false),
+            ],
+            "every surviving group is force-expanded and rolls up only its survivors",
+        );
+        let services: Vec<&str> = rows
+            .iter()
+            .filter_map(|row| match row {
+                VisibleRow::Service { card, .. } => Some(card.name.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            services.contains(&"lunchbox::print_weekly_résumé_for_every_subscribers"),
+            "the busy member inside the folded group is on screen: {services:?}",
+        );
+        assert!(
+            !services.contains(&"lunchbox::reports_📈_début"),
+            "its quiet group-mate is not: {services:?}",
+        );
+
+        // The override is display-only, exactly as a needle's is.
+        for path in ["lunchbox", "internal", "研究 · агенты 🧪"] {
+            assert!(
+                m.ui.is_collapsed(path),
+                "the lens did not mutate {path}'s collapse state",
+            );
+        }
+        m.apply_intent(UiIntent::FilterBusyToggle);
+        assert!(
+            m.visible_rows().iter().all(
+                |row| !matches!(row, VisibleRow::Service { card, .. } if !card.group.is_empty())
+            ),
+            "clearing the lens gives the folds back: {:?}",
+            m.visible_rows()
+        );
+    }
+
+    #[test]
+    fn a_group_with_no_surviving_member_emits_no_header_under_the_lens() {
+        let mut m = every_badge_board();
+        for card in &mut m.cards {
+            if card.group == "internal" {
+                card.badge = Badge::Idle;
+            }
+        }
+        m.apply_intent(UiIntent::FilterBusyToggle);
+        let headers: Vec<&str> = m
+            .visible_rows()
+            .iter()
+            .filter_map(|row| match row {
+                VisibleRow::Group { name, .. } => Some(*name),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            !headers.contains(&"internal"),
+            "an all-quiet group emits no header: {headers:?}",
+        );
+    }
+
+    #[test]
+    fn the_busy_lens_rides_the_pushed_view_state_beside_the_fold() {
+        // The lens is daemon-held across a reconnect exactly like the folds
+        // and the flat/grouped flag it sits beside, and restoring it clobbers neither. A fresh
+        // model — the reconnect reseed — comes back lensed, and a second toggle is itself a
+        // pushable change.
+        let mut m = every_badge_board();
+        select_row(&mut m, "service 研究 · агенты 🧪::wörker d");
+        m.apply_intent(UiIntent::ToggleCollapse); // a service row toggles its peek
+        let unlensed = m.view_state();
+        assert!(!unlensed.busy_only, "the board starts on the whole set");
+
+        m.apply_intent(UiIntent::FilterBusyToggle);
+        let lensed = m.view_state();
+        assert_ne!(lensed, unlensed, "the lens is a pushable change");
+        assert!(lensed.busy_only);
+        assert_eq!(
+            (&lensed.expanded, &lensed.peeked, lensed.grouped),
+            (&unlensed.expanded, &unlensed.peeked, unlensed.grouped),
+            "and it carries the untouched fold and view flag along with it",
+        );
+
+        let mut fresh = every_badge_board();
+        assert!(!fresh.is_busy_only(), "a fresh model boots unlensed");
+        fresh.restore_view_state(&lensed);
+        assert!(
+            fresh.is_busy_only(),
+            "the re-attached board comes back lensed"
+        );
+        assert_eq!(
+            fresh.view_state(),
+            lensed,
+            "lens, folds and flag all intact for the next push",
+        );
+        assert_eq!(
+            visible_names(&fresh).len(),
+            6,
+            "and it renders the lensed board, not merely the flag",
+        );
+
+        fresh.apply_intent(UiIntent::FilterBusyToggle);
+        assert!(
+            !fresh.view_state().busy_only,
+            "and clearing the lens is pushed too",
+        );
+    }
+
+    #[test]
+    fn quitting_clears_the_needle_and_leaves_the_lens_alone() {
+        // `begin_quitting` drops in-progress filter typing (the shell must
+        // not route keys into a needle while the daemon drains) but the lens is a pure display
+        // choice and survives — so a lensed board that starts quitting stays lensed, showing
+        // exactly the services that have not yet settled `Stopped`.
+        let mut m = every_badge_board();
+        m.apply_intent(UiIntent::FilterBusyToggle);
+        type_needle(&mut m, "internal");
+        m.begin_quitting(m.started);
+        assert_eq!(
+            m.ui.filter(),
+            &Filter::Off,
+            "the needle went with the drain"
+        );
+        assert!(m.is_busy_only(), "the lens did not");
+        // As each thread joins the engine settles its card `Stopped`, and the lens drops it
+        // the moment it does — a service still tearing down reads `Stopping` and stays.
+        let draining = "lunchbox::print_weekly_résumé_for_every_subscribers";
+        assert!(
+            visible_names(&m).iter().any(|n| n == draining),
+            "a service still draining is on the lensed quitting board",
+        );
+        for card in &mut m.cards {
+            if card.badge == Badge::Stopping {
+                card.badge = Badge::Stopped;
+            }
+        }
+        assert!(
+            !visible_names(&m).iter().any(|n| n == draining),
+            "and drops off the instant it settles Stopped",
+        );
     }
 
     #[test]

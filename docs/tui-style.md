@@ -253,9 +253,10 @@ out. The affordance — a confirmed filter's needle, its leading ` · ` shed —
 gutters are constants but the **row count falls as the terminal widens** — `grid_rows` is a ladder
 that takes the fewest rows fitting the width — so the grid is byte-identical **within a width
 band** and steps to a shorter, wider shape at each band edge (the selected-service footer: 3
-rows at 69–92 columns, 2 at 93–138, 1 from 139 — one ladder for **every** badge, since the
-cells no longer move; a card wedged in `Stopping` is the single exemption, at 72/98/145,
-where the `x` cell's `force-stop` spelling widens its column by 3. The group arm: 73/87/136).
+rows at 77–94 columns, 2 at 95–148, 1 from 149 — one ladder for **every** badge, since the
+cells no longer move; a card wedged in `Stopping` is the single exemption, at 80/100/155,
+where the `x` cell's `force-stop` spelling widens its column by 3. The group arm: 73/89/146;
+the no-selection arm, which composes no actions category at all: 43/59/85).
 An operator resizing inside a band sees nothing move; a wide terminal *does* collapse the
 legend to a line, and the body gets the rows back.
 
@@ -263,14 +264,14 @@ legend to a line, and the body gets the rows back.
 **short** to paint even one row of it — does not reflow to a fourth row and does not truncate
 a flat wrap mid-legend. First it **sheds the dim cells** (`legend::shed_dim`) and re-grids:
 the keys that cannot be pressed go before the keys that can, so a narrow terminal keeps
-exactly the footer it had before the gate moved into the styling (58–68 columns on the
+exactly the footer it had before the gate moved into the styling (66–76 columns on the
 service arm, jitter and all). Only below that does it **hide the hotkeys**, keeping any
 header row, any `✕` note, and one row holding `? help` so the way *into* the keys is never
 lost. When the body floor squeezes even that, the note sheds first, then the help row; only a
 header the run view still carries outranks them. The flat greedy `wrap_hints` remains the
 fallback only for a footer that carries **no seam** — the info view's globals, a flash, the
 filter prompt. So the card's promise — the key block does not move under the operator — holds
-at ≥69 columns; narrower than that, a shed footer is a second shape and still reflows.
+at ≥77 columns; narrower than that, a shed footer is a second shape and still reflows.
 
 The list footer is **hotkeys only**, on either selection arm — a service row and a group
 header alike. It names neither the selection nor its state: the row's own cells carry its
@@ -283,6 +284,15 @@ group op's blast radius is stated in the confirm modal's title. Every footer hin
 whitening a live key cell, and receding an unavailable one (key **and** label) to
 `DarkGray` + `DIM` (§5). Nothing else on the line carries a colour, and dynamic text
 carries neither.
+
+**A toggle that has no destination to name reports its state in its own label**, as a
+trailing `●` (on) / `○` (off): the run view's `f follow ●`/`f follow ○`
+(`treeview::tree_nav_hints`) and the list's `b busy ●`/`b busy ○` busy lens
+(`layout::footer`, all three arms). The glyph lives in the **label**, never in the key, so
+only the key whitens and the drift guards on the key cells are untouched. Reach for it only
+where the destination wording of §7's frame keys cannot work — a lens either hides rows or
+does not, and a board it has emptied has nothing left to name — and pair it with the state
+the toggle is in *now*, not the one the key would move to.
 
 **No footer wears a cursor or a tree glyph.** Both arms open on a key, flush at column 0
 (matching the title row and the `Service` header). Selection is carried by the

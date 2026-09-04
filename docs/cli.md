@@ -137,8 +137,8 @@ afkd 0.2.0 · ● Running 6s · 1 up                                            
 Service      State                 Trigger            Last Activity   Next Run
 🔹 welcome   ● Idle                Every 1h                            59m 53s
 
-s start  t trigger    o output  Enter peek    g/G first/last  / find    Ctrl+R reload  q quit
-x stop   r restart    i info                  v grouped                 ? help
+s start  t trigger    o output  Enter peek    g/G first/last  b busy ○    Ctrl+R reload  q quit
+x stop   r restart    i info                  v grouped       / find      ? help
 ```
 
 With no target it attaches over the local control socket (or whatever the
@@ -223,6 +223,7 @@ service list, plus the keys that work everywhere:
 | `H` / `L`   | Collapse all / expand all groups                   |
 | `v`         | Switch to the grouped tree, or back to the flat, fully-qualified list |
 | `/`         | Filter the list (`Esc` clears it)                  |
+| `b`         | Show only the services that are busy or crashed    |
 | `s` / `x`   | Start / stop the selected service                  |
 | `t`         | Force one run of an idle service now (the only way to fire a `none` service) |
 | `r`         | Restart the selected service                       |

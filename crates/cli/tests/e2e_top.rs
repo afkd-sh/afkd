@@ -7270,12 +7270,15 @@ fn top_drain_footer_keeps_the_legend_minus_the_refused_keys() {
     let screen = top.screen();
 
     // Every still-live affordance is still on the line: the two inspection views, the peek,
-    // nav, filter, help and quit.
+    // nav, filter, the busy lens, help and quit. The lens is the pointed one — it is a pure
+    // view toggle, so the drain must not swallow it, and a lensed drain board is exactly how
+    // an operator watches the last services settle.
     for live in [
         "o output",
         "i info",
         "Enter peek",
         "g/G first/last",
+        "b busy ○",
         "/ find",
         "? help",
         "q quit",
@@ -7300,14 +7303,16 @@ fn top_drain_footer_keeps_the_legend_minus_the_refused_keys() {
             "the drain footer advertises the refused {refused:?}; screen:\n{screen}"
         );
     }
-    // The drain is reported once, by the header: no footer banner, and `busy` occurs exactly
-    // once across the whole grid.
+    // The drain is reported once, by the header: no footer banner, and the `(N busy)` count
+    // occurs exactly once across the whole grid. The *count* is what is counted, not the word
+    // — the footer's `b busy ○` lens cell is a key hint whose `○` reports the lens and names
+    // no number, so it is not a restatement.
     assert!(
         !screen.contains("draining"),
         "the footer restates the drain; screen:\n{screen}"
     );
     assert_eq!(
-        screen.matches("busy").count(),
+        screen.matches("busy)").count(),
         1,
         "the drain count appears exactly once on screen:\n{screen}"
     );
@@ -8474,6 +8479,102 @@ fn top_a_growing_peek_never_moves_the_cursor_off_its_service() {
         heights.len() >= 2,
         "alpha's peek block never changed height over the window ({heights:?}) — the screen \
          was frozen, so this proved nothing"
+    );
+
+    detach_and_drain(tui, daemon);
+}
+
+/// `slow` is force-fired with `t` so it really holds `▶ Busy` on the daemon's own board, then
+/// `b` lenses it: the quiet row **leaves the painted service rows** while the busy one stays,
+/// and the footer's key cell flips `b busy ○` → `b busy ●` so the key that undoes it is still
+/// on screen. A second `b` brings the quiet row back. `q` detaches cleanly and the daemon
+/// drains on SIGINT.
+#[test]
+fn top_b_lenses_the_board_to_the_busy_services() {
+    let dir = dir_with_config(
+        r#"
+        service slow {
+          trigger interval { every 1h }
+          run { run_cmd "sleep 6" }
+        }
+        service quiet {
+          trigger interval { every 1h }
+          run { run_cmd "true" }
+        }
+        "#,
+    );
+
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    let tui = attach_and_wait_for_board(dir.path());
+    // The **service rows** only: every one carries its `Every 1h` trigger cell, which no
+    // header or footer line does — so a negative read below can never be satisfied by the
+    // footer's own `b busy ○` cell or by a header tally.
+    let rows = |s: &str| -> Vec<String> {
+        s.lines()
+            .filter(|l| l.contains("Every 1h"))
+            .map(str::to_string)
+            .collect()
+    };
+
+    // Frame one: both services armed and `Idle`, and the footer advertising the lens as off.
+    assert!(
+        tui.wait_until(BUDGET, |s| {
+            let rows = rows(s);
+            rows.len() == 2
+                && rows.iter().any(|l| l.contains("slow"))
+                && rows.iter().any(|l| l.contains("quiet"))
+                && s.contains("b busy ○")
+        }),
+        "the client never booted on the whole board with an unlit lens cell; last screen:\n{}",
+        tui.screen()
+    );
+
+    // Force-fire `slow` (the boot selection is on the first config row): its `sleep` holds it
+    // `Busy` for the whole lens exchange below. `Busy 1s` rather than `Busy 0s`, which holds
+    // for ~2 s and would let the wait pass before the fire really started.
+    tui.send(b"t");
+    assert!(
+        tui.wait_until(BUDGET, |s| s
+            .lines()
+            .any(|l| l.contains("slow") && l.contains("▶ Busy 1s"))),
+        "`t` never put `slow` into a ticking ▶ Busy; last screen:\n{}",
+        tui.screen()
+    );
+
+    // `b` lenses the board: the quiet service leaves the painted rows, the busy one stays, and
+    // the footer's cell lights.
+    tui.send(b"b");
+    assert!(
+        tui.wait_until(BUDGET, |s| {
+            let rows = rows(s);
+            rows.len() == 1
+                && rows[0].contains("slow")
+                && rows[0].contains("Busy")
+                && s.contains("b busy ●")
+        }),
+        "`b` never lensed the board to the one working service with a lit cell; last screen:\n{}",
+        tui.screen()
+    );
+    assert!(
+        !rows(&tui.screen()).iter().any(|l| l.contains("quiet")),
+        "the idle service is off the lensed board; last screen:\n{}",
+        tui.screen()
+    );
+
+    // …and a second `b` gives the whole board back, cell unlit again.
+    tui.send(b"b");
+    assert!(
+        tui.wait_until(BUDGET, |s| {
+            let rows = rows(s);
+            rows.len() == 2 && rows.iter().any(|l| l.contains("quiet")) && s.contains("b busy ○")
+        }),
+        "a second `b` never restored the idle row; last screen:\n{}",
+        tui.screen()
     );
 
     detach_and_drain(tui, daemon);

@@ -510,6 +510,7 @@ const KEY_INVENTORY: &[(&str, &[&str])] = &[
             "last",
             "filter",
             "filter_clear",
+            "filter_busy",
             "focus_next",
             "scope",
             "back",

@@ -92,6 +92,7 @@ pub(crate) fn help_lines(view: &ViewMode, flat: bool, keys: Keys<'_>) -> Vec<Hin
                 keys.hint(act::LIST_INFO, "Info view"),
                 keys.hint(act::LIST_FILTER, "Find (filter)"),
                 keys.hint(act::LIST_FILTER_CLEAR, "Clear filter"),
+                keys.hint(act::LIST_FILTER_BUSY, "Show only busy or crashed services"),
                 keys.hint(act::QUIT, "Quit"),
                 keys.hint(act::HELP, "Close help"),
             ])

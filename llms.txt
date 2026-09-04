@@ -488,6 +488,7 @@ The legal actions, with their stock bindings:
 | `overview`    | `first` / `last`      | `g` / `G`      | jump to the ends            |
 | `overview`    | `filter`              | `/`            | start filter typing         |
 | `overview`    | `filter_clear`        | `esc`          | clear an active filter      |
+| `overview`    | `filter_busy`         | `b`            | show only the services that are busy or crashed |
 | `output`      | `focus_next`          | `tab`          | switch the run view between the log and the tree |
 | `output`      | `scope`               | `s`            | scope the log to the tree cursor's node and show it |
 | `output`      | `back`                | `o` `esc`      | leave the run view          |

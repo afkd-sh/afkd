@@ -2125,6 +2125,7 @@ is an error. The full table, with the stock chord each action ships with:
 | `overview` | `first` / `last` | `g` / `G` | jump to the first / last row |
 | `overview` | `filter` | `"/"` | start filtering the list |
 | `overview` | `filter_clear` | `esc` | clear the filter |
+| `overview` | `filter_busy` | `b` | show only the services that are busy or crashed |
 | `output` | `focus_next` | `tab` | switch the output view between the log and the tree |
 | `output` | `scope` | `s` | scope the log to the tree cursor's node and show it |
 | `output` | `back` | `o esc` | return to the overview |

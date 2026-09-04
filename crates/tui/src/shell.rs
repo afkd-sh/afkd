@@ -3166,6 +3166,10 @@ fn overview_control(action: &str) -> Control {
         "filter" => Control::Intent(UiIntent::FilterBegin),
         // Esc with no typing in progress clears an Active filter (a no-op if Off).
         "filter_clear" => Control::Intent(UiIntent::FilterClear),
+        // `b` lenses the board to the services that are working or crashed — like `view` a
+        // pure display toggle, so it needs no selection, never reaches the daemon, and is not
+        // one of the verbs the drain refuses.
+        "filter_busy" => Control::Intent(UiIntent::FilterBusyToggle),
         _ => Control::Continue,
     }
 }
@@ -3898,6 +3902,27 @@ mod tests {
         assert_eq!(
             list_with(&km, key('F')),
             Control::Intent(UiIntent::ViewToggle)
+        );
+    }
+
+    #[test]
+    fn b_toggles_the_busy_lens_and_the_typing_surface_owns_it_first() {
+        // `b` on the list emits the lens toggle, and a `keys {}` block
+        // that moves the action takes the dispatch with it — the stock `b` goes inert and the
+        // rebound glyph fires. While the filter prompt is open the typing surface owns the
+        // keyboard (`translate_key` checks `is_typing` *before* the overview lookup), so the
+        // same key types a `b` into the needle instead of lensing the board.
+        assert_eq!(list(key('b')), Control::Intent(UiIntent::FilterBusyToggle));
+        assert_eq!(
+            typing(key('b')),
+            Control::Intent(UiIntent::FilterPush('b')),
+            "the needle gets the keystroke, not the lens",
+        );
+        let km = keymap_of("keys { overview { filter_busy \"F\" } }");
+        assert_eq!(list_with(&km, key('b')), Control::Continue);
+        assert_eq!(
+            list_with(&km, key('F')),
+            Control::Intent(UiIntent::FilterBusyToggle)
         );
     }
 
@@ -5189,7 +5214,7 @@ mod tests {
     #[test]
     fn the_ceiling_hides_the_hotkeys_below_the_grids_width() {
         // Three rows of hotkeys is the ceiling: at 40 columns — under the service arm's
-        // 58-col narrowest *shed* rung, which is itself under the 69-col full one — the footer
+        // 66-col narrowest *shed* rung, which is itself under the 77-col full one — the footer
         // is `? help` and nothing else, no four-row reflow and no truncated flat wrap. The
         // body gets back exactly the rows the wrap used to eat.
         let (w, h) = (40u16, 24u16);
@@ -5263,7 +5288,7 @@ mod tests {
         // the grid ladder, the **shed** grid, or the hide shape — never a flat wrap, never a
         // fourth hotkey row — and the rung count only ever *falls* as the terminal narrows.
         // The ladder's **order** is pinned, not just its membership: the full grid wherever it
-        // fits, else the shed grid wherever *that* fits, else the hide. Above the arm's 58-col
+        // fits, else the shed grid wherever *that* fits, else the hide. Above the arm's 66-col
         // narrowest (shed) rung every hint the flat wrap paints is still on screen; below it
         // exactly one key is, and it is `? help`.
         let footer = contextual_footer();
@@ -5303,15 +5328,16 @@ mod tests {
                 "Enter peek",
                 "g/G first/last",
                 "v grouped",
+                "b busy ○",
                 "/ find",
                 "Ctrl+R reload",
                 "? help",
                 "q quit",
             ];
-            // 58 is now the **shed** rung's edge — the full grid's is 69 — and the key list
+            // 66 is the **shed** rung's edge — the full grid's is 77 — and the key list
             // below is exactly what a shed `Idle` footer keeps: `s start` is the only cell
-            // this fixture sheds, so every one of these survives all the way down to 58.
-            if w >= 58 {
+            // this fixture sheds, so every one of these survives all the way down to 66.
+            if w >= 66 {
                 for key in keys {
                     assert!(text.contains(key), "{key:?} survives at {w}: {text:?}");
                 }
@@ -5397,7 +5423,7 @@ mod tests {
             m.cards[0].badge = badge;
             let footer = crate::layout::list_view(&m, m.started, stock()).footer;
             let shed = legend::shed_dim(&footer);
-            for w in 58u16..=68 {
+            for w in 66u16..=76 {
                 assert_eq!(
                     legend::grid_rows(&footer, w as usize),
                     None,
@@ -5406,8 +5432,8 @@ mod tests {
                 // Today's rendering, reproduced by construction rather than by freezing
                 // 9 × 11 golden strings: the shed cell set *is* the old build-time gate's, so
                 // today's ladder is the shed grid where it fits and the hide below it — and a
-                // `Stopping` card's `x force-stop` column still costs it 61, exactly as it
-                // did before.
+                // `Stopping` card's `x force-stop` column still costs it more than the rest
+                // (69 shed against 66), so the bottom of this window is its hide shape.
                 let today = legend::grid_rows(&shed, w as usize)
                     .or_else(|| legend::hidden_rows(&footer))
                     .expect("the list arm always has a shape");
@@ -5425,34 +5451,34 @@ mod tests {
                 "{badge:?}: nothing dim survives the shed: {shed:?}"
             );
         }
-        // The `Idle` and `Starting` anchors, spelled out: the shed footer at 60 is exactly
-        // what those two badges painted before this change.
+        // The `Idle` and `Starting` anchors, spelled out at 70 — a width inside the window
+        // above, where both badges' shed grids still take their three-row rung.
         let mut m = idle_unicode_model();
         let idle = legend::shed_dim(&crate::layout::list_view(&m, m.started, stock()).footer);
         assert_eq!(
-            legend::grid_rows(&idle, 60)
-                .expect("the shed idle grid fits 60")
+            legend::grid_rows(&idle, 70)
+                .expect("the shed idle grid fits 70")
                 .iter()
                 .map(|r| legend::render_text(r))
                 .collect::<Vec<_>>(),
             [
-                "x stop       o output      g/G first/last    Ctrl+R reload",
-                "t trigger    i info        v grouped         ? help",
-                "r restart    Enter peek    / find            q quit",
+                "x stop       o output      g/G first/last  / find    Ctrl+R reload",
+                "t trigger    i info        v grouped                 ? help",
+                "r restart    Enter peek    b busy ○                  q quit",
             ]
         );
         m.cards[0].badge = Badge::Starting;
         let starting = legend::shed_dim(&crate::layout::list_view(&m, m.started, stock()).footer);
         assert_eq!(
-            legend::grid_rows(&starting, 60)
-                .expect("the shed starting grid fits 60")
+            legend::grid_rows(&starting, 70)
+                .expect("the shed starting grid fits 70")
                 .iter()
                 .map(|r| legend::render_text(r))
                 .collect::<Vec<_>>(),
             [
-                "o output      g/G first/last    Ctrl+R reload",
-                "i info        v grouped         ? help",
-                "Enter peek    / find            q quit",
+                "o output      g/G first/last  / find    Ctrl+R reload",
+                "i info        v grouped                 ? help",
+                "Enter peek    b busy ○                  q quit",
             ]
         );
         // Below the shed rung the hide is unchanged: at 40 columns, `? help` alone.
@@ -5574,24 +5600,27 @@ mod tests {
         assert_eq!(
             painted.iter().map(|r| r.trim_end()).collect::<Vec<_>>(),
             [
-                "s start    r restart    o output      g/G first/last    Ctrl+R reload",
-                "x stop                  i info        v grouped         ? help",
-                "t trigger               Enter peek    / find            q quit",
+                "s start    r restart    o output      g/G first/last  / find    Ctrl+R reload",
+                "x stop                  i info        v grouped                 ? help",
+                "t trigger               Enter peek    b busy ○                  q quit",
             ],
         );
         // The rails, read off the buffer: each column's cells begin at one screen column.
-        // The actions category is four cells against a three-row rung, so `r restart` sits in
-        // a sibling column of its own — one cell tall, so its rail is read from row 0 alone.
+        // The actions and movement categories are four cells apiece against a three-row rung,
+        // so `r restart` and `/ find` each sit in a sibling column of their own — one cell
+        // tall, so their rails are read from row 0 alone.
         for column in [
             ["s start", "x stop", "t trigger"],
             ["o output", "i info", "Enter peek"],
-            ["g/G first/last", "v grouped", "/ find"],
+            ["g/G first/last", "v grouped", "b busy ○"],
             ["Ctrl+R reload", "? help", "q quit"],
         ] {
+            // Counted in **characters**, not bytes: the lens cell's `○` is three bytes wide
+            // and one column, so a byte offset would read the rails right of it as skewed.
             let rails: Vec<Option<usize>> = column
                 .iter()
                 .zip(&painted[..])
-                .map(|(cell, row)| row.find(cell))
+                .map(|(cell, row)| row.find(cell).map(|at| row[..at].chars().count()))
                 .collect();
             assert_eq!(
                 rails
@@ -5602,19 +5631,23 @@ mod tests {
                 "the column {column:?} keeps one rail: {rails:?} in {painted:?}",
             );
         }
-        // The seam between two categories is 4 cells wide; the spill inside the actions
-        // category is the ordinary 2.
+        // The seam between two categories is 4 cells wide; a spill inside a category is the
+        // ordinary 2 — on both the categories that spill.
         let widest = &painted[0];
         assert!(
             widest.contains("s start    r restart"),
             "the spilled actions column sits at the 2-cell gap: {widest:?}"
         );
         assert!(
+            widest.contains("g/G first/last  / find"),
+            "the spilled movement column sits at the same 2-cell gap: {widest:?}"
+        );
+        assert!(
             widest.contains("r restart    o output"),
             "the actions cell pads to its column, then the 4-cell seam: {widest:?}"
         );
         assert!(
-            widest.contains("g/G first/last    Ctrl+R reload"),
+            widest.contains("/ find    Ctrl+R reload"),
             "the widest cell of a column is followed by the bare seam: {widest:?}"
         );
     }
@@ -5645,10 +5678,10 @@ mod tests {
         );
         // The ladder helps the short terminal for free: widen the same 7-row terminal past the
         // arm's one-row band and it takes that rung instead of hiding.
-        let wide = footer_rows(&footer, 140, h);
+        let wide = footer_rows(&footer, 150, h);
         assert_eq!(
             wide,
-            legend::grid_rows(&footer, 140).expect("the service footer grids at 140"),
+            legend::grid_rows(&footer, 150).expect("the service footer grids at 150"),
         );
         assert_eq!(wide.len(), 1, "one hotkey row and nothing else: {wide:?}");
     }
@@ -5678,7 +5711,7 @@ mod tests {
         );
         let h = 20u16;
         let mut seen: Vec<(usize, usize)> = Vec::new();
-        for w in [80u16, 95, 140] {
+        for w in [80u16, 95, 150] {
             let footer = crate::layout::list_view(&m, m.started, stock()).footer;
             let terminal = render_list_buf(&m, w, h, false);
             let whole = whole_buf(terminal.backend().buffer(), w, h);
@@ -7616,9 +7649,13 @@ mod tests {
             Some("3m 45s"),
             "the Last Activity cell shows the bare silence age: {text:?}"
         );
-        assert!(
-            !text.contains("busy "),
-            "the lowercase `busy …` composite is gone from the age cell: {text:?}"
+        // The composite is gone from the board: the only lowercase `busy ` left on screen is
+        // the footer's own `b busy ○` lens cell, which is a key hint and not an elapsed.
+        assert_eq!(
+            text.matches("busy ").count(),
+            1,
+            "the lowercase `busy …` composite is gone from the age cell, leaving only the \
+             footer's lens cell: {text:?}"
         );
     }
 

@@ -109,8 +109,8 @@ afkd 0.2.0 · ● Running 6s · 1 up                                            
 Service      State                 Trigger            Last Activity   Next Run
 🔹 welcome   ● Idle                Every 1h                            59m 53s
 
-s start  t trigger    o output  Enter peek    g/G first/last  / find    Ctrl+R reload  q quit
-x stop   r restart    i info                  v grouped                 ? help
+s start  t trigger    o output  Enter peek    g/G first/last  b busy ○    Ctrl+R reload  q quit
+x stop   r restart    i info                  v grouped       / find      ? help
 ```
 
 `Last Activity` is blank because this service has not fired yet — the `interval`
