@@ -3,14 +3,15 @@
 //! We classify the raw arguments into a single [`Route`], deciding routing and
 //! exit code explicitly rather than letting a parser library impose its own
 //! help/version/error behavior. Running is the **default action** (ADR-0029):
-//! `validate`, `doctor`, `status`, `top`, `unpack-skills`, `trace`, `reload` and the five
-//! service control verbs (`start`, `stop`, `restart`, `fire`, `force`) are the public command
-//! words, and the bare invocation is the only way to run. Help is
+//! `validate`, `doctor`, `status`, `top`, `unpack-skills`, `trace`, `reload`, `runs` and the
+//! five service control verbs (`start`, `stop`, `restart`, `fire`, `force`) are the public
+//! command words, and the bare invocation is the only way to run. Help is
 //! the idiomatic `-h`/`--help` flag, not a command. The **first** bare value is
 //! reserved-word-or-positional-`PATH`: a word we do not recognize is the config
 //! `PATH` for the implicit run, **not** a refusal (so `afkd srvices` runs
 //! `./srvices` and faults on load, and `./validate` names a file). The implicit run,
-//! `validate`, `doctor` and `trace` each accept one optional positional `PATH`;
+//! `validate`, `doctor` and `trace` each accept one optional positional `PATH`, and `runs`
+//! one optional positional *service*;
 //! `status`, `top`, `unpack-skills` and `reload` accept none; each *service* control verb
 //! takes one **required** positional, the service name — `reload` is the asymmetric sixth,
 //! global like the wire command it sends, so it refuses a positional the way `status` does.
@@ -23,8 +24,8 @@
 //! `@host[:port]` is the **target**, the daemon to aim at (ADR-0079). It is decided
 //! before the first-bare-value rule runs, so it is position-free (`afkd @orion top` and
 //! `afkd top @orion` are the same invocation) and never consumes the `PATH` slot. The
-//! daemon-facing commands may name a daemon — `top`, `status`, `reload` and the five
-//! service control verbs (ADR-0079 §2a/§2b); anywhere else the selector is unrecognized
+//! daemon-facing commands may name a daemon — `top`, `status`, `reload`, `runs` and the five
+//! service control verbs (ADR-0079 §2a/§2b/§2d); anywhere else the selector is unrecognized
 //! input, refused by the token as typed. The sigil is reserved like a command word, so a
 //! config file literally named `@thing` is spelled `./@thing`, exactly as `./validate` is.
 
@@ -125,6 +126,15 @@ pub(crate) enum Route {
         /// configured default.
         target: Option<String>,
     },
+    /// Takes **one optional** positional, a service to narrow to (`trace`'s grammar, not
+    /// `status`'s); omitting it lists every service that has runs, and a second value is a
+    /// surplus refusal. Carries the invocation's `@host[:port]` target; `None` ⇒ this host's
+    /// disk (or the client `top { endpoint }` default). Takes no `--log-format` (run-only).
+    Runs {
+        /// The service to narrow to, spelled as the daemon knows it; `None` ⇒ every service.
+        service: Option<String>,
+        target: Option<String>,
+    },
     /// One or more switches (or a surplus positional) we do not recognize; refuse
     /// with the offenders, and — where the refusal has a spelling to point at — a
     /// one-line hint.
@@ -169,6 +179,8 @@ enum Command {
     /// [`ControlVerb`]: that enum is service-shaped (its `command(service)` and settle edge
     /// both name one), and a reload is global.
     Reload,
+    /// The run-corpus listing (`runs`, ADR-0079 §2d).
+    Runs,
 }
 
 /// Parse the process arguments into a [`Route`].
@@ -287,6 +299,10 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
                         // spelled — but positional-free, since the reload it sends is
                         // global.
                         "reload" => command = Some(Command::Reload),
+                        // The run listing (ADR-0079 §2d): reserved on the same terms — so a
+                        // config file named `runs` is spelled `./runs` — and taking the one
+                        // positional as its optional *service*, `trace`'s grammar.
+                        "runs" => command = Some(Command::Runs),
                         _ => positional = Some(word),
                     }
                 } else if positional.is_none() {
@@ -315,6 +331,7 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
                 | Command::Trace
                 | Command::Control(_)
                 | Command::Reload
+                | Command::Runs
         )
     ) {
         // The offender **this block** names is the canonical flag name, never the value
@@ -331,7 +348,8 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
         }
     }
     // A target names a daemon, so only the daemon-facing commands may consume it: `top`,
-    // `status`, `reload` and the five service control verbs (ADR-0079 §2a/§2b). Anywhere
+    // `status`, `reload`, `runs` and the five service control verbs (ADR-0079 §2a/§2b/§2d).
+    // Anywhere
     // else — including the implicit run — the selector is unrecognized input, refused by the
     // token as typed, sigil included.
     // Placed before the refusal check below, so `afkd @orion` and `afkd @orion --help`
@@ -339,7 +357,9 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
     // inherited, not re-implemented.
     if !matches!(
         command,
-        Some(Command::Top | Command::Status | Command::Control(_) | Command::Reload)
+        Some(
+            Command::Top | Command::Status | Command::Control(_) | Command::Reload | Command::Runs
+        )
     ) {
         if let Some(token) = target_token {
             unrecognized.push(token);
@@ -416,6 +436,13 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
         // `reload` carries the target and no positional (surplus already refused above) —
         // the sixth verb's asymmetry, and the reason it is not a `ControlVerb`.
         Some(Command::Reload) => Ok(Route::Reload { target }),
+        // `runs` takes one **optional** positional — the service to narrow to — like `trace`,
+        // and the invocation's target as the daemon whose disk to read. A surplus second
+        // value was already refused above through the ordinary surplus arm.
+        Some(Command::Runs) => Ok(Route::Runs {
+            service: positional,
+            target,
+        }),
     }
 }
 
@@ -1072,6 +1099,86 @@ mod tests {
             route(&["./reload"]),
             Route::Run {
                 path: Some("./reload".into()),
+                json: false,
+                managed: false
+            }
+        );
+    }
+
+    #[test]
+    fn runs_target_is_position_free() {
+        // The selector belongs to the invocation, so the two orders are the SAME
+        // invocation — asserted as a parity check between the two parses, over the address
+        // shapes that break a parser — and the same holds with a service alongside.
+        for host in ["orion", "orion:9000", "[::1]:9000", "münchen.example"] {
+            let token = format!("@{host}");
+            let before = route(&[&token, "runs"]);
+            let after = route(&["runs", &token]);
+            assert_eq!(before, after, "the two orders differ for `{token}`");
+            assert_eq!(
+                before,
+                Route::Runs {
+                    service: None,
+                    target: Some(host.into())
+                }
+            );
+            // …and the target never consumes the service slot, from either side of it.
+            assert_eq!(
+                route(&[&token, "runs", "lunchbox::develop"]),
+                route(&["runs", "lunchbox::develop", &token]),
+            );
+            assert_eq!(
+                route(&["runs", &token, "lunchbox::develop"]),
+                Route::Runs {
+                    service: Some("lunchbox::develop".into()),
+                    target: Some(host.into())
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn runs_is_a_command_word_taking_an_optional_service() {
+        // `runs` takes `trace`'s grammar, not `status`'s: bare it lists every service, given a
+        // name it narrows, and a second value is a surplus refusal.
+        assert_eq!(
+            route(&["runs"]),
+            Route::Runs {
+                service: None,
+                target: None
+            }
+        );
+        assert_eq!(
+            route(&["runs", "lunchbox::develop"]),
+            Route::Runs {
+                service: Some("lunchbox::develop".into()),
+                target: None
+            }
+        );
+        assert_eq!(
+            route(&["runs", "web", "extra"]),
+            Route::unrecognized(vec!["extra".into()])
+        );
+    }
+
+    #[test]
+    fn runs_rejects_the_run_only_flags_and_keeps_the_escape_hatch() {
+        // `--log-format` and `--managed` are run-only: behind `runs` they are unrecognized
+        // input, refused by the canonical flag name like every other command word.
+        assert_eq!(
+            route(&["runs", "--log-format=json"]),
+            Route::unrecognized(vec!["--log-format".into()])
+        );
+        assert_eq!(
+            route(&["runs", "--managed"]),
+            Route::unrecognized(vec!["--managed".into()])
+        );
+        // ADR-0029's escape hatch, extended to the seventh reserved word: only the BARE word
+        // is the command, so a config file named `runs` is spelled `./runs`.
+        assert_eq!(
+            route(&["./runs"]),
+            Route::Run {
+                path: Some("./runs".into()),
                 json: false,
                 managed: false
             }

@@ -283,18 +283,27 @@ pub(crate) fn backfill_latest_runs(
     }
 }
 
-/// The age of a run's **last written output** — `now` minus the newest of the run dir's
-/// `run.log`/`trace.jsonl` modification times (ADR-0030). A faithful proxy for "when did this
-/// service last emit", far simpler than parsing the last log line's civil `StampTime` back to an
-/// epoch (no epoch helper on `StampTime`, timezone-fiddly). Best-effort: `None` when neither file
-/// can be stat'd (the caller then seeds no anchor at all). Same-machine `now − mtime`, safe
-/// because its one production caller — the daemon's boot seed
-/// ([`host::boot_activity_seed`](crate::host)) — reads the daemon's own disk.
-pub(crate) fn recorded_activity_age(run_dir: &Path) -> Option<Duration> {
-    let mtime = [RUN_LOG_FILE, TRACE_FILE]
+/// When a run last wrote output — the newest of the run dir's `run.log`/`trace.jsonl`
+/// modification times (ADR-0030). A faithful proxy for "when did this service last emit", far
+/// simpler than parsing the last log line's civil `StampTime` back to an epoch (no epoch helper
+/// on `StampTime`, timezone-fiddly). Best-effort: `None` when neither file can be stat'd.
+///
+/// **Absolute**, not an age: the run listing ([`run_listing`]) puts this stamp on the wire, and a
+/// client may never subtract its own clock from another host's (ADR-0079 §2b). The same-machine
+/// subtraction lives in [`recorded_activity_age`], whose one caller reads the daemon's own disk.
+fn recorded_activity_at(run_dir: &Path) -> Option<SystemTime> {
+    [RUN_LOG_FILE, TRACE_FILE]
         .iter()
         .filter_map(|f| std::fs::metadata(run_dir.join(f)).ok()?.modified().ok())
-        .max()?;
+        .max()
+}
+
+/// The age of a run's **last written output** — `now` minus [`recorded_activity_at`].
+/// Best-effort: `None` when neither file can be stat'd (the caller then seeds no anchor at
+/// all). Same-machine `now − mtime`, safe because its one production caller — the daemon's boot
+/// seed ([`host::boot_activity_seed`](crate::host)) — reads the daemon's own disk.
+pub(crate) fn recorded_activity_age(run_dir: &Path) -> Option<Duration> {
+    let mtime = recorded_activity_at(run_dir)?;
     // A clock skew that puts the file "in the future" saturates to ZERO (reads `0s`, honest
     // enough), never an error.
     Some(
@@ -400,6 +409,76 @@ pub(crate) fn newest_fire_run_dir(service_runs: &Path) -> Option<PathBuf> {
         .into_iter()
         .rev()
         .find(|dir| is_fire_run_dir(dir))
+}
+
+/// One listed run: the dir's own name, when it last wrote, and its verdict — the per-row
+/// payload [`run_listing`] hands `afkd runs` (`crate::runs`).
+///
+/// `at` and `verdict` are both optional and mean different things: an unstattable dir has no
+/// `at` (nothing on disk says when), and a fire whose root never closed — a run in flight, or a
+/// daemon that went away mid-fire — has no `verdict` and still lists. Filtering the second out
+/// would hide exactly the run an operator most wants to `trace`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RunEntry {
+    /// The run dir's file name, the `<run>` half of a `<service>/<run>` `afkd trace` argument.
+    pub(crate) run: String,
+    /// When the run last wrote output ([`recorded_activity_at`]), absolute so it can cross a
+    /// wire; `None` when neither of its files could be stat'd.
+    pub(crate) at: Option<SystemTime>,
+    /// `(succeeded, elapsed_ms)` from [`run_verdict`], `None` for a run with no closed spine.
+    pub(crate) verdict: Option<(bool, u64)>,
+}
+
+/// A service's newest `n` **fire-bearing** run dirs, newest first — the whole reader behind
+/// `afkd runs` (`crate::runs`), composed from the same three primitives the tree backfill, the
+/// boot activity seed and the info view's counters run on ([`recent_run_dirs`],
+/// [`is_fire_run_dir`], [`run_verdict`]). No parallel walk: `runs` and `trace` and the dashboard
+/// cannot disagree about which dirs are runs, because there is one definition and it is here.
+///
+/// **Uncapped before the fire filter, capped after**, exactly as [`newest_fire_run_dir`] argues:
+/// `recent_run_dirs(_, n)` caps on mtime *before* any trace is read, so a service with `n` newer
+/// arming/lifecycle dirs would otherwise list nothing while its fires sit on disk. Uncapped costs
+/// the same readdir+stat (that function reads no traces); the trace reads are bounded by the
+/// `take(n)` plus whatever fire-less prefix sits above the newest fire, and a fire-less dir is
+/// 1-2 lines.
+///
+/// Best-effort throughout: a missing / unreadable service dir yields no entries, never a fault.
+pub(crate) fn run_listing(service_runs: &Path, n: usize) -> Vec<RunEntry> {
+    recent_run_dirs(service_runs, usize::MAX)
+        .into_iter()
+        .rev()
+        .filter(|dir| is_fire_run_dir(dir))
+        .take(n)
+        .map(|dir| RunEntry {
+            run: dir
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+            at: recorded_activity_at(&dir),
+            verdict: run_verdict(&dir),
+        })
+        .collect()
+}
+
+/// Which services have a run corpus: the directory entries directly under
+/// `<state dir>/runs/`, name-sorted so a listing over the whole corpus is deterministic.
+///
+/// These are **on-disk segments** (`afkd__discuss+1`), not registry names: `name_segment` is
+/// deliberately not reversible (`afkd_config::namespace`), and this reader has no config to
+/// consult anyway — which is what lets it name a pool copy no config lists. Best-effort: an
+/// unreadable base yields nothing, and a stray file is not a service.
+pub(crate) fn service_segments(runs_base: &Path) -> Vec<String> {
+    let Ok(read) = std::fs::read_dir(runs_base) else {
+        return Vec::new();
+    };
+    let mut segments: Vec<String> = read
+        .flatten()
+        .filter(|entry| entry.path().is_dir())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    segments.sort();
+    segments
 }
 
 /// One service's **run history** folded off its run dirs: the four counters the attach

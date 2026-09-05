@@ -5,8 +5,8 @@
 //! the services **headlessly** (the server/daemon path); the live dashboard is the
 //! separate `afkd top` client (ADR-0060), not a flag on the run. The run path and the
 //! `validate`/`doctor` modes load configuration through the CLI (ADR-0010/0014); `top`,
-//! `status`, `reload` and the five service control verbs
-//! (`start`/`stop`/`restart`/`fire`/`force`, ADR-0079 §2a/§2b) read it best-effort inside
+//! `status`, `reload`, `runs` and the five service control verbs
+//! (`start`/`stop`/`restart`/`fire`/`force`, ADR-0079 §2a/§2b/§2d) read it best-effort inside
 //! `afkd-app` for their client defaults, while `trace`/`unpack-skills` never load config
 //! (they do read the home). The
 //! version and help paths resolve entirely from the parsed arguments and the
@@ -104,6 +104,30 @@ fn run() -> Result<Outcome> {
             target,
         } => control_mode(verb, service, target),
         Route::Reload { target } => reload_mode(target),
+        Route::Runs { service, target } => runs_mode(service, target),
+    }
+}
+
+/// All the resolve/read/render logic lives in `afkd-app::query_runs`; the CLI only routes here
+/// and prints.
+///
+/// No usage refusal to make: the service is optional, and omitting it lists every service that
+/// has runs. Exit 0 when there was a listing to print, 1 when there was a reason instead — an
+/// unlistable corpus, or a daemon that could not be reached. Like `status_mode` there is no
+/// HOME-unset `?`: neither arm needs the socket path, and a home that does not resolve is one
+/// of the reasons.
+fn runs_mode(service: Option<String>, target: Option<String>) -> Result<Outcome> {
+    match afkd_app::query_runs(service, target) {
+        afkd_app::RunsAnswer::Report(report) => {
+            render::runs_report(&report);
+            Ok(Outcome::Success)
+        }
+        // No listing at all: the corpus's own reason, or a statement about the daemon that
+        // would not answer — on stderr, and exit 1 rather than an empty table.
+        afkd_app::RunsAnswer::Unanswered(message) => {
+            render::runs_error(&message);
+            Ok(Outcome::Failure)
+        }
     }
 }
 

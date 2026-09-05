@@ -198,6 +198,13 @@ fn help_long_flag_prints_usage_and_succeeds() {
         .stdout(predicate::str::contains("COMMANDS"))
         .stdout(predicate::str::contains("Supervise the services"))
         .stdout(predicate::str::contains("afkd top"))
+        // The run listing is a documented command word, and the whole binary's help says
+        // so — with the bound the code holds, interpolated rather than restated.
+        .stdout(predicate::str::contains("runs [SERVICE]"))
+        .stdout(predicate::str::contains(format!(
+            "(the newest {} per service)",
+            afkd_app::RUNS_LIMIT
+        )))
         .stdout(predicate::str::contains("EXAMPLES"));
 }
 

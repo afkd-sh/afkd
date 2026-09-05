@@ -139,6 +139,14 @@ pub use statusclient::{query_status, StatusAnswer};
 mod reloadclient;
 pub use reloadclient::run_reload;
 
+/// The run-corpus listing (ADR-0079 §2d): which runs a daemon has on disk and how each went,
+/// folded off the same reader the tree backfill and the activity seed run on.
+mod runs;
+pub use runs::{render_runs, RunRow, RunsError, RunsReport, RUNS_LIMIT};
+
+mod runsclient;
+pub use runsclient::{query_runs, RunsAnswer};
+
 mod tracefile;
 pub use tracefile::{render_run_tree, TraceReadError, TRACE_RENDER_WIDTH};
 

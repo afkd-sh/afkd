@@ -1258,9 +1258,12 @@ where
             Repaint::Now
         }
         // `View` and `Command` are inbound-only (the client pushes them, the daemon never
-        // sends them); a second `Snapshot`, the status answer only the one-shot `afkd status`
-        // client ever asks for (ADR-0079 §2b), and an unknown type are ignored (§3 skew).
-        Frame::Meta(Meta::Snapshot { .. } | Meta::Status { .. } | Meta::Unknown)
+        // sends them); a second `Snapshot`, the status and run-listing answers only the
+        // one-shot `afkd status` / `afkd runs` clients ever ask for (ADR-0079 §2b/§2d), and an
+        // unknown type are ignored (§3 skew).
+        Frame::Meta(
+            Meta::Snapshot { .. } | Meta::Status { .. } | Meta::Runs { .. } | Meta::Unknown,
+        )
         | Frame::Command(_)
         | Frame::View(_)
         | Frame::Unknown => Repaint::None,
@@ -1470,7 +1473,7 @@ fn command_service(command: &proto::Command) -> Option<&str> {
         | Command::Fire { service }
         | Command::Restart { service }
         | Command::Force { service } => Some(service.as_str()),
-        Command::Reload | Command::Status | Command::Unknown => None,
+        Command::Reload | Command::Status | Command::Runs { .. } | Command::Unknown => None,
     }
 }
 

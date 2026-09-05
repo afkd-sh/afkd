@@ -5,7 +5,7 @@
 use afkd_app::afkd_config::{ConfigError, ConfigWarning, Finding};
 use afkd_app::{
     BootstrapError, DefaultConfigPathError, ProbeFinding, ProbeOutcome, ReadinessReport,
-    ServiceDescription, StatusReport, TraceReadError, UnpackReport, UnpackSkillsError,
+    RunsReport, ServiceDescription, StatusReport, TraceReadError, UnpackReport, UnpackSkillsError,
     ValidationReport,
 };
 use termcolor::{Color, ColorChoice, ColorSpec, StandardStream, WriteColor};
@@ -104,6 +104,17 @@ fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
         out,
         "status",
         "Report a daemon's liveness and per-service state (local, or the @host target).",
+        ITEM_WIDTH,
+    )?;
+    // The bound is **interpolated**, never restated: the help screen and `docs/cli.md` both
+    // read `RUNS_LIMIT`, so the documented default cannot drift from the code.
+    row(
+        out,
+        "runs [SERVICE]",
+        &format!(
+            "List a daemon's runs, newest first (the newest {} per service).",
+            afkd_app::RUNS_LIMIT
+        ),
         ITEM_WIDTH,
     )?;
     row(
@@ -219,6 +230,12 @@ fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
         out,
         "afkd @orion stop web",
         "Stop one service on another host's daemon.",
+        EXAMPLE_WIDTH,
+    )?;
+    row(
+        out,
+        "afkd runs web",
+        "List a service's recent runs, newest first.",
         EXAMPLE_WIDTH,
     )?;
     row(
@@ -346,6 +363,25 @@ pub(crate) fn status_report(report: &StatusReport) {
     for line in &report.lines {
         println!("{line}");
     }
+}
+
+/// Print the `afkd runs` listing (ADR-0079 §2d): the column header, then one line per run —
+/// preceded, for a listing that came off the wire, by one line naming the daemon that answered.
+/// The whole table is composed in `afkd-app` (the widths, the relative ages, the outcomes); the
+/// CLI only writes the lines, so a `runs` piped to a file is plain.
+pub(crate) fn runs_report(report: &RunsReport) {
+    for line in &report.lines {
+        println!("{line}");
+    }
+}
+
+/// Render an `afkd runs` failure to stderr (ADR-0079 §2d): a corpus that could not be listed —
+/// no anchor, no runs base, an unknown service, a service that has only ever armed, an empty
+/// corpus — or a daemon that could not be reached. Prefixed `afkd runs: `, the `afkd <verb>: `
+/// shape [`status_error`] uses, which is what separates a statement about the *invocation* from
+/// the listing itself. The caller exits 1, and prints no table.
+pub(crate) fn runs_error(message: &str) {
+    eprintln!("afkd runs: {message}");
 }
 
 /// Render an `afkd status` failure to stderr (ADR-0079 §2b): a daemon that could not be
@@ -1187,6 +1223,32 @@ mod tests {
                 section.0
             );
         }
+    }
+
+    #[test]
+    fn the_runs_row_names_its_bound_from_the_constant() {
+        // The `runs [SERVICE]` row exists, and its description **interpolates** `RUNS_LIMIT`
+        // rather than restating it — so a bound changed in one constant cannot leave the help
+        // promising the old number. Asserted by rebuilding the sentence from the constant,
+        // which a hard-coded "20" here would not catch.
+        let text = plain("0.1.0");
+        let labels: Vec<String> = section_rows(&text, "COMMANDS", "OPTIONS")
+            .into_iter()
+            .map(|(label, _)| label)
+            .collect();
+        assert!(
+            labels.contains(&"runs [SERVICE]".to_string()),
+            "`runs [SERVICE]` is not a COMMANDS row: {labels:?}"
+        );
+        assert!(
+            text.contains(&format!(
+                "List a daemon's runs, newest first (the newest {} per service).",
+                afkd_app::RUNS_LIMIT
+            )),
+            "the runs row does not name the bound from the constant: {text}"
+        );
+        // …and an example shows the narrowed form, which is what an operator types next.
+        assert!(text.contains("afkd runs web"), "the EXAMPLES row: {text}");
     }
 
     #[test]

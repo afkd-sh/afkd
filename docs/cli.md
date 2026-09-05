@@ -23,6 +23,7 @@ run; this page is the reference.
 | `afkd validate [PATH]` | an optional config path | Loads and constructs the config offline, then reports. No network, no daemon, no agents. |
 | `afkd doctor [PATH]` | an optional config path | `validate`, plus a host-readiness probe: can *this* box run what the config asks for? |
 | `afkd status` | nothing | Reports a daemon's liveness and per-service state — the local on-disk snapshot, or the daemon an `@host` target names. |
+| `afkd runs [SERVICE]` | an optional service | Lists which runs are on a daemon's disk and how each went, newest first — the pair to hand `afkd trace`. |
 | `afkd top` | nothing | Attaches the live dashboard to a running daemon — the local socket, or the daemon an `@host` target names. |
 | `afkd unpack-skills` | nothing | Writes a copy of every bundled skill into your config directory, to read or override. |
 | `afkd trace [PATH]` | a run to render | Re-renders a completed run's tree from its persisted trace, offline. |
@@ -37,9 +38,11 @@ Where a command takes an optional `PATH` and none is given, afkd uses the defaul
 config (`~/.config/afkd/afkd.conf`). At most one positional argument is accepted:
 a second one is a usage error, and so is any positional at all after `status`,
 `top`, `unpack-skills` or `reload`, which act on the whole directory or on a named
-daemon rather than on one file. The five *service* control verbs take one positional
-too, but a **required** one — the service to act on, spelled the way the daemon knows
-it (`namespace::service` for a namespaced one) — and omitting it is a usage error.
+daemon rather than on one file. `runs` takes one optional positional too, but a
+*service* rather than a file — omit it and every service with runs is listed. The
+five *service* control verbs take one positional too, but a **required** one — the
+service to act on, spelled the way the daemon knows it (`namespace::service` for a
+namespaced one) — and omitting it is a usage error.
 `reload` is the odd one out: it acts on the config the daemon already holds, so it
 names neither a service nor a file.
 
@@ -166,6 +169,58 @@ A configured `top { endpoint }` applies here exactly as it does to `afkd top`, s
 with one in your config a bare `afkd status` reports on that daemon rather than
 the local one — one rule for every command that talks to a daemon. An explicit
 `@host` wins over it.
+
+### `afkd runs [SERVICE]` — what has this daemon run?
+
+Every fire persists its `trace.jsonl` and `run.log` under
+`~/.local/state/afkd/runs/<service>/<run>/`, and that tree is the durable record of
+what a daemon has done. `afkd runs` reads it back: which runs are there, how long
+ago, how long each took, and how each ended.
+
+```text
+SERVICE            RUN                            WHEN       TOOK    OUTCOME
+lunchbox__develop  260905-101831-card-DW0mkCWQ-1  2h14m ago  18m02s  ok
+lunchbox__develop  260905-074410-card-0uVBm0aV-1  5h51m ago  4m19s   failed
+lunchbox__develop  260905-071002-card-Ef1Xj2xH-1  6h22m ago  -       unfinished
+```
+
+The `SERVICE` and `RUN` cells concatenate into the argument
+[`afkd trace`](#afkd-trace-path--re-render-a-past-run) takes, so reading a run's
+tree is a copy of two columns:
+
+```sh
+afkd runs lunchbox::develop
+afkd trace lunchbox__develop/260905-101831-card-DW0mkCWQ-1
+```
+
+Bare, it lists every service that has runs. Given a service it narrows to that one,
+named however you like — `lunchbox::develop` and `lunchbox__develop` are the same
+query. The `SERVICE` column always prints the **directory** spelling, because a
+run directory's name cannot be decoded back to a service name unambiguously; it is
+also the only way to name a copy from an `instances auto` pool, which no config
+lists.
+
+Each service lists its newest **20** runs. A run directory that recorded no fire —
+a service that armed and never ran, or the lifecycle pass a reload of a sandboxed
+service persists — is not a run and is never listed.
+
+Name a daemon with an `@host[:port]` target and the listing comes off *that*
+daemon's disk instead, over the control wire `afkd top` attaches to:
+
+```sh
+afkd @orion runs
+afkd runs @orion lunchbox::develop    # the target is position-free
+```
+
+The remote listing carries one extra header line naming the daemon that answered,
+and every age in it is computed on the **answering daemon's** clock, so a client
+whose own clock is hours out still reads them right. `afkd trace` itself stays
+offline and local: `runs` names another host's runs, it does not serve them.
+
+There is never an empty table. A home with no afkd directory, a state directory
+with no run corpus, a service afkd has no directory for, a service whose
+directories recorded no fire, and a daemon that could not be reached each print
+their own one-line reason on stderr and exit `1`.
 
 ### `afkd top` — the live dashboard
 
@@ -579,7 +634,7 @@ prints that transcript where you can see it.
 | Code | Meaning |
 |---|---|
 | `0` | Success — a clean validate, a ready host, a reachable daemon, a control verb the daemon did (or had already done), a reload that went live, or a run that drained gracefully. |
-| `1` | Failure — the config did not load or construct, a daemon could not be reached, a trace could not be read, a control verb was declined or named a service the daemon does not have, a reload did not go live, or an unexpected fault escaped. |
+| `1` | Failure — the config did not load or construct, a daemon could not be reached, a trace could not be read, a run corpus could not be listed, a control verb was declined or named a service the daemon does not have, a reload did not go live, or an unexpected fault escaped. |
 | `2` | Usage error — an unknown switch, a surplus positional, a run-only option behind a command word, a `trace` with nothing to render, or a control verb with no service. |
 | `3` | Host not ready — `doctor` only: the config is valid, but a readiness probe failed or could not be determined. |
 | `130` | Forced quit — a second interrupt during the drain. |

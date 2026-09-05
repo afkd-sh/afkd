@@ -171,7 +171,7 @@ fn relabeled(id: u64, label: &str) -> TraceEvent {
 }
 
 /// Build one [`TraceEvent::Closed`] for the fixture.
-fn closed(
+pub(crate) fn closed(
     id: u64,
     status: NodeStatus,
     elapsed_ms: u64,
@@ -2326,4 +2326,198 @@ fn the_reload_line_a_script_prints_equals_the_one_the_footer_flashes() {
         "the skew line prefixes rather than replaces the daemon's text: {:?}",
         report.line
     );
+}
+
+// --- criterion 18: the run listing, local and served ------------------------------------
+
+/// The clock the run-corpus fixture is written against: every run's stamp is an offset before
+/// this, so a listing rendered at this `now` reads fixed, plausible ages (`2h14m ago`) with no
+/// dependence on the wall clock at test time.
+pub(crate) const CORPUS_NOW_MS: u64 = 1_757_000_000_000;
+
+/// One `run.log` line for a corpus fixture's run dir — enough to give the dir a second
+/// stattable file, which is what [`backfill::recorded_activity_at`](crate::backfill) reads.
+pub(crate) const RUN_LOG_LINE: &str = "260905 10:18:31.250 [lunchbox::develop] claim card\n";
+
+/// The corpus fixture's `::`-qualified service, as the daemon really knows one.
+pub(crate) const CORPUS_QUALIFIED: &str = "lunchbox::develop";
+
+/// Its on-disk segment — the spelling the listing prints, and the one `afkd trace` resolves.
+pub(crate) const CORPUS_SEGMENT: &str = "lunchbox__develop";
+
+/// The corpus fixture's `instances auto` pool copy: a real service no config lists, so its
+/// segment is the *only* name anything can give it.
+pub(crate) const CORPUS_POOL_COPY: &str = "afkd__discuss+1";
+
+/// A closed fire root — one work node, so `is_fire_run_dir` says *fire*. The label is
+/// multi-line and non-ASCII, the class of content a real fire's command carries.
+fn corpus_fire(status: NodeStatus, elapsed_ms: u64) -> Vec<TraceEvent> {
+    vec![
+        opened(
+            1,
+            None,
+            NodeKind::Cmd,
+            "cd /srv/lunchbox; \\\n    ./bin/digest --since 昨日 🚀",
+            "",
+        ),
+        closed(1, status, elapsed_ms, None, None, None, None),
+    ]
+}
+
+/// An **unfinished** fire: a root that opened and never closed — a run in flight, or a daemon
+/// that went away mid-fire.
+fn corpus_unfinished() -> Vec<TraceEvent> {
+    vec![opened(1, None, NodeKind::Cmd, "claim card", "")]
+}
+
+/// A fire-less **lifecycle** dir: a lone `sandbox` scope wrapper, which every reload of a
+/// sandboxed service persists.
+fn corpus_lifecycle() -> Vec<TraceEvent> {
+    vec![
+        opened(1, None, NodeKind::Sandbox, "lunchbox::sandbox", ""),
+        closed(1, NodeStatus::Ok, 4, None, None, None, None),
+    ]
+}
+
+/// Write one run dir under `home/runs/<segment>/<run>` — a `trace.jsonl` through the **real**
+/// [`JsonlTraceSink`], a `run.log` beside it, and a stamped mtime so the ordering is
+/// deterministic without sleeps. `events` empty writes no trace at all: the **abandoned arming
+/// dir** a service that armed and never fired leaves behind.
+///
+/// `age_secs` is how long **before** [`CORPUS_NOW_MS`] the run last wrote, and it is stamped on
+/// the dir *and* on both of its files: the dir's mtime is what `recent_run_dirs` orders on,
+/// while the files' is what `recorded_activity_at` — and so the listing's `WHEN` column —
+/// reads. Stamping only the dir would leave every row's age pinned to the wall clock at test
+/// time, which is exactly how a `now`-blind renderer passes vacuously.
+pub(crate) fn write_corpus_run(
+    home: &std::path::Path,
+    segment: &str,
+    run: &str,
+    events: &[TraceEvent],
+    age_secs: u64,
+) -> std::path::PathBuf {
+    let dir = run_dir(home, segment, run);
+    if !events.is_empty() {
+        write_trace_jsonl(&dir, events);
+    }
+    std::fs::write(dir.join(RUN_LOG_FILE), RUN_LOG_LINE).expect("write run.log");
+    let at = CORPUS_NOW_MS / 1000 - age_secs;
+    for name in [RUN_LOG_FILE, TRACE_FILE] {
+        let path = dir.join(name);
+        if path.is_file() {
+            set_mtime(&path, at);
+        }
+    }
+    set_mtime(&dir, at);
+    dir
+}
+
+/// The **shared** realistic/adversarial run corpus: the fixture criterion 18 folds through both
+/// transports, and the one `crate::runs`'s own reason table and ordering assertions read. It
+/// carries every class a real corpus does and a synthetic one usually does not:
+///
+/// - a `::`-**qualified** service with **three** runs — one ok, one **failed**, one
+///   **unfinished** (an open root) — so the verdict column has all three values;
+/// - under that same service, a fire-less **lifecycle** dir and a trace-less **arming** dir,
+///   both stamped **newer** than every fire it holds, so a reader that capped before filtering
+///   would list the service as empty;
+/// - a flat single-run service, so the grouping has a second group to order against;
+/// - an `instances auto` **pool copy** (`afkd__discuss+1`), a service no config lists and only
+///   its segment can name;
+/// - a `Skipped` root (a false guard, which the daemon reported as a successful fire).
+///
+/// Returns the home; the corpus is at `home/runs`.
+pub(crate) fn run_corpus() -> tempfile::TempDir {
+    let home = tempfile::tempdir().expect("tempdir");
+    let root = home.path();
+    write_corpus_run(
+        root,
+        CORPUS_SEGMENT,
+        "260905-071002-card-Ef1Xj2xH-1",
+        &corpus_fire(NodeStatus::Ok, 1_082_000),
+        6 * 3600 + 22 * 60,
+    );
+    write_corpus_run(
+        root,
+        CORPUS_SEGMENT,
+        "260905-074410-card-0uVBm0aV-1",
+        &corpus_fire(NodeStatus::Failed, 259_000),
+        5 * 3600 + 51 * 60,
+    );
+    write_corpus_run(
+        root,
+        CORPUS_SEGMENT,
+        "260905-101831-card-DW0mkCWQ-1",
+        &corpus_unfinished(),
+        2 * 3600 + 14 * 60,
+    );
+    // Newer than every fire above, and neither of them is one.
+    write_corpus_run(
+        root,
+        CORPUS_SEGMENT,
+        "260905-110000-reload",
+        &corpus_lifecycle(),
+        3600,
+    );
+    write_corpus_run(root, CORPUS_SEGMENT, "260905-110500-armed", &[], 55 * 60);
+
+    write_corpus_run(
+        root,
+        CORPUS_POOL_COPY,
+        "260904-235959-card-Zz9-1",
+        &corpus_fire(NodeStatus::Skipped, 12_000),
+        9 * 3600 + 60,
+    );
+    write_corpus_run(
+        root,
+        "web",
+        "260905-090000-i",
+        &corpus_fire(NodeStatus::Ok, 900),
+        4 * 3600 + 30 * 60,
+    );
+    home
+}
+
+#[test]
+fn the_local_and_remote_run_listings_render_one_corpus_the_same_way() {
+    // The local arm renders the rows it folded; the remote arm renders the rows a JSON
+    // document carried. So the two are folded **once**, from the same disk, and rendered both
+    // ways: any field that fails to round-trip, and any column the wire path spells
+    // differently, reddens here rather than in an e2e.
+    const ENDPOINT: &str = "orion:8788";
+    let now = CORPUS_NOW_MS;
+    let home = run_corpus();
+    let base = home.path().join(RUNS_LEAF);
+    let rows =
+        crate::runs::collect(Some(&base), None, crate::RUNS_LIMIT).expect("the corpus lists");
+
+    let local = crate::render_runs(&rows, now, None);
+    let crossed = crate::runs::from_document(&crate::runs::to_document(&rows));
+    assert_eq!(crossed, rows, "a row field did not survive the document");
+    let remote = crate::render_runs(&crossed, now, Some(ENDPOINT));
+
+    assert_eq!(
+        remote.lines[1..],
+        local.lines[..],
+        "the two transports formatted the listing differently"
+    );
+    assert_eq!(
+        remote.lines[0],
+        format!("afkd@{ENDPOINT}: 5 runs across 3 services"),
+        "the endpoint line buys more than the daemon's name"
+    );
+    // Not vacuous: the compared lines really carry every column that can move — the pool
+    // copy's segment, a long run id, all three outcomes, a `now`-relative age and a `-` for
+    // the unfinished run's duration.
+    let body = local.lines[1..].join("\n");
+    assert!(body.contains(CORPUS_POOL_COPY), "{body}");
+    assert!(body.contains("260905-101831-card-DW0mkCWQ-1"), "{body}");
+    for outcome in ["ok", "failed", "unfinished"] {
+        assert!(
+            body.contains(outcome),
+            "the {outcome} row went missing:\n{body}"
+        );
+    }
+    assert!(body.contains(" ago"), "{body}");
+    assert!(body.contains("18m02s"), "the TOOK column: {body}");
 }

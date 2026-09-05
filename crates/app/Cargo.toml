@@ -28,11 +28,12 @@ thiserror.workspace = true
 include_dir.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# The `afkd runs` table pads its columns in terminal **cells**, so a CJK or emoji-bearing
+# service segment does not shear every column to its right; the trigger-label guard measures
+# its labels against the same crate the tui's own column budgets use.
+unicode-width = "0.2"
 
 [dev-dependencies]
 afkd-engine = { workspace = true, features = ["testutil"] }
 tempfile = "3"
 proptest = "1"
-# Test-only: the trigger-label guard measures its labels in terminal cells against
-# `afkd_tui::shell::TRIGGER_COL_WIDTH`, the same way the tui's own column guards do.
-unicode-width = "0.2"

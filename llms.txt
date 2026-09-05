@@ -41,6 +41,7 @@ afkd validate [PATH]   parse + type-check the config offline, then exit
 afkd doctor [PATH]     validate, then probe whether this host can run it
 afkd [@host[:port]] status   report whether a daemon is up and what each service is doing — this state dir's daemon, or the one the @target names
 afkd unpack-skills     write every bundled skill into ~/.config/afkd/skills
+afkd [@host[:port]] runs [SERVICE]   list a daemon's run corpus, newest first; the <svc>/<run> pair feeds afkd trace
 afkd trace <svc>/<run> render a completed run's tree offline from its trace.jsonl
 afkd [@host] start|stop|restart|fire|force SERVICE   send one operator verb to a daemon and report what it did
 afkd [@host] reload    ask a daemon to re-read its own config and apply it; exit 0 only if the new config is live
@@ -80,6 +81,20 @@ fault is the line, and the previous config keeps running), 1 when the daemon is 
 exists: `SIGHUP` returns the moment the signal is delivered, before the reload is even built,
 so `kill -HUP` exits 0 for a config that is broken. `SIGHUP` still works; it is just no longer
 the only scripted reload.
+
+`afkd runs` lists the run corpus that record is kept in (ADR-0079 §2d): one row per run —
+`SERVICE`, `RUN`, `WHEN`, `TOOK`, `OUTCOME` — newest first, the newest **20** per service. The
+`SERVICE` and `RUN` cells concatenate into the argument `afkd trace` takes, so reading a run's
+tree is a copy of two columns. `SERVICE` prints the on-disk directory segment
+(`lunchbox__develop`), because a run directory's name cannot be decoded back to a service name
+unambiguously — and it is the only way to name an `instances auto` pool copy, which no config
+lists; the *input* still takes the name as you know it, so `lunchbox::develop` and
+`lunchbox__develop` are one query. A run directory that recorded no fire is not a run and is
+never listed. It takes the same `@host[:port]` target, and then the listing comes off that
+daemon's disk with every age computed on **its** clock; `afkd trace` stays offline and local.
+There is never an empty table: a missing anchor, a missing corpus, an unknown service, a
+service whose directories recorded no fire, and an unreachable daemon each print a one-line
+reason on stderr at exit 1.
 
 `afkd status` takes the same target (ADR-0079 §2b): with one, the daemon serves its own
 status document over that wire and the client prints the identical report, with the

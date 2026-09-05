@@ -698,6 +698,11 @@ const NON_KEY_TOKENS: &[&str] = &[
     "worktree",   // `:1037` — there is no bare `worktree` step, only `in_worktree`
     "first_mon",  // `:482` — a rejected `monthly` `day` spelling
     "commenting", // `:1478` — a skill sub-name that does not exist
+    // The on-disk **run-directory segment** `afkd runs` prints in its `SERVICE` column,
+    // quoted in code voice because the whole point of the paragraph is that it is a
+    // directory name and not a service name (ADR-0079 §2d). Its `::` spelling never reaches
+    // this scan — `is_lower_ident` rejects a `:`.
+    "lunchbox__develop",
 ];
 
 /// Strip fenced code blocks, returning the surviving prose lines as

@@ -548,8 +548,11 @@ fn render_service_line(s: &serde_json::Value, running: bool, now_ms: u64) -> Str
     line
 }
 
-/// A compact human duration from milliseconds: `2h14m`, `3m08s`, `12s`, `450ms`.
-fn human_duration(ms: u64) -> String {
+/// A compact human duration from milliseconds: `2h14m`, `3m08s`, `12s`, `450ms`. `pub(crate)`
+/// so the run listing ([`crate::runs`]) renders its `WHEN`/`TOOK` columns in the **same**
+/// duration vocabulary this report uses — one spelling of "how long" across the two read
+/// commands, not two.
+pub(crate) fn human_duration(ms: u64) -> String {
     let secs = ms / 1000;
     if secs == 0 {
         return format!("{ms}ms");

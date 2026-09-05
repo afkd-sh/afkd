@@ -1,0 +1,394 @@
+//!
+//! The sibling of `e2e_status.rs` — same two-home prologue, same `daemon_with` /
+//! `free_loopback_port` / `wait_for_log` barriers, no PTY: `runs` has no terminal, so the
+//! observables are the process's own stdout/stderr and its exit code.
+//!
+//! ## Why the pair is scraped rather than written down
+//!
+//! The command's whole promise is that the `SERVICE` and `RUN` cells it prints concatenate into
+//! the `<service>/<run>` argument `afkd trace` takes. A test that hand-wrote that pair would
+//! prove nothing about the *printer* — so every trace case below reads the two cells back out
+//! of the rendered row and feeds exactly those bytes to a real `afkd trace`. A renderer that
+//! elided a cell, re-spelled a segment, or reordered the columns fails there.
+//!
+//! ## Why the fixture fires exactly once, then stops
+//!
+//! The listing must not grow between the barrier and the assertion, and a repeating trigger
+//! cannot give that: every fire mints another run dir. So the fixture arms an `every 1h`
+//! interval (which settles idle and never fires on its own) and is fired **once** by
+//! `afkd fire`, which freezes the corpus at exactly one run across the read.
+
+mod common;
+
+use std::time::Duration;
+
+use common::*;
+
+/// A generous bounded budget for every on-disk / process wait, matching `e2e_status.rs`: a
+/// never-satisfied predicate fails loudly well before the test binary's own timeout.
+const BUDGET: Duration = Duration::from_secs(10);
+
+/// The service the fixtures fire — **qualified**, as the daemon really knows one, so the name
+/// survives the argv, the wire and the listing in one piece.
+const SVC: &str = "lunchbox::develop";
+
+/// Its on-disk segment: the spelling the `SERVICE` column prints, since `name_segment` is not
+/// reversible and the listing has no config to decode against.
+const SEGMENT: &str = "lunchbox__develop";
+
+/// The one command the fired run runs, and so the label its persisted tree carries — the
+/// needle that proves a traced run is *this* run rather than any tree at all.
+const RUN_CMD: &str = "sleep 0.05";
+
+/// Start a daemon on a fresh home holding `config`, and wait for its control socket.
+fn daemon_with(config: &str) -> (tempfile::TempDir, Daemon) {
+    let dir = dir_with_config(config);
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+    (dir, daemon)
+}
+
+/// Run one `afkd` invocation from `dir` and return `(exit code, stdout, stderr)`. Each
+/// invocation is its own process — that *is* the surface under test.
+fn afkd(dir: &std::path::Path, args: &[&str]) -> (Option<i32>, String, String) {
+    let out = run_subcommand_args_with_env(dir, args, &[]);
+    (
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout).trim_end().to_string(),
+        String::from_utf8_lossy(&out.stderr).trim_end().to_string(),
+    )
+}
+
+/// The **last** stderr line of an invocation — the diagnostic itself, past whatever the
+/// best-effort config read narrated first. `runs` loads `afkd.conf` for its client `top { }`
+/// defaults exactly as `status` and `top` do, and this fixture's `password none` earns a
+/// validation warning on every invocation, so an equality against the whole stream would be
+/// asserting the warning rather than the reason.
+fn reason(stderr: &str) -> &str {
+    stderr.lines().next_back().unwrap_or_default()
+}
+
+/// The daemon's transcript so far.
+fn log(dir: &std::path::Path) -> String {
+    std::fs::read_to_string(daemon_log(dir)).unwrap_or_default()
+}
+
+/// Poll the daemon's transcript until `needle` appears, up to [`BUDGET`].
+fn wait_for_log(dir: &std::path::Path, needle: &str) -> bool {
+    let deadline = std::time::Instant::now() + BUDGET;
+    loop {
+        if log(dir).contains(needle) {
+            return true;
+        }
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// A free loopback port, taken by binding `:0` and releasing it (the `e2e_top.rs` idiom).
+fn free_loopback_port() -> u16 {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind an ephemeral port");
+    let port = listener.local_addr().expect("local_addr").port();
+    drop(listener);
+    port
+}
+
+/// The one-fire fixture: a TCP endpoint and one autostart service on an hour-long interval (so
+/// it arms, settles idle and never fires by itself). The bare-word `password none` is the
+/// endpoint's explicit auth opt-out (ADR-0060 §6): without it a TCP `bind` is fail-closed and
+/// never binds at all.
+fn one_fire_config(port: u16) -> String {
+    format!(
+        r#"
+        bind {{
+          listen "127.0.0.1:{port}"
+          password none
+        }}
+        service {SVC} {{
+          trigger interval {{ every 1h }}
+          run {{ run_cmd "sh -c '{RUN_CMD}'" }}
+        }}
+        "#
+    )
+}
+
+/// Bring the fixture to its quiesced state: armed, fired exactly once, its run persisted. The
+/// prologue of every case below.
+fn fire_once(dir: &std::path::Path) {
+    assert!(
+        wait_for_log(dir, &format!("service {SVC}: armed")),
+        "the service never armed; log=\n{}",
+        log(dir)
+    );
+    let (code, out, err) = afkd(dir, &["fire", SVC]);
+    assert_eq!(code, Some(0), "the fire was declined; stdout={out}\n{err}");
+    // The barrier is the listing itself: poll the very command under test until the run it must
+    // list is on disk **and settled**. Exit 0 alone is too early — a fire whose root has not
+    // closed yet lists as `unfinished`, which is correct behaviour and a moving target for the
+    // assertions below.
+    let deadline = std::time::Instant::now() + BUDGET;
+    loop {
+        let (code, out, _) = afkd(dir, &["runs", SVC]);
+        if code == Some(0)
+            && out
+                .lines()
+                .next_back()
+                .is_some_and(|row| row.ends_with("ok"))
+        {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the fire never settled in the run corpus; listing=\n{out}\nlog=\n{}",
+            log(dir)
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Drain the daemon and assert it exited cleanly — the teardown every case ends with.
+fn drain(daemon: Daemon) {
+    signal_child(&daemon, libc::SIGINT);
+    let out = wait_or_kill(daemon, BUDGET);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "the daemon drains cleanly after the run listings; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// The `(service, run)` cells of the first row naming `SEGMENT`, read back out of the rendered
+/// table — the scrape that makes the trace cases non-vacuous. The header is skipped by name,
+/// not by index, so an added endpoint line does not shift it.
+fn scrape_pair(stdout: &str) -> (String, String) {
+    let row = stdout
+        .lines()
+        .find(|line| line.split_whitespace().next() == Some(SEGMENT))
+        .unwrap_or_else(|| panic!("no row names {SEGMENT}; stdout=\n{stdout}"));
+    let mut cells = row.split_whitespace();
+    let service = cells.next().expect("the SERVICE cell").to_string();
+    let run = cells.next().expect("the RUN cell").to_string();
+    (service, run)
+}
+
+// --- List, narrow, refuse an unknown service ---------------------------------------
+
+#[test]
+fn runs_lists_narrows_and_refuses_an_unknown_service() {
+    let port = free_loopback_port();
+    let (dir, daemon) = daemon_with(&one_fire_config(port));
+    fire_once(dir.path());
+
+    // Bare: every service with a corpus, under the documented header.
+    let (code, out, err) = afkd(dir.path(), &["runs"]);
+    assert_eq!(code, Some(0), "a corpus with a run exits 0; stderr=\n{err}");
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines.len(), 2, "one header + one run; stdout=\n{out}");
+    assert!(
+        lines[0].starts_with("SERVICE") && lines[0].ends_with("OUTCOME"),
+        "the column header: {:?}",
+        lines[0]
+    );
+    for column in ["RUN", "WHEN", "TOOK", "OUTCOME"] {
+        assert!(lines[0].contains(column), "{:?}", lines[0]);
+    }
+    // The `SERVICE` column is the on-disk segment, and the row reads as a finished, successful
+    // run of a real fire.
+    assert!(lines[1].starts_with(SEGMENT), "{:?}", lines[1]);
+    assert!(lines[1].contains(" ago"), "{:?}", lines[1]);
+    assert!(lines[1].ends_with("ok"), "{:?}", lines[1]);
+
+    // Narrowed, by the name the operator knows and by the segment the table printed: one query.
+    let (code, narrowed, err) = afkd(dir.path(), &["runs", SVC]);
+    assert_eq!(code, Some(0), "stderr=\n{err}");
+    assert_eq!(narrowed.lines().count(), 2, "stdout=\n{narrowed}");
+    assert_eq!(scrape_pair(&narrowed), scrape_pair(&out));
+    let (code, by_segment, _) = afkd(dir.path(), &["runs", SEGMENT]);
+    assert_eq!(code, Some(0));
+    assert_eq!(scrape_pair(&by_segment), scrape_pair(&narrowed));
+
+    // An unknown service is a reason on stderr and exit 1, never an empty table.
+    let (code, out, err) = afkd(dir.path(), &["runs", "lunchbox::absent"]);
+    assert_eq!(code, Some(1), "an unknown service exits 1; stdout=\n{out}");
+    assert!(out.is_empty(), "nothing is printed to stdout: {out:?}");
+    assert!(
+        reason(&err).starts_with("afkd runs: no runs recorded for lunchbox::absent"),
+        "the reason names the service as typed: {err:?}"
+    );
+
+    drain(daemon);
+}
+
+// --- A service whose dirs recorded no fire lists nothing ----------------------------
+
+#[test]
+fn a_service_whose_dirs_recorded_no_fire_lists_nothing() {
+    let port = free_loopback_port();
+    let (dir, daemon) = daemon_with(&one_fire_config(port));
+    fire_once(dir.path());
+
+    // Two dirs a real corpus grows that are **not** fires, planted beside the real run: the
+    // `init`/`cleanup` lifecycle dir a reload of a sandboxed service persists (a lone `sandbox`
+    // open/close), and the trace-less arming dir a service mints before it has run anything.
+    // Both are stamped after the real fire, so a reader that capped before filtering would list
+    // this service as empty.
+    let corpus = runs_root(dir.path()).join("lunchbox__lifecycle");
+    let wrapper = corpus.join("260905-110000-reload");
+    std::fs::create_dir_all(&wrapper).expect("mkdir the lifecycle run");
+    std::fs::write(
+        wrapper.join("trace.jsonl"),
+        "{\"ev\":\"opened\",\"id\":1,\"parent\":null,\"kind\":\"sandbox\",\
+         \"label\":\"lunchbox::sandbox\",\"detail\":\"\",\"at\":\"260905 11:00:00.000\"}\n\
+         {\"ev\":\"closed\",\"id\":1,\"status\":\"ok\",\"elapsed_ms\":4}\n",
+    )
+    .expect("write the lifecycle trace");
+    let arming = corpus.join("260905-110500-armed");
+    std::fs::create_dir_all(&arming).expect("mkdir the arming run");
+    std::fs::write(arming.join("run.log"), "260905 11:05:00.000 [x] armed\n").expect("write log");
+
+    // The all-services listing is unchanged: the fire-less service is **absent**, not present
+    // with zero rows.
+    let (code, out, err) = afkd(dir.path(), &["runs"]);
+    assert_eq!(code, Some(0), "stderr=\n{err}");
+    assert_eq!(out.lines().count(), 2, "stdout=\n{out}");
+    assert!(
+        !out.contains("lunchbox__lifecycle"),
+        "a fire-less service was listed:\n{out}"
+    );
+
+    // Named, it is a reason of its own — distinct from "no such service", because the
+    // difference matters: the dirs are there and none of them is a run.
+    let (code, out, err) = afkd(dir.path(), &["runs", "lunchbox::lifecycle"]);
+    assert_eq!(code, Some(1), "stdout=\n{out}");
+    assert!(out.is_empty(), "{out:?}");
+    assert_eq!(
+        reason(&err),
+        "afkd runs: lunchbox::lifecycle has run dirs, but none recorded a fire",
+        "{err:?}"
+    );
+
+    drain(daemon);
+}
+
+// --- The printed pair is a `trace` argument, on both transports ----------------------
+
+#[test]
+fn a_listed_pair_is_a_trace_argument() {
+    let port = free_loopback_port();
+    let (dir, daemon) = daemon_with(&one_fire_config(port));
+    fire_once(dir.path());
+
+    let (_, out, _) = afkd(dir.path(), &["runs", SVC]);
+    let (service, run) = scrape_pair(&out);
+    let pair = format!("{service}/{run}");
+
+    // Exactly the bytes the table printed, handed to a real `afkd trace`.
+    let (code, tree, err) = afkd(dir.path(), &["trace", &pair]);
+    assert_eq!(
+        code,
+        Some(0),
+        "the listed pair `{pair}` did not resolve; stderr=\n{err}"
+    );
+    assert!(
+        tree.contains(RUN_CMD),
+        "the traced run is not the listed one; tree=\n{tree}"
+    );
+
+    drain(daemon);
+}
+
+#[test]
+fn a_remotely_listed_pair_is_a_trace_argument() {
+    let port = free_loopback_port();
+    let (dir, daemon) = daemon_with(&one_fire_config(port));
+    fire_once(dir.path());
+
+    // A second home: no daemon, no corpus of its own — so every cell below can only have
+    // crossed the wire.
+    let client = dir_with_config(
+        "service placeholder {\n  trigger none {}\n  run { run_cmd \"true\" }\n}\n",
+    );
+    let endpoint = format!("127.0.0.1:{port}");
+    let (code, out, err) = afkd(client.path(), &[&format!("@{endpoint}"), "runs", SVC]);
+    assert_eq!(code, Some(0), "a reachable daemon exits 0; stderr=\n{err}");
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(
+        lines.len(),
+        3,
+        "one endpoint line + header + one run; stdout=\n{out}"
+    );
+    assert_eq!(
+        lines[0],
+        format!("afkd@{endpoint}: 1 run across 1 service"),
+        "the endpoint line names the daemon that answered"
+    );
+    assert!(lines[1].starts_with("SERVICE"), "{:?}", lines[1]);
+
+    // The target is position-free, so this is the same invocation written the other way.
+    let (code, reordered, _) = afkd(client.path(), &["runs", &format!("@{endpoint}"), SVC]);
+    assert_eq!(code, Some(0));
+    assert_eq!(scrape_pair(&reordered), scrape_pair(&out));
+
+    // The pair that crossed the socket is a `trace` argument on the host
+    // whose disk the run is on. (`trace` itself is offline and local — ADR-0079 §2b's non-goal
+    // — so the listing is what travels, not the tree.)
+    let (service, run) = scrape_pair(&out);
+    let pair = format!("{service}/{run}");
+    let (code, tree, err) = afkd(dir.path(), &["trace", &pair]);
+    assert_eq!(
+        code,
+        Some(0),
+        "the remotely listed pair `{pair}` did not resolve; stderr=\n{err}"
+    );
+    assert!(
+        tree.contains(RUN_CMD),
+        "the traced run is not the listed one; tree=\n{tree}"
+    );
+
+    // The remote listing names the same run the daemon's own host lists.
+    let (_, local, _) = afkd(dir.path(), &["runs", SVC]);
+    assert_eq!(scrape_pair(&local), (service, run));
+
+    drain(daemon);
+}
+
+// --- Nothing to list is a reason, never an empty table -------------------------------
+
+#[test]
+fn a_home_with_no_run_corpus_answers_a_reason() {
+    // No daemon has ever run here, so the state dir holds no `runs/` at all. The command says
+    // so, naming the path it looked at, and exits 1 with nothing on stdout — the one shape it
+    // refuses to print is a header with no rows under it.
+    let dir = dir_with_config(
+        "service placeholder {\n  trigger none {}\n  run { run_cmd \"true\" }\n}\n",
+    );
+    let (code, out, err) = afkd(dir.path(), &["runs"]);
+    assert_eq!(code, Some(1), "stdout=\n{out}");
+    assert!(out.is_empty(), "no table is printed: {out:?}");
+    assert_eq!(
+        reason(&err),
+        format!(
+            "afkd runs: no run corpus at {}",
+            runs_root(dir.path()).display()
+        ),
+        "{err:?}"
+    );
+
+    // And a daemon that cannot be reached is a statement about the invocation, not an empty
+    // listing: the port is free, so nothing is listening on it.
+    let endpoint = format!("127.0.0.1:{}", free_loopback_port());
+    let (code, out, err) = afkd(dir.path(), &[&format!("@{endpoint}"), "runs"]);
+    assert_eq!(code, Some(1), "stdout=\n{out}");
+    assert!(out.is_empty(), "{out:?}");
+    assert!(
+        reason(&err).starts_with("afkd runs: "),
+        "the diagnostic is prefixed by the verb: {err:?}"
+    );
+    assert!(err.contains(&endpoint), "it names the daemon: {err:?}");
+}

@@ -249,12 +249,13 @@ pub fn run_headless(
                     &seed,
                     tcp,
                     // The disk a TCP client's on-attach run-tree backfill is served from
-                    // (ADR-0068 decision 5's remote amendment): the default
+                    // (ADR-0068 decision 5's remote amendment), and the corpus a
+                    // `Command::Runs` query is answered off (ADR-0079 §2d): the default
                     // `<state dir>/runs` base, read in the caller so the host stays
                     // env-free. Deliberately the *same* base the local client's own
-                    // backfill reads — a `runs_dir "…"` relocation degrades both paths to
-                    // "no runs found" identically, rather than making a remote tree richer
-                    // than a local one.
+                    // backfill and `afkd runs` read — a `runs_dir "…"` relocation degrades
+                    // every one of those paths to "no runs found" identically, rather than
+                    // making a remote tree richer than a local one.
                     crate::paths::state_dir().map(|state| state.join(crate::paths::RUNS_LEAF)),
                     Some(Arc::clone(&daemon)),
                 )

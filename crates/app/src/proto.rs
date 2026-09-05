@@ -438,6 +438,20 @@ pub enum Command {
     /// it (§3 skew) — **no [`PROTO_VERSION`] bump**, and the asking client times out
     /// honestly.
     Status,
+    /// Ask the daemon which **runs** are on its disk — the read a scripted `afkd @host runs`
+    /// performs (ADR-0079 §2d). A read-only query with the same posture as
+    /// [`Status`](Command::Status): not a `ServiceControl`, answered on the asking client's own
+    /// queue as [`Meta::Runs`], placed ahead of the drain guard, and kept out of the control
+    /// audit. Additive, so an older daemon decodes it to [`Unknown`](Command::Unknown) and
+    /// ignores it (§3 skew) — **no [`PROTO_VERSION`] bump**.
+    Runs {
+        /// One service to narrow to, spelled as the operator knows it (the daemon encodes it
+        /// through `name_segment` against its own corpus); `None` lists every service that has
+        /// runs. Omitted from the frame when absent, so the bare query is the shape it always
+        /// was.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        service: Option<String>,
+    },
     /// An unrecognised command tag — ignored by the receiver (§3).
     #[serde(other)]
     Unknown,
@@ -604,6 +618,24 @@ pub enum Meta {
         /// `render_status`'s `now` — every relative age ("up 2h14m", "last ok 8s ago") is
         /// then computed inside the daemon's own clock domain. The same skew-free posture
         /// [`Snapshot`](Meta::Snapshot)'s `uptime_ms` and [`ServiceState::next_ms`] take.
+        now_ms: u64,
+    },
+    /// The daemon's own **run listing**, the answer to a [`Command::Runs`] query (ADR-0079
+    /// §2d). [`Status`](Meta::Status)'s shape exactly — an opaque document plus the daemon's
+    /// clock — so the frame's size class does not move. Sent only to the client that asked,
+    /// never broadcast. Additive variant, so an older client decodes it to
+    /// [`Unknown`](Meta::Unknown) and ignores it (§3 skew) — no [`PROTO_VERSION`] bump.
+    Runs {
+        /// The listing, served **compact**: `{"rows":[{"service":…,"run":…,"at_ms":…,
+        /// "took_ms":…,"ok":…}, …]}`, bounded by the daemon's own `RUNS_LIMIT` per service. An
+        /// opaque string for the same reason `Status`'s is: one producer and one consumer
+        /// (`runs::to_document` / `runs::from_document`), so a wire struct here would be a
+        /// third spelling of the row to keep in step.
+        json: String,
+        /// The **daemon's** wall clock (epoch ms) at send time. Every `at_ms` in the document
+        /// is an absolute stamp on the answering host, and a client must never subtract its own
+        /// clock from another host's, so this rides along and becomes `render_runs`'s `now` —
+        /// the same skew-free posture [`Status`](Meta::Status) takes.
         now_ms: u64,
     },
     /// An out-of-band error message the server sends to a client.

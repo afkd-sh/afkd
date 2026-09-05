@@ -418,11 +418,13 @@ struct Inner {
     /// an adversarial push costs one capped allocation.
     view_state: Option<proto::ViewState>,
     /// The daemon's own `<state dir>/runs` base, when an anchor is set — the disk a **TCP**
-    /// attach's run-tree backfill is served from (ADR-0068 decision 5's remote amendment).
+    /// attach's run-tree backfill is served from (ADR-0068 decision 5's remote amendment),
+    /// and the corpus a [`Command::Runs`] query is answered off (ADR-0079 §2d).
     /// Injected at [`SocketHost::start`] rather than read from the environment here, so the
     /// env read stays in the caller (the convention `tracefile::resolve_target` sets) and the
     /// host's own tests stay hermetic. `None` — no home anchor, or a non-daemon path
-    /// (`validate`/`doctor`, unit tests) — serves nothing.
+    /// (`validate`/`doctor`, unit tests) — serves nothing, and answers the run query with its
+    /// own "no anchor" reason.
     runs_base: Option<PathBuf>,
     /// The daemon log (ADR-0065), when a daemon started one: client attach/detach,
     /// handshake refusals, and control commands (with the sending client's id) are
@@ -521,7 +523,8 @@ impl SocketHost {
     ///
     /// `runs_base` is the daemon's own `<state dir>/runs` (`None` off the daemon path): the disk a
     /// **TCP** client's on-attach run-tree backfill is served from, since a remote client has no
-    /// filesystem path of its own (ADR-0068 decision 5's remote amendment). It is also read
+    /// filesystem path of its own (ADR-0068 decision 5's remote amendment), and the corpus a
+    /// [`Command::Runs`] query is listed from (ADR-0079 §2d). It is also read
     /// **once, here** to boot-seed [`Inner::last_activity_at`] from each seeded service's last
     /// real run ([`boot_activity_seed`]), so `Last Activity` survives a daemon restart on both
     /// transports instead of collapsing onto the restart instant.
@@ -2181,6 +2184,13 @@ fn handle_connection(
                         Command::Status => {
                             let _ = reply_tx.try_send(status_answer(&shared));
                         }
+                        // The run listing (ADR-0079 §2d), on the same terms as the status
+                        // query above and beside it for the same reason: it is read-only, so
+                        // it has nothing for the drain guard to drop, and "which runs are
+                        // there?" is a fair question of a daemon that is winding down.
+                        Command::Runs { service } => {
+                            let _ = reply_tx.try_send(runs_answer(&shared, service));
+                        }
                         // While draining, refuse every operator command *and* `reload`
                         // rather than forward it into a loop that would silently drop it (or
                         // kick off a reconcile against a draining supervisor). Reply
@@ -2406,12 +2416,59 @@ fn status_answer(shared: &Shared) -> Arc<str> {
     line.into()
 }
 
+/// The pre-framed answer to one [`Command::Runs`] query (ADR-0079 §2d): the newest
+/// [`RUNS_LIMIT`](crate::RUNS_LIMIT) fire-bearing runs per service off **this daemon's own**
+/// `<state dir>/runs`, served compact and stamped with the daemon's wall clock so every `WHEN`
+/// in the listing is computed in this machine's clock domain.
+///
+/// The twin of [`status_answer`], down to the refusals: a corpus that cannot be listed answers
+/// `Meta::Error` carrying [`RunsError`](crate::RunsError)'s own sentence — a daemon with no
+/// home anchor, no `runs/` base, an unknown service, a service that has only ever armed, or a
+/// corpus with no fire anywhere — and so does a listing too large for the codec's [`MAX_LINE`]
+/// frame cap, naming the document's own size rather than writing a line the client cannot
+/// decode. The cap bites only past roughly thirty services at the bound.
+///
+/// `runs_base` is cloned out under the registry lock and the disk walk happens **outside** it,
+/// the discipline this module's docs state for every I/O the registry hands out.
+fn runs_answer(shared: &Shared, service: Option<String>) -> Arc<str> {
+    let framed = |meta| format!("{}\n", proto::to_line(&Frame::Meta(meta)));
+    let runs_base = lock(shared).runs_base.clone();
+    let rows =
+        match crate::runs::collect(runs_base.as_deref(), service.as_deref(), crate::RUNS_LIMIT) {
+            Ok(rows) => rows,
+            Err(err) => {
+                return framed(Meta::Error {
+                    message: err.to_string(),
+                })
+                .into()
+            }
+        };
+    let json = crate::runs::to_document(&rows);
+    let document = json.len();
+    // Measured on the **framed** line, escaping and all — that is what the client's capped
+    // `read_line` has to swallow — while the message names the document's own size, which is
+    // the number an operator can act on (name one service instead of listing them all).
+    let line = framed(Meta::Runs {
+        json,
+        now_ms: crate::status::now_ms(),
+    });
+    if line.len() > MAX_LINE {
+        return framed(Meta::Error {
+            message: format!(
+                "the run listing is {document} bytes, over the wire's {MAX_LINE}-byte frame limit"
+            ),
+        })
+        .into();
+    }
+    line.into()
+}
+
 /// A stable, human-readable label for a control [`Command`], for the daemon log (ADR-0065).
 /// `Unknown` returns `None` — an unrecognised tag is ignored by the mux, so nothing was
-/// acted on to record — and so does `status`: it is a read-only query, not a control, and the
-/// attach that carried it is already on the transcript. `reload` is labelled here too (it is
-/// logged as a control command even though it routes to the reload path, not a
-/// `ServiceControl`).
+/// acted on to record — and so do `status` and `runs`: they are read-only queries, not
+/// controls, and the attach that carried them is already on the transcript. `reload` is
+/// labelled here too (it is logged as a control command even though it routes to the reload
+/// path, not a `ServiceControl`).
 fn command_label(command: &Command) -> Option<String> {
     Some(match command {
         Command::Start { service } => format!("start {service}"),
@@ -2420,7 +2477,7 @@ fn command_label(command: &Command) -> Option<String> {
         Command::Fire { service } => format!("fire {service}"),
         Command::Force { service } => format!("force {service}"),
         Command::Reload => "reload".to_string(),
-        Command::Status | Command::Unknown => return None,
+        Command::Status | Command::Runs { .. } | Command::Unknown => return None,
     })
 }
 
@@ -2437,10 +2494,10 @@ fn to_service_control(command: Command) -> Option<ServiceControl> {
         Command::Restart { service } => Some(ServiceControl::Restart { name: service }),
         Command::Fire { service } => Some(ServiceControl::Fire { name: service }),
         Command::Force { service } => Some(ServiceControl::Force(service)),
-        // Reload and the status query are both intercepted by the mux before this maps
-        // (neither is a `ServiceControl`: §2, and ADR-0079 §2b); the arms keep the match
-        // total.
-        Command::Reload | Command::Status => None,
+        // Reload and the two read-only queries are all intercepted by the mux before this
+        // maps (none is a `ServiceControl`: §2, and ADR-0079 §2b/§2d); the arms keep the
+        // match total.
+        Command::Reload | Command::Status | Command::Runs { .. } => None,
         Command::Unknown => None,
     }
 }
@@ -6371,6 +6428,184 @@ mod tests {
         assert!(
             json.contains(r#""state":"stopping""#),
             "the report shows the drain: {json}"
+        );
+        // …while a mutating command on the same connection is still refused.
+        client.send(&Frame::Command(Command::Reload));
+        assert_eq!(
+            client.read::<Frame>(),
+            Frame::Meta(Meta::Error {
+                message: "The daemon is shutting down".into(),
+            })
+        );
+        drop(host);
+    }
+
+    #[test]
+    fn a_runs_query_is_answered_from_the_daemons_own_corpus() {
+        // ADR-0079 §2d, two-sided over a real socket: a client attaches, asks `Command::Runs`,
+        // and gets the daemon's own run listing back **on its own connection** — the same rows
+        // the local reader folds off that same disk, stamped with the daemon's clock. Driven
+        // over the shared adversarial corpus, so a pool copy, a failed run and an unfinished
+        // one all cross.
+        let corpus = crate::parity::run_corpus();
+        let runs_base = corpus.path().join(crate::paths::RUNS_LEAF);
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sock");
+        let (sender, rx) = control_channel();
+        let host = SocketHost::start(
+            &path,
+            sender,
+            Arc::new(|| {}),
+            &[],
+            None,
+            Some(runs_base.clone()),
+            None,
+        )
+        .unwrap();
+
+        let before = crate::status::now_ms();
+        let mut client = TestClient::connect(&path);
+        client.attach();
+        // A second client, attached first, must see none of this: the answer is addressed, not
+        // broadcast.
+        let mut bystander = TestClient::connect(&path);
+        bystander.attach();
+        client.send(&Frame::Command(Command::Runs { service: None }));
+
+        let Frame::Meta(Meta::Runs { json, now_ms }) = client.read::<Frame>() else {
+            panic!("the query is answered with the run listing");
+        };
+        assert!(!json.contains('\n'), "the wire spelling is compact: {json}");
+        assert_eq!(
+            crate::runs::from_document(&json),
+            crate::runs::collect(Some(&runs_base), None, crate::RUNS_LIMIT).unwrap(),
+            "the served rows are the ones the local reader folds off the same disk",
+        );
+        assert!(
+            (before..=crate::status::now_ms()).contains(&now_ms),
+            "the daemon's own clock rides with the listing: {now_ms}"
+        );
+        // Narrowing crosses too, and is resolved against the daemon's corpus, not the
+        // client's.
+        client.send(&Frame::Command(Command::Runs {
+            service: Some(crate::parity::CORPUS_QUALIFIED.to_string()),
+        }));
+        let Frame::Meta(Meta::Runs { json, .. }) = client.read::<Frame>() else {
+            panic!("a narrowed query is answered with the run listing");
+        };
+        let narrowed = crate::runs::from_document(&json);
+        assert_eq!(narrowed.len(), 3, "{narrowed:?}");
+        assert!(narrowed
+            .iter()
+            .all(|row| row.service == crate::parity::CORPUS_SEGMENT));
+
+        // A read-only query is not a control: nothing was muxed into the supervisor, and
+        // nothing was recorded in the control audit.
+        assert!(
+            rx.recv_timeout(Duration::from_millis(300)).is_err(),
+            "a runs query must not mux into a ServiceControl"
+        );
+        assert_eq!(
+            command_label(&Command::Runs { service: None }),
+            None,
+            "a read-only query stays out of the control audit"
+        );
+        drop(host);
+    }
+
+    #[test]
+    fn a_daemon_with_no_run_corpus_refuses_the_query() {
+        // A host with no `runs_base` (a home path that did not resolve, or any
+        // non-daemon host) answers `Meta::Error` carrying the corpus's own reason — so the
+        // client prints a diagnosis and exits 1, rather than waiting out its answer deadline on
+        // silence or printing a table with nothing in it. The same for a service the daemon
+        // does not have.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sock");
+        let (sender, _rx) = control_channel();
+        let host =
+            SocketHost::start(&path, sender, Arc::new(|| {}), &[], None, None, None).unwrap();
+        let mut client = TestClient::connect(&path);
+        client.attach();
+
+        client.send(&Frame::Command(Command::Runs { service: None }));
+        assert_eq!(
+            client.read::<Frame>(),
+            Frame::Meta(Meta::Error {
+                message: crate::RunsError::AnchorUnset.to_string(),
+            })
+        );
+        drop(host);
+
+        // …and with a corpus, an unknown service is its own reason, naming both spellings.
+        let corpus = crate::parity::run_corpus();
+        let runs_base = corpus.path().join(crate::paths::RUNS_LEAF);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sock");
+        let (sender, _rx) = control_channel();
+        let host = SocketHost::start(
+            &path,
+            sender,
+            Arc::new(|| {}),
+            &[],
+            None,
+            Some(runs_base.clone()),
+            None,
+        )
+        .unwrap();
+        let mut client = TestClient::connect(&path);
+        client.attach();
+        client.send(&Frame::Command(Command::Runs {
+            service: Some("lunchbox::absent".to_string()),
+        }));
+        assert_eq!(
+            client.read::<Frame>(),
+            Frame::Meta(Meta::Error {
+                message: crate::RunsError::NoSuchService {
+                    service: "lunchbox::absent".to_string(),
+                    path: runs_base.join("lunchbox__absent"),
+                }
+                .to_string(),
+            })
+        );
+        drop(host);
+    }
+
+    #[test]
+    fn a_draining_daemon_still_answers_the_runs_query() {
+        // The drain guard refuses every *mutating* command, because forwarding one into a
+        // draining loop would silently drop it. A read-only query has nothing to drop — and
+        // "what has it run?" is a fair question of a daemon that is winding down — so the
+        // listing is placed ahead of the guard, exactly as the status query is.
+        let corpus = crate::parity::run_corpus();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sock");
+        let (sender, _rx) = control_channel();
+        let host = SocketHost::start(
+            &path,
+            sender,
+            Arc::new(|| {}),
+            &[],
+            None,
+            Some(corpus.path().join(crate::paths::RUNS_LEAF)),
+            None,
+        )
+        .unwrap();
+        let observer = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
+        let mut client = TestClient::connect(&path);
+        client.attach();
+
+        observer.draining();
+        assert_eq!(client.read::<Frame>(), Frame::Meta(Meta::Quitting));
+
+        client.send(&Frame::Command(Command::Runs { service: None }));
+        let Frame::Meta(Meta::Runs { json, .. }) = client.read::<Frame>() else {
+            panic!("a draining daemon still answers the query");
+        };
+        assert!(
+            json.contains("260905-101831-card-DW0mkCWQ-1"),
+            "the listing is the daemon's own: {json}"
         );
         // …while a mutating command on the same connection is still refused.
         client.send(&Frame::Command(Command::Reload));
