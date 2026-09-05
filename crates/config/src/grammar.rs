@@ -73,7 +73,8 @@ pub(crate) const DEFINITION_KINDS: &[&str] = &["workflow", "service", "agent", "
 /// near-typo bound, and the parser does not remember former keywords). The
 /// `afkd_` prefix marks the daemon/service lifecycle verbs (ADR-0052 §3): the two
 /// nullary verbs act on *afkd* itself — `afkd_quit` quits, `afkd_reload` reloads
-/// the config in place; the four operand-taking verbs each act on *one service*.
+/// the config in place; `afkd_queue` sets one shared *lane's* width (§11); and the
+/// four operand-taking verbs each act on *one service*.
 pub(crate) const STEP_KEYWORDS: &[&str] = &[
     "run_agent",
     "run_workflow",
@@ -87,6 +88,7 @@ pub(crate) const STEP_KEYWORDS: &[&str] = &[
     "break",
     "afkd_quit",
     "afkd_reload",
+    "afkd_queue",
     "afkd_start",
     "afkd_stop",
     "afkd_restart",
@@ -1613,7 +1615,10 @@ impl<'t> Productions<'t> {
                 line: brace,
             }) => {
                 self.cur.bump();
-                self.parse_queue_def_props(&name, brace)?
+                // An empty block is a lane of parallelism 1, exactly as a bodyless
+                // declaration is — the key is optional *here* (unlike in an
+                // `afkd_queue` step's bag, where it is the whole point).
+                self.parse_queue_def_props(&name, brace)?.unwrap_or(1)
             }
             _ => 1,
         };
@@ -1629,8 +1634,16 @@ impl<'t> Productions<'t> {
         })
     }
 
-    /// Parse a top-level `queue NAME { … }` declaration bag, given the line of its
-    /// already-consumed opening brace, and return the lane's parallelism.
+    /// Parse a lane's `{ parallelism N }` bag, given the line of its already-consumed
+    /// opening brace, and return the width it declared — `None` when the bag named no
+    /// `parallelism` at all.
+    ///
+    /// One production for the two bags that carry a width, so the `skip_unknown`
+    /// did-you-mean and the shape fault have one spelling: a `queue NAME { … }`
+    /// declaration, where an absent key means the default 1, and an
+    /// [`Step::AfkdQueue`] step's bag, where it is a load fault. Which of the two
+    /// "absent" means is the caller's to decide, which is why the width comes back
+    /// as an `Option` rather than pre-defaulted.
     ///
     /// The [`Self::parse_queue_props`] shape with one typed prop: a
     /// [`Self::require_separator`] loop, `RBrace` returns, EOF is an
@@ -1647,8 +1660,12 @@ impl<'t> Productions<'t> {
     ///
     /// DECIDE G76 (typed-prop half): a repeated `parallelism` is **last-wins**, exactly as
     /// a repeated `priority` on the reference bag is.
-    fn parse_queue_def_props(&mut self, name: &str, open: usize) -> Result<usize, ConfigError> {
-        let mut parallelism = 1;
+    fn parse_queue_def_props(
+        &mut self,
+        name: &str,
+        open: usize,
+    ) -> Result<Option<usize>, ConfigError> {
+        let mut parallelism = None;
         let mut first = true;
         loop {
             self.require_separator(&mut first)?;
@@ -1664,7 +1681,7 @@ impl<'t> Productions<'t> {
                     self.cur.bump();
                     let raw = read_opt_value(&mut self.cur);
                     match raw.as_deref().and_then(|v| v.parse::<usize>().ok()) {
-                        Some(n) => parallelism = n,
+                        Some(n) => parallelism = Some(n),
                         None => {
                             return Err(ConfigError::InvalidQueueParallelism {
                                 name: name.to_string(),
@@ -1681,6 +1698,43 @@ impl<'t> Productions<'t> {
                 }
                 _ => return Err(ConfigError::UnexpectedBrace { line: tok.line }),
             }
+        }
+    }
+
+    /// Parse an `afkd_queue <lane> { parallelism <n> }` step (ADR-0052 §11): a lane
+    /// operand plus the lane declaration's own bag, so a width is written the same way
+    /// whether it is declared or set.
+    ///
+    /// Parse stays purely structural (§8) — the operand is a name and the width is a
+    /// number here; that the lane is *declared*, and that the width is in
+    /// `1..=MAX_QUEUE_PARALLELISM`, are registry-aware rules [`crate::validate`] owns.
+    ///
+    /// The bag is **required** and **same-line**, the `run_agent`/`run_cmd` rule
+    /// verbatim: a step has nowhere to print a number to, so a bare `afkd_queue build`
+    /// is a read form that could not mean anything — and a `{` on the next line is the
+    /// next statement's brace, not this lane's bag. A bag naming no `parallelism`
+    /// (`afkd_queue build { }`) is the same fault, reported as the empty value
+    /// [`ConfigError::InvalidQueueParallelism`] already documents, at the keyword's line.
+    fn parse_afkd_queue(&mut self, line: usize) -> Result<Step, ConfigError> {
+        let queue = expect_name(&mut self.cur, line)?;
+        let parallelism = match self.cur.peek().map(|t| &t.kind) {
+            Some(TokKind::LBrace) => {
+                let open = self.cur.bump().map_or(line, |t| t.line);
+                self.parse_queue_def_props(&queue, open)?
+            }
+            _ => None,
+        };
+        match parallelism {
+            Some(parallelism) => Ok(Step::AfkdQueue {
+                queue,
+                parallelism,
+                line,
+            }),
+            None => Err(ConfigError::InvalidQueueParallelism {
+                name: queue,
+                value: String::new(),
+                line,
+            }),
         }
     }
 
@@ -2351,6 +2405,11 @@ impl<'t> Productions<'t> {
             // (reload is process-global, so there is no target). Applying the
             // reload is a runtime concern, not a grammar one.
             "afkd_reload" => Ok(Step::AfkdReload { line }),
+            // `afkd_queue <lane> { parallelism <n> }` (ADR-0052 §11), in its own
+            // production for the reason `parse_command_like` is in one: `parse_step`
+            // recurses one frame per nested block, up to `MAX_NESTING_DEPTH`, so every
+            // arm's locals are paid for at every level of a deeply nested body.
+            "afkd_queue" => self.parse_afkd_queue(line),
             // The four per-service lifecycle verbs (ADR-0052 §3), one shape:
             // `keyword <self|name> { wait <bool>; timeout <dur> }?`. Parse stays
             // purely structural — `afkd_start self`, an unknown service name, and a
@@ -8447,6 +8506,153 @@ workflow w { times 3 { if is_file "p" { in_sandbox s { run_cmd "x" } } } }"#,
         assert!(matches!(steps(&out)[0], Step::AfkdReload { .. }));
     }
 
+    // --- The lane-width step (ADR-0052 §11) -----------------------------------
+
+    /// The steps of workflow `w` whose body is `body`, loaded beside the lanes an
+    /// `afkd_queue` operand resolves against — the [`lifecycle_steps`] shape, for lanes
+    /// rather than services. A unicode lane rides along so the operand reader is
+    /// exercised on something wider than ASCII.
+    fn queue_steps(body: &str) -> Vec<Step> {
+        let src = format!(
+            "queue build {{ parallelism 3 }}\nqueue 媒体-lane\nworkflow w {{\n{body}\n}}\n"
+        );
+        load(&src)
+            .unwrap_or_else(|e| panic!("body {body:?} failed to load: {e:?}"))
+            .workflows[0]
+            .steps
+            .clone()
+    }
+
+    /// The lane and the width both survive the parse, for a bare, a quoted, and a
+    /// unicode operand — and a repeated `parallelism` in the bag is **last-wins**, the
+    /// rule the lane declaration's own bag carries (DECIDE G76).
+    #[test]
+    fn afkd_queue_parses_its_lane_and_its_width() {
+        let cases = [
+            ("afkd_queue build { parallelism 1 }", "build", 1),
+            // Quoted, and at the top of the accepted range.
+            (r#"afkd_queue "build" { parallelism 32 }"#, "build", 32),
+            ("afkd_queue 媒体-lane { parallelism 2 }", "媒体-lane", 2),
+            // Last-wins, as a repeated key in the declaration's bag is.
+            (
+                "afkd_queue build { parallelism 2; parallelism 3 }",
+                "build",
+                3,
+            ),
+        ];
+        for (body, want_queue, want_parallelism) in cases {
+            match &queue_steps(body)[0] {
+                Step::AfkdQueue {
+                    queue,
+                    parallelism,
+                    line,
+                } => {
+                    assert_eq!(queue, want_queue, "lane of {body:?}");
+                    assert_eq!(*parallelism, want_parallelism, "width of {body:?}");
+                    // The keyword's own line — the `workflow w {` header is line 3 of
+                    // `queue_steps`' source, so the body starts on line 4.
+                    assert_eq!(*line, 4, "line of {body:?}");
+                }
+                other => panic!("expected an afkd_queue step for {body:?}, got {other:?}"),
+            }
+        }
+    }
+
+    /// The bag is **required** and **same-line**. A bagless step, an empty bag, and a
+    /// bag whose `{` opens on the next line all fault as the absent-value
+    /// `InvalidQueueParallelism` at the **keyword's** line; so does a bare `parallelism`
+    /// with no number, at the key's line. A missing operand faults too.
+    #[test]
+    fn afkd_queue_requires_a_same_line_parallelism_bag() {
+        // Each source's `afkd_queue` sits on line 2, so the fault line separates "cited
+        // the keyword" from "cited the brace" — the next-line-brace case would report 3.
+        let absent: &[(&str, &str)] = &[
+            ("workflow w {\nafkd_queue build\n}\n", "no bag at all"),
+            ("workflow w {\nafkd_queue build { }\n}\n", "an empty bag"),
+            (
+                "workflow w {\nafkd_queue build\n{ parallelism 2 }\n}\n",
+                "a next-line brace",
+            ),
+        ];
+        for (src, what) in absent {
+            match load(src).unwrap_err() {
+                ConfigError::InvalidQueueParallelism { name, value, line } => {
+                    assert_eq!(name, "build", "{what}");
+                    assert_eq!(value, "", "{what}");
+                    assert_eq!(line, 2, "{what} must cite the keyword's own line");
+                }
+                other => panic!("{what}: expected InvalidQueueParallelism, got {other:?}"),
+            }
+        }
+        // A `parallelism` with no number is the *key's* shape fault, the declaration
+        // bag's own rule — same variant, but the value is what was written.
+        match load("workflow w {\nafkd_queue build { parallelism nope }\n}\n").unwrap_err() {
+            ConfigError::InvalidQueueParallelism { name, value, line } => {
+                assert_eq!((name.as_str(), value.as_str(), line), ("build", "nope", 2));
+            }
+            other => panic!("expected InvalidQueueParallelism, got {other:?}"),
+        }
+        // No operand: the `{` is where a name must be.
+        assert!(
+            matches!(
+                load("workflow w {\nafkd_queue { parallelism 2 }\n}\n").unwrap_err(),
+                ConfigError::UnexpectedBrace { .. }
+            ),
+            "an afkd_queue with no lane operand must fault"
+        );
+        // An unknown key beside a good width takes the lenient record-then-reject path
+        // the declaration's bag takes, so it surfaces at validate with a did-you-mean.
+        let typo =
+            "queue build\nworkflow w {\nafkd_queue build { parallelism 2; paralelism 3 }\n}\n";
+        match load(typo).unwrap_err() {
+            ConfigError::UnknownProperty {
+                key, suggestion, ..
+            } => {
+                assert_eq!(key, "paralelism");
+                assert_eq!(suggestion.as_deref(), Some("parallelism"));
+            }
+            other => panic!("expected UnknownProperty, got {other:?}"),
+        }
+        // A typo *instead of* the key is the absent-width fault, not the did-you-mean:
+        // the bag named no `parallelism`, which is the more fundamental of the two, and
+        // it is raised at parse before the recorded unknown key reaches validate.
+        let only_typo = "queue build\nworkflow w {\nafkd_queue build { paralelism 3 }\n}\n";
+        assert!(
+            matches!(
+                load(only_typo).unwrap_err(),
+                ConfigError::InvalidQueueParallelism { value, line: 3, .. } if value.is_empty()
+            ),
+            "a bag with only a typo'd key names no width, so the width fault is what loads report"
+        );
+    }
+
+    /// The keyword string and the bag's spelling are not compiler-checked: `ser_step`
+    /// and the `parse_afkd_queue` production are independent literals. `AfkdQueue` is
+    /// excluded from `arb_step` (its parser-filled `line` would not survive the
+    /// `line: 0` round-trip, and a generated lane would name no declared queue), so the
+    /// `wellformed_configs_roundtrip` proptest never pins them against each other.
+    #[test]
+    fn afkd_queue_round_trips_through_the_serializer() {
+        let step = Step::AfkdQueue {
+            queue: "媒体-lane".to_string(),
+            parallelism: 4,
+            line: 0,
+        };
+        let mut out = String::new();
+        ser_step(&step, &mut out);
+        assert_eq!(out, "afkd_queue 媒体-lane { parallelism 4 }");
+
+        match &queue_steps(&out)[0] {
+            Step::AfkdQueue {
+                queue, parallelism, ..
+            } => {
+                assert_eq!(queue, "媒体-lane");
+                assert_eq!(*parallelism, 4);
+            }
+            other => panic!("expected an afkd_queue step, got {other:?}"),
+        }
+    }
+
     // --- The per-service lifecycle verbs (ADR-0052 §3) ------------------------
 
     /// The steps of workflow `w` whose body is `body`, loaded beside a service
@@ -8986,6 +9192,17 @@ workflow w { times 3 { if is_file "p" { in_sandbox s { run_cmd "x" } } } }"#,
             // the proptest never reaches this arm; it is pinned instead by the
             // dedicated `afkd_reload_round_trips_through_the_serializer`.
             Step::AfkdReload { .. } => out.push_str("afkd_reload"),
+            // Excluded from `arb_step` for the two reasons `AfkdLifecycle` is: the
+            // parser-filled `line` would not survive the `line: 0` round-trip, and a
+            // generated lane would name no declared queue, tripping the `UnknownQueue`
+            // check the round-trip's `load` runs. Pinned instead by the dedicated
+            // `afkd_queue_round_trips_through_the_serializer`. The bag is written back
+            // in full — unlike the elided prop bags above, it *is* the step.
+            Step::AfkdQueue {
+                queue, parallelism, ..
+            } => out.push_str(&format!(
+                "afkd_queue {queue} {{ parallelism {parallelism} }}"
+            )),
             // Excluded from `arb_step` for two reasons: the parser-filled `line`
             // would not survive the `line: 0` round-trip, and a generated `Named`
             // operand would name no service, tripping the `UnknownService` check the

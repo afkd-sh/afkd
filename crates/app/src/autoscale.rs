@@ -1020,6 +1020,11 @@ impl Reporter for Autoscale {
         self.inner.reload_requested(service);
     }
 
+    fn queue_parallelism_requested(&self, service: &str, queue: &str, parallelism: usize) {
+        self.inner
+            .queue_parallelism_requested(service, queue, parallelism);
+    }
+
     fn draining(&self) {
         self.inner.draining();
         self.draining.store(true, Ordering::SeqCst);

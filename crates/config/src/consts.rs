@@ -1620,6 +1620,14 @@ fn walk_step(
                 subst_scalar(name, resolver, names, &at(def_line), errors);
             }
         }
+        Step::AfkdQueue { queue, .. } => {
+            // A definition-name reference (like `in_sandbox NAME`); a bare name never
+            // starts with `@`, so this is a no-op unless a const was written, included
+            // for uniformity (N1). The **width** is already a `usize` by here — the
+            // grammar parsed it, as it does the declaration's — so nothing substitutes
+            // into it.
+            subst_scalar(queue, resolver, names, &at(def_line), errors);
+        }
         Step::InWorktree { rev, body } => {
             subst_scalar(rev, resolver, names, &at(def_line), errors);
             walk_steps(body, resolver, names, ctx, def_line, errors);

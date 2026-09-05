@@ -54,7 +54,7 @@ ship, and a test enforces it.
 | [`20-self-update.conf`](gallery/20-self-update.conf) | `afkd_quit` — pull, re-install, and quit the whole daemon; the process manager relaunches it into the freshly-built binary. |
 | [`21-webhook-doorbell.conf`](gallery/21-webhook-doorbell.conf) | `trigger webhook { id ; listen }` — fire on an authenticated inbound HTTP request (a capability-URL doorbell). |
 | [`22-on-demand.conf`](gallery/22-on-demand.conf) | `trigger none` — a service with no schedule that fires only on the operator's `[t]` key. |
-| [`23-service-control.conf`](gallery/23-service-control.conf) | `afkd_stop` / `afkd_start` / `afkd_restart` / `afkd_trigger` — one service orchestrating others by name. |
+| [`23-service-control.conf`](gallery/23-service-control.conf) | `afkd_stop` / `afkd_start` / `afkd_restart` / `afkd_trigger` — one service orchestrating others by name; plus `afkd_queue`, which sets a shared lane's width for the length of a swap. |
 | [`24-constants.conf`](gallery/24-constants.conf) | `const NAME value…` + the `@NAME` / `@{NAME}` references — name a value once and splice/interpolate it everywhere. |
 | [`25-service-instances.conf`](gallery/25-service-instances.conf) | `instances N` + `AFKD_INSTANCE` — materialize N independent copies of one service definition; `instances auto` grows the pool on demand and retires an idle spare. |
 | [`26-file-guards.conf`](gallery/26-file-guards.conf) | `path_exists` / `is_dir` / `create_dir` — branch on on-disk state and make directories idempotently. |

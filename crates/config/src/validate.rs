@@ -238,7 +238,7 @@ fn collect_semantic(mut raw: RawConfig) -> (Option<Config>, Vec<Finding>, Vec<Co
     // ADR-0072 §3's rules and stamped back onto the step so the namespace-blind engine
     // is handed a name that already matches. The registries are snapshotted first so
     // the pass can hold the workflow list mutably while resolving against it.
-    let step_defs = StepDefs::new(&raw.workflows, &raw.agents, &raw.sandboxes);
+    let step_defs = StepDefs::new(&raw.workflows, &raw.agents, &raw.sandboxes, &raw.queues);
     resolve_step_refs(
         &mut raw.workflows,
         &mut services,
@@ -269,6 +269,10 @@ fn collect_semantic(mut raw: RawConfig) -> (Option<Config>, Vec<Finding>, Vec<Co
         &service_registry,
         &mut errors,
     );
+    // ADR-0052 §11: an `afkd_queue` step's width obeys the declaration's range rule,
+    // cited at the step's own line. The lane it names resolved in `resolve_step_refs`
+    // above, through the very registry the `queue` property uses.
+    reject_bad_step_queue_width(&raw.workflows, &services, &mut errors);
     // ADR-0023: every `env`/`in_env` binding must use a well-formed variable name
     // and no block may bind one name twice. Checked over the service `env` baselines
     // and every reachable body (workflows + each service lifecycle list).
@@ -930,6 +934,11 @@ enum RefKind {
     /// `in_sandbox NAME` and the service `sandbox NAME` property, against the
     /// top-level `sandbox` definitions.
     Sandbox,
+    /// `afkd_queue NAME { … }` (ADR-0052 §11), against the top-level `queue`
+    /// declarations — the same registry the service `queue NAME` property resolves
+    /// against in [`resolve_queue_refs`], so a step and a property naming the same lane
+    /// hear the same fault and land on the same slot.
+    Queue,
 }
 
 impl RefKind {
@@ -939,13 +948,14 @@ impl RefKind {
             RefKind::Workflow => "workflow",
             RefKind::Agent => "agent",
             RefKind::Sandbox => "sandbox",
+            RefKind::Queue => "queue",
         }
     }
 }
 
 /// The definition registries a step reference resolves against: the
-/// `(full-literal, namespace)` pairs of every top-level `workflow`, `agent` and
-/// `sandbox`, plus each sandbox's declaration line.
+/// `(full-literal, namespace)` pairs of every top-level `workflow`, `agent`,
+/// `sandbox` and `queue`, plus each sandbox's declaration line.
 ///
 /// Owned rather than borrowed so the resolve-and-stamp walk can hold the workflow list
 /// **mutably** while resolving against it — the same clone-a-registry-up-front trade
@@ -954,9 +964,11 @@ struct StepDefs {
     workflows: Vec<(String, String)>,
     agents: Vec<(String, String)>,
     sandboxes: Vec<(String, String)>,
+    queues: Vec<(String, String)>,
     /// Each sandbox's declaration line, keyed by full literal — the line an
     /// [`ConfigError::UnknownSandbox`] falls back to. No such fallback exists for the
-    /// other two kinds (a workflow/agent fault always reports `0`).
+    /// other kinds (a workflow/agent fault always reports `0`, and an `afkd_queue`
+    /// fault is re-lined onto the step by its caller).
     sandbox_lines: HashMap<String, usize>,
 }
 
@@ -966,6 +978,7 @@ impl StepDefs {
         workflows: &[Located<Workflow>],
         agents: &[Located<Agent>],
         sandboxes: &[Sandbox],
+        queues: &[Queue],
     ) -> Self {
         StepDefs {
             workflows: workflows
@@ -980,6 +993,10 @@ impl StepDefs {
                 .iter()
                 .map(|s| (s.name.clone(), s.namespace.clone()))
                 .collect(),
+            queues: queues
+                .iter()
+                .map(|q| (q.name.clone(), q.namespace.clone()))
+                .collect(),
             sandbox_lines: sandboxes.iter().map(|s| (s.name.clone(), s.line)).collect(),
         }
     }
@@ -990,6 +1007,7 @@ impl StepDefs {
             RefKind::Workflow => &self.workflows,
             RefKind::Agent => &self.agents,
             RefKind::Sandbox => &self.sandboxes,
+            RefKind::Queue => &self.queues,
         }
     }
 
@@ -1036,6 +1054,15 @@ impl StepDefs {
                     RefKind::Sandbox => ConfigError::UnknownSandbox {
                         line: self.sandbox_lines.get(reference).copied().unwrap_or(0),
                         name,
+                        suggestion,
+                    },
+                    // The `queue NAME` property's own fault, so an unreachable lane
+                    // reads identically whether a service declared it or a step set its
+                    // width. Line `0` here, re-lined onto the `afkd_queue` keyword by
+                    // [`walk_and_resolve_step_refs`] — the step does carry a line.
+                    RefKind::Queue => ConfigError::UnknownQueue {
+                        name,
+                        line: 0,
                         suggestion,
                     },
                 })
@@ -1229,6 +1256,19 @@ fn walk_and_resolve_step_refs(
                 resolve_and_stamp(RefKind::Sandbox, name, enclosing_ns, defs, errors);
                 walk_and_resolve_step_refs(body, enclosing_ns, defs, errors);
             }
+            // The lane an `afkd_queue` step sets resolves — and stamps — exactly as the
+            // service `queue NAME` property's does (ADR-0052 §11): same registry, same
+            // local-first rule, same `UnknownQueue` fault with the nearest declared lane,
+            // and the canonical name written back because the app keys its slot registry
+            // on that literal. The one difference is the line: a step has one of its own,
+            // so the fault is re-lined off the `0` [`StepDefs::resolve`] reports.
+            Step::AfkdQueue { queue, line, .. } => {
+                let before = errors.len();
+                resolve_and_stamp(RefKind::Queue, queue, enclosing_ns, defs, errors);
+                for error in &mut errors[before..] {
+                    at_line(error, *line);
+                }
+            }
             Step::If {
                 body, else_body, ..
             } => {
@@ -1264,6 +1304,21 @@ fn resolve_and_stamp(
     match defs.resolve(kind, name, enclosing_ns) {
         Ok(resolved) => *name = resolved,
         Err(error) => errors.push(error),
+    }
+}
+
+/// Re-stamp a reference fault onto the line the step was written on.
+///
+/// [`StepDefs::resolve`] reports `0` because most references carry no line of their own;
+/// an `afkd_queue` step does, so its two possible faults are moved onto it — the choice
+/// [`resolve_queue_refs`] makes in citing the `queue` key rather than the service header.
+/// Only those two arms are touched: nothing else can come back from a `RefKind::Queue`
+/// resolve, and silently re-lining a fault this walk did not mint would be a lie.
+fn at_line(error: &mut ConfigError, line: usize) {
+    match error {
+        ConfigError::UnknownQueue { line: at, .. }
+        | ConfigError::UnknownNamespace { line: at, .. } => *at = line,
+        _ => {}
     }
 }
 
@@ -1643,6 +1698,69 @@ fn reject_bad_queue_parallelism(queues: &[Queue], errors: &mut Vec<Finding>) {
                     line: queue.line,
                 },
             });
+        }
+    }
+}
+
+/// Reject each `afkd_queue NAME { parallelism N }` step whose width is outside the
+/// accepted range (`1..=MAX_QUEUE_PARALLELISM`) — the declaration's own rule
+/// ([`reject_bad_queue_parallelism`]), cited at the **step's** line rather than at the
+/// lane's, because that is what this operator edits.
+///
+/// A batch per definition, file-stamped by [`extend_located`], recursing into every
+/// body-bearing step and every service lifecycle body — [`reject_bad_lifecycle_steps`]'s
+/// shape. Unlike that one it is registry-blind: only the number is judged here, the lane
+/// having already resolved in [`resolve_step_refs`].
+fn reject_bad_step_queue_width(
+    workflows: &[Located<Workflow>],
+    services: &[Located<Service>],
+    errors: &mut Vec<Finding>,
+) {
+    for wf in workflows {
+        let mut batch = Vec::new();
+        walk_for_bad_step_queue_width(&wf.item.steps, &mut batch);
+        extend_located(errors, &wf.file, batch);
+    }
+    for svc in services {
+        let mut batch = Vec::new();
+        walk_for_bad_step_queue_width(&svc.item.init, &mut batch);
+        walk_for_bad_step_queue_width(&svc.item.on_trigger, &mut batch);
+        walk_for_bad_step_queue_width(&svc.item.cleanup, &mut batch);
+        extend_located(errors, &svc.file, batch);
+    }
+}
+
+/// Walk `steps`, range-checking every `afkd_queue` width. Recurses into every
+/// body-bearing step and keeps walking after a hit, exactly as
+/// [`walk_for_bad_lifecycle`] does.
+fn walk_for_bad_step_queue_width(steps: &[Step], errors: &mut Vec<ConfigError>) {
+    for step in steps {
+        match step {
+            Step::AfkdQueue {
+                queue,
+                parallelism,
+                line,
+            } => {
+                if *parallelism == 0 || *parallelism > MAX_QUEUE_PARALLELISM {
+                    errors.push(ConfigError::InvalidQueueParallelism {
+                        name: queue.clone(),
+                        value: parallelism.to_string(),
+                        line: *line,
+                    });
+                }
+            }
+            Step::If {
+                body, else_body, ..
+            } => {
+                walk_for_bad_step_queue_width(body, errors);
+                walk_for_bad_step_queue_width(else_body, errors);
+            }
+            Step::Repeat { body, .. }
+            | Step::InSandbox { body, .. }
+            | Step::InWorktree { body, .. }
+            | Step::InEnv { body, .. }
+            | Step::InParallel { body } => walk_for_bad_step_queue_width(body, errors),
+            _ => {}
         }
     }
 }
@@ -3675,6 +3793,167 @@ queue ops::heavy
                     priority: QueuePriority::Low,
                 })
             );
+        }
+    }
+
+    // --- the `afkd_queue` step: the same lane resolution, at the step's line ---
+
+    /// The step's operand resolves through the very path the service `queue NAME`
+    /// property uses (ADR-0052 §11): the same registry, the same local-first rule, the
+    /// same `UnknownQueue`/`UnknownNamespace` faults with the same did-you-mean — but
+    /// re-lined onto the step, which has a line of its own where a property reference
+    /// does not.
+    #[test]
+    fn an_afkd_queue_operand_resolves_against_the_declared_lanes() {
+        // A near-miss inside a namespaced service, against a lane declared beside a
+        // namespaced sibling: the fault names the nearest declared lane and points at
+        // the `afkd_queue` keyword, not at the lane's declaration.
+        let err = load(
+            r#"
+            queue build { parallelism 3 }
+            queue ops::媒体-lane
+            service ops::release {
+              trigger interval { }
+              run {
+                run_cmd "true"
+                afkd_queue biuld { parallelism 2 }
+              }
+            }
+            "#,
+        )
+        .unwrap_err();
+        match err {
+            ConfigError::UnknownQueue {
+                name,
+                line,
+                suggestion,
+            } => {
+                assert_eq!(name, "biuld");
+                assert_eq!(line, 8, "the fault points at the step, not the declaration");
+                assert_eq!(suggestion.as_deref(), Some("build"));
+            }
+            other => panic!("expected UnknownQueue, got {other:?}"),
+        }
+        // A qualified reference into a namespace that declares no lane is the shared
+        // kind-scoped fault, tagged `queue` — re-lined onto the step too.
+        let err = load(
+            r#"
+            queue ops::build
+            service s {
+              trigger interval { }
+              run { afkd_queue nope::build { parallelism 2 } }
+            }
+            "#,
+        )
+        .unwrap_err();
+        match err {
+            ConfigError::UnknownNamespace {
+                kind,
+                name,
+                namespace,
+                line,
+                ..
+            } => {
+                assert_eq!(
+                    (kind, namespace.as_str(), name.as_str()),
+                    ("queue", "nope", "build")
+                );
+                assert_eq!(line, 5);
+            }
+            other => panic!("expected UnknownNamespace, got {other:?}"),
+        }
+        // The positive half, and the one the engine depends on: a bare reference from
+        // inside `ops` resolves local-first and the **canonical qualified name** is
+        // stamped back onto the step, because the app keys its slot registry on that
+        // literal. A workflow body resolves lexically against its own namespace, so both
+        // carriers are covered here.
+        let cfg = load(
+            r#"
+            queue ops::build
+            workflow ops::swap {
+              afkd_queue build { parallelism 1 }
+            }
+            service ops::release {
+              trigger interval { }
+              run {
+                times 2 {
+                  afkd_queue build { parallelism 3 }
+                }
+              }
+            }
+            "#,
+        )
+        .unwrap();
+        let lane_of = |step: &Step| match step {
+            Step::AfkdQueue {
+                queue, parallelism, ..
+            } => (queue.clone(), *parallelism),
+            other => panic!("expected an afkd_queue step, got {other:?}"),
+        };
+        assert_eq!(
+            lane_of(&cfg.workflows[0].steps[0]),
+            ("ops::build".to_string(), 1)
+        );
+        match &cfg.services[0].on_trigger[0] {
+            Step::Repeat { body, .. } => {
+                assert_eq!(lane_of(&body[0]), ("ops::build".to_string(), 3))
+            }
+            other => panic!("expected a times step, got {other:?}"),
+        }
+    }
+
+    /// The declaration's range rule (`1..=MAX_QUEUE_PARALLELISM`), cited at the
+    /// **step's** own line rather than at the lane's — the choice `resolve_queue_refs`
+    /// makes in citing the `queue` key. Both ends of the range, on two different lines,
+    /// so a "cites the declaration" bug cannot pass; and inside a nested body, so the
+    /// walk is not only a top-level one.
+    #[test]
+    fn an_afkd_queue_width_is_range_checked_at_the_step_line() {
+        let errors = collect(
+            r#"
+            queue build { parallelism 2 }
+            service s {
+              trigger interval { }
+              run {
+                afkd_queue build { parallelism 0 }
+                if is_file "/tmp/x" {
+                  afkd_queue build { parallelism 99 }
+                }
+              }
+            }
+            "#,
+        );
+        let widths: Vec<(String, String, usize)> = errors
+            .errors
+            .iter()
+            .filter_map(|f| match &f.error {
+                ConfigError::InvalidQueueParallelism { name, value, line } => {
+                    Some((name.clone(), value.clone(), *line))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            widths,
+            vec![
+                ("build".to_string(), "0".to_string(), 6),
+                ("build".to_string(), "99".to_string(), 8),
+            ],
+            "each width faults at the step that wrote it, not at the declaration"
+        );
+        // The rendered message names the range the operator has to stay inside.
+        let rendered = errors.errors[0].error.to_string();
+        assert!(
+            rendered.contains(&format!("from 1 to {MAX_QUEUE_PARALLELISM}")),
+            "the fault must name the accepted range, got {rendered:?}"
+        );
+        // The ends of the range are accepted, at the step exactly as at the declaration.
+        for width in [1, MAX_QUEUE_PARALLELISM] {
+            load(&format!(
+                "queue build\nservice s {{\n  trigger interval {{ }}\n  \
+                 run {{ afkd_queue build {{ parallelism {width} }} }}\n}}\n"
+            ))
+            .unwrap_or_else(|e| panic!("parallelism {width} must load: {e:?}"));
         }
     }
 

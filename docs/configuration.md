@@ -1386,6 +1386,7 @@ sequence of steps. The complete set of step keywords:
 | `afkd_trigger <self\|name>`   | force one run of a service, as pressing `[t]` does         |
 | `afkd_quit`                   | drain the **whole daemon** and exit 0; the process manager relaunches it |
 | `afkd_reload`                 | reload the config in place — re-read + reconcile, keeping the process (and other runs) alive |
+| `afkd_queue NAME { parallelism <n> }` | set a declared lane's width for the rest of this daemon's life (in memory only) |
 | `foreach k v… in NAME { … }`  | stamp the body once per entry of map `NAME` (see [Maps and foreach](#maps-and-foreach)) |
 
 Notes:
@@ -1469,6 +1470,41 @@ Notes:
   shutdown releases it. Note that `afkd_start`/`afkd_restart` complete when the service
   is **re-armed**, not when its `init` has finished, and `afkd_trigger` completes when
   the fire is *delivered*, not when the forced run ends.
+- **`afkd_queue`** — `afkd_queue NAME { parallelism <n> }` sets a **lane's** width from a
+  body, in the same syntax the lane declares it with. `NAME` must name a declared `queue` — an
+  unknown lane is a load error, never a fresh lane — and `parallelism` is required and
+  ranges 1–32; there is no read form, because a step has nowhere to print a number to.
+  It is daemon control like `afkd_reload`, not a per-service verb: the lane is shared by
+  every service on it.
+
+The change is **immediate and in memory only** — exactly the change `afkd top`'s `+`/`-`
+makes. Nothing is written back to the config, so a restart or any reload puts the declared
+width back. Narrowing never interrupts a fire already holding the lane; the lane simply
+admits nobody new until it is back under the new width. So a body may hold a lane down
+around a step it must not share:
+
+```conf
+queue build { parallelism 3 }
+
+service ci {
+  queue build
+  trigger interval { every 10m }
+  run { run_cmd "cargo test --workspace" }
+}
+
+service release {
+  trigger none
+  run {
+    afkd_queue build { parallelism 1 }   # hold the lane down for the swap
+    run_cmd "./scripts/swap-release.sh"
+    afkd_queue build { parallelism 3 }   # and put it back
+  }
+}
+```
+
+Pairing the two steps is **yours**: there is no scope guard, so a body that widens a lane
+and then ends leaves it wide — that is the point — and a body that faults between the two
+steps leaves the narrow width behind until the next reload.
 
 <!-- validate: run -->
 ```conf

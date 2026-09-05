@@ -293,6 +293,15 @@ pub(crate) fn collect_reachable_refs<'a>(
             | Step::Break { line: _ }
             | Step::AfkdQuit { line: _ }
             | Step::AfkdReload { line: _ }
+            // The lane an `afkd_queue` step names is **not** a shared definition an
+            // effective def closes over: it is daemon control, like the two verbs above,
+            // so a body gaining or losing the step drifts its own service and nothing
+            // else — not even another service on the same lane.
+            | Step::AfkdQueue {
+                queue: _,
+                parallelism: _,
+                line: _,
+            }
             | Step::AfkdLifecycle {
                 action: _,
                 target: _,

@@ -294,6 +294,36 @@ pub enum Step {
         /// Source line of the `afkd_reload` keyword (unused at execution).
         line: usize,
     },
+    /// Set a **queue lane's** width from a running body (ADR-0052 §11):
+    /// `afkd_queue <lane> { parallelism <n> }`, echoing the lane's own declaration
+    /// syntax so a width reads the same whether it is declared or set. Daemon-wide
+    /// like [`Step::AfkdReload`] (a lane is shared by every service on it), not
+    /// per-service like [`Step::AfkdLifecycle`].
+    ///
+    /// The change is **immediate and in-memory**: nothing is written back to the
+    /// config, so a restart — or any reload — puts the declared width back. Unlike
+    /// the two nullary verbs, which only breadcrumb, this one applies inline and
+    /// returns: setting a width takes the slot's own state lock for a `usize` write
+    /// and a `notify_all`, and a running body holds a *guard*, not that lock, so a
+    /// service on lane `build` narrowing `build` cannot deadlock against itself.
+    /// Narrowing never interrupts a fire already holding the lane — the lane simply
+    /// admits nobody new until it is back under the new width.
+    ///
+    /// The operand resolves against the declared queues at validate (ADR-0072 §3's
+    /// local-first rule, the `queue NAME` property's own path) and the canonical
+    /// qualified name is stamped back onto the step, because the app keys its slot
+    /// registry on that literal. `parallelism` is **required**: a step has nowhere
+    /// to print a number to, so a read form would be meaningless, and a bagless
+    /// `afkd_queue build` is a load fault.
+    AfkdQueue {
+        /// The lane whose width is set — the canonical qualified name after validate.
+        queue: String,
+        /// The width the lane is set to, range-checked (`1..=MAX_QUEUE_PARALLELISM`)
+        /// at validate exactly as a declaration's is.
+        parallelism: usize,
+        /// Source line of the `afkd_queue` keyword (for the validate-time diagnostics).
+        line: usize,
+    },
     /// Drive **one service's** lifecycle from a running body (ADR-0052 §3):
     /// `afkd_start` / `afkd_stop` / `afkd_restart` / `afkd_trigger`, each taking a
     /// `self | <name>` operand and an optional same-line `{ wait; timeout }` bag.

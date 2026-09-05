@@ -238,6 +238,15 @@ impl StripSpans for Step {
             Step::Break { line } => *line = 0,
             Step::AfkdQuit { line } => *line = 0,
             Step::AfkdReload { line } => *line = 0,
+            // The lane and the **width** both survive the strip, deliberately — the
+            // reason `Queue::parallelism` is `#[strip_spans(keep)]`: a stripped width
+            // would make "change the step's number and reload" a silent no-op, since
+            // `behaves_the_same` judges a reload on the stripped tree.
+            Step::AfkdQueue {
+                queue: _,
+                parallelism: _,
+                line,
+            } => *line = 0,
             Step::AfkdLifecycle {
                 action: _,
                 target,

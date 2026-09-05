@@ -1855,6 +1855,13 @@ impl Reporter for RecordingReporter {
         // it does not perturb the drain-spanning exact-match vectors.
         self.push(format!("reload_requested:{service}"));
     }
+    fn queue_parallelism_requested(&self, service: &str, queue: &str, parallelism: usize) {
+        // Fires only on the `afkd_queue` step, never on a drain, so recording it does
+        // not perturb the drain-spanning exact-match vectors.
+        self.push(format!(
+            "queue_parallelism_requested:{service}:{queue}:{parallelism}"
+        ));
+    }
     fn service_next_fire(&self, service: &str, remaining: Option<Duration>) {
         // Inert unless `recording_next_fire()` opted in: a drive loop emits this every
         // beat. The tag buckets to presence (the instant is jittered, so `some`/`none`

@@ -134,6 +134,25 @@ pub trait Reporter: Send + Sync {
         let _ = service;
     }
 
+    /// The `afkd_queue` step ran and asked for a **lane's** width (ADR-0052 §11): set
+    /// `queue` to admit `parallelism` fires at once, at once and in memory only.
+    ///
+    /// Unlike [`quit_requested`](Reporter::quit_requested) and
+    /// [`reload_requested`](Reporter::reload_requested), which only breadcrumb, the live
+    /// reporter **applies** this one before returning — neither of their hazards exists
+    /// here (see [`afkd_config::Step::AfkdQueue`]), so a body can narrow a lane, do its
+    /// work and widen it back within one fire. The interpreter holds no registry handle,
+    /// which is why the request travels this seam at all.
+    ///
+    /// `service` is the service whose body ran the step, carried for the bound-name idiom
+    /// and for the daemon-log transcript ("a service body did it" is the answer that is
+    /// hardest to guess and cheapest to log); the lane itself is shared, not per-service.
+    /// Defaulted to a no-op so every existing `Reporter` (and test-double) keeps compiling
+    /// untouched — only the live `HeadlessReporter` and its broadcast wrapper override it.
+    fn queue_parallelism_requested(&self, service: &str, queue: &str, parallelism: usize) {
+        let _ = (service, queue, parallelism);
+    }
+
     /// The run crossed the Phase-1 → Phase-2 **drain edge**: an interrupt arrived and
     /// the supervisor is now stopping after in-flight work. Fired **once** per run, at
     /// the single boundary every drain crosses — SIGINT, SIGTERM, `systemctl stop`, and
@@ -234,6 +253,7 @@ impl Reporter for NoopReporter {
     fn service_abandoned(&self, _service: &str, _reason: &str) {}
     fn quit_requested(&self, _service: &str) {}
     fn reload_requested(&self, _service: &str) {}
+    fn queue_parallelism_requested(&self, _service: &str, _queue: &str, _parallelism: usize) {}
     fn draining(&self) {}
     fn service_next_fire(&self, _service: &str, _remaining: Option<Duration>) {}
     fn queue_waiting(&self, _service: &str, _queue: &str) {}
@@ -366,6 +386,12 @@ impl ReportHandle {
     /// Forward [`Reporter::reload_requested`] for the bound service.
     pub fn reload_requested(&self) {
         self.reporter.reload_requested(&self.service);
+    }
+
+    /// Forward [`Reporter::queue_parallelism_requested`] for the bound service.
+    pub fn queue_parallelism_requested(&self, queue: &str, parallelism: usize) {
+        self.reporter
+            .queue_parallelism_requested(&self.service, queue, parallelism);
     }
 
     /// Forward [`Reporter::service_next_fire`] for the bound service.

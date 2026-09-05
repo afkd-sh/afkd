@@ -601,6 +601,12 @@ fn subst_step(step: &mut Step, binding: &Binding) {
                 interp(name, binding);
             }
         }
+        Step::AfkdQueue { queue, .. } => {
+            // A definition-name reference, so a `foreach` variable interpolates into
+            // the lane exactly as it does into `in_sandbox NAME`. The width is a
+            // `usize` by here and takes no substitution.
+            interp(queue, binding);
+        }
         Step::InWorktree { rev, body } => {
             interp(rev, binding);
             subst_steps(body, binding);

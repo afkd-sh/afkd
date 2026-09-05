@@ -545,12 +545,18 @@ pub enum ConfigError {
         line: usize,
     },
 
-    /// A top-level `queue NAME { parallelism … }` named a width outside the accepted
-    /// range (`1..=MAX_QUEUE_PARALLELISM`), or an operand that is not a whole number at
+    /// A top-level `queue NAME { parallelism … }` — or an `afkd_queue NAME { … }` step
+    /// (ADR-0052 §11) — named a width outside the accepted range
+    /// (`1..=MAX_QUEUE_PARALLELISM`), or an operand that is not a whole number at
     /// all — including an absent one. The [`ConfigError::InvalidInstances`] shape for the
     /// lane's own count, and split the same way: the grammar raises it for a bad *shape*
     /// at the `parallelism` key's line, and [`crate::validate`] for an out-of-range
     /// number at the **declaration's** line, which is the thing the operator edits.
+    ///
+    /// The step's half cites the **step's own** line for both halves, for the same
+    /// reason: that is the line its author edits. Its whole bag is required, so the
+    /// absent-value spelling (`value: ""`) covers a bagless `afkd_queue build` and an
+    /// empty `{ }` alike.
     #[error(
         "invalid parallelism on queue `{name}`: `{value}` must be a whole number from 1 to {} (line {line})",
         crate::validate::MAX_QUEUE_PARALLELISM

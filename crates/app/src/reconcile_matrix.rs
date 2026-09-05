@@ -609,6 +609,62 @@ fn autostart_is_changed_but_never_stale() {
     assert!(stale.is_empty(), "`stale` is running-only");
 }
 
+/// The `afkd_queue` fixture (ADR-0052 §11): a declared lane, a **lane-mate** that never
+/// mentions the step, and the controller whose body gains it. The lane-mate is what makes
+/// "the step drifts nothing else" a live question rather than a vacuous one — a lane is
+/// shared, so a naive implementation that treated the operand as a reachable definition
+/// would restage every service on the lane.
+const A2_LANE: &str = r#"queue heavy { parallelism 2 }
+service ci {
+  queue heavy
+  trigger interval { every 1m }
+  run { run_cmd "cargo test" }
+}
+service release {
+  trigger none
+  run {
+    run_cmd "./swap.sh"
+  }
+}
+"#;
+
+#[test]
+fn an_afkd_queue_step_drifts_exactly_as_an_afkd_reload_step_does() {
+    // `afkd_queue` is **daemon
+    // control, not semantics**, so a body gaining or losing it must drift precisely the
+    // set a body gaining or losing `afkd_reload` drifts — no more, and in particular no
+    // other service, not even a lane-mate. Both edits go through the same fixture and the
+    // same `drift_sets`, so the two cannot be told apart by construction.
+    let base = load_src(A2_LANE);
+    let with = |step: &str| {
+        load_src(&A2_LANE.replace("    run_cmd \"./swap.sh\"", &format!("    {step}")))
+    };
+    let queue_step = drift_sets(&base, &with("afkd_queue heavy { parallelism 1 }"));
+    let reload_step = drift_sets(&base, &with("afkd_reload"));
+    assert_eq!(
+        queue_step, reload_step,
+        "the lane-width step must drift exactly what `afkd_reload` drifts"
+    );
+    // …and what that shared answer *is*: the body's own service, and it alone.
+    assert_eq!(queue_step.0, names(&["release"]));
+    assert!(
+        !queue_step.0.contains(&"ci".to_string()),
+        "a lane-mate that never names the step must not be restaged: {:?}",
+        queue_step.0
+    );
+
+    // The width is span-*kept*, for the reason `Queue::parallelism` is: an edit that only
+    // changes the step's number is a real edit, so a reload cannot swallow it on the
+    // "Config unchanged" fast path — and it still drifts nobody but its own service.
+    let narrow = with("afkd_queue heavy { parallelism 1 }");
+    let wide = with("afkd_queue heavy { parallelism 3 }");
+    assert!(
+        !behaves_the_same(&narrow, &wide),
+        "a stripped width would make `change the number and reload` a silent no-op"
+    );
+    assert_eq!(drift_between(&narrow, &wide), names(&["release"]));
+}
+
 // --- Axis 2 (process-global): `runs_dir` drifts EVERY service ---------------
 
 /// The process-global fixture: two services whose dependency closures are **disjoint** —
@@ -2841,6 +2897,14 @@ mod alphabet {
             } => "fail", // not semantic: control flow only
             Step::AfkdQuit { line: _ } => "afkd_quit",     // not semantic: daemon control
             Step::AfkdReload { line: _ } => "afkd_reload", // not semantic: daemon control
+            // Daemon control too: the `queue` it names is a lane, not a shared definition
+            // an effective def closes over, so it can neither widen nor narrow a
+            // reaching set.
+            Step::AfkdQueue {
+                queue: _,
+                parallelism: _,
+                line: _,
+            } => "afkd_queue",
             // The four `afkd_start`/`afkd_stop`/`afkd_restart`/`afkd_trigger` verbs are one
             // variant. Its `target` names a *service*, which is not a shared resource an
             // effective def closes over.
@@ -2919,6 +2983,11 @@ mod alphabet {
                 | Step::Break { line: _ }
                 | Step::AfkdQuit { line: _ }
                 | Step::AfkdReload { line: _ }
+                | Step::AfkdQueue {
+                    queue: _,
+                    parallelism: _,
+                    line: _,
+                }
                 | Step::AfkdLifecycle {
                     action: _,
                     target: _,
@@ -4050,11 +4119,12 @@ mod props {
     /// Set equality, so it fails in both directions — a variant `EMITTED` claims but the
     /// strategy never draws, and a variant the generator emits without listing it.
     ///
-    /// The ten `Step` variants deliberately **left out** are `PathExists`, `IsDir`,
-    /// `DeleteFile`, `DeleteDir`, `CreateDir`, `Break`, `AfkdQuit`,
-    /// `AfkdLifecycle`, `Sleep` and `Fail`: each neither names a shared resource nor carries
-    /// a body, so it can neither widen nor narrow a service's reaching set (see the
-    /// exclusion rule in [`super::alphabet`]).
+    /// The `Step` variants deliberately **left out** are `PathExists`, `IsDir`,
+    /// `DeleteFile`, `DeleteDir`, `CreateDir`, `Break`, `AfkdQuit`, `AfkdReload`,
+    /// `AfkdQueue`, `AfkdLifecycle`, `Sleep` and `Fail`: each neither names a shared
+    /// resource nor carries a body, so it can neither widen nor narrow a service's
+    /// reaching set (see the exclusion rule in [`super::alphabet`]). `ForEach` is left out
+    /// for a different reason — a lowered `Config` never holds one.
     #[test]
     fn the_generator_reaches_every_step_variant_it_emits() {
         let style = plain();

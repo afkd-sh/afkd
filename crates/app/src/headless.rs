@@ -354,6 +354,12 @@ pub fn run_headless(
     if let Some(host) = &socket_host {
         host.set_lanes(Arc::clone(&queues) as Arc<dyn crate::host::QueueLanes>);
     }
+    // …and the reporter the same registry, so an `afkd_queue` step applies a body-set width
+    // whether or not a socket ever bound (ADR-0052 §11). Deliberately **outside** the block
+    // above: inside it, the step would silently no-op on the UDS-bind failure path, which is
+    // exactly the daemon this apply must survive. `set_status` sits unconditionally beside
+    // its own host-gated twin for the same reason.
+    reporter.set_lanes(Arc::clone(&queues) as Arc<dyn crate::host::QueueLanes>);
 
     // Hand the controller the retained build handles: a mint builds its copy against the
     // same chokepoint, active-run registry and queue lanes every configured service holds.
@@ -1406,6 +1412,12 @@ pub(crate) struct HeadlessReporter {
     /// it can be seeded). `None`-equivalent (unset) if the home could not be resolved —
     /// the run proceeds without a status file rather than faulting.
     status: OnceLock<Arc<StatusHandle>>,
+    /// The daemon's live queue lanes, set once the boot build has minted them — what an
+    /// `afkd_queue` step retunes (ADR-0052 §11). Held here rather than only on the socket
+    /// host because the step must apply on a daemon whose socket never bound; the
+    /// [`crate::host::QueueLanes`] impl owns the `1..=MAX_QUEUE_PARALLELISM` clamp, so
+    /// this reporter re-derives no bound of its own.
+    lanes: OnceLock<Arc<dyn crate::host::QueueLanes>>,
     /// The daemon log (ADR-0065): daemon-level service lifecycle (armed/stopped/crashed/
     /// error) is recorded here as the reporter sees each event. Best-effort / possibly a
     /// no-op log, so this is a plain field, not gated on anything.
@@ -1424,6 +1436,7 @@ impl HeadlessReporter {
             inbox,
             listener,
             status: OnceLock::new(),
+            lanes: OnceLock::new(),
             daemon,
         }
     }
@@ -1436,6 +1449,18 @@ impl HeadlessReporter {
     /// The status handle, if attached (folds are no-ops before it is set / when absent).
     fn status(&self) -> Option<&Arc<StatusHandle>> {
         self.status.get()
+    }
+
+    /// Attach the daemon's queue lanes once the boot build has minted them (idempotent).
+    pub(crate) fn set_lanes(&self, lanes: Arc<dyn crate::host::QueueLanes>) {
+        let _ = self.lanes.set(lanes);
+    }
+
+    /// The lane registry, if attached (an `afkd_queue` step is a no-op before it is set —
+    /// no body can run that early, since the build that mints the lanes precedes the
+    /// supervisor that runs one).
+    fn lanes(&self) -> Option<&Arc<dyn crate::host::QueueLanes>> {
+        self.lanes.get()
     }
 
     /// A snapshot of the currently-running service names, for reload reconciliation.
@@ -1641,6 +1666,29 @@ impl Reporter for HeadlessReporter {
         // step that ran `afkd_reload` finishes against its original config.
         self.listener.request_reload();
     }
+
+    fn queue_parallelism_requested(&self, service: &str, queue: &str, parallelism: usize) {
+        // Retune the live lane, in memory and at once — the innermost reporter is where
+        // the apply lives, so it happens on a socket-less daemon too (the UDS-bind failure
+        // path builds one). The `QueueLanes` impl owns the `1..=MAX_QUEUE_PARALLELISM`
+        // clamp and reads the width back off the slot, so what is logged is what the lane
+        // *holds*, not what the body asked for.
+        let Some(lanes) = self.lanes() else {
+            return;
+        };
+        match lanes.set_parallelism(queue, parallelism as u32) {
+            Some(effective) => self
+                .daemon
+                .control_from_service(service, &crate::host::queue_width_label(queue, effective)),
+            // Unreachable in a daemon: `apply_parallelism` mints a slot for every declared
+            // lane at boot, and `validate` rejects a step naming an undeclared one. Logged
+            // rather than dropped, so a lane that somehow went missing leaves a trace
+            // instead of a body that silently did nothing.
+            None => self
+                .daemon
+                .control_from_service(service, &format!("queue {queue}: no such lane")),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1708,6 +1756,176 @@ mod tests {
         rx.recv_timeout(Duration::from_secs(5))
             .expect("reload_requested did not enqueue a reload on the listener's channel");
         handle.join().expect("next_reload thread");
+    }
+
+    // --- the `afkd_queue` step's reporter hop (ADR-0052 §11) ------------------
+
+    /// A reporter over `queues` in the shape a **socket-less** daemon builds: the lanes
+    /// are attached, and there is no `SocketHost` at all — the UDS-bind failure path
+    /// (`run_headless`'s `Err` arm) reaches exactly this, and the step must still apply
+    /// there. The daemon log rides along so the transcript half can be read off it.
+    fn lane_reporter(queues: &Arc<QueueRegistry>, daemon: Arc<DaemonLog>) -> HeadlessReporter {
+        let reporter = HeadlessReporter::new(
+            Arc::new(InterruptInbox::new()),
+            Arc::new(SignalListener::install().expect("install")),
+            daemon,
+        );
+        reporter.set_lanes(Arc::clone(queues) as Arc<dyn crate::host::QueueLanes>);
+        reporter
+    }
+
+    /// Park a thread on `slot` at the default level, reporting its name on `granted` the
+    /// moment the lane is its and **keeping the guard** until the returned sender is used
+    /// (or dropped) — `host.rs`'s `park_on_lane` for the reporter path.
+    ///
+    /// Bounded by construction: nothing here blocks the test thread, and a waiter that is
+    /// never granted is observed through `slot.waiting()` rather than through a blocking
+    /// read that would hang instead of failing.
+    fn park_on_lane(
+        slot: Arc<afkd_engine::queue::QueueSlot>,
+        name: &'static str,
+        granted: std::sync::mpsc::Sender<&'static str>,
+    ) -> (thread::JoinHandle<()>, std::sync::mpsc::Sender<()>) {
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let handle = thread::spawn(move || {
+            let stop = StopToken::new();
+            let guard = slot.acquire(afkd_config::QueuePriority::Normal, &stop);
+            assert!(
+                guard.is_some(),
+                "`{name}` was granted the lane, not cut short"
+            );
+            let _ = granted.send(name);
+            let _ = release_rx.recv();
+            drop(guard);
+        });
+        (handle, release_tx)
+    }
+
+    /// Poll `cond` to a bound, so a rule that never comes true fails rather than hangs.
+    fn wait_until(mut cond: impl FnMut() -> bool) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !cond() {
+            assert!(std::time::Instant::now() < deadline, "condition never held");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn an_afkd_queue_widen_frees_a_waiter_at_once() {
+        // The widen is immediate — a fire waiting at the lane's door starts without
+        // waiting for the body that widened it to finish. Driven through the step's own
+        // seam (the reporter hop) over a **real** `QueueRegistry`, so what is measured is
+        // the live lane rather than a stub's bookkeeping.
+        let queues = QueueRegistry::new();
+        queues.apply_parallelism(&load_src(&lane_src("queue heavy")).queues);
+        let reporter = lane_reporter(&queues, Arc::new(DaemonLog::disabled()));
+        let slot = queues.slot("heavy");
+        assert_eq!(slot.parallelism(), 1, "a bare declaration is one fire wide");
+
+        // One fire in the lane and one parked at its door.
+        let (granted_tx, granted_rx) = std::sync::mpsc::channel();
+        let (holder, release_holder) = park_on_lane(Arc::clone(&slot), "swap", granted_tx.clone());
+        wait_until(|| slot.held() == 1);
+        assert_eq!(granted_rx.recv_timeout(Duration::from_secs(2)), Ok("swap"));
+        let (waiter, release_waiter) = park_on_lane(Arc::clone(&slot), "build", granted_tx);
+        wait_until(|| slot.waiting() == 1);
+        assert!(
+            granted_rx.try_recv().is_err(),
+            "nobody gets in while the lane is one wide"
+        );
+
+        // The step runs — `afkd_queue heavy { parallelism 2 }` from a namespaced body.
+        reporter.queue_parallelism_requested("媒体::builder", "heavy", 2);
+
+        assert_eq!(
+            granted_rx.recv_timeout(Duration::from_secs(2)),
+            Ok("build"),
+            "the widen must admit the waiter at once"
+        );
+        assert_eq!(
+            slot.held(),
+            2,
+            "…and while the body that widened the lane is still holding it"
+        );
+        drop(release_holder);
+        drop(release_waiter);
+        holder.join().unwrap();
+        waiter.join().unwrap();
+    }
+
+    #[test]
+    fn an_afkd_queue_narrow_keeps_its_own_body_and_admits_nobody() {
+        // A body on lane `heavy` that narrows `heavy` to 1 keeps running to its own
+        // end, and the lane admits nobody new until it is back under the new width — no
+        // fire is interrupted, and nothing deadlocks. The narrowing call is made **by a
+        // thread that is itself holding a guard on that lane**, which is the self-deadlock
+        // the step would hit if it took the lane's own lock rather than its state lock.
+        let queues = QueueRegistry::new();
+        queues.apply_parallelism(&load_src(&lane_src("queue heavy { parallelism 2 }")).queues);
+        let reporter = Arc::new(lane_reporter(&queues, Arc::new(DaemonLog::disabled())));
+        let slot = queues.slot("heavy");
+
+        let (granted_tx, granted_rx) = std::sync::mpsc::channel();
+        let (lane_mate, release_mate) = park_on_lane(Arc::clone(&slot), "ci", granted_tx.clone());
+        assert_eq!(
+            granted_rx.recv_timeout(Duration::from_secs(2)),
+            Ok("ci"),
+            "the lane-mate took the first of the two slots"
+        );
+        // The narrowing body: it takes the second of the two slots, narrows the lane from
+        // inside, and only then finishes. `narrowed` arriving is the "no self-deadlock"
+        // assertion — a wedge fails on the timeout instead of hanging the suite.
+        let (narrowed_tx, narrowed_rx) = std::sync::mpsc::channel();
+        let (release_release_tx, release_body_rx) = std::sync::mpsc::channel::<()>();
+        let body = {
+            let slot = Arc::clone(&slot);
+            let reporter = Arc::clone(&reporter);
+            thread::spawn(move || {
+                let stop = StopToken::new();
+                let guard = slot
+                    .acquire(afkd_config::QueuePriority::Normal, &stop)
+                    .expect("the two-wide lane admits the release body");
+                reporter.queue_parallelism_requested("媒体::release", "heavy", 1);
+                let _ = narrowed_tx.send(());
+                let _ = release_body_rx.recv();
+                drop(guard);
+            })
+        };
+        narrowed_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("a body narrowing its own lane must not deadlock against itself");
+        assert_eq!(slot.parallelism(), 1, "the lane narrowed");
+        assert_eq!(
+            slot.held(),
+            2,
+            "neither in-flight fire was taken from — `held` outruns the new width while it \
+             drains"
+        );
+
+        // A third fire arriving now waits, and keeps waiting while the lane is over-full.
+        let (third, release_third) = park_on_lane(Arc::clone(&slot), "docs", granted_tx);
+        wait_until(|| slot.waiting() == 1);
+        assert!(
+            granted_rx.recv_timeout(Duration::from_millis(200)).is_err(),
+            "an over-full lane grants nothing"
+        );
+        drop(release_mate);
+        lane_mate.join().expect("the lane-mate ran to its own end");
+        assert!(
+            granted_rx.recv_timeout(Duration::from_millis(200)).is_err(),
+            "one guard dropping still leaves the lane at its new width"
+        );
+        // The narrowing body finishes normally too — the join is the proof it was never
+        // cut short by its own narrowing — and only then is the waiter admitted.
+        drop(release_release_tx);
+        body.join().expect("the narrowing body ran to its own end");
+        assert_eq!(
+            granted_rx.recv_timeout(Duration::from_secs(2)),
+            Ok("docs"),
+            "the drained lane admits the waiter"
+        );
+        drop(release_third);
+        third.join().unwrap();
     }
 
     #[test]
@@ -3579,6 +3797,143 @@ mod tests {
                 .any(|l| l.contains("parallelism back to the declared")),
             "an unmoved lane is not narrated either: {:?}",
             &after[before..]
+        );
+        drop(host);
+    }
+
+    #[test]
+    fn an_afkd_queue_step_broadcasts_is_audited_and_is_undone_by_a_reload() {
+        // ADR-0052 §11 end to end, on the reporter chain a daemon really builds
+        // (`BroadcastReporter { HeadlessReporter }`) with a real client attached:
+        //
+        // - The change is on the control transcript, naming the **service** whose body
+        //   made it, the lane and the effective width — "a service body did it" is the
+        //   answer that is hardest to guess and cheapest to log — in the very wording an
+        //   operator's `+` leaves (the shared `queue_width_label`).
+        // - the width reaches every attached dashboard as the same `Meta::QueueParallelism`
+        //   frame `+` sends, or two operators disagree about one lane.
+        // - A reload puts the declared width back, and the attached client follows.
+        let home = tempfile::TempDir::new().unwrap();
+        let daemon = Arc::new(DaemonLog::start(
+            home.path(),
+            LogFormat::Console,
+            Arc::new(SystemLogClock::new()),
+        ));
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("afkd.conf");
+        let src = lane_src("queue heavy { parallelism 2 }");
+        std::fs::write(&path, &src).expect("write config");
+        let queues = QueueRegistry::new();
+        queues.apply_parallelism(&load_src(&src).queues);
+        let reporter = Arc::new(lane_reporter(&queues, Arc::clone(&daemon)));
+        let (control, _control_rx) = control_channel();
+        let host = SocketHost::start(
+            &dir.path().join("sock"),
+            control.clone(),
+            Arc::new(|| {}),
+            &[],
+            None,
+            None,
+            Some(Arc::clone(&daemon)),
+        )
+        .expect("the host binds");
+        host.set_lanes(Arc::clone(&queues) as Arc<dyn crate::host::QueueLanes>);
+        // The reporter the supervisor is actually given: the broadcaster wrapping the
+        // headless one, so the step's hop travels the production chain.
+        let observer = host.reporter(
+            Arc::clone(&reporter) as Arc<dyn Reporter>,
+            Arc::new(crate::reconcile::OrphanStash::default()),
+        );
+
+        let mut client = std::io::BufReader::new({
+            let s =
+                std::os::unix::net::UnixStream::connect(dir.path().join("sock")).expect("connect");
+            s.set_read_timeout(Some(Duration::from_secs(2)))
+                .expect("timeout");
+            s
+        });
+        {
+            use std::io::Write;
+            let mut w = client.get_ref().try_clone().expect("clone");
+            w.write_all(
+                crate::proto::to_line(&crate::proto::Handshake::Hello {
+                    proto: crate::proto::PROTO_VERSION,
+                    password: None,
+                })
+                .as_bytes(),
+            )
+            .expect("hello");
+            w.write_all(b"\n").expect("hello");
+        }
+        let mut next = || {
+            use std::io::BufRead;
+            let mut line = String::new();
+            client
+                .read_line(&mut line)
+                .expect("a line before the timeout");
+            line.trim_end().to_string()
+        };
+        let _welcome = next();
+        let _snapshot = next();
+
+        // The release body runs `afkd_queue heavy { parallelism 5 }`.
+        observer.queue_parallelism_requested("媒体::release", "heavy", 5);
+        assert_eq!(queues.slot("heavy").parallelism(), 5, "the live lane moved");
+        assert_eq!(
+            next(),
+            crate::proto::to_line(&crate::proto::Frame::Meta(
+                crate::proto::Meta::QueueParallelism {
+                    queue: "heavy".into(),
+                    parallelism: 5,
+                }
+            )),
+            "a body-set width must reach an attached dashboard exactly as an operator's does"
+        );
+        let audited = format!(
+            "control from service 媒体::release: {}",
+            crate::host::queue_width_label("heavy", 5)
+        );
+        let lines = daemon_log_lines(home.path());
+        assert!(
+            lines.iter().any(|l| l.contains(&audited)),
+            "the transcript must name the service, the lane and the width: {lines:?}"
+        );
+
+        // The reload re-asserts the declared width over the body-set one, exactly as
+        // it does over an operator-set one, and the client is told.
+        let observer_for_reload = Arc::new(RecordingReporter::new()) as Arc<dyn Reporter>;
+        let mut cor = ConfigOfRecord {
+            config: load_src(&src),
+            ..ConfigOfRecord::default()
+        };
+        headless_reload(
+            &path,
+            &ChildProcessGroups::new(),
+            &ActiveRuns::new(),
+            &queues,
+            &control,
+            &reporter,
+            &observer_for_reload,
+            &mut cor,
+            LogFormat::Console,
+            Some(&host),
+            &daemon,
+            &test_autoscale(&reporter, &control, &daemon),
+        );
+        assert_eq!(
+            queues.slot("heavy").parallelism(),
+            2,
+            "a reload puts the declared width back over a body-set one"
+        );
+        assert_eq!(
+            next(),
+            crate::proto::to_line(&crate::proto::Frame::Meta(
+                crate::proto::Meta::QueueParallelism {
+                    queue: "heavy".into(),
+                    parallelism: 2,
+                }
+            )),
+            "the attached dashboard follows the reset"
         );
         drop(host);
     }

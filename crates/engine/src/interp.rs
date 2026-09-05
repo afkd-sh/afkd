@@ -424,6 +424,16 @@ fn trace_descriptor(step: &Step) -> Option<(NodeKind, String, String)> {
                 String::new(),
             )
         }
+        // `afkd_queue` shares the lifecycle kind for the same reason `fail` does — it is
+        // an afkd control verb — and shows the lane it moved plus the width it asked for,
+        // which is the whole of what the step did.
+        Step::AfkdQueue {
+            queue, parallelism, ..
+        } => (
+            NodeKind::Lifecycle,
+            format!("afkd_queue {queue}"),
+            format!("parallelism {parallelism}"),
+        ),
         // `fail` has no `NodeKind` of its own — it is an afkd control verb like the
         // lifecycle actions, so it shares their kind; its label is the message it faults
         // with (source location included).
@@ -490,6 +500,7 @@ fn step_label(step: &Step) -> &'static str {
         Step::Break { .. } => "break",
         Step::AfkdQuit { .. } => "afkd_quit",
         Step::AfkdReload { .. } => "afkd_reload",
+        Step::AfkdQueue { .. } => "afkd_queue",
         Step::AfkdLifecycle { action, .. } => action.keyword(),
         Step::InWorktree { .. } => "in_worktree",
         Step::InSandbox { .. } => "in_sandbox",
@@ -1323,6 +1334,28 @@ impl<'a> Interpreter<'a> {
                 // reload between fires (ADR-0028), so the in-flight run finishes
                 // against its original config and the new one lands on the next fire.
                 ctx.report.reload_requested();
+                Flow::proceed()
+            }
+            Step::AfkdQueue {
+                queue, parallelism, ..
+            } => {
+                // ADR-0052 §11: ask the front-end to retune the lane, which it does
+                // **inline** — unlike the two verbs above, this one applies and returns.
+                // Neither of their hazards is present: setting a width takes the slot's
+                // own state lock for a `usize` write and a `notify_all`, and this body
+                // holds a queue *guard*, not that lock, so a service on `build` narrowing
+                // `build` cannot deadlock against itself, and the guard it holds is
+                // untouched by the narrowing (a narrowed lane runs its in-flight fires to
+                // their own end and simply stops granting).
+                //
+                // One `OK` line, not a `RUN`/`OK` pair: there is no duration to bracket —
+                // the step has no `wait` bag and nothing to time out.
+                self.narrate(
+                    ctx,
+                    "OK",
+                    &format!("afkd_queue {queue} (parallelism {parallelism})"),
+                );
+                ctx.report.queue_parallelism_requested(queue, *parallelism);
                 Flow::proceed()
             }
             Step::AfkdLifecycle {
@@ -3155,6 +3188,79 @@ mod tests {
             vec!["reload_requested:svc".to_string()],
         );
         assert_eq!(p.commands.seen(), vec!["after"]);
+    }
+
+    #[test]
+    fn afkd_queue_applies_and_proceeds_without_blocking() {
+        // ADR-0052 §11: `afkd_queue` hands the width to the front-end, which applies it
+        // inline, and returns `Proceed` at once — no `wait` bag, nothing to time out. So
+        // the following step still runs, exactly as it does after the two nullary verbs.
+        use crate::report::ReportHandle;
+        use crate::testutil::RecordingReporter;
+        use std::sync::Arc;
+        let p = Parts::new();
+        let reporter = Arc::new(RecordingReporter::new());
+        let events = reporter.events();
+        let c = ctx().with_report(ReportHandle::new(reporter, "svc"));
+        let signal = p.interp().run(
+            &[
+                // A namespaced lane, as `validate` stamps it: the engine's lookup is a
+                // literal one, so the canonical name is what travels.
+                Step::AfkdQueue {
+                    queue: "ops::build".into(),
+                    parallelism: 3,
+                    line: 0,
+                },
+                Step::RunCmd {
+                    cmd: "after".into(),
+                    timeout: None,
+                    detached: false,
+                },
+            ],
+            &c,
+        );
+        assert_eq!(signal, Signal::Proceed);
+        assert_eq!(
+            *events.lock().unwrap(),
+            vec!["queue_parallelism_requested:svc:ops::build:3".to_string()],
+        );
+        assert_eq!(p.commands.seen(), vec!["after"]);
+    }
+
+    #[test]
+    fn afkd_queue_narrates_once_and_opens_an_afkd_queue_node() {
+        // The two surfaces an operator reads the step on: the run's narration and the
+        // tree `afkd trace` renders. One `[OK]` line, never a `RUN`/`OK` pair — there is
+        // no duration to bracket — and one `Lifecycle` node whose label is the verb plus
+        // the lane it moved, with the width as its detail.
+        let p = Parts::new();
+        let step = Step::AfkdQueue {
+            queue: "ops::媒体-lane".into(),
+            parallelism: 12,
+            line: 7,
+        };
+        assert_eq!(
+            p.narrated(std::slice::from_ref(&step)),
+            vec!["[svc] [OK] afkd_queue ops::媒体-lane (parallelism 12)"],
+        );
+        let opened: Vec<(NodeKind, String, String)> = p
+            .traced(std::slice::from_ref(&step))
+            .into_iter()
+            .filter_map(|ev| match ev {
+                TraceEvent::Opened { node, .. } => Some((node.kind, node.label, node.detail)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            opened,
+            vec![(
+                NodeKind::Lifecycle,
+                "afkd_queue ops::媒体-lane".to_string(),
+                "parallelism 12".to_string(),
+            )],
+        );
+        // And the bare kind label the `failed at <step>` line and the corpus read.
+        assert_eq!(super::step_label(&step), "afkd_queue");
     }
 
     // --- the per-service lifecycle verbs (ADR-0052 §5/§5a/§6) -----------------

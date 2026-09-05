@@ -1575,6 +1575,21 @@ impl Reporter for BroadcastReporter {
         self.inner.reload_requested(service);
     }
 
+    fn queue_parallelism_requested(&self, service: &str, queue: &str, parallelism: usize) {
+        // Forward first: the inner `HeadlessReporter` is where the apply and the transcript
+        // line live. Then — unlike the two verbs above — **broadcast**, because a width
+        // changed from a config body must reach every attached dashboard exactly as one
+        // changed with `+` does, or two operators disagree about the same lane. The
+        // effective width is read back off the registry rather than taken from the request:
+        // the clamp lives one layer in, and the lane's own state is the truth.
+        self.inner
+            .queue_parallelism_requested(service, queue, parallelism);
+        let lanes = lock(&self.shared).lanes.clone();
+        if let Some(effective) = lanes.and_then(|lanes| lanes.parallelism(queue)) {
+            broadcast_lane(&self.shared, queue, effective);
+        }
+    }
+
     fn draining(&self) {
         self.inner.draining();
         // The daemon crossed its drain edge: stamp the shared fact (so a client attaching
@@ -2610,11 +2625,18 @@ fn command_label(command: &Command) -> Option<String> {
         // A real operator verb, so it is on the transcript: a lane that is surprisingly wide
         // the next morning is explained by the line that widened it, and by nothing else —
         // the change lives only in memory and is written nowhere.
-        Command::QueueParallelism { queue, parallelism } => {
-            format!("queue {queue} parallelism {parallelism}")
-        }
+        Command::QueueParallelism { queue, parallelism } => queue_width_label(queue, *parallelism),
         Command::Status | Command::Runs { .. } | Command::Unknown => return None,
     })
+}
+
+/// The transcript wording for "this lane now admits this many at once" — shared by the two
+/// writers that can move a width: an operator's `+`/`-` through
+/// [`command_label`], and an `afkd_queue` step through the reporter (ADR-0052 §11). One
+/// spelling, so the same change reads the same in the daemon log whoever made it, and the
+/// subject in front of it is the only difference.
+pub(crate) fn queue_width_label(queue: &str, parallelism: u32) -> String {
+    format!("queue {queue} parallelism {parallelism}")
 }
 
 /// Map an inbound wire [`Command`] to the engine's [`ServiceControl`] (§2 operator
@@ -7221,13 +7243,20 @@ mod tests {
         // is logged too — the existing posture (`start` on a service that does not exist logs
         // the same way). This asserts the accepted one *is* recorded, deliberately not that a
         // refused one is absent; nobody should later "fix" that into a filter.
+        // The operator's verb reads the **shared** wording helper, so this and the
+        // `afkd_queue` step's transcript line (ADR-0052 §11, asserted against the same
+        // helper in `headless`) cannot drift into two sentences for one change.
         let lane = "ops::媒体-gpu";
         assert_eq!(
             command_label(&Command::QueueParallelism {
                 queue: lane.into(),
                 parallelism: 3,
             }),
-            Some(format!("queue {lane} parallelism 3")),
+            Some(queue_width_label(lane, 3)),
+        );
+        assert_eq!(
+            queue_width_label(lane, 3),
+            format!("queue {lane} parallelism 3")
         );
 
         let home = tempfile::tempdir().unwrap();

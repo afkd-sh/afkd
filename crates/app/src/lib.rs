@@ -2767,9 +2767,10 @@ mod tests {
         },
         ExpectedConfig {
             // The two managed services are declared before the `none` controller
-            // that drives them by name (`afkd_stop`/`afkd_start`/…), so the kinds
-            // below read `interval, interval, none` — the lesson defines every name
-            // above its first use.
+            // that drives them by name (`afkd_stop`/`afkd_start`/…, and `afkd_queue`
+            // for the lane they share), so the kinds below read
+            // `interval, interval, none` — the lesson defines every name above its
+            // first use.
             file: "gallery/23-service-control.conf",
             disposition: Disposition::Standalone(&["interval", "interval", "none"]),
         },
@@ -2877,6 +2878,9 @@ mod tests {
                 // `afkd_reload` is a terminal action leaf too: a service whose only body
                 // step reloads the config still has a non-empty action set (ADR-0028).
                 | Step::AfkdReload { .. }
+                // And `afkd_queue`: a service whose only body step sets a lane's width
+                // still has a non-empty action set (ADR-0052 §11).
+                | Step::AfkdQueue { .. }
                 // A per-service lifecycle verb is a terminal action leaf too: a service
                 // whose only body step is `afkd_stop self` has a non-empty action set
                 // (ADR-0052).
@@ -3326,8 +3330,9 @@ mod tests {
         // passing. Every shape below has at least one instance in today's corpus
         // (16 `run_agent`, 7 `run_workflow`, 3 `in_sandbox`, 1 service `sandbox`
         // property in `gallery/06-sandbox.conf`, 4 `afkd_*` verbs in
-        // `gallery/23-service-control.conf`, 3 service `queue` properties in
-        // `gallery/29-queue-priority.conf`), so a zero means the scan went blind —
+        // `gallery/23-service-control.conf`, 4 service `queue` properties — 3 in
+        // `gallery/29-queue-priority.conf` and the lane-mate in `gallery/23`), so a
+        // zero means the scan went blind —
         // not that the corpus grew quieter.
         for (shape, count) in seen {
             assert!(

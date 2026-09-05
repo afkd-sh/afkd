@@ -251,6 +251,15 @@ impl DaemonLog {
         self.event(&format!("control from client #{client_id}: {command}"));
     }
 
+    /// A control command acted on that **no client sent**: a service body ran an
+    /// `afkd_queue` step (ADR-0052 §11). The [`control`](Self::control) twin for the one
+    /// control verb with a service behind it instead of a connection — a lane that is
+    /// mysteriously narrow the next morning must be explicable, and "a service body did
+    /// it" is the answer that is hardest to guess and cheapest to log.
+    pub(crate) fn control_from_service(&self, service: &str, command: &str) {
+        self.event(&format!("control from service {service}: {command}"));
+    }
+
     /// The exit, always: the drain's reason and the process exit code. The headline record
     /// — "the daemon exited and left nothing behind" is the failure this file exists to
     /// make impossible.
