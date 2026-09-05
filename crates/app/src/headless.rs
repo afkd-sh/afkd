@@ -610,6 +610,13 @@ fn headless_reload(
                 narrate(ReloadOutcome::Applied, reload_summary(0, 0, 0, 0, 0, false));
                 return;
             }
+            // The reload is going to be applied, so the live lanes move with it. Here
+            // rather than inside `build_reload`, which builds against the **retained**
+            // registry: applying in the build would have moved a live lane for a reload
+            // later refused, or one that failed to load. The fast path above is no hole —
+            // `Queue::parallelism` is kept by `StripSpans`, so a reload changing only the
+            // number fails `behaves_the_same` and lands here, narrating zero verdicts.
+            queues.apply_parallelism(&new.queues);
             let recipes: HashMap<String, SupervisedService> = services
                 .iter()
                 .map(|svc| (svc.name.clone(), svc.clone()))
@@ -2166,6 +2173,48 @@ mod tests {
         );
     }
 
+    /// A config whose lane is declared by `declaration` — the same CJK-namespaced service
+    /// on `heavy` every time, so the only difference between two generations of it is the
+    /// declaration's body. Shared by the fast-path premise below and the applied-arm
+    /// observation in [`an_applied_reload_moves_the_live_lane`], so the two read one
+    /// fixture rather than two hand-written ones.
+    fn lane_src(declaration: &str) -> String {
+        format!(
+            "{declaration}\n\
+             service 媒体::builder {{\n\
+             \x20 queue heavy {{ priority high }}\n\
+             \x20 trigger interval {{ every 1m }}\n\
+             \x20 run {{ run_cmd \"./build.sh\" }}\n\
+             }}\n"
+        )
+    }
+
+    #[test]
+    fn a_queue_parallelism_edit_does_not_behave_the_same() {
+        // The reload seam's premise, and the reason `Queue::parallelism` is
+        // `#[strip_spans(keep)]`: two configs differing only in a lane's declared width
+        // must NOT be `behaves_the_same`, or the no-op fast path above would swallow the
+        // edit and the live lane would never move. A stripped value would make them
+        // equal, so this reds the moment the attribute changes.
+        let narrow = load_src(&lane_src("queue heavy"));
+        let empty_block = load_src(&lane_src("queue heavy { }"));
+        let wide = load_src(&lane_src("queue heavy { parallelism 3 }"));
+        assert!(
+            !behaves_the_same(&wide, &narrow, &BuiltinSchema),
+            "a widened lane must reach the applied arm, not the no-op fast path"
+        );
+        assert!(
+            !behaves_the_same(&narrow, &wide, &BuiltinSchema),
+            "and narrowing it again must too"
+        );
+        // The other half of the same premise: a bare declaration and an empty block are
+        // the *same* lane, so re-writing one as the other really is a no-op.
+        assert!(
+            behaves_the_same(&empty_block, &narrow, &BuiltinSchema),
+            "`queue heavy` and `queue heavy {{ }}` are one lane"
+        );
+    }
+
     /// An adversarial description for the reload tests: CJK, an emoji, and a **doubled**
     /// interior space, so a value that gets trimmed, re-collapsed or re-encoded anywhere on
     /// either attach road shows up rather than being absorbed.
@@ -3198,6 +3247,103 @@ mod tests {
             })
             .collect();
         (commands, daemon_log_lines(dir.path()))
+    }
+
+    /// Reload `src` onto `cor` through the real `headless_reload`, over a `queues` registry
+    /// the caller **retains** across generations exactly as the daemon retains it. What
+    /// this harness leaves behind is that registry's own state: a lane's live width is only
+    /// observable on a registry that outlives the call, which is why the pre-existing
+    /// reload harnesses (each handing in a throwaway) cannot see it.
+    fn reload_over(queues: &Arc<QueueRegistry>, cor: &mut ConfigOfRecord, src: &str) {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("afkd.conf");
+        std::fs::write(&path, src).expect("write config");
+        let daemon = Arc::new(DaemonLog::disabled());
+        let reporter = Arc::new(HeadlessReporter::new(
+            Arc::new(InterruptInbox::new()),
+            Arc::new(SignalListener::install().expect("install")),
+            Arc::clone(&daemon),
+        ));
+        // Held, not dropped: the apply path sends the added service's `Insert` down this
+        // channel, and this harness reads the registry rather than the commands.
+        let (control, _control_rx) = control_channel();
+        let observer = Arc::new(RecordingReporter::new()) as Arc<dyn Reporter>;
+        headless_reload(
+            &path,
+            &ChildProcessGroups::new(),
+            &ActiveRuns::new(),
+            queues,
+            &control,
+            &reporter,
+            &observer,
+            cor,
+            LogFormat::Console,
+            None,
+            &daemon,
+            &test_autoscale(&reporter, &control, &daemon),
+        );
+    }
+
+    /// [`lane_src`] with the service's body confined, so `select_confiner` picks a confiner
+    /// the chokepoint `reload_over` hands in was never started with — the reload the build
+    /// **refuses**, keeping last-good.
+    fn confined_lane_src(declaration: &str) -> String {
+        format!(
+            "sandbox 媒体::box {{ network none; read_write \"/repo\" }}\n\
+             {declaration}\n\
+             service 媒体::builder {{\n\
+             \x20 queue heavy {{ priority high }}\n\
+             \x20 trigger interval {{ every 1m }}\n\
+             \x20 run {{ in_sandbox 媒体::box {{ run_cmd \"./build.sh\" }} }}\n\
+             }}\n"
+        )
+    }
+
+    #[test]
+    fn an_applied_reload_moves_the_live_lane() {
+        // Every generation goes through the real `behaves_the_same` fast path rather than
+        // around it — the sibling test above pins why the edit cannot be swallowed there,
+        // this one pins that the applied arm is what moves the slot.
+        let queues = QueueRegistry::new();
+        let mut cor = ConfigOfRecord {
+            config: load_src(&lane_src("queue heavy")),
+            ..ConfigOfRecord::default()
+        };
+        let width = || queues.slot("heavy").parallelism();
+        assert_eq!(width(), 1, "a lane starts one fire wide");
+
+        // Applied: the only edit is the declaration's body, and the live lane moves.
+        reload_over(
+            &queues,
+            &mut cor,
+            &lane_src("queue heavy { parallelism 3 }"),
+        );
+        assert_eq!(width(), 3, "an applied reload never reached the live lane");
+
+        // Fails to load: last-good is kept, so is the lane — even though the file it
+        // could not parse asks for a different width.
+        reload_over(
+            &queues,
+            &mut cor,
+            &format!(
+                "{}\nservice 媒体::broken {{",
+                lane_src("queue heavy { parallelism 5 }")
+            ),
+        );
+        assert_eq!(width(), 3, "a reload that failed to load moved the lane");
+
+        // Refused: the build never runs, for the same reason.
+        reload_over(
+            &queues,
+            &mut cor,
+            &confined_lane_src("queue heavy { parallelism 9 }"),
+        );
+        assert_eq!(width(), 3, "a refused reload moved the lane");
+
+        // The key dropped: `apply_parallelism` writes every declared lane, so the lane
+        // goes back to the default rather than keeping the width it was last given.
+        reload_over(&queues, &mut cor, &lane_src("queue heavy"));
+        assert_eq!(width(), 1, "dropping the key left the lane widened");
     }
 
     /// A reload over a **live `instances auto` pool**, through the real `headless_reload`

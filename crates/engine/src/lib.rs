@@ -89,7 +89,8 @@
 //! - [`fire`] — the no-overlap single-slot [`fire::FireSlot`] the `drive` loops use
 //!   to coalesce a burst of fires into one follow-up run (ADR-0016 §4).
 //! - [`queue`] — the named cross-service mutual-exclusion lane (`queue NAME`): the
-//!   FIFO [`queue::QueueSlot`] at parallelism 1, the [`queue::QueueRegistry`] sharing
+//!   priority-ordered [`queue::QueueSlot`] of the lane's declared parallelism (1 by
+//!   default), the [`queue::QueueRegistry`] sharing
 //!   one slot per name, and the [`queue::QueuedRunner`] decorator running a service's
 //!   `init`/fires/`cleanup` through it. Where [`fire`] serializes one service against
 //!   itself, this serializes several services against each other.

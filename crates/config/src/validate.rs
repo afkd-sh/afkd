@@ -43,6 +43,15 @@ use crate::warning::{ConfigWarning, ReservedNamespace, WideningAxis, WideningFs,
 /// pool controller must grow against **this** constant rather than a copy of it.
 pub const MAX_INSTANCES: usize = 10;
 
+/// The inclusive upper bound on a lane's `queue NAME { parallelism N }`. Held as a
+/// named constant so raising the cap is a one-line bump; `0` and anything above this are
+/// hard [`crate::error::ConfigError::InvalidQueueParallelism`] faults, whose message and
+/// hint read it too.
+///
+/// Public because the engine's slot clamps against **this** constant rather than a copy
+/// of it.
+pub const MAX_QUEUE_PARALLELISM: usize = 32;
+
 /// The default service icon when no `icon STRING` is written — 🔹 (U+1F539), a
 /// single codepoint that is inherently emoji (no VS16) and unambiguously 2 cells.
 /// Mirrored as `DEFAULT_ICON` in the tui layout (no shared low-level crate makes one
@@ -207,6 +216,7 @@ fn collect_semantic(mut raw: RawConfig) -> (Option<Config>, Vec<Finding>, Vec<Co
     // authored block, not the N in-memory copies (decision #7).
     reject_relative_service_work_dir(&raw.services, &mut errors);
     reject_bad_instances(&raw.services, &mut errors);
+    reject_bad_queue_parallelism(&raw.queues, &mut errors);
     // The names expansion will mint are reserved across the whole definition namespace,
     // checked here — pre-expansion, over the raw definitions — for the same reason
     // (decision #7): the fault cites the authored blocks that collide.
@@ -1609,6 +1619,28 @@ fn reject_bad_instances(services: &[RawService], errors: &mut Vec<Finding>) {
                 error: ConfigError::InvalidInstances {
                     value: count.to_string(),
                     line: svc.line,
+                },
+            });
+        }
+    }
+}
+
+/// Reject each lane whose `parallelism N` is outside the accepted range
+/// (`1..=MAX_QUEUE_PARALLELISM`) — `0` (a lane nothing could ever hold) or a width past
+/// the cap. Static and config-only: it reads the parsed count and nothing else. The
+/// grammar already rejected a non-numeric or absent operand at the `parallelism` key's own
+/// line; this half cites the **declaration** line in the file `resolve` stamped, the
+/// choice [`reject_bad_instances`] makes in citing the service's block header — the thing
+/// the operator edits.
+fn reject_bad_queue_parallelism(queues: &[Queue], errors: &mut Vec<Finding>) {
+    for queue in queues {
+        if queue.parallelism == 0 || queue.parallelism > MAX_QUEUE_PARALLELISM {
+            errors.push(Finding {
+                file: queue.file.clone(),
+                error: ConfigError::InvalidQueueParallelism {
+                    name: queue.name.clone(),
+                    value: queue.parallelism.to_string(),
+                    line: queue.line,
                 },
             });
         }
@@ -5653,6 +5685,71 @@ queue ops::heavy
             );
             assert!(load(&src).is_ok(), "instances {n} should be accepted");
         }
+    }
+
+    #[test]
+    fn queue_parallelism_out_of_range_is_rejected_at_the_declaration() {
+        // The range half of the split (the grammar owns the shape): `0` — a lane nothing
+        // could ever hold — and anything past the cap are hard faults naming the lane,
+        // while the boundaries `1` and the cap itself load. The fault is sited at the
+        // DECLARATION's line and file, not at the `parallelism` key: the block header is
+        // what the operator edits. The fixture writes the bag two lines below the header
+        // and pushes the lane past the first service, so neither address can pass by
+        // accident.
+        let src = |n: usize| {
+            format!(
+                "service bosse {{ trigger interval {{ every 1h }} run {{ run_cmd \"x\" }} }}\n\
+                 queue 媒体-lane {{\n  parallelism {n}\n}}\n"
+            )
+        };
+        for n in [0, super::MAX_QUEUE_PARALLELISM + 1] {
+            let outcome = collect(&src(n));
+            let finding = outcome
+                .errors
+                .iter()
+                .find(|f| matches!(f.error, ConfigError::InvalidQueueParallelism { .. }))
+                .unwrap_or_else(|| panic!("no width fault for {n}: {:?}", outcome.errors));
+            let ConfigError::InvalidQueueParallelism { name, value, line } = &finding.error else {
+                unreachable!("matched above")
+            };
+            assert_eq!(
+                (name.as_str(), value.as_str()),
+                ("媒体-lane", &*n.to_string())
+            );
+            assert_eq!(*line, 2, "the fault cites the declaration, not the prop");
+            assert_eq!(finding.file, PathBuf::from("afkd.conf"));
+        }
+        for n in [1, super::MAX_QUEUE_PARALLELISM] {
+            assert!(
+                load(&src(n)).is_ok(),
+                "parallelism {n} should be accepted at the boundary"
+            );
+        }
+    }
+
+    #[test]
+    fn queue_parallelism_bounds_message_names_the_lane_and_its_fix() {
+        // The wording the card renders, pinned (ADR-0074 prose convention), with the cap
+        // interpolated from the constant rather than spelled twice.
+        let err = ConfigError::InvalidQueueParallelism {
+            name: "媒体-lane".into(),
+            value: "0".into(),
+            line: 2,
+        };
+        assert_eq!(
+            err.card_message(),
+            format!(
+                "Queue `媒体-lane` parallelism `0` must be a whole number from 1 to {}",
+                super::MAX_QUEUE_PARALLELISM
+            )
+        );
+        assert_eq!(
+            err.fix_note(),
+            format!(
+                "Use a whole number of runs at once, 1–{}",
+                super::MAX_QUEUE_PARALLELISM
+            )
+        );
     }
 
     #[test]

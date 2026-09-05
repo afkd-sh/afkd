@@ -401,20 +401,6 @@ pub enum ConfigError {
         suggestion: Option<String>,
     },
 
-    /// A top-level `queue NAME` was written with a `{ … }` block.
-    ///
-    /// A queue is a name and nothing else — its parallelism is always 1 and it carries
-    /// no property — so a block whose body could only ever be empty is noise, and the
-    /// declaration is bodyless by design. Recoverable, not fatal: the block is consumed
-    /// before this is raised, so the recovery resyncs after it.
-    #[error("`queue {name}` takes no block (line {line})")]
-    QueueWithBlock {
-        /// The queue name the offending block follows.
-        name: String,
-        /// Line of the opening `{`.
-        line: usize,
-    },
-
     /// A `read_only`/`read_write` path inside a `sandbox` policy is **relative**
     /// (ADR-0015 §4). Sandbox paths must be absolute: a relative path has no
     /// well-defined anchor, and the hermetic load-time check (ADR-0010) cannot
@@ -556,6 +542,25 @@ pub enum ConfigError {
         /// The offending value as written (empty when none was given).
         value: String,
         /// Line on which the `priority` key appears.
+        line: usize,
+    },
+
+    /// A top-level `queue NAME { parallelism … }` named a width outside the accepted
+    /// range (`1..=MAX_QUEUE_PARALLELISM`), or an operand that is not a whole number at
+    /// all — including an absent one. The [`ConfigError::InvalidInstances`] shape for the
+    /// lane's own count, and split the same way: the grammar raises it for a bad *shape*
+    /// at the `parallelism` key's line, and [`crate::validate`] for an out-of-range
+    /// number at the **declaration's** line, which is the thing the operator edits.
+    #[error(
+        "invalid parallelism on queue `{name}`: `{value}` must be a whole number from 1 to {} (line {line})",
+        crate::validate::MAX_QUEUE_PARALLELISM
+    )]
+    InvalidQueueParallelism {
+        /// The lane the offending declaration names.
+        name: String,
+        /// The offending value as written (empty when none was given).
+        value: String,
+        /// Line of the `parallelism` key (shape) or of the declaration (range).
         line: usize,
     },
 
@@ -1338,7 +1343,6 @@ impl ConfigError {
             | ConfigError::UnknownAgent { line, .. }
             | ConfigError::UnknownSandbox { line, .. }
             | ConfigError::UnknownQueue { line, .. }
-            | ConfigError::QueueWithBlock { line, .. }
             | ConfigError::RelativeSandboxPath { line, .. }
             | ConfigError::RelativeServiceWorkDir { line, .. }
             | ConfigError::BreakEscapesParallel { line }
@@ -1348,6 +1352,7 @@ impl ConfigError {
             | ConfigError::InvalidServiceProp { line, .. }
             | ConfigError::InvalidInstances { line, .. }
             | ConfigError::InvalidQueuePriority { line, .. }
+            | ConfigError::InvalidQueueParallelism { line, .. }
             | ConfigError::ReservedInstanceName { line, .. }
             | ConfigError::InvalidIcon { line, .. }
             | ConfigError::InvalidDescription { line, .. }
@@ -1494,9 +1499,6 @@ impl ConfigError {
             ConfigError::UnknownAgent { name, .. } => format!("Unknown agent `{name}`"),
             ConfigError::UnknownSandbox { name, .. } => format!("Unknown sandbox `{name}`"),
             ConfigError::UnknownQueue { name, .. } => format!("Unknown queue `{name}`"),
-            ConfigError::QueueWithBlock { name, .. } => {
-                format!("`queue {name}` takes no block")
-            }
             ConfigError::RelativeSandboxPath {
                 sandbox, key, path, ..
             } => format!("Sandbox `{sandbox}`: {key} path `{path}` must be absolute"),
@@ -1532,6 +1534,12 @@ impl ConfigError {
             }
             ConfigError::InvalidQueuePriority { value, .. } => {
                 format!("`priority` `{value}` is not a level")
+            }
+            ConfigError::InvalidQueueParallelism { name, value, .. } => {
+                format!(
+                    "Queue `{name}` parallelism `{value}` must be a whole number from 1 to {}",
+                    crate::validate::MAX_QUEUE_PARALLELISM
+                )
             }
             ConfigError::ReservedInstanceName {
                 name,
@@ -1734,8 +1742,6 @@ impl ConfigError {
                 }
             }
             ConfigError::RemovedDirective { .. } => "Remove the line".to_string(),
-            // A queue has no properties, so there is nothing to keep out of the block.
-            ConfigError::QueueWithBlock { .. } => "Delete the block".to_string(),
             ConfigError::UnknownDefinitionKind { .. } => {
                 let hint = did_you_mean();
                 let valid = "Valid: agent, service, workflow, sandbox, queue";
@@ -1786,6 +1792,12 @@ impl ConfigError {
                 )
             }
             ConfigError::InvalidQueuePriority { .. } => "Use high, normal or low".to_string(),
+            ConfigError::InvalidQueueParallelism { .. } => {
+                format!(
+                    "Use a whole number of runs at once, 1–{}",
+                    crate::validate::MAX_QUEUE_PARALLELISM
+                )
+            }
             ConfigError::ReservedInstanceName { base, .. } => {
                 format!("Rename it, or drop `instances` from `{base}`")
             }
@@ -3041,7 +3053,6 @@ mod tests {
             ConfigError::UnknownAgent { .. } => "UnknownAgent",
             ConfigError::UnknownSandbox { .. } => "UnknownSandbox",
             ConfigError::UnknownQueue { .. } => "UnknownQueue",
-            ConfigError::QueueWithBlock { .. } => "QueueWithBlock",
             ConfigError::RelativeSandboxPath { .. } => "RelativeSandboxPath",
             ConfigError::RelativeServiceWorkDir { .. } => "RelativeServiceWorkDir",
             ConfigError::BreakEscapesParallel { .. } => "BreakEscapesParallel",
@@ -3051,6 +3062,7 @@ mod tests {
             ConfigError::InvalidServiceProp { .. } => "InvalidServiceProp",
             ConfigError::InvalidInstances { .. } => "InvalidInstances",
             ConfigError::InvalidQueuePriority { .. } => "InvalidQueuePriority",
+            ConfigError::InvalidQueueParallelism { .. } => "InvalidQueueParallelism",
             ConfigError::ReservedInstanceName { .. } => "ReservedInstanceName",
             ConfigError::InvalidIcon { .. } => "InvalidIcon",
             ConfigError::InvalidDescription { .. } => "InvalidDescription",
@@ -3265,10 +3277,6 @@ mod tests {
                 line: 14,
                 suggestion: None,
             },
-            ConfigError::QueueWithBlock {
-                name: "媒体-lane".into(),
-                line: 14,
-            },
             ConfigError::RelativeSandboxPath {
                 sandbox: "locked".into(),
                 key: "read_only".into(),
@@ -3330,7 +3338,15 @@ mod tests {
                 value: "medium".into(),
                 line: 21,
             },
-            ConfigError::InvalidQueuePriority {
+            // Both branches of the width fault too: the out-of-range number `validate`
+            // raises, and the empty value a bare `parallelism` leaves the grammar.
+            ConfigError::InvalidQueueParallelism {
+                name: "媒体-lane".into(),
+                value: "33".into(),
+                line: 21,
+            },
+            ConfigError::InvalidQueueParallelism {
+                name: "媒体-lane".into(),
                 value: String::new(),
                 line: 21,
             },

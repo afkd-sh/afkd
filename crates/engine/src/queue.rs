@@ -2,14 +2,15 @@
 //! process-wide registry that shares one slot per name, and the [`StepsRunner`]
 //! decorator that runs a service's bodies through it.
 //!
-//! A queue's parallelism is always **1**, and it covers a joined service's **fires**:
-//! every fire of `run` holds the lane for its whole extent, so no two services on one
-//! queue ever overlap in the work they do. A fire that comes due while the lane is held
-//! **waits** and runs when the holder finishes — announcing that wait as
+//! A queue is **`parallelism` fires wide** — 1 unless the declaration says otherwise —
+//! and it covers a joined service's **fires**: every fire of `run` holds the lane for its
+//! whole extent, so at most `parallelism` of the services on one queue overlap in the
+//! work they do. A fire that comes due on a full lane **waits** and runs when a holder
+//! finishes — announcing that wait as
 //! [`Reporter::queue_waiting`](crate::report::Reporter::queue_waiting), which the
 //! front-end renders as its own `Queued` state rather than as a fire that has begun.
 //!
-//! When the lane frees it goes to the waiting fire with the **highest**
+//! When a slot frees it goes to the waiting fire with the **highest**
 //! [`QueuePriority`] — the level its service wrote on its own `queue NAME { priority … }`
 //! reference — ties broken by **arrival order**, so lane-mates at one level are granted
 //! in the plain FIFO order they have always been. Three properties fall out of that and
@@ -49,7 +50,7 @@
 //! Shaped on [`crate::active_runs`]: a small, self-contained primitive plus the one
 //! decorator that uses it, both unit-tested here.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::ThreadId;
 
@@ -61,7 +62,8 @@ use crate::signal::Signal;
 use crate::step::{RunFacts, StepsRunner};
 use crate::sync::{lock, StopToken, STOP_POLL};
 
-/// One lane: a mutual-exclusion slot of parallelism 1 with a priority waiting line.
+/// One lane: a counted mutual-exclusion slot — `parallelism` holders wide, 1 by default —
+/// with a priority waiting line.
 ///
 /// Waiters take a ticket on arrival and win only as the **best** waiter — the highest
 /// [`QueuePriority`], then the lowest ticket — so the lane is granted by level and then
@@ -74,20 +76,30 @@ pub struct QueueSlot {
     woken: Condvar,
 }
 
-#[derive(Default)]
 struct SlotState {
-    /// Whether a guard is currently out.
-    held: bool,
-    /// The thread the live guard belongs to, `None` when the lane is free. A second
-    /// acquire from that **same** thread is a re-entry, not a waiter: it is granted a
-    /// no-op guard, takes no ticket, and leaves `held`/`holder` to the outer guard.
+    /// How many guards are currently out. Never decremented below zero; may briefly
+    /// **exceed** `capacity` after a narrowing, which admits nobody until it drains.
+    held: usize,
+    /// How many guards may be out at once — the lane's declared parallelism, at least 1.
+    /// Not a `Default`: a `usize` default of 0 would wedge the lane shut, so every
+    /// construction path writes it ([`QueueSlot::with_parallelism`]).
+    capacity: usize,
+    /// The threads the live guards belong to, empty when the lane is free. A second
+    /// acquire from a thread **already in this set** is a re-entry, not a waiter: it is
+    /// granted a no-op guard, takes no ticket, and leaves `held`/`holders` to the outer
+    /// guard.
     ///
     /// This exists for exactly one shape: a claim-bearing (forge) trigger takes the lane
     /// above its poll and then fires through the [`QueuedRunner`] beneath it *inline, on
     /// its own service thread*. It is not a general recursive lock — a runner that ever
     /// handed a fire to **another** thread would make that thread a genuine waiter on a
     /// lane its own beat holds, and it would park until the stop.
-    holder: Option<ThreadId>,
+    ///
+    /// A **set** rather than one `Option`: past parallelism 1 several threads hold the
+    /// lane at once, and one slot cannot answer "is this thread one of them". There is
+    /// still no depth counter — a re-entrant guard owns nothing, so only the outer guard
+    /// removes the thread.
+    holders: HashSet<ThreadId>,
     /// The next ticket to hand out; monotonic for the lifetime of the slot.
     next_ticket: u64,
     /// The live waiters, in arrival order. One is removed when it wins the lane **or**
@@ -108,11 +120,25 @@ struct Waiter {
 }
 
 impl QueueSlot {
-    /// A free lane named `name`.
+    /// A free lane named `name`, one fire wide — what a bare `queue NAME` buys.
     pub fn new(name: impl Into<String>) -> Arc<Self> {
+        Self::with_parallelism(name, 1)
+    }
+
+    /// A free lane named `name`, `parallelism` fires wide — what the registry mints a
+    /// declared lane through. Clamped to at least 1: a lane of 0 would be shut forever,
+    /// and `validate` already rejects it, so this is defence in depth rather than a
+    /// spelling anyone can reach.
+    pub fn with_parallelism(name: impl Into<String>, parallelism: usize) -> Arc<Self> {
         Arc::new(Self {
             name: name.into(),
-            state: Mutex::new(SlotState::default()),
+            state: Mutex::new(SlotState {
+                held: 0,
+                capacity: parallelism.max(1),
+                holders: HashSet::new(),
+                next_ticket: 0,
+                waiting: VecDeque::new(),
+            }),
             woken: Condvar::new(),
         })
     }
@@ -162,15 +188,26 @@ impl QueueSlot {
         on_wait: impl FnOnce(),
     ) -> Option<QueueGuard<'_>> {
         let mut state = lock(&self.state);
-        if state.holder == Some(std::thread::current().id()) {
+        let me = std::thread::current().id();
+        if state.holders.contains(&me) {
             return Some(QueueGuard::reentrant());
         }
         let ticket = take_ticket(&mut state, priority);
         let mut notify = Some(on_wait);
         loop {
             if is_next(&state, ticket) {
-                grant(&mut state, ticket);
-                return Some(QueueGuard::held(self));
+                grant(&mut state, ticket, me);
+                // Past parallelism 1 a grant can leave a slot free with the line still
+                // occupied — and the waiter that is now best may have parked as
+                // *not* best, with nothing left to wake it inside its `STOP_POLL`
+                // slice. Wake the line so the cascade runs at once rather than one
+                // 50 ms slice per grant.
+                let cascade = state.held < state.capacity && !state.waiting.is_empty();
+                drop(state);
+                if cascade {
+                    self.woken.notify_all();
+                }
+                return Some(QueueGuard::held(self, me));
             }
             if stop.is_stopped() {
                 // Drop this waiter and wake the line: someone else is now the best
@@ -208,13 +245,13 @@ impl QueueSlot {
     ///
     /// # Panics
     ///
-    /// If the lane is already held by another thread.
+    /// If the lane is already **full** — every slot held by other threads.
     pub fn hold(&self) -> QueueGuard<'_> {
         let stop = StopToken::new();
         stop.stop();
         match self.acquire(QueuePriority::Normal, &stop) {
             Some(guard) => guard,
-            None => panic!("`{}` was already held; `hold` takes a free lane", self.name),
+            None => panic!("`{}` was already full; `hold` takes a free slot", self.name),
         }
     }
 
@@ -227,7 +264,34 @@ impl QueueSlot {
         lock(&self.state).waiting.len()
     }
 
-    /// Release the lane and wake the line. Called from [`QueueGuard::drop`] only.
+    /// How many fires may hold this lane at once. `pub` for the same reason
+    /// [`waiting`](Self::waiting) is — the app's and the forge spine's lane tests live
+    /// outside this crate.
+    pub fn parallelism(&self) -> usize {
+        lock(&self.state).capacity
+    }
+
+    /// How many guards are currently out — the observation point a test needs for "the
+    /// lane really is full" as a fact rather than as a sleep. May exceed
+    /// [`parallelism`](Self::parallelism) while a narrowing drains.
+    pub fn held(&self) -> usize {
+        lock(&self.state).held
+    }
+
+    /// Set how many fires may hold this lane at once (at least 1) and wake the line, so a
+    /// **widen** frees its waiters at once rather than one `STOP_POLL` slice later.
+    ///
+    /// **Narrowing never touches a live guard.** `held` may exceed the new `capacity`
+    /// until those guards drop, and [`is_next`]'s `held < capacity` admits nobody
+    /// meanwhile — so a narrowed lane runs its in-flight fires to their own end and simply
+    /// stops granting. That rule lives here, in the slot, so no front-end can re-implement
+    /// it wrongly.
+    pub fn set_parallelism(&self, parallelism: usize) {
+        lock(&self.state).capacity = parallelism.max(1);
+        self.woken.notify_all();
+    }
+
+    /// Release one slot and wake the line. Called from [`QueueGuard::drop`] only.
     ///
     /// **`notify_all`, never `notify_one`:** one `Condvar` serves every waiter and the
     /// wake condition is *per-ticket* (being the best waiter), so a `notify_one` may
@@ -236,23 +300,30 @@ impl QueueSlot {
     /// [`acquire`](Self::acquire)'s, which re-checks within a `STOP_POLL` slice, so that
     /// is promptness and ordering hygiene rather than a hang guard — the same choice
     /// [`crate::sync`]'s stop flip and the test doubles already make.
-    fn release(&self) {
+    ///
+    /// The **granted** thread is released, not the dropping one: a guard may cross
+    /// threads, and removing `current().id()` would then leave the granting thread in
+    /// `holders` forever — a phantom holder every later acquire of that thread would
+    /// mistake for a re-entry.
+    fn release(&self, thread: ThreadId) {
         {
             let mut state = lock(&self.state);
-            state.held = false;
-            state.holder = None;
+            state.held -= 1;
+            state.holders.remove(&thread);
         }
         self.woken.notify_all();
     }
 }
 
 impl std::fmt::Debug for QueueSlot {
-    /// Report the lane's name and whether it is held; the `Condvar` internals are not
+    /// Report the lane's name and how full it is; the `Condvar` internals are not
     /// meaningful to print.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let state = lock(&self.state);
         f.debug_struct("QueueSlot")
             .field("name", &self.name)
-            .field("held", &lock(&self.state).held)
+            .field("held", &state.held)
+            .field("parallelism", &state.capacity)
             .finish()
     }
 }
@@ -279,32 +350,41 @@ fn best_ticket(state: &SlotState) -> Option<u64> {
         .map(|w| w.ticket)
 }
 
-/// Whether `ticket` may take the lane now: it is the best waiter and no guard is out.
+/// Whether `ticket` may take a slot now: it is the best waiter and the lane has room.
+///
+/// `held < capacity` is the whole of the counting, and it is also where a narrowing
+/// lands: while `held` still exceeds a lowered `capacity` this admits nobody.
 fn is_next(state: &SlotState, ticket: u64) -> bool {
-    !state.held && best_ticket(state) == Some(ticket)
+    state.held < state.capacity && best_ticket(state) == Some(ticket)
 }
 
-/// Hand the lane to the calling thread: mark it held, record the holder, and remove the
-/// **winning** ticket — by id, since the winner need not be at the front. Both grant
-/// sites go through here so the two cannot drift.
-fn grant(state: &mut SlotState, ticket: u64) {
-    state.held = true;
-    state.holder = Some(std::thread::current().id());
+/// Hand a slot to `thread`: count it held, record the holder, and remove the **winning**
+/// ticket — by id, since the winner need not be at the front.
+fn grant(state: &mut SlotState, ticket: u64, thread: ThreadId) {
+    state.held += 1;
+    state.holders.insert(thread);
     state.waiting.retain(|w| w.ticket != ticket);
 }
 
-/// The held lane, released on drop.
+/// One held slot, released on drop.
 pub struct QueueGuard<'a> {
-    /// The lane to release when this guard drops, or `None` for a **re-entrant** guard:
-    /// one handed to a thread that already holds the lane, which owns nothing and must
-    /// release nothing. Only the outer guard's drop frees the lane.
-    slot: Option<&'a QueueSlot>,
+    /// The lane to release when this guard drops **and the thread it was granted to**, or
+    /// `None` for a **re-entrant** guard: one handed to a thread that already holds the
+    /// lane, which owns nothing and must release nothing. Only the outer guard's drop
+    /// frees the slot.
+    ///
+    /// The thread rides here rather than being read at drop time so a guard that crosses
+    /// threads still releases *its own* entry; that also keeps `QueueGuard` `Send`, which
+    /// a per-thread holder table would not.
+    slot: Option<(&'a QueueSlot, ThreadId)>,
 }
 
 impl<'a> QueueGuard<'a> {
-    /// The guard for a caller that just won `slot`.
-    fn held(slot: &'a QueueSlot) -> Self {
-        Self { slot: Some(slot) }
+    /// The guard for `thread`, which just won a slot on `slot`.
+    fn held(slot: &'a QueueSlot, thread: ThreadId) -> Self {
+        Self {
+            slot: Some((slot, thread)),
+        }
     }
 
     /// The no-op guard for a thread that already holds the lane.
@@ -315,8 +395,8 @@ impl<'a> QueueGuard<'a> {
 
 impl Drop for QueueGuard<'_> {
     fn drop(&mut self) {
-        if let Some(slot) = self.slot {
-            slot.release();
+        if let Some((slot, thread)) = self.slot {
+            slot.release(thread);
         }
     }
 }
@@ -403,13 +483,44 @@ impl QueueRegistry {
         Arc::new(Self::default())
     }
 
-    /// The lane named `name`, minting it on first use.
+    /// The lane named `name`, minting it on first use at parallelism 1. The per-service
+    /// build path knows the name, not the number — [`apply_parallelism`](Self::apply_parallelism)
+    /// is what writes the declared width.
     pub fn slot(&self, name: &str) -> Arc<QueueSlot> {
         Arc::clone(
             lock(&self.slots)
                 .entry(name.to_string())
                 .or_insert_with(|| QueueSlot::new(name)),
         )
+    }
+
+    /// Write each declared lane's `parallelism` onto its slot, minting the slot when the
+    /// name has none yet.
+    ///
+    /// Called at the two **apply** points — the boot build and an accepted reload — never
+    /// inside a build, which may be for a reload that is later refused or that fails to
+    /// load. Because it writes **every** declared lane, a reload that drops a
+    /// `parallelism 2` puts that lane back to 1; a lane no longer declared at all is left
+    /// alone, since nothing references it any more.
+    pub fn apply_parallelism(&self, queues: &[afkd_config::Queue]) {
+        // The slots are collected under the registry lock and retuned with it dropped:
+        // `set_parallelism` notifies waiters, and a notice must never run under a lock a
+        // waking thread might want.
+        let slots: Vec<(Arc<QueueSlot>, usize)> = {
+            let mut map = lock(&self.slots);
+            queues
+                .iter()
+                .map(|q| {
+                    let slot = map
+                        .entry(q.name.clone())
+                        .or_insert_with(|| QueueSlot::with_parallelism(&q.name, q.parallelism));
+                    (Arc::clone(slot), q.parallelism)
+                })
+                .collect()
+        };
+        for (slot, parallelism) in slots {
+            slot.set_parallelism(parallelism);
+        }
     }
 }
 
@@ -575,12 +686,98 @@ mod tests {
         slot.waiting()
     }
 
+    /// The sibling [`Recorder`] a **wide** lane needs. It records each entry's kind and
+    /// tracks the **maximum** number of fires inside the lane at once, where `Recorder`
+    /// panics on the second — which is exactly the contract parallelism > 1 buys.
+    ///
+    /// Each fire also parks until the test [`release`](Self::release)s it, so the lane
+    /// can be held full while the assertions run. The park gives up past a deadline
+    /// rather than panicking: a panic inside a spawned closure unwinds into
+    /// `thread::scope`'s join and **hangs** the suite instead of reddening it, so every
+    /// assertion lives on the main thread and every spawned body terminates
+    /// unconditionally. A lifecycle body is not counted, as in `Recorder`: it never takes
+    /// the lane, so it may legitimately run beside anything.
+    struct GatedRecorder {
+        live: Arc<AtomicUsize>,
+        max: Arc<AtomicUsize>,
+        runs: Arc<Mutex<Vec<String>>>,
+        released: Arc<AtomicUsize>,
+    }
+
+    impl GatedRecorder {
+        fn new() -> Self {
+            Self {
+                live: Arc::new(AtomicUsize::new(0)),
+                max: Arc::new(AtomicUsize::new(0)),
+                runs: Arc::new(Mutex::new(Vec::new())),
+                released: Arc::new(AtomicUsize::new(0)),
+            }
+        }
+
+        /// Let every parked fire — and every later one — run to its end.
+        fn release(&self) {
+            self.released.store(1, Ordering::SeqCst);
+        }
+
+        fn enter(&self, tag: &str) -> Signal {
+            lock(&self.runs).push(tag.to_string());
+            if tag != "fire" {
+                return Signal::Proceed;
+            }
+            let seen = self.live.fetch_add(1, Ordering::SeqCst) + 1;
+            self.max.fetch_max(seen, Ordering::SeqCst);
+            park_until(|| self.released.load(Ordering::SeqCst) > 0);
+            self.live.fetch_sub(1, Ordering::SeqCst);
+            Signal::Proceed
+        }
+    }
+
+    impl StepsRunner for GatedRecorder {
+        fn run_once(&self, _base: &RunContext) -> Signal {
+            self.enter("fire")
+        }
+
+        fn run_once_facts(&self, base: &RunContext) -> RunFacts {
+            RunFacts::of(self.run_once(base))
+        }
+
+        fn run_body(&self, _base: &RunContext, body: &[Step]) -> Signal {
+            self.enter(if body.is_empty() { "empty" } else { "body" })
+        }
+    }
+
+    /// A declared lane, as `validate` hands it to the registry.
+    fn declared(name: &str, parallelism: usize) -> afkd_config::Queue {
+        afkd_config::Queue {
+            name: name.to_string(),
+            namespace: String::new(),
+            parallelism,
+            line: 1,
+            file: std::path::PathBuf::new(),
+            order: 0,
+        }
+    }
+
     /// Spin (in small sips) until `cond` holds, panicking past a generous deadline so a
     /// wedged test fails rather than hangs.
     fn wait_until(cond: impl Fn() -> bool) {
         let deadline = Instant::now() + Duration::from_secs(5);
         while !cond() {
             assert!(Instant::now() < deadline, "condition never became true");
+            thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// Park (in small sips) until `cond` holds, **giving up** past a bounded grace — the
+    /// shape every spawned body in this module uses to hold a slot while the main thread
+    /// asserts.
+    ///
+    /// Never a panic: raised on a spawned thread it would unwind into `thread::scope`'s
+    /// join and hang the suite rather than red it. Giving up instead lets the scope join
+    /// and the main thread's assertion fail out loud with what it actually saw.
+    fn park_until(cond: impl Fn() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !cond() && Instant::now() < deadline {
             thread::sleep(Duration::from_millis(2));
         }
     }
@@ -611,9 +808,9 @@ mod tests {
         let stop = StopToken::new();
         {
             let _guard = slot.acquire(QueuePriority::Normal, &stop).unwrap();
-            assert!(lock(&slot.state).held);
+            assert_eq!(slot.held(), 1);
         }
-        assert!(!lock(&slot.state).held);
+        assert_eq!(slot.held(), 0);
         // And it is takeable again.
         drop(slot.acquire(QueuePriority::Normal, &stop).unwrap());
     }
@@ -873,11 +1070,11 @@ mod tests {
                 .acquire(QueuePriority::High, &stop)
                 .expect("a re-entry is granted at once");
             assert_eq!(queued(&slot), 1, "the re-entry took a ticket");
-            assert!(lock(&slot.state).held);
+            assert_eq!(slot.held(), 1, "the re-entry counted a second holder");
             // Dropping the INNER guard releases nothing: the lane is still the outer
             // guard's, and the waiter is still parked behind it.
             drop(inner);
-            assert!(lock(&slot.state).held, "the inner drop freed the lane");
+            assert_eq!(slot.held(), 1, "the inner drop freed the lane");
             assert_eq!(granted.load(Ordering::SeqCst), 0, "it took a held lane");
             drop(outer);
         });
@@ -1009,7 +1206,7 @@ mod tests {
                     }
                 });
             }
-            wait_until(|| lock(&slot.state).held);
+            wait_until(|| slot.held() == 1);
             let started = Instant::now();
             for body in [Vec::new(), a_body()] {
                 assert!(matches!(runner.run_body(&base(), &body), Signal::Proceed));
@@ -1081,7 +1278,7 @@ mod tests {
                     }
                 });
             }
-            wait_until(|| lock(&slot.state).held);
+            wait_until(|| slot.held() == 1);
             // Both lifecycle shapes, empty and not, against the held lane: silent.
             for body in [Vec::new(), a_body()] {
                 runner.run_body(&ctx, &body);
@@ -1149,7 +1346,7 @@ mod tests {
                         }
                     });
                 }
-                wait_until(|| lock(&slot.state).held);
+                wait_until(|| slot.held() == 1);
                 let started = Instant::now();
                 for body in [Vec::new(), a_body()] {
                     assert!(matches!(runner.run_body(&ctx, &body), Signal::Proceed));
@@ -1210,6 +1407,354 @@ mod tests {
         assert!(Arc::ptr_eq(hotfix.clone().slot(), &slot));
     }
 
+    // --- a wide lane (`queue NAME { parallelism N }`) ---------------------------
+
+    #[test]
+    fn a_wide_lane_runs_its_parallelism_of_fires_at_once_and_queues_the_rest() {
+        // The feature: at parallelism 3, three fires hold the lane together and the
+        // fourth waits — reading `Queued` on the dashboard, which is the
+        // `queue_waiting` announcement and nothing else. The lane name is namespaced
+        // and non-ASCII, since that is what the resolver stamps on a cross-namespace
+        // reference and what the announcement has to carry.
+        let slot = QueueSlot::with_parallelism("ops::媒体-heavy", 3);
+        let inner = Arc::new(GatedRecorder::new());
+        let runs = Arc::clone(&inner.runs);
+        let max = Arc::clone(&inner.max);
+        let reporter = RecordingReporter::shared();
+        let runner = QueuedRunner::new(
+            Arc::clone(&inner) as Arc<_>,
+            Lane::from(Arc::clone(&slot)),
+            ReportHandle::new(Arc::clone(&reporter) as Arc<dyn Reporter>, "svc"),
+        );
+        let ctx = base();
+        thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| runner.run_once_facts(&ctx));
+            }
+            // Three inside and the fourth demonstrably parked, so the overlap asserted
+            // below is a fact rather than a scheduling hope.
+            wait_until(|| slot.held() == 3 && queued(&slot) == 1);
+            inner.release();
+        });
+        assert_eq!(
+            max.load(Ordering::SeqCst),
+            3,
+            "the lane never ran its full parallelism at once"
+        );
+        assert_eq!(
+            lock(&runs).len(),
+            4,
+            "a fire was dropped rather than queued"
+        );
+        assert_eq!(slot.held(), 0, "a slot was left held");
+        assert_eq!(
+            reporter.snapshot(),
+            vec!["queued:svc:ops::媒体-heavy".to_string()],
+            "exactly the one fire that waited names its lane, exactly once"
+        );
+    }
+
+    #[test]
+    fn a_wide_lane_is_still_granted_by_priority_then_arrival_order() {
+        // AC C: with both slots of a parallelism-2 lane held, a `high` that arrived LAST
+        // takes the next free slot, and the two `low`s then go in arrival order. Each
+        // waiter is demonstrably behind the previous one, each holder is released one at
+        // a time, and every granted waiter keeps its guard until the end — so each
+        // assertion below observes a single grant rather than a cascade.
+        let slot = QueueSlot::with_parallelism("heavy", 2);
+        let order = Arc::new(Mutex::new(Vec::new()));
+        // 0 → both slots held; 1 → the first holder leaves; 2 → the second; 3 → the
+        // granted waiters let go.
+        let stage = Arc::new(AtomicUsize::new(0));
+        let stop = StopToken::new();
+        thread::scope(|scope| {
+            for id in 0..2 {
+                let slot = Arc::clone(&slot);
+                let stage = Arc::clone(&stage);
+                scope.spawn(move || {
+                    let _held = slot.hold();
+                    park_until(|| stage.load(Ordering::SeqCst) > id);
+                });
+            }
+            wait_until(|| slot.held() == 2);
+            for (index, (tag, priority)) in [
+                ("low-first", QueuePriority::Low),
+                ("low-second", QueuePriority::Low),
+                ("high", QueuePriority::High),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let waiter = Arc::clone(&slot);
+                let order = Arc::clone(&order);
+                let stage = Arc::clone(&stage);
+                let stop = stop.clone();
+                scope.spawn(move || {
+                    if let Some(_guard) = waiter.acquire(priority, &stop) {
+                        lock(&order).push(tag);
+                        park_until(|| stage.load(Ordering::SeqCst) >= 3);
+                    }
+                });
+                wait_until(|| queued(&slot) == index + 1);
+            }
+            // One slot frees: the `high` takes it, however late it arrived.
+            stage.store(1, Ordering::SeqCst);
+            settle_or_cut(&stop, || lock(&order).len() == 1);
+            assert_eq!(*lock(&order), vec!["high"]);
+            assert_eq!(queued(&slot), 2, "the two `low`s should still be waiting");
+            // The second frees: the earlier `low` wins the tie.
+            stage.store(2, Ordering::SeqCst);
+            settle_or_cut(&stop, || lock(&order).len() == 2);
+            assert_eq!(*lock(&order), vec!["high", "low-first"]);
+            // And the last one follows once a granted waiter lets go.
+            stage.store(3, Ordering::SeqCst);
+            settle_or_cut(&stop, || lock(&order).len() == 3);
+        });
+        assert_eq!(*lock(&order), vec!["high", "low-first", "low-second"]);
+    }
+
+    #[test]
+    fn narrowing_a_live_lane_never_cuts_a_running_fire() {
+        // AC D: a lane narrowed from 3 to 1 under three in-flight fires runs all three to
+        // their own end and admits nothing new until it has drained past the new width.
+        // The rule lives in the slot — `is_next`'s `held < capacity` — so `held` simply
+        // exceeds `capacity` for as long as the guards are out.
+        let slot = QueueSlot::with_parallelism("heavy", 3);
+        let finished = Arc::new(Mutex::new(Vec::new()));
+        let granted = Arc::new(AtomicUsize::new(0));
+        let stage = Arc::new(AtomicUsize::new(0));
+        thread::scope(|scope| {
+            for id in 0..3 {
+                let slot = Arc::clone(&slot);
+                let finished = Arc::clone(&finished);
+                let stage = Arc::clone(&stage);
+                scope.spawn(move || {
+                    let _held = slot
+                        .acquire(QueuePriority::Normal, &StopToken::new())
+                        .expect("a free slot on a lane of three");
+                    park_until(|| stage.load(Ordering::SeqCst) > id);
+                    lock(&finished).push(id);
+                });
+            }
+            wait_until(|| slot.held() == 3);
+            {
+                let slot = Arc::clone(&slot);
+                let granted = Arc::clone(&granted);
+                scope.spawn(move || {
+                    let _held = slot
+                        .acquire(QueuePriority::Normal, &StopToken::new())
+                        .expect("an un-flipped stop");
+                    granted.store(1, Ordering::SeqCst);
+                });
+            }
+            wait_until(|| queued(&slot) == 1);
+
+            slot.set_parallelism(1);
+            assert_eq!(slot.held(), 3, "narrowing cut a running fire");
+            assert_eq!(slot.parallelism(), 1);
+
+            // One fire ends. The lane is still over its new width, so the waiter stays
+            // parked — given several poll slices to prove it, not a single re-check.
+            stage.store(1, Ordering::SeqCst);
+            wait_until(|| slot.held() == 2);
+            thread::sleep(STOP_POLL * 2);
+            assert_eq!(
+                granted.load(Ordering::SeqCst),
+                0,
+                "a narrowed lane admitted"
+            );
+            assert_eq!(queued(&slot), 1, "the waiter left the line");
+
+            // The rest end; the lane drains under its new width and the waiter goes in.
+            stage.store(3, Ordering::SeqCst);
+            wait_until(|| granted.load(Ordering::SeqCst) == 1);
+        });
+        // Sorted: the last two are freed together, so which records first is the OS's
+        // business. That all three recorded is the claim.
+        let mut ended = lock(&finished).clone();
+        ended.sort_unstable();
+        assert_eq!(
+            ended,
+            vec![0, 1, 2],
+            "a narrowed lane must run every in-flight fire to its own end"
+        );
+    }
+
+    #[test]
+    fn widening_a_lane_wakes_its_waiter_without_a_poll_slice() {
+        // AC D′: the widen's own `notify_all` is what makes the waiting fire start now.
+        // Without it every sample pays a full `STOP_POLL` (50 ms) before the waiter
+        // re-checks, so the gate is on the **minimum** of several samples — a mean would
+        // be satisfied by a lucky wake, and a single sample by nothing at all.
+        let mut best = Duration::from_secs(60);
+        for _ in 0..5 {
+            let slot = QueueSlot::with_parallelism("heavy", 1);
+            let granted: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(None));
+            let _held = slot.hold();
+            thread::scope(|scope| {
+                {
+                    let slot = Arc::clone(&slot);
+                    let granted = Arc::clone(&granted);
+                    scope.spawn(move || {
+                        let _guard = slot
+                            .acquire(QueuePriority::Normal, &StopToken::new())
+                            .expect("an un-flipped stop");
+                        *lock(&granted) = Some(Instant::now());
+                    });
+                }
+                wait_until(|| queued(&slot) == 1);
+                // A ticket in the line is not yet a thread inside `wait_timeout`: the
+                // announcement hop re-reads the state once first. Let it settle, so an
+                // un-woken waiter would owe the whole slice from here.
+                thread::sleep(Duration::from_millis(5));
+                let widened = Instant::now();
+                slot.set_parallelism(2);
+                wait_until(|| lock(&granted).is_some());
+                let latency = lock(&granted).expect("just observed") - widened;
+                best = best.min(latency);
+            });
+        }
+        assert!(
+            best < STOP_POLL / 2,
+            "the fastest widen took {best:?}, i.e. the waiter sat out a poll slice"
+        );
+    }
+
+    #[test]
+    fn a_guard_dropped_on_another_thread_releases_the_slot_it_was_granted() {
+        // AC E: a `QueueGuard` is `Send` — sending it over this channel is that fact,
+        // structurally — so it may be granted on one thread and dropped on another. It
+        // must release the slot **it** was granted: releasing `current().id()` instead
+        // would leave the granting thread in the holder set forever, a phantom holder
+        // every later acquire of that thread mistakes for a re-entry.
+        let slot = QueueSlot::new("heavy");
+        let (to_main, from_worker) = std::sync::mpsc::channel();
+        let (to_worker, from_main) = std::sync::mpsc::channel::<()>();
+        let regranted = Arc::new(AtomicUsize::new(0));
+        let lane = &slot;
+        thread::scope(|scope| {
+            {
+                let regranted = Arc::clone(&regranted);
+                scope.spawn(move || {
+                    let guard = lane
+                        .acquire(QueuePriority::Normal, &StopToken::new())
+                        .expect("a free lane");
+                    to_main.send(guard).expect("the main thread is listening");
+                    from_main.recv().expect("the main thread answers");
+                    // This thread is the one a stale holder entry would strand: a
+                    // re-entrant guard owns nothing, so `held` would stay 0.
+                    let _guard = lane
+                        .acquire(QueuePriority::Normal, &StopToken::new())
+                        .expect("an un-flipped stop");
+                    regranted.store(lane.held(), Ordering::SeqCst);
+                });
+            }
+            let guard = from_worker.recv().expect("the worker granted");
+            assert_eq!(slot.held(), 1);
+            drop(guard);
+            assert_eq!(slot.held(), 0, "the cross-thread drop released nothing");
+            to_worker.send(()).expect("the worker is listening");
+        });
+        assert_eq!(
+            regranted.load(Ordering::SeqCst),
+            1,
+            "the granting thread was left in the holder set, so its next acquire was \
+             mistaken for a re-entry"
+        );
+        // And the lane is takeable again from here.
+        drop(slot.hold());
+    }
+
+    #[test]
+    fn a_reentrant_acquire_on_a_wide_lane_takes_no_ticket_and_frees_nothing() {
+        // AC E′: the forge shape — a claim-bearing beat holding the lane above its poll
+        // and firing through the decorator beneath it on the same thread — on a lane
+        // several threads hold at once. The carve-out now asks the holder SET, so a
+        // second holder beside this thread cannot make the re-entry look like a waiter.
+        let slot = QueueSlot::with_parallelism("heavy", 3);
+        let stage = Arc::new(AtomicUsize::new(0));
+        thread::scope(|scope| {
+            {
+                let slot = Arc::clone(&slot);
+                let stage = Arc::clone(&stage);
+                scope.spawn(move || {
+                    let _held = slot.hold();
+                    park_until(|| stage.load(Ordering::SeqCst) > 0);
+                });
+            }
+            wait_until(|| slot.held() == 1);
+            let outer = slot
+                .acquire(QueuePriority::Normal, &StopToken::new())
+                .expect("a free slot on a lane of three");
+            assert_eq!(slot.held(), 2, "the outer acquire took a second slot");
+            // The re-entry asks for a DIFFERENT level, which is as irrelevant on a wide
+            // lane as on a narrow one: the no-op guard is keyed on the owning thread.
+            let inner = slot
+                .acquire(QueuePriority::High, &StopToken::new())
+                .expect("a re-entry is granted at once");
+            assert_eq!(slot.held(), 2, "the re-entry took a third slot");
+            assert_eq!(queued(&slot), 0, "the re-entry took a ticket");
+            drop(inner);
+            assert_eq!(slot.held(), 2, "the inner drop freed a slot");
+            drop(outer);
+            assert_eq!(slot.held(), 1, "the outer drop freed nothing");
+            stage.store(1, Ordering::SeqCst);
+        });
+        assert_eq!(slot.held(), 0);
+    }
+
+    #[test]
+    fn no_lifecycle_body_touches_a_wide_lane_either() {
+        // AC F: the carve-out at both widths. Empty or not, a lifecycle body runs the
+        // moment the service thread reaches it — on a **full** lane of one and of three
+        // alike, taking no ticket. The holders are other threads, which is load-bearing:
+        // a hold taken here would make `run_body` a re-entry and pass with the carve-out
+        // gone. They give up after a bounded grace, so a regression reds on the elapsed
+        // assertion instead of deadlocking the suite.
+        for parallelism in [1, 3] {
+            let slot = QueueSlot::with_parallelism("ops::媒体-heavy", parallelism);
+            let inner = Arc::new(Recorder::new());
+            let runs = Arc::clone(&inner.runs);
+            let runner = QueuedRunner::new(
+                inner as Arc<_>,
+                Lane::from(Arc::clone(&slot)),
+                ReportHandle::noop(),
+            );
+            let release = Arc::new(AtomicUsize::new(0));
+            thread::scope(|scope| {
+                for _ in 0..parallelism {
+                    let slot = Arc::clone(&slot);
+                    let release = Arc::clone(&release);
+                    scope.spawn(move || {
+                        let _held = slot.hold();
+                        park_until(|| release.load(Ordering::SeqCst) > 0);
+                    });
+                }
+                wait_until(|| slot.held() == parallelism);
+                let started = Instant::now();
+                for body in [Vec::new(), a_body()] {
+                    assert!(matches!(runner.run_body(&base(), &body), Signal::Proceed));
+                    assert_eq!(
+                        queued(&slot),
+                        0,
+                        "a lifecycle body took a ticket at parallelism {parallelism}"
+                    );
+                }
+                assert!(
+                    started.elapsed() < Duration::from_secs(1),
+                    "a lifecycle body waited on a full lane of {parallelism}"
+                );
+                release.store(1, Ordering::SeqCst);
+            });
+            // Both reached the inner runner, so neither was skipped rather than un-gated.
+            assert_eq!(
+                *lock(&runs),
+                vec!["empty".to_string(), "body".to_string()],
+                "parallelism {parallelism}"
+            );
+        }
+    }
+
     #[test]
     fn the_registry_shares_one_slot_per_name() {
         let registry = QueueRegistry::new();
@@ -1222,5 +1767,55 @@ mod tests {
             &registry.slot("light")
         ));
         assert_eq!(registry.slot("ops::heavy").name(), "ops::heavy");
+    }
+
+    #[test]
+    fn apply_parallelism_writes_every_declared_lane() {
+        // AC H's registry half: the declared width is written onto every lane named by
+        // the config — minting the slot when the name has none — so a reload that DROPS
+        // the key puts that lane back to 1. A lane no longer declared at all keeps
+        // whatever it had; nothing references it any more.
+        let registry = QueueRegistry::new();
+        let live = registry.slot("heavy");
+        let orphan = registry.slot("retired");
+        assert_eq!(live.parallelism(), 1, "a bare mint is a lane of one");
+
+        registry.apply_parallelism(&[declared("heavy", 3), declared("ops::媒体-gpu", 2)]);
+        assert_eq!(live.parallelism(), 3);
+        assert!(
+            Arc::ptr_eq(&live, &registry.slot("heavy")),
+            "the lane was re-minted rather than retuned"
+        );
+        // A declared lane with no slot yet is minted at its declared width, not at 1.
+        assert_eq!(registry.slot("ops::媒体-gpu").parallelism(), 2);
+
+        // The reload that drops the key: `heavy` goes back to one, and the lane the
+        // config no longer mentions is left alone.
+        registry.apply_parallelism(&[declared("heavy", 1)]);
+        assert_eq!(live.parallelism(), 1);
+        assert_eq!(orphan.parallelism(), 1);
+    }
+
+    #[test]
+    fn set_parallelism_never_wedges_a_lane_shut() {
+        // `validate` rejects `0`, so this is defence in depth — but a lane of zero would
+        // be shut forever, which is the one failure mode worth making unreachable in the
+        // slot itself.
+        let slot = QueueSlot::with_parallelism("heavy", 0);
+        assert_eq!(slot.parallelism(), 1);
+        slot.set_parallelism(0);
+        assert_eq!(slot.parallelism(), 1);
+        drop(slot.hold());
+    }
+
+    #[test]
+    fn a_slots_debug_reports_how_full_it_is() {
+        let slot = QueueSlot::with_parallelism("ops::媒体-heavy", 3);
+        let held = slot.hold();
+        let printed = format!("{slot:?}");
+        assert!(printed.contains("held: 1"), "{printed}");
+        assert!(printed.contains("parallelism: 3"), "{printed}");
+        drop(held);
+        assert!(format!("{slot:?}").contains("held: 0"));
     }
 }

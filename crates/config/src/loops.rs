@@ -494,8 +494,9 @@ fn subst_item(item: &mut Item, binding: &Binding) {
             subst_settings(&mut sb.policy, binding);
         }
         Item::Queue(q) => {
-            // A queue is a name and nothing else, so its identity is the whole
-            // substitution (§8).
+            // A queue's only interpolable part is its name, which is also its identity
+            // (§8): `parallelism` is parsed as a number at the grammar, exactly as a
+            // service's `instances` is, so no `@CONST` can reach it.
             interp(&mut q.name, binding);
         }
         // The body reader (`parse_foreach_body`) admits only the five definition

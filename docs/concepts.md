@@ -33,8 +33,8 @@ purely a naming convention the dashboard folds into groups — there is no `grou
 key. Two service keys change how many run at once, in opposite directions:
 `instances N` materializes several independent copies of one service
 (`name`, `name+1`, …) so it can work several items in parallel, while a `queue` is
-a named lane *shared between* services, so no fire of one ever overlaps a fire of
-another on that lane.
+a named lane *shared between* services, so at most the lane's declared `parallelism`
+fires — one, unless the declaration says otherwise — run on it at a time.
 
 → [Service block](configuration.md#service-block)
 

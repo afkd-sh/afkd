@@ -171,10 +171,13 @@ pub enum ConfigWarning {
         /// ([`Self::with_source_file`]).
         file: PathBuf,
     },
-    /// A service declares `instances auto` **and** names a `queue` (ADR-0047's `auto`
-    /// amendment). The lane serializes every fire on it, so the pool's copies can never
-    /// fire concurrently: an extra copy claims a unit and then sits waiting its turn on
-    /// the lane, holding work it cannot start.
+    /// A service declares `instances auto` **and** names a `queue` **of parallelism 1**
+    /// (ADR-0047's `auto` amendment). A lane of one serializes every fire on it, so the
+    /// pool's copies can never fire concurrently: an extra copy claims a unit and then
+    /// sits waiting its turn on the lane, holding work it cannot start.
+    ///
+    /// Raised only on a lane of one, deliberately: on a wider lane the concurrent copies
+    /// are what the operator bought, and this would be a lie.
     ///
     /// **Non-fatal** for the same reason as
     /// [`ConfigWarning::AutoInstancesWithoutClaims`]: it wastes capacity rather than

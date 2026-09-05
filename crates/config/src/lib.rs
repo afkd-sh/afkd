@@ -92,7 +92,7 @@ pub use triggers::{
     OrdinalDayToken, OrdinalToken, WatchConfig, WebhookConfig, FSWATCH_DURATION_KEYS,
     INTERVAL_DURATION_KEYS,
 };
-pub use validate::MAX_INSTANCES;
+pub use validate::{MAX_INSTANCES, MAX_QUEUE_PARALLELISM};
 pub use vocab::dsl_keywords;
 pub use warning::{
     ConfigWarning, ReservedNamespace, SkillOrigin, WideningAxis, WideningFs, WideningNetwork,

@@ -434,7 +434,7 @@ foreach name dir host in sites {
 | `agent NAME { … }`        | a named, pre-tuned coding agent that steps invoke       |
 | `workflow NAME { … }`     | a reusable, named sequence of steps                     |
 | `sandbox NAME { … }`      | a named OS confinement policy                           |
-| `queue NAME`              | a named lane services take turns on (no braces)         |
+| `queue NAME`              | a named lane services take turns on; optional `{ parallelism N }` |
 | `include "file"`          | splice another config file, or a `conf.d/*.conf` folder of them (relative to the includer) |
 | `const NAME value…`       | name a value once, reference it with `@NAME`            |
 | `map NAME { … }`          | a keyed table `foreach` stamps a family of blocks from  |
@@ -650,7 +650,8 @@ fixed count, `hash % AFKD_INSTANCE_COUNT` sharding cannot be sound. A pool only 
 extra copy claims the next unit off the shared queue; on `interval`/`daily`/`hourly`/
 `monthly`/`fswatch`/`webhook`/`none` a copy runs its own schedule, so it adds firing
 rather than capacity — a non-fatal load warning, as is `instances auto` beside a
-`queue` (the lane serializes the copies, so they claim work and then wait).
+`queue` of parallelism 1 (the lane serializes the copies, so they claim work and then
+wait).
 
 A service with `N >= 2`, or with `auto`, reserves every `name+<digits>` name in its
 namespace: another definition with such a name is a hard config error.
@@ -765,14 +766,27 @@ service reindexer {
 ```
 
 The two services now interleave instead of overlapping: whichever takes the lane
-first runs, and the other blocks at its fire boundary until the slot frees.
+first runs, and the other blocks at its fire boundary until a slot frees.
 
-The declaration is **bodyless** — a queue has no properties, so a top-level
-`queue heavy { … }` is an error. Its parallelism is always **1**, and it covers **every
-fire of `run`**. A fire that comes due while the lane is held **waits**; nothing is ever
+The declaration is **bodyless by default**, and that default is a lane of one. It covers
+**every fire of `run`**: a fire that comes due on a full lane **waits**; nothing is ever
 dropped. A joined service's `init`/`cleanup` never take the lane — it serializes the
 jobs, not the brackets around them — so a service on a busy lane arms at once and a
 restart (`r`) never waits for a lane-mate's fire.
+
+When the shared thing takes more than one job at once, the declaration's optional block
+says how many:
+
+```conf
+queue heavy { parallelism 2 }
+queue light
+```
+
+A whole number from 1 to 32. `queue heavy` and an empty `queue heavy { }` are both
+`parallelism 1`, so a config written before this existed behaves exactly as it did.
+Editing the number and reloading moves the live lane: a **widen** admits a waiting fire
+at once, and a **narrow** never cuts a running one — the in-flight fires finish and the
+lane admits nobody new until it has drained to the new width.
 
 A service names **at most one** queue, and the name must be declared — an undeclared
 name is a load error with a "did you mean …?", exactly like an unknown `sandbox`. That
@@ -824,8 +838,9 @@ Three levels, `high` > `normal` > `low`. A bare `queue heavy` — and an empty
 behaving exactly as it did. The value is bare or quoted like any other; anything that is
 not one of the three words (a `medium`, a number, a missing value) is a load error at the
 `priority` line. The level rides the **reference**, never the declaration: a lane whose
-every member has one level says nothing, which is why the top-level `queue heavy` stays
-bodyless.
+every member has one level says nothing. The lane's `parallelism` goes the other way: it
+is a property of the shared thing, so it rides the declaration and no member can talk it
+up.
 
 When the lane frees it goes to the waiting fire with the **highest** level, ties broken
 by **arrival order** — so above, the hotfix takes it ahead of a reindexer that arrived

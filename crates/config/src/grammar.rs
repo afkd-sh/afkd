@@ -195,9 +195,18 @@ pub(crate) const RUN_CMD_KEYS: &[&str] = &["timeout", "detached"];
 /// The props a service's `queue NAME { … }` reference bag may carry: `priority` names
 /// the level this service waits at on that lane (`high`/`normal`/`low`). Any other key
 /// is an unknown-property fault with a "did you mean …?" hint, exactly as in the
-/// `run_cmd` bag. The **declaration** stays bodyless — a `queue NAME { … }` at top level
-/// is still a [`ConfigError::QueueWithBlock`].
+/// `run_cmd` bag.
+///
+/// Deliberately **not** shared with [`QUEUE_DEF_KEYS`]: the level is the service's place
+/// on a lane, the width is the lane's own, and one bag would let each be written where it
+/// means nothing.
 pub(crate) const QUEUE_KEYS: &[&str] = &["priority"];
+
+/// The props a top-level `queue NAME { … }` **declaration** bag may carry: `parallelism`
+/// is how many fires may hold the lane at once (a whole number, 1 by default). Any other
+/// key takes the same unknown-property path [`QUEUE_KEYS`]' does, so a misspelling still
+/// gets its "did you mean …?" hint.
+pub(crate) const QUEUE_DEF_KEYS: &[&str] = &["parallelism"];
 
 /// The props a per-service lifecycle verb's optional same-line bag may carry
 /// (ADR-0052 §3): `wait` blocks until the supervisor confirms the action, and
@@ -1589,38 +1598,90 @@ impl<'t> Productions<'t> {
         })
     }
 
-    /// Parse a top-level `queue NAME` into a [`Queue`] — the one **bodyless**
-    /// definition kind.
+    /// Parse a top-level `queue NAME`, or `queue NAME { parallelism N }`, into a
+    /// [`Queue`] — the one definition kind whose body is **optional**.
     ///
-    /// A queue has no properties (its parallelism is always 1 and nothing else is
-    /// configurable), so a `queue NAME { … }` whose body could only ever be empty is
-    /// noise: a block is a [`ConfigError::QueueWithBlock`] naming the queue and the
-    /// brace's line. The block is **consumed first** so the panic-mode resync lands
-    /// after it rather than inside it, the same bump-then-`Err` shape
-    /// `RemovedDirective` uses.
-    ///
-    /// The brace is looked for **without skipping separators**: only a `{` in the same
-    /// statement is this fault. A `{` on the next line is a top-level brace, and the
-    /// ordinary top-level recovery words it.
+    /// A bodyless declaration — and an empty block — is a lane of parallelism 1, which is
+    /// what a queue has always meant. The block is looked for **without skipping
+    /// separators**: only a `{` in the same statement is this lane's body, so a `{` on the
+    /// next line stays a top-level brace and the ordinary top-level recovery words it.
     fn parse_queue_def(&mut self, line: usize) -> Result<Queue, ConfigError> {
         let DefName { name, namespace } = expect_def_name(&mut self.cur, line)?;
-        if let Some(Token {
-            kind: TokKind::LBrace,
-            line: brace,
-        }) = self.cur.peek().cloned()
-        {
-            self.consume_block(brace)?;
-            return Err(ConfigError::QueueWithBlock { name, line: brace });
-        }
+        let parallelism = match self.cur.peek().cloned() {
+            Some(Token {
+                kind: TokKind::LBrace,
+                line: brace,
+            }) => {
+                self.cur.bump();
+                self.parse_queue_def_props(&name, brace)?
+            }
+            _ => 1,
+        };
         // `file` is stamped with the including file's path at splice, like a `Sandbox`'s.
         Ok(Queue {
             name,
             namespace,
+            parallelism,
             line,
             file: PathBuf::new(),
             // Stamped with the merged order in `stamp_definition` at splice.
             order: 0,
         })
+    }
+
+    /// Parse a top-level `queue NAME { … }` declaration bag, given the line of its
+    /// already-consumed opening brace, and return the lane's parallelism.
+    ///
+    /// The [`Self::parse_queue_props`] shape with one typed prop: a
+    /// [`Self::require_separator`] loop, `RBrace` returns, EOF is an
+    /// [`ConfigError::UnclosedBlock`], and an undeclared key takes the lenient
+    /// record-then-reject path ([`Self::skip_unknown`]) so it surfaces as an
+    /// [`ConfigError::UnknownProperty`] with a did-you-mean hint at validate time.
+    ///
+    /// **Shape here, range at validate**, mirroring `instances`: the value is read
+    /// bare-or-quoted through [`read_opt_value`] and parsed as a `usize`, so an absent or
+    /// non-numeric operand is an [`ConfigError::InvalidQueueParallelism`] carrying the raw
+    /// text and the key's own line, while `1..=MAX_QUEUE_PARALLELISM` is
+    /// [`crate::validate`]'s job — where the fault can cite the declaration the operator
+    /// edits rather than the prop.
+    ///
+    /// DECIDE G76 (typed-prop half): a repeated `parallelism` is **last-wins**, exactly as
+    /// a repeated `priority` on the reference bag is.
+    fn parse_queue_def_props(&mut self, name: &str, open: usize) -> Result<usize, ConfigError> {
+        let mut parallelism = 1;
+        let mut first = true;
+        loop {
+            self.require_separator(&mut first)?;
+            let Some(tok) = self.cur.peek().cloned() else {
+                return Err(ConfigError::UnclosedBlock { line: open });
+            };
+            match &tok.kind {
+                TokKind::RBrace => {
+                    self.cur.bump();
+                    return Ok(parallelism);
+                }
+                TokKind::Word(w) if w == "parallelism" => {
+                    self.cur.bump();
+                    let raw = read_opt_value(&mut self.cur);
+                    match raw.as_deref().and_then(|v| v.parse::<usize>().ok()) {
+                        Some(n) => parallelism = n,
+                        None => {
+                            return Err(ConfigError::InvalidQueueParallelism {
+                                name: name.to_string(),
+                                value: raw.unwrap_or_default(),
+                                line: tok.line,
+                            })
+                        }
+                    }
+                }
+                TokKind::Word(w) => {
+                    let key = w.clone();
+                    self.cur.bump();
+                    self.skip_unknown(key, tok.line, "queue", QUEUE_DEF_KEYS);
+                }
+                _ => return Err(ConfigError::UnexpectedBrace { line: tok.line }),
+            }
+        }
     }
 
     /// Parse a `trigger <kind> { <generic settings> }` into a vendor-blind
@@ -5663,12 +5724,13 @@ mod tests {
         assert_eq!(cfg.services[0].sandbox.as_deref(), Some("repo-only"));
     }
 
-    // --- the bodyless `queue` declaration + service-level reference ------------
+    // --- the `queue` declaration + service-level reference ---------------------
 
     #[test]
     fn parses_a_bodyless_queue_declaration_with_its_namespace() {
-        // `queue NAME` is the one definition kind with NO block: a name and nothing
-        // else, split into its namespace like every other definition (ADR-0072 §1).
+        // `queue NAME` is the one definition kind whose block is OPTIONAL: a bare name is
+        // a whole declaration, split into its namespace like every other one (ADR-0072
+        // §1). The block it may carry is the width, tested below.
         let cfg = load(
             r#"
             queue heavy
@@ -5691,30 +5753,135 @@ mod tests {
     }
 
     #[test]
-    fn a_queue_with_a_block_is_rejected_at_the_brace() {
-        // A queue has no properties, so a block whose body could only ever be empty is
-        // noise: a hard fault naming the queue and the `{` line, not a generic brace
-        // complaint. The block is consumed first, so the following definition still
-        // parses (the recovery resyncs after it, not inside it).
-        let err = load(
-            "queue heavy { capacity 4 }
-service s {
-  trigger interval { }
-  run { run_cmd \"true\" }
-}
-",
-        )
-        .unwrap_err();
-        match err {
-            ConfigError::QueueWithBlock { name, line } => {
-                assert_eq!(name, "heavy");
-                assert_eq!(line, 1);
+    fn a_queue_declaration_carries_an_optional_parallelism() {
+        // The declaration's body is optional and its one key is the lane's width. All
+        // three spellings in one config, so the bodyless default cannot drift from the
+        // empty-block one: a bare lane, an empty block, and a declared width — the last
+        // on a namespaced, non-ASCII name written across lines, since the bag is a block
+        // like any other.
+        let cfg = load(
+            r#"
+            queue light
+            queue quiet { }
+            queue ops::gpu-媒体 {
+              parallelism 3
             }
-            other => panic!("expected QueueWithBlock, got {other:?}"),
+            queue glued{ parallelism "2" }
+            service s {
+              queue ops::gpu-媒体
+              trigger interval { }
+              run { run_cmd "true" }
+            }
+            "#,
+        )
+        .unwrap();
+        let lanes: Vec<(&str, usize)> = cfg
+            .queues
+            .iter()
+            .map(|q| (q.name.as_str(), q.parallelism))
+            .collect();
+        assert_eq!(
+            lanes,
+            vec![
+                ("light", 1),
+                ("quiet", 1),
+                ("ops::gpu-媒体", 3),
+                ("glued", 2),
+            ]
+        );
+        // The declaration's own line is still the header's, not the bag's — that is what
+        // the range fault cites.
+        assert_eq!(cfg.queues[2].line, 4);
+    }
+
+    #[test]
+    fn a_repeated_parallelism_is_last_wins() {
+        // DECIDE G76's typed-prop half, exactly as a repeated `priority` behaves: each
+        // occurrence re-assigns, and no duplicate is rejected.
+        let cfg = load(
+            r#"
+            queue heavy { parallelism 2; parallelism 5 }
+            service s {
+              queue heavy
+              trigger interval { }
+              run { run_cmd "true" }
+            }
+            "#,
+        )
+        .unwrap();
+        assert_eq!(cfg.queues[0].parallelism, 5);
+    }
+
+    #[test]
+    fn a_bad_queue_parallelism_shape_faults_at_the_parallelism_key() {
+        // Shape at parse, mirroring `instances`: a negative number, a word, an
+        // un-substituted `@CONST` and a bare `parallelism` with no value at all are each
+        // the same fault, carrying the raw text and the KEY's own line — which the
+        // fixture writes two lines below the declaration header, so the assertion cannot
+        // pass by accident. The range (`0`, `33`) is `validate`'s half.
+        for (value, expected) in [("-1", "-1"), ("abc", "abc"), ("@N", "@N"), ("", "")] {
+            let err = load(&format!(
+                "service s {{
+  trigger interval {{ }}
+  run {{ run_cmd \"true\" }}
+}}
+queue 媒体-lane {{
+  parallelism {value}
+}}
+"
+            ))
+            .unwrap_err();
+            match err {
+                ConfigError::InvalidQueueParallelism {
+                    name,
+                    value: got,
+                    line,
+                } => {
+                    assert_eq!((name.as_str(), got.as_str()), ("媒体-lane", expected));
+                    assert_eq!(
+                        line, 6,
+                        "`parallelism {value}` faults at its own key's line"
+                    );
+                }
+                other => panic!("expected InvalidQueueParallelism for `{value}`, got {other:?}"),
+            }
         }
-        // The block really is consumed before the fault is raised, so the recovery
-        // resyncs *after* it: the service that follows still parses, and the fault is
-        // the only one collected.
+    }
+
+    #[test]
+    fn a_queue_declaration_bag_rejects_an_unknown_key() {
+        // The declaration bag takes the same lenient record-then-reject path the
+        // reference bag does, against its OWN key list: `capacity` — the spelling this
+        // block used to be a hard `takes no block` fault for — is now an ordinary
+        // unknown property with the `queue` context, and `paralelism` earns the
+        // did-you-mean the one-edit bound buys.
+        for (key, hint) in [("paralelism", Some("parallelism")), ("capacity", None)] {
+            let err = load(&format!(
+                "queue heavy {{ {key} 4 }}
+service s {{
+  trigger interval {{ }}
+  run {{ run_cmd \"true\" }}
+}}
+"
+            ))
+            .unwrap_err();
+            match err {
+                ConfigError::UnknownProperty {
+                    key: got,
+                    line,
+                    context,
+                    suggestion,
+                    ..
+                } => {
+                    assert_eq!((got.as_str(), context.as_str()), (key, "queue"));
+                    assert_eq!(line, 1);
+                    assert_eq!(suggestion.as_deref(), hint, "`{key}`");
+                }
+                other => panic!("expected UnknownProperty for `{key}`, got {other:?}"),
+            }
+        }
+        // And the fault is the only one collected: the bag is a block like any other, so
+        // the service that follows still parses.
         let outcome = ConfigLoader::builder()
             .loader(MemoryLoader::new().with(
                 "afkd.conf",
@@ -5725,21 +5892,29 @@ service s {
         assert_eq!(
             outcome.errors.len(),
             1,
-            "the resync landed inside the block: {:?}",
+            "the bag's recovery landed somewhere else: {:?}",
             outcome.errors
         );
-        assert!(matches!(
-            outcome.errors[0].error,
-            ConfigError::QueueWithBlock { .. }
-        ));
+    }
 
-        // The wording the card renders, pinned (ADR-0074 prose convention).
-        let err = ConfigError::QueueWithBlock {
-            name: "heavy".into(),
-            line: 1,
-        };
-        assert_eq!(err.card_message(), "`queue heavy` takes no block");
-        assert_eq!(err.fix_note(), "Delete the block");
+    #[test]
+    fn a_queue_declaration_block_on_the_next_line_is_still_a_top_level_brace() {
+        // The brace is looked for WITHOUT skipping separators, the reference bag's rule
+        // verbatim: a `{` on the next line is a top-level brace, not this lane's body.
+        let err = load(
+            "queue heavy
+{ parallelism 2 }
+service s {
+  trigger interval { }
+  run { run_cmd \"true\" }
+}
+",
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, ConfigError::UnexpectedBrace { line: 2 }),
+            "got {err:?}"
+        );
     }
 
     #[test]

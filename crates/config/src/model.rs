@@ -722,8 +722,9 @@ pub struct Service {
     pub sandbox: Option<String>,
     /// The cross-service mutual-exclusion lane declared by `queue NAME { priority … }`,
     /// or `None` when the service names none. A `Some(_)` serializes the service's
-    /// **fires** — every fire of `run` — against every other service on the same lane:
-    /// parallelism is 1, and a fire that comes due while the lane is held waits for it.
+    /// **fires** — every fire of `run` — against every other service on the same lane: at
+    /// most the lane's declared parallelism (1 unless the declaration says otherwise) hold
+    /// it at once, and a fire that comes due on a full lane waits for it.
     /// `init`/`cleanup` are not on the lane, so a service on a busy lane still arms at
     /// once and a restart never waits for it. The name resolves against a top-level
     /// `queue NAME`; an unknown name is a load-time
@@ -899,17 +900,18 @@ pub struct Sandbox {
 }
 
 /// A named cross-service **mutual-exclusion lane** — the fifth top-level definition
-/// kind, and the only **bodyless** one.
+/// kind, and the only one whose body is **optional**.
 ///
-/// A queue is a name and nothing else: its parallelism is always 1, so every fire of a
-/// joined service's `run` holds the lane for its whole extent and no two services on one
-/// queue ever overlap in the work they do. A fire that comes due while the lane is held
-/// waits for the lane, and the lane is granted by [`QueuePriority`] then arrival order;
-/// `init`/`cleanup` never take it. There is no property to carry — a `queue NAME { }`
-/// whose body is always empty would be noise, and a per-lane default level would only say
-/// "everyone here is important" — so the declaration is written `queue NAME` on its own
-/// line and a block is a [`ConfigError::QueueWithBlock`](crate::ConfigError). The level
-/// belongs to the **reference** ([`QueueRef`]), which is where it means something.
+/// A queue is a name and a width: at most [`parallelism`](Self::parallelism) fires hold
+/// the lane at once — 1 unless the declaration says otherwise — so every fire of a joined
+/// service's `run` holds the lane for its whole extent and the lane's members overlap only
+/// as far as the number allows. A fire that comes due on a full lane waits for it, and the
+/// lane is granted by [`QueuePriority`] then arrival order; `init`/`cleanup` never take it.
+/// The declaration is written `queue NAME` on its own line, or `queue NAME { parallelism N }`
+/// when the shared thing takes more than one job at a time. The *level* belongs to the
+/// **reference** ([`QueueRef`]) rather than here — a per-lane default would only say
+/// "everyone here is important" — while the *width* is a property of the shared thing
+/// itself, so it belongs to the declaration.
 ///
 /// The declaration exists so an undefined reference is a load-time fault: a bare
 /// `queue "heavey"` with no declaration would silently buy that service a private lane
@@ -927,6 +929,16 @@ pub struct Queue {
     // Kept, not a span: a pure function of the kept `name` — identity, like it (ADR-0072 §1).
     #[strip_spans(keep)]
     pub namespace: String,
+    /// How many fires may hold this lane at once (`queue NAME { parallelism N }`), `1`
+    /// when the declaration is bodyless or names no width. Range-checked at validate
+    /// against [`crate::MAX_QUEUE_PARALLELISM`]; the engine's slot clamps it to at least
+    /// 1 as well, so no front-end can wedge a lane shut.
+    ///
+    /// **Kept, not a span**, deliberately: `behaves_the_same` judges a reload span-blind,
+    /// so stripping the width would make "widen the lane and reload" a silent no-op
+    /// swallowed by the reload's fast path.
+    #[strip_spans(keep)]
+    pub parallelism: usize,
     /// Source line of the declaration (for diagnostics).
     #[strip_spans(span)]
     pub line: usize,
@@ -944,8 +956,9 @@ pub struct Queue {
 
 /// How badly a service wants a lane it shares (`queue NAME { priority … }`).
 ///
-/// Three levels and no more: the lane is one slot deep and holds at most **one** waiter
-/// per service, so a fourth level first pays for itself when four different services on
+/// Three levels and no more: the lane holds at most **one** waiter per service (a service
+/// is one thread with one coalescing pending slot, whatever the lane's parallelism), so a
+/// fourth level first pays for itself when four different services on
 /// one lane must be strictly ordered against each other — which is a scheduling problem
 /// one exclusion lane is not the tool for (split the lane instead). Words rather than
 /// numbers, because a rank's direction has to be memorised while this DSL's numeric

@@ -506,12 +506,23 @@ fn collect_wiring_errors(config: &Config, path: &Path) -> (Vec<Finding>, Vec<Con
             }
             Err(e) => errors.push(e),
         }
-        // The lane serializes every fire on it, so the pool's copies can never fire
-        // concurrently — they claim units and then queue behind each other. Raised
+        // A lane of **one** serializes every fire on it, so the pool's copies can never
+        // fire concurrently — they claim units and then queue behind each other. Raised
         // outside the trigger match: it is a property of the service and its lane alone,
         // so a service whose trigger failed to build still earns it.
+        //
+        // Only for a lane of one: at `parallelism 3` the extra copies are exactly what the
+        // operator bought, and warning would be a lie. An unresolvable lane cannot happen
+        // on a validated config — `validate` rejects an undeclared reference — so the
+        // defensive `is_none_or` reading is today's behaviour, i.e. warn.
         if service.pool == Some(PoolSpec::Auto) {
-            if let Some(queue) = &service.queue {
+            if let Some(queue) = service.queue.as_ref().filter(|lane| {
+                config
+                    .queues
+                    .iter()
+                    .find(|q| q.name == lane.name)
+                    .is_none_or(|q| q.parallelism == 1)
+            }) {
                 warnings.push(
                     ConfigWarning::AutoInstancesOnQueue {
                         service: service.name.clone(),
@@ -923,6 +934,12 @@ pub(crate) fn build_first(
         reporter,
         format,
     )?;
+    // Write each declared lane's width, at the **apply** point rather than inside
+    // `build_services`: a build may be for a reload that is later refused, and moving a
+    // live lane for one would be a half-applied config. The registry above is minted in
+    // this very function, so the hermetic `validate`/`doctor` build sharing this path
+    // writes a throwaway.
+    queues.apply_parallelism(&config.queues);
     Ok(FirstBuild::Ready {
         process_groups,
         active_runs,
@@ -3131,9 +3148,9 @@ mod tests {
         code
     }
 
-    /// The name a flush-left `agent|workflow|sandbox|service NAME {` — or bodyless
-    /// `queue NAME` — line defines, if the line is one. Flush-left is exactly what
-    /// separates the `sandbox repo-only { … }` **definition** from the indented
+    /// The name a flush-left `agent|workflow|sandbox|service NAME {` — or
+    /// `queue NAME [{ … }]` — line defines, if the line is one. Flush-left is exactly
+    /// what separates the `sandbox repo-only { … }` **definition** from the indented
     /// whole-service `sandbox repo-only` **property**, and the same for `queue`.
     fn definition(code: &str) -> Option<&str> {
         if code.starts_with(char::is_whitespace) {
@@ -3141,11 +3158,19 @@ mod tests {
         }
         let mut tokens = code.split_whitespace();
         let kind = tokens.next()?;
-        // The one **bodyless** definition kind: `queue NAME` on its own line, with no block
-        // to look for. The brace-requiring path below would return `None` for it.
+        // The one definition kind whose block is **optional**: `queue NAME` on its own
+        // line, or `queue NAME { parallelism N }`. The brace-requiring path below would
+        // return `None` for the bodyless spelling.
         if kind == "queue" {
             let name = tokens.next()?;
-            return (tokens.next().is_none() && !name.contains('{')).then_some(name);
+            let (name, glued) = match name.split_once('{') {
+                Some((name, _)) => (name, true),
+                None => (name, false),
+            };
+            if name.is_empty() {
+                return None;
+            }
+            return (glued || matches!(tokens.next(), None | Some("{"))).then_some(name);
         }
         if !matches!(kind, "agent" | "workflow" | "sandbox" | "service") {
             return None;
@@ -4856,6 +4881,39 @@ service ingest {
             LogFormat::Console,
         )
         .expect("a warned pool still builds");
+    }
+
+    #[test]
+    fn an_auto_pool_warns_on_a_narrow_lane_but_not_a_wide_one() {
+        // The warning's whole claim is "the lane serializes the copies", and at
+        // `parallelism 2` that is false — two copies firing at once is what the operator
+        // bought. One config, two claim-bearing pools, one on each kind of lane: exactly
+        // one warning, and it names the narrow one.
+        let pool = |name: &str, lane: &str| {
+            format!(
+                "service {name} {{\n  instances auto\n  queue {lane}\n  \
+                 trigger trello {{\n    board \"https://trello.com/b/abc/board\"\n    \
+                 api_key \"k\"\n    token \"t\"\n    pick_from \"Up for Grabs\"\n  }}\n  \
+                 run {{ run_cmd \"true\" }}\n}}\n"
+            )
+        };
+        let src = format!(
+            "queue narrow\nqueue wide {{ parallelism 2 }}\n{}{}",
+            pool("媒体::patient", "narrow"),
+            pool("媒体::eager", "wide"),
+        );
+        let warnings: Vec<ConfigWarning> = pool_warnings(&src)
+            .into_iter()
+            .filter(|w| matches!(w, ConfigWarning::AutoInstancesOnQueue { .. }))
+            .collect();
+        assert_eq!(warnings.len(), 1, "one lane of one: {warnings:?}");
+        match &warnings[0] {
+            ConfigWarning::AutoInstancesOnQueue { service, queue, .. } => {
+                assert_eq!(service, "媒体::patient");
+                assert_eq!(queue, "narrow");
+            }
+            other => panic!("expected AutoInstancesOnQueue, got {other:?}"),
+        }
     }
 
     #[test]
@@ -7833,6 +7891,70 @@ from . import helper
                 "`{name}` was given a lane of its own instead of the shared one"
             );
         }
+    }
+
+    /// [`SHARED_LANE_CONFIG`] with the lane declared three fires wide — the same three
+    /// services, the same levels, so the only difference is the declaration's bag.
+    const WIDE_LANE_CONFIG: &str = r#"
+        queue ops::heavy { parallelism 3 }
+        service ops::a {
+          work_dir "/repo"
+          queue heavy { priority high }
+          trigger interval { every "1s" }
+          run { run_cmd "true" }
+        }
+        service b {
+          work_dir "/repo"
+          queue ops::heavy { priority low }
+          trigger interval { every "1s" }
+          run { run_cmd "true" }
+        }
+        service plain {
+          work_dir "/repo"
+          queue ops::heavy
+          trigger interval { every "1s" }
+          run { run_cmd "true" }
+        }
+    "#;
+
+    #[test]
+    fn build_services_does_not_move_a_live_lane_but_build_first_applies_it() {
+        // Where the declared width is applied, pinned as a seam rather than as a value.
+        // `build_reload` builds against the **retained** registry, so applying inside the
+        // build would move a live lane for a reload that is later refused or that fails
+        // to load — which is exactly the "a failed or refused reload leaves the lane
+        // alone" half of the contract, proved structurally: the only two appliers are
+        // `build_first` and the reload's applied arm.
+        let path = temp_config("wide-lane", WIDE_LANE_CONFIG);
+        let config = load(&path).expect("loads");
+
+        let retained = QueueRegistry::new();
+        build_services(
+            &config,
+            &ChildProcessGroups::new(),
+            &ActiveRuns::new(),
+            &retained,
+            None,
+            None,
+            LogFormat::Console,
+        )
+        .expect("builds");
+        assert_eq!(
+            retained.slot("ops::heavy").parallelism(),
+            1,
+            "a build moved a live lane"
+        );
+
+        let queues =
+            match build_first(&config, None, None, LogFormat::Console).expect("first build") {
+                FirstBuild::Ready { queues, .. } => queues,
+                FirstBuild::Refused(why) => panic!("unexpected refusal: {why}"),
+            };
+        assert_eq!(
+            queues.slot("ops::heavy").parallelism(),
+            3,
+            "boot never applied the declared width"
+        );
     }
 
     #[test]

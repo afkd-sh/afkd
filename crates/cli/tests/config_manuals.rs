@@ -255,6 +255,9 @@ const KEY_INVENTORY: &[(&str, &[&str])] = &[
     // `crates/config/src/grammar.rs` `QUEUE_KEYS` — the service `queue NAME { … }`
     // reference bag.
     ("grammar.rs: QUEUE_KEYS", &["priority"]),
+    // `crates/config/src/grammar.rs` `QUEUE_DEF_KEYS` — the top-level `queue NAME { … }`
+    // declaration bag.
+    ("grammar.rs: QUEUE_DEF_KEYS", &["parallelism"]),
     // `crates/config/src/grammar.rs` `SERVICE_KEYS`.
     (
         "grammar.rs: SERVICE_KEYS",
@@ -1282,9 +1285,9 @@ fn config_code_lines(source: &str) -> Vec<(usize, &str)> {
     code
 }
 
-/// The name a flush-left `agent|workflow|sandbox|service NAME {` — or bodyless
-/// `queue NAME` — line defines, if the line is one. Flush-left is exactly what separates
-/// the `sandbox repo-only { … }` **definition** from the indented whole-service
+/// The name a flush-left `agent|workflow|sandbox|service NAME {` — or
+/// `queue NAME [{ … }]` — line defines, if the line is one. Flush-left is exactly what
+/// separates the `sandbox repo-only { … }` **definition** from the indented whole-service
 /// `sandbox repo-only` **property**, and the same for `queue`.
 fn definition(code: &str) -> Option<&str> {
     if code.starts_with(char::is_whitespace) {
@@ -1292,11 +1295,19 @@ fn definition(code: &str) -> Option<&str> {
     }
     let mut tokens = code.split_whitespace();
     let kind = tokens.next()?;
-    // The one **bodyless** definition kind: `queue NAME` on its own line, with no block
-    // to look for. The brace-requiring path below would return `None` for it.
+    // The one definition kind whose block is **optional**: `queue NAME` on its own line,
+    // or `queue NAME { parallelism N }`. The brace-requiring path below would return
+    // `None` for the bodyless spelling.
     if kind == "queue" {
         let name = tokens.next()?;
-        return (tokens.next().is_none() && !name.contains('{')).then_some(name);
+        let (name, glued) = match name.split_once('{') {
+            Some((name, _)) => (name, true),
+            None => (name, false),
+        };
+        if name.is_empty() {
+            return None;
+        }
+        return (glued || matches!(tokens.next(), None | Some("{"))).then_some(name);
     }
     if !matches!(kind, "agent" | "workflow" | "sandbox" | "service") {
         return None;

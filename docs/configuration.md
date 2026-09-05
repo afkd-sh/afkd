@@ -58,7 +58,7 @@ A config file is a flat list of definitions plus a couple of top-level directive
 | `agent NAME { … }`  | a named, pre-tuned worker that workflows invoke by name       |
 | `workflow NAME { … }`| a reusable, named sequence of steps                          |
 | `sandbox NAME { … }`| a named confinement policy referenced by `in_sandbox`         |
-| `queue NAME`        | a named lane; services on it never run their jobs at the same time |
+| `queue NAME`        | a named lane; services on it take turns, one job at a time (or `{ parallelism N }`) |
 | `include "file"`    | pull in another config file, or a `conf.d/*.conf` folder of them (path relative to the includer) |
 | `runs_dir <path>`   | the central root every service's run tree lives under          |
 | `const NAME value…` | name a value once and reference it everywhere with `@NAME`     |
@@ -447,9 +447,9 @@ A service is the unit of supervision. Recognized keys (any other is rejected):
 | `autostart`    | `yes`/`no` (bool)              | run at boot; defaults to `true`. `false` seeds the service `Stopped` — it exists but does not fire until manually started (`s`). Boot-only: a service added by a **hot reload** is parked regardless, and is started with `s` |
 | `persist_runs` | `yes`/`no` (bool)              | keep each run's `runs/<service>/<stamp>/` dir; defaults to `true`. `false` mints the run's scratch under the OS temp dir instead — `$TMPDIR/afkd/runs/<service>/<stamp>/`, so it rides tmpfs and `runs/<service>/` is never created — deleting it at run end on **success**, and **moving a faulted one** onto `runs/<service>/` (or `runs_dir`) so a failure stays debuggable. For a high-frequency probe whose successful runs hold nothing worth reading. It covers every body the runner executes, `init` and `cleanup` as well as a fire, and once the last run dir under a temp `<service>/` root is reaped that root is removed too |
 | `stop_on_error`| `yes`/`no` (bool)              | stop the service on its **first** faulted `run` fire; defaults to `false` (today's service: the fault is reported and the next fire comes anyway). The faulting fire finishes, `cleanup` runs, and the service parks in the same `Stopped` an `afkd_stop self` gives — re-armable with `s`. Covers the `run` body only: an `init` fault still crashes the service outright and a `cleanup` fault is still logged and ignored |
-| `instances`    | `N` (1–10) or `auto`           | materialize N independent copies `name, name+1 … name+(N-1)` — the first keeps the authored name, unsuffixed; each copy's `env` gets `AFKD_INSTANCE` (matching its own suffix, `0` on the unsuffixed one) and `AFKD_INSTANCE_COUNT`; defaults to `1` (no suffix, no vars). `auto` instead grows an **elastic pool**: the authored service is the always-warm base, afkd mints the next suffixed copy the moment no copy is idle, and stops-then-drops a spare that has been idle **10 minutes** while another copy is idle, up to the same ceiling of 10 including the base. Stopping the base parks the pool: it mints nothing more, and every copy retires on its own 10-minute clock — the last one included — so stopping the service stops the work. `auto` takes no number, and injects `AFKD_INSTANCE` only (a `hash % COUNT` shard cannot be sound over a pool that resizes). It only adds *capacity* behind a claim-bearing trigger (the forge/board pollers) — on a timer or an event trigger each copy runs its own schedule, which is a load **warning**, as is `auto` beside a `queue` (the lane serializes the copies). A copy's name is an ordinary identifier, so it is a legal git branch and path segment — and a service with `N ≥ 2`, or `auto`, **reserves** every `name+<digits>` beside it, so a hand-written one is a hard error |
+| `instances`    | `N` (1–10) or `auto`           | materialize N independent copies `name, name+1 … name+(N-1)` — the first keeps the authored name, unsuffixed; each copy's `env` gets `AFKD_INSTANCE` (matching its own suffix, `0` on the unsuffixed one) and `AFKD_INSTANCE_COUNT`; defaults to `1` (no suffix, no vars). `auto` instead grows an **elastic pool**: the authored service is the always-warm base, afkd mints the next suffixed copy the moment no copy is idle, and stops-then-drops a spare that has been idle **10 minutes** while another copy is idle, up to the same ceiling of 10 including the base. Stopping the base parks the pool: it mints nothing more, and every copy retires on its own 10-minute clock — the last one included — so stopping the service stops the work. `auto` takes no number, and injects `AFKD_INSTANCE` only (a `hash % COUNT` shard cannot be sound over a pool that resizes). It only adds *capacity* behind a claim-bearing trigger (the forge/board pollers) — on a timer or an event trigger each copy runs its own schedule, which is a load **warning**, as is `auto` beside a `queue` of parallelism 1 (the lane serializes the copies). A copy's name is an ordinary identifier, so it is a legal git branch and path segment — and a service with `N ≥ 2`, or `auto`, **reserves** every `name+<digits>` beside it, so a hand-written one is a hard error |
 | `sandbox`      | `NAME`                         | optional; confine the *whole* service under a top-level [`sandbox`](#sandboxes) policy — strict sugar over wrapping every lifecycle body in `in_sandbox NAME`. Absent ⇒ unconfined |
-| `queue`        | `NAME { priority … }?`         | optional; put the service's `run` fires on a top-level [`queue`](#queues) lane, so no fire of it ever overlaps a fire of another service on that lane. The optional same-line bag names the level this service waits at — `high`, `normal` or `low`, defaulting to `normal` — which decides who a freed lane goes to next. `init`/`cleanup` are not on the lane. Absent ⇒ no lane |
+| `queue`        | `NAME { priority … }?`         | optional; put the service's `run` fires on a top-level [`queue`](#queues) lane, so no more fires run at once across that lane's members than the lane's declared `parallelism` (1 by default). The optional same-line bag names the level this service waits at — `high`, `normal` or `low`, defaulting to `normal` — which decides who a freed lane goes to next. `init`/`cleanup` are not on the lane. Absent ⇒ no lane |
 | `icon`         | `"<string>"`                   | optional service icon in `afkd top`, rendered `<icon> <name>`; interpolable; any string ≤ 8 display cells, no control chars. Absent ⇒ 🔹. Measured with `unicode-width`. An **ambiguous-width** glyph may still render one cell off from the reserved column on a terminal that resolves it the other way. A **VS16** glyph (e.g. `⚙️`) is pinned to the measured width in every frame, so the row keeps its columns on any terminal that agrees with the crate. The residual caveat is the one `crates/tui/src/layout.rs` already records for afkd's own ▪️/🕸️ — a terminal that *ignores* VS16 paints one cell where afkd reserved two, and afkd never repaints the second — redrawing the row does not cover it — so ink from an earlier view can linger there. The row's own columns still hold. The default 🔹 is VS16-free |
 | `description`  | `"<string>"`                   | optional one-sentence description of what the service is *for*, shown as the full-width `About` band at the top of its info page in `afkd top` (`i` from the list); interpolable; 1–200 characters, no control chars. Absent ⇒ no band, and no row spent on it. Quote it: the value is one token, so an unquoted multi-word description strands its tail as unknown service properties. Cosmetic like `icon` — editing one and reloading repaints the card with no restart asked for |
 
@@ -1754,7 +1754,7 @@ service fix_flaky {
 ## Queues
 
 A **queue** is a named mutual-exclusion lane spanning services — the way to say "these
-two must never run at once". Declare it at the top level, join it with the service key:
+two share one expensive thing". Declare it at the top level, join it with the service key:
 
 ```conf
 queue heavy
@@ -1774,10 +1774,22 @@ service reindexer {
 }
 ```
 
-The declaration is **bodyless**: a queue is a name and nothing else, so a
-`queue heavy { … }` at top level is a load error. Its parallelism is always **1**, and
-it covers **every fire of `run`**. A fire that comes due while the lane is held
-**waits** and runs when the holder finishes; nothing is ever dropped.
+The declaration is **bodyless by default**, and that default is a lane of one: at most
+one fire holds it at a time, and it covers **every fire of `run`**. A fire that comes due
+on a full lane **waits** and runs when a holder finishes; nothing is ever dropped.
+
+```conf
+queue heavy { parallelism 2 }
+queue light
+```
+
+Two fires now hold the heavy lane at a time and the third waits. The number is a whole
+number from 1 to 32; `queue heavy` and an empty `queue heavy { }` both mean
+`parallelism 1`, so
+every config written before this existed behaves exactly as it did. Changing it and
+reloading moves the live lane: **widening** lets a waiting fire straight in, and
+**narrowing** never cuts a running one — the in-flight fires run to their own end and the
+lane simply admits nobody new until it has drained to the new width.
 
 The lane covers the *jobs*, not the brackets around them: a service's `init` and
 `cleanup` never take it, so a service on a busy lane arms as fast as an unqueued one and
@@ -1845,7 +1857,8 @@ the three words (a `medium`, a number, a missing value) is a load error naming t
 
 The priority belongs to the **reference**, not to the declaration: a lane whose every
 member has one level says nothing, and a service on no lane has no priority to have.
-That is why the top-level `queue heavy` stays bodyless.
+The lane's `parallelism` goes the other way — it is a property of the shared thing
+itself, so it belongs to the declaration and no member can talk it up.
 
 When the lane frees it goes to the waiting fire with the **highest** level, ties broken
 by **arrival order**:
