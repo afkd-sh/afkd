@@ -639,7 +639,7 @@ mod tests {
     /// longer move with the state, so neither do the rungs. Named so the equality is visible
     /// in [`bands`] rather than buried in eight repeated literals; asserted directly by
     /// `every_badge_shares_one_service_band`.
-    const SERVICE_BAND: [usize; 3] = [77, 95, 149];
+    const SERVICE_BAND: [usize; 3] = [77, 105, 168];
 
     /// Every arm that reaches a categorised footer, with its measured **band edges**: the
     /// widths at which the 3-, 2- and 1-row rung first fits. One table, so a label change
@@ -662,7 +662,7 @@ mod tests {
                 poisoned_footer(),
                 SERVICE_BAND,
             ),
-            ("group header".to_string(), group_footer(), [73, 89, 146]),
+            ("group header".to_string(), group_footer(), [73, 99, 165]),
             (
                 "no selection".to_string(),
                 no_selection_footer(),
@@ -678,7 +678,7 @@ mod tests {
             (Badge::Crashed, SERVICE_BAND),
             // The one residual jump: `x force-stop` is 12 columns against `x stop`'s 6, so a
             // wedged card's actions column widens by 3 and every rung with it.
-            (Badge::Stopping, [80, 100, 155]),
+            (Badge::Stopping, [80, 110, 174]),
             (Badge::Starting, SERVICE_BAND),
         ] {
             arms.push((
@@ -918,29 +918,29 @@ mod tests {
             grid_text(&list_footer(|_| {}), 80),
             [
                 "s start    r restart    o output      g/G first/last  / find    Ctrl+R reload",
-                "x stop                  i info        v grouped                 ? help",
-                "t trigger               Enter peek    b busy ○                  q quit",
+                "x stop     + widen      i info        v grouped                 ? help",
+                "t trigger  - narrow     Enter peek    b busy ○                  q quit",
             ]
         );
         // A middling terminal takes the two-row rung: the same categories, still read *down*
         // then right, now spilling into a sibling column apiece.
         assert_eq!(
-            grid_text(&list_footer(|_| {}), 100),
+            grid_text(&list_footer(|_| {}), 105),
             [
-                "s start  t trigger    o output  Enter peek    g/G first/last  b busy ○    Ctrl+R reload  q quit",
-                "x stop   r restart    i info                  v grouped       / find      ? help",
+                "s start  t trigger  + widen     o output  Enter peek    g/G first/last  b busy ○    Ctrl+R reload  q quit",
+                "x stop   r restart  - narrow    i info                  v grouped       / find      ? help",
             ]
         );
         // A wide one collapses the whole legend onto a single line: one row of chrome where
         // today's fixed shape spends four.
         assert_eq!(
-            grid_text(&list_footer(|_| {}), 150),
+            grid_text(&list_footer(|_| {}), 168),
             [
-                "s start  x stop  t trigger  r restart    o output  i info  Enter peek    g/G first/last  v grouped  b busy ○  / find    Ctrl+R reload  ? help  q quit",
+                "s start  x stop  t trigger  r restart  + widen  - narrow    o output  i info  Enter peek    g/G first/last  v grouped  b busy ○  / find    Ctrl+R reload  ? help  q quit",
             ]
         );
         // No row pays for a trailing spacer, on any rung.
-        for width in [80, 100, 150] {
+        for width in [80, 105, 168] {
             for row in grid_text(&list_footer(|_| {}), width) {
                 assert_eq!(row, row.trim_end(), "no trailing whitespace: {row:?}");
             }
@@ -950,12 +950,12 @@ mod tests {
     #[test]
     fn the_grid_is_byte_identical_within_a_band_and_steps_at_its_edges() {
         // Resizing moves nothing *within a band*: the gutters are constants, so the same grid
-        // renders at 77 and at 94. It steps at the band edge — 95 is a different, shorter and
+        // renders at 77 and at 104. It steps at the band edge — 105 is a different, shorter and
         // wider shape — and holds still again until the next one. One column narrower than the
         // narrowest band there is no grid at all; the caller sheds the dim cells, then hides
         // the hotkeys.
         let footer = list_footer(|_| {});
-        for band in [[77, 85, 94], [95, 100, 148], [149, 160, 240]] {
+        for band in [[77, 90, 104], [105, 130, 167], [168, 200, 240]] {
             let at_edge = grid_rows(&footer, band[0])
                 .unwrap_or_else(|| panic!("the service grid fits {}", band[0]));
             for width in band {
@@ -967,7 +967,7 @@ mod tests {
             }
         }
         // Each edge is a genuine step: strictly fewer hotkey rows, and a shape that differs.
-        for (below, at) in [(94, 95), (148, 149)] {
+        for (below, at) in [(104, 105), (167, 168)] {
             assert!(
                 rung(&footer, at) < rung(&footer, below),
                 "the grid steps down a rung at {at}"
@@ -1010,7 +1010,7 @@ mod tests {
         );
         for (name, edges) in &service {
             let want = if name == "service Stopping" {
-                [80, 100, 155]
+                [80, 110, 174]
             } else {
                 SERVICE_BAND
             };
@@ -1079,8 +1079,8 @@ mod tests {
             grid_text(&starting, 80),
             [
                 "s start    r restart    o output      g/G first/last  / find    Ctrl+R reload",
-                "x stop                  i info        v grouped                 ? help",
-                "t trigger               Enter peek    b busy ○                  q quit",
+                "x stop     + widen      i info        v grouped                 ? help",
+                "t trigger  - narrow     Enter peek    b busy ○                  q quit",
             ]
         );
         // Every one of those four cells is dim, and the row still opens flush at column 0.
@@ -1110,8 +1110,8 @@ mod tests {
             grid_text(&group_footer(), 80),
             [
                 "s start    r restart    Enter/h collapse  g/G first/last    Ctrl+R reload",
-                "x stop                  H/L fold all      b busy ○          ? help",
-                "t trigger               v flat            / find            q quit",
+                "x stop     + widen      H/L fold all      b busy ○          ? help",
+                "t trigger  - narrow     v flat            / find            q quit",
             ]
         );
         // The no-selection arm's legend is the shortest of the lot — it takes its three-row
@@ -1137,10 +1137,10 @@ mod tests {
 
     #[test]
     fn a_short_category_leaves_one_blank_cell_and_holds_the_rails() {
-        // Two categories are four cells against a three-row rung, so each spills its fourth
-        // (`r restart`, `/ find`) into a sibling column one cell tall — and rows 2–3 of those
-        // columns are blank, absorbed into the pad before the next category. Every other
-        // column's rail is exactly where row 1 put it.
+        // The view category is four cells against a three-row rung, so it spills its fourth
+        // (`/ find`) into a sibling column one cell tall — and rows 2–3 of that column are
+        // blank, absorbed into the pad before the next category. Every other column's rail is
+        // exactly where row 1 put it.
         let stopped = list_footer(|m| m.cards[0].badge = Badge::Stopped);
         let rows = grid_rows(&stopped, 80).expect("the stopped grid fits 80");
         let grid = &rows[..]; // the whole footer: a list arm carries no header row
@@ -1148,20 +1148,20 @@ mod tests {
             grid.iter().map(|r| render_text(r)).collect::<Vec<_>>(),
             [
                 "s start    r restart    o output      g/G first/last  / find    Ctrl+R reload",
-                "x stop                  i info        v grouped                 ? help",
-                "t trigger               Enter peek    b busy ○                  q quit",
+                "x stop     + widen      i info        v grouped                 ? help",
+                "t trigger  - narrow     Enter peek    b busy ○                  q quit",
             ]
         );
-        // Row 2's first spacer swallows the blank cell whole: the slack left in the actions
-        // column (9 − `x stop`'s 6), the 2-space spill gap, the empty 9-wide `r restart`
-        // column, and the 4-column category gutter after it.
-        let blank = match &grid[1][1] {
+        // The spacer after row 2's `v grouped` swallows the blank cell whole: the slack left
+        // in the view column (14 − `v grouped`'s 9), the 2-space spill gap, the empty 6-wide
+        // `/ find` column, and the 4-column category gutter after it.
+        let blank = match &grid[1][7] {
             Hint::Bare(pad) => pad.clone(),
             other => panic!("the blank cell is a spacer, got {other:?}"),
         };
         assert_eq!(
             blank,
-            " ".repeat((9 - 6) + COLUMN_GAP + 9 + CATEGORY_GUTTER)
+            " ".repeat((14 - 9) + COLUMN_GAP + 6 + CATEGORY_GUTTER)
         );
         // Every column keeps one rail across all three rows; the spilled one drops out of
         // rows 2–3 without moving anything to its right.
@@ -1171,10 +1171,10 @@ mod tests {
             .collect();
         assert_eq!(rails[1], rails[2], "rows 2 and 3 share their rails");
         let mut without_spills = rails[0].clone();
-        // Both spilled columns — `r restart` at index 1 and `/ find` at index 4 — drop out,
-        // removed back to front so the first removal cannot shift the second.
+        // The one spilled column — `/ find` at index 4 — drops out. (The actions category is
+        // six cells against the rung of three, so it fills two whole columns and spills
+        // nothing; only the four-cell view category does.)
         without_spills.remove(4);
-        without_spills.remove(1);
         assert_eq!(
             rails[1], without_spills,
             "the short rows keep the remaining rails: {rails:?}"
@@ -1182,7 +1182,7 @@ mod tests {
         // The rails hold on a shorter rung too: at the two-row width every column keeps one,
         // and the second row's rails are a subset of the first's — columns fill top-down, so
         // a short one can only leave the bottom cell blank.
-        let two_row = grid_rows(&stopped, 95).expect("the stopped grid takes two rows at 95");
+        let two_row = grid_rows(&stopped, 105).expect("the stopped grid takes two rows at 105");
         let rails: Vec<Vec<usize>> = two_row[..]
             .iter()
             .map(|r| cell_offsets(r).into_iter().map(|(_, at)| at).collect())
@@ -1213,8 +1213,8 @@ mod tests {
             .cloned()
             .collect();
         // On every rung of this arm's ladder — it rides the shared service band now that its
-        // dim `s`/`r` still hold their slots, so three rows at 77, two at 95, one at 149.
-        for (width, want_rung) in [(77, 3), (95, 2), (149, 1)] {
+        // dim `s`/`r` still hold their slots, so three rows at 77, two at 105, one at 168.
+        for (width, want_rung) in [(77, 3), (105, 2), (168, 1)] {
             let rows = grid_rows(&poisoned, width).expect("the poisoned grid fits this width");
             assert_eq!(
                 rung(&poisoned, width),

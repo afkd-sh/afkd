@@ -1679,6 +1679,15 @@ fn footer(
                 "restart",
                 !poisoned && !matches!(badge, Badge::Starting | Badge::Stopping),
             ));
+            // `+ widen` / `- narrow` move the selected service's **queue lane**, so they are
+            // gated on the selection naming one rather than on its badge: a lane-less service
+            // renders both dim (the keys exist; only this instant's selection withholds them),
+            // and a card on a lane keeps them live in every state — narrowing a lane a fire is
+            // holding is legitimate and never interrupts it. Last in the actions category, past
+            // the four per-service verbs: the lane is a level up from the service.
+            let on_a_lane = model.selected_card().is_some_and(|c| !c.queue.is_empty());
+            hints.extend(keys.hint_gated(act::LIST_QUEUE_WIDEN, "widen", on_a_lane));
+            hints.extend(keys.hint_gated(act::LIST_QUEUE_NARROW, "narrow", on_a_lane));
             // Category seams (`Hint::Break`): act on this service · inspect it · move around
             // the list · the daemon. `grid_rows` runs each down its own column, so the
             // grouping is spatial and a gated-off category is just a missing column.
@@ -1843,6 +1852,13 @@ fn group_control_hints(members: &[&CardModel], keys: Keys<'_>) -> Vec<Hint> {
                 .any(|c| !c.poisoned && !matches!(c.badge, Badge::Starting | Badge::Stopping)),
         ),
     );
+    // The lane keys are the one pair that does **not** fan out over the members: `+`/`-` act
+    // on `selected_card()`, and a group header is not a card, so they are always dim here.
+    // Emitted rather than dropped for the same reason every other cell on this arm is — the
+    // footer's shape must not track the selection — and dim is the honest weight: the keys
+    // exist, this selection cannot take them.
+    hints.extend(keys.hint_gated(act::LIST_QUEUE_WIDEN, "widen", false));
+    hints.extend(keys.hint_gated(act::LIST_QUEUE_NARROW, "narrow", false));
     hints
 }
 
@@ -4245,6 +4261,116 @@ mod tests {
     }
 
     #[test]
+    fn the_queue_cells_dim_for_a_selection_that_names_no_lane() {
+        // The lane keys gate on the **selection naming a lane**, not on its badge: the two
+        // cells are always present (the footer's shape is a constant of the arm) and only
+        // their weight moves. Three selections over the adversarial name set — a service on a
+        // wide-glyph `::`-qualified lane, a service on none, and a group header, which is not
+        // a card and so can never take them.
+        let mut m = crate::model::testkit::ambiguous_leaves();
+        park(&mut m);
+        m.apply_intent(crate::model::UiIntent::GroupExpandAll);
+        // One member of `lunchbox` joins a lane; its sibling does not, so the two live side by
+        // side under the same header and the gate is read off the *selection*, not the group.
+        let on_lane = m
+            .cards
+            .iter_mut()
+            .find(|c| c.name == "lunchbox::refine")
+            .expect("the fixture holds it");
+        on_lane.queue = "ops::媒体-gpu".to_string();
+        on_lane.queue_parallelism = 2;
+
+        for (what, name, live) in [
+            ("a card on a lane", "lunchbox::refine", true),
+            ("a card on no lane", "lunchbox::promo", false),
+            ("a group header", "lunchbox", false),
+        ] {
+            select_named(&mut m, name);
+            let v = view(&m, m.started);
+            for cell in ["+ widen", "- narrow"] {
+                assert_eq!(
+                    v.footer_cell(cell),
+                    Some(live),
+                    "{what} ({name}): `{cell}` is present and reads live={live}: {:?}",
+                    v.footer_cells()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_footer_and_the_legend_name_the_same_queue_keys() {
+        // Parity, and the rebind that proves neither surface hardcodes a glyph: the footer
+        // cell and the `?` legend row read `queue_widen`/`queue_narrow` through the **same**
+        // `Keys` table over one shared fixture, so they cannot disagree — and an action bound
+        // to nothing renders no hint on either, because a surface must never advertise an
+        // unpressable key.
+        let mut m = crate::model::testkit::ambiguous_leaves();
+        park(&mut m);
+        m.apply_intent(crate::model::UiIntent::GroupExpandAll);
+        m.cards
+            .iter_mut()
+            .find(|c| c.name == "ops::db::backup::夜間")
+            .expect("the fixture holds it")
+            .queue = "ops::媒体-gpu".to_string();
+        select_named(&mut m, "ops::db::backup::夜間");
+
+        let legend_of = |keys: Keys<'_>| {
+            crate::legend::render_text(&crate::help::help_lines(m.ui.view(), m.is_flat(), keys))
+        };
+        // Stock, rebound, and bound-to-nothing — the same three questions asked of both
+        // surfaces off one table each time.
+        let rebound = keymap_of("keys { overview { queue_widen \"W\"; queue_narrow \"N\" } }");
+        let unbound = keymap_of("keys { overview { queue_widen; queue_narrow } }");
+        for (what, keymap) in [
+            ("stock", afkd_config::Keymap::default()),
+            ("rebound", rebound),
+            ("unbound", unbound),
+        ] {
+            let keys = Keys::from(&keymap);
+            let footer = list_view(&m, m.started, keys).footer_text();
+            let legend = legend_of(keys);
+            for (action, label, legend_label) in [
+                (
+                    crate::keys::act::LIST_QUEUE_WIDEN,
+                    "widen",
+                    "Widen the service's queue lane",
+                ),
+                (
+                    crate::keys::act::LIST_QUEUE_NARROW,
+                    "narrow",
+                    "Narrow the service's queue lane",
+                ),
+            ] {
+                // The glyph is taken **from the table**, never written out here — which is
+                // what makes this a parity assertion rather than two golden strings.
+                match keys.primary(action) {
+                    Some(glyph) => {
+                        assert!(
+                            footer.contains(&format!("{glyph} {label}")),
+                            "{what}: the footer names {action:?} as {glyph:?}: {footer:?}"
+                        );
+                        assert!(
+                            legend.contains(&format!("{glyph} {legend_label}")),
+                            "{what}: the legend names {action:?} as {glyph:?}: {legend:?}"
+                        );
+                    }
+                    None => {
+                        assert!(
+                            !footer.contains(label),
+                            "{what}: an unbound {action:?} renders no footer cell: {footer:?}"
+                        );
+                        assert!(
+                            !legend.contains(legend_label),
+                            "{what}: …and no legend row either: {legend:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn the_lens_survives_the_drain_and_keeps_what_has_not_settled() {
         // The drain refuses the operator verbs, never a view toggle — so a quitting
         // board still advertises `b busy ○` while `s`/`x`/`t`/`r` are gone, and lensing it
@@ -5757,7 +5883,7 @@ mod tests {
         assert_eq!(
             categories(&view(&m, m.started).footer),
             [
-                "s start  x stop  t trigger  r restart",
+                "s start  x stop  t trigger  r restart  + widen  - narrow",
                 "o output  i info  Enter peek",
                 "g/G first/last  v flat  b busy ○  / find",
                 "Ctrl+R reload  ? help  q quit",
@@ -5779,7 +5905,7 @@ mod tests {
         assert_eq!(
             categories(&list_view_stock(&g, g.started).footer),
             [
-                "s start  x stop  t trigger  r restart",
+                "s start  x stop  t trigger  r restart  + widen  - narrow",
                 "Enter/h collapse  H/L fold all  v flat  g/G first/last  b busy ○  / find",
                 "Ctrl+R reload  ? help  q quit",
             ]
@@ -6425,7 +6551,16 @@ mod tests {
         let text = |cells: &[(String, bool)]| -> Vec<String> {
             cells.iter().map(|(t, _)| t.clone()).collect()
         };
-        let stock_text = ["s start", "x stop", "t trigger", "r restart"];
+        // The lane cells close the row: this fixture names no `queue`, so both are dim
+        // throughout — their *text* is a constant of the arm exactly as the other four are.
+        let stock_text = [
+            "s start",
+            "x stop",
+            "t trigger",
+            "r restart",
+            "+ widen",
+            "- narrow",
+        ];
         let every_badge = [
             Badge::Starting,
             Badge::Idle,
@@ -6439,9 +6574,16 @@ mod tests {
         for badge in every_badge {
             let cells = arm(badge, false);
             let want: Vec<String> = if matches!(badge, Badge::Stopping) {
-                ["s start", "x force-stop", "t trigger", "r restart"]
-                    .map(str::to_string)
-                    .to_vec()
+                [
+                    "s start",
+                    "x force-stop",
+                    "t trigger",
+                    "r restart",
+                    "+ widen",
+                    "- narrow",
+                ]
+                .map(str::to_string)
+                .to_vec()
             } else {
                 stock_text.map(str::to_string).to_vec()
             };
@@ -6454,7 +6596,8 @@ mod tests {
             stock_text.map(str::to_string).to_vec()
         );
         // The live/dim split per badge is the dispatch gate, spelled once here as the
-        // documented table; `crates/app` folds the *real* dispatch against it.
+        // documented table; `crates/app` folds the *real* dispatch against it. The two trailing
+        // `false`s are the lane cells: this card names no lane, so no badge lights them.
         for (badge, poisoned, want) in [
             (Badge::Starting, false, [false, false, false, false]),
             (Badge::Idle, false, [false, true, true, true]),
@@ -6467,6 +6610,7 @@ mod tests {
             (Badge::Crashed, true, [false, false, false, false]),
         ] {
             let live: Vec<bool> = arm(badge, poisoned).iter().map(|(_, l)| *l).collect();
+            let want: Vec<bool> = want.into_iter().chain([false, false]).collect();
             assert_eq!(live, want, "{badge:?} poisoned={poisoned}");
         }
     }

@@ -105,6 +105,17 @@ pub enum Control {
     /// The confirm modal's `n`/`Esc`: the user declined. The app dismisses the modal
     /// (`cancel_confirm`); nothing reaches the wire.
     ConfirmCancelled,
+    /// `+`: widen the **selected** service's queue lane by one. Neutral — no lane type
+    /// reaches the shell: the app resolves the selected card's lane and the parallelism it is
+    /// currently showing, and sends one absolute `Command::QueueParallelism`. A selection that
+    /// names no lane (a lane-less service, a group header) is a gated no-op app-side.
+    QueueWiden,
+    /// `-`: narrow the **selected** service's queue lane by one — [`QueueWiden`]'s twin, on
+    /// the same terms. Narrowing never stops a running fire; the lane simply admits nobody
+    /// new until it is back under the new parallelism.
+    ///
+    /// [`QueueWiden`]: Control::QueueWiden
+    QueueNarrow,
     /// A pure selection/filter intent the caller applies to the model.
     Intent(UiIntent),
     /// The terminal changed shape (`Event::Resize`): nothing to dispatch, but the frame
@@ -134,6 +145,8 @@ fn control_action(control: &Control) -> Option<keys::Action> {
         Control::StopSelected | Control::ForceConfirmed => Some(act::LIST_STOP),
         Control::FireSelected => Some(act::LIST_FIRE),
         Control::RestartSelected => Some(act::LIST_RESTART),
+        Control::QueueWiden => Some(act::LIST_QUEUE_WIDEN),
+        Control::QueueNarrow => Some(act::LIST_QUEUE_NARROW),
         Control::Reload => Some(act::RELOAD),
         Control::Quit
         | Control::ConfirmAccepted
@@ -3170,6 +3183,11 @@ fn overview_control(action: &str) -> Control {
         // pure display toggle, so it needs no selection, never reaches the daemon, and is not
         // one of the verbs the drain refuses.
         "filter_busy" => Control::Intent(UiIntent::FilterBusyToggle),
+        // `+`/`-` move the selected service's **queue lane**, not the service — emitted
+        // neutrally like `s`/`x`/`r`/`t`, with the app resolving the lane off the selected
+        // card and gating a selection that names none.
+        "queue_widen" => Control::QueueWiden,
+        "queue_narrow" => Control::QueueNarrow,
         _ => Control::Continue,
     }
 }
@@ -3924,6 +3942,39 @@ mod tests {
             list_with(&km, key('F')),
             Control::Intent(UiIntent::FilterBusyToggle)
         );
+    }
+
+    #[test]
+    fn the_lane_keys_dispatch_from_the_list_and_the_typing_surface_owns_them_first() {
+        // `+`/`-` emit the two neutral lane controls from the list (the app resolves the
+        // selected card's lane and gates a selection that names none), and a `keys {}` block
+        // that moves either action takes dispatch with it — the stock glyph goes inert and the
+        // rebound one fires.
+        assert_eq!(list(key('+')), Control::QueueWiden);
+        assert_eq!(list(key('-')), Control::QueueNarrow);
+
+        // While the filter prompt is open the typing surface owns the keyboard
+        // (`translate_key` checks `is_typing` *before* the overview lookup, the rule `b`
+        // already rides), so both go into the needle instead of moving a lane. That matters
+        // more here than for a letter: `-` and `+` are ordinary characters in a service name.
+        assert_eq!(typing(key('+')), Control::Intent(UiIntent::FilterPush('+')));
+        assert_eq!(typing(key('-')), Control::Intent(UiIntent::FilterPush('-')));
+
+        let km = keymap_of("keys { overview { queue_widen \"W\"; queue_narrow \"N\" } }");
+        assert_eq!(list_with(&km, key('+')), Control::Continue);
+        assert_eq!(list_with(&km, key('-')), Control::Continue);
+        assert_eq!(list_with(&km, key('W')), Control::QueueWiden);
+        assert_eq!(list_with(&km, key('N')), Control::QueueNarrow);
+
+        // Bound to nothing, the glyph is inert and nothing else picks it up.
+        let none = keymap_of("keys { overview { queue_widen; queue_narrow } }");
+        assert_eq!(list_with(&none, key('+')), Control::Continue);
+        assert_eq!(list_with(&none, key('-')), Control::Continue);
+
+        // Both are verbs the daemon mutates on, so `quitting_refuses` turns them away — the
+        // display side's `REFUSED_WHILE_QUITTING` and the dispatch gate read one table.
+        assert!(quitting_refuses(&Control::QueueWiden));
+        assert!(quitting_refuses(&Control::QueueNarrow));
     }
 
     #[test]
@@ -4914,8 +4965,9 @@ mod tests {
         }
         assert_eq!(spans.next(), None, "every span is accounted for");
         assert_eq!(
-            recessed, 2,
-            "the Busy fixture recedes `s start` and `t trigger`, so the dim axis is exercised"
+            recessed, 4,
+            "the Busy fixture recedes `s start`, `t trigger` and the two lane-less queue \
+             cells, so the dim axis is exercised"
         );
         // No bracket glyph renders anywhere, and the spans reproduce the bracket-free footer.
         let joined: String = line.spans.iter().map(|s| s.content.to_string()).collect();
@@ -5215,7 +5267,7 @@ mod tests {
     fn the_ceiling_hides_the_hotkeys_below_the_grids_width() {
         // Three rows of hotkeys is the ceiling: at 40 columns — under the service arm's
         // 66-col narrowest *shed* rung, which is itself under the 77-col full one — the footer
-        // is `? help` and nothing else, no four-row reflow and no truncated flat wrap. The
+        // is `? help` and nothing else, no five-row reflow and no truncated flat wrap. The
         // body gets back exactly the rows the wrap used to eat.
         let (w, h) = (40u16, 24u16);
         let footer = contextual_footer();
@@ -5233,8 +5285,8 @@ mod tests {
         );
         assert_eq!(
             legend::wrap_hints(&footer, w as usize).len() - rows.len(),
-            3,
-            "the body gains the three rows the flat wrap used to take",
+            4,
+            "the body gains the four rows the flat wrap used to take",
         );
         let terminal = render_list_buf(&idle_service_model(), w, h, false);
         let whole = whole_buf(terminal.backend().buffer(), w, h);
@@ -5601,16 +5653,17 @@ mod tests {
             painted.iter().map(|r| r.trim_end()).collect::<Vec<_>>(),
             [
                 "s start    r restart    o output      g/G first/last  / find    Ctrl+R reload",
-                "x stop                  i info        v grouped                 ? help",
-                "t trigger               Enter peek    b busy ○                  q quit",
+                "x stop     + widen      i info        v grouped                 ? help",
+                "t trigger  - narrow     Enter peek    b busy ○                  q quit",
             ],
         );
         // The rails, read off the buffer: each column's cells begin at one screen column.
-        // The actions and movement categories are four cells apiece against a three-row rung,
-        // so `r restart` and `/ find` each sit in a sibling column of their own — one cell
-        // tall, so their rails are read from row 0 alone.
+        // The movement category is four cells against a three-row rung, so `/ find` sits in a
+        // sibling column of its own — one cell tall, so its rail is read from row 0 alone. The
+        // actions category is six, which fills two whole columns and spills nothing.
         for column in [
             ["s start", "x stop", "t trigger"],
+            ["r restart", "+ widen", "- narrow"],
             ["o output", "i info", "Enter peek"],
             ["g/G first/last", "v grouped", "b busy ○"],
             ["Ctrl+R reload", "? help", "q quit"],
@@ -5678,10 +5731,10 @@ mod tests {
         );
         // The ladder helps the short terminal for free: widen the same 7-row terminal past the
         // arm's one-row band and it takes that rung instead of hiding.
-        let wide = footer_rows(&footer, 150, h);
+        let wide = footer_rows(&footer, 168, h);
         assert_eq!(
             wide,
-            legend::grid_rows(&footer, 150).expect("the service footer grids at 150"),
+            legend::grid_rows(&footer, 168).expect("the service footer grids at 168"),
         );
         assert_eq!(wide.len(), 1, "one hotkey row and nothing else: {wide:?}");
     }
@@ -5711,7 +5764,7 @@ mod tests {
         );
         let h = 20u16;
         let mut seen: Vec<(usize, usize)> = Vec::new();
-        for w in [80u16, 95, 150] {
+        for w in [80u16, 105, 168] {
             let footer = crate::layout::list_view(&m, m.started, stock()).footer;
             let terminal = render_list_buf(&m, w, h, false);
             let whole = whole_buf(terminal.backend().buffer(), w, h);

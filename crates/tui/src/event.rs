@@ -218,6 +218,10 @@ pub enum ServiceEvent {
         /// (`low`/`normal`/`high`) — the parenthetical the `Queue` row suffixes the lane
         /// with. Empty ⇒ the row shows the bare lane.
         queue_priority: String,
+        /// How many fires that lane admits at once — the daemon's **live** width, which the
+        /// `Queue` row suffixes with ` · parallelism N`. `0` ⇒ the daemon sent none (wire skew,
+        /// or a lane with no live slot), and the row shows the bare lane.
+        queue_parallelism: u32,
         /// Whether the new service's trigger is a poller (ADR-0070 §4b) — carried onto the
         /// card (parity with `group`/`icon`) but **render-unused**: the `~` sigil it once drew
         /// on the `Next` cell was dropped, so a poller renders the bare countdown.
@@ -256,6 +260,9 @@ pub enum ServiceEvent {
         /// `Queue` row's parenthetical in place, so a `priority` edit reaches an
         /// already-attached client too. Empty ⇒ the row shows the bare lane.
         queue_priority: String,
+        /// The lane's fresh live parallelism — re-stamps the `Queue` row's ` · parallelism N`
+        /// suffix in place. `0` ⇒ the daemon sent none, and the row shows the bare lane.
+        queue_parallelism: u32,
         /// Whether the service's trigger is now a poller (ADR-0070 §4b) — a kind change
         /// re-stamps the card's bit in place. **Render-unused**: the `~` sigil it once tracked
         /// was dropped, so the reconfigure leaves the bare `Next` countdown unchanged.
@@ -288,6 +295,19 @@ pub enum ServiceEvent {
     Dropped {
         /// The dropped service's name.
         service: String,
+    },
+    /// A **queue lane's** parallelism changed on the daemon — an operator's `+`/`-` (from any
+    /// attached dashboard, including this one) or a reload putting the declared width back.
+    ///
+    /// Lane-named, not service-named — the only such event here, and for the reason the
+    /// datum is the lane's: the fold re-stamps **every** card on that lane, so the number is
+    /// the same whichever member service the operator had selected. (`Queued`'s lane-carrying
+    /// payload is the precedent for a lane crossing this seam at all.)
+    QueueParallelism {
+        /// The lane, spelled with the resolved canonical name the cards carry.
+        queue: String,
+        /// How many fires it now admits at once.
+        parallelism: u32,
     },
 }
 

@@ -245,7 +245,9 @@ inside a category that spills into a sibling column; each cell is left-aligned, 
 column has exactly one rail and no interior padding. A **state-gated** key contributes its
 column whatever the state: the cells and their order are a constant of the *arm*, and only
 their weight tracks the gate (§5) — a `Starting` card's four operator cells are all there,
-all dim, so nothing right of them slides when the daemon moves the card. Only an arm that
+all dim, so nothing right of them slides when the daemon moves the card — as are the two
+lane cells (`+ widen`/`- narrow`) beside them, which gate on the selection naming a `queue`
+rather than on its badge, and are dim on a group header, which names no lane. Only an arm that
 composes no such category at all (the no-selection arm acts on nothing) leaves the column
 out. The affordance — a confirmed filter's needle, its leading ` · ` shed — is the
 **header row** above the grid; a `Hint::Note` (the poison `✕` line) takes a full-width row
@@ -253,9 +255,9 @@ out. The affordance — a confirmed filter's needle, its leading ` · ` shed —
 gutters are constants but the **row count falls as the terminal widens** — `grid_rows` is a ladder
 that takes the fewest rows fitting the width — so the grid is byte-identical **within a width
 band** and steps to a shorter, wider shape at each band edge (the selected-service footer: 3
-rows at 77–94 columns, 2 at 95–148, 1 from 149 — one ladder for **every** badge, since the
-cells no longer move; a card wedged in `Stopping` is the single exemption, at 80/100/155,
-where the `x` cell's `force-stop` spelling widens its column by 3. The group arm: 73/89/146;
+rows at 77–104 columns, 2 at 105–167, 1 from 168 — one ladder for **every** badge, since the
+cells no longer move; a card wedged in `Stopping` is the single exemption, at 80/110/174,
+where the `x` cell's `force-stop` spelling widens its column by 3. The group arm: 73/99/165;
 the no-selection arm, which composes no actions category at all: 43/59/85).
 An operator resizing inside a band sees nothing move; a wide terminal *does* collapse the
 legend to a line, and the body gets the rows back.

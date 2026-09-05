@@ -26,7 +26,7 @@ use crate::legend::Hint;
 pub type Action = (Scope, &'static str);
 
 /// The action vocabulary the render surfaces name, a 1:1 mirror of the config crate's
-/// `DEFAULT_KEYS` table (47 rows). Naming an action through a const rather than a string
+/// `DEFAULT_KEYS` table (49 rows). Naming an action through a const rather than a string
 /// literal makes a typo a compile error, and [`act::ALL`] lets a unit test assert every
 /// referenced action is really bound in [`Keymap::default`] — an unknown pair would
 /// silently render no hint at all.
@@ -79,6 +79,10 @@ pub(crate) mod act {
     pub(crate) const LIST_FILTER_CLEAR: Action = (Scope::Overview, "filter_clear");
     /// Lens the overview to the services that are working or crashed.
     pub(crate) const LIST_FILTER_BUSY: Action = (Scope::Overview, "filter_busy");
+    /// Widen the selected service's queue lane by one.
+    pub(crate) const LIST_QUEUE_WIDEN: Action = (Scope::Overview, "queue_widen");
+    /// Narrow the selected service's queue lane by one.
+    pub(crate) const LIST_QUEUE_NARROW: Action = (Scope::Overview, "queue_narrow");
 
     /// Swap which of the run view's panes is shown.
     pub(crate) const RUN_FOCUS_NEXT: Action = (Scope::Output, "focus_next");
@@ -163,6 +167,8 @@ pub(crate) mod act {
         LIST_FILTER,
         LIST_FILTER_CLEAR,
         LIST_FILTER_BUSY,
+        LIST_QUEUE_WIDEN,
+        LIST_QUEUE_NARROW,
         RUN_FOCUS_NEXT,
         RUN_SCOPE,
         RUN_BACK,
@@ -243,6 +249,8 @@ pub(crate) const REFUSED_WHILE_QUITTING: &[Action] = &[
     act::LIST_STOP,
     act::LIST_FIRE,
     act::LIST_RESTART,
+    act::LIST_QUEUE_WIDEN,
+    act::LIST_QUEUE_NARROW,
     act::RELOAD,
 ];
 
@@ -411,7 +419,7 @@ pub(crate) mod testkit {
     use afkd_config::Keymap;
 
     /// The characters [`total_rebind`] draws its unique bindings from: `a-z` minus `o`/`r`
-    /// plus `A-Z` (50 for 47 actions). `o` and `r` are excluded so the ` or ` a *composed*
+    /// plus `A-Z` (50 for 49 actions). `o` and `r` are excluded so the ` or ` a *composed*
     /// cell contributes can never be mistaken for a bound key, and `/`/space are excluded
     /// because they are the composition characters themselves.
     pub(crate) const POOL: &str = "abcdefghijklmnpqstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
@@ -666,7 +674,7 @@ mod tests {
         }
     }
 
-    /// The parity fixture really is total: each of the 47 actions holds exactly one chord,
+    /// The parity fixture really is total: each of the 49 actions holds exactly one chord,
     /// and every one of those chords is a distinct pool char (so a surviving default glyph
     /// anywhere is unambiguous).
     #[test]
@@ -740,6 +748,9 @@ mod tests {
                 assert_eq!(drained.all(action), live.all(action), "{action:?}");
             }
         }
+        // The two lane keys are in it because they *mutate the daemon* — a draining daemon
+        // refuses the wire command outright — unlike the busy lens and `view`, which are pure
+        // client-side toggles (named below).
         assert_eq!(
             REFUSED_WHILE_QUITTING,
             &[
@@ -747,10 +758,12 @@ mod tests {
                 act::LIST_STOP,
                 act::LIST_FIRE,
                 act::LIST_RESTART,
+                act::LIST_QUEUE_WIDEN,
+                act::LIST_QUEUE_NARROW,
                 act::RELOAD
             ]
         );
-        // Without the bit the table is inert — the same `Keys` advertises all five.
+        // Without the bit the table is inert — the same `Keys` advertises all seven.
         assert!(REFUSED_WHILE_QUITTING
             .iter()
             .all(|&a| live.primary(a).is_some()));

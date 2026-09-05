@@ -1159,6 +1159,7 @@ where
                     description: service.description,
                     queue: service.queue,
                     queue_priority: service.queue_priority,
+                    queue_parallelism: service.queue_parallelism,
                     is_poller: service.is_poller,
                 },
                 now,
@@ -1203,6 +1204,7 @@ where
                         description: svc.description,
                         queue: svc.queue,
                         queue_priority: svc.queue_priority,
+                        queue_parallelism: svc.queue_parallelism,
                         is_poller: svc.is_poller,
                     },
                     now,
@@ -1221,6 +1223,7 @@ where
                         description: svc.description,
                         queue: svc.queue,
                         queue_priority: svc.queue_priority,
+                        queue_parallelism: svc.queue_parallelism,
                         is_poller: svc.is_poller,
                     },
                     now,
@@ -1249,6 +1252,18 @@ where
             // instead of after every card the boot seed knew. A no-change/failed reload (or
             // an older daemon) states no order and this is a no-op.
             model.apply_config_order(&order);
+            Repaint::Now
+        }
+        // A lane's parallelism moved — this dashboard's own `+`/`-`, another dashboard's, or
+        // a reload putting the declared width back. The flash comes from *here* rather than
+        // from the send (`ack_flash` has no arm for the verb) for three reasons that are one
+        // reason: the daemon's answer is the effective value, so a press at either bound still
+        // flashes the number the lane actually holds, two dashboards' footers agree, and the
+        // operator who did not press is told the lane moved under them.
+        Frame::Meta(Meta::QueueParallelism { queue, parallelism }) => {
+            let now = Instant::now();
+            model.flash(format!("Queue {queue} · parallelism {parallelism}"), now);
+            model.apply(ServiceEvent::QueueParallelism { queue, parallelism }, now);
             Repaint::Now
         }
         // The daemon crossed its drain edge: enter `Quitting` live (a client already
@@ -1360,6 +1375,33 @@ fn top_command(
     if matches!(control, Control::Reload) {
         return vec![(Command::Reload, None)];
     }
+    // The two lane verbs, ahead of the fan-out: they act on the lane the **selected card**
+    // names, not on a set of services, so a group header (which is not a card) is a no-op and
+    // never raises a confirm modal. The target is **absolute** — `current ± 1` off the
+    // parallelism the card is showing — so two dashboards pressing `+` in the same second
+    // converge instead of stacking two deltas. No bound is applied here and none is checked:
+    // the daemon clamps into `1..=MAX_QUEUE_PARALLELISM` and broadcasts the effective value,
+    // which is what flashes and what re-stamps every card on the lane. A card whose daemon
+    // sent no parallelism (`0`) is read as the default lane of one, so `+` asks for 2 and `-`
+    // asks for 0 — which the daemon clamps back to 1 and the broadcast then corrects.
+    // No optimistic edge either: the number on screen is the daemon's, always.
+    if let Control::QueueWiden | Control::QueueNarrow = control {
+        let Some(card) = model.selected_card().filter(|c| !c.queue.is_empty()) else {
+            return Vec::new();
+        };
+        let base = card.queue_parallelism.max(1);
+        let parallelism = match control {
+            Control::QueueWiden => base.saturating_add(1),
+            _ => base.saturating_sub(1),
+        };
+        return vec![(
+            Command::QueueParallelism {
+                queue: card.queue.clone(),
+                parallelism,
+            },
+            None,
+        )];
+    }
     // Fan out to each targeted card, dropping the ineligible ones (the "skip the rest"
     // rule); the returned commands own their names, so the vec holds no borrow of `model`.
     model
@@ -1465,7 +1507,7 @@ fn command_for_card(
 }
 
 /// The service a per-service wire [`Command`] names — `Reload` and `Status`, the two global
-/// ones, name none (nor does an unknown tag).
+/// ones, name none (nor does the lane verb, which names a queue, nor an unknown tag).
 fn command_service(command: &proto::Command) -> Option<&str> {
     match command {
         Command::Start { service }
@@ -1473,7 +1515,11 @@ fn command_service(command: &proto::Command) -> Option<&str> {
         | Command::Fire { service }
         | Command::Restart { service }
         | Command::Force { service } => Some(service.as_str()),
-        Command::Reload | Command::Status | Command::Runs { .. } | Command::Unknown => None,
+        Command::Reload
+        | Command::Status
+        | Command::Runs { .. }
+        | Command::QueueParallelism { .. }
+        | Command::Unknown => None,
     }
 }
 
@@ -1678,7 +1724,12 @@ fn dispatch_top_control(
             | Control::StopSelected
             | Control::FireSelected
             | Control::RestartSelected
-            | Control::Reload),
+            | Control::Reload
+            // The two lane verbs ride the same path: one command, no optimistic edge, and no
+            // confirm modal — they act on the selected card's lane rather than fanning out
+            // over a set of services, so there is no blast radius to state before pressing.
+            | Control::QueueWiden
+            | Control::QueueNarrow),
         ) => {
             let commands = top_command(control, model);
             if commands.is_empty() {
@@ -1784,6 +1835,10 @@ pub(crate) fn seed_from_snapshot(
             // The level rides beside the lane: a cold attach reads the pair the info view's
             // `Queue` row renders, not just the bucket.
             card.queue_priority.clone_from(&svc.queue_priority);
+            // …and so does the lane's **live** width, which the daemon reads off its registry
+            // at snapshot time: a client attaching after somebody's `+` seeds the runtime
+            // number, and its own first `+` moves from that rather than from the declared one.
+            card.queue_parallelism = svc.queue_parallelism;
             // A removed-but-running orphan carries its 🪦 marker in the snapshot (host
             // folds the reconcile verdict into the entry), so a cold attach and a reconnect
             // both light it — not only a client attached at the reload instant.
@@ -2477,6 +2532,7 @@ mod tests {
                     icon: "🈶".into(),
                     queue: "媒体::重いキュー".into(),
                     queue_priority: "low".into(),
+                    queue_parallelism: 2,
                     ..uptime_seed_service()
                 }),
                 order: vec!["媒体::ingest".into(), "媒体::ingest+1".into()],
@@ -2498,6 +2554,253 @@ mod tests {
             minted.queue_priority, "low",
             "…and the level it waits at on that lane, so the info view names the pair"
         );
+        assert_eq!(
+            minted.queue_parallelism, 2,
+            "…and the lane's live width, so the copy's `+` moves from the same number its \
+             base is showing rather than from a bare lane"
+        );
+    }
+
+    fn lane_board(parallelism: u32) -> DashboardModel {
+        let mut model = model_with(
+            ["媒体::encode", "媒体::thumbs", "媒体::render", "solo"]
+                .map(|n| card(n, Badge::Idle))
+                .to_vec(),
+        );
+        for c in model.cards.iter_mut().filter(|c| c.name != "solo") {
+            c.queue = "ops::媒体-gpu".to_string();
+            c.queue_priority = "normal".to_string();
+            c.queue_parallelism = parallelism;
+        }
+        model.apply_intent(UiIntent::SelectFirst);
+        model
+    }
+
+    /// Move the selection onto the row named `name`.
+    fn select_row(model: &mut DashboardModel, name: &str) {
+        model.apply_intent(UiIntent::SelectFirst);
+        while model.selected_card().is_some_and(|c| c.name != name) {
+            model.apply_intent(UiIntent::SelectDown);
+        }
+        assert_eq!(
+            model.selected_card().map(|c| c.name.as_str()),
+            Some(name),
+            "the fixture holds a row named `{name}`"
+        );
+    }
+
+    #[test]
+    fn the_lane_keys_send_an_absolute_target_off_whichever_member_is_selected() {
+        // The parallelism is the **lane's**, so the same absolute target
+        // comes off any of its members — the key does not care which card the cursor is on,
+        // only which lane it names. And the target is absolute, not a delta: two dashboards
+        // pressing `+` in the same second converge on one value instead of stacking.
+        let mut model = lane_board(2);
+        for member in ["媒体::encode", "媒体::thumbs", "媒体::render"] {
+            select_row(&mut model, member);
+            assert_eq!(
+                top_command(&Control::QueueWiden, &model),
+                vec![(
+                    Command::QueueParallelism {
+                        queue: "ops::媒体-gpu".into(),
+                        parallelism: 3,
+                    },
+                    None
+                )],
+                "`+` on {member}"
+            );
+            assert_eq!(
+                top_command(&Control::QueueNarrow, &model),
+                vec![(
+                    Command::QueueParallelism {
+                        queue: "ops::媒体-gpu".into(),
+                        parallelism: 1,
+                    },
+                    None
+                )],
+                "`-` on {member}"
+            );
+        }
+
+        // The client owns **no** bound. A card already at 1 still writes a
+        // `-` — it does not self-gate on a floor it might be wrong about — and the daemon
+        // clamps and answers. `0` (the daemon sent no parallelism: skew, or a husk) is read as
+        // the default lane of one, so `+` asks for 2 and `-` for 0.
+        for (showing, widen, narrow) in [(1u32, 2u32, 0u32), (0, 2, 0)] {
+            let mut model = lane_board(showing);
+            select_row(&mut model, "媒体::encode");
+            for (control, want) in [(Control::QueueWiden, widen), (Control::QueueNarrow, narrow)] {
+                let sent = top_command(&control, &model);
+                assert_eq!(
+                    sent,
+                    vec![(
+                        Command::QueueParallelism {
+                            queue: "ops::媒体-gpu".into(),
+                            parallelism: want,
+                        },
+                        None
+                    )],
+                    "showing {showing}, {control:?} still writes a frame"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_selection_that_names_no_lane_sends_nothing() {
+        // The footer dims both cells for a lane-less selection, and the
+        // dispatch agrees — a gated no-op writes nothing, mints no optimistic edge, raises no
+        // flash and opens no confirm modal (the lane keys never fan out over a group's
+        // members, so a header has no blast radius to state).
+        let mut model = lane_board(2);
+        for (what, name) in [("a lane-less service", "solo")] {
+            select_row(&mut model, name);
+            for control in [Control::QueueWiden, Control::QueueNarrow] {
+                assert_eq!(
+                    top_command(&control, &model),
+                    vec![],
+                    "{what}: {control:?} resolves to nothing"
+                );
+            }
+        }
+
+        // …and on a **group header**, which is not a card at all: `selected_targets` would
+        // fan out over its members, but the lane keys deliberately read `selected_card()`.
+        let mut grouped = grouped_model(
+            ["媒体::encode", "媒体::thumbs"]
+                .map(|n| {
+                    let mut c = card(n, Badge::Idle);
+                    c.queue = "ops::媒体-gpu".to_string();
+                    c.queue_parallelism = 2;
+                    c
+                })
+                .to_vec(),
+        );
+        assert!(
+            grouped.selected_card().is_none(),
+            "the fixture's cursor is on the group header"
+        );
+        for control in [Control::QueueWiden, Control::QueueNarrow] {
+            assert_eq!(top_command(&control, &grouped), vec![]);
+            let now = Instant::now();
+            let (_, recorded) = dispatch_at(control.clone(), &mut grouped, now);
+            assert!(recorded.is_empty(), "{control:?} wrote nothing");
+            assert!(
+                grouped.pending_confirm().is_none(),
+                "{control:?} raised no confirm modal"
+            );
+            assert_eq!(
+                grouped.flash_message(now),
+                None,
+                "{control:?} raised no flash"
+            );
+        }
+    }
+
+    #[test]
+    fn the_lane_frame_flashes_and_moves_every_card_and_the_next_press_starts_from_it() {
+        // The footer line comes from the **daemon's**
+        // broadcast, never from the send — so a bound no-op still flashes, two dashboards
+        // agree, and the operator who did not press is told the lane moved. The same frame
+        // re-stamps every card on the lane, so the receiving dashboard's next `+` moves from
+        // the new value rather than from the stale one it was showing.
+        let mut model = lane_board(1);
+        let sink_for = |_: &str| -> Arc<dyn LogSink> { unreachable!("a meta frame mints no sink") };
+        let mut sinks: HashMap<String, Arc<dyn LogSink>> = HashMap::new();
+        let now = Instant::now();
+
+        let repaint = apply_frame(
+            Frame::Meta(Meta::QueueParallelism {
+                queue: "ops::媒体-gpu".into(),
+                parallelism: 3,
+            }),
+            &mut model,
+            &sink_for,
+            &mut sinks,
+        );
+        assert_eq!(repaint, Repaint::Now);
+        assert_eq!(
+            model.flash_message(now),
+            Some("Queue ops::媒体-gpu · parallelism 3"),
+            "the footer names the lane and the width it now holds"
+        );
+        for member in ["媒体::encode", "媒体::thumbs", "媒体::render"] {
+            assert_eq!(
+                model
+                    .cards
+                    .iter()
+                    .find(|c| c.name == member)
+                    .map(|c| c.queue_parallelism),
+                Some(3),
+                "{member} moved with its lane"
+            );
+        }
+        assert_eq!(
+            model
+                .cards
+                .iter()
+                .find(|c| c.name == "solo")
+                .map(|c| c.queue_parallelism),
+            Some(0),
+            "the lane-less card is untouched"
+        );
+
+        // The receiving dashboard's next press starts from 3, not from the 1 it was showing.
+        select_row(&mut model, "媒体::render");
+        assert_eq!(
+            top_command(&Control::QueueWiden, &model),
+            vec![(
+                Command::QueueParallelism {
+                    queue: "ops::媒体-gpu".into(),
+                    parallelism: 4,
+                },
+                None
+            )],
+        );
+    }
+
+    #[test]
+    fn pressing_a_lane_key_mints_no_optimistic_edge_and_acks_only_on_the_broadcast() {
+        // The other half of "the number on screen is the daemon's": the dispatch that writes
+        // the frame folds **no** local edge and raises **no** flash of its own. A client that
+        // guessed would disagree with a second dashboard the instant the daemon clamped, and
+        // a bound no-op would then flash a value the lane never took.
+        let mut model = lane_board(2);
+        select_row(&mut model, "媒体::encode");
+        let now = Instant::now();
+        let (dispatched, recorded) = dispatch_at(Control::QueueWiden, &mut model, now);
+        assert!(dispatched.redraw, "the write is worth a repaint");
+        assert_eq!(
+            recorded,
+            vec![Command::QueueParallelism {
+                queue: "ops::媒体-gpu".into(),
+                parallelism: 3,
+            }]
+        );
+        assert_eq!(
+            model.flash_message(now),
+            None,
+            "the send acknowledges nothing — the daemon's broadcast does"
+        );
+        assert!(
+            model
+                .cards
+                .iter()
+                .all(|c| c.queue_parallelism == 2 || c.queue_parallelism == 0),
+            "no card guessed the new width: {:?}",
+            model
+                .cards
+                .iter()
+                .map(|c| (c.name.clone(), c.queue_parallelism))
+                .collect::<Vec<_>>()
+        );
+
+        // …and the drain refuses it outright, so nothing reaches the wire at all (the
+        // client half of the daemon's own refusal).
+        model.begin_quitting(now);
+        for control in [Control::QueueWiden, Control::QueueNarrow] {
+            assert_eq!(top_command(&control, &model), vec![], "{control:?}");
+        }
     }
 
     #[test]
@@ -2540,6 +2843,7 @@ mod tests {
                     description: String::new(),
                     queue: "fresh::lane".into(),
                     queue_priority: "normal".into(),
+                    queue_parallelism: 0,
                     orphan: false,
                     stale: false,
                     next_ms: None,
@@ -2568,6 +2872,7 @@ mod tests {
                     description: String::new(),
                     queue: "ops::heavy".into(),
                     queue_priority: "high".into(),
+                    queue_parallelism: 0,
                     orphan: false,
                     stale: false,
                     next_ms: None,
@@ -2829,7 +3134,11 @@ mod tests {
             | ServiceEvent::Orphaned { .. }
             | ServiceEvent::Adopted { .. }
             | ServiceEvent::Staled { .. }
-            | ServiceEvent::Dropped { .. } => {}
+            | ServiceEvent::Dropped { .. }
+            // The lane group of one: constructed by [`apply_frame`]'s
+            // `Meta::QueueParallelism` arm, which is the only thing that can move a lane's
+            // width on this client.
+            | ServiceEvent::QueueParallelism { .. } => {}
         }
     }
 
@@ -3438,6 +3747,7 @@ mod tests {
             description: String::new(),
             queue: String::new(),
             queue_priority: String::new(),
+            queue_parallelism: 0,
             orphan: false,
             stale: false,
             next_ms: None,
@@ -3546,6 +3856,7 @@ mod tests {
             description: String::new(),
             queue: String::new(),
             queue_priority: String::new(),
+            queue_parallelism: 0,
             orphan: false,
             stale: false,
             next_ms: None,
@@ -4041,6 +4352,7 @@ mod tests {
             description: String::new(),
             queue: String::new(),
             queue_priority: String::new(),
+            queue_parallelism: 0,
             orphan: false,
             stale: false,
             next_ms: None,
@@ -4086,6 +4398,7 @@ mod tests {
                 description: String::new(),
                 queue: "ops::heavy".into(),
                 queue_priority: "high".into(),
+                queue_parallelism: 0,
                 orphan: false,
                 stale: false,
                 next_ms: None,
@@ -4114,6 +4427,7 @@ mod tests {
                 description: String::new(),
                 queue: String::new(),
                 queue_priority: String::new(),
+                queue_parallelism: 0,
                 orphan: false,
                 stale: false,
                 next_ms: None,
@@ -4475,6 +4789,7 @@ mod tests {
             state: "queued".into(),
             queue: "ops::heavy".into(),
             queue_priority: "low".into(),
+            queue_parallelism: 0,
             state_ms: Some(120_000),
             busy_ms: 0,
             ..uptime_seed_service()
@@ -4606,6 +4921,7 @@ mod tests {
                 description: String::new(),
                 queue: String::new(),
                 queue_priority: String::new(),
+                queue_parallelism: 0,
                 orphan: false,
                 stale: false,
                 next_ms: Some(40_000),
@@ -4634,6 +4950,7 @@ mod tests {
                 description: String::new(),
                 queue: String::new(),
                 queue_priority: String::new(),
+                queue_parallelism: 0,
                 orphan: false,
                 stale: false,
                 next_ms: None,
@@ -4717,6 +5034,7 @@ mod tests {
                 description: String::new(),
                 queue: String::new(),
                 queue_priority: String::new(),
+                queue_parallelism: 0,
                 orphan: true,
                 stale: false,
                 next_ms: None,
@@ -4745,6 +5063,7 @@ mod tests {
                 description: String::new(),
                 queue: String::new(),
                 queue_priority: String::new(),
+                queue_parallelism: 0,
                 orphan: false,
                 stale: false,
                 next_ms: None,
@@ -4799,6 +5118,7 @@ mod tests {
                 description: String::new(),
                 queue: String::new(),
                 queue_priority: String::new(),
+                queue_parallelism: 0,
                 orphan: false,
                 stale: true,
                 next_ms: None,
@@ -4827,6 +5147,7 @@ mod tests {
                 description: String::new(),
                 queue: String::new(),
                 queue_priority: String::new(),
+                queue_parallelism: 0,
                 orphan: false,
                 stale: false,
                 next_ms: None,
@@ -4877,6 +5198,7 @@ mod tests {
             description: String::new(),
             queue: String::new(),
             queue_priority: String::new(),
+            queue_parallelism: 0,
             orphan: false,
             stale: false,
             next_ms: None,
@@ -4975,6 +5297,7 @@ mod tests {
             description: String::new(),
             queue: String::new(),
             queue_priority: String::new(),
+            queue_parallelism: 0,
             orphan: false,
             stale: false,
             next_ms: None,
@@ -5104,6 +5427,7 @@ mod tests {
             description: String::new(),
             queue: String::new(),
             queue_priority: String::new(),
+            queue_parallelism: 0,
             orphan: false,
             stale: false,
             next_ms: None,
@@ -5430,7 +5754,7 @@ mod tests {
         );
     }
 
-    /// The four operator cells of `model`'s list footer, as `(keys, label, live)` in painted
+    /// The six operator cells of `model`'s list footer, as `(keys, label, live)` in painted
     /// order — everything up to the first category seam, keys only (a poisoned card's `✕`
     /// recovery line rides there too, but it is a `Note`, not a cell).
     fn footer_action_cells(model: &DashboardModel) -> Vec<(String, String, bool)> {
@@ -5463,6 +5787,8 @@ mod tests {
             Control::StopSelected,
             Control::FireSelected,
             Control::RestartSelected,
+            Control::QueueWiden,
+            Control::QueueNarrow,
         ];
         let states: Vec<(String, DashboardModel)> = [
             Badge::Starting,
@@ -5481,6 +5807,16 @@ mod tests {
             m.cards[0].poisoned = true;
             m
         })))
+        // …and the same card **on a lane**, in the two states that bracket the lane gate's
+        // one axis: it is not badge-gated, so an `Idle` and a wedged `Stopping` card both
+        // advertise the two lane keys live and both dispatch them. Without these rows every
+        // state above names no lane and the `+`/`-` legs would only ever prove the dim half.
+        .chain([Badge::Idle, Badge::Stopping].map(|badge| {
+            let mut m = selected_row(badge);
+            m.cards[0].queue = "ops::媒体-gpu".to_string();
+            m.cards[0].queue_parallelism = 2;
+            (format!("on a lane {badge:?}"), m)
+        }))
         // The group arm, over the three shapes the `x` cell has to tell apart: no wedged
         // member, one among running ones, and all of them.
         .chain(
@@ -5503,7 +5839,7 @@ mod tests {
 
         for (name, model) in states {
             let cells = footer_action_cells(&model);
-            assert_eq!(cells.len(), 4, "{name}: four operator cells: {cells:?}");
+            assert_eq!(cells.len(), 6, "{name}: six operator cells: {cells:?}");
             for ((keys, label, live), control) in cells.iter().zip(verbs.iter()) {
                 let mut probe = model.clone();
                 let now = Instant::now();
@@ -5559,6 +5895,8 @@ mod tests {
                     ("x", if wedged { "force-stop" } else { "stop" }),
                     ("t", "trigger"),
                     ("r", "restart"),
+                    ("+", "widen"),
+                    ("-", "narrow"),
                 ],
                 "{name}"
             );
@@ -7051,6 +7389,7 @@ mod tests {
             description: String::new(),
             queue: String::new(),
             queue_priority: String::new(),
+            queue_parallelism: 0,
             orphan: false,
             stale: false,
             next_ms: None,
@@ -7334,6 +7673,7 @@ mod tests {
             description: String::new(),
             queue: String::new(),
             queue_priority: String::new(),
+            queue_parallelism: 0,
             orphan: false,
             stale: false,
             next_ms: None,

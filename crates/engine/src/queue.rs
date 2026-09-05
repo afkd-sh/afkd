@@ -494,6 +494,16 @@ impl QueueRegistry {
         )
     }
 
+    /// The lane named `name`, or `None` when nothing has minted it — the **non-minting**
+    /// twin of [`slot`](Self::slot).
+    ///
+    /// The seam a front-end needs in order to *refuse* an unknown lane rather than conjure
+    /// one: an operator verb naming a lane no service declares must answer "there is no
+    /// such lane", and `slot()` would silently create it (and then widen the phantom).
+    pub fn existing(&self, name: &str) -> Option<Arc<QueueSlot>> {
+        lock(&self.slots).get(name).map(Arc::clone)
+    }
+
     /// Write each declared lane's `parallelism` onto its slot, minting the slot when the
     /// name has none yet.
     ///
@@ -1806,6 +1816,30 @@ mod tests {
         slot.set_parallelism(0);
         assert_eq!(slot.parallelism(), 1);
         drop(slot.hold());
+    }
+
+    #[test]
+    fn existing_finds_a_minted_lane_and_never_conjures_one() {
+        // The refusal seam: a front-end asked to widen a lane no service declares must be
+        // able to tell "there is no such lane" from "there is one, at 1" — which `slot()`
+        // cannot, because asking it the question creates the lane.
+        let registry = QueueRegistry::new();
+        assert!(registry.existing("ops::媒体-gpu").is_none());
+        // …and the miss left nothing behind: a second look is still a miss.
+        assert!(registry.existing("ops::媒体-gpu").is_none());
+
+        registry.apply_parallelism(&[declared("ops::媒体-gpu", 3)]);
+        let found = registry
+            .existing("ops::媒体-gpu")
+            .expect("the declared lane is minted");
+        assert_eq!(found.parallelism(), 3);
+        // The same slot, not a copy: a widen through one handle is visible through the other.
+        found.set_parallelism(2);
+        assert_eq!(registry.slot("ops::媒体-gpu").parallelism(), 2);
+        // A near-miss on the resolved name is still a miss — the registry keys on the exact
+        // canonical string, so no prefix or unqualified spelling sneaks in.
+        assert!(registry.existing("媒体-gpu").is_none());
+        assert!(registry.existing("ops::媒体-gp").is_none());
     }
 
     #[test]

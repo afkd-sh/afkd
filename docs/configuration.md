@@ -1929,12 +1929,33 @@ did not.
 
 Which lane a service is on — and where it stands in it — is on the page too: `afkd top`'s
 info view (`i`) names both on a `Queue` row in the **Overview** block, right under
-`Group`, reading `ops::heavy (high)`. The lane is the *resolved* name, so a service inside
-`ops` writing the bare `queue heavy` and one outside writing `queue ops::heavy` both read
-`ops::heavy` — two cards showing the same string are on the same lane. The level in
-parentheses is the config word, and it is always there: a bare `queue ops::heavy` reads
-`ops::heavy (normal)`, since that is the level it actually waits at. A service that joined
-no queue has no `Queue` row at all.
+`Group`, reading `ops::heavy (high) · parallelism 2`. The lane is the *resolved* name, so a
+service inside `ops` writing the bare `queue heavy` and one outside writing
+`queue ops::heavy` both read `ops::heavy` — two cards showing the same string are on the
+same lane. The level in parentheses is the config word, and it is always there: a bare
+`queue ops::heavy` reads `ops::heavy (normal)`, since that is the level it actually waits
+at. The parallelism after it is how many fires the lane admits at once, read off the
+running daemon rather than off the file — so it shows a runtime widen (below), not the
+declared number. A service that joined no queue has no `Queue` row at all.
+
+### Widening a lane from the dashboard
+
+A lane's parallelism is also a **runtime** lever, for the 2am case where you want to let
+one more through for the next hour while you watch. Select any service that names the
+lane and press `+` to widen it by one, `-` to narrow it, bounded by 32 above and 1 below.
+Pressing either at its bound changes nothing and flashes the parallelism the lane already
+has. Both keys are rebindable, under `keys { overview { … } }`.
+
+The change takes effect at once — widening admits a fire waiting at the lane's door
+immediately — and **narrowing never stops a running fire**: every fire already in the lane
+runs to its own end, and the lane simply admits nobody new until it is back under the new
+parallelism.
+
+It lives **only in the daemon's memory**. Nothing is written to the config, to
+`status.json`, or to any state file, and a daemon restart — or any config reload — puts
+the declared parallelism back on the lane and tells every attached dashboard. Which
+service you had selected does not matter: the parallelism is the lane's, so every card on
+it reads the same number, on every attached dashboard, the moment either one presses.
 
 ---
 
@@ -2146,6 +2167,8 @@ is an error. The full table, with the stock chord each action ships with:
 | `overview` | `filter` | `"/"` | start filtering the list |
 | `overview` | `filter_clear` | `esc` | clear the filter |
 | `overview` | `filter_busy` | `b` | show only the services that are busy or crashed |
+| `overview` | `queue_widen` | `"+"` | let the selected service's queue lane admit one more fire at once |
+| `overview` | `queue_narrow` | `"-"` | let it admit one fewer |
 | `output` | `focus_next` | `tab` | switch the output view between the log and the tree |
 | `output` | `scope` | `s` | scope the log to the tree cursor's node and show it |
 | `output` | `back` | `o esc` | return to the overview |

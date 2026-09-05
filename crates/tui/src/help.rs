@@ -87,6 +87,8 @@ pub(crate) fn help_lines(view: &ViewMode, flat: bool, keys: Keys<'_>) -> Vec<Hin
                 keys.hint(act::LIST_STOP, "Stop service"),
                 keys.hint(act::LIST_FIRE, "Trigger an idle service"),
                 keys.hint(act::LIST_RESTART, "Restart service"),
+                keys.hint(act::LIST_QUEUE_WIDEN, "Widen the service's queue lane"),
+                keys.hint(act::LIST_QUEUE_NARROW, "Narrow the service's queue lane"),
                 keys.hint(act::RELOAD, "Reload config"),
                 keys.hint(act::LIST_OUTPUT, "Output"),
                 keys.hint(act::LIST_INFO, "Info view"),

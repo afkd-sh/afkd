@@ -8579,3 +8579,182 @@ fn top_b_lenses_the_board_to_the_busy_services() {
 
     detach_and_drain(tui, daemon);
 }
+
+/// **Widening and narrowing a queue lane from `afkd top`**, on a real PTY against a real
+/// daemon — the whole card end to end, on the one surface a unit test cannot reach.
+///
+/// The lever exists because the alternative at 2am is editing the config file and reloading:
+/// a permanent write for a temporary decision, which marks the changed service stale
+/// (ADR-0028) and is unavailable to anyone attached to a daemon whose config they do not own.
+/// So `+`/`-` move the **live** lane, in the daemon's memory only.
+///
+/// Four claims, each observed on the painted screen:
+///
+/// 1. the info view's `Queue` row names the lane's parallelism beside the level it already
+///    named, and it is the *live* number — it moves when the key is pressed;
+/// 2. the parallelism is the **lane's**, not the card's: pressing `+` on one member and then
+///    on a *different* member of the same lane counts 1 → 2 → 3, and either member's info page
+///    reads the same value;
+/// 3. `-` at parallelism 1 is a no-op that still flashes the value the lane already holds —
+///    the daemon answers with the effective width, so the client never guesses at a bound;
+/// 4. a selection that names no lane renders both hints **dim** and sends nothing.
+///
+/// Deterministic by construction: every service is on a one-hour cadence and nothing is ever
+/// fired, so no badge flickers under the capture and the only thing moving on the screen is
+/// what the keystrokes do.
+#[test]
+fn top_widens_and_narrows_a_queue_lane_from_the_dashboard() {
+    let dir = dir_with_config(
+        r#"
+        queue ops::heavy
+
+        service ops::a {
+          queue heavy
+          trigger interval { every "1h" }
+          run { run_cmd "true" }
+        }
+        service b {
+          queue ops::heavy { priority high }
+          trigger interval { every "1h" }
+          run { run_cmd "true" }
+        }
+        service loner {
+          trigger interval { every "1h" }
+          run { run_cmd "true" }
+        }
+        "#,
+    );
+
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    let tui = attach_and_wait_for_board(dir.path());
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("ops::a") && s.contains("loner")),
+        "the three service rows never rendered; last screen:\n{}",
+        tui.screen()
+    );
+
+    // (1) The declared width, read off the live registry through the attach snapshot. The
+    // board boots flat in config order with the cursor on `ops::a`.
+    tui.send(b"i");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("afkd › ops::a")
+            && s.contains("ops::heavy (normal) · parallelism 1")),
+        "the info view never named the lane's parallelism beside its level; last screen:\n{}",
+        tui.screen()
+    );
+    tui.send(b"i");
+    assert!(
+        tui.wait_until(BUDGET, |s| !s.contains("afkd › ops::a")),
+        "the info view never toggled back to the list; last screen:\n{}",
+        tui.screen()
+    );
+
+    // …and the footer offers the two keys **live**, because this selection names a lane.
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("+ widen")
+            && s.contains("- narrow")
+            && footer_key_is_live(&tui, "+ widen") == Some(true)
+            && footer_key_is_live(&tui, "- narrow") == Some(true)),
+        "the lane keys never read live on a card that names a lane; last screen:\n{}",
+        tui.screen()
+    );
+
+    // (2) `+` on `ops::a` — the daemon answers with the effective width and every client
+    // flashes it, so the footer states the lane and the number it now holds.
+    tui.send(b"+");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("Queue ops::heavy · parallelism 2")),
+        "`+` never flashed the lane's new parallelism; last screen:\n{}",
+        tui.screen()
+    );
+    // …and again from a **different member** of the same lane, which is the claim that the
+    // number belongs to the lane rather than to the card the cursor happens to be on: if `b`
+    // were still showing the boot-time 1 its `+` would ask for 2 again and this would stall.
+    tui.send(b"j");
+    tui.send(b"+");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("Queue ops::heavy · parallelism 3")),
+        "`+` on the second member never counted on from the first's change; last screen:\n{}",
+        tui.screen()
+    );
+    // Whichever member is asked, the info page reads the one lane's width.
+    tui.send(b"i");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("afkd › b")
+            && s.contains("ops::heavy (high) · parallelism 3")),
+        "the second member's info page never showed the shared lane's width; last screen:\n{}",
+        tui.screen()
+    );
+    tui.send(b"i");
+    assert!(
+        tui.wait_until(BUDGET, |s| !s.contains("afkd › b")),
+        "the info view never toggled back to the list; last screen:\n{}",
+        tui.screen()
+    );
+
+    // (3) Narrow back down to 1, then press `-` once more: the lane is already at its floor,
+    // so nothing moves and the daemon answers with the width it still has. The client owns no
+    // bound of its own — it sends `0` and is corrected.
+    for want in [2u32, 1] {
+        tui.send(b"-");
+        assert!(
+            tui.wait_until(BUDGET, |s| s
+                .contains(&format!("Queue ops::heavy · parallelism {want}"))),
+            "`-` never narrowed the lane to {want}; last screen:\n{}",
+            tui.screen()
+        );
+    }
+    // The flash has to *expire* first, or the next one is indistinguishable from this one.
+    assert!(
+        tui.wait_until(BUDGET, |s| !s.contains("Queue ops::heavy")),
+        "the flash never expired off the footer; last screen:\n{}",
+        tui.screen()
+    );
+    tui.send(b"-");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("Queue ops::heavy · parallelism 1")),
+        "`-` at the floor never flashed the parallelism the lane already has; last screen:\n{}",
+        tui.screen()
+    );
+
+    // (4) The lane-less service: both hints render **dim** — the keys exist, this selection
+    // withholds them — and pressing either sends nothing, so no flash ever appears.
+    tui.send(b"j");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("+ widen")
+            && s.contains("- narrow")
+            && footer_key_is_live(&tui, "+ widen") == Some(false)
+            && footer_key_is_live(&tui, "- narrow") == Some(false)),
+        "the lane keys never dimmed for a selection that names no lane; last screen:\n{}",
+        tui.screen()
+    );
+    tui.send(b"+");
+    tui.send(b"-");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("loner")),
+        "the board stopped painting; last screen:\n{}",
+        tui.screen()
+    );
+    assert!(
+        !tui.screen().contains("Queue ops::heavy"),
+        "a gated key still reached the daemon; last screen:\n{}",
+        tui.screen()
+    );
+    // …and the lane really did not move: `ops::a`'s info page still reads the 1 it was left at.
+    tui.send(b"k");
+    tui.send(b"k");
+    tui.send(b"i");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("afkd › ops::a")
+            && s.contains("ops::heavy (normal) · parallelism 1")),
+        "the gated keys moved the lane after all; last screen:\n{}",
+        tui.screen()
+    );
+
+    detach_and_drain(tui, daemon);
+}

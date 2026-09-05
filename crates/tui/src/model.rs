@@ -385,6 +385,13 @@ pub struct CardModel {
     /// sent no level (wire skew), or the card learned its lane from a live `Queued` event
     /// and never saw config metadata.
     pub queue_priority: String,
+    /// How many fires this card's [`queue`](Self::queue) lane admits at once — the daemon's
+    /// **live** width, seeded from the snapshot, re-stamped by an `Added`/`Changed` fold, and
+    /// moved by a [`ServiceEvent::QueueParallelism`] frame on **every** card sharing the lane.
+    /// The `+`/`-` keys compute their absolute target from it. `0` ⇒ the daemon sent none
+    /// (wire skew, or a card that learned its lane from a live `Queued` event and has no live
+    /// slot behind it), and the `Queue` row renders the bare lane with no suffix.
+    pub queue_parallelism: u32,
     /// The current state badge.
     pub badge: Badge,
     /// The most recent breadcrumb (the step last entered / last failure reason).
@@ -654,6 +661,9 @@ impl CardModel {
             // Likewise seeded empty; the level rides the same metadata seams as the lane.
             // Empty ⇒ the `Queue` row shows the bare lane, with no parenthetical.
             queue_priority: String::new(),
+            // And likewise `0` — "the daemon sent no parallelism" — which renders the bare
+            // lane, exactly as an empty level does.
+            queue_parallelism: 0,
             badge: Badge::Starting,
             breadcrumb: String::new(),
             fires: 0,
@@ -4174,6 +4184,7 @@ impl DashboardModel {
                 description,
                 queue,
                 queue_priority,
+                queue_parallelism,
                 is_poller,
             } => {
                 // Inserted as Stopped (not auto-started): seed a fresh card and set its
@@ -4191,6 +4202,7 @@ impl DashboardModel {
                 card.description = description;
                 card.queue = queue;
                 card.queue_priority = queue_priority;
+                card.queue_parallelism = queue_parallelism;
                 card.is_poller = is_poller;
                 // Anchor the timing rows to the add instant (ADR-0034); `enter` stamps
                 // `state_entered_at` as the badge moves Starting → Stopped.
@@ -4212,6 +4224,7 @@ impl DashboardModel {
                 description,
                 queue,
                 queue_priority,
+                queue_parallelism,
                 is_poller,
             } => {
                 if let Some(card) = self.card_mut(&service) {
@@ -4232,6 +4245,7 @@ impl DashboardModel {
                     card.description = description;
                     card.queue = queue;
                     card.queue_priority = queue_priority;
+                    card.queue_parallelism = queue_parallelism;
                     card.is_poller = is_poller;
                 }
             }
@@ -4262,6 +4276,22 @@ impl DashboardModel {
                 // is a natural no-op (retain removes nothing), mirroring the
                 // `Orphaned`/`Changed` absent-card tolerance.
                 self.cards.retain(|c| c.name != service);
+            }
+            ServiceEvent::QueueParallelism { queue, parallelism } => {
+                // Lane-scoped, not service-scoped: the parallelism belongs to the lane, so
+                // **every** card that names it moves together. That is what makes the number
+                // the same whichever member service was selected when `+` was pressed, and
+                // what lets a second dashboard's next press start from the new value. A lane
+                // no card names folds to nothing, like every other absent-target arm here.
+                //
+                // The empty name is **not** a lane and must be guarded explicitly: `""` is how
+                // a lane-less card spells "no lane", so an unguarded match would make one
+                // stray frame stamp a parallelism onto every unqueued service on the board —
+                // and the info view would then grow a `Queue`-less card's phantom width.
+                let named = !queue.is_empty();
+                for card in self.cards.iter_mut().filter(|c| named && c.queue == queue) {
+                    card.queue_parallelism = parallelism;
+                }
             }
         }
     }
@@ -6666,6 +6696,7 @@ mod tests {
                 description: String::new(),
                 queue: String::new(),
                 queue_priority: String::new(),
+                queue_parallelism: 0,
                 is_poller: false,
             },
             t + Duration::from_secs(1),
@@ -6681,6 +6712,119 @@ mod tests {
         assert_eq!(
             c.in_flight_since, in_flight,
             "the in-flight marker is untouched"
+        );
+    }
+
+    #[test]
+    fn a_lane_frame_moves_every_card_on_that_lane_and_nothing_else() {
+        // The lane fold is **lane-scoped**, not service-scoped: one frame re-stamps every
+        // card whose `queue` matches, which is what makes the number the same whichever
+        // member service the operator had selected when they pressed `+`.
+        //
+        // Over a realistic mixed board: three members of one wide-glyph, `::`-qualified lane
+        // at different badges, one member of a *different* lane, and one lane-less card. Two
+        // of the three arrive on their lane by different seams — a config `Changed` and a
+        // live `Queued` husk fold — because the two are what a real board holds and the fold
+        // must not care which one wrote the name.
+        let lane = "ops::媒体-gpu";
+        let mut m = DashboardModel::seed(
+            "afkd.conf",
+            Instant::now(),
+            ["render", "encode", "thumbs", "mailer", "solo"]
+                .map(|n| CardModel::seed(n, "manual", false))
+                .to_vec(),
+        );
+        let t = m.started;
+        let on_lane = |m: &mut DashboardModel, service: &str, queue: &str, parallelism: u32| {
+            m.apply(
+                ServiceEvent::Changed {
+                    service: service.into(),
+                    trigger_label: "manual".into(),
+                    trigger_detail: String::new(),
+                    trigger_fields: Vec::new(),
+                    confined: false,
+                    group: String::new(),
+                    icon: String::new(),
+                    description: String::new(),
+                    queue: queue.into(),
+                    queue_priority: "normal".into(),
+                    queue_parallelism: parallelism,
+                    is_poller: false,
+                },
+                t,
+            );
+        };
+        on_lane(&mut m, "render", lane, 1);
+        on_lane(&mut m, "encode", lane, 1);
+        // `thumbs` learns the same lane from a live `Queued` event and never saw config
+        // metadata, so its parallelism starts at the degraded `0`.
+        m.apply(
+            ServiceEvent::Queued {
+                service: "thumbs".into(),
+                queue: lane.into(),
+            },
+            t,
+        );
+        // A second lane, and a card on none at all — neither may move.
+        on_lane(&mut m, "mailer", "ops::mail", 2);
+        let badge_before: Vec<Badge> = m.cards.iter().map(|c| c.badge).collect();
+
+        m.apply(
+            ServiceEvent::QueueParallelism {
+                queue: lane.into(),
+                parallelism: 3,
+            },
+            t,
+        );
+
+        for name in ["render", "encode", "thumbs"] {
+            assert_eq!(
+                card(&m, name).queue_parallelism,
+                3,
+                "`{name}` reads the lane's new parallelism"
+            );
+        }
+        assert_eq!(
+            card(&m, "mailer").queue_parallelism,
+            2,
+            "a card on another lane is untouched"
+        );
+        assert_eq!(
+            card(&m, "solo").queue_parallelism,
+            0,
+            "a lane-less card is untouched"
+        );
+        assert_eq!(
+            m.cards.iter().map(|c| c.badge).collect::<Vec<_>>(),
+            badge_before,
+            "the lane fold is metadata only — no badge moves"
+        );
+
+        // A lane no card names folds to nothing — the absent-target tolerance every other
+        // reducer arm has, and the shape a client on a board that dropped the lane sees.
+        m.apply(
+            ServiceEvent::QueueParallelism {
+                queue: "ops::gone".into(),
+                parallelism: 9,
+            },
+            t,
+        );
+        assert_eq!(card(&m, "render").queue_parallelism, 3);
+        assert_eq!(m.cards.len(), 5, "no phantom card was created");
+
+        // …and an empty lane name never matches the lane-less cards, which would otherwise be
+        // the one string that folds onto every unqueued service at once.
+        m.apply(
+            ServiceEvent::QueueParallelism {
+                queue: String::new(),
+                parallelism: 7,
+            },
+            t,
+        );
+        assert_eq!(
+            card(&m, "solo").queue_parallelism,
+            0,
+            "an empty lane name is not a wildcard over the unqueued"
         );
     }
 
@@ -6701,6 +6845,7 @@ mod tests {
                 description: String::new(),
                 queue: String::new(),
                 queue_priority: String::new(),
+                queue_parallelism: 0,
                 is_poller: false,
             },
             m.started,
@@ -8851,6 +8996,7 @@ mod tests {
                 description: String::new(),
                 queue: String::new(),
                 queue_priority: String::new(),
+                queue_parallelism: 0,
                 is_poller: false,
             },
             Instant::now(),
@@ -9086,6 +9232,7 @@ mod tests {
                 description: String::new(),
                 queue: String::new(),
                 queue_priority: String::new(),
+                queue_parallelism: 0,
                 is_poller: false,
             },
             Instant::now(),
@@ -9490,6 +9637,7 @@ mod tests {
                     description: String::new(),
                     queue: String::new(),
                     queue_priority: String::new(),
+                    queue_parallelism: 0,
                     is_poller: false,
                 },
                 Instant::now(),
@@ -11999,6 +12147,7 @@ mod tests {
                 description: String::new(),
                 queue: String::new(),
                 queue_priority: String::new(),
+                queue_parallelism: 0,
                 is_poller: false,
             },
             Instant::now(),

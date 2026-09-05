@@ -347,6 +347,14 @@ pub fn run_headless(
         reporter.set_status(status);
     }
 
+    // Hand the socket host the same retained lane registry, so an operator's `+`/`-` moves
+    // the lane the fires actually wait on and the attach snapshot reads each card's
+    // parallelism off the live slot rather than off the config (ADR-0060 §2's relay posture:
+    // the host is handed the collaborator, it does not go looking for one).
+    if let Some(host) = &socket_host {
+        host.set_lanes(Arc::clone(&queues) as Arc<dyn crate::host::QueueLanes>);
+    }
+
     // Hand the controller the retained build handles: a mint builds its copy against the
     // same chokepoint, active-run registry and queue lanes every configured service holds.
     autoscale.attach_build(
@@ -587,6 +595,20 @@ fn headless_reload(
             config: new,
             services,
         }) => {
+            // Put every declared lane back to its declared parallelism — **above** the
+            // no-op fast path below, so a reload that produced a config re-asserts the
+            // widths whether or not any service changed. That is the whole invariant:
+            // only the two keep-last-good arms (a build fault, a confiner refusal) leave
+            // the live lanes alone.
+            //
+            // It has to sit here rather than inside the fast-path `if`, because the two
+            // predicates compare two *config documents* and know nothing about the live
+            // registry: an operator's runtime `+` leaves the file untouched, so the
+            // reload that is meant to undo it is exactly the one that behaves and renders
+            // identically. It stays out of `build_reload` for the original reason — a
+            // build may be refused, or fail to load, and neither may move a live lane.
+            reassert_lanes(queues, &new.queues, host, log_detail);
+
             // No-op: this reload changes nothing *for anyone*, which is two questions, not
             // one. Does the config still **behave** the same — a comment or a reflow, judged
             // span-blind and duration-blind through the same `BuiltinSchema` — **and** does
@@ -610,13 +632,6 @@ fn headless_reload(
                 narrate(ReloadOutcome::Applied, reload_summary(0, 0, 0, 0, 0, false));
                 return;
             }
-            // The reload is going to be applied, so the live lanes move with it. Here
-            // rather than inside `build_reload`, which builds against the **retained**
-            // registry: applying in the build would have moved a live lane for a reload
-            // later refused, or one that failed to load. The fast path above is no hole —
-            // `Queue::parallelism` is kept by `StripSpans`, so a reload changing only the
-            // number fails `behaves_the_same` and lands here, narrating zero verdicts.
-            queues.apply_parallelism(&new.queues);
             let recipes: HashMap<String, SupervisedService> = services
                 .iter()
                 .map(|svc| (svc.name.clone(), svc.clone()))
@@ -809,6 +824,54 @@ fn headless_reload(
     }
 }
 
+/// Write every declared lane's `parallelism` back onto the live registry, and tell the
+/// operator (and every attached client) about each lane that actually moved.
+///
+/// This is what makes "a reload puts the declared parallelism back" true of a lane an
+/// operator widened at runtime with `+`: the change lives only in the daemon's memory, so the
+/// config file it is reloaded from is unchanged and *no* config-vs-config predicate can see
+/// the divergence. The write itself stays in the engine ([`QueueRegistry::apply_parallelism`],
+/// which owns the widen/narrow semantics); this only brackets it with a before/after read.
+///
+/// **Only the lanes that moved** are narrated and broadcast. Every client flashes on receipt
+/// of a lane frame, so stamping every declared lane would flash N lines beside the verdict on
+/// each routine reload; and a lane no service has minted a slot for yet counts as *not*
+/// moved — nothing was diverging, and a card for a slot-less lane reads `0` either way.
+///
+/// The moved lanes are deliberately **not** folded into [`reload_summary`]'s counters: those
+/// five are *service* verdicts, and a lane is not a service. The operator is told through the
+/// two channels that suit a lane instead — a `log_detail` line (stderr + daemon log, where
+/// [`BIND_RESTART_NOTICE`] already puts "the reload did a thing the verdicts do not count")
+/// and the client's own footer flash — so the reset is never silent.
+fn reassert_lanes(
+    queues: &QueueRegistry,
+    declared: &[afkd_config::Queue],
+    host: Option<&SocketHost>,
+    log_detail: impl Fn(&str),
+) {
+    // Read the live widths *before* the apply: "did this lane move" is then a fact about the
+    // registry, not a comparison against the number it is being set to.
+    let before: Vec<(&str, usize)> = declared
+        .iter()
+        .filter_map(|q| Some((q.name.as_str(), queues.existing(&q.name)?.parallelism())))
+        .collect();
+    queues.apply_parallelism(declared);
+    for (name, was) in before {
+        let Some(now) = queues.existing(name).map(|slot| slot.parallelism()) else {
+            continue;
+        };
+        if now == was {
+            continue;
+        }
+        log_detail(&format!(
+            "queue `{name}` parallelism back to the declared {now} (was {was})"
+        ));
+        if let Some(host) = host {
+            host.broadcast_queue_parallelism(name, now as u32);
+        }
+    }
+}
+
 /// The reload detail line a drifted `bind { … }` block earns: the honest minimum for the
 /// one process-global a reload cannot apply. Named once so the daemon log, the operator's
 /// stderr and the tests all read the same sentence.
@@ -962,6 +1025,12 @@ pub(crate) fn service_state(
             .as_ref()
             .map(|q| q.priority.word().to_string())
             .unwrap_or_default(),
+        // The lane's **parallelism** deliberately does *not* cross here: this builder reads the
+        // config, and the wire field must carry the daemon's **live** lane width so a client
+        // attaching after a runtime `+`/`-` reads what the lane actually admits. The host
+        // stamps it off its registry on the way out (`host::stamp_parallelism`), which is why
+        // the config-derived number can never leak into it.
+        queue_parallelism: 0,
         // A boot/added service is never orphaned; the orphan bit is folded in later by
         // `broadcast_reload_result` when a running service falls out of the config.
         orphan: false,
@@ -1911,6 +1980,7 @@ mod tests {
             description: String::new(),
             queue: String::new(),
             queue_priority: String::new(),
+            queue_parallelism: 0,
             orphan: false,
             stale: false,
             next_ms: None,
@@ -1971,6 +2041,7 @@ mod tests {
             description: String::new(),
             queue: "ops::heavy".into(),
             queue_priority: String::new(),
+            queue_parallelism: 0,
             orphan: false,
             stale: false,
             next_ms: None,
@@ -2046,6 +2117,7 @@ mod tests {
             description: String::new(),
             queue: "ops::heavy".into(),
             queue_priority: "normal".into(),
+            queue_parallelism: 0,
             orphan: false,
             stale: false,
             next_ms: None,
@@ -2063,6 +2135,7 @@ mod tests {
         };
         let raised = ServiceState {
             queue_priority: "high".into(),
+            queue_parallelism: 0,
             ..base.clone()
         };
         assert_ne!(
@@ -2074,6 +2147,7 @@ mod tests {
         // parenthetical, which is a visible change.
         let levelless = ServiceState {
             queue_priority: String::new(),
+            queue_parallelism: 0,
             ..base.clone()
         };
         assert_ne!(
@@ -3344,6 +3418,169 @@ mod tests {
         // goes back to the default rather than keeping the width it was last given.
         reload_over(&queues, &mut cor, &lane_src("queue heavy"));
         assert_eq!(width(), 1, "dropping the key left the lane widened");
+
+        // …and the generation the *runtime* lever introduces, which is the **no-op fast
+        // path**: an operator widened the lane from `afkd top`, so the live slot diverges
+        // from the file while the file itself is untouched. Both of the fast path's
+        // predicates compare two config documents — `cor.config` is now byte-identical to
+        // the source below — so this reload takes the arm that returns above the apply, and
+        // the re-assert only lands because it was hoisted over the `if`.
+        queues.slot("heavy").set_parallelism(3);
+        reload_over(&queues, &mut cor, &lane_src("queue heavy"));
+        assert_eq!(
+            width(),
+            1,
+            "a no-change reload must still put the declared parallelism back — this is the              arm that returns above the apply"
+        );
+    }
+
+    #[test]
+    fn a_no_op_reload_tells_the_operator_and_the_clients_which_lane_it_reset() {
+        // The reset is never *silent*. The reload's own verdict counters
+        // stay all-zero and honest — they count **services**, and a lane is not a service —
+        // so the two channels that suit a lane carry it instead: a `log_detail` line (stderr
+        // + the daemon log, where `BIND_RESTART_NOTICE` already puts "the reload did a thing
+        // the verdicts do not count") and one `Meta::QueueParallelism` per moved lane to
+        // every attached client.
+        //
+        // Driven through a real `SocketHost` with a real client attached, over the retained
+        // registry, on the **no-op fast path** — the arm the runtime widen introduced.
+        let home = tempfile::TempDir::new().unwrap();
+        let daemon = Arc::new(DaemonLog::start(
+            home.path(),
+            LogFormat::Console,
+            Arc::new(SystemLogClock::new()),
+        ));
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("afkd.conf");
+        let src = lane_src("queue heavy { parallelism 2 }");
+        std::fs::write(&path, &src).expect("write config");
+        let reporter = Arc::new(HeadlessReporter::new(
+            Arc::new(InterruptInbox::new()),
+            Arc::new(SignalListener::install().expect("install")),
+            Arc::clone(&daemon),
+        ));
+        let (control, _control_rx) = control_channel();
+        let observer = Arc::new(RecordingReporter::new()) as Arc<dyn Reporter>;
+        let host = SocketHost::start(
+            &dir.path().join("sock"),
+            control.clone(),
+            Arc::new(|| {}),
+            &[],
+            None,
+            None,
+            None,
+        )
+        .expect("the host binds");
+        let queues = QueueRegistry::new();
+        queues.apply_parallelism(&load_src(&src).queues);
+        assert_eq!(queues.slot("heavy").parallelism(), 2, "the declared width");
+
+        // A raw client, attached and past its seed, with a read timeout so a missing frame
+        // fails the test rather than hanging it.
+        let mut client = std::io::BufReader::new({
+            let s =
+                std::os::unix::net::UnixStream::connect(dir.path().join("sock")).expect("connect");
+            s.set_read_timeout(Some(Duration::from_secs(2)))
+                .expect("timeout");
+            s
+        });
+        {
+            use std::io::Write;
+            let mut w = client.get_ref().try_clone().expect("clone");
+            w.write_all(
+                crate::proto::to_line(&crate::proto::Handshake::Hello {
+                    proto: crate::proto::PROTO_VERSION,
+                    password: None,
+                })
+                .as_bytes(),
+            )
+            .expect("hello");
+            w.write_all(b"\n").expect("hello");
+        }
+        let mut next = || {
+            use std::io::BufRead;
+            let mut line = String::new();
+            client
+                .read_line(&mut line)
+                .expect("a line before the timeout");
+            line.trim_end().to_string()
+        };
+        let _welcome = next();
+        let _snapshot = next();
+
+        let mut cor = ConfigOfRecord {
+            config: load_src(&src),
+            ..ConfigOfRecord::default()
+        };
+        let reload = |queues: &Arc<QueueRegistry>, cor: &mut ConfigOfRecord| {
+            headless_reload(
+                &path,
+                &ChildProcessGroups::new(),
+                &ActiveRuns::new(),
+                queues,
+                &control,
+                &reporter,
+                &observer,
+                cor,
+                LogFormat::Console,
+                Some(&host),
+                &daemon,
+                &test_autoscale(&reporter, &control, &daemon),
+            );
+        };
+
+        // The operator widened the lane from `afkd top`; the file is untouched.
+        queues.slot("heavy").set_parallelism(5);
+        reload(&queues, &mut cor);
+        assert_eq!(queues.slot("heavy").parallelism(), 2, "the reload reset it");
+
+        // Exactly one lane frame, naming the lane and the width it now holds — and it
+        // arrives **before** the reload's own verdict, which is still the all-zero no-op
+        // wording: a lane is not a service, so no counter moved.
+        assert_eq!(
+            next(),
+            crate::proto::to_line(&crate::proto::Frame::Meta(
+                crate::proto::Meta::QueueParallelism {
+                    queue: "heavy".into(),
+                    parallelism: 2,
+                }
+            )),
+            "the moved lane reaches the attached client"
+        );
+        let verdict = next();
+        assert!(
+            verdict.contains(&reload_summary(0, 0, 0, 0, 0, false)),
+            "the reload's own verdict is unchanged and still all-zero: {verdict}"
+        );
+        let lines = daemon_log_lines(home.path());
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("queue `heavy` parallelism back to the declared 2 (was 5)")),
+            "the operator is told which lane was reset and from what: {lines:?}"
+        );
+
+        // …and a second, immediately following, identical reload broadcasts **nothing**:
+        // only lanes that actually *moved* are narrated, so a routine reload does not flash
+        // a line per declared lane on every attached dashboard beside its verdict. The next
+        // frame the client reads is that second reload's verdict, not a lane frame.
+        let before = daemon_log_lines(home.path()).len();
+        reload(&queues, &mut cor);
+        let verdict = next();
+        assert!(
+            verdict.contains("\"meta\":\"reloaded\""),
+            "nothing was broadcast between the two verdicts: {verdict}"
+        );
+        let after = daemon_log_lines(home.path());
+        assert!(
+            !after[before..]
+                .iter()
+                .any(|l| l.contains("parallelism back to the declared")),
+            "an unmoved lane is not narrated either: {:?}",
+            &after[before..]
+        );
+        drop(host);
     }
 
     /// A reload over a **live `instances auto` pool**, through the real `headless_reload`

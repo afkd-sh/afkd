@@ -334,12 +334,22 @@ fn overview_rows(card: &CardModel, model: &DashboardModel, now: Instant) -> Vec<
     // it would leave the operator guessing whether the daemon knows the level. A card whose
     // lane is known but whose level is not (wire skew, or a husk that learned its lane from
     // a live `Queued` event) renders the bare lane, with no empty parenthetical.
+    //
+    // The lane's **parallelism** — how many fires it admits at once — follows on a ` · `
+    // suffix, because it is the operator's aim before pressing `+`/`-`: the keys send an
+    // absolute target computed from this very number. It is the daemon's *live* width, not
+    // the declared one, so a lane widened at runtime reads what it currently is. A card whose
+    // daemon sent none (`0`: wire skew, or a lane with no live slot) renders the bare lane
+    // with no trailing separator, exactly as a missing level renders no parenthetical.
     if !card.queue.is_empty() {
-        let lane = if card.queue_priority.is_empty() {
+        let mut lane = if card.queue_priority.is_empty() {
             card.queue.clone()
         } else {
             format!("{} ({})", card.queue, card.queue_priority)
         };
+        if card.queue_parallelism > 0 {
+            lane.push_str(&format!(" · parallelism {}", card.queue_parallelism));
+        }
         rows.push(Row::Field(("Queue".to_string(), lane)));
     }
     rows.push(Row::Field((
@@ -1791,8 +1801,16 @@ mod tests {
 
     /// [`model_on_lane`] with the **level** named too, for the cases the level is the
     /// variable: an explicit `priority high`, or the degraded `""` a client whose daemon
-    /// sent none carries. Everything else is the card's stock metadata.
+    /// sent none carries. The lane's parallelism stays `0` — "the daemon sent none" — so the
+    /// level is the only thing moving. Everything else is the card's stock metadata.
     fn model_on_lane_at(lane: &str, priority: &str) -> DashboardModel {
+        model_on_lane_sized(lane, priority, 0)
+    }
+
+    /// [`model_on_lane_at`] with the lane's **parallelism** named too — the third variable of
+    /// the `Queue` row, and the one a runtime `+`/`-` moves. `0` is the degraded "the daemon
+    /// sent none" value.
+    fn model_on_lane_sized(lane: &str, priority: &str, parallelism: u32) -> DashboardModel {
         let mut m = five();
         m.apply(
             ServiceEvent::Changed {
@@ -1806,6 +1824,7 @@ mod tests {
                 description: String::new(),
                 queue: lane.to_string(),
                 queue_priority: priority.to_string(),
+                queue_parallelism: parallelism,
                 is_poller: false,
             },
             m.started,
@@ -1941,6 +1960,66 @@ mod tests {
             row_value(&v, "Queue"),
             "ops::heavy",
             "a lane learned live carries no level"
+        );
+    }
+
+    #[test]
+    fn the_queue_row_suffixes_the_lanes_parallelism_and_never_a_stray_separator() {
+        // The `Queue` row's third datum: how many fires the lane admits at once, which is
+        // what the operator aims at before pressing `+`/`-`. Three shapes over one
+        // wide-glyph, `::`-qualified lane name — the row composes three optional parts and
+        // each seam has to hold on its own.
+        let lane = "ops::媒体-gpu";
+
+        // (a) The full shape — lane, level, parallelism — in that order, ` · ` between the
+        // lane pair and the number (the connector `docs/tui-style.md` §6 fixes).
+        let m = model_on_lane_sized(lane, "high", 2);
+        let v = info_view_stock(&m, m.started).unwrap();
+        assert_eq!(
+            row_value(&v, "Queue"),
+            "ops::媒体-gpu (high) · parallelism 2"
+        );
+
+        // (b) Lane + parallelism, no level: the degraded pair still suffixes the number, and
+        // the missing level leaves no empty parenthetical behind.
+        let m = model_on_lane_sized(lane, "", 4);
+        let v = info_view_stock(&m, m.started).unwrap();
+        assert_eq!(row_value(&v, "Queue"), "ops::媒体-gpu · parallelism 4");
+        assert!(
+            !row_value(&v, "Queue").contains('('),
+            "no empty parenthetical when only the level is missing"
+        );
+
+        // (c) `0` — the daemon sent none (wire skew, or a husk with no live slot behind its
+        // lane): the row is exactly what it renders without the field, with **no trailing
+        // separator**, which is the whole hazard of appending an optional suffix.
+        let m = model_on_lane_sized(lane, "normal", 0);
+        let v = info_view_stock(&m, m.started).unwrap();
+        let bare = row_value(&v, "Queue");
+        assert_eq!(bare, "ops::媒体-gpu (normal)");
+        assert!(
+            !bare.contains('·') && !bare.contains("parallelism") && bare == bare.trim_end(),
+            "a `0` parallelism leaves no dangling separator: {bare:?}"
+        );
+        // …and with neither level nor parallelism, the row is the bare lane and nothing else.
+        let m = model_on_lane_sized(lane, "", 0);
+        let v = info_view_stock(&m, m.started).unwrap();
+        assert_eq!(row_value(&v, "Queue"), lane);
+
+        // The row stays in its place whatever the suffix — the `Group`/`Queue`/`Next run`
+        // order the Overview block promises does not track the lane's width.
+        assert_eq!(
+            section_labels(&v, "Overview"),
+            vec!["State", "Group", "Queue", "Next run"],
+        );
+
+        // A **lane-less** card is unmoved by a parallelism: nothing conjures the row.
+        let m = model_on_lane_sized("", "", 8);
+        let v = info_view_stock(&m, m.started).unwrap();
+        assert!(
+            v.rows().all(|(l, _)| l != "Queue"),
+            "a parallelism cannot conjure a `Queue` row: {:?}",
+            v.sections
         );
     }
 

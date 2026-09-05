@@ -285,6 +285,8 @@ const DEFAULT_KEYS: &[(Scope, &str, &str)] = &[
     (Scope::Overview, "filter", "/"),
     (Scope::Overview, "filter_clear", "esc"),
     (Scope::Overview, "filter_busy", "b"),
+    (Scope::Overview, "queue_widen", "+"),
+    (Scope::Overview, "queue_narrow", "-"),
     // output frame
     (Scope::Output, "focus_next", "tab"),
     (Scope::Output, "scope", "s"),

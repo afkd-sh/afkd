@@ -410,6 +410,7 @@ mod tests {
             description: String::new(),
             queue: String::new(),
             queue_priority: String::new(),
+            queue_parallelism: 0,
             orphan: false,
             stale: false,
             next_ms: None,

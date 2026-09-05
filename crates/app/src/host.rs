@@ -108,6 +108,40 @@ const CONTROL_ACK_WAIT: Duration = Duration::from_secs(30);
 /// `SignalListener::request_reload`; a unit test hands in a trivial counter closure.
 pub(crate) type ReloadTrigger = Arc<dyn Fn() + Send + Sync>;
 
+/// The daemon's live **queue lanes**, as much of them as the host is allowed to touch: read
+/// one lane's parallelism, or set it and read back what the lane ended up holding
+/// (`None` from either when nothing has minted that lane).
+///
+/// A trait rather than a bare `Arc<QueueRegistry>` for the same reason [`ReloadTrigger`] is a
+/// closure: the host stays a pure relay that knows no engine mechanism, and its own tests can
+/// drive the mux with a stub. The **clamp** lives in the one implementation below, so no
+/// caller — and no second front-end — re-derives `1..=MAX_QUEUE_PARALLELISM` for itself.
+pub(crate) trait QueueLanes: Send + Sync {
+    /// How many fires the lane named `lane` admits at once, or `None` when there is no such lane.
+    fn parallelism(&self, lane: &str) -> Option<u32>;
+    /// Set the lane's parallelism (clamped into `1..=MAX_QUEUE_PARALLELISM`) and return the
+    /// value it now holds, or `None` when there is no such lane — which the caller answers as
+    /// a refusal rather than minting a phantom lane to widen.
+    fn set_parallelism(&self, lane: &str, want: u32) -> Option<u32>;
+}
+
+impl QueueLanes for afkd_engine::queue::QueueRegistry {
+    fn parallelism(&self, lane: &str) -> Option<u32> {
+        self.existing(lane).map(|slot| slot.parallelism() as u32)
+    }
+
+    fn set_parallelism(&self, lane: &str, want: u32) -> Option<u32> {
+        let slot = self.existing(lane)?;
+        // The one place the bounds are applied: the client sends an absolute target with no
+        // bound of its own (it may be showing a stale number, or none at all), so a request
+        // past either end settles on the end rather than being refused. Read back off the
+        // slot afterwards — the answer is what the lane *holds*, not what was asked for.
+        let want = (want as usize).clamp(1, afkd_config::MAX_QUEUE_PARALLELISM);
+        slot.set_parallelism(want);
+        Some(slot.parallelism() as u32)
+    }
+}
+
 /// A live connection over either transport: a local unix-domain stream or a TCP one. The
 /// one [`handle_connection`] serves both by owning a `ServerStream` rather than a concrete
 /// socket, so the handshake / register / mux body is written once. Concrete enum (not a
@@ -439,6 +473,32 @@ struct Inner {
     /// the lock and **serialized outside it**, like every other I/O this registry hands
     /// out.
     status: Option<Arc<crate::status::StatusHandle>>,
+    /// The daemon's live queue lanes ([`QueueLanes`]), the registry a
+    /// [`Command::QueueParallelism`] moves and the attach snapshot reads each card's
+    /// `queue_parallelism` off. Set by `run_headless` through [`SocketHost::set_lanes`] once
+    /// the boot build has returned the retained registry; `None` until then and on every
+    /// non-daemon path (unit tests, `validate`/`doctor`), which answers the command with the
+    /// unknown-lane refusal and stamps no parallelism at all.
+    lanes: Option<Arc<dyn QueueLanes>>,
+}
+
+/// Stamp `state`'s `queue_parallelism` from the **live** lane, never from the config: a client
+/// attaching (or a card crossing) after a runtime `+`/`-` must read the runtime number.
+///
+/// Applied on the way *out* of [`Inner`] rather than written into `Inner::services`, at each of
+/// the three points a [`ServiceState`] leaves the host — the attach snapshot, an applied
+/// reload's `added`/`changed` vectors, and a pool copy's `Meta::Spawned`. A lane-less service,
+/// a lane nothing has minted yet, and a host with no registry at all all leave the field `0`,
+/// which the client renders as the bare lane.
+///
+/// **Unconditional**, deliberately: a lane-less service is not skipped but stamped `0` (a
+/// registry never mints the empty name, so the lookup misses). Skipping it would let a card
+/// whose lane a reload *removed* — the `changed` merge writes the entry's fresh `queue` and
+/// nothing else — cross with the width its old lane happened to have.
+fn stamp_parallelism(lanes: Option<&Arc<dyn QueueLanes>>, state: &mut ServiceState) {
+    state.queue_parallelism = lanes
+        .and_then(|lanes| lanes.parallelism(&state.queue))
+        .unwrap_or(0);
 }
 
 /// The registry behind an `Arc<Mutex<…>>`, shared by the [`SocketHost`], its accept
@@ -593,6 +653,7 @@ impl SocketHost {
             runs_base,
             daemon_log,
             status: None,
+            lanes: None,
         }));
         let stop = Arc::new(AtomicBool::new(false));
         let mut handles = Vec::new();
@@ -773,14 +834,21 @@ impl SocketHost {
     pub(crate) fn broadcast_reload_result(
         &self,
         message: String,
-        added: Vec<ServiceState>,
-        changed: Vec<ServiceState>,
+        mut added: Vec<ServiceState>,
+        mut changed: Vec<ServiceState>,
         orphaned: Vec<String>,
         adopted: Vec<String>,
         dropped: Vec<String>,
         stale: Vec<String>,
         order: Vec<String>,
     ) {
+        // Each crossing card's lane width comes off the live registry, exactly as the attach
+        // snapshot's does — the reload has already re-asserted the declared widths by now, so
+        // an added service on a lane an operator had widened crosses with the reset value.
+        let lanes = lock(&self.shared).lanes.clone();
+        for svc in added.iter_mut().chain(changed.iter_mut()) {
+            stamp_parallelism(lanes.as_ref(), svc);
+        }
         let line: Arc<str> = format!(
             "{}\n",
             proto::to_line(&Frame::Meta(Meta::Reloaded {
@@ -891,7 +959,10 @@ impl SocketHost {
     /// for exactly one service, under one lock: stamp the entry's dwell, upsert it (a
     /// husk entry `BroadcastReporter::emit` may have appended is overwritten wholesale),
     /// re-sort by the carried order, then fan the frame out.
-    pub(crate) fn broadcast_spawned(&self, service: ServiceState, order: Vec<String>) {
+    pub(crate) fn broadcast_spawned(&self, mut service: ServiceState, order: Vec<String>) {
+        // The minted copy shares its base's lane, so it must cross with that lane's live
+        // width — a pool copy arriving on a widened lane renders the widened number.
+        stamp_parallelism(lock(&self.shared).lanes.clone().as_ref(), &mut service);
         let line: Arc<str> = format!(
             "{}\n",
             proto::to_line(&Frame::Meta(Meta::Spawned {
@@ -941,6 +1012,32 @@ impl SocketHost {
     /// minted; a host that is never given one answers the query with a `Meta::Error`.
     pub(crate) fn set_status(&self, status: Arc<crate::status::StatusHandle>) {
         lock(&self.shared).status = Some(status);
+    }
+
+    /// Hand the registry the daemon's live queue lanes, so a [`Command::QueueParallelism`]
+    /// moves the lane the fires actually wait on and the attach snapshot reads each card's
+    /// parallelism off it. Called once by `run_headless` with the retained registry the boot
+    /// build returned; a host that is never given one refuses the command as an unknown lane
+    /// and stamps no parallelism.
+    ///
+    /// A setter rather than a [`SocketHost::start`] parameter, like
+    /// [`install_log_broadcast`](Self::install_log_broadcast) and [`set_status`](Self::set_status):
+    /// it is a collaborator only the daemon path has, and `start` already sits at clippy's
+    /// argument threshold.
+    pub(crate) fn set_lanes(&self, lanes: Arc<dyn QueueLanes>) {
+        lock(&self.shared).lanes = Some(lanes);
+    }
+
+    /// Broadcast one lane's **effective** parallelism to every attached client as a
+    /// [`Meta::QueueParallelism`], so every dashboard's cards on that lane — and therefore
+    /// every operator's next `+`/`-` — start from the same number.
+    ///
+    /// One lane per call: the two callers (the mux's queue command and the reload's
+    /// re-assert) share exactly one broadcaster, and each decides for itself which lanes are
+    /// worth a frame. Best-effort, pruning a full or gone client on a failed `try_send`, like
+    /// every other fan-out here.
+    pub(crate) fn broadcast_queue_parallelism(&self, queue: &str, parallelism: u32) {
+        broadcast_lane(&self.shared, queue, parallelism);
     }
 
     /// The seed registry's service names, in registry order — what a **late** attach
@@ -1146,6 +1243,7 @@ impl BroadcastReporter {
                     description: String::new(),
                     queue: String::new(),
                     queue_priority: String::new(),
+                    queue_parallelism: 0,
                     orphan: false,
                     stale: false,
                     next_ms: None,
@@ -2058,13 +2156,18 @@ fn handle_connection(
                     .state_entered_at
                     .get(&s.name)
                     .map(|at| now.saturating_duration_since(*at).as_millis() as u64);
-                ServiceState {
+                let mut state = ServiceState {
                     busy_ms,
                     next_ms,
                     last_activity_ms,
                     state_ms,
                     ..s.clone()
-                }
+                };
+                // Read each lane's width off the **live** registry here, on the way out, so a
+                // client attaching after a runtime `+`/`-` seeds the runtime number rather
+                // than the declared one (nothing ever writes it into `inner.services`).
+                stamp_parallelism(inner.lanes.as_ref(), &mut state);
+                state
             })
             .collect();
         // Seed the drain state too: a client attaching after the drain edge must read
@@ -2208,6 +2311,33 @@ fn handle_connection(
                             let _ = reply_tx.try_send(refusal);
                         }
                         Command::Reload => reload(),
+                        // A lane's parallelism (the dashboard's `+`/`-`): not a
+                        // `ServiceControl` — it names a lane, carries no recipe, and is
+                        // applied straight to the live registry — so, like `reload`, it is
+                        // handled here rather than forwarded to the supervisor. It mutates,
+                        // so it sits **after** the drain guard above. The effective width is
+                        // broadcast to every client (a second dashboard's next keypress must
+                        // start from the truth); an unknown lane is refused to the asker
+                        // alone and moves nothing.
+                        Command::QueueParallelism { queue, parallelism } => {
+                            // Cloned out from under the registry lock, so the slot's own lock
+                            // (and the `notify_all` a widen wakes the line with) is never
+                            // taken while the client registry is held.
+                            let lanes = lock(&shared).lanes.clone();
+                            match lanes.and_then(|l| l.set_parallelism(&queue, parallelism)) {
+                                Some(effective) => broadcast_lane(&shared, &queue, effective),
+                                None => {
+                                    let refusal: Arc<str> = format!(
+                                        "{}\n",
+                                        proto::to_line(&Frame::Meta(Meta::Error {
+                                            message: format!("There is no queue `{queue}`"),
+                                        }))
+                                    )
+                                    .into();
+                                    let _ = reply_tx.try_send(refusal);
+                                }
+                            }
+                        }
                         other => {
                             if let Some(control_command) = to_service_control(other) {
                                 match awaited_service(&control_command).map(str::to_string) {
@@ -2477,6 +2607,12 @@ fn command_label(command: &Command) -> Option<String> {
         Command::Fire { service } => format!("fire {service}"),
         Command::Force { service } => format!("force {service}"),
         Command::Reload => "reload".to_string(),
+        // A real operator verb, so it is on the transcript: a lane that is surprisingly wide
+        // the next morning is explained by the line that widened it, and by nothing else —
+        // the change lives only in memory and is written nowhere.
+        Command::QueueParallelism { queue, parallelism } => {
+            format!("queue {queue} parallelism {parallelism}")
+        }
         Command::Status | Command::Runs { .. } | Command::Unknown => return None,
     })
 }
@@ -2494,10 +2630,13 @@ fn to_service_control(command: Command) -> Option<ServiceControl> {
         Command::Restart { service } => Some(ServiceControl::Restart { name: service }),
         Command::Fire { service } => Some(ServiceControl::Fire { name: service }),
         Command::Force { service } => Some(ServiceControl::Force(service)),
-        // Reload and the two read-only queries are all intercepted by the mux before this
-        // maps (none is a `ServiceControl`: §2, and ADR-0079 §2b/§2d); the arms keep the
-        // match total.
-        Command::Reload | Command::Status | Command::Runs { .. } => None,
+        // Reload, the lane-parallelism verb and the two read-only queries are all intercepted
+        // by the mux before this maps (none is a `ServiceControl`: §2, ADR-0079 §2b/§2d, and
+        // the lane verb names no service and carries no recipe); the arms keep the match total.
+        Command::Reload
+        | Command::Status
+        | Command::Runs { .. }
+        | Command::QueueParallelism { .. } => None,
         Command::Unknown => None,
     }
 }
@@ -2638,6 +2777,24 @@ fn drop_card(shared: &Shared, service: &str, reason: &str) {
     }
 }
 
+/// Fan one lane's effective parallelism out to every attached client — the body behind
+/// [`SocketHost::broadcast_queue_parallelism`], written as a free function over the registry
+/// so the **mux** (which holds a `Shared`, not the host) reaches the same one broadcaster.
+/// The [`drop_card`] arrangement exactly.
+fn broadcast_lane(shared: &Shared, queue: &str, parallelism: u32) {
+    let line: Arc<str> = format!(
+        "{}\n",
+        proto::to_line(&Frame::Meta(Meta::QueueParallelism {
+            queue: queue.to_string(),
+            parallelism,
+        }))
+    )
+    .into();
+    lock(shared)
+        .clients
+        .retain(|c| c.tx.try_send(line.clone()).is_ok());
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2666,6 +2823,7 @@ mod tests {
             description: String::new(),
             queue: String::new(),
             queue_priority: String::new(),
+            queue_parallelism: 0,
             orphan: false,
             stale: false,
             next_ms: None,
@@ -3036,6 +3194,7 @@ mod tests {
             description: String::new(),
             queue: String::new(),
             queue_priority: String::new(),
+            queue_parallelism: 0,
             orphan: false,
             stale: false,
             next_ms: None,
@@ -3100,6 +3259,7 @@ mod tests {
             description: String::new(),
             queue: String::new(),
             queue_priority: String::new(),
+            queue_parallelism: 0,
             orphan: false,
             stale: false,
             next_ms: None,
@@ -3532,6 +3692,7 @@ mod tests {
             description: String::new(),
             queue: String::new(),
             queue_priority: String::new(),
+            queue_parallelism: 0,
             orphan: false,
             stale: false,
             next_ms: None,
@@ -3621,6 +3782,7 @@ mod tests {
                 description: String::new(),
                 queue: String::new(),
                 queue_priority: String::new(),
+                queue_parallelism: 0,
                 orphan: false,
                 stale: false,
                 next_ms: None,
@@ -3650,6 +3812,7 @@ mod tests {
             description: String::new(),
             queue: String::new(),
             queue_priority: String::new(),
+            queue_parallelism: 0,
             orphan: false,
             stale: false,
             next_ms: None,
@@ -3739,6 +3902,7 @@ mod tests {
             description: String::new(),
             queue: "ops::heavy".into(),
             queue_priority: "high".into(),
+            queue_parallelism: 0,
             orphan: false,
             stale: false,
             next_ms: None,
@@ -3840,6 +4004,7 @@ mod tests {
             description: String::new(),
             queue: String::new(),
             queue_priority: String::new(),
+            queue_parallelism: 0,
             orphan: false,
             stale: false,
             next_ms: None,
@@ -3918,6 +4083,7 @@ mod tests {
                 description: String::new(),
                 queue: String::new(),
                 queue_priority: String::new(),
+                queue_parallelism: 0,
                 orphan: false,
                 stale: false,
                 next_ms: None,
@@ -5081,6 +5247,7 @@ mod tests {
             description: String::new(),
             queue: String::new(),
             queue_priority: String::new(),
+            queue_parallelism: 0,
             orphan: false,
             stale: false,
             next_ms: None,
@@ -5176,6 +5343,7 @@ mod tests {
             description: String::new(),
             queue: String::new(),
             queue_priority: String::new(),
+            queue_parallelism: 0,
             orphan: false,
             stale: false,
             next_ms: None,
@@ -5369,6 +5537,7 @@ mod tests {
                 description: String::new(),
                 queue: String::new(),
                 queue_priority: String::new(),
+                queue_parallelism: 0,
                 orphan: false,
                 stale: false,
                 next_ms: None,
@@ -6230,6 +6399,7 @@ mod tests {
             description: String::new(),
             queue: String::new(),
             queue_priority: String::new(),
+            queue_parallelism: 0,
             orphan: false,
             stale: false,
             next_ms: None,
@@ -6614,6 +6784,496 @@ mod tests {
             Frame::Meta(Meta::Error {
                 message: "The daemon is shutting down".into(),
             })
+        );
+        drop(host);
+    }
+
+    /// A host wired to a **real** [`QueueRegistry`] holding `lanes` at the given widths —
+    /// the daemon's own arrangement (`run_headless` calls `set_lanes` with the retained
+    /// registry), so these tests drive the production routing rather than a stub.
+    fn started_with_lanes(
+        lanes: &[(&str, usize)],
+    ) -> (
+        SocketHost,
+        PathBuf,
+        Arc<afkd_engine::queue::QueueRegistry>,
+        tempfile::TempDir,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sock");
+        let (sender, _rx) = control_channel();
+        let host =
+            SocketHost::start(&path, sender, Arc::new(|| {}), &[], None, None, None).unwrap();
+        let queues = afkd_engine::queue::QueueRegistry::new();
+        for (name, parallelism) in lanes {
+            queues.slot(name).set_parallelism(*parallelism);
+        }
+        host.set_lanes(Arc::clone(&queues) as Arc<dyn QueueLanes>);
+        (host, path, queues, dir)
+    }
+
+    /// Park a thread on `slot` at the default level. It reports its name on `granted` the
+    /// moment the lane is its, then **keeps the guard** until the returned sender is used (or
+    /// dropped), so a test can hold a lane full for as long as it needs to.
+    ///
+    /// Bounded by construction: nothing here blocks the test thread, and the join below is the
+    /// only wait — a waiter that is never granted is observed through `slot.waiting()`, never
+    /// through a blocking read that would hang instead of failing.
+    fn park_on_lane(
+        slot: Arc<afkd_engine::queue::QueueSlot>,
+        name: &'static str,
+        granted: std::sync::mpsc::Sender<&'static str>,
+    ) -> (JoinHandle<()>, std::sync::mpsc::Sender<()>) {
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let handle = std::thread::spawn(move || {
+            let stop = StopToken::new();
+            let guard = slot.acquire(afkd_config::QueuePriority::Normal, &stop);
+            assert!(
+                guard.is_some(),
+                "`{name}` was granted the lane, not cut short"
+            );
+            let _ = granted.send(name);
+            let _ = release_rx.recv();
+            drop(guard);
+        });
+        (handle, release_tx)
+    }
+
+    #[test]
+    fn widening_a_lane_over_the_wire_admits_a_waiter() {
+        // A lane of one with a fire in it and two behind it. Each `+` the dashboard
+        // sends admits exactly one waiter, promptly — the widen wakes the line rather than
+        // leaving it to time out into the next poll slice — and the daemon answers every
+        // attached client with the width the lane now holds.
+        let lane = "ops::媒体-gpu";
+        let (host, path, queues, _dir) = started_with_lanes(&[(lane, 1)]);
+        let slot = queues.slot(lane);
+        let mut client = TestClient::connect(&path);
+        client.attach();
+
+        // The lane is full: one fire holds it, two more are parked at its door.
+        let held = slot.hold();
+        let (granted_tx, granted_rx) = std::sync::mpsc::channel();
+        let (first, release_first) = park_on_lane(Arc::clone(&slot), "encode", granted_tx.clone());
+        let (second, release_second) = park_on_lane(Arc::clone(&slot), "thumbs", granted_tx);
+        wait_until(|| slot.waiting() == 2);
+        assert!(
+            granted_rx.recv_timeout(Duration::from_millis(200)).is_err(),
+            "nobody gets in while the lane is one wide"
+        );
+
+        // `+` — an absolute 2, computed client-side from the 1 it is showing.
+        client.send(&Frame::Command(Command::QueueParallelism {
+            queue: lane.into(),
+            parallelism: 2,
+        }));
+        assert_eq!(
+            client.read::<Frame>(),
+            Frame::Meta(Meta::QueueParallelism {
+                queue: lane.into(),
+                parallelism: 2,
+            })
+        );
+        let first_in = granted_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("the widen admitted a waiter");
+
+        // …and again, from the same 2 the broadcast just published.
+        client.send(&Frame::Command(Command::QueueParallelism {
+            queue: lane.into(),
+            parallelism: 3,
+        }));
+        assert_eq!(
+            client.read::<Frame>(),
+            Frame::Meta(Meta::QueueParallelism {
+                queue: lane.into(),
+                parallelism: 3,
+            })
+        );
+        let second_in = granted_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("the second widen admitted the other waiter");
+        assert_ne!(first_in, second_in, "two different fires got in");
+        assert_eq!(slot.held(), 3, "all three fires are in the lane");
+        assert_eq!(slot.parallelism(), 3);
+
+        drop(release_first);
+        drop(release_second);
+        first.join().unwrap();
+        second.join().unwrap();
+        drop(held);
+        drop(host);
+    }
+
+    #[test]
+    fn narrowing_a_lane_over_the_wire_never_takes_a_live_guard() {
+        // Narrowing a **full** lane never stops a running fire. Both in-flight guards
+        // stay out and run to their own end — `held` is simply allowed to exceed the new
+        // parallelism — and the lane admits nobody new until it is back under it. (The
+        // slot-level rule is the engine's `set_parallelism_never_wedges_a_lane_shut`
+        // neighbour; this pins the *wire* routing to it.)
+        let lane = "ops::媒体-gpu";
+        let (host, path, queues, _dir) = started_with_lanes(&[(lane, 2)]);
+        let slot = queues.slot(lane);
+        let mut client = TestClient::connect(&path);
+        client.attach();
+
+        let (granted_tx, granted_rx) = std::sync::mpsc::channel();
+        let (a, release_a) = park_on_lane(Arc::clone(&slot), "encode", granted_tx.clone());
+        let (b, release_b) = park_on_lane(Arc::clone(&slot), "thumbs", granted_tx.clone());
+        wait_until(|| slot.held() == 2);
+        for _ in 0..2 {
+            granted_rx
+                .recv_timeout(Duration::from_secs(2))
+                .expect("both fires took the two-wide lane");
+        }
+
+        client.send(&Frame::Command(Command::QueueParallelism {
+            queue: lane.into(),
+            parallelism: 1,
+        }));
+        assert_eq!(
+            client.read::<Frame>(),
+            Frame::Meta(Meta::QueueParallelism {
+                queue: lane.into(),
+                parallelism: 1,
+            })
+        );
+        assert_eq!(slot.parallelism(), 1, "the lane narrowed");
+        assert_eq!(
+            slot.held(),
+            2,
+            "neither in-flight fire was taken from — `held` outruns the new width while it drains"
+        );
+
+        // A third fire arriving now waits: the lane admits nobody until it is back under 1.
+        let (c, release_c) = park_on_lane(Arc::clone(&slot), "render", granted_tx);
+        wait_until(|| slot.waiting() == 1);
+        assert!(
+            granted_rx.recv_timeout(Duration::from_millis(200)).is_err(),
+            "an over-full lane grants nothing"
+        );
+
+        // The two in-flight fires finish normally — the join is the proof that neither was
+        // cancelled or poisoned — and only then does the waiter get in.
+        drop(release_a);
+        a.join().unwrap();
+        assert!(
+            granted_rx.recv_timeout(Duration::from_millis(200)).is_err(),
+            "one guard dropping still leaves the lane at its width"
+        );
+        drop(release_b);
+        b.join().unwrap();
+        assert_eq!(
+            granted_rx
+                .recv_timeout(Duration::from_secs(2))
+                .expect("the drained lane admits the waiter"),
+            "render"
+        );
+        drop(release_c);
+        c.join().unwrap();
+        drop(host);
+    }
+
+    #[test]
+    fn a_request_past_either_bound_answers_the_lane_it_already_has() {
+        // The client owns no bound — it sends `current ± 1` raw and may be showing a
+        // stale number — so the daemon clamps into `1..=MAX_QUEUE_PARALLELISM` and answers
+        // with what the lane *holds*, never with what was asked for. A press at either end is
+        // therefore a no-op that still flashes.
+        let lane = "ops::媒体-gpu";
+        let (host, path, queues, _dir) = started_with_lanes(&[(lane, 1)]);
+        let slot = queues.slot(lane);
+        let mut client = TestClient::connect(&path);
+        client.attach();
+
+        let max = afkd_config::MAX_QUEUE_PARALLELISM as u32;
+        for (asked, want) in [(0, 1), (max + 1, max), (u32::MAX, max), (max, max), (1, 1)] {
+            client.send(&Frame::Command(Command::QueueParallelism {
+                queue: lane.into(),
+                parallelism: asked,
+            }));
+            assert_eq!(
+                client.read::<Frame>(),
+                Frame::Meta(Meta::QueueParallelism {
+                    queue: lane.into(),
+                    parallelism: want,
+                }),
+                "asking for {asked} answers the effective {want}"
+            );
+            assert_eq!(slot.parallelism(), want as usize, "asked {asked}");
+        }
+        drop(host);
+    }
+
+    #[test]
+    fn a_lane_change_reaches_every_attached_client() {
+        // The answer is a **broadcast**, not a reply to the asker — a second dashboard's
+        // cards, and therefore its next `+`, start from the truth rather than from a value
+        // that moved under it.
+        let lane = "ops::媒体-gpu";
+        let (host, path, queues, _dir) = started_with_lanes(&[(lane, 1)]);
+        let mut asker = TestClient::connect(&path);
+        asker.attach();
+        let mut bystander = TestClient::connect(&path);
+        bystander.attach();
+
+        asker.send(&Frame::Command(Command::QueueParallelism {
+            queue: lane.into(),
+            parallelism: 2,
+        }));
+        let want = Frame::Meta(Meta::QueueParallelism {
+            queue: lane.into(),
+            parallelism: 2,
+        });
+        assert_eq!(asker.read::<Frame>(), want);
+        assert_eq!(bystander.read::<Frame>(), want, "the bystander is told too");
+        assert_eq!(queues.slot(lane).parallelism(), 2);
+        drop(host);
+    }
+
+    #[test]
+    fn an_unknown_lane_is_refused_to_the_asker_alone_and_mints_nothing() {
+        // Unreachable from the dashboard (its `+` is gated on the selected card naming a
+        // lane), reachable from a scripted client: a lane no service declares is answered
+        // `Meta::Error` on the asking connection, nothing is broadcast, and — the reason the
+        // registry needed a non-minting lookup at all — no phantom lane is created.
+        let lane = "ops::媒体-gpu";
+        let (host, path, queues, _dir) = started_with_lanes(&[(lane, 1)]);
+        let mut asker = TestClient::connect(&path);
+        asker.attach();
+        let mut bystander = TestClient::connect(&path);
+        bystander.attach();
+
+        asker.send(&Frame::Command(Command::QueueParallelism {
+            queue: "ops::ghost".into(),
+            parallelism: 4,
+        }));
+        assert_eq!(
+            asker.read::<Frame>(),
+            Frame::Meta(Meta::Error {
+                message: "There is no queue `ops::ghost`".into(),
+            })
+        );
+        assert!(
+            queues.existing("ops::ghost").is_none(),
+            "the refusal minted no lane"
+        );
+        // The bystander heard nothing — the next frame it reads is the *real* change below,
+        // not the refusal, which is what "answered to the asker alone" means.
+        asker.send(&Frame::Command(Command::QueueParallelism {
+            queue: lane.into(),
+            parallelism: 2,
+        }));
+        assert_eq!(
+            bystander.read::<Frame>(),
+            Frame::Meta(Meta::QueueParallelism {
+                queue: lane.into(),
+                parallelism: 2,
+            })
+        );
+        drop(host);
+    }
+
+    #[test]
+    fn a_draining_daemon_refuses_a_lane_change() {
+        // The lane verb mutates, so it sits behind the drain guard with every other
+        // operator verb — the client's own gate is optimistic, so the daemon must not depend
+        // on a well-behaved one. The refusal is the shared shutting-down message and the lane
+        // does not move.
+        let lane = "ops::媒体-gpu";
+        let (host, path, queues, _dir) = started_with_lanes(&[(lane, 2)]);
+        let observer = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
+        let mut client = TestClient::connect(&path);
+        client.attach();
+
+        observer.draining();
+        assert_eq!(client.read::<Frame>(), Frame::Meta(Meta::Quitting));
+
+        client.send(&Frame::Command(Command::QueueParallelism {
+            queue: lane.into(),
+            parallelism: 5,
+        }));
+        assert_eq!(
+            client.read::<Frame>(),
+            Frame::Meta(Meta::Error {
+                message: "The daemon is shutting down".into(),
+            })
+        );
+        assert_eq!(
+            queues.slot(lane).parallelism(),
+            2,
+            "a refused lane change moves no lane"
+        );
+        drop(host);
+    }
+
+    #[test]
+    fn the_attach_snapshot_reads_each_lane_off_the_live_registry() {
+        // The read-through rule: `queue_parallelism` is stamped on the way *out* of the
+        // registry, from the live slot and never from the config — so a client attaching
+        // **after** somebody's `+` seeds the runtime number and its own first press moves
+        // from that. A lane-less card, and a lane with no live slot, both stay at the
+        // "the daemon sent none" `0` the info view renders as the bare lane.
+        let lane = "ops::媒体-gpu";
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sock");
+        let (sender, _rx) = control_channel();
+        let seed: Vec<ServiceState> = [
+            ("encode", lane),
+            ("thumbs", lane),
+            ("mailer", "ops::未来"), // declared by nothing this daemon built: no live slot
+            ("solo", ""),
+        ]
+        .into_iter()
+        .map(|(name, queue)| ServiceState {
+            queue: queue.to_string(),
+            // The config-derived seed never carries a parallelism (`headless::service_state`
+            // spells `0`); everything below has to come off the registry.
+            queue_parallelism: 0,
+            ..service_state_seed(name)
+        })
+        .collect();
+        let host =
+            SocketHost::start(&path, sender, Arc::new(|| {}), &seed, None, None, None).unwrap();
+        let queues = afkd_engine::queue::QueueRegistry::new();
+        queues.slot(lane).set_parallelism(3);
+        host.set_lanes(Arc::clone(&queues) as Arc<dyn QueueLanes>);
+
+        let mut client = TestClient::connect(&path);
+        client.hello(PROTO_VERSION);
+        let _welcome: Handshake = client.read();
+        let Frame::Meta(Meta::Snapshot { services, .. }) = client.read::<Frame>() else {
+            panic!("the attach replays a snapshot");
+        };
+        let width = |name: &str| {
+            services
+                .iter()
+                .find(|s| s.name == name)
+                .unwrap_or_else(|| panic!("no `{name}` in the snapshot"))
+                .queue_parallelism
+        };
+        assert_eq!(
+            width("encode"),
+            3,
+            "the live lane's width, not the config's"
+        );
+        assert_eq!(width("thumbs"), 3, "…and the same for every member");
+        assert_eq!(width("mailer"), 0, "a lane with no live slot sends none");
+        assert_eq!(width("solo"), 0, "a lane-less card sends none");
+
+        // Move the lane at runtime and attach a *second* client: it reads the new number,
+        // which is the whole point of stamping on the way out rather than storing it.
+        queues.slot(lane).set_parallelism(1);
+        let mut late = TestClient::connect(&path);
+        late.hello(PROTO_VERSION);
+        let _welcome: Handshake = late.read();
+        let Frame::Meta(Meta::Snapshot { services, .. }) = late.read::<Frame>() else {
+            panic!("the attach replays a snapshot");
+        };
+        assert_eq!(
+            services
+                .iter()
+                .find(|s| s.name == "encode")
+                .map(|s| s.queue_parallelism),
+            Some(1),
+            "a late attach reads the runtime width"
+        );
+
+        // A card whose lane a reload **removed**: the registry entry keeps whatever width it
+        // last carried (the `changed` merge writes the fresh `queue` and nothing else), so the
+        // stamp has to be unconditional or the stale number would ride out beside an empty
+        // lane and the info view would suffix a row it is not even drawing.
+        {
+            let mut inner = lock(&host.shared);
+            let entry = inner
+                .services
+                .iter_mut()
+                .find(|s| s.name == "encode")
+                .expect("the seed holds it");
+            entry.queue = String::new();
+            entry.queue_parallelism = 9;
+        }
+        let mut unlaned = TestClient::connect(&path);
+        unlaned.hello(PROTO_VERSION);
+        let _welcome: Handshake = unlaned.read();
+        let Frame::Meta(Meta::Snapshot { services, .. }) = unlaned.read::<Frame>() else {
+            panic!("the attach replays a snapshot");
+        };
+        assert_eq!(
+            services
+                .iter()
+                .find(|s| s.name == "encode")
+                .map(|s| s.queue_parallelism),
+            Some(0),
+            "a card that left its lane crosses no stale width"
+        );
+        drop(host);
+    }
+
+    #[test]
+    fn an_accepted_lane_change_is_recorded_in_the_daemon_log() {
+        // A lane that is surprisingly wide the next morning is explained by the line
+        // that widened it and by nothing else — the change is written to no config and no
+        // state file, so the control audit (ADR-0065) is the whole record.
+        //
+        // `command_label` runs on **receipt**, before the command match, so a refused change
+        // is logged too — the existing posture (`start` on a service that does not exist logs
+        // the same way). This asserts the accepted one *is* recorded, deliberately not that a
+        // refused one is absent; nobody should later "fix" that into a filter.
+        let lane = "ops::媒体-gpu";
+        assert_eq!(
+            command_label(&Command::QueueParallelism {
+                queue: lane.into(),
+                parallelism: 3,
+            }),
+            Some(format!("queue {lane} parallelism 3")),
+        );
+
+        let home = tempfile::tempdir().unwrap();
+        let daemon = Arc::new(DaemonLog::start(
+            home.path(),
+            crate::LogFormat::Console,
+            Arc::new(afkd_system::SystemLogClock::new()),
+        ));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sock");
+        let (sender, _rx) = control_channel();
+        let host = SocketHost::start(
+            &path,
+            sender,
+            Arc::new(|| {}),
+            &[],
+            None,
+            None,
+            Some(daemon),
+        )
+        .unwrap();
+        let queues = afkd_engine::queue::QueueRegistry::new();
+        queues.slot(lane).set_parallelism(1);
+        host.set_lanes(Arc::clone(&queues) as Arc<dyn QueueLanes>);
+
+        let mut client = TestClient::connect(&path);
+        client.attach();
+        client.send(&Frame::Command(Command::QueueParallelism {
+            queue: lane.into(),
+            parallelism: 3,
+        }));
+        // Blocking on the broadcast is what orders the read: the label is written before the
+        // command is acted on, so a frame in hand means the line is already on disk.
+        assert_eq!(
+            client.read::<Frame>(),
+            Frame::Meta(Meta::QueueParallelism {
+                queue: lane.into(),
+                parallelism: 3,
+            })
+        );
+        let body = std::fs::read_to_string(home.path().join("daemon.log")).unwrap();
+        assert!(
+            body.contains(&format!(
+                "control from client #0: queue {lane} parallelism 3"
+            )),
+            "the accepted change names the lane and the new width: {body}"
         );
         drop(host);
     }
@@ -7083,6 +7743,7 @@ mod tests {
             runs_base: None,
             daemon_log: None,
             status: None,
+            lanes: None,
         }));
 
         // A log frame to the full client is dropped; the client stays registered, and
@@ -7138,6 +7799,7 @@ mod tests {
             runs_base: None,
             daemon_log: None,
             status: None,
+            lanes: None,
         }));
 
         let reporter = BroadcastReporter {
@@ -7291,6 +7953,7 @@ mod tests {
             runs_base: None,
             daemon_log: None,
             status: None,
+            lanes: None,
         }));
 
         // A trace frame to the full client is dropped; the client stays registered.
