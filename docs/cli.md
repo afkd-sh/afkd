@@ -33,6 +33,7 @@ run; this page is the reference.
 | `afkd fire SERVICE` | one service name | Forces one run of an armed service now. |
 | `afkd force SERVICE` | one service name | Force-abandons a service wedged in a stop. |
 | `afkd reload` | nothing | Asks a daemon to re-read *its own* config and apply it, then reports whether it went live. |
+| `afkd queue [NAME] [WIDTH]` | an optional lane, an optional width | Lists a daemon's queue lanes, reads one lane's parallelism, or sets it for as long as the daemon lives. |
 
 Where a command takes an optional `PATH` and none is given, afkd uses the default
 config (`~/.config/afkd/afkd.conf`). At most one positional argument is accepted:
@@ -45,6 +46,9 @@ service to act on, spelled the way the daemon knows it (`namespace::service` for
 namespaced one) — and omitting it is a usage error.
 `reload` is the odd one out: it acts on the config the daemon already holds, so it
 names neither a service nor a file.
+`queue` is the one command that takes **two** positionals, both optional — a lane
+and the width to set it to — and a third value there is a usage error like any
+other surplus.
 
 Every command word is reserved, so a config file that happens to share one of
 their names is spelled with a path: `afkd ./stop` runs a file called `stop`,
@@ -408,6 +412,70 @@ and a removed running service becomes an orphan. The one thing a reload cannot
 apply is the `bind` block — the daemon holds the endpoint it bound at startup, and
 says so in its log rather than changing nothing silently.
 
+### `afkd queue [NAME] [WIDTH]` — read or set a lane's width
+
+The seventh verb, and the scripted twin of the dashboard's `+` / `-`: it reads how
+many fires a [queue](configuration.md#queues) lane admits at once, and sets it. Three
+forms, chosen by how much you type:
+
+```sh
+afkd queue                  # every lane this daemon's services name, and each width
+afkd queue ops::heavy       # one lane's current width, the number alone
+afkd queue ops::heavy 3     # set it, and print what the lane ended up at
+afkd @orion queue ops::heavy 3
+```
+
+The listing is one plain row per lane, sorted, with no header — and a read is the
+bare number, so it drops straight into a script:
+
+```text
+build       parallelism 1
+ops::heavy  parallelism 3
+```
+
+```text
+3
+```
+
+The set form is **absolute**, never a delta: the daemon is told the width to hold,
+so two callers in the same second cannot stack. A script that wants one more reads
+first and sets the number it computed. It prints the lane and the width the lane
+ended up at, which is the daemon's own answer rather than the request echoed back:
+
+```text
+ops::heavy: parallelism 3
+```
+
+The change lives in the daemon's **memory**. Nothing is written to the config, so a
+restart — or any reload — puts the declared width back. That is what makes it the
+right instrument for a temporary decision:
+
+```sh
+afkd queue build 1                       # hold the build host to one job
+trap 'afkd queue build 3' EXIT           # and put the lane back, whatever happens
+./scripts/deploy.sh
+```
+
+Widening admits a waiting fire at once; narrowing never interrupts one already
+running — the fires holding the lane finish, and nothing new is admitted until the
+lane is back under the new width.
+
+The lane is spelled the way the *daemon* spells it — the same string the listing
+prints, and the same rule the five service verbs state for a service name. The
+reads come off the daemon's live registry, not the config file, so a width set here
+is what the next read returns.
+
+Every other outcome is a one-line reason on stderr at exit `1`: a lane no service is
+on, a daemon whose services name no lane at all, a lane the daemon does not have
+(which is refused, never created), a daemon that is draining, and one that could not
+be reached. A width that is not a whole number from 1 to 32 is a usage error at exit
+`2`, refused before anything dials — the daemon would otherwise clamp it and hand
+back a width nobody asked for:
+
+```text
+afkd: queue parallelism must be a whole number from 1 to 32: afkd queue NAME [1-32]
+```
+
 ### `afkd unpack-skills` — copy the bundled skills out
 
 The skills afkd ships are compiled into the binary and used from there. This
@@ -634,9 +702,9 @@ prints that transcript where you can see it.
 
 | Code | Meaning |
 |---|---|
-| `0` | Success — a clean validate, a ready host, a reachable daemon, a control verb the daemon did (or had already done), a reload that went live, or a run that drained gracefully. |
-| `1` | Failure — the config did not load or construct, a daemon could not be reached, a trace could not be read, a run corpus could not be listed, a control verb was declined or named a service the daemon does not have, a reload did not go live, or an unexpected fault escaped. |
-| `2` | Usage error — an unknown switch, a surplus positional, a run-only option behind a command word, a `trace` with nothing to render, or a control verb with no service. |
+| `0` | Success — a clean validate, a ready host, a reachable daemon, a control verb the daemon did (or had already done), a reload that went live, a queue lane read or set, or a run that drained gracefully. |
+| `1` | Failure — the config did not load or construct, a daemon could not be reached, a trace could not be read, a run corpus could not be listed, a control verb was declined or named a service the daemon does not have, a reload did not go live, a queue lane could not be read or does not exist, or an unexpected fault escaped. |
+| `2` | Usage error — an unknown switch, a surplus positional, a run-only option behind a command word, a `trace` with nothing to render, a control verb with no service, or a queue width outside the accepted range. |
 | `3` | Host not ready — `doctor` only: the config is valid, but a readiness probe failed or could not be determined. |
 | `130` | Forced quit — a second interrupt during the drain. |
 

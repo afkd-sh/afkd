@@ -5,12 +5,11 @@
 //! the services **headlessly** (the server/daemon path); the live dashboard is the
 //! separate `afkd top` client (ADR-0060), not a flag on the run. The run path and the
 //! `validate`/`doctor` modes load configuration through the CLI (ADR-0010/0014); `top`,
-//! `status`, `reload`, `runs` and the five service control verbs
-//! (`start`/`stop`/`restart`/`fire`/`force`, ADR-0079 §2a/§2b/§2d) read it best-effort inside
-//! `afkd-app` for their client defaults, while `trace`/`unpack-skills` never load config
-//! (they do read the home). The
-//! version and help paths resolve entirely from the parsed arguments and the
-//! compile-time version string, and never touch the filesystem.
+//! `status`, `reload`, `runs`, `queue` and the five service control verbs
+//! (`start`/`stop`/`restart`/`fire`/`force`, ADR-0079 §2a/§2b/§2d/§2e) read it best-effort
+//! inside `afkd-app` for their client defaults, while `trace`/`unpack-skills` never load
+//! config (they do read the home). The version and help paths resolve entirely from the
+//! parsed arguments and the compile-time version string, and never touch the filesystem.
 
 #![deny(clippy::unwrap_used, clippy::expect_used)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
@@ -105,6 +104,11 @@ fn run() -> Result<Outcome> {
         } => control_mode(verb, service, target),
         Route::Reload { target } => reload_mode(target),
         Route::Runs { service, target } => runs_mode(service, target),
+        Route::Queue {
+            queue,
+            parallelism,
+            target,
+        } => queue_mode(queue, parallelism, target),
     }
 }
 
@@ -167,6 +171,39 @@ fn reload_mode(target: Option<String>) -> Result<Outcome> {
     // `DefaultConfigPathError` propagates through this `?` to `main`'s config banner
     // (exit 1), exactly as `control_mode`'s does.
     Ok(afkd_app::run_reload(target)?)
+}
+
+/// The queue-lane mode (ADR-0079 §2e): `afkd queue [NAME] [WIDTH]`, reading a running daemon's
+/// lanes off its attach snapshot or setting one lane's width over the control wire — the
+/// scripted counterpart of the dashboard's `+`/`-`. All the resolve/attach/send/report logic
+/// lives in `afkd-app::run_queue`; the CLI only routes here and owns the one refusal below.
+///
+/// The width arrives **as typed** (the parser is a pure classifier, ADR-0003), so this is
+/// where it becomes a number. One that is not a whole number in `1..=MAX_QUEUE_PARALLELISM` is
+/// a usage refusal (exit 2) printed *before* anything dials: the daemon would clamp it and
+/// answer with a width the operator never asked for.
+fn queue_mode(
+    queue: Option<String>,
+    parallelism: Option<String>,
+    target: Option<String>,
+) -> Result<Outcome> {
+    let parallelism = match parallelism {
+        Some(word) => {
+            let max = afkd_app::afkd_config::MAX_QUEUE_PARALLELISM as u32;
+            match word.parse::<u32>() {
+                Ok(width) if (1..=max).contains(&width) => Some(width),
+                _ => {
+                    render::queue_usage();
+                    return Ok(Outcome::Usage);
+                }
+            }
+        }
+        None => None,
+    };
+    // `run_queue`'s only fallible pre-flight is resolving the socket path (HOME-unset); its
+    // `DefaultConfigPathError` propagates through this `?` to `main`'s config banner (exit 1),
+    // exactly as `reload_mode`'s does.
+    Ok(afkd_app::run_queue(queue, parallelism, target)?)
 }
 
 /// The `afkd trace` mode (ADR-0068 decision 5): render a completed run's tree from its

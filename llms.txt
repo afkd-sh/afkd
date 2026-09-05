@@ -45,6 +45,7 @@ afkd [@host[:port]] runs [SERVICE]   list a daemon's run corpus, newest first; t
 afkd trace <svc>/<run> render a completed run's tree offline from its trace.jsonl
 afkd [@host] start|stop|restart|fire|force SERVICE   send one operator verb to a daemon and report what it did
 afkd [@host] reload    ask a daemon to re-read its own config and apply it; exit 0 only if the new config is live
+afkd [@host[:port]] queue [NAME] [WIDTH]   list a daemon's queue lanes, read one lane's parallelism, or set it for as long as the daemon lives
 afkd --version         (or -V)
 afkd --help            (or -h)
 ```
@@ -62,11 +63,11 @@ each start (ADR-0065). `--log-format json` (ADR-0059) switches both that console
 stream and the file to one JSON object per line; the default is `console`, and the
 flag is run-only (every command word rejects it, `validate` and the control verbs alike).
 
-The six **control verbs** (ADR-0079 §2a) send the daemon exactly what the dashboard's
-`s`/`x`/`r`/`t`/`ctrl-r` keys send, one command per invocation, with no TUI — for a deploy
-step, a systemd `ExecStartPre`, or another service's `run_cmd`. The five service verbs each
-take one required service name, qualified as the daemon knows it, and any of the six may
-carry the `@host[:port]` target. Each
+The seven **control verbs** (ADR-0079 §2a) send the daemon exactly what the dashboard's
+`s`/`x`/`r`/`t`/`ctrl-r`/`+`/`-` keys send, one command per invocation, with no TUI — for a
+deploy step, a systemd `ExecStartPre`, or another service's `run_cmd`. The five service verbs
+each take one required service name, qualified as the daemon knows it, and any of the seven
+may carry the `@host[:port]` target. Each
 prints one line and exits 0 when the daemon did what was asked — or had already done it,
 so repeating a verb is safe — and 1 when it declined, when the name is not one the daemon
 has, or when a start's `init` faulted (its text is the line). A start reports the service
@@ -81,6 +82,18 @@ fault is the line, and the previous config keeps running), 1 when the daemon is 
 exists: `SIGHUP` returns the moment the signal is delivered, before the reload is even built,
 so `kill -HUP` exits 0 for a config that is broken. `SIGHUP` still works; it is just no longer
 the only scripted reload.
+
+`afkd queue` is the seventh, and the scripted twin of the dashboard's `+`/`-` (ADR-0079 §2e).
+It names a **lane**, not a service, and has three forms: bare it lists every lane this
+daemon's services name with its current width, one row each and no header; with a lane it
+prints that lane's width as the bare number, for `$(…)`; with a lane and a width it sets the
+lane — **absolutely**, never a delta, so two callers in the same second cannot stack. The
+width is a whole number from 1 to 32, refused locally at exit 2 if it is not, and the lane is
+spelled the way the daemon spells it (this client resolves no namespace). The reads come off
+the daemon's live registry, not the config, so a runtime `+` is what the next read returns;
+the change is in memory only, so a restart or any reload puts the declared width back. A lane
+no service is on, a daemon with no lanes, a lane the daemon does not have (refused, never
+created), a draining daemon and an unreachable one each print a one-line reason at exit 1.
 
 `afkd runs` lists the run corpus that record is kept in (ADR-0079 §2d): one row per run —
 `SERVICE`, `RUN`, `WHEN`, `TOOK`, `OUTCOME` — newest first, the newest **20** per service. The
@@ -788,7 +801,9 @@ A whole number from 1 to 32. `queue heavy` and an empty `queue heavy { }` are bo
 `parallelism 1`, so a config written before this existed behaves exactly as it did.
 Editing the number and reloading moves the live lane: a **widen** admits a waiting fire
 at once, and a **narrow** never cuts a running one — the in-flight fires finish and the
-lane admits nobody new until it has drained to the new width.
+lane admits nobody new until it has drained to the new width. The declared number is only
+the starting width: `afkd queue heavy 3` sets it from a script (and `+`/`-` from the
+dashboard) for as long as the daemon lives, and any reload puts the declared one back.
 
 A service names **at most one** queue, and the name must be declared — an undeclared
 name is a load error with a "did you mean …?", exactly like an unknown `sandbox`. That

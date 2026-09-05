@@ -3,9 +3,9 @@
 //! We classify the raw arguments into a single [`Route`], deciding routing and
 //! exit code explicitly rather than letting a parser library impose its own
 //! help/version/error behavior. Running is the **default action** (ADR-0029):
-//! `validate`, `doctor`, `status`, `top`, `unpack-skills`, `trace`, `reload`, `runs` and the
-//! five service control verbs (`start`, `stop`, `restart`, `fire`, `force`) are the public
-//! command words, and the bare invocation is the only way to run. Help is
+//! `validate`, `doctor`, `status`, `top`, `unpack-skills`, `trace`, `reload`, `runs`,
+//! `queue` and the five service control verbs (`start`, `stop`, `restart`, `fire`, `force`)
+//! are the public command words, and the bare invocation is the only way to run. Help is
 //! the idiomatic `-h`/`--help` flag, not a command. The **first** bare value is
 //! reserved-word-or-positional-`PATH`: a word we do not recognize is the config
 //! `PATH` for the implicit run, **not** a refusal (so `afkd srvices` runs
@@ -15,19 +15,23 @@
 //! `status`, `top`, `unpack-skills` and `reload` accept none; each *service* control verb
 //! takes one **required** positional, the service name — `reload` is the asymmetric sixth,
 //! global like the wire command it sends, so it refuses a positional the way `status` does.
-//! A surplus positional — or any positional at all to a command that takes none — is
-//! unrecognized input, and so are unknown **switches**. The six verbs join the reserved set
-//! like every command word before them, so a config file named `stop` is now spelled
-//! `./stop` (ADR-0029's escape hatch, unchanged).
+//! Every command takes **at most one** positional but `queue`, the seventh verb and the one
+//! exception (ADR-0079 §2e): it takes an optional lane *and* an optional width, and the
+//! second slot is only ever fillable once its own command word has been read — so no other
+//! command's surplus refusal changes. A surplus positional — or any positional at all to a
+//! command that takes none — is unrecognized input, and so are unknown **switches**. The
+//! seven verbs join the reserved set like every command word before them, so a config file
+//! named `stop` is now spelled `./stop` (ADR-0029's escape hatch, unchanged).
 //!
 //! One argument belongs to the **invocation** rather than to a command: a value spelled
 //! `@host[:port]` is the **target**, the daemon to aim at (ADR-0079). It is decided
 //! before the first-bare-value rule runs, so it is position-free (`afkd @orion top` and
 //! `afkd top @orion` are the same invocation) and never consumes the `PATH` slot. The
-//! daemon-facing commands may name a daemon — `top`, `status`, `reload`, `runs` and the five
-//! service control verbs (ADR-0079 §2a/§2b/§2d); anywhere else the selector is unrecognized
-//! input, refused by the token as typed. The sigil is reserved like a command word, so a
-//! config file literally named `@thing` is spelled `./@thing`, exactly as `./validate` is.
+//! daemon-facing commands may name a daemon — `top`, `status`, `reload`, `runs`, `queue` and
+//! the five service control verbs (ADR-0079 §2a/§2b/§2d/§2e); anywhere else the selector is
+//! unrecognized input, refused by the token as typed. The sigil is reserved like a command
+//! word, so a config file literally named `@thing` is spelled `./@thing`, exactly as
+//! `./validate` is.
 
 use afkd_app::ControlVerb;
 use anyhow::Result;
@@ -135,6 +139,25 @@ pub(crate) enum Route {
         service: Option<String>,
         target: Option<String>,
     },
+    /// Read or set a **queue lane's** parallelism on a running daemon (ADR-0079 §2e) — the
+    /// scripted counterpart of the dashboard's `+`/`-`. The seventh verb, and the only one
+    /// with **two** positionals: the lane (spelled as the daemon spells it) and the width to
+    /// set it to. `None`/`None` ⇒ list every lane the daemon's services name; `Some`/`None` ⇒
+    /// print that one lane's current width; `Some`/`Some` ⇒ set it, absolutely (the wire
+    /// carries a target, never a delta). Carries the invocation's `@host[:port]` target;
+    /// `None` ⇒ the local control socket (or the client `top { endpoint }` default). Takes no
+    /// `--log-format` (run-only).
+    Queue {
+        /// The lane to read or set, as the daemon spells it; `None` ⇒ list every lane.
+        queue: Option<String>,
+        /// The width to set, carried **as typed**: the parser stays a pure classifier
+        /// (ADR-0003), so `main` is what parses it to a number and refuses one outside
+        /// `1..=MAX_QUEUE_PARALLELISM`. `None` ⇒ a read, not a set.
+        parallelism: Option<String>,
+        /// The `@host[:port]` target with its sigil stripped; `None` ⇒ local UDS /
+        /// configured default.
+        target: Option<String>,
+    },
     /// One or more switches (or a surplus positional) we do not recognize; refuse
     /// with the offenders, and — where the refusal has a spelling to point at — a
     /// one-line hint.
@@ -181,6 +204,9 @@ enum Command {
     Reload,
     /// The run-corpus listing (`runs`, ADR-0079 §2d).
     Runs,
+    /// The queue-lane read/set (`queue`, ADR-0079 §2e). Like [`Reload`](Command::Reload) it is
+    /// not a [`ControlVerb`]: it names a lane, not a service.
+    Queue,
 }
 
 /// Parse the process arguments into a [`Route`].
@@ -205,6 +231,10 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
     // / `doctor` / `trace` take it as their `PATH`, and `status` / `top` /
     // `unpack-skills` take none, so a value there is a surplus refusal.
     let mut positional: Option<String> = None;
+    // The **second** positional, which only `queue` has (ADR-0079 §2e): the width to set the
+    // lane named by the first to. Filled only once `Command::Queue` is the chosen command
+    // word, so every other command's second value stays the surplus refusal it always was.
+    let mut second: Option<String> = None;
     // The invocation's `@host[:port]` target (ADR-0079), sigil stripped, and the token as
     // typed — the sigil-included spelling a misuse refusal prints. Filled from anywhere in
     // the argv; only `top` may consume it.
@@ -303,13 +333,23 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
                         // config file named `runs` is spelled `./runs` — and taking the one
                         // positional as its optional *service*, `trace`'s grammar.
                         "runs" => command = Some(Command::Runs),
+                        // The seventh verb (ADR-0079 §2e), reserved on the same terms — so a
+                        // config file named `queue` is spelled `./queue` — and the only one
+                        // taking a second positional, its lane's width.
+                        "queue" => command = Some(Command::Queue),
                         _ => positional = Some(word),
                     }
                 } else if positional.is_none() {
                     // A later value fills the one PATH slot if still empty …
                     positional = Some(word);
+                } else if second.is_none() && matches!(command, Some(Command::Queue)) {
+                    // … `queue` alone has somewhere to put a second one — its width. The
+                    // command word is already known by the time any second value arrives, so
+                    // this slot cannot open for anything else.
+                    second = Some(word);
                 } else {
-                    // … otherwise it is a surplus second positional ⇒ unrecognized.
+                    // … otherwise it is a surplus positional ⇒ unrecognized. A third value to
+                    // `queue` lands here too.
                     unrecognized.push(word);
                 }
             }
@@ -332,6 +372,7 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
                 | Command::Control(_)
                 | Command::Reload
                 | Command::Runs
+                | Command::Queue
         )
     ) {
         // The offender **this block** names is the canonical flag name, never the value
@@ -348,7 +389,8 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
         }
     }
     // A target names a daemon, so only the daemon-facing commands may consume it: `top`,
-    // `status`, `reload`, `runs` and the five service control verbs (ADR-0079 §2a/§2b/§2d).
+    // `status`, `reload`, `runs`, `queue` and the five service control verbs
+    // (ADR-0079 §2a/§2b/§2d/§2e).
     // Anywhere
     // else — including the implicit run — the selector is unrecognized input, refused by the
     // token as typed, sigil included.
@@ -358,7 +400,12 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
     if !matches!(
         command,
         Some(
-            Command::Top | Command::Status | Command::Control(_) | Command::Reload | Command::Runs
+            Command::Top
+                | Command::Status
+                | Command::Control(_)
+                | Command::Reload
+                | Command::Runs
+                | Command::Queue
         )
     ) {
         if let Some(token) = target_token {
@@ -441,6 +488,14 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
         // value was already refused above through the ordinary surplus arm.
         Some(Command::Runs) => Ok(Route::Runs {
             service: positional,
+            target,
+        }),
+        // `queue` takes both positionals — the lane and the width to set it to, each optional
+        // and each carried **as typed** — plus the target (ADR-0079 §2e). A third value was
+        // already refused above through the ordinary surplus arm.
+        Some(Command::Queue) => Ok(Route::Queue {
+            queue: positional,
+            parallelism: second,
             target,
         }),
     }
@@ -1179,6 +1234,129 @@ mod tests {
             route(&["./runs"]),
             Route::Run {
                 path: Some("./runs".into()),
+                json: false,
+                managed: false
+            }
+        );
+    }
+
+    #[test]
+    fn queue_parses_its_three_forms() {
+        // ADR-0079 §2e: the verb has three grammars in one word — list every lane, read one
+        // lane, set one lane — and the parser stays a pure classifier (ADR-0003), so the
+        // width crosses **as typed** and `main` is what turns it into a number.
+        assert_eq!(
+            route(&["queue"]),
+            Route::Queue {
+                queue: None,
+                parallelism: None,
+                target: None
+            }
+        );
+        assert_eq!(
+            route(&["queue", "ops::heavy"]),
+            Route::Queue {
+                queue: Some("ops::heavy".into()),
+                parallelism: None,
+                target: None
+            }
+        );
+        assert_eq!(
+            route(&["queue", "ops::heavy", "3"]),
+            Route::Queue {
+                queue: Some("ops::heavy".into()),
+                parallelism: Some("3".into()),
+                target: None
+            }
+        );
+        // A width the parser has no opinion about still reaches `main`, which is what refuses
+        // it (exit 2) — classifying it here would be the parser deciding policy.
+        assert_eq!(
+            route(&["queue", "ops::heavy", "three"]),
+            Route::Queue {
+                queue: Some("ops::heavy".into()),
+                parallelism: Some("three".into()),
+                target: None
+            }
+        );
+    }
+
+    #[test]
+    fn queues_target_is_position_free_in_every_slot() {
+        // The selector belongs to the invocation, so all four orders are the SAME invocation
+        // — asserted as a parity check between the parses rather than four hand-written
+        // expectations, over the address shapes that break a parser. `queue` is the first
+        // command with two positionals, so there are two interior slots to check, not one.
+        for host in ["orion", "orion:9000", "[::1]:9000", "münchen.example"] {
+            let token = format!("@{host}");
+            let want = Route::Queue {
+                queue: Some("ops::heavy".into()),
+                parallelism: Some("3".into()),
+                target: Some(host.into()),
+            };
+            for args in [
+                vec![token.as_str(), "queue", "ops::heavy", "3"],
+                vec!["queue", token.as_str(), "ops::heavy", "3"],
+                vec!["queue", "ops::heavy", token.as_str(), "3"],
+                vec!["queue", "ops::heavy", "3", token.as_str()],
+            ] {
+                assert_eq!(route(&args), want, "`afkd {}`", args.join(" "));
+            }
+        }
+    }
+
+    #[test]
+    fn queue_refuses_a_third_positional() {
+        // The second slot opens for `queue` alone; a third value is the ordinary surplus
+        // refusal, naming the offender with no `→` hint (that belongs to `top`'s retired
+        // positional).
+        assert_eq!(
+            route(&["queue", "ops::heavy", "3", "extra"]),
+            Route::Unrecognized {
+                words: vec!["extra".into()],
+                hint: None,
+            }
+        );
+    }
+
+    #[test]
+    fn the_second_positional_slot_opens_for_queue_alone() {
+        // The whole risk of widening the positional chain: `queue`'s second slot must not
+        // leak into any other command's surplus refusal. Swept over every command word that
+        // takes a positional at all — each must still refuse its second value exactly as it
+        // did before the slot existed.
+        for word in ["stop", "runs", "validate", "doctor", "trace"] {
+            assert_eq!(
+                route(&[word, "a", "b"]),
+                Route::unrecognized(vec!["b".into()]),
+                "`afkd {word} a b` no longer refuses its surplus"
+            );
+        }
+        // …and the implicit run, whose first value is a PATH rather than a command word.
+        assert_eq!(
+            route(&["other.conf", "b"]),
+            Route::unrecognized(vec!["b".into()])
+        );
+    }
+
+    #[test]
+    fn queue_rejects_the_run_only_flags_and_keeps_the_escape_hatch() {
+        // `--log-format` and `--managed` are run-only: behind `queue` they are unrecognized
+        // input, refused by the canonical flag name like every other command word.
+        assert_eq!(
+            route(&["queue", "--log-format=json"]),
+            Route::unrecognized(vec!["--log-format".into()])
+        );
+        assert_eq!(
+            route(&["queue", "--managed"]),
+            Route::unrecognized(vec!["--managed".into()])
+        );
+        // ADR-0029's escape hatch, extended to the eighth reserved word: only the BARE word
+        // is the command, so a config file named `queue` is spelled `./queue`.
+        assert_eq!(
+            route(&["./queue"]),
+            Route::Run {
+                path: Some("./queue".into()),
                 json: false,
                 managed: false
             }

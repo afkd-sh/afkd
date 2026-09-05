@@ -147,6 +147,12 @@ pub use runs::{render_runs, RunRow, RunsError, RunsReport, RUNS_LIMIT};
 mod runsclient;
 pub use runsclient::{query_runs, RunsAnswer};
 
+/// The one-shot `afkd queue` (ADR-0079 §2e): the seventh operator verb, reading a daemon's
+/// queue lanes off its attach snapshot and setting one lane's width over the control wire —
+/// the scripted twin of the dashboard's `+`/`-`.
+mod queueclient;
+pub use queueclient::run_queue;
+
 mod tracefile;
 pub use tracefile::{render_run_tree, TraceReadError, TRACE_RENDER_WIDTH};
 

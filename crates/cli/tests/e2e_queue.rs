@@ -1,0 +1,965 @@
+//! End-to-end **queue verb** tests (ADR-0079 §2e): `afkd queue [NAME] [WIDTH]` driven as a
+//! real process against a real daemon over a real socket and a real TCP bind.
+//!
+//! The sibling of `e2e_control.rs`, and it shares that suite's observables: the process's own
+//! stdout/stderr, its exit code, the daemon's transcript (`<state dir>/daemon.log`, ADR-0065 —
+//! which records every control it is handed *before* it acts, so the log is also how "no
+//! command was sent at all" is proved), and — the one this verb adds — **markers on disk**,
+//! since a lane's width is only meaningful through the fires it admits.
+//!
+//! ## What is not driven here
+//!
+//! A daemon that reports no width at all (a build predating the wire's
+//! `ServiceState::queue_parallelism`) cannot be spawned from this tree: there is one binary,
+//! and it stamps the field unconditionally. That skew is exercised where the `0` sentinel is
+//! actually interpreted — `queueclient`'s own fold, over a snapshot carrying `0`.
+
+mod common;
+
+use std::time::Duration;
+
+use common::*;
+
+/// A generous bounded budget for every on-disk / process wait, matching `e2e_control.rs`: a
+/// never-satisfied predicate fails loudly well before the test binary's own timeout.
+const BUDGET: Duration = Duration::from_secs(10);
+
+/// The lane every fixture names — **namespaced**, as a real config spells a shared one, so the
+/// name survives the argv, the wire and the daemon log in one piece.
+const LANE: &str = "ops::heavy";
+
+/// Start a daemon on a fresh home holding `config`, and wait for its control socket.
+fn daemon_with(config: &str) -> (tempfile::TempDir, Daemon) {
+    let dir = dir_with_config(config);
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+    (dir, daemon)
+}
+
+/// A daemon whose stderr is **streamed**, for the case whose fixture is wedged by construction
+/// (a fire that cannot finish): its teardown has to force the quit, and the second interrupt is
+/// gated on the daemon's own drain notice so the two arrive as distinct events.
+fn wedged_daemon_with(config: &str) -> (tempfile::TempDir, StreamingDaemon) {
+    let dir = dir_with_config(config);
+    let daemon = spawn_headless_streaming(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+    (dir, daemon)
+}
+
+/// Run one `afkd` invocation against the daemon in `dir` and return `(exit code, stdout,
+/// stderr)`. Each invocation is its own process — that *is* the surface under test.
+fn afkd(dir: &std::path::Path, args: &[&str]) -> (Option<i32>, String, String) {
+    let out = run_subcommand_args(dir, args);
+    (
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout).trim_end().to_string(),
+        String::from_utf8_lossy(&out.stderr).trim_end().to_string(),
+    )
+}
+
+/// The daemon's transcript so far.
+fn log(dir: &std::path::Path) -> String {
+    std::fs::read_to_string(daemon_log(dir)).unwrap_or_default()
+}
+
+/// Poll the daemon's transcript until `needle` appears, up to [`BUDGET`] — the daemon-side
+/// barrier `e2e_control.rs` uses, so a case never races the daemon's own progress.
+fn wait_for_log(dir: &std::path::Path, needle: &str) -> bool {
+    let deadline = std::time::Instant::now() + BUDGET;
+    loop {
+        if log(dir).contains(needle) {
+            return true;
+        }
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Drain the daemon and assert it exited cleanly — the teardown every case ends with, so a
+/// verb that wedged the daemon is caught here rather than leaking into the next test.
+fn drain(daemon: Daemon) {
+    signal_child(&daemon, libc::SIGINT);
+    let out = wait_or_kill(daemon, BUDGET);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "the daemon drains cleanly after the queue verbs; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// A free loopback port, taken by binding `:0` and releasing it (the `e2e_top.rs` idiom).
+fn free_loopback_port() -> u16 {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind an ephemeral port");
+    let port = listener.local_addr().expect("local_addr").port();
+    drop(listener);
+    port
+}
+
+// --- A widen admits the waiting fire, and the audit records it ---------------
+
+/// The round trip an operator actually types. A lane of one with a fire holding it and a
+/// second fire parked at its door; one `afkd queue ops::heavy 2` and the waiter runs.
+///
+/// Three properties, which only mean anything together: the verb prints the width the lane
+/// **ended up at** and exits 0, the waiting fire is admitted (a marker it could not otherwise
+/// have written appears), and the daemon recorded the change with the lane and the number
+/// (ADR-0065's `queue <lane> parallelism <n>`), so a width set from a script is explicable the
+/// next morning.
+///
+/// Across a process boundary it is unmeasurable, so this proves the operator-visible half.
+#[test]
+fn queue_widen_admits_the_waiting_fire_and_records_the_change() {
+    let (dir, daemon) = daemon_with(
+        r#"
+        queue ops::heavy { parallelism 1 }
+
+        service lun::holder {
+          queue ops::heavy
+          trigger none {}
+          run { run_cmd "sleep 6" }
+        }
+
+        service waiter {
+          queue ops::heavy
+          trigger none {}
+          run { run_cmd "touch admitted.marker" }
+        }
+        "#,
+    );
+    assert!(
+        wait_for_log(dir.path(), "loaded:"),
+        "the daemon never finished loading; log=\n{}",
+        log(dir.path())
+    );
+
+    let (code, _, err) = afkd(dir.path(), &["fire", "lun::holder"]);
+    assert_eq!(
+        code,
+        Some(0),
+        "the holder's fire was accepted; stderr=\n{err}"
+    );
+    let (code, _, err) = afkd(dir.path(), &["fire", "waiter"]);
+    assert_eq!(
+        code,
+        Some(0),
+        "the waiter's fire was accepted; stderr=\n{err}"
+    );
+    // The waiter really is parked at the lane's door — the daemon says so itself, and until it
+    // does, a marker appearing below would prove nothing about the widen.
+    assert!(
+        wait_for_log(dir.path(), &format!("service waiter: queued ({LANE})")),
+        "the waiter never queued behind the holder; log=\n{}",
+        log(dir.path())
+    );
+    assert!(
+        !dir.path().join("admitted.marker").exists(),
+        "the lane of one admitted the second fire before it was widened"
+    );
+
+    let (code, out, err) = afkd(dir.path(), &["queue", LANE, "2"]);
+    assert_eq!(code, Some(0), "a widen exits 0; stderr=\n{err}");
+    assert_eq!(
+        out,
+        format!("{LANE}: parallelism 2"),
+        "the line names the lane and the width the lane ended up at"
+    );
+    assert_eq!(err, "", "a successful set says nothing on stderr");
+    assert!(
+        wait_for(&dir.path().join("admitted.marker"), BUDGET),
+        "the widened lane never admitted the waiting fire; log=\n{}",
+        log(dir.path())
+    );
+
+    // The control audit carries the lane and the new width. The client number is
+    // deliberately not matched — the two `afkd fire` invocations above each attached, so this
+    // client is not `#0`; the record's tail is the fact.
+    assert!(
+        log(dir.path()).contains(&format!(": queue {LANE} parallelism 2")),
+        "the daemon did not record the width it was handed; log=\n{}",
+        log(dir.path())
+    );
+
+    drain(daemon);
+}
+
+// --- A narrow interrupts nothing, and admits nobody new ----------------------------
+
+/// The other direction, and the one with a promise to keep: narrowing a lane three fires are
+/// holding must not cut any of them.
+///
+/// The assertions are facts on disk and in the transcript rather than durations: all three
+/// holders write their end marker (so none was interrupted, and none crashed), a fourth fire
+/// sent *after* the narrow queues rather than starting, and only once the lane has drained
+/// does it start.
+///
+/// The "admits nobody new" half is a negative assertion, so it is guarded: the same fixture is
+/// first proved to admit **three at once** at the declared width, which is the only reason the
+/// fourth's wait is attributable to the narrow.
+#[test]
+fn queue_narrow_lets_the_holders_finish_and_admits_nobody_new() {
+    let (dir, daemon) = daemon_with(
+        r#"
+        queue ops::heavy { parallelism 3 }
+
+        service alpha {
+          queue ops::heavy
+          trigger none {}
+          run {
+            run_cmd "touch alpha.start"
+            run_cmd "sleep 3"
+            run_cmd "touch alpha.end"
+          }
+        }
+
+        service beta {
+          queue ops::heavy
+          trigger none {}
+          run {
+            run_cmd "touch beta.start"
+            run_cmd "sleep 3"
+            run_cmd "touch beta.end"
+          }
+        }
+
+        service gamma {
+          queue ops::heavy
+          trigger none {}
+          run {
+            run_cmd "touch gamma.start"
+            run_cmd "sleep 3"
+            run_cmd "touch gamma.end"
+          }
+        }
+
+        service delta {
+          queue ops::heavy
+          trigger none {}
+          run { run_cmd "touch delta.start" }
+        }
+        "#,
+    );
+    assert!(
+        wait_for_log(dir.path(), "loaded:"),
+        "the daemon never finished loading; log=\n{}",
+        log(dir.path())
+    );
+
+    for service in ["alpha", "beta", "gamma"] {
+        let (code, _, err) = afkd(dir.path(), &["fire", service]);
+        assert_eq!(
+            code,
+            Some(0),
+            "`{service}`'s fire was accepted; stderr=\n{err}"
+        );
+    }
+    // The guard for the negative assertion below: at the declared width this lane really does
+    // hold three fires at once, so `delta`'s wait afterwards is the narrow's doing.
+    for service in ["alpha", "beta", "gamma"] {
+        assert!(
+            wait_for(&dir.path().join(format!("{service}.start")), BUDGET),
+            "the lane of three never admitted `{service}`; log=\n{}",
+            log(dir.path())
+        );
+    }
+
+    let (code, out, err) = afkd(dir.path(), &["queue", LANE, "1"]);
+    assert_eq!(code, Some(0), "a narrow exits 0; stderr=\n{err}");
+    assert_eq!(out, format!("{LANE}: parallelism 1"));
+
+    let (code, _, err) = afkd(dir.path(), &["fire", "delta"]);
+    assert_eq!(code, Some(0), "delta's fire was accepted; stderr=\n{err}");
+    assert!(
+        wait_for_log(dir.path(), &format!("service delta: queued ({LANE})")),
+        "the narrowed lane admitted a fourth fire while three still held it; log=\n{}",
+        log(dir.path())
+    );
+    assert!(
+        !dir.path().join("delta.start").exists(),
+        "the narrowed lane started a new fire before draining"
+    );
+
+    // Not one of the three was cut: each ran to its own end.
+    for service in ["alpha", "beta", "gamma"] {
+        assert!(
+            wait_for(&dir.path().join(format!("{service}.end")), BUDGET),
+            "the narrow interrupted `{service}`; log=\n{}",
+            log(dir.path())
+        );
+    }
+    // …and only then is the fourth admitted.
+    assert!(
+        wait_for(&dir.path().join("delta.start"), BUDGET),
+        "the drained lane never admitted the waiting fire; log=\n{}",
+        log(dir.path())
+    );
+    assert!(
+        !log(dir.path()).contains("crashed"),
+        "a narrow must fault nothing; log=\n{}",
+        log(dir.path())
+    );
+
+    drain(daemon);
+}
+
+// --- The read forms -----------------------------------------------------------
+
+/// The read is off the **runtime** lane, not the config file. Proved by moving the lane and
+/// reading it back while the file on disk still declares the old width — which is the whole
+/// difference between this verb and `grep parallelism afkd.conf`.
+///
+/// The bare read prints the number **alone**: it is what `$(afkd queue ops::heavy)` captures,
+/// so a decoration here would break every arithmetic caller.
+#[test]
+fn queue_read_prints_the_bare_number_off_the_runtime_lane() {
+    let (dir, daemon) = daemon_with(
+        r#"
+        queue ops::heavy { parallelism 1 }
+
+        service lun::holder {
+          queue ops::heavy
+          trigger none {}
+          run { run_cmd "true" }
+        }
+        "#,
+    );
+    assert!(
+        wait_for_log(dir.path(), "loaded:"),
+        "the daemon never finished loading; log=\n{}",
+        log(dir.path())
+    );
+
+    let (code, out, err) = afkd(dir.path(), &["queue", LANE]);
+    assert_eq!(
+        code,
+        Some(0),
+        "a read of a known lane exits 0; stderr=\n{err}"
+    );
+    assert_eq!(out, "1", "the read prints the number and nothing else");
+
+    let (code, out, err) = afkd(dir.path(), &["queue", LANE, "3"]);
+    assert_eq!(code, Some(0), "stderr=\n{err}");
+    assert_eq!(out, format!("{LANE}: parallelism 3"));
+
+    let (code, out, _) = afkd(dir.path(), &["queue", LANE]);
+    assert_eq!(code, Some(0));
+    assert_eq!(out, "3", "the read did not follow the lane");
+    // …while the file the daemon was started from still says 1, which is what makes the read
+    // above a runtime read rather than a config read.
+    let on_disk = std::fs::read_to_string(main_conf(dir.path())).expect("read the config");
+    assert!(
+        on_disk.contains("parallelism 1"),
+        "the config was rewritten — the verb must touch no file; config=\n{on_disk}"
+    );
+
+    drain(daemon);
+}
+
+/// The bare listing: every lane the daemon's services name, once each, sorted, with its
+/// current width — and no header, so it is as readable to `awk` as to a person. Two lanes and
+/// three services here, one lane shared by two of them, so the deduplication is exercised
+/// rather than assumed.
+#[test]
+fn queue_lists_every_lane_once_sorted_with_its_width() {
+    let (dir, daemon) = daemon_with(
+        r#"
+        queue ops::heavy { parallelism 2 }
+        queue build
+
+        service lun::holder {
+          queue ops::heavy
+          trigger none {}
+          run { run_cmd "true" }
+        }
+
+        service waiter {
+          queue ops::heavy
+          trigger none {}
+          run { run_cmd "true" }
+        }
+
+        service packer {
+          queue build
+          trigger none {}
+          run { run_cmd "true" }
+        }
+        "#,
+    );
+    assert!(
+        wait_for_log(dir.path(), "loaded:"),
+        "the daemon never finished loading; log=\n{}",
+        log(dir.path())
+    );
+
+    let (code, out, err) = afkd(dir.path(), &["queue"]);
+    assert_eq!(code, Some(0), "a listable daemon exits 0; stderr=\n{err}");
+    assert_eq!(
+        out.lines().collect::<Vec<_>>(),
+        vec!["build       parallelism 1", "ops::heavy  parallelism 2"],
+        "one aligned row per lane, sorted, no header"
+    );
+
+    drain(daemon);
+}
+
+/// A daemon whose services name no lane at all: exit 1 with a reason on stderr and **nothing**
+/// on stdout, rather than a header with no rows under it. `afkd runs`'s rule, one layer down —
+/// an empty table would let `afkd queue | wc -l` read "this daemon has no lanes" as "I failed
+/// to see its lanes".
+#[test]
+fn queue_on_a_daemon_with_no_lanes_exits_one_with_a_reason() {
+    let (dir, daemon) = daemon_with(
+        r#"
+        service lunchbox::develop {
+          trigger interval { every 1h }
+          run { run_cmd "true" }
+        }
+        "#,
+    );
+    assert!(
+        wait_for_log(dir.path(), "loaded:"),
+        "the daemon never finished loading; log=\n{}",
+        log(dir.path())
+    );
+
+    let (code, out, err) = afkd(dir.path(), &["queue"]);
+    assert_eq!(
+        code,
+        Some(1),
+        "a lane-less daemon is a failure; stdout=\n{out}"
+    );
+    assert_eq!(out, "", "no table at all is printed");
+    assert_eq!(
+        err,
+        format!(
+            "afkd queue: the daemon at {} has no queues",
+            socket_path(dir.path()).display()
+        ),
+        "the reason names the endpoint it asked"
+    );
+
+    // The named-lane read has its own reason, naming the lane as typed.
+    let (code, _, err) = afkd(dir.path(), &["queue", LANE]);
+    assert_eq!(code, Some(1));
+    assert_eq!(
+        err,
+        format!(
+            "afkd queue: no service on the daemon at {} is on queue {LANE}",
+            socket_path(dir.path()).display()
+        )
+    );
+
+    drain(daemon);
+}
+
+// --- A bad width refuses before anything dials --------------------------------------
+
+/// `0`, `99` and `three` are all usage refusals at exit **2**, printed before a socket is
+/// touched. Driven against a **live** daemon, which is what makes "before anything dials"
+/// assertable at all: the daemon records every attach, so the transcript's attach count must
+/// not grow across the three.
+///
+/// Non-vacuous by construction — a successful `afkd queue` immediately before is asserted to
+/// have written one such record, so the count being unchanged means something.
+#[test]
+fn a_bad_width_refuses_before_anything_dials() {
+    let (dir, daemon) = daemon_with(
+        r#"
+        queue ops::heavy { parallelism 1 }
+
+        service lun::holder {
+          queue ops::heavy
+          trigger none {}
+          run { run_cmd "true" }
+        }
+        "#,
+    );
+    assert!(
+        wait_for_log(dir.path(), "loaded:"),
+        "the daemon never finished loading; log=\n{}",
+        log(dir.path())
+    );
+
+    let attaches = |dir: &std::path::Path| log(dir).matches(": attached").count();
+    let before = attaches(dir.path());
+    let (code, _, err) = afkd(dir.path(), &["queue", LANE, "2"]);
+    assert_eq!(code, Some(0), "stderr=\n{err}");
+    let baseline = attaches(dir.path());
+    assert!(
+        baseline > before,
+        "a real invocation did not attach, so the absence below proves nothing; log=\n{}",
+        log(dir.path())
+    );
+
+    // The bound is rebuilt from the constant the config layer and the daemon share, never
+    // typed here — a hard-coded `32` would pass against a CLI refusing by the old number.
+    let expected = format!(
+        "afkd: queue parallelism must be a whole number from 1 to {max}: \
+         afkd queue NAME [1-{max}]",
+        max = afkd_app::afkd_config::MAX_QUEUE_PARALLELISM
+    );
+    for width in ["0", "99", "three", "2.5", "1e1", ""] {
+        let (code, out, err) = afkd(dir.path(), &["queue", LANE, width]);
+        assert_eq!(
+            code,
+            Some(2),
+            "`afkd queue {LANE} {width:?}` is a usage error; stdout=\n{out}\nstderr=\n{err}"
+        );
+        assert_eq!(err, expected, "`afkd queue {LANE} {width:?}`");
+        assert!(out.is_empty(), "a refusal says nothing on stdout: {out}");
+    }
+    assert_eq!(
+        attaches(dir.path()),
+        baseline,
+        "a refused width still dialled the daemon; log=\n{}",
+        log(dir.path())
+    );
+
+    drain(daemon);
+}
+
+// --- An unknown lane is refused, and creates nothing --------------------------------
+
+/// A mistyped lane exits 1 carrying the **daemon's own** text — and that text is the proof
+/// that nothing was minted. The daemon's refusal arm is reachable only through the
+/// non-minting registry lookup (`QueueRegistry::existing`, pinned in `queue.rs` by
+/// `existing_finds_a_minted_lane_and_never_conjures_one`); a daemon that had minted the lane
+/// would have answered a width and exited 0 instead.
+///
+/// The follow-up listing is a **smoke check only**, and is labelled as such deliberately: the
+/// read forms fold the per-service snapshot, so a lane no service names is invisible to them
+/// whether or not it was minted. That assertion cannot tell the two apart and must not be read
+/// as if it could.
+#[test]
+fn queue_of_an_unknown_lane_is_refused_and_mints_no_lane() {
+    let (dir, daemon) = daemon_with(
+        r#"
+        queue ops::heavy { parallelism 1 }
+
+        service lun::holder {
+          queue ops::heavy
+          trigger none {}
+          run { run_cmd "true" }
+        }
+        "#,
+    );
+    assert!(
+        wait_for_log(dir.path(), "loaded:"),
+        "the daemon never finished loading; log=\n{}",
+        log(dir.path())
+    );
+
+    let (code, out, err) = afkd(dir.path(), &["queue", "nosuchlane", "2"]);
+    assert_eq!(
+        code,
+        Some(1),
+        "an unknown lane is a failure; stdout=\n{out}"
+    );
+    assert_eq!(out, "", "a refusal says nothing on stdout");
+    assert_eq!(
+        err, "afkd queue: There is no queue `nosuchlane`",
+        "the daemon's own refusal text, prefixed as a statement about the invocation"
+    );
+
+    // Smoke check (see the doc above): the listing still shows only the declared lane.
+    let (code, out, _) = afkd(dir.path(), &["queue"]);
+    assert_eq!(code, Some(0));
+    assert!(!out.contains("nosuchlane"), "listing=\n{out}");
+    assert!(out.contains(LANE), "listing=\n{out}");
+
+    drain(daemon);
+}
+
+// --- The target, and a password-gated endpoint --------------------------------------
+
+/// The selector is position-free on this verb too, and `queue` is the first command with a
+/// second positional for it to be threaded around. Both orders are driven against **one**
+/// gated TCP daemon and the two `(code, stdout, stderr)` triples compared to each other,
+/// rather than to two hand-written expectations.
+///
+/// The client runs from a *second* home carrying only `top { password }` — the two-home TCP
+/// pattern — so the password can only have come from config and the client's own state
+/// directory holds no daemon at all.
+#[test]
+fn a_queues_target_reads_the_same_either_side_of_the_verb() {
+    let port = free_loopback_port();
+    let (dir, daemon) = daemon_with(&format!(
+        r#"
+        bind {{
+          listen "127.0.0.1:{port}"
+          password "s3cret"
+        }}
+
+        queue ops::heavy {{ parallelism 1 }}
+
+        service lun::holder {{
+          queue ops::heavy
+          trigger none {{}}
+          run {{ run_cmd "true" }}
+        }}
+        "#
+    ));
+    assert!(
+        wait_for_log(dir.path(), "tcp endpoint bound"),
+        "the daemon never bound its TCP endpoint; log=\n{}",
+        log(dir.path())
+    );
+
+    let client = dir_with_config("top {\n  password \"s3cret\"\n}\n");
+    let target = format!("@127.0.0.1:{port}");
+    // An absolute set is idempotent, so the two invocations are comparable: whichever order
+    // the three arguments are typed in, the lane ends up at 2 and says so.
+    let before = afkd(client.path(), &[&target, "queue", LANE, "2"]);
+    let after = afkd(client.path(), &["queue", LANE, "2", &target]);
+    assert_eq!(
+        before, after,
+        "`afkd @host queue lane n` and `afkd queue lane n @host` are not the same invocation"
+    );
+    assert_eq!(before.0, Some(0), "stderr=\n{}", before.2);
+    assert_eq!(before.1, format!("{LANE}: parallelism 2"));
+    assert!(
+        !before.1.contains("Password") && !before.2.contains("Password"),
+        "a stored password must never prompt; {before:?}"
+    );
+
+    drain(daemon);
+}
+
+/// The gated endpoint from a home with **no** stored password, answered on **stdin**. The
+/// daemon challenges, `prompt_password` falls back to an echoing read off a pipe, and the
+/// redial carries the answer — so the challenge → prompt → redial path is driven with a real
+/// password, not merely refused.
+///
+/// The prompt goes to stderr, so stdout stays exactly the one line a `$(…)` capture wants; the
+/// daemon's own transcript is what proves the set crossed the gate. Reaped under a bounded
+/// wait, so a redial that parks fails loudly instead of hanging the suite — and the stdin
+/// handle is dropped before the wait, so the child cannot block on a second read.
+#[test]
+fn queue_over_a_gated_endpoint_reads_a_piped_password() {
+    let port = free_loopback_port();
+    let (dir, daemon) = daemon_with(&format!(
+        r#"
+        bind {{
+          listen "127.0.0.1:{port}"
+          password "s3cret"
+        }}
+
+        queue ops::heavy {{ parallelism 1 }}
+
+        service lun::holder {{
+          queue ops::heavy
+          trigger none {{}}
+          run {{ run_cmd "true" }}
+        }}
+        "#
+    ));
+    assert!(
+        wait_for_log(dir.path(), "tcp endpoint bound"),
+        "the daemon never bound its TCP endpoint; log=\n{}",
+        log(dir.path())
+    );
+
+    // A client home with no `top { password }` at all.
+    let client = dir_with_config(
+        "service placeholder {\n  trigger none {}\n  run { run_cmd \"true\" }\n}\n",
+    );
+    let endpoint = format!("127.0.0.1:{port}");
+    let mut cmd = std::process::Command::new(bin_path());
+    clear_layout_env(&mut cmd)
+        .current_dir(client.path())
+        .env("HOME", client.path())
+        .args([&format!("@{endpoint}"), "queue", LANE, "2"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let mut child = cmd.spawn().expect("spawn afkd queue");
+    {
+        use std::io::Write as _;
+        let mut stdin = child.stdin.take().expect("the child's stdin is piped");
+        stdin.write_all(b"s3cret\n").expect("write the password");
+    }
+    let out = wait_or_kill(Daemon::new(child), BUDGET);
+    let stdout = String::from_utf8_lossy(&out.stdout).trim_end().to_string();
+    let stderr = String::from_utf8_lossy(&out.stderr).trim_end().to_string();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "a piped password must work; stdout=\n{stdout}\nstderr=\n{stderr}"
+    );
+    assert_eq!(
+        stdout,
+        format!("{LANE}: parallelism 2"),
+        "the prompt must not land on stdout — a `$(…)` capture has to stay clean"
+    );
+    assert_eq!(
+        stderr.matches("Password:").count(),
+        1,
+        "the endpoint is prompted for exactly once; stderr=\n{stderr}"
+    );
+    // The remote daemon really did it — read off its own transcript, not the client's word.
+    assert!(
+        wait_for_log(dir.path(), &format!(": queue {LANE} parallelism 2")),
+        "the set never crossed the gate; log=\n{}",
+        log(dir.path())
+    );
+
+    drain(daemon);
+}
+
+/// The same endpoint from a home with no stored password and **no stdin**. The prompt reads
+/// EOF (an empty answer), and the verb exits 1 naming the endpoint and the config key to set —
+/// rather than redialling with an empty password and reporting the daemon's generic reject,
+/// and rather than hanging on a terminal that is not there. The bounded reap proves the latter.
+#[test]
+fn queue_over_a_gated_endpoint_with_no_password_exits_one_naming_it() {
+    let port = free_loopback_port();
+    let (dir, daemon) = daemon_with(&format!(
+        r#"
+        bind {{
+          listen "127.0.0.1:{port}"
+          password "s3cret"
+        }}
+
+        queue ops::heavy {{ parallelism 1 }}
+
+        service lun::holder {{
+          queue ops::heavy
+          trigger none {{}}
+          run {{ run_cmd "true" }}
+        }}
+        "#
+    ));
+    assert!(
+        wait_for_log(dir.path(), "tcp endpoint bound"),
+        "the daemon never bound its TCP endpoint; log=\n{}",
+        log(dir.path())
+    );
+
+    let client = dir_with_config(
+        "service placeholder {\n  trigger none {}\n  run { run_cmd \"true\" }\n}\n",
+    );
+    let endpoint = format!("127.0.0.1:{port}");
+    let mut cmd = std::process::Command::new(bin_path());
+    clear_layout_env(&mut cmd)
+        .current_dir(client.path())
+        .env("HOME", client.path())
+        .args([&format!("@{endpoint}"), "queue", LANE, "2"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let out = wait_or_kill(Daemon::new(cmd.spawn().expect("spawn afkd queue")), BUDGET);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "a gated endpoint with no password fails; stderr=\n{err}"
+    );
+    assert!(
+        err.contains(&endpoint) && err.contains("top { password }"),
+        "the refusal names the endpoint and the key to set; stderr=\n{err}"
+    );
+    // The daemon was never handed the command — the challenge came first.
+    assert!(
+        !log(dir.path()).contains("control from client"),
+        "log=\n{}",
+        log(dir.path())
+    );
+
+    drain(daemon);
+}
+
+// --- A draining daemon, and an unreachable one --------------------------------------
+
+/// A **draining** daemon refuses the set like every other operator verb, in its own words, at
+/// exit 1 — and the lane is where it was.
+///
+/// The unmoved half is a real read-back rather than an inference: with the daemon still
+/// draining, a second `afkd queue <lane>` reads the pre-drain width. That read is available
+/// precisely because the read forms send no command frame — the drain guard is an arm of the
+/// inbound-command match and never sees them — while `attach` itself works mid-drain, and the
+/// snapshot's widths are stamped off the **live** registry.
+///
+/// The escalation is open-coded: the first interrupt has to land before the command is sent.
+#[test]
+fn queue_at_a_draining_daemon_is_refused_and_moves_no_lane() {
+    let (dir, daemon) = wedged_daemon_with(
+        r#"
+        queue ops::heavy { parallelism 1 }
+
+        service lun::holder {
+          queue ops::heavy
+          trigger interval { every 1h }
+          run { run_cmd "sh -c 'sleep 45'" }
+        }
+        "#,
+    );
+    assert!(
+        wait_for_log(dir.path(), "loaded:"),
+        "the daemon never finished loading; log=\n{}",
+        log(dir.path())
+    );
+    // Wedge it: a fire that cannot finish, so the first interrupt starts a drain that parks.
+    let (code, _, err) = afkd(dir.path(), &["fire", "lun::holder"]);
+    assert_eq!(code, Some(0), "the fire was accepted; stderr=\n{err}");
+    let (code, out, err) = afkd(dir.path(), &["queue", LANE]);
+    assert_eq!(code, Some(0), "stderr=\n{err}");
+    assert_eq!(out, "1", "the lane starts at its declared width");
+
+    daemon.signal(libc::SIGINT);
+    assert!(
+        daemon.wait_for_stderr_line(DRAIN_NOTICE, BUDGET),
+        "the interrupt never began the drain"
+    );
+
+    let (code, out, err) = afkd(dir.path(), &["queue", LANE, "3"]);
+    assert_eq!(
+        code,
+        Some(1),
+        "a refused set is a failure; stdout=\n{out}\nstderr=\n{err}"
+    );
+    assert_eq!(out, "", "a refusal says nothing on stdout");
+    assert_eq!(
+        err, "afkd queue: The daemon is shutting down",
+        "the daemon's own refusal text, prefixed as a statement about the invocation"
+    );
+
+    // …and the lane really did not move, read back off the still-draining daemon.
+    let (code, out, err) = afkd(dir.path(), &["queue", LANE]);
+    assert_eq!(code, Some(0), "a read works mid-drain; stderr=\n{err}");
+    assert_eq!(out, "1", "the refused set moved the lane anyway");
+
+    daemon.signal(libc::SIGINT);
+    assert_eq!(
+        daemon.reap(BUDGET).status.code(),
+        Some(130),
+        "the forced quit exits 130"
+    );
+}
+
+/// With nothing listening, the verb refuses with the same line `afkd top` prints — the same
+/// `AttachError::unreachable`, naming the **address** for a TCP target. The address is a bare
+/// IPv6 out of RFC 3849's documentation prefix for the reason `e2e_top.rs` states: it is never
+/// routed, needs no resolver, and cannot meet a real daemon (a `0.0.0.0:8788` listener on this
+/// host answers on every local address, `127.x` included).
+#[test]
+fn a_queue_at_an_unreachable_target_names_the_tcp_address() {
+    let dir = dir_with_config(
+        r#"
+        queue ops::heavy { parallelism 1 }
+
+        service lun::holder {
+          queue ops::heavy
+          trigger interval { every 1h }
+          run { run_cmd "true" }
+        }
+        "#,
+    );
+
+    for args in [
+        vec!["@2001:db8::1", "queue"],
+        vec!["@2001:db8::1", "queue", LANE],
+        vec!["@2001:db8::1", "queue", LANE, "2"],
+    ] {
+        let (code, out, err) = afkd(dir.path(), &args);
+        assert_eq!(
+            code,
+            Some(1),
+            "`afkd {}` at an unreachable target; stdout=\n{out}",
+            args.join(" ")
+        );
+        assert!(
+            err.starts_with("afkd queue: ")
+                && err.contains("no afkd daemon reachable at [2001:db8::1]:8788")
+                && err.contains("`bind` endpoint"),
+            "the target reaches the dial with its default port, and a TCP miss points at the \
+             daemon's `bind` block; stderr=\n{err}"
+        );
+        assert!(
+            !err.contains("refusing unrecognized input"),
+            "the selector is accepted on this verb; stderr=\n{err}"
+        );
+    }
+
+    // The local end of the same refusal names the socket path it resolved.
+    let (code, _, err) = afkd(dir.path(), &["queue", LANE]);
+    assert_eq!(code, Some(1));
+    assert!(
+        err.contains("no afkd daemon reachable")
+            && err.contains(&socket_path(dir.path()).display().to_string()),
+        "stderr=\n{err}"
+    );
+}
+
+// --- The grammar at the real binary -----------------------------------------
+
+/// The two grammar refusals, at the binary rather than at the parser: a run-only flag behind
+/// the command word refuses by the canonical flag name, and a third positional is the ordinary
+/// surplus refusal. Neither reaches a daemon — there is none here — so a refusal that fell
+/// through to the attach would exit 1 and be caught.
+///
+/// Plus ADR-0029's escape hatch, extended to the eighth reserved word: only the **bare** word
+/// is the verb, so a config file named `queue` is still runnable as `./queue` — proved by the
+/// fault the run raises when it loads that file, which names the file rather than a lane.
+#[test]
+fn queue_refuses_the_run_only_flags_and_keeps_the_escape_hatch() {
+    let dir = dir_with_config(
+        r#"
+        queue ops::heavy { parallelism 1 }
+
+        service lun::holder {
+          queue ops::heavy
+          trigger interval { every 1h }
+          run { run_cmd "true" }
+        }
+        "#,
+    );
+
+    for flag in ["--log-format", "--managed"] {
+        let args: Vec<&str> = if flag == "--log-format" {
+            vec!["queue", "--log-format", "json"]
+        } else {
+            vec!["queue", "--managed"]
+        };
+        let (code, out, err) = afkd(dir.path(), &args);
+        assert_eq!(code, Some(2), "`afkd {}`; stdout=\n{out}", args.join(" "));
+        assert_eq!(err, format!("afkd: refusing unrecognized input: {flag}"));
+    }
+
+    let (code, _, err) = afkd(dir.path(), &["queue", LANE, "2", "extra"]);
+    assert_eq!(
+        code,
+        Some(2),
+        "a third positional is a usage error; stderr=\n{err}"
+    );
+    assert_eq!(
+        err, "afkd: refusing unrecognized input: extra",
+        "the surplus is named, with no `→` hint (that belongs to `top`'s retired positional)"
+    );
+
+    // The escape hatch: a config file literally named `queue`, run by path. It is deliberately
+    // malformed, so the run refuses by *loading it* — which is the proof that the word was
+    // read as a path and not as the verb (the verb would have dialled a daemon instead).
+    let hatch = dir_with_named_config("queue", "service broken { this is not valid afkd config");
+    let (code, out, err) = afkd(hatch.path(), &["./queue"]);
+    assert_eq!(
+        code,
+        Some(1),
+        "the file is loaded and faults; stderr=\n{err}"
+    );
+    assert!(
+        out.contains("queue") && out.contains("invalid"),
+        "the findings card names the file that was loaded; stdout=\n{out}"
+    );
+    assert!(
+        !err.contains("afkd queue: "),
+        "`./queue` reached the verb instead of the loader; stderr=\n{err}"
+    );
+}

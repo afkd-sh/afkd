@@ -104,6 +104,20 @@
 //!     hand-written strings — over the applied *and* the failed frame, since only the
 //!     latter is the fault a build rejection produces.
 //!
+//! 18. Both must print one table, so the rows are folded once from one adversarial corpus
+//!   ([`run_corpus`]) and rendered both ways — any field that fails to round-trip through the
+//!   document, and any column the wire path spells differently, reddens here rather than in
+//!   an e2e.
+//!
+//! 19. [`the_width_a_script_reads_equals_the_width_the_dashboard_folds`] — one
+//!     [`Meta::QueueParallelism`](crate::proto::Meta::QueueParallelism) broadcast is read by
+//!     two surfaces: `afkd queue NAME WIDTH` composes its line from the frame, and every
+//!     dashboard card on that lane re-stamps its own `queue_parallelism` from it. The verb's
+//!     promise is that a script reads the number the operator watching `afkd top` sees, so the
+//!     two are folded off one shared frame ([`queue_lane_fixture`]) and the **numbers**
+//!     compared — the wording is deliberately not pinned, since the footer's phrasing is the
+//!     dashboard's own.
+//!
 //! The fixture ([`parity_events`]) is deliberately realistic/adversarial (multi-line and
 //! unicode/long labels, an empty and a rich detail, a guard/zero-output node, an open and a
 //! closed-with-cost node) — the inputs that actually break things. It lives in `app` because
@@ -2523,4 +2537,163 @@ fn the_local_and_remote_run_listings_render_one_corpus_the_same_way() {
     }
     assert!(body.contains(" ago"), "{body}");
     assert!(body.contains("18m02s"), "the TOOK column: {body}");
+}
+
+// --- criterion 19: one lane's width, on the wire and on the board -----------------------
+
+/// One lane's services as a daemon really serves them, plus the broadcast that moves that
+/// lane — the fixture criterion 19 folds through both surfaces. Returns
+/// `(snapshot, frame, lane, width)`, so a caller asserts against the fixture's own lane and
+/// number rather than a copy.
+///
+/// Adversarial by construction, because every trap here is one the fold has already had to be
+/// taught: the lane is **namespaced and wide-unicode** (`ops::媒体`, 9 cells over 7 chars),
+/// **two** services sit on it — one qualified, one bare — and one of those two is a husk that
+/// learned its lane from a live `Queued` event and so reports width `0`; a third service is on
+/// a *different* lane whose width the frame must not touch; and a fourth is on **no** lane, the
+/// `""` trap `model.rs:4305-4312` guards, which an unguarded match would stamp a phantom width
+/// onto.
+pub(crate) fn queue_lane_fixture() -> (Vec<ServiceState>, Frame, String, u32) {
+    let lane = "ops::媒体".to_string();
+    let width = 3;
+    let on = |name: &str, group: &str, queue: &str, parallelism: u32| ServiceState {
+        name: name.to_string(),
+        group: group.to_string(),
+        queue: queue.to_string(),
+        queue_priority: if queue.is_empty() { "" } else { "high" }.to_string(),
+        queue_parallelism: parallelism,
+        ..blank_state()
+    };
+    let services = vec![
+        on("ops::holder", "ops", &lane, 1),
+        // The husk: on the lane, and carrying no width at all.
+        on("waiter", "", &lane, 0),
+        on("ops::packer", "ops", "build", 1),
+        on("lunchbox::develop", "lunchbox", "", 0),
+    ];
+    let frame = Frame::Meta(Meta::QueueParallelism {
+        queue: lane.clone(),
+        parallelism: width,
+    });
+    (services, frame, lane, width)
+}
+
+/// A wire snapshot entry with nothing named — the shape a daemon that omits every optional
+/// field sends. Callers fill only what their case is about.
+fn blank_state() -> ServiceState {
+    ServiceState {
+        name: String::new(),
+        state: "armed".to_string(),
+        trigger_label: "Every 1h".to_string(),
+        trigger_detail: "interval · every 1h".to_string(),
+        trigger_fields: Vec::new(),
+        confined: false,
+        busy_ms: 0,
+        group: String::new(),
+        icon: String::new(),
+        description: String::new(),
+        queue: String::new(),
+        queue_priority: String::new(),
+        queue_parallelism: 0,
+        orphan: false,
+        stale: false,
+        is_poller: false,
+        tokens: 0,
+        cost: 0.0,
+        turns: 0,
+        poisoned: false,
+        next_ms: None,
+        last_activity_ms: None,
+        state_ms: None,
+        runs_total: 0,
+        run_failures_total: 0,
+        run_time_total_ms: 0,
+        ok_run_time_total_ms: 0,
+    }
+}
+
+#[test]
+fn the_width_a_script_reads_equals_the_width_the_dashboard_folds() {
+    // Criterion 19: `afkd queue heavy 3`'s contract is that a script reads the width the
+    // dashboard is showing — so both are read off the *same* broadcast, through each surface's
+    // own real code path (`apply_frame` → the card fold for the board,
+    // `queueclient::answered_width` for the verb), and compared to each other as numbers.
+    use afkd_engine::log::LogSink;
+    use std::collections::HashMap;
+    use std::sync::Arc;
+
+    let sink_for = |_: &str| -> Arc<dyn LogSink> { unreachable!("a meta frame mints no sink") };
+    let (services, frame, lane, width) = queue_lane_fixture();
+
+    let now = std::time::Instant::now();
+    let mut model = DashboardModel::seed("/sock", now, Vec::new());
+    for svc in &services {
+        model.apply(
+            afkd_tui::ServiceEvent::Added {
+                service: svc.name.clone(),
+                trigger_label: svc.trigger_label.clone(),
+                trigger_detail: svc.trigger_detail.clone(),
+                trigger_fields: Vec::new(),
+                confined: false,
+                group: svc.group.clone(),
+                icon: String::new(),
+                description: String::new(),
+                queue: svc.queue.clone(),
+                queue_priority: svc.queue_priority.clone(),
+                queue_parallelism: svc.queue_parallelism,
+                is_poller: false,
+            },
+            now,
+        );
+    }
+    let before: Vec<u32> = model.cards.iter().map(|c| c.queue_parallelism).collect();
+
+    let mut sinks: HashMap<String, Arc<dyn LogSink>> = HashMap::new();
+    crate::top::apply_frame(frame.clone(), &mut model, &sink_for, &mut sinks);
+    let scripted = crate::queueclient::answered_width(&frame, &lane)
+        .expect("the broadcast names the lane the verb asked about");
+
+    // Both cards on the lane read exactly what the script prints — including the husk, which
+    // was carrying no width at all a moment ago.
+    let on_lane: Vec<&afkd_tui::CardModel> =
+        model.cards.iter().filter(|c| c.queue == lane).collect();
+    assert_eq!(
+        on_lane.len(),
+        2,
+        "the fixture puts two services on the lane"
+    );
+    for card in &on_lane {
+        assert_eq!(
+            card.queue_parallelism, scripted,
+            "`{}` shows a different width than a script reads",
+            card.name
+        );
+    }
+    // Not vacuous on either side: the number really moved, and it is the fixture's.
+    assert_eq!(scripted, width);
+    assert_ne!(
+        before,
+        model
+            .cards
+            .iter()
+            .map(|c| c.queue_parallelism)
+            .collect::<Vec<_>>(),
+        "the frame moved nothing at all, so the parity above proves nothing"
+    );
+    // …and the parity is not a stamp-everything bug: the other lane's card and the lane-less
+    // one keep the widths they had.
+    for card in model.cards.iter().filter(|c| c.queue != lane) {
+        let seeded = services
+            .iter()
+            .find(|s| s.name == card.name)
+            .expect("every card came from the fixture");
+        assert_eq!(
+            card.queue_parallelism, seeded.queue_parallelism,
+            "`{}` is not on the lane and must not have moved",
+            card.name
+        );
+    }
+    // The verb's own half of that guard: a broadcast for a lane it did not ask about reports
+    // no width at all, so it is never mistaken for this command's answer.
+    assert_eq!(crate::queueclient::answered_width(&frame, "build"), None);
 }

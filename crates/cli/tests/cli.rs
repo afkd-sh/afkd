@@ -205,6 +205,9 @@ fn help_long_flag_prints_usage_and_succeeds() {
             "(the newest {} per service)",
             afkd_app::RUNS_LIMIT
         )))
+        // ADR-0079 §2e: the queue verb is listed with **both** positionals shown optional —
+        // it has three forms, and a row promising a required lane would misstate two of them.
+        .stdout(predicate::str::contains("queue [NAME] [WIDTH]"))
         .stdout(predicate::str::contains("EXAMPLES"));
 }
 
