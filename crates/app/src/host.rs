@@ -77,8 +77,8 @@ use crate::endpoint::{with_default_port, DEFAULT_TOP_PORT};
 use crate::logfile::{self, RUN_LOG_FILE};
 use crate::proto::{
     self, Auth, BackfillLog, Command, Event, Frame, Handshake, Log, LogStream, Meta, NodeKind,
-    NodeStatus, OutSize, ServiceState, Trace, TraceEvent, TraceNode, TraceStamp, MAX_LINE,
-    PROTO_VERSION,
+    NodeStatus, OutSize, ReloadOutcome, ServiceState, Trace, TraceEvent, TraceNode, TraceStamp,
+    MAX_LINE, PROTO_VERSION,
 };
 use crate::reconcile::OrphanStash;
 use crate::DaemonLog;
@@ -714,15 +714,18 @@ impl SocketHost {
     /// Broadcast a config-reload outcome to every attached client as a
     /// [`Frame::Meta(Meta::Reloaded)`], so `Ctrl+R` lands in the client footer
     /// (the daemon narrates the same text to its own stderr). The host stays a
-    /// pure relay: it is handed a finished `String`, never a config. Folds no
+    /// pure relay: it is handed a finished outcome and `String`, never a config. Folds no
     /// per-service state (a reload message carries none), so it cannot desync a
     /// client's card model — it only posts a transient flash. Best-effort: a
     /// full or gone client is pruned on a failed `try_send`, and a broadcast with
     /// zero clients attached is a no-op.
-    pub(crate) fn broadcast_reload(&self, message: String) {
+    ///
+    /// This is the arm both **failures** and the no-change fast path take, so the outcome
+    /// is a parameter: the caller in `headless.rs` is the one that knows which.
+    pub(crate) fn broadcast_reload(&self, outcome: ReloadOutcome, message: String) {
         let line: Arc<str> = format!(
             "{}\n",
-            proto::to_line(&Frame::Meta(Meta::reloaded(message)))
+            proto::to_line(&Frame::Meta(Meta::reloaded(outcome, message)))
         )
         .into();
         lock(&self.shared)
@@ -755,6 +758,11 @@ impl SocketHost {
     /// the same lock, so neither the live view nor a late attach renders an added service
     /// appended past its config position (ADR-0066). Best-effort fan-out, pruning a full or
     /// gone client on a failed `try_send`.
+    ///
+    /// The frame's [`ReloadOutcome`] is hard-coded [`Applied`](ReloadOutcome::Applied)
+    /// rather than taken as a ninth parameter: this **is** the applied arm — reaching it
+    /// means the config built, reconciled and swapped — so a parameter that could only ever
+    /// carry the one value would be a lie in the signature.
     // Six reconcile verdict lists + the config order + the message: one param per independent
     // verdict class (added/changed/orphaned/adopted/dropped/stale), mirroring
     // `Meta::Reloaded`'s fields.
@@ -774,6 +782,7 @@ impl SocketHost {
             "{}\n",
             proto::to_line(&Frame::Meta(Meta::Reloaded {
                 message,
+                outcome: ReloadOutcome::Applied,
                 added: added.clone(),
                 changed: changed.clone(),
                 orphaned: orphaned.clone(),
@@ -3415,18 +3424,29 @@ mod tests {
     #[test]
     fn a_reload_outcome_fans_out_to_every_client() {
         // A reload outcome reaches every attached client as a `Meta::Reloaded` flash
-        // (ADR-0060: `Ctrl-R` lands in the client footer), carrying the finished text.
+        // (ADR-0060: `Ctrl-R` lands in the client footer), carrying the finished text and
+        // the machine-readable outcome a scripted `afkd reload` exits on — the host is a
+        // pure relay for both.
         let (host, path, _rx, _dir) = started(&["web"]);
         let mut a = TestClient::connect(&path);
         let mut b = TestClient::connect(&path);
         a.attach();
         b.attach();
 
-        host.broadcast_reload("config reloaded - no changes".to_string());
+        host.broadcast_reload(
+            ReloadOutcome::Failed,
+            "Reload failed: unclosed block opened at line 1 - previous config still active"
+                .to_string(),
+        );
         for client in [&mut a, &mut b] {
             assert_eq!(
                 client.read::<Frame>(),
-                Frame::Meta(Meta::reloaded("config reloaded - no changes".into()))
+                Frame::Meta(Meta::reloaded(
+                    ReloadOutcome::Failed,
+                    "Reload failed: unclosed block opened at line 1 - previous config still active"
+                        .into()
+                )),
+                "the relay carries the caller's outcome, not one of its own"
             );
         }
         drop(host);
@@ -3484,6 +3504,7 @@ mod tests {
             a.read::<Frame>(),
             Frame::Meta(Meta::Reloaded {
                 message: "config reloaded (2 change(s) applied)".into(),
+                outcome: ReloadOutcome::Applied,
                 added: vec![added.clone()],
                 changed: Vec::new(),
                 orphaned: vec!["gone".into()],
@@ -3690,6 +3711,7 @@ mod tests {
             a.read::<Frame>(),
             Frame::Meta(Meta::Reloaded {
                 message: "config reloaded (1 change(s) applied)".into(),
+                outcome: ReloadOutcome::Applied,
                 added: Vec::new(),
                 changed: vec![changed],
                 orphaned: Vec::new(),
@@ -3870,6 +3892,7 @@ mod tests {
             a.read::<Frame>(),
             Frame::Meta(Meta::Reloaded {
                 message: "config reloaded (1 change(s) applied)".into(),
+                outcome: ReloadOutcome::Applied,
                 added: Vec::new(),
                 changed: Vec::new(),
                 orphaned: Vec::new(),
@@ -4399,7 +4422,10 @@ mod tests {
         // A SIGHUP-driven reload with no `afkd top` attached behaves as before: the
         // best-effort fan-out over an empty registry does nothing and never panics.
         let (host, _path, _rx, _dir) = started(&["web"]);
-        host.broadcast_reload("config reloaded (1 change(s) applied)".to_string());
+        host.broadcast_reload(
+            ReloadOutcome::Applied,
+            "config reloaded (1 change(s) applied)".to_string(),
+        );
         drop(host);
     }
 

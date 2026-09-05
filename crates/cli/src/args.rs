@@ -3,29 +3,30 @@
 //! We classify the raw arguments into a single [`Route`], deciding routing and
 //! exit code explicitly rather than letting a parser library impose its own
 //! help/version/error behavior. Running is the **default action** (ADR-0029):
-//! `validate`, `doctor`, `status`, `top`, `unpack-skills`, `trace` and the five
-//! control verbs (`start`, `stop`, `restart`, `fire`, `force`) are the public command
+//! `validate`, `doctor`, `status`, `top`, `unpack-skills`, `trace`, `reload` and the five
+//! service control verbs (`start`, `stop`, `restart`, `fire`, `force`) are the public command
 //! words, and the bare invocation is the only way to run. Help is
 //! the idiomatic `-h`/`--help` flag, not a command. The **first** bare value is
 //! reserved-word-or-positional-`PATH`: a word we do not recognize is the config
 //! `PATH` for the implicit run, **not** a refusal (so `afkd srvices` runs
 //! `./srvices` and faults on load, and `./validate` names a file). The implicit run,
 //! `validate`, `doctor` and `trace` each accept one optional positional `PATH`;
-//! `status`, `top` and `unpack-skills` accept none; each control verb takes one
-//! **required** positional, the service name. A surplus positional — or any
-//! positional at all to a command that takes none — is unrecognized input, and so are
-//! unknown **switches**. The five verbs join the reserved set like every command word
-//! before them, so a config file named `stop` is now spelled `./stop` (ADR-0029's
-//! escape hatch, unchanged).
+//! `status`, `top`, `unpack-skills` and `reload` accept none; each *service* control verb
+//! takes one **required** positional, the service name — `reload` is the asymmetric sixth,
+//! global like the wire command it sends, so it refuses a positional the way `status` does.
+//! A surplus positional — or any positional at all to a command that takes none — is
+//! unrecognized input, and so are unknown **switches**. The six verbs join the reserved set
+//! like every command word before them, so a config file named `stop` is now spelled
+//! `./stop` (ADR-0029's escape hatch, unchanged).
 //!
 //! One argument belongs to the **invocation** rather than to a command: a value spelled
 //! `@host[:port]` is the **target**, the daemon to aim at (ADR-0079). It is decided
 //! before the first-bare-value rule runs, so it is position-free (`afkd @orion top` and
 //! `afkd top @orion` are the same invocation) and never consumes the `PATH` slot. The
-//! daemon-facing commands may name a daemon — `top`, `status` and the five control verbs
-//! (ADR-0079 §2a/§2b); anywhere else the selector is unrecognized input, refused by the
-//! token as typed. The sigil is reserved like a command word, so a config file literally
-//! named `@thing` is spelled `./@thing`, exactly as `./validate` is.
+//! daemon-facing commands may name a daemon — `top`, `status`, `reload` and the five
+//! service control verbs (ADR-0079 §2a/§2b); anywhere else the selector is unrecognized
+//! input, refused by the token as typed. The sigil is reserved like a command word, so a
+//! config file literally named `@thing` is spelled `./@thing`, exactly as `./validate` is.
 
 use afkd_app::ControlVerb;
 use anyhow::Result;
@@ -112,6 +113,18 @@ pub(crate) enum Route {
         /// configured default.
         target: Option<String>,
     },
+    /// Ask a running daemon to re-read **its own** config and apply it, then report whether
+    /// it went live (ADR-0079 §2a amendment) — the scripted counterpart of the dashboard's
+    /// `Ctrl+R` and of `SIGHUP`, which alone could never report anything. The sixth operator
+    /// verb, and the asymmetric one: the wire's `Command::Reload` names no service, so this
+    /// takes **no** positional and refuses one like `status` does. Carries the invocation's
+    /// `@host[:port]` target; `None` ⇒ the local control socket (or the client
+    /// `top { endpoint }` default). Takes no `--log-format` (run-only).
+    Reload {
+        /// The `@host[:port]` target with its sigil stripped; `None` ⇒ local UDS /
+        /// configured default.
+        target: Option<String>,
+    },
     /// One or more switches (or a surplus positional) we do not recognize; refuse
     /// with the offenders, and — where the refusal has a spelling to point at — a
     /// one-line hint.
@@ -152,6 +165,10 @@ enum Command {
     /// One of the five one-shot control verbs (`start`/`stop`/`restart`/`fire`/`force`,
     /// ADR-0079 §2a), carrying which verb was typed.
     Control(ControlVerb),
+    /// The one-shot config reload (`reload`, ADR-0079 §2a amendment). Not a
+    /// [`ControlVerb`]: that enum is service-shaped (its `command(service)` and settle edge
+    /// both name one), and a reload is global.
+    Reload,
 }
 
 /// Parse the process arguments into a [`Route`].
@@ -265,6 +282,11 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
                         "restart" => command = Some(Command::Control(ControlVerb::Restart)),
                         "fire" => command = Some(Command::Control(ControlVerb::Fire)),
                         "force" => command = Some(Command::Control(ControlVerb::Force)),
+                        // The sixth verb (ADR-0079 §2a amendment), reserved on the same
+                        // terms — so `./reload` is how a config file of that name is
+                        // spelled — but positional-free, since the reload it sends is
+                        // global.
+                        "reload" => command = Some(Command::Reload),
                         _ => positional = Some(word),
                     }
                 } else if positional.is_none() {
@@ -292,6 +314,7 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
                 | Command::UnpackSkills
                 | Command::Trace
                 | Command::Control(_)
+                | Command::Reload
         )
     ) {
         // The offender **this block** names is the canonical flag name, never the value
@@ -308,26 +331,27 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
         }
     }
     // A target names a daemon, so only the daemon-facing commands may consume it: `top`,
-    // `status` and the five control verbs (ADR-0079 §2a/§2b). Anywhere else — including the
-    // implicit run — the selector is unrecognized input, refused by the token as typed,
-    // sigil included.
+    // `status`, `reload` and the five service control verbs (ADR-0079 §2a/§2b). Anywhere
+    // else — including the implicit run — the selector is unrecognized input, refused by the
+    // token as typed, sigil included.
     // Placed before the refusal check below, so `afkd @orion` and `afkd @orion --help`
     // refuse rather than running or printing help: that precedence is the existing one,
     // inherited, not re-implemented.
     if !matches!(
         command,
-        Some(Command::Top | Command::Status | Command::Control(_))
+        Some(Command::Top | Command::Status | Command::Control(_) | Command::Reload)
     ) {
         if let Some(token) = target_token {
             unrecognized.push(token);
         }
     }
-    // `status`, `top` and `unpack-skills` take no positional (they act on the per-home
-    // tree or on the daemon the target names, not on a config file): a value after any of
-    // them is a surplus refusal.
+    // `status`, `top`, `unpack-skills` and `reload` take no positional (they act on the
+    // per-home tree or on the daemon the target names, not on a config file): a value after
+    // any of them is a surplus refusal. `reload` in particular acts on the config the
+    // *daemon* holds, so naming one here would be a promise afkd cannot keep.
     if matches!(
         command,
-        Some(Command::Status | Command::Top | Command::UnpackSkills)
+        Some(Command::Status | Command::Top | Command::UnpackSkills | Command::Reload)
     ) {
         if let Some(surplus) = positional.take() {
             // `top`'s surplus is the one refusal with a spelling to point at: its
@@ -389,6 +413,9 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
             service: positional,
             target,
         }),
+        // `reload` carries the target and no positional (surplus already refused above) —
+        // the sixth verb's asymmetry, and the reason it is not a `ControlVerb`.
+        Some(Command::Reload) => Ok(Route::Reload { target }),
     }
 }
 
@@ -984,6 +1011,71 @@ mod tests {
                 "./{word}"
             );
         }
+    }
+
+    #[test]
+    fn reload_is_a_command_word_that_takes_no_service() {
+        // ADR-0079 §2a amendment: the sixth verb is global on the wire, so — unlike its five
+        // siblings — a bare `afkd reload` is complete, and a positional is a surplus refusal
+        // rather than the service it has nowhere to put. Refused plainly: `top`'s surplus is
+        // the one with a retired spelling to point at, and this must not inherit its `→` line.
+        assert_eq!(route(&["reload"]), Route::Reload { target: None });
+        assert_eq!(
+            route(&["reload", "extra"]),
+            Route::Unrecognized {
+                words: vec!["extra".into()],
+                hint: None,
+            }
+        );
+        // Including a config path, which is the plausible mistake: the daemon reloads the
+        // config *it* holds, so naming one here promises something afkd cannot do.
+        assert_eq!(
+            route(&["@orion", "reload", "other.conf"]),
+            Route::unrecognized(vec!["other.conf".into()])
+        );
+    }
+
+    #[test]
+    fn reloads_target_is_position_free() {
+        // The selector belongs to the invocation, so the two orders are the SAME invocation
+        // — asserted as a parity check between the two parses, over the address shapes that
+        // break a parser.
+        for host in ["orion", "orion:9000", "[::1]:9000", "münchen.example"] {
+            let token = format!("@{host}");
+            let before = route(&[&token, "reload"]);
+            let after = route(&["reload", &token]);
+            assert_eq!(before, after, "the two orders differ for `{token}`");
+            assert_eq!(
+                before,
+                Route::Reload {
+                    target: Some(host.into())
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn reload_rejects_the_run_only_flags_and_keeps_the_escape_hatch() {
+        // `--log-format` and `--managed` are run-only: behind `reload` they are unrecognized
+        // input, refused by the canonical flag name like every other command word.
+        assert_eq!(
+            route(&["reload", "--log-format=json"]),
+            Route::unrecognized(vec!["--log-format".into()])
+        );
+        assert_eq!(
+            route(&["reload", "--managed"]),
+            Route::unrecognized(vec!["--managed".into()])
+        );
+        // ADR-0029's escape hatch, extended to the sixth reserved word: only the BARE word
+        // is the verb, so a config file named `reload` is spelled `./reload`.
+        assert_eq!(
+            route(&["./reload"]),
+            Route::Run {
+                path: Some("./reload".into()),
+                json: false,
+                managed: false
+            }
+        );
     }
 
     #[test]

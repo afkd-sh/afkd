@@ -170,16 +170,18 @@ enum Verdict {
 }
 
 /// The one line a control verb prints, and whether it is a success (exit 0, stdout) or a
-/// failure (exit 1, stderr).
+/// failure (exit 1, stderr). `pub(crate)` because [`crate::reloadclient`] reports the same
+/// shape — one line, one bit — and a second identical two-field type in the same crate would
+/// be vocabulary for its own sake.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Report {
-    line: String,
-    ok: bool,
+pub(crate) struct Report {
+    pub(crate) line: String,
+    pub(crate) ok: bool,
 }
 
 impl Report {
     /// A success: the line goes to stdout and the process exits 0.
-    fn ok(line: impl Into<String>) -> Self {
+    pub(crate) fn ok(line: impl Into<String>) -> Self {
         Report {
             line: line.into(),
             ok: true,
@@ -187,7 +189,7 @@ impl Report {
     }
 
     /// A failure: the line goes to stderr and the process exits 1.
-    fn fail(line: impl Into<String>) -> Self {
+    pub(crate) fn fail(line: impl Into<String>) -> Self {
         Report {
             line: line.into(),
             ok: false,

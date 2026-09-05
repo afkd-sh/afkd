@@ -134,6 +134,11 @@ pub use control::{run_control, ControlVerb};
 mod statusclient;
 pub use statusclient::{query_status, StatusAnswer};
 
+/// The one-shot `afkd reload` (ADR-0079 §2a amendment): the sixth operator verb, asking a
+/// daemon to re-read its own config and reporting — with an exit code — whether it is live.
+mod reloadclient;
+pub use reloadclient::run_reload;
+
 mod tracefile;
 pub use tracefile::{render_run_tree, TraceReadError, TRACE_RENDER_WIDTH};
 

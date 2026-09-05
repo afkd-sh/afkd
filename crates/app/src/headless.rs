@@ -50,7 +50,7 @@ use afkd_system::{
 use crate::autoscale::{Autoscale, IDLE_COOL_DOWN};
 use crate::factories::BuiltinSchema;
 use crate::host::SocketHost;
-use crate::proto::ServiceState;
+use crate::proto::{ReloadOutcome, ServiceState};
 use crate::reconcile::{behaves_the_same, reconcile, ConfigOfRecord};
 use crate::status::{StatusHandle, PARKED_STATE};
 use crate::{
@@ -553,12 +553,15 @@ fn headless_reload(
     // Narrate one outcome to stderr (the operator's log), record it in the daemon log
     // (ADR-0065 — every reload outcome lands there), and, when a client is attached, flash
     // the same finished text in its footer (ADR-0060): the `afkd: ` prefix is a stderr log
-    // convention, so the wire message drops it.
-    let narrate = |msg: String| {
+    // convention, so the wire message drops it. The `outcome` rides along the wire beside
+    // the prose: it is the only thing a scripted `afkd reload` can read, and each arm below
+    // knows its own — the two failures keep the previous config, the no-op fast path is as
+    // live as an apply.
+    let narrate = |outcome: ReloadOutcome, msg: String| {
         eprintln!("afkd: {msg}");
         daemon.reload(&msg);
         if let Some(host) = host {
-            host.broadcast_reload(msg);
+            host.broadcast_reload(outcome, msg);
         }
     };
     // A per-service reconcile detail line: to stderr for the operator and to the daemon
@@ -570,11 +573,15 @@ fn headless_reload(
     };
     match build {
         // A malformed reload: keep last-good, surface the structured fault.
-        Err(err) => narrate(format!(
-            "Reload failed: {err} - previous config still active"
-        )),
+        Err(err) => narrate(
+            ReloadOutcome::Failed,
+            format!("Reload failed: {err} - previous config still active"),
+        ),
         // An unhonorable sandbox / confiner-presence refusal: keep last-good.
-        Ok(ReloadBuild::Refused(why)) => narrate(format!("{why} - previous config still active")),
+        Ok(ReloadBuild::Refused(why)) => narrate(
+            ReloadOutcome::Failed,
+            format!("{why} - previous config still active"),
+        ),
         Ok(ReloadBuild::Ready {
             config: new,
             services,
@@ -595,8 +602,11 @@ fn headless_reload(
             {
                 // All-zero verdicts *is* the honest summary of a reload nobody can see;
                 // route it through `reload_summary` so the no-op wording is owned in one
-                // place and can't drift from the applied arm's.
-                narrate(reload_summary(0, 0, 0, 0, 0, false));
+                // place and can't drift from the applied arm's. `Applied`, for all that
+                // nothing was swapped: the operator asked whether the config on disk is
+                // what the daemon runs, and here it demonstrably is — this arm is reached
+                // precisely because the two behave and render identically.
+                narrate(ReloadOutcome::Applied, reload_summary(0, 0, 0, 0, 0, false));
                 return;
             }
             let recipes: HashMap<String, SupervisedService> = services

@@ -739,3 +739,209 @@ fn a_control_verbs_target_reads_the_same_either_side_of_the_verb() {
 
     drain(daemon);
 }
+
+// --- The sixth verb: `afkd reload` (ADR-0079 §2a amendment) ----------------------------
+
+/// One reload, asked over both transports, must read the same either side of the wire — so
+/// the two `(code, stdout, stderr)` triples are compared to **each other** rather than to
+/// two hand-written strings, and only then is the shared text pinned.
+///
+/// The remote half runs from a *second* home carrying only `top { password }`, the two-home
+/// TCP pattern above: the client's own state directory holds no daemon at all, so a `reload`
+/// that quietly fell back to the local socket would have nothing to reach.
+///
+/// "It reached the daemon" is read off the daemon's own transcript (ADR-0065), which records
+/// each control **before** it acts — never off the client's word.
+#[test]
+fn reload_reads_the_same_either_side_of_the_wire() {
+    let port = free_loopback_port();
+    let (dir, daemon) = daemon_with(&format!(
+        r#"
+        bind {{
+          listen "127.0.0.1:{port}"
+          password "s3cret"
+        }}
+        service lunchbox::develop {{
+          trigger interval {{ every 1h }}
+          run {{ run_cmd "true" }}
+        }}
+        "#
+    ));
+    assert!(
+        wait_for_log(dir.path(), "tcp endpoint bound"),
+        "the daemon never bound its TCP endpoint; log=\n{}",
+        log(dir.path())
+    );
+
+    let client = dir_with_config("top {\n  password \"s3cret\"\n}\n");
+    let target = format!("@127.0.0.1:{port}");
+    let local = control(dir.path(), &["reload"]);
+    let remote = control(client.path(), &[&target, "reload"]);
+
+    assert_eq!(
+        local, remote,
+        "`afkd reload` and `afkd @host reload` are not the same command"
+    );
+    assert_eq!(
+        local.0,
+        Some(0),
+        "a clean reload exits 0; stderr=\n{}",
+        local.2
+    );
+    assert_eq!(
+        local.1, "Config reloaded (no changes)",
+        "the no-change wording is the daemon's own, printed verbatim"
+    );
+    assert_eq!(local.2, "", "a successful reload says nothing on stderr");
+    assert!(
+        !local.1.contains("Password") && !local.2.contains("Password"),
+        "a stored password must never prompt; {local:?}"
+    );
+    // Two reloads reached the daemon, one per client — read off its transcript, which
+    // records the control it was handed before it acted on it.
+    for client_id in [0, 1] {
+        assert!(
+            wait_for_log(
+                dir.path(),
+                &format!("control from client #{client_id}: reload")
+            ),
+            "the daemon was not handed both reloads; log=\n{}",
+            log(dir.path())
+        );
+    }
+
+    drain(daemon);
+}
+
+/// The property this verb exists for. A daemon running a valid config, whose config
+/// file is then overwritten with a tree that does not parse. The reload cannot build, the
+/// daemon keeps the last-good config, and the command exits **1** carrying the loader's own
+/// diagnostic — where `SIGHUP` could only ever exit 0, having returned the moment the signal
+/// was delivered.
+///
+/// The last-good guarantee is asserted too: the daemon still drains cleanly afterwards, so
+/// the rejected reload left a running supervisor and not a wreck.
+#[test]
+fn reload_of_a_broken_config_exits_one_with_the_fault() {
+    let (dir, daemon) = daemon_with(
+        r#"
+        service lunchbox::develop {
+          trigger interval { every 1h }
+          run { run_cmd "true" }
+        }
+        "#,
+    );
+    assert!(
+        wait_for_log(dir.path(), "loaded:"),
+        "the daemon never finished loading; log=\n{}",
+        log(dir.path())
+    );
+
+    std::fs::write(
+        main_conf(dir.path()),
+        "service lunchbox::develop { this is not valid afkd config",
+    )
+    .expect("rewrite the config to a malformed tree");
+
+    let (code, out, err) = control(dir.path(), &["reload"]);
+    assert_eq!(
+        code,
+        Some(1),
+        "a config that did not build must not exit 0; stdout=\n{out}\nstderr=\n{err}"
+    );
+    assert_eq!(
+        out, "",
+        "a failed reload says nothing on stdout — a `$(afkd reload)` must capture nothing"
+    );
+    assert!(
+        err.starts_with("Reload failed: ") && err.contains("line 1"),
+        "the loader's own diagnostic reaches the operator; stderr=\n{err}"
+    );
+    assert!(
+        err.ends_with("- previous config still active"),
+        "the line says which config is running; stderr=\n{err}"
+    );
+    // Last-good really is still active: the daemon it left behind drains cleanly.
+    drain(daemon);
+}
+
+/// `reload` takes no positional, so a value after it is the ordinary
+/// surplus refusal — exit **2**, naming the offender, with no `→` hint (that belongs to
+/// `top`'s retired positional). No daemon is running here, so a refusal that fell through to
+/// the attach would exit 1 and be caught.
+#[test]
+fn reload_refuses_a_surplus_positional() {
+    let dir = dir_with_config(
+        r#"
+        service lunchbox::develop {
+          trigger interval { every 1h }
+          run { run_cmd "true" }
+        }
+        "#,
+    );
+
+    let (code, out, err) = control(dir.path(), &["reload", "extra"]);
+    assert_eq!(
+        code,
+        Some(2),
+        "a surplus positional is a usage error; stdout=\n{out}"
+    );
+    assert_eq!(err, "afkd: refusing unrecognized input: extra");
+    // The plausible mistake, refused the same way: `reload` acts on the config the *daemon*
+    // holds, so naming one here cannot mean anything.
+    let (code, _, err) = control(dir.path(), &["reload", "other.conf"]);
+    assert_eq!(code, Some(2), "stderr=\n{err}");
+    assert_eq!(err, "afkd: refusing unrecognized input: other.conf");
+}
+
+/// A **draining** daemon refuses `reload` like every other operator verb
+/// (it would otherwise kick off a reconcile against a supervisor that is winding down), and
+/// the client reports that refusal in the daemon's own words with exit 1 — not a timeout,
+/// and certainly not a success.
+///
+/// The escalation is open-coded rather than run through `force_quit`, which owns the first
+/// interrupt itself: here the first one has to land before the command is sent.
+#[test]
+fn reload_at_a_draining_daemon_exits_one_naming_the_shutdown() {
+    let (dir, daemon) = wedged_daemon_with(
+        r#"
+        service lunchbox::develop {
+          trigger interval { every 1h }
+          run { run_cmd "sh -c 'sleep 45'" }
+        }
+        "#,
+    );
+    assert!(
+        wait_for_log(dir.path(), "loaded:"),
+        "the daemon never finished loading; log=\n{}",
+        log(dir.path())
+    );
+    // Wedge it: a fire that cannot finish, so the first interrupt starts a drain that parks.
+    let (code, _, err) = control(dir.path(), &["fire", SVC]);
+    assert_eq!(code, Some(0), "the fire was accepted; stderr=\n{err}");
+
+    daemon.signal(libc::SIGINT);
+    assert!(
+        daemon.wait_for_stderr_line(DRAIN_NOTICE, BUDGET),
+        "the interrupt never began the drain"
+    );
+
+    let (code, out, err) = control(dir.path(), &["reload"]);
+    assert_eq!(
+        code,
+        Some(1),
+        "a refused reload is a failure; stdout=\n{out}\nstderr=\n{err}"
+    );
+    assert_eq!(out, "", "a refusal says nothing on stdout");
+    assert_eq!(
+        err, "afkd reload: The daemon is shutting down",
+        "the daemon's own refusal text, prefixed as a statement about the invocation"
+    );
+
+    daemon.signal(libc::SIGINT);
+    assert_eq!(
+        daemon.reap(BUDGET).status.code(),
+        Some(130),
+        "the forced quit exits 130"
+    );
+}

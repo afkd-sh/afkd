@@ -157,6 +157,14 @@ fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
         "Force-abandon a service wedged in a stop, leaking its thread.",
         ITEM_WIDTH,
     )?;
+    // The sixth verb (ADR-0079 §2a amendment), and the only one with no `SERVICE`: the
+    // reload it sends is global, so the label is bare.
+    row(
+        out,
+        "reload",
+        "Re-read a daemon's config and apply it (local, or the @host target).",
+        ITEM_WIDTH,
+    )?;
     writeln!(out)?;
 
     header(out, "OPTIONS")?;
@@ -1148,6 +1156,18 @@ mod tests {
                 "`{verb} SERVICE` is not a COMMANDS row: {labels:?}"
             );
         }
+        // …and the asymmetric sixth: `reload` is global on the wire, so its label carries
+        // **no** positional. Both halves are asserted — a bare `reload` row exists, and no
+        // `reload SERVICE` row does — because a row that grew a positional would still be
+        // "listed" and would promise a per-service reload afkd cannot perform.
+        assert!(
+            labels.contains(&"reload"),
+            "a bare `reload` is not a COMMANDS row: {labels:?}"
+        );
+        assert!(
+            !labels.contains(&"reload SERVICE"),
+            "`reload` takes no service: {labels:?}"
+        );
         assert!(
             text.contains("afkd @orion stop web"),
             "the EXAMPLES row: {text}"

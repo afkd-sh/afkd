@@ -5,9 +5,10 @@
 //! the services **headlessly** (the server/daemon path); the live dashboard is the
 //! separate `afkd top` client (ADR-0060), not a flag on the run. The run path and the
 //! `validate`/`doctor` modes load configuration through the CLI (ADR-0010/0014); `top`,
-//! `status` and the five control verbs (`start`/`stop`/`restart`/`fire`/`force`, ADR-0079
-//! §2a/§2b) read it best-effort inside `afkd-app` for their client defaults, while
-//! `trace`/`unpack-skills` never load config (they do read the home). The
+//! `status`, `reload` and the five service control verbs
+//! (`start`/`stop`/`restart`/`fire`/`force`, ADR-0079 §2a/§2b) read it best-effort inside
+//! `afkd-app` for their client defaults, while `trace`/`unpack-skills` never load config
+//! (they do read the home). The
 //! version and help paths resolve entirely from the parsed arguments and the
 //! compile-time version string, and never touch the filesystem.
 
@@ -102,6 +103,7 @@ fn run() -> Result<Outcome> {
             service,
             target,
         } => control_mode(verb, service, target),
+        Route::Reload { target } => reload_mode(target),
     }
 }
 
@@ -126,6 +128,21 @@ fn control_mode(
     // its `DefaultConfigPathError` propagates through this `?` to `main`'s config banner
     // (exit 1), exactly as `top_mode`'s does.
     Ok(afkd_app::run_control(verb, &service, target)?)
+}
+
+/// The one-shot reload mode (ADR-0079 §2a amendment): `afkd reload`, asking a running daemon
+/// to re-read **its own** config and reporting — with an exit code — whether the new config
+/// went live. All the resolve/attach/send/report logic lives in `afkd-app::run_reload`; the
+/// CLI only routes here.
+///
+/// No usage refusal to make: unlike the five service verbs there is nothing to name, since
+/// the wire's reload is global. Exit 0 when the config is live, 1 when it is not — the bit
+/// `SIGHUP` could never carry, since `kill -HUP` returns before the reload is even built.
+fn reload_mode(target: Option<String>) -> Result<Outcome> {
+    // `run_reload`'s only fallible pre-flight is resolving the socket path (HOME-unset); its
+    // `DefaultConfigPathError` propagates through this `?` to `main`'s config banner
+    // (exit 1), exactly as `control_mode`'s does.
+    Ok(afkd_app::run_reload(target)?)
 }
 
 /// The `afkd trace` mode (ADR-0068 decision 5): render a completed run's tree from its

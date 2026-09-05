@@ -95,6 +95,15 @@
 //!     assertion, which is how the shipped default handed that stranger a write primitive on
 //!     the operator's terminal.
 //!
+//! 17. [`the_reload_line_a_script_prints_equals_the_one_the_footer_flashes`] — one reload
+//!     outcome is reported by two surfaces: the dashboard footer flashes
+//!     [`Meta::Reloaded`](crate::proto::Meta::Reloaded)'s `message`, and the one-shot
+//!     `afkd reload` prints it beside an exit code. The verb's whole promise is that a
+//!     script reads the *same sentence* an operator watching `afkd top` reads, so the two
+//!     are asserted equal off one shared frame ([`reload_fixture`]) rather than two
+//!     hand-written strings — over the applied *and* the failed frame, since only the
+//!     latter is the fault a build rejection produces.
+//!
 //! The fixture ([`parity_events`]) is deliberately realistic/adversarial (multi-line and
 //! unicode/long labels, an empty and a rich detail, a guard/zero-output node, an open and a
 //! closed-with-cost node) — the inputs that actually break things. It lives in `app` because
@@ -114,7 +123,7 @@ use afkd_tui::{CardModel, DashboardModel, TraceTree};
 use crate::backfill::backfill_latest_runs;
 use crate::logfile::RUN_LOG_FILE;
 use crate::paths::RUNS_LEAF;
-use crate::proto::ServiceState;
+use crate::proto::{Frame, Meta, ReloadOutcome, ServiceState};
 use crate::tracefile::{read_trace_events, TRACE_FILE};
 
 /// A fixed civil stamp for the fixture. Year **2026** so the `trace.jsonl` round-trip
@@ -1443,7 +1452,6 @@ fn a_stop_edge_drop_folds_like_a_reload_drop_on_both_surfaces() {
     // frames, one verdict — so they must fold identically. Assert it over one shared fixture
     // rather than two hand-written expectations: same card set, same group rollups, read off
     // each model with the same readers.
-    use crate::proto::{Frame, Meta};
     use afkd_engine::log::LogSink;
     use std::collections::HashMap;
     use std::sync::Arc;
@@ -1468,6 +1476,7 @@ fn a_stop_edge_drop_folds_like_a_reload_drop_on_both_surfaces() {
     }));
     let (reload, _) = fold(Frame::Meta(Meta::Reloaded {
         message: "Config reloaded (1 change(s) applied)".into(),
+        outcome: ReloadOutcome::Applied,
         added: Vec::new(),
         changed: Vec::new(),
         orphaned: Vec::new(),
@@ -1539,7 +1548,6 @@ fn a_pool_spawn_folds_like_a_reload_add_on_both_surfaces() {
     // one shared adversarial fixture (a namespaced, wide-unicode-iconed base whose leaf
     // name is shared by a neighbouring group and whose *prefix* is shared by a sibling),
     // not two hand-written expectations.
-    use crate::proto::{Frame, Meta};
     use afkd_engine::log::LogSink;
     use std::collections::HashMap;
     use std::sync::Arc;
@@ -1570,6 +1578,7 @@ fn a_pool_spawn_folds_like_a_reload_add_on_both_surfaces() {
     }));
     let (reload, _) = fold(Frame::Meta(Meta::Reloaded {
         message: "Config reloaded: 1 added (parked)".into(),
+        outcome: ReloadOutcome::Applied,
         added: vec![copy.clone()],
         changed: Vec::new(),
         orphaned: Vec::new(),
@@ -2178,5 +2187,143 @@ fn the_local_and_remote_status_reports_render_one_document_the_same_way() {
         local.lines[0].contains("up 2h14m") && local.lines[0].contains("188416 tok · $4.02"),
         "the header lost its uptime or usage clause: {:?}",
         local.lines[0]
+    );
+}
+
+/// One [`Meta::Reloaded`] frame as a live daemon really broadcasts it, for the `outcome` the
+/// caller names — the fixture criterion 17 folds through both surfaces, and the one the
+/// reload client's own outcome table is driven over. Returns the frame and the `message`
+/// riding on it, so a caller asserts against the fixture's own text rather than a copy.
+///
+/// The three shapes were read off a real daemon (`SIGHUP` against an isolated home), not
+/// invented:
+///
+/// - `Applied` carries the rich reconcile verdicts a config edit produces — an added
+///   service, a metadata-changed one, an orphaned and a re-adopted name, a stale and a
+///   dropped one, plus the post-reload config order — over the adversarial names the
+///   `orphan_group_snapshot` fixture already owns (namespaced, wide-unicode-iconed, one leaf
+///   name shared across two groups), and its summary names five non-zero verdicts.
+/// - `Failed` carries the loader's own single-line fault inside the `Reload failed: … -
+///   previous config still active` sentence, with **no** verdicts — which is the shape that
+///   used to be indistinguishable on the wire from the no-change reload.
+/// - `Unknown` is an **older** daemon's applied reload: the verdicts and the success-shaped
+///   prose are all there, and only the missing outcome key says the daemon never answered
+///   the question. The trap the client must not fall into, so the fixture sets it.
+pub(crate) fn reload_fixture(outcome: ReloadOutcome) -> (Frame, String) {
+    let snapshot = orphan_group_snapshot();
+    let entry = |name: &str| {
+        snapshot
+            .iter()
+            .find(|s| s.name == name)
+            .expect("the shared fixture defines this service")
+            .clone()
+    };
+    let message = match outcome {
+        ReloadOutcome::Failed => {
+            "Reload failed: unknown property in service block: bogus_key (line 4) \
+             - previous config still active"
+        }
+        // The same success-shaped summary for both the honest apply and the older daemon's
+        // silent one: what separates them is the outcome field, never the prose.
+        ReloadOutcome::Applied | ReloadOutcome::Unknown => {
+            "Config reloaded: 1 added (parked), 1 changed, 1 removed, 1 orphaned, 1 adopted"
+        }
+    }
+    .to_string();
+    // A build fault reaches the clients as the **bare** frame: it reconciled nothing, so it
+    // carries no verdict at all — which is precisely what used to make it byte-identical to
+    // a no-change reload.
+    let verdicts = !matches!(outcome, ReloadOutcome::Failed);
+    let names = |names: &[&str]| -> Vec<String> {
+        if verdicts {
+            names.iter().map(|n| (*n).to_string()).collect()
+        } else {
+            Vec::new()
+        }
+    };
+    let seeds = |seeds: Vec<ServiceState>| if verdicts { seeds } else { Vec::new() };
+    let frame = Frame::Meta(Meta::Reloaded {
+        message: message.clone(),
+        outcome,
+        added: seeds(vec![minted_copy()]),
+        changed: seeds(vec![ServiceState {
+            group: "gamla::djup".to_string(),
+            ..entry("gamla::djup::清理")
+        }]),
+        orphaned: names(&[STOPPED_ORPHAN]),
+        adopted: names(&["gamlaste::rutin"]),
+        stale: names(&["older::chore_backup"]),
+        dropped: names(&["solo"]),
+        order: names(&[
+            "older::chore_backup",
+            "older::chore_backup+1",
+            "gamla::djup::清理",
+            "gamlaste::rutin",
+        ]),
+    });
+    (frame, message)
+}
+
+#[test]
+fn the_reload_line_a_script_prints_equals_the_one_the_footer_flashes() {
+    // Criterion 17: `afkd reload`'s contract is that a script reads the one-line outcome the
+    // dashboard footer flashes — so the two are read off the *same* frame, through each
+    // surface's own real code path (`apply_frame` → `flash_message` for the footer,
+    // `reloadclient::classify` for the verb), and compared to each other.
+    use afkd_engine::log::LogSink;
+    use std::collections::HashMap;
+    use std::sync::Arc;
+
+    const ENDPOINT: &str = "orion:8788";
+    let sink_for = |_: &str| -> Arc<dyn LogSink> { unreachable!("a meta frame mints no sink") };
+
+    for outcome in [ReloadOutcome::Applied, ReloadOutcome::Failed] {
+        let (frame, message) = reload_fixture(outcome);
+        let mut model = orphan_group_model();
+        let mut sinks: HashMap<String, Arc<dyn LogSink>> = HashMap::new();
+        let now = std::time::Instant::now();
+        crate::top::apply_frame(frame.clone(), &mut model, &sink_for, &mut sinks);
+        let flashed = model.flash_message(now).expect("a reload posts a flash");
+
+        let report = crate::reloadclient::classify(&frame, ENDPOINT)
+            .expect("a reload frame resolves the command");
+        assert_eq!(
+            report.line, flashed,
+            "the {outcome:?} reload reads differently to a script than to the footer"
+        );
+        // Not vacuous on either side: both really carry the daemon's own sentence, and the
+        // bit the two surfaces *do* differ on is the exit code — which only the verb has.
+        assert_eq!(
+            report.line, message,
+            "the daemon's text crosses undecorated"
+        );
+        assert_eq!(
+            report.ok,
+            outcome == ReloadOutcome::Applied,
+            "only the footer is outcome-blind; the verb's exit code is not"
+        );
+    }
+
+    // The one deliberate difference, stated rather than left implicit: an **older** daemon's
+    // frame carries a success-shaped sentence and no outcome, so the verb must not print it
+    // bare — it prefixes a statement about the invocation and fails. The daemon's own words
+    // still ride along, so nothing the footer would have shown is lost.
+    let (frame, message) = reload_fixture(ReloadOutcome::Unknown);
+    let mut model = orphan_group_model();
+    let mut sinks: HashMap<String, Arc<dyn LogSink>> = HashMap::new();
+    let now = std::time::Instant::now();
+    crate::top::apply_frame(frame.clone(), &mut model, &sink_for, &mut sinks);
+    assert_eq!(
+        model.flash_message(now),
+        Some(message.as_str()),
+        "the footer flashes an older daemon's prose exactly as it always did"
+    );
+    let report = crate::reloadclient::classify(&frame, ENDPOINT)
+        .expect("a reload frame resolves the command");
+    assert!(!report.ok, "no outcome is not a success: {report:?}");
+    assert!(
+        report.line.starts_with("afkd reload: ") && report.line.ends_with(&message),
+        "the skew line prefixes rather than replaces the daemon's text: {:?}",
+        report.line
     );
 }

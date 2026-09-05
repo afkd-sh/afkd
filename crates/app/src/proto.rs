@@ -443,6 +443,31 @@ pub enum Command {
     Unknown,
 }
 
+/// Whether a reload's new config is **live** — the machine-readable half of
+/// [`Meta::Reloaded`], whose `message` alone cannot say it (a build fault and a clean apply
+/// are both prose). Read by the one-shot `afkd reload`, which exits `0` on
+/// [`Applied`](ReloadOutcome::Applied) and `1` otherwise; the dashboard flashes the message
+/// and ignores this.
+///
+/// Two cases, not three: a config that did not build and one a confiner refused differ only
+/// in *why* it is not live, which the `message` already says. The catch-all
+/// [`Unknown`](ReloadOutcome::Unknown) is the §3 skew answer — an **older** daemon spells no
+/// outcome at all, and `#[serde(default)]` must not read that silence as success.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReloadOutcome {
+    /// The config built and is what the daemon now runs — including the no-change fast
+    /// path, whose config is behaviourally identical to the one of record.
+    Applied,
+    /// The config did not build, or was refused: the **previous** config is still active.
+    Failed,
+    /// The daemon reported no outcome — an older daemon, or a newer one's additive value.
+    /// Never success: a client that asked "is it live now?" got no answer.
+    #[default]
+    #[serde(other)]
+    Unknown,
+}
+
 /// Handshake-adjacent metadata, internally tagged on the `meta` key (§3): the
 /// seed [`Snapshot`](Meta::Snapshot) the server replays on attach so a late
 /// client renders a full dashboard immediately, the [`Quitting`](Meta::Quitting)
@@ -611,6 +636,15 @@ pub enum Meta {
     Reloaded {
         /// The reload-outcome text to flash.
         message: String,
+        /// Whether the new config is **live** — the one field on this variant a script can
+        /// read, since the `message` says it only in prose. Always spelled (no
+        /// `skip_serializing_if`): this is the whole point of the frame, and spelling the
+        /// key rather than omitting it is what keeps `#[serde(default)]` purely additive,
+        /// so [`PROTO_VERSION`] stands still. An older daemon omits it and it decodes to
+        /// [`ReloadOutcome::Unknown`], which the client reports honestly rather than
+        /// reading as success.
+        #[serde(default)]
+        outcome: ReloadOutcome,
         /// The reload-added services, each with the full seed metadata a card
         /// needs (trigger label/detail, sandbox flag) — the same wire struct the
         /// attach snapshot uses. Empty for a no-change/failed reload.
@@ -658,13 +692,15 @@ pub enum Meta {
 }
 
 impl Meta {
-    /// A bare [`Reloaded`](Meta::Reloaded) carrying only its outcome text and no
+    /// A bare [`Reloaded`](Meta::Reloaded) carrying only its outcome and the text to
+    /// flash, with no
     /// reconcile verdicts — the shape a no-change / failed reload broadcasts (and
     /// the one every `message`-only call site wants), so those sites need not spell
     /// out every empty verdict vec.
-    pub fn reloaded(message: String) -> Self {
+    pub fn reloaded(outcome: ReloadOutcome, message: String) -> Self {
         Meta::Reloaded {
             message,
+            outcome,
             added: Vec::new(),
             changed: Vec::new(),
             orphaned: Vec::new(),
@@ -1802,21 +1838,39 @@ mod tests {
         });
         assert_eq!(from_line::<Frame>(&to_line(&err)).unwrap(), err);
         // A bare (no-change / failed) reload carries no verdicts — the three vecs
-        // are skipped from the wire, and an old `{message}`-only frame still decodes.
+        // are skipped from the wire — but it **does** spell its `outcome`, which is the
+        // only thing distinguishing the two on the wire at all (their verdict lists are
+        // both empty). The pinned line is the pre-outcome one with that single key
+        // inserted, and nothing else moved: that is what "purely additive" means at the
+        // byte level, and why `PROTO_VERSION` stands still.
         let bare = Frame::Meta(Meta::reloaded(
+            ReloadOutcome::Applied,
             "config reloaded (1 change(s) applied)".into(),
         ));
         let bare_line = to_line(&bare);
         assert_eq!(
             bare_line,
-            r#"{"type":"meta","meta":"reloaded","message":"config reloaded (1 change(s) applied)"}"#
+            r#"{"type":"meta","meta":"reloaded","message":"config reloaded (1 change(s) applied)","outcome":"applied"}"#
         );
         assert_eq!(from_line::<Frame>(&bare_line).unwrap(), bare);
+        // The failed twin: the same shape but for the one key, so a client that read only
+        // the prose could never have told them apart.
+        let failed = Frame::Meta(Meta::reloaded(
+            ReloadOutcome::Failed,
+            "config reloaded (1 change(s) applied)".into(),
+        ));
+        assert_eq!(
+            to_line(&failed),
+            bare_line.replace(r#""outcome":"applied""#, r#""outcome":"failed""#),
+            "the two outcomes part on exactly one key"
+        );
+        assert_eq!(from_line::<Frame>(&to_line(&failed)).unwrap(), failed);
         // An applied reload carries its per-service verdicts: an added service with
         // its full seed metadata, a changed service with its fresh metadata, plus
         // orphaned/adopted/dropped names.
         let rich = Frame::Meta(Meta::Reloaded {
             message: "config reloaded (3 change(s) applied)".into(),
+            outcome: ReloadOutcome::Applied,
             added: vec![ServiceState {
                 name: "web".into(),
                 state: "starting".into(),
@@ -1890,6 +1944,7 @@ mod tests {
         // decodes to an empty `changed` (the additive forward-compat rule, both directions).
         let no_changed = Frame::Meta(Meta::Reloaded {
             message: "config reloaded (1 change(s) applied)".into(),
+            outcome: ReloadOutcome::Applied,
             added: Vec::new(),
             changed: Vec::new(),
             orphaned: vec!["worker".into()],
@@ -1908,6 +1963,59 @@ mod tests {
             "an empty `dropped` must not be serialized; got {line}"
         );
         assert_eq!(from_line::<Frame>(&line).unwrap(), no_changed);
+    }
+
+    #[test]
+    fn a_reload_frame_without_an_outcome_decodes_as_unknown() {
+        // The **older-daemon** direction of the outcome field (§3 skew). A pre-change daemon
+        // spells no `outcome` key at all, so `#[serde(default)]` decides what that silence
+        // means — and it must not mean success, or a scripted `afkd reload` would exit 0
+        // against a daemon that never told it anything. The line below is one such daemon's
+        // applied reload, verdict vectors and all.
+        let old = r#"{"type":"meta","meta":"reloaded","message":"Config reloaded: 1 added (parked), 1 orphaned","added":[],"orphaned":["older::chore"],"order":["grp::b","München::清理"]}"#;
+        let Frame::Meta(Meta::Reloaded {
+            outcome,
+            message,
+            orphaned,
+            order,
+            ..
+        }) = from_line::<Frame>(old).unwrap()
+        else {
+            panic!("an outcome-less reload line must still decode as a reload frame");
+        };
+        assert_eq!(
+            outcome,
+            ReloadOutcome::Unknown,
+            "a missing outcome is never read as `Applied`"
+        );
+        assert_eq!(
+            ReloadOutcome::default(),
+            ReloadOutcome::Unknown,
+            "…pinned at the source, since `#[serde(default)]` is what reaches for it"
+        );
+        // Every other field survives intact: the skew answer costs the operator nothing an
+        // older daemon actually sent, including a non-ASCII service name in the order.
+        assert_eq!(message, "Config reloaded: 1 added (parked), 1 orphaned");
+        assert_eq!(orphaned, vec!["older::chore".to_string()]);
+        assert_eq!(
+            order,
+            vec!["grp::b".to_string(), "München::清理".to_string()]
+        );
+        // An unrecognised value from a *newer* daemon lands there too, rather than faulting
+        // the whole frame — the `#[serde(other)]` half of the same rule.
+        assert!(matches!(
+            from_line::<Frame>(
+                r#"{"type":"meta","meta":"reloaded","message":"m","outcome":"deferred"}"#
+            )
+            .unwrap(),
+            Frame::Meta(Meta::Reloaded {
+                outcome: ReloadOutcome::Unknown,
+                ..
+            })
+        ));
+        // Pinned where the reason for it lives: the field is additive in both directions, so
+        // the wire version does not move (ADR-0060 §3).
+        assert_eq!(PROTO_VERSION, 1);
     }
 
     #[test]

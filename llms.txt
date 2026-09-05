@@ -43,6 +43,7 @@ afkd [@host[:port]] status   report whether a daemon is up and what each service
 afkd unpack-skills     write every bundled skill into ~/.config/afkd/skills
 afkd trace <svc>/<run> render a completed run's tree offline from its trace.jsonl
 afkd [@host] start|stop|restart|fire|force SERVICE   send one operator verb to a daemon and report what it did
+afkd [@host] reload    ask a daemon to re-read its own config and apply it; exit 0 only if the new config is live
 afkd --version         (or -V)
 afkd --help            (or -h)
 ```
@@ -60,16 +61,25 @@ each start (ADR-0065). `--log-format json` (ADR-0059) switches both that console
 stream and the file to one JSON object per line; the default is `console`, and the
 flag is run-only (every command word rejects it, `validate` and the control verbs alike).
 
-The five **control verbs** (ADR-0079 §2a) send the daemon exactly what the dashboard's
-`s`/`x`/`r`/`t` keys send, one command per invocation, with no TUI — for a deploy step, a
-systemd `ExecStartPre`, or another service's `run_cmd`. Each takes one required service
-name, qualified as the daemon knows it, and may carry the `@host[:port]` target. Each
+The six **control verbs** (ADR-0079 §2a) send the daemon exactly what the dashboard's
+`s`/`x`/`r`/`t`/`ctrl-r` keys send, one command per invocation, with no TUI — for a deploy
+step, a systemd `ExecStartPre`, or another service's `run_cmd`. The five service verbs each
+take one required service name, qualified as the daemon knows it, and any of the six may
+carry the `@host[:port]` target. Each
 prints one line and exits 0 when the daemon did what was asked — or had already done it,
 so repeating a verb is safe — and 1 when it declined, when the name is not one the daemon
 has, or when a start's `init` faulted (its text is the line). A start reports the service
 armed only once that `init` has **succeeded**; work still in flight after 30s is reported
-as such, at exit 0. `reload` is deliberately not a verb: its wire outcome carries no
-machine-readable status, so `SIGHUP` stays the scripted reload.
+as such, at exit 0.
+
+`afkd reload` is the sixth, and the asymmetric one: the wire's reload is global, so it takes
+**no** service and refuses a positional. It prints the one line the dashboard footer flashes
+and exits 0 only when the new config is **live** — 1 when it did not build (the loader's own
+fault is the line, and the previous config keeps running), 1 when the daemon is draining, and
+0 for a reload that changed nothing (`Config reloaded (no changes)`). That bit is why the verb
+exists: `SIGHUP` returns the moment the signal is delivered, before the reload is even built,
+so `kill -HUP` exits 0 for a config that is broken. `SIGHUP` still works; it is just no longer
+the only scripted reload.
 
 `afkd status` takes the same target (ADR-0079 §2b): with one, the daemon serves its own
 status document over that wire and the client prints the identical report, with the

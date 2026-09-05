@@ -1168,6 +1168,9 @@ where
         }
         Frame::Meta(Meta::Reloaded {
             message,
+            // The dashboard flashes the prose and nothing else: the machine-readable
+            // outcome exists for the one-shot `afkd reload`, which needs an exit code.
+            outcome: _,
             added,
             changed,
             orphaned,
@@ -2189,6 +2192,7 @@ fn read_frame<T: serde::de::DeserializeOwned>(
 mod tests {
     use super::*;
     use crate::endpoint::DEFAULT_TOP_PORT;
+    use crate::proto::ReloadOutcome;
     use afkd_engine::testutil::RecordingSink;
     use afkd_tui::UiIntent;
 
@@ -2425,22 +2429,30 @@ mod tests {
     #[test]
     fn a_reload_meta_frame_flashes_in_the_footer() {
         // A bare `Meta::Reloaded` frame (no verdicts) lands in the flash exactly like a
-        // `Meta::Error` — the client is message-agnostic, so this covers every reload
-        // outcome (no-op, change count, malformed fault) uniformly.
+        // `Meta::Error` — the client is message- *and* outcome-agnostic, so this covers
+        // every reload outcome (no-op, change count, malformed fault) uniformly. The
+        // machine-readable outcome is the one-shot `afkd reload`'s business, never the
+        // footer's: a `Failed` frame flashes its text exactly as an applied one does.
         let mut model = model_with(vec![card("web", Badge::Idle)]);
         let sink_for = |_: &str| -> Arc<dyn LogSink> { unreachable!("a meta frame mints no sink") };
         let mut sinks: HashMap<String, Arc<dyn LogSink>> = HashMap::new();
         let now = Instant::now();
-        apply_frame(
-            Frame::Meta(Meta::reloaded("Config reloaded - no changes".into())),
-            &mut model,
-            &sink_for,
-            &mut sinks,
-        );
-        assert_eq!(
-            model.flash_message(now),
-            Some("Config reloaded - no changes")
-        );
+        for (outcome, message) in [
+            (ReloadOutcome::Applied, "Config reloaded - no changes"),
+            (
+                ReloadOutcome::Failed,
+                "Reload failed: unknown property in service block: bogus_key (line 4) \
+                 - previous config still active",
+            ),
+        ] {
+            apply_frame(
+                Frame::Meta(Meta::reloaded(outcome, message.into())),
+                &mut model,
+                &sink_for,
+                &mut sinks,
+            );
+            assert_eq!(model.flash_message(now), Some(message));
+        }
     }
 
     #[test]
@@ -2511,6 +2523,7 @@ mod tests {
         apply_frame(
             Frame::Meta(Meta::Reloaded {
                 message: "Config reloaded (2 change(s) applied)".into(),
+                outcome: ReloadOutcome::Applied,
                 added: vec![ServiceState {
                     name: "fresh".into(),
                     state: "starting".into(),
@@ -2652,6 +2665,7 @@ mod tests {
         apply_frame(
             Frame::Meta(Meta::Reloaded {
                 message: "config reloaded (1 change(s) applied)".into(),
+                outcome: ReloadOutcome::Applied,
                 added: Vec::new(),
                 changed: Vec::new(),
                 orphaned: Vec::new(),
@@ -2745,6 +2759,7 @@ mod tests {
         apply_frame(
             Frame::Meta(Meta::Reloaded {
                 message: "config reloaded: 1 changed".into(),
+                outcome: ReloadOutcome::Applied,
                 added: Vec::new(),
                 changed: Vec::new(),
                 orphaned: Vec::new(),
@@ -3443,6 +3458,7 @@ mod tests {
             }),
             Frame::Meta(Meta::Reloaded {
                 message: "Config reloaded (1 change(s) applied)".into(),
+                outcome: ReloadOutcome::Applied,
                 added: vec![appeared],
                 changed: Vec::new(),
                 orphaned: Vec::new(),
@@ -3606,6 +3622,7 @@ mod tests {
         apply_frame(
             Frame::Meta(Meta::Reloaded {
                 message: "Config reloaded: 3 added".into(),
+                outcome: ReloadOutcome::Applied,
                 added,
                 changed: Vec::new(),
                 orphaned: Vec::new(),

@@ -31,14 +31,17 @@ run; this page is the reference.
 | `afkd restart SERVICE` | one service name | Drains a service and re-arms it, in one command. |
 | `afkd fire SERVICE` | one service name | Forces one run of an armed service now. |
 | `afkd force SERVICE` | one service name | Force-abandons a service wedged in a stop. |
+| `afkd reload` | nothing | Asks a daemon to re-read *its own* config and apply it, then reports whether it went live. |
 
 Where a command takes an optional `PATH` and none is given, afkd uses the default
 config (`~/.config/afkd/afkd.conf`). At most one positional argument is accepted:
 a second one is a usage error, and so is any positional at all after `status`,
-`top` or `unpack-skills`, which act on the whole directory or on a named daemon
-rather than on one file. The five control verbs take one positional too, but a
-**required** one — the service to act on, spelled the way the daemon knows it
-(`namespace::service` for a namespaced one) — and omitting it is a usage error.
+`top`, `unpack-skills` or `reload`, which act on the whole directory or on a named
+daemon rather than on one file. The five *service* control verbs take one positional
+too, but a **required** one — the service to act on, spelled the way the daemon knows
+it (`namespace::service` for a namespaced one) — and omitting it is a usage error.
+`reload` is the odd one out: it acts on the config the daemon already holds, so it
+names neither a service nor a file.
 
 Every command word is reserved, so a config file that happens to share one of
 their names is spelled with a path: `afkd ./stop` runs a file called `stop`,
@@ -202,10 +205,10 @@ are in [The afkd top dashboard](#the-afkd-top-dashboard) below.
 
 ### The control verbs — drive a daemon from a script
 
-`start`, `stop`, `restart`, `fire` and `force` send the daemon exactly what the
-dashboard's `s` / `x` / `r` / `t` keys send, one command per invocation, with no
-TUI. They are what goes in a deploy step, a systemd `ExecStartPre`, or another
-service's `run_cmd`:
+`start`, `stop`, `restart`, `fire`, `force` and `reload` send the daemon exactly
+what the dashboard's `s` / `x` / `r` / `t` / `Ctrl+R` keys send, one command per
+invocation, with no TUI. They are what goes in a deploy step, a systemd
+`ExecStartPre`, or another service's `run_cmd`:
 
 ```sh
 afkd stop lunchbox::develop            # the local daemon
@@ -214,9 +217,10 @@ afkd @orion:9000 restart noodles::discuss
 afkd start lunchbox::develop @orion    # the target is position-free
 ```
 
-Each takes exactly one service, named as the daemon names it. The name is checked
-against the daemon's own service list before anything is sent, so a typo is
-refused rather than silently doing nothing:
+The five service verbs each take exactly one service, named as the daemon names it
+(`reload` takes none — it is global). The name is checked against the daemon's own
+service list before anything is sent, so a typo is refused rather than silently
+doing nothing:
 
 ```text
 afkd stop: no service named lunchbox::develp at /home/you/.local/state/afkd/sock
@@ -303,6 +307,50 @@ then `start` and `restart` refuse it:
 ```text
 lunchbox::develop: force-abandoned - the daemon will not re-arm it until its thread joins
 ```
+
+### `afkd reload` — re-read a daemon's config
+
+The sixth verb, and the only one that names no service: it asks the daemon to
+re-read the config it was started with and apply it — the same cold reload
+`SIGHUP` and the dashboard's `Ctrl+R` trigger — and then waits for the answer.
+
+```sh
+afkd reload                 # the local daemon
+afkd @orion reload          # orion:8788
+```
+
+It prints the one line the dashboard footer flashes, and the exit code says
+whether the new config is **live**. A clean apply is `0`:
+
+```text
+Config reloaded: 1 added (parked), 1 orphaned
+```
+
+A config that did not build is `1`, on stderr, with the loader's own diagnostic —
+and the previous config keeps running:
+
+```text
+Reload failed: unknown property in service block: bogus_key (line 4) - previous config still active
+```
+
+That exit code is the whole reason the verb exists. Signalling `SIGHUP` returns the
+moment the signal is delivered, long before the reload is even built, so it can only
+ever exit `0` — including for a config that is broken. `afkd reload` is what a deploy
+step should gate on:
+
+```sh
+afkd reload || { echo "config did not load; the old one is still running" >&2; exit 1; }
+```
+
+A reload that changes nothing is not a failure — it exits `0` and says so
+(`Config reloaded (no changes)`). A daemon that is draining refuses the reload
+and the verb exits `1` naming the shutdown, as it does for every other verb.
+
+Reloading is otherwise unchanged: added services arrive **parked** (a `start`
+arms them), a changed running service keeps its old recipe until it is restarted,
+and a removed running service becomes an orphan. The one thing a reload cannot
+apply is the `bind` block — the daemon holds the endpoint it bound at startup, and
+says so in its log rather than changing nothing silently.
 
 ### `afkd unpack-skills` — copy the bundled skills out
 
@@ -500,7 +548,8 @@ loads: a second one refuses on the lock.
 
 A bare `afkd` is already headless: no TTY, structured logs to stdout, signals
 handled. **SIGTERM** drains in-flight agents before exit, **SIGHUP** hot-reloads
-the config, and the pid-stamped state lock above refuses a second instance;
+the config (fire-and-forget — `afkd reload` is the same reload with an answer),
+and the pid-stamped state lock above refuses a second instance;
 `afkd status` prints what a running one is doing, from the `status.json` beside
 that lock.
 
@@ -529,8 +578,8 @@ prints that transcript where you can see it.
 
 | Code | Meaning |
 |---|---|
-| `0` | Success — a clean validate, a ready host, a reachable daemon, a control verb the daemon did (or had already done), or a run that drained gracefully. |
-| `1` | Failure — the config did not load or construct, a daemon could not be reached, a trace could not be read, a control verb was declined or named a service the daemon does not have, or an unexpected fault escaped. |
+| `0` | Success — a clean validate, a ready host, a reachable daemon, a control verb the daemon did (or had already done), a reload that went live, or a run that drained gracefully. |
+| `1` | Failure — the config did not load or construct, a daemon could not be reached, a trace could not be read, a control verb was declined or named a service the daemon does not have, a reload did not go live, or an unexpected fault escaped. |
 | `2` | Usage error — an unknown switch, a surplus positional, a run-only option behind a command word, a `trace` with nothing to render, or a control verb with no service. |
 | `3` | Host not ready — `doctor` only: the config is valid, but a readiness probe failed or could not be determined. |
 | `130` | Forced quit — a second interrupt during the drain. |
