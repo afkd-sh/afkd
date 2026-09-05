@@ -567,8 +567,9 @@ pub(crate) fn prepare_skills(
 /// Routed through the run's [`LogSink`](crate::log::LogSink) on `ctx` (ADR-0027), not a
 /// raw `eprintln!`: this fires on the per-fire skill-prepare path, which in interactive
 /// mode runs inside `ratatui`'s alternate screen — a raw stderr write would corrupt the
-/// frame. The default console sink prints it byte-for-byte (the old `eprintln!` line +
-/// newline); an interactive sink captures it into the service's scrollback.
+/// frame. The default console sink assembles the same line the old `eprintln!` wrote and
+/// renders it as printable cells; an interactive sink captures it into the service's
+/// scrollback.
 fn log_link_failure(ctx: &RunContext, resolved: &ResolvedSkill, dst: &Path, err: &std::io::Error) {
     let source = match &resolved.source {
         SkillSource::Root(dir) => dir.display().to_string(),

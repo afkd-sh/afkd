@@ -58,7 +58,7 @@ pub use infoview::InfoView;
 pub use keys::Keys;
 pub use layout::{list_view, ListView, Row};
 pub use logring::{LogRing, LogSeam, LOG_RING_CAPACITY};
-pub use logsink::{sanitize_log_line, ChannelLogSink, LogLine};
+pub use logsink::{ChannelLogSink, LogLine};
 pub use logview::Scrollbar;
 pub use model::{
     config_order_rank, Badge, CardModel, ConfirmVerb, DashboardModel, Filter, Pane, PendingConfirm,

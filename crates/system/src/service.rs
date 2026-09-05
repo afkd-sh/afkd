@@ -322,8 +322,7 @@ impl ServiceRunner {
     /// console [`StdioSink`](afkd_engine::log::StdioSink) (ADR-0027): the
     /// interactive front-end installs a capturing sink so a child's stdout/stderr is
     /// retained for the per-service log view and never reaches the alternate-screen
-    /// terminal. The headless `run` path leaves this unset, so output stays
-    /// byte-for-byte on the console.
+    /// terminal. The headless `run` path leaves this unset, so output goes to the console.
     pub fn with_sink(mut self, sink: Arc<dyn afkd_engine::log::LogSink>) -> Self {
         self.commands.set_sink(sink);
         self

@@ -60,6 +60,7 @@ use afkd_engine::control::{
 };
 use afkd_engine::log::{LogSink, LogStream as EngineLogStream};
 use afkd_engine::logclock::StampTime;
+use afkd_engine::logtext::sanitize_log_line;
 use afkd_engine::report::Reporter;
 use afkd_engine::secret::ct_eq;
 use afkd_engine::sync::{lock, StopToken, STOP_POLL};
@@ -69,7 +70,7 @@ use afkd_engine::trace::{
 };
 use afkd_system::clock::SystemClock;
 // The order rule the client's live fold uses, so the snapshot registry cannot drift from it.
-use afkd_tui::{config_order_rank, sanitize_log_line, LOG_RING_CAPACITY};
+use afkd_tui::{config_order_rank, LOG_RING_CAPACITY};
 
 use crate::backfill;
 use crate::endpoint::{with_default_port, DEFAULT_TOP_PORT};
@@ -1540,8 +1541,9 @@ pub(crate) fn tap_log_broadcast(service: &str, inner: Arc<dyn LogSink>) -> Arc<d
 }
 
 /// The broadcasting [`LogSink`] (ADR-0063 §3): the sibling of [`BroadcastReporter`] for
-/// the third engine seam. Each `write_line` forwards to the base `inner` sink first (so
-/// the headless console stays byte-for-byte), then fans each physical line out as a
+/// the third engine seam. Each `write_line` forwards to the base `inner` sink first (this
+/// wrapper contributes nothing of its own to the headless console), then fans each physical
+/// line out as a
 /// [`Frame::Log`] to every attached client. Captures `service` at construction because
 /// `LogSink::write_line` carries only `(stream, bytes)`.
 ///
@@ -1554,8 +1556,8 @@ pub(crate) fn tap_log_broadcast(service: &str, inner: Arc<dyn LogSink>) -> Arc<d
 struct BroadcastLogSink {
     /// The service whose lines this sink tags on the wire (captured at construction).
     service: String,
-    /// The base sink (the daemon's per-service console `StdioSink`), preserved
-    /// byte-for-byte so headless output is unchanged.
+    /// The base sink (the daemon's per-service console `StdioSink`), handed the line
+    /// byte-for-byte so this wrapper changes nothing about what it writes.
     inner: Arc<dyn LogSink>,
     /// The shared client + state registry (the same one the reporter fans over).
     shared: Shared,

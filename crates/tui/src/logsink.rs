@@ -21,6 +21,7 @@ use std::sync::Arc;
 
 use afkd_engine::log::{LogSink, LogStream};
 use afkd_engine::logclock::{LogClock, StampTime};
+use afkd_engine::logtext::sanitize_log_line;
 
 /// One captured log line, tagged with the service it came from and its stream. The
 /// shell folds it into that service's [`LogRing`](crate::logring::LogRing).
@@ -125,10 +126,12 @@ impl LogSink for ChannelLogSink {
     /// Decompose `line` on every interior `\n` and transcribe **each physical line**
     /// separately (mirroring `StampingSink`), so no ring entry ever holds an embedded
     /// newline. For each physical line the clock is read once and the text is
-    /// [`sanitize_log_line`]d — the **universal, no-bypass printable-cell guarantee**: every
-    /// interactive line passes through this one inner sink, so the stored `line` is
-    /// guaranteed free of ANSI escapes and embedded control bytes, and the corruption
-    /// that desyncs `ratatui`'s cell model from the terminal cannot reach the log view.
+    /// [`sanitize_log_line`]d (the shared transform in
+    /// [`afkd_engine::logtext`]) — the **universal, no-bypass printable-cell guarantee**:
+    /// every interactive line passes through this one inner sink, so the stored `line` is
+    /// guaranteed free of ANSI escapes, embedded control bytes and invisible bidi
+    /// overrides, and the corruption that desyncs `ratatui`'s cell model from the terminal
+    /// cannot reach the log view.
     fn write_line(&self, stream: LogStream, line: &[u8]) {
         self.split_and_send(stream, line, None);
     }
@@ -139,53 +142,6 @@ impl LogSink for ChannelLogSink {
     fn write_line_tagged(&self, stream: LogStream, line: &[u8], node: Option<u64>) {
         self.split_and_send(stream, line, node);
     }
-}
-
-/// Turn one already-trailing-trimmed logical line into printable, single-logical-line
-/// text so every surviving char is a renderable cell. A pure `&str → String` transform
-/// (one allocation), total over its input, so it preserves ADR-0027's best-effort,
-/// no-panic semantics:
-///
-/// - **ANSI CSI/SGR**: an `ESC` (`\x1b`) followed by `[` opens a CSI; the whole sequence
-///   is dropped up to and including its final byte in `@`..=`~` (0x40–0x7E), covering SGR
-///   `…m` and every other CSI form. An unterminated CSI is dropped to end of line.
-/// - **Other escapes / lone `ESC`**: any other `\x1b` drops just the `ESC` byte (no
-///   OSC/DCS state machine); its payload, if any, is then handled per-char below.
-/// - **Tab** (`\t`) becomes a single space.
-/// - **All other C0 controls** (0x00–0x1F) **and DEL** (0x7F) are dropped — this is where
-///   an *embedded* `\r` is neutralized in place, so `foo\rbar` renders as `foobar`.
-/// - Every other char — all printable Unicode, including multi-byte — passes unchanged.
-///
-/// **Public** because the live capture is not the only producer of ring text: the on-attach
-/// backfill reads a run's persisted `run.log` — raw child bytes, escapes and all — straight off
-/// disk, and must produce the *same* text this sink would have produced for the same source
-/// line. Sharing this one transform is what makes the two paths byte-identical (asserted by the
-/// `app::parity` log-text assertion) and is what lets the ring's [`LogSeam`](crate::LogSeam)
-/// key the backfill↔live overlap on content at all.
-pub fn sanitize_log_line(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            '\x1b' => {
-                // A CSI (`ESC [`) runs to its final byte in 0x40–0x7E; consume the
-                // whole sequence, including an unterminated one (to end of line). Any
-                // other escape drops just the `ESC`, leaving its payload to fall through.
-                if chars.peek() == Some(&'[') {
-                    chars.next();
-                    for p in chars.by_ref() {
-                        if ('\x40'..='\x7e').contains(&p) {
-                            break;
-                        }
-                    }
-                }
-            }
-            '\t' => out.push(' '),
-            c if (c as u32) < 0x20 || c == '\x7f' => {} // other C0 controls + DEL: drop
-            c => out.push(c),
-        }
-    }
-    out
 }
 
 #[cfg(test)]
@@ -311,6 +267,29 @@ mod tests {
         assert!(!line.contains('\x1b'));
         assert!(!line.contains("[31m"));
         assert!(!line.contains("[0m"));
+    }
+
+    #[test]
+    fn bidi_overrides_are_stripped_from_the_ring_text() {
+        // A work item's title is attacker-influenced text, and the invisible
+        // `Cf` block is what lets it *read* as something other than what it is — an
+        // RLO/PDF pair reverses the run between them, a zero-width space and a BOM hide
+        // inside a word. None may reach a rendered cell; the readable text must.
+        let (tx, rx) = channel();
+        let s = sink("hostile_intake", tx);
+        s.write_line(
+            LogStream::Stdout,
+            "[trello] claimed card \"\u{202e}EVIL\u{202c} 日本語\u{200b}テキスト\u{feff}\"\n"
+                .as_bytes(),
+        );
+        let line = rx.recv().unwrap().line;
+        assert_eq!(line, "[trello] claimed card \"EVIL 日本語テキスト\"");
+        assert!(
+            !line
+                .chars()
+                .any(|c| matches!(c, '\u{202e}' | '\u{202c}' | '\u{200b}' | '\u{feff}')),
+            "an invisible format char reached the ring: {line:?}",
+        );
     }
 
     #[test]

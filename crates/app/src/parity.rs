@@ -86,6 +86,15 @@
 //!     here: two *live* reports move (`fires`, `run …` and `last … ago` all advance between
 //!     two invocations), so the e2e asserts the remote report's columns by name instead.
 //!
+//! 16. [`console_tui_and_json_surfaces_neutralize_one_hostile_line_alike`] — one log line is
+//!     rendered by three sibling surfaces: the headless console ([`StdioSink`]), the
+//!     interactive ring (`ChannelLogSink`) and the structured stream (`JsonSink`, which also
+//!     writes `daemon.log`). A line is not always afkd's own text — a forge trigger narrates a
+//!     tracker title a stranger typed — so all three must neutralize it, and the two *render*
+//!     surfaces must do so **identically**. Only the ring defended itself before this
+//!     assertion, which is how the shipped default handed that stranger a write primitive on
+//!     the operator's terminal.
+//!
 //! The fixture ([`parity_events`]) is deliberately realistic/adversarial (multi-line and
 //! unicode/long labels, an empty and a rich detail, a guard/zero-output node, an open and a
 //! closed-with-cost node) — the inputs that actually break things. It lives in `app` because
@@ -900,6 +909,8 @@ fn remote_backfill_then_live_overlap_equals_live_only_tree() {
 /// - a very **long** line (past any pane width),
 /// - a **multi-line** write (one `write_line` carrying interior `\n`s, which both paths must
 ///   decompose into one entry per physical line),
+/// - It carries the `DEL` and the astral codepoint deliberately: without them the JSON
+///   surface's no-exceptions assertion below would hold vacuously,
 /// - and a final **unterminated** line (a run killed mid-write).
 fn log_fixture() -> Vec<&'static [u8]> {
     vec![
@@ -910,9 +921,17 @@ fn log_fixture() -> Vec<&'static [u8]> {
         b"\n",
         b"warning: unused variable `xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx`\n",
         b"error[E0308]: mismatched types\n  --> src/main.rs:4:5\n   |\n4  |     42\n",
+        HOSTILE_TITLE_LINE.as_bytes(),
         b"[web] cat wedge.fifo",
     ]
 }
+
+/// The narration shape a forge trigger emits for a work item whose title a stranger typed
+/// into a public board (`crates/trello/src/trigger.rs`'s `claimed_line`, reproduced here
+/// because that builder is private). Written with `\u{…}` escapes so this repo's sources
+/// stay free of literal format characters.
+const HOSTILE_TITLE_LINE: &str = "[trello] claimed card \"\u{1b}[31mRED\u{1b}[0m \
+     \u{1b}]0;pwned\u{7} \u{202e}EVIL\u{202c} 日本語テキスト \u{200b}\u{feff}\u{7f}\u{e0041}\"\n";
 
 #[test]
 fn backfilled_log_text_equals_live_folded_log_text() {
@@ -1008,6 +1027,129 @@ fn backfilled_log_text_equals_live_folded_log_text() {
             && !t.contains('\n')),
         "the backfilled text is printable-cell, like the live path's: {backfill_texts:?}",
     );
+}
+
+/// The invisible codepoints [`HOSTILE_TITLE_LINE`] carries. Named one by one rather than by
+/// category, because the `Cf` predicate is `engine`-private and because naming them is what
+/// makes the assertions below fail loudly if the fixture ever loses its teeth.
+const HOSTILE_INVISIBLES: [char; 5] = ['\u{202e}', '\u{202c}', '\u{200b}', '\u{feff}', '\u{e0041}'];
+
+#[test]
+fn console_tui_and_json_surfaces_neutralize_one_hostile_line_alike() {
+    // Criterion 16: one log line is rendered by **three** sibling surfaces — the headless
+    // console (`StdioSink`), the interactive ring (`ChannelLogSink`) and the structured
+    // stream (`JsonSink`, which also writes `daemon.log`). The line is not always afkd's own
+    // text: a forge trigger narrates a tracker title a stranger typed.
+    //
+    // Asserted as parity over the shared fixture rather than three hand-written expectations:
+    // (a) the console and the ring produce **byte-identical** text (they now run the one
+    // `sanitize_log_line`), and (b) none of the three lets an escape, a C0/DEL control or an
+    // invisible format character through — the two render surfaces by dropping, the JSON
+    // surface by escaping, which (c) must stay lossless.
+    use std::sync::mpsc;
+    use std::sync::Arc;
+
+    use afkd_engine::log::{JsonSink, LogSink, LogStream};
+    use afkd_engine::logclock::LogClock;
+    use afkd_engine::logtext::sanitize_console_bytes;
+    use afkd_engine::testutil::RecordingSink;
+    use afkd_tui::ChannelLogSink;
+
+    struct FixedClock(StampTime);
+    impl LogClock for FixedClock {
+        fn now_local(&self) -> StampTime {
+            self.0
+        }
+    }
+
+    let clock = Arc::new(FixedClock(stamp())) as Arc<dyn LogClock>;
+    let (tx, rx) = mpsc::sync_channel(256);
+    let ring = ChannelLogSink::new("hostile_intake", tx, Arc::clone(&clock));
+    let recorded = RecordingSink::shared();
+    let json = JsonSink::with_sink(
+        "hostile_intake",
+        Arc::clone(&clock),
+        Arc::clone(&recorded) as Arc<dyn LogSink>,
+    );
+
+    // The same source bytes down all three paths. The console surface is read the way a
+    // terminal reads it: one buffer per write, split back into physical lines.
+    let mut console_texts: Vec<String> = Vec::new();
+    for bytes in log_fixture() {
+        ring.write_line(LogStream::Stdout, bytes);
+        json.write_line(LogStream::Stdout, bytes);
+        for chunk in sanitize_console_bytes(bytes).split_inclusive(|&b| b == b'\n') {
+            let body = chunk.strip_suffix(b"\n").unwrap_or(chunk);
+            console_texts
+                .push(String::from_utf8(body.to_vec()).expect("printable cells are UTF-8"));
+        }
+    }
+    let ring_texts: Vec<String> = rx.try_iter().map(|l| l.line).collect();
+
+    // (a) The strong parity: the console and the ring render one source line the same way,
+    // byte for byte, in order — not two expectations that happen to agree today.
+    assert_eq!(
+        console_texts, ring_texts,
+        "the console and the log ring must render the same source bytes identically",
+    );
+
+    // (b) No exceptions on any surface. The JSON surface is read as its **raw record bytes**,
+    // where an escape is ASCII text and a survivor is not.
+    let json_records: Vec<String> = recorded
+        .lines()
+        .into_iter()
+        .map(|(_, bytes)| String::from_utf8(bytes).expect("a JSON record is UTF-8"))
+        .collect();
+    for (surface, texts) in [
+        ("console", &console_texts),
+        ("ring", &ring_texts),
+        ("json", &json_records),
+    ] {
+        for text in texts {
+            let body = text.strip_suffix('\n').unwrap_or(text);
+            assert!(
+                !body
+                    .chars()
+                    .any(|c| (c as u32) < 0x20 || c == '\x7f' || HOSTILE_INVISIBLES.contains(&c)),
+                "the {surface} surface let an escape, control or invisible through: {body:?}",
+            );
+        }
+    }
+
+    // (c) Non-vacuity, both ways. The fixture really carried every class on input…
+    let raw: String = log_fixture()
+        .iter()
+        .map(|b| String::from_utf8_lossy(b).into_owned())
+        .collect();
+    assert!(
+        raw.contains('\u{1b}') && raw.contains('\u{7f}'),
+        "ESC + DEL"
+    );
+    for c in HOSTILE_INVISIBLES {
+        assert!(raw.contains(c), "U+{:04X} in the fixture", c as u32);
+    }
+    // …and what survives is *sanitized*, not suppressed: the readable run is still readable.
+    let rendered = ring_texts.join("\n");
+    assert!(
+        rendered.contains("RED")
+            && rendered.contains("EVIL")
+            && rendered.contains("日本語テキスト"),
+        "the readable residue must survive: {rendered}",
+    );
+    // The JSON surface escapes rather than drops, so its records must still decode back to
+    // the exact source text — including the astral tag char, which only survives a correct
+    // surrogate pair.
+    assert_eq!(json_records.len(), log_fixture().len());
+    for (record, bytes) in json_records.iter().zip(log_fixture()) {
+        let value: serde_json::Value = serde_json::from_str(record)
+            .unwrap_or_else(|e| panic!("record is not JSON: {e}\n{record}"));
+        let source = String::from_utf8_lossy(bytes);
+        assert_eq!(
+            value["message"].as_str().expect("a message field"),
+            source.strip_suffix('\n').unwrap_or(&source),
+            "the JSON record must round-trip its source line losslessly",
+        );
+    }
 }
 
 #[test]

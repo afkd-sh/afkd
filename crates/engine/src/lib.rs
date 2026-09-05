@@ -32,10 +32,17 @@
 //!   defaulting to a zero-cost [`report::NoopReporter`].
 //! - [`log`] — the [`log::LogSink`] log-capture seam (leaf, ADR-0027): generalises
 //!   *where* a service's prefixed output lines go. The default [`log::StdioSink`]
-//!   keeps headless output byte-for-byte identical; an interactive front-end's
-//!   capturing sink routes lines off the terminal into a scrollback buffer. Defined
-//!   here (not `system`) so the supervisor's fault diagnostics can route through it
-//!   too while the crate stays OS-free.
+//!   writes the assembled line to the headless console, rendered as printable cells
+//!   ([`logtext`]); an interactive front-end's capturing sink routes lines off the
+//!   terminal into a scrollback buffer. Defined here (not `system`) so the
+//!   supervisor's fault diagnostics can route through it too while the crate stays
+//!   OS-free.
+//! - [`logtext`] — log-text hygiene (leaf): the one
+//!   [`logtext::sanitize_log_line`] transform every surface that *renders* a captured
+//!   line runs over it, so attacker-influenced text (a tracker title, a dependency's
+//!   output) can never carry an escape sequence or a bidi override to the reader's
+//!   terminal. Applied by [`log::StdioSink`] on the console side and by the
+//!   front-end's capturing/backfill sinks on the ring side, so the two cannot drift.
 //! - [`trace`] — the [`trace::TraceSink`] run-trace seam (leaf, ADR-0068): a third
 //!   sibling of [`report`] and [`log`] carrying [`trace::TraceEvent`] open/close node
 //!   events so an attached front-end can rebuild a fire's tree. Vendor-blind and
@@ -117,6 +124,7 @@ pub mod interrupt;
 pub mod jitter;
 pub mod log;
 pub mod logclock;
+pub mod logtext;
 pub mod narrate;
 pub mod process;
 pub mod queue;

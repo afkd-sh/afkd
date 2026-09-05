@@ -148,9 +148,9 @@ fn assemble(prefix: &[u8], chunk: &[u8]) -> Vec<u8> {
 ///
 /// Each line is assembled identically to [`pump_prefixed`] (`prefix ++ chunk`, byte
 /// for byte, no synthesised newline) and handed to `sink.write_line`. With the
-/// default [`StdioSink`](afkd_engine::log::StdioSink) the bytes reach the real
-/// `stdout`/`stderr` exactly as the direct-write path did — so headless output is
-/// unchanged. With a capturing sink the same bytes are retained off the terminal for
+/// default [`StdioSink`](afkd_engine::log::StdioSink) the assembled line reaches the
+/// real `stdout`/`stderr`, rendered there as printable cells (the direct-write path
+/// wrote it raw). With a capturing sink the same bytes are retained off the terminal for
 /// the TUI's scrollback. The sink is best-effort and never faults, so this loop never
 /// returns an error from a write — it only propagates a **read** error from the child
 /// pipe (the same `?` points as [`pump_prefixed`]).
@@ -376,14 +376,15 @@ mod tests {
     }
 
     #[test]
-    fn pump_to_sink_via_stdio_sink_matches_pump_prefixed_bytes() {
-        // The two framing surfaces — the direct writer (`pump_prefixed`, the headless
-        // console path) and the sink (`pump_to_sink`, the interactive/journal path) —
-        // must assemble the SAME bytes for the SAME stream (the headless-unchanged
-        // guarantee). Asserted over one shared adversarial fixture rather than two
-        // hand-written expectations, so a divergence in *any* of its shapes (wide
-        // chars, invalid UTF-8, a blank line, a 4 KiB line, an unterminated final
-        // line) reds this rather than slipping between two ASCII cases.
+    fn pump_to_sink_frames_the_same_bytes_as_pump_prefixed() {
+        // The two framing surfaces — the direct writer (`pump_prefixed`) and the sink
+        // (`pump_to_sink`, every production path) — must assemble the SAME bytes for the
+        // SAME stream. This locks the *assembly*, not the destination: what a `StdioSink`
+        // then renders to the console is `logtext`'s business, and the recording sink
+        // below is deliberately not one. Asserted over one shared adversarial fixture
+        // rather than two hand-written expectations, so a divergence in *any* of its
+        // shapes (wide chars, invalid UTF-8, a blank line, a 4 KiB line, an unterminated
+        // final line) reds this rather than slipping between two ASCII cases.
         let input = adversarial_stream();
         let mut direct = Vec::new();
         pump_prefixed(&input[..], b"[svc] ", &mut direct).unwrap();

@@ -111,7 +111,12 @@ impl DaemonLog {
 
     /// Build a live log over an explicit `(file, journal)` destination pair: wrap them in
     /// the [`DaemonTee`], then the `--log-format`-appropriate formatter above the fan-out,
-    /// so both branches receive the identical formatted line. The seam that lets tests
+    /// so both branches receive the identical formatted line. What each branch then *writes*
+    /// can differ under `Console`: the journal branch ends at a [`StdioSink`], which renders
+    /// the line as printable cells, while the file branch keeps the raw bytes — the file is
+    /// the forensic copy, the terminal the one that must be safe. Under `Json` the two stay
+    /// byte-identical, because a JSON record already escapes everything the console sink
+    /// would drop (`engine::log`'s `sanitizing_a_json_record_is_a_no_op`). The seam that lets tests
     /// inject fake byte destinations and assert the fan-out without capturing process
     /// stdout.
     fn over(

@@ -254,8 +254,8 @@ impl RunContext {
     /// A copy of this context carrying `log` as the run's log sink (ADR-0027). The
     /// wiring stamps the per-service capturing sink here so a per-fire diagnostic (e.g.
     /// the skill-prepare warnings) routes into the service's scrollback in interactive
-    /// mode; left the console [`stdio_sink`](crate::log::stdio_sink) unless stamped, so
-    /// headless output is byte-for-byte unchanged.
+    /// mode; left the console [`stdio_sink`](crate::log::stdio_sink) unless stamped, so a
+    /// headless diagnostic still reaches the terminal.
     pub(crate) fn with_log(mut self, log: Arc<dyn LogSink>) -> Self {
         self.log = log;
         self
@@ -274,10 +274,10 @@ impl RunContext {
 
     /// Emit one best-effort diagnostic `msg` on stderr through the run's
     /// [`log`](Self::log) sink (ADR-0027), appending the trailing newline an
-    /// `eprintln!` would. Under the default console sink this is byte-for-byte the old
-    /// `eprintln!`; under an interactive capturing sink it lands in the service's
-    /// scrollback rather than corrupting the alternate screen. Never blocks, never
-    /// panics, never faults the fire.
+    /// `eprintln!` would. Under the default console sink the same line reaches stderr,
+    /// rendered as printable cells; under an interactive capturing sink it lands in the
+    /// service's scrollback rather than corrupting the alternate screen. Never blocks,
+    /// never panics, never faults the fire.
     pub fn log_diagnostic(&self, msg: &str) {
         self.log
             .write_line(LogStream::Stderr, format!("{msg}\n").as_bytes());

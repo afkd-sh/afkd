@@ -5,9 +5,11 @@
 //! diagnostics) stream straight to the real `stdout`/`stderr`. That is exactly
 //! wrong for the interactive TUI, which runs inside `ratatui`'s alternate screen:
 //! a single stray write corrupts the frame. This seam abstracts the destination so
-//! the **headless** path keeps writing to the console **byte-for-byte** (the default
-//! [`StdioSink`]), while the **interactive** path routes every line into a capture
-//! channel (the tui crate's `ChannelLogSink`) and **never** touches the terminal.
+//! the **headless** path keeps writing the assembled line to the console (the default
+//! [`StdioSink`], which renders it as printable cells —
+//! [`logtext`](crate::logtext)), while the **interactive** path routes every line into
+//! a capture channel (the tui crate's `ChannelLogSink`) and **never** touches the
+//! terminal.
 //!
 //! ## DAG note — why this lives in `engine`, not `system`
 //!
@@ -28,6 +30,7 @@ use std::io::Write;
 use std::sync::{Arc, Mutex};
 
 use crate::logclock::LogClock;
+use crate::logtext::{is_format_char, sanitize_console_bytes};
 use crate::trace::{NodeKind, NodeStatus, OutSize, TraceEvent, TraceSink};
 
 /// Which standard stream a captured line belongs to. The default [`StdioSink`]
@@ -45,8 +48,10 @@ pub enum LogStream {
 ///
 /// Each call receives one **fully-prefixed** line — the `[service-name]` label has
 /// already been stamped (by [`crate::report`] callers or by `system`'s
-/// `pump_prefixed`) — as raw bytes (so non-UTF-8 child output passes through
-/// losslessly), tagged with the [`LogStream`] it came from. Implementations **must
+/// `pump_prefixed`) — as raw bytes (so non-UTF-8 child output crosses the seam
+/// losslessly; what an implementation then does with it is its own contract — the
+/// console and ring sinks decode lossily to render, the file sinks keep the bytes),
+/// tagged with the [`LogStream`] it came from. Implementations **must
 /// not block or panic**: the engine calls this on a service's hot path (every output
 /// line) and never inspects a result, so a full/closed capture channel drops the line
 /// rather than stalling the fire.
@@ -73,31 +78,37 @@ pub trait LogSink: Send + Sync {
     }
 }
 
-/// The default sink: write each prefixed line to the real `stdout`/`stderr`,
-/// **byte-for-byte** as before this seam existed (ADR-0027).
+/// The default sink: write each prefixed line to the real `stdout`/`stderr`, rendered
+/// as **printable cells** (ADR-0027, amended).
 ///
 /// This is the headless `afkd run` path: it locks the matching console handle and
 /// writes the line with a single `write_all`, so a line stays atomic against other
 /// threads sharing the handle — exactly the contract `pump_prefixed` had when it
-/// wrote to a `stdout().lock()` directly. The default path is a pure rename of the
-/// destination type, not a behaviour change.
+/// wrote to a `stdout().lock()` directly. The seam still hands this sink the *assembled*
+/// line; what changed with the amendment is the last step, [`sanitize_console_bytes`]:
+/// a log line is attacker-influenced input (a forge trigger narrates a tracker title,
+/// a child prints whatever it likes), so escape sequences, C0/DEL controls and Unicode
+/// format characters are neutralized here rather than handed to the operator's
+/// terminal. The line framing — one `write_all`, every `\n` where it was — is unchanged,
+/// and the raw bytes are still preserved on disk by `run.log`.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct StdioSink;
 
 impl LogSink for StdioSink {
     fn write_line(&self, stream: LogStream, line: &[u8]) {
-        // One `write_all` per line under the locked handle: line-atomic against
-        // concurrent services, exactly as the pre-seam direct-to-stdout path. A
-        // write error is ignored — a broken console is not the run's concern, and
-        // the seam must never fault a fire.
+        // Render to printable cells first (total and infallible), then one `write_all`
+        // per line under the locked handle: line-atomic against concurrent services,
+        // exactly as the pre-seam direct-to-stdout path. A write error is ignored — a
+        // broken console is not the run's concern, and the seam must never fault a fire.
+        let out = sanitize_console_bytes(line);
         match stream {
             LogStream::Stdout => {
                 let stdout = std::io::stdout();
-                let _ = stdout.lock().write_all(line);
+                let _ = stdout.lock().write_all(&out);
             }
             LogStream::Stderr => {
                 let stderr = std::io::stderr();
-                let _ = stderr.lock().write_all(line);
+                let _ = stderr.lock().write_all(&out);
             }
         }
     }
@@ -105,7 +116,7 @@ impl LogSink for StdioSink {
 
 /// The default shared sink: an `Arc<StdioSink>` as an `Arc<dyn LogSink>`, so the
 /// headless construction paths and the [`Supervisor`](crate::supervisor::Supervisor)
-/// default both reach the same byte-for-byte console behaviour without naming the
+/// default both reach the same printable-cell console behaviour without naming the
 /// concrete type.
 pub fn stdio_sink() -> Arc<dyn LogSink> {
     Arc::new(StdioSink)
@@ -203,9 +214,18 @@ impl LogSink for JsonSink {
 }
 
 /// Append `s` to `out` as a JSON string literal (surrounding quotes + minimal
-/// escaping): `"`, `\`, the C0 control chars, and the JSON-mandated short escapes.
-/// Enough to keep every log line valid JSON without pulling a serializer into the
-/// vendor-blind engine core.
+/// escaping): `"`, `\`, the C0 control chars, `DEL`, the Unicode format characters
+/// ([`is_format_char`]), and the JSON-mandated short escapes. Enough to keep every log
+/// line valid JSON without pulling a serializer into the vendor-blind engine core.
+///
+/// A JSON record is a **machine** stream, so the classes the render surfaces *drop*
+/// ([`sanitize_log_line`](crate::logtext::sanitize_log_line)) are escaped here instead:
+/// losslessness plus validity is this format's contract, and an escaped `\u202e`
+/// in a record is inert text wherever it is read. Escaping exactly that set is also what keeps
+/// `sanitize_console_bytes(record) == record` — so the `--log-format json` console
+/// stream is unaffected by the console sanitizer above, and the `daemon.log` tee's two
+/// branches stay byte-identical on that format (asserted by
+/// `sanitizing_a_json_record_is_a_no_op`).
 fn push_json_string(out: &mut String, s: &str) {
     out.push('"');
     for c in s.chars() {
@@ -215,7 +235,17 @@ fn push_json_string(out: &mut String, s: &str) {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c if (c as u32) < 0x20 || c == '\x7f' || is_format_char(c) => {
+                // JSON has no six-digit escape, and the `Cf` set reaches beyond the BMP
+                // (the tag block, the musical-notation controls): a supplementary
+                // codepoint must be emitted as a **surrogate pair**, else a strict
+                // parser reads `1` as `U+E004` followed by a literal `1`.
+                // `encode_utf16` yields one unit for a BMP char and two above it.
+                let mut units = [0u16; 2];
+                for unit in c.encode_utf16(&mut units) {
+                    out.push_str(&format!("\\u{unit:04x}"));
+                }
+            }
             c => out.push(c),
         }
     }
@@ -840,6 +870,158 @@ mod tests {
         assert!(
             out.contains(r#""message":"say \"hi\"\tC:\\path""#),
             "escaping wrong: {out}"
+        );
+    }
+
+    /// The narration a forge trigger emits for a **hostile** work item, as the raw bytes
+    /// the sink receives. It carries
+    /// an SGR colour pair, an unterminated-payload OSC introducer with its `BEL`, a bidi
+    /// override/pop pair, a zero-width space, a BOM, a raw `DEL`, CJK, and an **astral**
+    /// tag character, so no assertion below can pass vacuously.
+    const HOSTILE_NARRATION: &str = "[trello] claimed card \"\u{1b}[31mRED\u{1b}[0m \
+         \u{1b}]0;pwned\u{7} \u{202e}EVIL\u{202c} 日本語 \u{200b}\u{feff}\u{7f}\u{e0041}\"\n";
+
+    /// Decode the `message` field of a one-line JSON record: a minimal `\uXXXX`-aware
+    /// reader, because `engine` is deliberately serializer-free (ADR-0059) and carries no
+    /// `serde_json`. Surrogate pairs are recombined, which is the whole point — a
+    /// five-hex-digit escape for an astral codepoint decodes to a *different* string, so
+    /// round-tripping through this reader reds on exactly that bug.
+    fn json_message(record: &str) -> String {
+        const KEY: &str = "\"message\":\"";
+        let start = record.find(KEY).expect("a message field") + KEY.len();
+        let mut chars = record[start..].chars();
+        let mut out = String::new();
+        let mut high: Option<u32> = None;
+        while let Some(c) = chars.next() {
+            let cp = match c {
+                '"' => break,
+                '\\' => match chars.next().expect("an escape body") {
+                    'u' => {
+                        let hex: String = (0..4)
+                            .map(|_| chars.next().expect("4 hex digits"))
+                            .collect();
+                        u32::from_str_radix(&hex, 16).expect("hex escape")
+                    }
+                    'n' => 0x0a,
+                    'r' => 0x0d,
+                    't' => 0x09,
+                    'b' => 0x08,
+                    'f' => 0x0c,
+                    '"' => 0x22,
+                    '\\' => 0x5c,
+                    '/' => 0x2f,
+                    other => panic!("unexpected escape \\{other} in {record}"),
+                },
+                c => c as u32,
+            };
+            match (high.take(), cp) {
+                (None, 0xD800..=0xDBFF) => high = Some(cp),
+                (Some(lead), 0xDC00..=0xDFFF) => {
+                    let combined = 0x1_0000 + ((lead - 0xD800) << 10) + (cp - 0xDC00);
+                    out.push(char::from_u32(combined).expect("a valid surrogate pair"));
+                }
+                (None, cp) => out.push(char::from_u32(cp).expect("a scalar value")),
+                (Some(_), _) => panic!("an unpaired lead surrogate in {record}"),
+            }
+        }
+        assert!(high.is_none(), "an unpaired lead surrogate in {record}");
+        out
+    }
+
+    #[test]
+    fn json_record_escapes_bidi_format_and_del() {
+        // The JSON stream is a machine record, so the classes the render surfaces
+        // drop are *escaped* here instead — losslessly. No raw ESC, no raw C0, no raw DEL
+        // and no raw `Cf` codepoint may appear in the record bytes.
+        let sink = JsonSink::new("hostile_intake", Arc::new(FixedClock(fixed())));
+        let out = sink.record(LogStream::Stdout, HOSTILE_NARRATION.as_bytes());
+
+        assert!(
+            !out.trim_end_matches('\n')
+                .chars()
+                .any(|c| (c as u32) < 0x20 || c == '\x7f' || is_format_char(c)),
+            "a raw control or format char survived into the record: {out:?}",
+        );
+        for escape in [
+            "\\u202e", "\\u202c", "\\u200b", "\\ufeff", "\\u007f", "\\u001b",
+        ] {
+            assert!(out.contains(escape), "missing {escape} in {out}");
+        }
+        // Non-vacuity: the input really did carry them, and the readable text survives.
+        assert!(HOSTILE_NARRATION.contains('\u{202e}') && HOSTILE_NARRATION.contains('\u{7f}'));
+        assert!(out.contains("EVIL") && out.contains("日本語"));
+    }
+
+    #[test]
+    fn an_astral_format_char_escapes_as_a_surrogate_pair() {
+        // `Cf` reaches past the BMP (the tag block, the musical-notation controls),
+        // and JSON has no six-digit escape — a supplementary codepoint must be a surrogate
+        // pair. Asserted by **round-trip**, not by string compare: a bare five-hex-digit
+        // escape reads back as `U+E004` followed by a literal `1`, a different string.
+        let sink = JsonSink::new("svc", Arc::new(FixedClock(fixed())));
+        let msg = "tag \u{e0041} music \u{1d173} end";
+        let out = sink.record(LogStream::Stdout, format!("{msg}\n").as_bytes());
+
+        assert!(
+            out.contains("\\udb40\\udc41"),
+            "U+E0041 pair missing: {out}"
+        );
+        assert!(
+            out.contains("\\ud834\\udd73"),
+            "U+1D173 pair missing: {out}"
+        );
+        assert_eq!(
+            json_message(&out),
+            msg,
+            "the escaped record must decode back to the exact message",
+        );
+    }
+
+    #[test]
+    fn sanitizing_a_json_record_is_a_no_op() {
+        // The escape set is chosen so a JSON record survives the console sanitizer
+        // untouched — `push_json_string` escapes *every* class `sanitize_log_line` drops.
+        // That is what keeps the `--log-format json` console stream byte-identical to what
+        // it emitted before `StdioSink` began sanitizing, and what keeps the `daemon.log`
+        // tee's two branches identical on that format. It reds the moment someone widens
+        // the sanitizer without widening the escaper.
+        let sink = JsonSink::new("hostile_intake", Arc::new(FixedClock(fixed())));
+        for line in [
+            HOSTILE_NARRATION.as_bytes(),
+            b"say \"hi\"\tC:\\path\n",
+            b"error[E0308]\n  --> src/main.rs:4:5\n",
+            b"",
+            &[0xFF, b'\n'],
+        ] {
+            let record = sink.record(LogStream::Stdout, line);
+            assert_eq!(
+                sanitize_console_bytes(record.as_bytes()),
+                record.as_bytes().to_vec(),
+                "sanitizing the record for {line:?} changed it",
+            );
+        }
+    }
+
+    #[test]
+    fn stdio_sink_write_line_is_total_over_hostile_bytes() {
+        // Process stdout is not capturable from a unit test, so what is locked here is the
+        // **total, no-panic** contract over the shapes that now take the new code path,
+        // plus the pure transform's own output.
+        let sink = stdio_sink();
+        for line in [
+            HOSTILE_NARRATION.as_bytes(),
+            b"",
+            b"no terminator",
+            &[b'a', 0xFF, 0x00, b'\n'],
+        ] {
+            sink.write_line(LogStream::Stdout, line);
+            sink.write_line(LogStream::Stderr, line);
+        }
+        let out = sanitize_console_bytes(HOSTILE_NARRATION.as_bytes());
+        let text = String::from_utf8(out).expect("printable cells are UTF-8");
+        assert_eq!(
+            text, "[trello] claimed card \"RED ]0;pwned EVIL 日本語 \"\n",
+            "the console residue is printable and still readable",
         );
     }
 

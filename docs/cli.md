@@ -457,7 +457,7 @@ under follow), hidden when everything fits.
 | Option | Where | What it does |
 |---|---|---|
 | `@host[:port]` | `afkd top`, `afkd status` and the control verbs | Names the daemon to aim at, anywhere in the arguments — `afkd @orion top` and `afkd top @orion` are the same invocation. The port defaults to `8788`. Given to a command with no daemon to name — `validate`, `doctor`, `unpack-skills`, `trace`, or the bare run — it is unrecognised input. |
-| `--log-format console\|json` | the bare run only | Format for afkd's **own** records — the console stream and the daemon log. `console` is the default; `json` emits one object per line, for a journal. Child output is passed through unchanged either way, so a run log is unaffected. |
+| `--log-format console\|json` | the bare run only | Format for afkd's **own** records — the console stream and the daemon log. `console` is the default; `json` emits one object per line, for a journal. Neither format reformats child output, so a run log is unaffected — but what reaches the *terminal* is always rendered as printable cells, so an escape sequence in a log line cannot repaint your screen. |
 | `--managed` | the bare run only | Marks the daemon as running under a process manager, which lets it sweep its own control group at exit. The packaged systemd unit sets it; never type it by hand. |
 | `-h`, `--help` | anywhere | Prints the usage screen and exits `0`. |
 | `-V`, `--version` | anywhere | Prints the bare version string and exits `0`. |

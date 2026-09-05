@@ -24,7 +24,7 @@ pub struct ShellCommandRunner {
     prefix: LinePrefix,
     /// Where each prefixed output line goes (ADR-0027 log-capture seam). The default
     /// [`StdioSink`](afkd_engine::log::StdioSink) writes to the real
-    /// `stdout`/`stderr` byte-for-byte (headless `afkd run`); the interactive
+    /// `stdout`/`stderr`, as printable cells (headless `afkd run`); the interactive
     /// wiring installs a capturing sink so no line reaches the alternate-screen
     /// terminal. Shared (`Arc`) across this service's concurrent stdout/stderr drains.
     sink: Arc<dyn LogSink>,
@@ -41,8 +41,8 @@ pub struct ShellCommandRunner {
 impl ShellCommandRunner {
     /// A command runner sharing `process_groups` with the rest of the system, whose
     /// output is line-prefixed with `prefix` (the owning service's `[name]` label) and
-    /// written to the default [`StdioSink`](afkd_engine::log::StdioSink) — the
-    /// byte-for-byte console path. The interactive wiring swaps the destination via
+    /// written to the default [`StdioSink`](afkd_engine::log::StdioSink) — the console
+    /// path. The interactive wiring swaps the destination via
     /// [`with_sink`](ShellCommandRunner::with_sink).
     pub fn new(process_groups: Arc<ChildProcessGroups>, prefix: LinePrefix) -> Self {
         Self {
@@ -273,7 +273,7 @@ impl CommandRunner for ShellCommandRunner {
                     // streams its pipe through `pump_to_sink` (per-line, so output appears
                     // incrementally) into the runner's `LogSink` (ADR-0027): the default
                     // `StdioSink` writes each line to the real stdout/stderr with a single
-                    // `write_all` (byte-for-byte the old path); the interactive sink
+                    // `write_all`, rendered as printable cells; the interactive sink
                     // captures it off the terminal instead.
                     let stdout = child.stdout.take();
                     let stderr = child.stderr.take();

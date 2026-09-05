@@ -816,6 +816,13 @@ fn dir_for_trello(forge: &Loopback, lifecycle: &str, on_trigger: &str) -> tempfi
 /// and the run-end `[afkd-ran]` watermark `POST` ride the routes below (their
 /// return values are only logged).
 fn trello_forge_reread(reread_body: &str) -> Loopback {
+    trello_forge_titled("Fix", reread_body)
+}
+
+/// [`trello_forge_reread`] with the served card's `name` under the caller's control —
+/// as a **JSON string body**, escapes and all, so a test can serve a title no keyboard
+/// types directly. Everything else is identical.
+fn trello_forge_titled(name_json: &str, reread_body: &str) -> Loopback {
     Loopback::builder()
         .get(
             "/boards/BID/lists",
@@ -823,7 +830,9 @@ fn trello_forge_reread(reread_body: &str) -> Loopback {
         )
         .get(
             "/lists/L1/cards",
-            &format!(r#"[{{"id":"CARD","name":"Fix","desc":"do it","shortLink":"{SHORT_LINK}"}}]"#),
+            &format!(
+                r#"[{{"id":"CARD","name":"{name_json}","desc":"do it","shortLink":"{SHORT_LINK}"}}]"#
+            ),
         )
         .post(
             "/cards/CARD/actions/comments",
@@ -885,6 +894,90 @@ fn trello_poll_claims_an_eligible_card_and_runs_it() {
     assert!(
         forge.saw("POST", "/cards/CARD/actions/comments"),
         "the claim comment was posted"
+    );
+}
+
+/// A card title as a stranger on a public board can type it, served **JSON-escaped**
+/// (the wire form) so the client decodes it into real control characters before the
+/// trigger narrates it: an SGR colour pair, an OSC introducer with its `BEL`, an
+/// RLO/PDF bidi pair, CJK, and a zero-width space.
+const HOSTILE_CARD_TITLE: &str = concat!(
+    r#"\u001b[31mRED\u001b[0m \u001b]0;pwned\u0007 "#,
+    r#"\u202eEVIL\u202c \u65e5\u672c\u8a9e\u200b"#,
+);
+
+/// A forge trigger echoes a work item's title into afkd's narration (`[trello] claimed
+/// card "<title>"`), and that title is whatever a stranger typed into a public board. On
+/// the **default** console format it used to be written byte-for-byte: the audit measured
+/// `ESC=4  U+202E=2` on the daemon's own stdout, i.e. a write primitive on the operator's
+/// terminal — enough to clear the screen, repaint over afkd's output, or set the window
+/// title.
+///
+/// This drives the **real producer** (`trello::trigger`'s `claimed_line`) through the
+/// **real sink chain** (`RunFileTee` → `BroadcastLogSink` → `StampingSink` → `StdioSink`)
+/// in the **real binary**, and reads the process's actual stdout+stderr — the one place the
+/// wiring, rather than the transform, is observed. The unit-level halves are
+/// `engine::logtext`'s transform tests and `app::parity` criterion 16.
+///
+/// Shares the ~10 s-settle spawn shape of `trello_poll_claims_an_eligible_card_and_runs_it`.
+#[test]
+fn trello_narration_of_a_hostile_card_title_reaches_the_console_printable() {
+    let forge = trello_forge_titled(
+        HOSTILE_CARD_TITLE,
+        &format!(r#"[{{"id":"{OURS}","data":{{"text":"[afkd-claim] owner=afkd"}}}}]"#),
+    );
+    let dir = dir_for_trello(&forge, "", GUARDED_BODY);
+
+    let child = spawn_headless(dir.path(), &[]);
+    // Wait past the ~10 s settle for the win to fire, then drain on `SIGINT`.
+    let fired = wait_for(&dir.path().join(DONE), Duration::from_secs(15));
+    signal_child(&child, libc::SIGINT);
+    let out = wait_or_kill(child, Duration::from_secs(15));
+
+    assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
+    assert!(
+        fired,
+        "the won claim never fired; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // The default `--log-format` is the console one, and both streams are the terminal.
+    let mut console = out.stdout.clone();
+    console.extend_from_slice(&out.stderr);
+    let console = String::from_utf8_lossy(&console);
+
+    // Non-vacuity first: the narration really happened, over the hostile title, and the
+    // readable run of it survived — this asserts *sanitizing*, not suppression.
+    let claimed: Vec<&str> = console
+        .lines()
+        .filter(|l| l.contains("claimed card"))
+        .collect();
+    assert!(
+        claimed
+            .iter()
+            .any(|l| l.contains("RED") && l.contains("EVIL") && l.contains("日本語")),
+        "the claim narration must carry the title's readable text; console=\n{console}",
+    );
+
+    // The audit's measurement, inverted into a gate: not one escape byte and not one
+    // invisible format character reaches the operator's terminal.
+    assert_eq!(
+        console.matches('\u{1b}').count(),
+        0,
+        "an ESC byte reached the console; console=\n{console:?}",
+    );
+    for c in ['\u{202e}', '\u{202c}', '\u{200b}'] {
+        assert_eq!(
+            console.matches(c).count(),
+            0,
+            "U+{:04X} reached the console; console=\n{console:?}",
+            c as u32,
+        );
+    }
+    // The OSC payload survives only as inert printable text (its `BEL` is a C0 and goes).
+    assert!(
+        claimed.iter().any(|l| l.contains("]0;pwned")),
+        "the OSC payload is left as printable residue, not an escape; console=\n{console}",
     );
 }
 

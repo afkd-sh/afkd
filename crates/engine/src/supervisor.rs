@@ -177,7 +177,7 @@ pub struct ReportingRunner {
     /// [`log`](RunContext::log) field beside the report handle. So a per-fire diagnostic
     /// the interpreter emits through `ctx.log` (e.g. the skill-prepare warnings) routes
     /// into the service's scrollback under a capturing sink, never the alternate screen.
-    /// The default console sink keeps those diagnostics on stderr byte-for-byte.
+    /// The default console sink keeps those diagnostics on stderr, as printable cells.
     sink: Arc<dyn LogSink>,
     /// The write-side control handle (ADR-0052 §5): the supervisor's **own** sender, so a
     /// lifecycle step reaches `dispatch_control` under headless `run` and `run -i` alike.
@@ -1798,7 +1798,7 @@ fn run_service_lifecycle(
             // through the sink (ADR-0027) so the default StdioSink prints it to stderr
             // exactly as the old `eprintln!` did, while an interactive sink captures it
             // off the alternate screen. The `[name]` prefix + newline match the
-            // pre-seam `eprintln!` output byte-for-byte.
+            // pre-seam `eprintln!` output; the console sink renders it printable.
             fault_line(
                 sink,
                 name,
@@ -1846,9 +1846,8 @@ fn run_service_lifecycle(
     // and its fault is best-effort — logged, changing nothing, because nothing
     // runs after it (§5).
     if let Signal::Fault(reason) = runner.run_body(&lifecycle_base, cleanup) {
-        // Best-effort, routed through the sink (ADR-0027): byte-for-byte the old
-        // `eprintln!` under the default StdioSink, captured off-terminal under an
-        // interactive sink.
+        // Best-effort, routed through the sink (ADR-0027): the old `eprintln!` line
+        // under the default StdioSink, captured off-terminal under an interactive sink.
         fault_line(
             sink,
             name,
@@ -1879,8 +1878,10 @@ fn run_service_lifecycle(
 /// Emit one supervisor fault diagnostic for `name` through `sink` (ADR-0027),
 /// assembling the **exact** bytes the pre-seam `eprintln!("[{name}] {msg}")` wrote —
 /// `[name] msg\n` on the [`Stderr`](LogStream::Stderr) stream. The default
-/// [`StdioSink`](crate::log::StdioSink) writes that to the console verbatim (headless
-/// output unchanged); an interactive sink captures it into the service's scrollback.
+/// [`StdioSink`](crate::log::StdioSink) writes that to the console as printable cells, so a
+/// fault `reason` carrying a control byte or an escape renders differently from the pre-seam
+/// `eprintln!` (its embedded newlines survive — the console sanitizer keeps line framing);
+/// an interactive sink captures it into the service's scrollback.
 fn fault_line(sink: &dyn LogSink, name: &str, msg: &str) {
     sink.write_line(LogStream::Stderr, format!("[{name}] {msg}\n").as_bytes());
 }

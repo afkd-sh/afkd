@@ -836,7 +836,7 @@ pub(crate) type SinkFor<'a> = &'a dyn Fn(&str) -> Arc<dyn afkd_engine::log::LogS
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum LogFormat {
     /// The human-readable console stream `yymmdd hh:mm:ss.sss [service] [TAG] msg`
-    /// (the default) — the byte-for-byte console the `StdioSink` always produced.
+    /// (the default) — the console the `StdioSink` produces, rendered as printable cells.
     #[default]
     Console,
     /// One JSON object per line on stdout — `{"ts","service","stream","message"}` —
@@ -1526,7 +1526,7 @@ fn build_service(
         }
         // Headless / hermetic: JSON emits one object per line (its own `ts` field, so no
         // outer `StampingSink`); Console keeps the `yymmdd hh:mm:ss.sss`-stamped
-        // `StdioSink`, byte-for-byte as before. The base sink is then wrapped once with
+        // `StdioSink` (which renders the line printable). The base sink is then wrapped with
         // the log-broadcast tap (ADR-0063): when the headless daemon has installed its
         // registry, the same per-service line fans out to attached `afkd top` clients;
         // otherwise (a `Some(make)` build never reaches here, and `validate`/`doctor`
