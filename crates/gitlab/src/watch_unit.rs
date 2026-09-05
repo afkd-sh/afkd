@@ -17,9 +17,10 @@ use crate::client::{GitlabClient, ItemKind, Project};
 /// over a fetch that re-reads this item's notes.
 ///
 /// `noun` is how a delivered message names the item ("this issue" / "this merge
-/// request"); `seen` is seeded with the note ids the claim already read, and `history`
-/// is the item's record of what has already been delivered, restored into a retry
-/// attempt's freshly written brief.
+/// request"); `seen` is seeded with the note ids the claim already read, and `memory`
+/// is what the claim remembers — the record of what has already been delivered,
+/// restored into a retry or follow-up round's freshly written brief, and the cursor
+/// every attempt of the claim shares.
 pub(crate) fn watcher(
     client: Arc<dyn GitlabClient>,
     project: Project,

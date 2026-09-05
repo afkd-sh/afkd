@@ -13,11 +13,12 @@
 //! first turn boundary where nothing is.**
 //!
 //! The race that rule leaves is deliberate. A message arriving in the window between
-//! the final drain and the close is not delivered to this run — it stays queued at
-//! its producer and reaches the agent on the unit's next fire, exactly as every
-//! message did before this seam existed. Closing that window would mean holding a
-//! finished agent open against the chance someone is still typing, which costs a live
-//! session (and its tokens) for an event that may never come.
+//! the final drain and the close is not delivered to this agent: it stays in the
+//! fire's inbox, un-drained. Closing that window would mean holding a finished agent
+//! open against the chance someone is still typing, which costs a live session (and
+//! its tokens) for an event that may never come. Nothing is lost by it — the unit's
+//! run-end sweep counts an un-drained message as **unheard**
+//! (`afkd_forge::watch::Unheard`) and the fire runs another round to answer it.
 
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -153,8 +154,8 @@ pub(crate) fn pump(mut stdin: impl Write, beat: &TurnBeat, inbox: &Inbox, prompt
         // Close only at a boundary we had nothing to add to. Having just spoken is
         // what disqualifies this one: the agent owes an answer, and closing the pipe
         // here would cut it off mid-reply — so we wait for the boundary *after* the
-        // reply instead. Anything that arrives once we do close belongs to the unit's
-        // next fire.
+        // reply instead. Anything that arrives once we do close stays in the inbox,
+        // where the unit's run-end sweep counts it as unheard and earns another round.
         if seen > 0 && !spoke {
             return delivered;
         }

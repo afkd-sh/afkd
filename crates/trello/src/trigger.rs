@@ -55,7 +55,7 @@ use afkd_engine::sync::StopToken;
 use afkd_forge::claim::{
     claim_text, is_claim, won_claim, ClaimMarker, CLAIM_LIFETIME, CLAIM_SETTLE,
 };
-use afkd_forge::watch::WatchSpec;
+use afkd_forge::watch::{ClaimMemory, WatchSpec};
 use afkd_forge::{
     lock, ClaimFault, Diagnostics, ForgeUnits, SpineSettings, UnitOutcome, UnitTrigger,
 };
@@ -834,7 +834,7 @@ impl ForgeUnits for TrelloCardUnits {
         &self,
         unit: &Unit,
         scratch: &Path,
-        history: Arc<Mutex<Vec<String>>>,
+        memory: ClaimMemory,
     ) -> Option<Box<dyn afkd_forge::watch::UnitWatcher>> {
         Some(Box::new(crate::watch_card::watcher(
             Arc::clone(&self.board),
@@ -843,7 +843,7 @@ impl ForgeUnits for TrelloCardUnits {
             WatchSpec {
                 me: unit.self_author.clone(),
                 scratch,
-                history,
+                memory,
                 noun: "this card",
             },
         )))
@@ -4310,6 +4310,164 @@ mod tests {
         );
     }
 
+    // --- The run-end sweep: a comment landing after the last tick (`afkd_forge::watch`) ---
+
+    /// An hour, as a `follow_comments` spec: the watch's polling thread provably cannot
+    /// tick inside a test, so anything the run-end sweep turns up is the sweep's.
+    fn hourly() -> Option<DurationSpec> {
+        Some(DurationSpec::Fixed(Duration::from_secs(3600)))
+    }
+
+    /// The comment a human writes into the tail window — after the last tick, before the
+    /// run ends — in the shape that actually breaks a renderer: multi-line, a fenced
+    /// block, wide CJK, an emoji and trailing whitespace.
+    const LATE_ON_CARD: &str = "别急着移走 🚨\n\nThe backoff has to come from the header:\n\n\
+                                ```toml\n[retry]\nmax_backoff = \"30s\"\n```\n\nplease.   ";
+
+    /// The claimed card whose claim **read the thread** — the real shape, since the
+    /// claim path always re-reads the comments to judge the race. That snapshot is what
+    /// seeds the watch's cursor, so a sweep reports rather than establishing a baseline.
+    fn claimed_unit_having_read(id: &str, board: &MockBoard) -> Unit {
+        Unit {
+            comments: board.comments_on(id),
+            ..claimed_unit(id)
+        }
+    }
+
+    /// A [`StepsRunner`] whose **first** run is spoken to: a human comments on the card
+    /// while the agent is working, past the last tick the hour-long watch will get.
+    /// Later runs are quiet, so the fire settles after one follow-up round.
+    ///
+    /// It also records how many board mutations existed when each run started, which is
+    /// what makes "nothing terminal happened before the last round" a direct reading.
+    struct SpokenToRunner {
+        board: Arc<MockBoard>,
+        card: String,
+        runs: Mutex<Vec<(PathBuf, usize)>>,
+    }
+    impl SpokenToRunner {
+        fn new(board: &Arc<MockBoard>, card: &str) -> Self {
+            Self {
+                board: Arc::clone(board),
+                card: card.into(),
+                runs: Mutex::new(Vec::new()),
+            }
+        }
+        /// Each run's scratch dir beside the board-mutation count it opened with.
+        fn runs(&self) -> Vec<(PathBuf, usize)> {
+            lock(&self.runs).clone()
+        }
+    }
+    impl StepsRunner for SpokenToRunner {
+        fn run_once(&self, base: &RunContext) -> Signal {
+            let mut runs = lock(&self.runs);
+            runs.push((base.scratch_dir.clone(), self.board.actions().len()));
+            if runs.len() == 1 {
+                self.board
+                    .seed_comment_by(&self.card, "late", LATE_ON_CARD, "human", 500);
+            }
+            Signal::Proceed
+        }
+        fn run_body(&self, base: &RunContext, _body: &[afkd_config::Step]) -> Signal {
+            self.run_once(base)
+        }
+    }
+
+    #[test]
+    fn a_comment_landing_after_the_last_poll_is_worked_before_the_card_moves() {
+        // The dev path: `on_done move_to` takes the card out of `pick_from`, so a
+        // comment written as the run finishes is addressed to a fire that would never
+        // happen. The run-end sweep finds it, the card is worked a second time with the
+        // comment in that round's brief, and only then is it moved and commented on.
+        let h = Harness::new(
+            BoardConfig {
+                follow_comments: hourly(),
+                ..cfg(
+                    1,
+                    vec![],
+                    vec![move_to("Review"), comment_action("all done")],
+                    vec![],
+                )
+            },
+            "me",
+        );
+        seed_source_card(&h.board, "card1");
+        h.board
+            .seed_comment("card1", "myclaim", &claim_text("me"), 1);
+        let unit = claimed_unit_having_read("card1", &h.board);
+        let runner = SpokenToRunner::new(&h.board, "card1");
+
+        h.trigger.run_unit(&runner, &StopToken::new(), &unit, &());
+
+        let runs = runner.runs();
+        assert_eq!(runs.len(), 2, "the swept comment earned a second round");
+        assert_eq!(
+            runs.iter().map(|(_, actions)| *actions).collect::<Vec<_>>(),
+            vec![0, 0],
+            "nothing terminal had touched the board when either round started"
+        );
+        // The comment nobody heard is in round 2's brief, before its agent reads it.
+        let brief = std::fs::read_to_string(runs[1].0.join(TASK_FILE)).unwrap();
+        assert!(
+            brief.contains("after the previous round finished") && brief.contains("max_backoff"),
+            "round 2's brief carries the swept comment:\n{brief}"
+        );
+        // The terminal moment still happens exactly once, after the last round.
+        let actions = h.board.actions();
+        assert_eq!(
+            actions
+                .iter()
+                .filter(|a| matches!(a, Action::Move { .. }))
+                .count(),
+            1,
+            "one move for the fire, not one per round: {actions:?}"
+        );
+        let comments = h.board.comments_on("card1");
+        assert_eq!(
+            comments.iter().filter(|c| c.text == "all done").count(),
+            1,
+            "one `on_done` comment, not one per round: {comments:?}"
+        );
+    }
+
+    #[test]
+    fn the_grooming_backstop_is_posted_once_after_the_last_round() {
+        // The grooming path: afkd's own closing word becomes the tail boundary, so a
+        // human comment landing seconds before it is sealed under it forever. The sweep
+        // answers it in the same fire, and the backstop — the thing that would seal it —
+        // is posted once, after the last round.
+        let h = Harness::new(
+            BoardConfig {
+                follow_comments: hourly(),
+                ..discuss_cfg(DiscussWith::Anyone)
+            },
+            "me",
+        );
+        seed_source_card(&h.board, "card1");
+        h.board
+            .seed_comment("card1", "myclaim", &claim_text("me"), 1);
+        let unit = claimed_unit_having_read("card1", &h.board);
+        let runner = SpokenToRunner::new(&h.board, "card1");
+
+        h.trigger.run_unit(&runner, &StopToken::new(), &unit, &());
+
+        assert_eq!(runner.runs().len(), 2, "the card was groomed twice");
+        let comments = h.board.comments_on("card1");
+        let replies: Vec<&Comment> = comments
+            .iter()
+            .filter(|c| c.author == SELF_ID && !is_control_marker(&c.text))
+            .collect();
+        assert_eq!(
+            replies.len(),
+            1,
+            "one backstop for the fire, not one per round: {comments:?}"
+        );
+        assert!(
+            !comments.iter().any(|c| is_ran(&c.text)),
+            "no watermark is posted on the discuss path: {comments:?}"
+        );
+    }
+
     #[test]
     fn backstop_text_states_outcome() {
         // A clean-but-silent turn says there was nothing to add; an exhausted run
@@ -5180,12 +5338,12 @@ mod tests {
             created_at: Some(UNIX_EPOCH),
             comments: None,
         };
-        let (_, facts) = h.trigger.run_one_attempt(
+        let (_, facts, _) = h.trigger.run_one_attempt(
             &runner,
             &StopToken::new(),
             &unit_of(card, vec![], SELF_ID),
             1,
-            &Arc::default(),
+            &ClaimMemory::default(),
         );
         assert_eq!(facts.outcome, Signal::Proceed);
 
@@ -5249,13 +5407,28 @@ mod tests {
         };
         let unit = unit_of(card, vec![], SELF_ID);
         let other = unit_of(other, vec![], SELF_ID);
-        h.trigger
-            .run_one_attempt(&runner, &StopToken::new(), &unit, 1, &Arc::default());
-        h.trigger
-            .run_one_attempt(&runner, &StopToken::new(), &unit, 2, &Arc::default());
+        h.trigger.run_one_attempt(
+            &runner,
+            &StopToken::new(),
+            &unit,
+            1,
+            &ClaimMemory::default(),
+        );
+        h.trigger.run_one_attempt(
+            &runner,
+            &StopToken::new(),
+            &unit,
+            2,
+            &ClaimMemory::default(),
+        );
         let runner2 = ScriptRunner::new([Signal::Proceed]);
-        h.trigger
-            .run_one_attempt(&runner2, &StopToken::new(), &other, 1, &Arc::default());
+        h.trigger.run_one_attempt(
+            &runner2,
+            &StopToken::new(),
+            &other,
+            1,
+            &ClaimMemory::default(),
+        );
 
         let seen = runner.seen();
         // Stable across the two same-card fires.
@@ -5362,7 +5535,7 @@ mod tests {
             &StopToken::new(),
             &unit_of(card, comments, SELF_ID),
             1,
-            &Arc::default(),
+            &ClaimMemory::default(),
         );
 
         let base = &runner.seen()[0];
@@ -5418,7 +5591,7 @@ mod tests {
             .expect("claimed");
         let runner = ScriptRunner::new([Signal::Proceed]);
         h.trigger
-            .run_one_attempt(&runner, &stop, &unit, 1, &Arc::default());
+            .run_one_attempt(&runner, &stop, &unit, 1, &ClaimMemory::default());
 
         // The whole chain, end to end: `poll` resolves the self id off the claim it
         // posted, `Unit.self_author` carries it, and the brief keys on it — Alice and

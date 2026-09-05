@@ -25,12 +25,12 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use afkd_engine::clock::Clock;
 use afkd_engine::step::RunFacts;
 use afkd_engine::sync::StopToken;
-use afkd_forge::watch::WatchSpec;
+use afkd_forge::watch::{ClaimMemory, WatchSpec};
 use afkd_forge::{
     feedback, ClaimFault, Diagnostics, ForgeUnits, SpineSettings, UnitOutcome, UnitTrigger,
 };
@@ -242,7 +242,7 @@ impl ForgeUnits for GithubPrUnits {
         &self,
         unit: &Unit,
         scratch: &Path,
-        history: Arc<Mutex<Vec<String>>>,
+        memory: ClaimMemory,
     ) -> Option<Box<dyn afkd_forge::watch::UnitWatcher>> {
         Some(Box::new(crate::watch_unit::watcher(
             Arc::clone(&self.client),
@@ -252,7 +252,7 @@ impl ForgeUnits for GithubPrUnits {
             WatchSpec {
                 me: unit.claimed_as.clone(),
                 scratch,
-                history,
+                memory,
                 noun: "this pull request",
             },
         )))
@@ -439,8 +439,13 @@ mod tests {
             claimed_as: "me".into(),
             before_comments: Vec::new(),
         };
-        h.trigger
-            .run_one_attempt(&runner, &StopToken::new(), &unit, 1, &Arc::default());
+        h.trigger.run_one_attempt(
+            &runner,
+            &StopToken::new(),
+            &unit,
+            1,
+            &ClaimMemory::default(),
+        );
 
         let brief = std::fs::read_to_string(runner.seen()[0].scratch_dir.join(TASK_FILE)).unwrap();
         assert_eq!(brief, feedback::pr_brief(7, &unit.feedback));
@@ -519,8 +524,13 @@ mod tests {
             claimed_as: "me".into(),
             before_comments: Vec::new(),
         };
-        h.trigger
-            .run_one_attempt(&runner, &StopToken::new(), &unit, 1, &Arc::default());
+        h.trigger.run_one_attempt(
+            &runner,
+            &StopToken::new(),
+            &unit,
+            1,
+            &ClaimMemory::default(),
+        );
 
         let base = &runner.seen()[0];
         assert_eq!(
@@ -776,8 +786,13 @@ mod tests {
                 .poll(&me(), &settling(), &StopToken::new())
                 .expect("no fatal claim verdict")?;
             let runner = ScriptRunner::new([Signal::Proceed]);
-            h.trigger
-                .run_one_attempt(&runner, &StopToken::new(), &unit, 1, &Arc::default());
+            h.trigger.run_one_attempt(
+                &runner,
+                &StopToken::new(),
+                &unit,
+                1,
+                &ClaimMemory::default(),
+            );
             Some(
                 std::fs::read_to_string(runner.seen()[0].scratch_dir.join(TASK_FILE))
                     .expect("the brief was written"),

@@ -25,12 +25,12 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use afkd_engine::clock::Clock;
 use afkd_engine::step::RunFacts;
 use afkd_engine::sync::StopToken;
-use afkd_forge::watch::WatchSpec;
+use afkd_forge::watch::{ClaimMemory, WatchSpec};
 use afkd_forge::{ClaimFault, Diagnostics, ForgeUnits, SpineSettings, UnitOutcome, UnitTrigger};
 
 use crate::client::{GithubClient, GithubError, Issue, Repo};
@@ -242,7 +242,7 @@ impl ForgeUnits for GithubIssueUnits {
         &self,
         unit: &Unit,
         scratch: &Path,
-        history: Arc<Mutex<Vec<String>>>,
+        memory: ClaimMemory,
     ) -> Option<Box<dyn afkd_forge::watch::UnitWatcher>> {
         Some(Box::new(crate::watch_unit::watcher(
             Arc::clone(&self.client),
@@ -252,7 +252,7 @@ impl ForgeUnits for GithubIssueUnits {
             WatchSpec {
                 me: unit.claimed_as.clone(),
                 scratch,
-                history,
+                memory,
                 noun: "this issue",
             },
         )))
@@ -779,9 +779,13 @@ mod tests {
     fn run_env_carries_number_creds_and_writes_the_scratch_number() {
         let h = Harness::new(cfg("acme/widgets", 1, vec![], vec![], vec![]), "me");
         let runner = ScriptRunner::new([Signal::Proceed]);
-        let (outcome, facts) =
-            h.trigger
-                .run_one_attempt(&runner, &StopToken::new(), &unit(4), 1, &Arc::default());
+        let (outcome, facts, _) = h.trigger.run_one_attempt(
+            &runner,
+            &StopToken::new(),
+            &unit(4),
+            1,
+            &ClaimMemory::default(),
+        );
         assert_eq!(outcome, UnitOutcome::Clean);
         assert_eq!(facts.outcome, Signal::Proceed);
 
@@ -825,13 +829,28 @@ mod tests {
         // same thread.
         let h = Harness::new(cfg("acme/widgets", 1, vec![], vec![], vec![]), "me");
         let runner = ScriptRunner::new([Signal::Proceed, Signal::Proceed]);
-        h.trigger
-            .run_one_attempt(&runner, &StopToken::new(), &unit(4), 1, &Arc::default());
-        h.trigger
-            .run_one_attempt(&runner, &StopToken::new(), &unit(4), 2, &Arc::default());
+        h.trigger.run_one_attempt(
+            &runner,
+            &StopToken::new(),
+            &unit(4),
+            1,
+            &ClaimMemory::default(),
+        );
+        h.trigger.run_one_attempt(
+            &runner,
+            &StopToken::new(),
+            &unit(4),
+            2,
+            &ClaimMemory::default(),
+        );
         let other = ScriptRunner::new([Signal::Proceed]);
-        h.trigger
-            .run_one_attempt(&other, &StopToken::new(), &unit(9), 1, &Arc::default());
+        h.trigger.run_one_attempt(
+            &other,
+            &StopToken::new(),
+            &unit(9),
+            1,
+            &ClaimMemory::default(),
+        );
 
         let seen = runner.seen();
         assert_eq!(seen[0].thread.as_deref(), Some("acme/widgets#4"));
@@ -1003,8 +1022,13 @@ mod tests {
             claimed_as: "me".into(),
             before_comments: Vec::new(),
         };
-        h.trigger
-            .run_one_attempt(&runner, &StopToken::new(), &bare, 1, &Arc::default());
+        h.trigger.run_one_attempt(
+            &runner,
+            &StopToken::new(),
+            &bare,
+            1,
+            &ClaimMemory::default(),
+        );
         let base = &runner.seen()[0];
         assert_eq!(
             std::fs::read_to_string(base.scratch_dir.join(TASK_FILE)).unwrap(),

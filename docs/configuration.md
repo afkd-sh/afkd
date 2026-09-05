@@ -1132,12 +1132,19 @@ top of it.
 The agent picks a delivered message up at its next tool boundary, so a long-running
 run reacts within a tick or two rather than at the end. Comments are delivered once
 each, oldest-first, attributed exactly as a brief's `## New comments` section is;
-afkd's own comments and `[afkd-claim]` markers are never delivered back. A comment
-that lands in the moment the run is finishing is not lost — it simply misses this run
-and is read at the issue's next fire, as it was before the key existed.
+afkd's own comments and `[afkd-claim]` markers are never delivered back.
 
-Cost: one extra comment read per interval **per running unit**, and nothing at all
-while no run is in flight.
+A comment that lands after the last tick — or after the agent's input closed — is
+picked up by the **run-end sweep**: when the agents have stopped, and before the
+`on_done`/`on_fail` moment touches anything, afkd reads the unit once more whatever
+the interval was. Anything it finds, plus anything still undelivered in the run's
+inbox, earns the unit another round of the same fire with that text already in the
+brief. Only what lands after the sweep waits for the unit's next fire — and on a unit
+whose lifecycle closes or moves it there is no next fire, which is why the sweep
+exists. The rounds are capped, and hitting the cap says so in the service's log.
+
+Cost: one extra comment read per interval **per running unit**, plus one at the end of
+each run, and nothing at all while no run is in flight.
 
 **Every unit trigger takes it**, reading whatever its forge calls a comment: `gitea`
 and `github` issue comments, `gitlab` notes, `trello` card comments, and the three

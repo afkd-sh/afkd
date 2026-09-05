@@ -16,8 +16,9 @@ use crate::client::{GithubClient, Repo};
 ///
 /// `noun` is how a delivered message names the unit ("this issue" / "this pull
 /// request"); `seen` is seeded with the comment ids the claim already read, and
-/// `history` is the unit's record of what has already been delivered, restored into a
-/// retry attempt's freshly written brief.
+/// `memory` is what the claim remembers — the record of what has already been
+/// delivered, restored into a retry or follow-up round's freshly written brief, and
+/// the cursor every attempt of the claim shares.
 pub(crate) fn watcher(
     client: Arc<dyn GithubClient>,
     repo: Repo,

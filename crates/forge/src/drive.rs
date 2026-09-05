@@ -35,7 +35,15 @@ use afkd_engine::step::{RunFacts, StepsRunner};
 use afkd_engine::sync::StopToken;
 use afkd_engine::trigger::{drive_poll_loop, DriveOutcome, PollBeat, Trigger};
 
+use crate::watch::{ClaimMemory, Unheard};
 use crate::{panic_message, unit_run_name, RunFileLog};
+
+/// How many **follow-up rounds** one fire may run beyond its first: a round is earned
+/// only by text the run-end sweep found unheard (`crate::watch`), so each one needs a
+/// *new* comment landing in the tail window of the round before it. The cap therefore
+/// only bites on a unit being actively chatted at, which is why it is a spine constant
+/// and not a config key.
+const FOLLOW_UP_ROUNDS: u32 = 3;
 
 /// Where a trigger's own diagnostics go: the per-service scrollback sink plus a
 /// non-fire `service_error` signal (never a raw terminal write). One copy of the
@@ -310,11 +318,16 @@ pub trait ForgeUnits: Send + Sync {
     /// message that happened to land while the *reviewer* was running would be consumed
     /// by the reviewer and be invisible to every agent after it — which reads, to the
     /// next agent, as a reviewer asking for something the task never mentioned.
+    ///
+    /// `memory` is what the **claim** remembers — the delivery history and the watch's
+    /// cursor. Per claim, not per attempt: a comment one attempt accounted for is never
+    /// re-reported by the next, which is what keeps a follow-up round from being earned
+    /// by a comment the round before it already answered.
     fn watch_unit(
         &self,
         _unit: &Self::Unit,
         _scratch: &Path,
-        _history: Arc<Mutex<Vec<String>>>,
+        _memory: crate::watch::ClaimMemory,
     ) -> Option<Box<dyn crate::watch::UnitWatcher>> {
         None
     }
@@ -677,50 +690,93 @@ impl<U: ForgeUnits> UnitTrigger<U> {
         matches!(outcome, UnitOutcome::Clean | UnitOutcome::NeedsInput)
     }
 
-    /// Run up to `max_attempts` attempts, stopping at the first terminal outcome that
-    /// is not a retryable fault. A park is terminal like a clean run — it never burns
-    /// the remaining attempts. Returns the deciding attempt's outcome beside its
-    /// [`RunFacts`]: the clean/parked attempt's, or the final failed attempt's on
-    /// exhaustion.
+    /// Run the unit's **rounds**: up to `max_attempts` attempts each, stopping at the
+    /// first terminal outcome that is not a retryable fault. A park is terminal like a
+    /// clean run — it never burns the remaining attempts. Returns the deciding
+    /// attempt's outcome beside its [`RunFacts`]: the clean/parked attempt's, or the
+    /// final failed attempt's on exhaustion.
+    ///
+    /// **A round, not just an attempt.** Each attempt ends with a run-end sweep of the
+    /// watched unit (`crate::watch`), and whatever that sweep — or the run's own
+    /// undrained inbox — turns up was heard by nobody. Text nobody heard means the run
+    /// is not finished after all, so the unit earns another round against the *same*
+    /// claim, with that text already restored into the fresh brief, **before** the
+    /// caller's terminal lifecycle touches anything. On a unit whose lifecycle closes
+    /// it there is no later fire to answer in.
+    ///
+    /// Three boundaries earn no round: a **failed** unit (its attempt budget is spent,
+    /// and its `on_fail` puts it where a human is looking anyway), a **stopped** run
+    /// (shutdown is not the time for another agent), and a fire that has already used
+    /// its [`FOLLOW_UP_ROUNDS`] — which is diagnosed, naming the unit, rather than
+    /// passing in silence.
     pub fn run_attempts(
         &self,
         runner: &(dyn StepsRunner + Sync),
         stop: &StopToken,
         unit: &U::Unit,
     ) -> (UnitOutcome, RunFacts) {
-        let mut last = RunFacts::none();
-        // Every message the mid-run watch delivers on this unit, across all attempts
-        // (`crate::watch`). It is minted here — one claim, one history — because an
-        // attempt mints a *fresh* scratch and rewrites its brief from claim-time data,
-        // so without a carrier attempt 2 would start out having un-learned every
-        // correction attempt 1 was given. Empty and untouched when nothing watches.
-        let history: Arc<Mutex<Vec<String>>> = Arc::default();
-        for n in 1..=self.max_attempts {
-            let (outcome, facts) = self.run_one_attempt(runner, stop, unit, n, &history);
-            match outcome {
-                UnitOutcome::Clean | UnitOutcome::NeedsInput => return (outcome, facts),
-                UnitOutcome::Failed => {
-                    // The vendor's per-attempt mark, before the next attempt runs.
-                    self.units
-                        .attempt_failed(unit, n, self.max_attempts, &facts, &self.diag);
-                    last = facts;
+        // What this claim remembers across every attempt of every round: the messages
+        // the watch has delivered, and its cursor (`crate::watch::ClaimMemory`). It is
+        // minted here — one claim, one memory — because an attempt mints a *fresh*
+        // scratch and rewrites its brief from claim-time data, so without a carrier
+        // attempt 2 would start out having un-learned every correction attempt 1 was
+        // given, and would then be told each of them a second time. Empty and untouched
+        // when nothing watches.
+        let memory = ClaimMemory::default();
+        // Monotonic across the whole fire, rounds included: every attempt keeps its own
+        // §5 run name and scratch dir (ADR-0050 §5). The *within-round* index below is
+        // what the vendor's per-attempt mark renders ("attempt n of max"), which a
+        // monotonic counter would push past `max`.
+        let mut n = 0;
+        let mut rounds = 0;
+        loop {
+            let mut outcome = UnitOutcome::Failed;
+            let mut facts = RunFacts::none();
+            let mut unheard = Unheard::none();
+            for attempt in 1..=self.max_attempts {
+                n += 1;
+                (outcome, facts, unheard) = self.run_one_attempt(runner, stop, unit, n, &memory);
+                if outcome != UnitOutcome::Failed {
+                    break;
                 }
+                // The vendor's per-attempt mark, before the next attempt runs.
+                self.units
+                    .attempt_failed(unit, attempt, self.max_attempts, &facts, &self.diag);
             }
+            if outcome == UnitOutcome::Failed || !unheard.any() || stop.is_stopped() {
+                return (outcome, facts);
+            }
+            let key = self.units.unit_key(unit);
+            if rounds == FOLLOW_UP_ROUNDS {
+                self.diag.diagnose(&format!(
+                    "afkd: {key} was spoken to after the last agent stopped and the \
+                     follow-up round cap was reached; the last message went unanswered \
+                     in this fire"
+                ));
+                return (outcome, facts);
+            }
+            rounds += 1;
+            self.diag.narrate(&format!(
+                "afkd: {key} was spoken to after the last agent stopped; running another round"
+            ));
         }
-        (UnitOutcome::Failed, last)
     }
 
     /// Mint a fresh per-unit-attempt scratch directory from the vendor's layout, run
-    /// the service workflow once against it, then let the vendor classify what came
-    /// back.
+    /// the service workflow once against it, sweep the watch one last time, then let
+    /// the vendor classify what came back.
+    ///
+    /// The third value is what that sweep found [`Unheard`] — nothing when the unit is
+    /// unwatched, and nothing on the panic path, where the guard's `Drop` is the only
+    /// teardown that runs.
     pub fn run_one_attempt(
         &self,
         runner: &(dyn StepsRunner + Sync),
         stop: &StopToken,
         unit: &U::Unit,
         n: u32,
-        history: &Arc<Mutex<Vec<String>>>,
-    ) -> (UnitOutcome, RunFacts) {
+        memory: &ClaimMemory,
+    ) -> (UnitOutcome, RunFacts, Unheard) {
         // Mint the §5 run name (`…-<kind>-<id>-<attempt>`) once, shared by the dir and
         // the run token; `unit_key` stays the claim identity, untouched (§6a).
         let name = unit_run_name(
@@ -758,14 +814,14 @@ impl<U: ForgeUnits> UnitTrigger<U> {
         // monologue it has always been.
         let watch = self.watch_interval.as_ref().and_then(|interval| {
             self.units
-                .watch_unit(unit, &scratch, Arc::clone(history))
+                .watch_unit(unit, &scratch, memory.clone())
                 .map(|watcher| crate::watch::run_watch(watcher, *interval, stop, &self.diag))
         });
         // A guard, not a call after the run: `run_unit` catches an unwind *above* this
         // frame, so a panicking run would otherwise skip the teardown and leave the
         // poller thread talking to the forge — and a stale poke handle published — for
         // the life of the daemon. Same discipline as `RunFileLog` and `CheckWindow`.
-        let _watch = match watch {
+        let mut watch_guard = match watch {
             Some(watch) => {
                 ctx = ctx.with_inbox(watch.inbox());
                 // Publish the poke handle for the extent of the run, so a doorbell
@@ -779,11 +835,21 @@ impl<U: ForgeUnits> UnitTrigger<U> {
             None => None,
         };
         let facts = runner.run_once_facts(&ctx);
+        // The agents have stopped, so this is the last moment anything said on the unit
+        // can still be answered in this fire: take the watch out of the guard — which
+        // unpublishes the poke handle, so no doorbell rings a watch whose thread is
+        // about to end — and read the unit once more whatever the interval was. Nothing
+        // this finds was heard by anybody.
+        let unheard = watch_guard
+            .as_mut()
+            .and_then(LiveWatch::take)
+            .map(|watch| watch.end_with_sweep(stop))
+            .unwrap_or_default();
         // Classify against the SAME `scratch` handed to the agent above: it survives an
         // `in_worktree` teardown, and it belongs to this attempt alone, so no earlier
         // park can speak for this one.
         let outcome = self.units.classify(unit, &scratch, &facts);
-        (outcome, facts)
+        (outcome, facts, unheard)
     }
 
     /// Create the attempt's run directory and write the vendor's scratch layout into
@@ -825,9 +891,23 @@ impl<U: ForgeUnits> UnitTrigger<U> {
 /// teardown here is not a cosmetic leak: the thread keeps polling the forge, and the
 /// stale handle means every later doorbell rings a watch whose run is long over.
 struct LiveWatch<'a> {
-    /// `Option` only so `Drop` can take it by value; always `Some` until then.
+    /// `Option` only so `Drop` — or the run-end sweep, on the path where the run
+    /// returned normally — can take it by value; always `Some` until then.
     watch: Option<crate::watch::Watch>,
     published: &'a Mutex<Option<Arc<crate::watch::WatchPoke>>>,
+}
+
+impl LiveWatch<'_> {
+    /// Take the watch out of the guard for the ordinary teardown — the run-end sweep —
+    /// unpublishing the poke handle on the way, so a doorbell arriving now cannot ring
+    /// a watch whose thread is about to be joined.
+    ///
+    /// `Drop` still runs afterwards and is idempotent over this: it clears an
+    /// already-cleared handle and finds no watch to end.
+    fn take(&mut self) -> Option<crate::watch::Watch> {
+        *crate::lock(self.published) = None;
+        self.watch.take()
+    }
 }
 
 impl Drop for LiveWatch<'_> {
@@ -995,7 +1075,7 @@ mod tests {
     use afkd_engine::testutil::{FakeClock, RecordingReporter, RecordingSink, ScriptRunner, Tick};
     use afkd_engine::trace::TraceHandle;
     use std::collections::VecDeque;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::sync::Mutex;
     use std::thread;
     use std::time::{Duration, Instant};
@@ -1066,12 +1146,45 @@ mod tests {
         /// `finish` reports the terminal state as **undelivered** while set — the
         /// vendor's `on_done`/`on_fail` did not reach the remote.
         undelivered: AtomicBool,
+        /// Every `attempt_failed(n, max)` the vendor was told about, in order — so a
+        /// round's per-attempt mark can be told from the fire's monotonic attempt index.
+        attempt_marks: Mutex<Vec<(u32, u32)>>,
+        /// The scripted unit's **comment thread**: what a watch on the claimed unit
+        /// reads. A run posts into it ([`CommentingRunner`]), which is physically what
+        /// "a human commented while the agent was working" is.
+        comments: Mutex<Vec<crate::watch::WatchedComment>>,
+        /// How many times a watch read that thread. Every watched test pins an hour-long
+        /// `watch_interval`, so no tick can fire and this counts run-end **sweeps**.
+        comment_reads: AtomicU64,
+        /// The ordered witness of what happened when — one entry per attempt, one per
+        /// terminal lifecycle — so "the rounds all ran before `finish`" is a direct
+        /// reading rather than an inference from two counts.
+        timeline: Mutex<Vec<String>>,
+    }
+
+    /// One comment on the scripted board.
+    fn board_comment(id: &str, author: &str, body: &str, at: u64) -> crate::watch::WatchedComment {
+        crate::watch::WatchedComment {
+            id: id.into(),
+            author: author.into(),
+            author_name: author.into(),
+            body: body.into(),
+            at: std::time::UNIX_EPOCH + Duration::from_secs(at),
+        }
+    }
+
+    /// The thread a claim leaves behind: one comment the brief was built from, so a
+    /// watcher opened over this board starts **seeded** and its first read reports
+    /// rather than baselines — the shape every vendor with a comment-reading claim has.
+    fn claimed_thread() -> Mutex<Vec<crate::watch::WatchedComment>> {
+        Mutex::new(vec![board_comment("c1", "robin", "the original ask", 100)])
     }
 
     impl Script {
         fn shared() -> Arc<Self> {
             Arc::new(Self {
                 releasable: Mutex::new(vec!["acme/widgets".into()]),
+                comments: claimed_thread(),
                 ..Self::default()
             })
         }
@@ -1082,6 +1195,7 @@ mod tests {
                 tag: tag.into(),
                 polls: Arc::clone(polls),
                 releasable: Mutex::new(vec!["acme/widgets".into()]),
+                comments: claimed_thread(),
                 ..Self::default()
             })
         }
@@ -1092,12 +1206,21 @@ mod tests {
         fn finished(&self) -> Vec<(String, UnitOutcome, RunFacts)> {
             lock(&self.finished).clone()
         }
+        /// How many times a watch read the board — every one of them a run-end sweep,
+        /// given the hour-long interval the watched tests pin.
+        fn sweeps(&self) -> u64 {
+            self.comment_reads.load(Ordering::SeqCst)
+        }
     }
 
     /// The scripted vendor's settings block.
     struct ScriptCfg {
         poll_interval: DurationSpec,
         max_attempts: u32,
+        /// `follow_comments`, as the spine sees it. `None` — the default — is a service
+        /// that never watches, and must behave exactly as it did before the run-end
+        /// sweep existed.
+        watch_interval: Option<DurationSpec>,
     }
 
     impl Default for ScriptCfg {
@@ -1105,7 +1228,19 @@ mod tests {
             Self {
                 poll_interval: DurationSpec::Fixed(Duration::from_secs(180)),
                 max_attempts: 1,
+                watch_interval: None,
             }
+        }
+    }
+
+    /// A watched service, with `max_attempts` per round. The interval is an **hour**, so
+    /// the polling thread provably cannot tick inside a test and every board read the
+    /// script counts is the run-end sweep's.
+    fn watching(max_attempts: u32) -> ScriptCfg {
+        ScriptCfg {
+            max_attempts,
+            watch_interval: Some(DurationSpec::Fixed(Duration::from_secs(3600))),
+            ..ScriptCfg::default()
         }
     }
 
@@ -1138,7 +1273,7 @@ mod tests {
                 poll_interval: cfg.poll_interval,
                 max_attempts: cfg.max_attempts,
                 creds_env: BTreeMap::from([("SCRIPT_TOKEN".to_string(), "PAT".to_string())]),
-                watch_interval: None,
+                watch_interval: cfg.watch_interval,
             }
         }
 
@@ -1211,12 +1346,53 @@ mod tests {
             ]
         }
 
+        /// The mid-run watch, as a **real** [`CommentWatcher`] over the scripted board:
+        /// what a sweep decides, filters and renders is production code here, and only
+        /// the thread beneath it is scripted.
+        fn watch_unit(
+            &self,
+            _unit: &ScriptUnit,
+            scratch: &Path,
+            memory: crate::watch::ClaimMemory,
+        ) -> Option<Box<dyn crate::watch::UnitWatcher>> {
+            let seen: Vec<String> = lock(&self.script.comments)
+                .iter()
+                .map(|c| c.id.clone())
+                .collect();
+            let script = Arc::clone(&self.script);
+            let fetch = Box::new(move || {
+                script.comment_reads.fetch_add(1, Ordering::SeqCst);
+                Some(lock(&script.comments).clone())
+            });
+            Some(Box::new(crate::watch::CommentWatcher::new(
+                fetch,
+                seen,
+                crate::watch::WatchSpec {
+                    me: "afkd-bot".into(),
+                    scratch,
+                    memory,
+                    noun: "this issue",
+                },
+            )))
+        }
+
         fn classify(&self, _unit: &ScriptUnit, scratch: &Path, facts: &RunFacts) -> UnitOutcome {
             lock(&self.script.classified).push(scratch.to_path_buf());
             if scratch.join(NEEDS_INPUT).is_file() {
                 return UnitOutcome::NeedsInput;
             }
             UnitOutcome::from_facts(facts)
+        }
+
+        fn attempt_failed(
+            &self,
+            _unit: &ScriptUnit,
+            n: u32,
+            max: u32,
+            _facts: &RunFacts,
+            _diag: &Diagnostics,
+        ) {
+            lock(&self.script.attempt_marks).push((n, max));
         }
 
         fn finish(
@@ -1227,6 +1403,7 @@ mod tests {
             facts: &RunFacts,
             _diag: &Diagnostics,
         ) -> bool {
+            lock(&self.script.timeline).push("finish".into());
             lock(&self.script.finished).push((self.unit_key(unit), outcome, facts.clone()));
             !self.script.undelivered.load(Ordering::SeqCst)
         }
@@ -1285,6 +1462,71 @@ mod tests {
         fn run_once_facts(&self, base: &RunContext) -> RunFacts {
             lock(&self.seen).push(base.scratch_dir.clone());
             lock(&self.facts).pop_front().unwrap_or_else(RunFacts::none)
+        }
+        fn run_body(&self, base: &RunContext, _body: &[afkd_config::Step]) -> Signal {
+            self.run_once(base)
+        }
+    }
+
+    /// The comment a human writes into the tail window — after the watch's last tick,
+    /// with the agent still running — in the shape that actually breaks a renderer:
+    /// multi-line, a fenced block, wide CJK, an emoji and trailing whitespace.
+    const LATE: &str = "别用 30 秒的固定退避 🚨\n\nUse the header the server sends:\n\n\
+                        ```toml\n[retry]\nmax_backoff = \"30s\"\n```\n\nand cap it there.   ";
+
+    /// A runner that is **spoken to while it works**: each attempt posts the next
+    /// scripted comment onto the script's board before returning, which is physically
+    /// what a human commenting mid-run is. With the hour-long `watch_interval` the
+    /// watched tests pin, no poll can see it — only the run-end sweep can.
+    ///
+    /// Its facts carry the attempt's index as `turns`, so the terminal lifecycle's facts
+    /// can be told apart round by round.
+    struct CommentingRunner {
+        script: Arc<Script>,
+        /// One entry per attempt, front first: what that attempt's run says on the unit.
+        /// An exhausted queue is a quiet run.
+        says: Mutex<VecDeque<String>>,
+        outcome: Signal,
+        seen: Mutex<Vec<PathBuf>>,
+    }
+
+    impl CommentingRunner {
+        fn new(
+            script: &Arc<Script>,
+            says: impl IntoIterator<Item = String>,
+            outcome: Signal,
+        ) -> Self {
+            Self {
+                script: Arc::clone(script),
+                says: Mutex::new(says.into_iter().collect()),
+                outcome,
+                seen: Mutex::new(Vec::new()),
+            }
+        }
+        /// The scratch dir of each attempt, in call order.
+        fn attempts(&self) -> Vec<PathBuf> {
+            lock(&self.seen).clone()
+        }
+    }
+
+    impl StepsRunner for CommentingRunner {
+        fn run_once(&self, base: &RunContext) -> Signal {
+            self.run_once_facts(base).outcome
+        }
+        fn run_once_facts(&self, base: &RunContext) -> RunFacts {
+            lock(&self.seen).push(base.scratch_dir.clone());
+            let n = lock(&self.seen).len() as u32;
+            lock(&self.script.timeline).push(format!("run {n}"));
+            if let Some(body) = lock(&self.says).pop_front() {
+                let id = lock(&self.script.comments).len() + 1;
+                let comment =
+                    board_comment(&format!("c{id}"), "robin", &body, 100 + id as u64 * 10);
+                lock(&self.script.comments).push(comment);
+            }
+            RunFacts {
+                turns: Some(n),
+                ..RunFacts::of(self.outcome.clone())
+            }
         }
         fn run_body(&self, base: &RunContext, _body: &[afkd_config::Step]) -> Signal {
             self.run_once(base)
@@ -1452,6 +1694,218 @@ mod tests {
         // The dir `classify` was handed is the attempt's own — the marker can only ever
         // speak for the attempt that wrote it.
         assert_eq!(lock(&h.script.classified).clone(), runner.attempts());
+    }
+
+    // --- Rounds: the run-end sweep (`crate::watch`) ---
+
+    /// A comment that lands after the watch's last tick is found by the run-end sweep,
+    /// earns the unit a second round of the *same* fire with the text already in that
+    /// round's brief, and only then does the terminal lifecycle run — once, last,
+    /// carrying the last round's facts.
+    #[test]
+    fn a_sweep_that_finds_something_runs_another_round_before_finish() {
+        let h = Harness::with(Script::shared(), watching(1));
+        // Round 1's run is spoken to; round 2's is not, so the fire settles.
+        let runner = CommentingRunner::new(&h.script, [LATE.to_string()], Signal::Proceed);
+
+        h.trigger.run_unit(
+            &runner,
+            &StopToken::new(),
+            &ScriptUnit::new("acme/widgets", 7),
+            &me(),
+        );
+
+        assert_eq!(
+            lock(&h.script.timeline).clone(),
+            vec!["run 1", "run 2", "finish"],
+            "the second round runs before anything terminal"
+        );
+        // `n` keeps counting across rounds: each attempt keeps its own §5 dir.
+        let dirs: Vec<String> = runner
+            .attempts()
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            dirs[0].ends_with("-issue-7-1") && dirs[1].ends_with("-issue-7-2"),
+            "{dirs:?}"
+        );
+        let finished = h.script.finished();
+        assert_eq!(
+            finished.len(),
+            1,
+            "one terminal lifecycle, not one per round"
+        );
+        assert_eq!(
+            finished[0].2.turns,
+            Some(2),
+            "…carrying the last round's facts"
+        );
+        // The comment nobody heard is in round 2's brief before round 2's agent reads it.
+        let brief = std::fs::read_to_string(runner.attempts()[1].join(TASK_FILE)).unwrap();
+        assert!(
+            brief.starts_with("修复 #7") && brief.contains("max_backoff"),
+            "round 2's brief carries the swept comment under the claim-time task:\n{brief}"
+        );
+    }
+
+    /// A card being actively chatted at cannot run forever: the rounds are capped, and
+    /// hitting the cap leaves a line naming the unit whose last comment went unanswered
+    /// rather than silence.
+    #[test]
+    fn the_round_cap_bounds_the_rounds_and_names_the_unit() {
+        let h = Harness::with(Script::shared(), watching(1));
+        // Every round is spoken to inside the tail window of the one before it.
+        let runner = CommentingRunner::new(
+            &h.script,
+            (1..=8).map(|i| format!("再补充第 {i} 点 🚨\n\n{LATE}")),
+            Signal::Proceed,
+        );
+
+        h.trigger.run_unit(
+            &runner,
+            &StopToken::new(),
+            &ScriptUnit::new("acme/widgets", 7),
+            &me(),
+        );
+
+        assert_eq!(
+            runner.attempts().len(),
+            1 + FOLLOW_UP_ROUNDS as usize,
+            "one round plus the cap's worth of follow-ups"
+        );
+        assert_eq!(h.script.finished().len(), 1);
+        let texts = h.capture.texts();
+        assert_eq!(
+            texts
+                .iter()
+                .filter(|t| t.contains("running another round"))
+                .count(),
+            FOLLOW_UP_ROUNDS as usize,
+            "{texts:?}"
+        );
+        assert!(
+            h.capture.saw(
+                "afkd: acme/widgets#7 was spoken to after the last agent stopped and the \
+                 follow-up round cap was reached"
+            ),
+            "{texts:?}"
+        );
+        assert!(
+            h.events()
+                .iter()
+                .any(|e| e.starts_with("service_error:svc:")),
+            "the cap is operator-visible, not just a scrollback line: {:?}",
+            h.events()
+        );
+    }
+
+    /// A unit that spent its attempt budget earns no round, however much was said
+    /// while it was failing — and the vendor's per-attempt mark still renders the
+    /// *within-round* index, never an `n` past `max`.
+    #[test]
+    fn a_failed_outcome_earns_no_round() {
+        let h = Harness::with(Script::shared(), watching(2));
+        let runner = CommentingRunner::new(
+            &h.script,
+            (1..=4).map(|i| format!("still broken, see 第 {i} 条 🚨")),
+            Signal::Fault("cargo test: 3 failed".into()),
+        );
+
+        h.trigger.run_unit(
+            &runner,
+            &StopToken::new(),
+            &ScriptUnit::new("acme/widgets", 7),
+            &me(),
+        );
+
+        assert_eq!(
+            runner.attempts().len(),
+            2,
+            "the budget, and nothing after it"
+        );
+        assert_eq!(
+            lock(&h.script.attempt_marks).clone(),
+            vec![(1, 2), (2, 2)],
+            "the mark renders 'attempt n of max', so n never passes max"
+        );
+        let finished = h.script.finished();
+        assert_eq!(finished.len(), 1);
+        assert_eq!(finished[0].1, UnitOutcome::Failed);
+    }
+
+    /// The panic path still tears the watch down — through the guard's `Drop`, which is
+    /// the only teardown that runs — and asks the forge nothing on the way.
+    #[test]
+    fn a_panicking_attempt_tears_the_watch_down_and_sweeps_nothing() {
+        let h = Harness::with(Script::shared(), watching(1));
+        let runner = ScriptRunner::panicking("boom in the unit body");
+
+        h.trigger.run_unit(
+            &runner,
+            &StopToken::new(),
+            &ScriptUnit::new("acme/widgets", 7),
+            &me(),
+        );
+
+        assert_eq!(h.script.sweeps(), 0, "a panicking attempt sweeps nothing");
+        assert!(h.capture.saw("panicked"), "{:?}", h.capture.texts());
+    }
+
+    /// Shutdown is not the time for another agent or another board read.
+    #[test]
+    fn a_stopped_run_earns_no_round_and_no_sweep() {
+        let h = Harness::with(Script::shared(), watching(1));
+        let runner = CommentingRunner::new(&h.script, [LATE.to_string()], Signal::Proceed);
+        let stop = StopToken::new();
+        stop.stop();
+
+        h.trigger
+            .run_unit(&runner, &stop, &ScriptUnit::new("acme/widgets", 7), &me());
+
+        assert_eq!(runner.attempts().len(), 1, "no round on the way down");
+        assert_eq!(h.script.sweeps(), 0, "and no board read either");
+    }
+
+    /// The overwhelming majority: nothing was said, so the fire is one round and one
+    /// terminal lifecycle, for one extra comment read.
+    #[test]
+    fn a_quiet_unit_runs_one_round_and_one_terminal_lifecycle() {
+        let h = Harness::with(Script::shared(), watching(1));
+        let runner = CommentingRunner::new(&h.script, [], Signal::Proceed);
+
+        h.trigger.run_unit(
+            &runner,
+            &StopToken::new(),
+            &ScriptUnit::new("acme/widgets", 7),
+            &me(),
+        );
+
+        assert_eq!(lock(&h.script.timeline).clone(), vec!["run 1", "finish"]);
+        assert_eq!(h.script.sweeps(), 1, "one extra comment read per fire");
+    }
+
+    /// A service that does not set `follow_comments` is left exactly as it was: no
+    /// watch, so no board read and no round, however loudly the unit is spoken to.
+    #[test]
+    fn without_follow_comments_nothing_sweeps_and_nothing_repeats() {
+        let h = Harness::with(Script::shared(), ScriptCfg::default());
+        let runner = CommentingRunner::new(
+            &h.script,
+            (1..=3).map(|i| format!("第 {i} 条 🚨\n\n{LATE}")),
+            Signal::Proceed,
+        );
+
+        h.trigger.run_unit(
+            &runner,
+            &StopToken::new(),
+            &ScriptUnit::new("acme/widgets", 7),
+            &me(),
+        );
+
+        assert_eq!(lock(&h.script.timeline).clone(), vec!["run 1", "finish"]);
+        assert_eq!(h.script.sweeps(), 0, "the forge is never read mid-fire");
+        assert_eq!(h.script.finished()[0].1, UnitOutcome::Clean);
     }
 
     // --- The claim journal (ADR-0059) ---
@@ -1691,7 +2145,13 @@ mod tests {
         let unit = ScriptUnit::new("acme/widgets", 7);
         let runner = ScriptRunner::new([Signal::Proceed]);
 
-        trigger.run_one_attempt(&runner, &StopToken::new(), &unit, 1, &Arc::default());
+        trigger.run_one_attempt(
+            &runner,
+            &StopToken::new(),
+            &unit,
+            1,
+            &ClaimMemory::default(),
+        );
 
         let dir = h.scratch_root.join("260708-094000-issue-7-1");
         assert!(dir.is_dir(), "the grammar-named scratch dir exists");
@@ -1736,7 +2196,7 @@ mod tests {
             &StopToken::new(),
             &ScriptUnit::new("acme/widgets", 7),
             1,
-            &Arc::default(),
+            &ClaimMemory::default(),
         );
 
         assert!(
@@ -1757,7 +2217,7 @@ mod tests {
             &stop,
             &ScriptUnit::new("acme/widgets", 7),
             1,
-            &Arc::default(),
+            &ClaimMemory::default(),
         );
 
         let base = &runner.seen()[0];

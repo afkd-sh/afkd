@@ -23,12 +23,12 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use afkd_engine::clock::Clock;
 use afkd_engine::step::RunFacts;
 use afkd_engine::sync::StopToken;
-use afkd_forge::watch::WatchSpec;
+use afkd_forge::watch::{ClaimMemory, WatchSpec};
 use afkd_forge::{ClaimFault, Diagnostics, ForgeUnits, SpineSettings, UnitOutcome, UnitTrigger};
 
 use crate::client::{GitlabClient, GitlabError, Issue, ItemKind, Project, User};
@@ -248,7 +248,7 @@ impl ForgeUnits for GitlabIssueUnits {
         &self,
         unit: &Unit,
         scratch: &Path,
-        history: Arc<Mutex<Vec<String>>>,
+        memory: ClaimMemory,
     ) -> Option<Box<dyn afkd_forge::watch::UnitWatcher>> {
         Some(Box::new(crate::watch_unit::watcher(
             Arc::clone(&self.client),
@@ -259,7 +259,7 @@ impl ForgeUnits for GitlabIssueUnits {
             WatchSpec {
                 me: unit.claimed_as.clone(),
                 scratch,
-                history,
+                memory,
                 noun: "this issue",
             },
         )))
@@ -852,9 +852,13 @@ mod tests {
     fn run_env_carries_number_creds_and_writes_the_scratch_number() {
         let h = Harness::new(cfg("group/widgets", 1, vec![], vec![], vec![]), 1, "me");
         let runner = ScriptRunner::new([Signal::Proceed]);
-        let (outcome, facts) =
-            h.trigger
-                .run_one_attempt(&runner, &StopToken::new(), &unit(4), 1, &Arc::default());
+        let (outcome, facts, _) = h.trigger.run_one_attempt(
+            &runner,
+            &StopToken::new(),
+            &unit(4),
+            1,
+            &ClaimMemory::default(),
+        );
         assert_eq!(outcome, UnitOutcome::Clean);
         assert_eq!(facts.outcome, Signal::Proceed);
 
@@ -991,8 +995,13 @@ mod tests {
             claimed_as: "me".into(),
             before_notes: Vec::new(),
         };
-        h.trigger
-            .run_one_attempt(&runner, &StopToken::new(), &bare, 1, &Arc::default());
+        h.trigger.run_one_attempt(
+            &runner,
+            &StopToken::new(),
+            &bare,
+            1,
+            &ClaimMemory::default(),
+        );
         let base = &runner.seen()[0];
         assert_eq!(
             std::fs::read_to_string(base.scratch_dir.join(TASK_FILE)).unwrap(),

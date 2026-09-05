@@ -1278,9 +1278,18 @@ fire behind the run in flight. It now also wakes that run's watch, so a webhook-
 forge delivers a comment to the working agent in the time the HTTP request takes rather
 than at the end of the `follow_comments` interval. No payload is read: the delivery
 still says only "something changed, look again", which is what the doorbell always
-meant — so `follow_comments` is still required to arm the watch at all. A comment that lands as the run is finishing is not lost — it misses
-that run and is read at the issue's next fire. Unset (the default) runs no watch and
-costs nothing; set, it costs one extra comment read per interval per *running* issue.
+meant — so `follow_comments` is still required to arm the watch at all.
+
+**The run end is swept.** A comment that lands after the last tick — or after the
+agent's input closed — is read by a final look afkd takes once the agents have stopped
+and *before* the `on_done`/`on_fail` moment runs, whatever the interval was. Whatever
+that sweep finds, plus anything still undelivered in the run's inbox, is text nobody
+heard, so the unit earns another round of the same fire with it already in the brief.
+Only what lands after the sweep waits for the unit's next fire — and on a unit whose
+lifecycle closes or moves it there is no next fire, which is why the sweep exists. The
+rounds are capped at three follow-ups; hitting the cap logs a line naming the unit.
+Unset (the default) runs no watch and costs nothing; set, it costs one extra comment
+read per interval per *running* issue, plus one at the end of each run.
 
 **Forge lifecycle actions are mostly not trello's.** All six forge triggers take
 the same six, and — apart from `comment` — they share no spelling with the trello

@@ -42,9 +42,8 @@ mod tests {
     //! No network: every test drives the in-memory `MockClient`.
 
     use super::*;
-    use afkd_forge::watch::{UnitWatcher, WatchSpec};
+    use afkd_forge::watch::{ClaimMemory, UnitWatcher, WatchSpec};
     use afkd_forge::TASK_FILE;
-    use std::sync::Mutex;
 
     use crate::client::MockClient;
     use afkd_forge::claim::claim_text;
@@ -80,7 +79,7 @@ mod tests {
             WatchSpec {
                 me: "afkd-bot".into(),
                 scratch: scratch.path(),
-                history: Arc::default(),
+                memory: ClaimMemory::default(),
                 noun: "this issue",
             },
         );
@@ -186,7 +185,7 @@ mod tests {
             WatchSpec {
                 me: "afkd-bot".into(),
                 scratch: scratch.path(),
-                history: Arc::default(),
+                memory: ClaimMemory::default(),
                 noun: "this issue",
             },
         );
@@ -283,11 +282,11 @@ mod tests {
 
     /// **The retry case.** Attempt 2 mints a fresh scratch and rewrites `task.md` from
     /// claim-time data, so everything attempt 1 was told mid-run is missing from it. The
-    /// per-unit history restores it at watcher construction — otherwise a retry would
+    /// claim's memory restores it at watcher construction — otherwise a retry would
     /// silently start over from a brief that has un-learned the correction.
     #[test]
     fn a_second_attempt_recovers_what_the_first_was_told() {
-        let history = Arc::new(Mutex::new(Vec::new()));
+        let memory = ClaimMemory::default();
         let mock = Arc::new(MockClient::new("afkd-bot"));
         mock.add_comment_body(ISSUE, 1, "robin", "the original ask", 100);
 
@@ -302,7 +301,7 @@ mod tests {
             WatchSpec {
                 me: "afkd-bot".into(),
                 scratch: first_scratch.path(),
-                history: Arc::clone(&history),
+                memory: memory.clone(),
                 noun: "this issue",
             },
         );
@@ -320,7 +319,7 @@ mod tests {
             WatchSpec {
                 me: "afkd-bot".into(),
                 scratch: second_scratch.path(),
-                history: Arc::clone(&history),
+                memory: memory.clone(),
                 noun: "this issue",
             },
         );

@@ -37,13 +37,13 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use afkd_engine::clock::Clock;
 use afkd_engine::step::RunFacts;
 use afkd_engine::sync::StopToken;
 use afkd_forge::claim::is_claim;
-use afkd_forge::watch::WatchSpec;
+use afkd_forge::watch::{ClaimMemory, WatchSpec};
 use afkd_forge::{ClaimFault, Diagnostics, ForgeUnits, SpineSettings, UnitOutcome, UnitTrigger};
 
 use crate::client::{GiteaClient, GiteaError, Issue, IssueComment, Repo};
@@ -489,7 +489,7 @@ impl ForgeUnits for GiteaIssueUnits {
         &self,
         unit: &Unit,
         scratch: &Path,
-        history: Arc<Mutex<Vec<String>>>,
+        memory: ClaimMemory,
     ) -> Option<Box<dyn afkd_forge::watch::UnitWatcher>> {
         Some(Box::new(crate::watch_issue::watcher(
             Arc::clone(&self.client),
@@ -499,7 +499,7 @@ impl ForgeUnits for GiteaIssueUnits {
             WatchSpec {
                 me: unit.claimed_as.clone(),
                 scratch,
-                history,
+                memory,
                 noun: "this issue",
             },
         )))
@@ -1936,8 +1936,13 @@ mod tests {
             .expect("no fatal claim verdict")
             .expect("re-claimed");
         let runner = ScriptRunner::new([Signal::Proceed]);
-        h.trigger
-            .run_one_attempt(&runner, &StopToken::new(), &unit, 1, &Arc::default());
+        h.trigger.run_one_attempt(
+            &runner,
+            &StopToken::new(),
+            &unit,
+            1,
+            &ClaimMemory::default(),
+        );
 
         let brief = std::fs::read_to_string(runner.seen()[0].scratch_dir.join(TASK_FILE)).unwrap();
         assert_eq!(
@@ -1977,8 +1982,13 @@ mod tests {
             .expect("claimed");
         assert!(unit.feedback.is_empty());
         let runner = ScriptRunner::new([Signal::Proceed]);
-        h.trigger
-            .run_one_attempt(&runner, &StopToken::new(), &unit, 1, &Arc::default());
+        h.trigger.run_one_attempt(
+            &runner,
+            &StopToken::new(),
+            &unit,
+            1,
+            &ClaimMemory::default(),
+        );
 
         let brief = std::fs::read_to_string(runner.seen()[0].scratch_dir.join(TASK_FILE)).unwrap();
         assert_eq!(brief, "Fix the flag\n\nIt is spelled wrong.");
@@ -2526,9 +2536,13 @@ mod tests {
     fn run_env_carries_number_creds_and_writes_the_scratch_number() {
         let h = Harness::new(cfg("acme/widgets", 1, vec![], vec![], vec![]), "me");
         let runner = ScriptRunner::new([Signal::Proceed]);
-        let (outcome, _facts) =
-            h.trigger
-                .run_one_attempt(&runner, &StopToken::new(), &unit(4), 1, &Arc::default());
+        let (outcome, _facts, _) = h.trigger.run_one_attempt(
+            &runner,
+            &StopToken::new(),
+            &unit(4),
+            1,
+            &ClaimMemory::default(),
+        );
         assert_eq!(outcome, UnitOutcome::Clean);
 
         let base = &runner.seen()[0];
@@ -2678,8 +2692,13 @@ mod tests {
             before_comments: Vec::new(),
             claimed_as: "afkd-bot".into(),
         };
-        h.trigger
-            .run_one_attempt(&runner, &StopToken::new(), &bare, 1, &Arc::default());
+        h.trigger.run_one_attempt(
+            &runner,
+            &StopToken::new(),
+            &bare,
+            1,
+            &ClaimMemory::default(),
+        );
         let base = &runner.seen()[0];
         assert_eq!(
             std::fs::read_to_string(base.scratch_dir.join(TASK_FILE)).unwrap(),

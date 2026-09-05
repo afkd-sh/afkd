@@ -25,14 +25,14 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::SystemTime;
 
 use afkd_engine::clock::Clock;
 use afkd_engine::step::RunFacts;
 use afkd_engine::sync::StopToken;
 use afkd_forge::claim::is_claim;
-use afkd_forge::watch::WatchSpec;
+use afkd_forge::watch::{ClaimMemory, WatchSpec};
 use afkd_forge::{ClaimFault, Diagnostics, ForgeUnits, SpineSettings, UnitOutcome, UnitTrigger};
 
 use crate::client::{GitlabClient, GitlabError, ItemKind, Note, Project, User};
@@ -254,7 +254,7 @@ impl ForgeUnits for GitlabMrUnits {
         &self,
         unit: &Unit,
         scratch: &Path,
-        history: Arc<Mutex<Vec<String>>>,
+        memory: ClaimMemory,
     ) -> Option<Box<dyn afkd_forge::watch::UnitWatcher>> {
         Some(Box::new(crate::watch_unit::watcher(
             Arc::clone(&self.client),
@@ -265,7 +265,7 @@ impl ForgeUnits for GitlabMrUnits {
             WatchSpec {
                 me: unit.claimed_as.clone(),
                 scratch,
-                history,
+                memory,
                 noun: "this merge request",
             },
         )))
@@ -668,8 +668,13 @@ mod tests {
             claimed_as: "me".into(),
             before_notes: Vec::new(),
         };
-        h.trigger
-            .run_one_attempt(&runner, &StopToken::new(), &unit, 1, &Arc::default());
+        h.trigger.run_one_attempt(
+            &runner,
+            &StopToken::new(),
+            &unit,
+            1,
+            &ClaimMemory::default(),
+        );
 
         let brief = std::fs::read_to_string(runner.seen()[0].scratch_dir.join(TASK_FILE)).unwrap();
         assert_eq!(
@@ -753,8 +758,13 @@ mod tests {
             claimed_as: "me".into(),
             before_notes: Vec::new(),
         };
-        h.trigger
-            .run_one_attempt(&runner, &StopToken::new(), &unit, 1, &Arc::default());
+        h.trigger.run_one_attempt(
+            &runner,
+            &StopToken::new(),
+            &unit,
+            1,
+            &ClaimMemory::default(),
+        );
 
         let base = &runner.seen()[0];
         assert_eq!(

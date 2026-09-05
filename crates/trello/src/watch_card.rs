@@ -16,8 +16,9 @@ use crate::board::BoardClient;
 /// The watcher for one claimed card: the spine's [`CommentWatcher`] over a fetch that
 /// re-reads this card's comments.
 ///
-/// `history` is the card's record of what has already been delivered, restored into a
-/// retry attempt's freshly written brief.
+/// `memory` is what the claim remembers — the record of what has already been
+/// delivered, restored into a retry or follow-up round's freshly written brief, and
+/// the cursor every attempt of the claim shares.
 pub(crate) fn watcher(
     board: Arc<dyn BoardClient>,
     card_id: String,
