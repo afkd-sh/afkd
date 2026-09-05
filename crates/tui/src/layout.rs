@@ -661,7 +661,7 @@ pub fn list_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> ListVi
                     liveness: liveness.text,
                     liveness_stale: liveness.stale,
                     // A group header's `Next` is blank (ADR-0070 §4): a min-of-members
-                    // countdown is a number that belongs to no member (the `1b1ac8d`
+                    // countdown is a number that belongs to no member (the `7f34894`
                     // aggregate lesson) — the earliest-firing member is a future change, not a
                     // freebie here.
                     next: String::new(),
@@ -4923,7 +4923,7 @@ mod tests {
     #[test]
     fn a_group_header_renders_a_blank_next() {
         // ADR-0070 §4: a group header's `Next` is blank — no min-of-members aggregate (the
-        // `1b1ac8d` lesson). Even with an armed member below it, the header cell is empty.
+        // `7f34894` lesson). Even with an armed member below it, the header cell is empty.
         let mut m = grouped();
         m.cards[0].badge = Badge::Idle;
         m.cards[0].next_fire_at = Some(m.started + Duration::from_secs(300));
@@ -6194,7 +6194,7 @@ mod tests {
                     );
                 }
                 // Nothing leads it either: the list has had no selection cursor since
-                // `8e5d375` (selection is the row bar), so re-introducing one — a `▸`, which
+                // `9a41833` (selection is the row bar), so re-introducing one — a `▸`, which
                 // is a scaled `▶` sitting two cells from the real state glyph — fails here.
                 assert!(!ft.contains('▸'), "{leg}: a cursor glyph is back: {ft:?}");
             }

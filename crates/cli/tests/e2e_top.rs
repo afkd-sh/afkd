@@ -135,7 +135,7 @@ fn wait_for_log_count(dir: &std::path::Path, needle: &str, count: usize) -> bool
 /// row carrying the **selection bar** proves a row exists *and* is selected. That is the
 /// guarantee the retired chevron wait gave for free, so a caller's prologue keys can never race
 /// an unpainted model. Selection is style-only (the list has carried no cursor glyph since
-/// `8e5d375`, and the footer names nothing), so the second signal is read off the vt100 cell
+/// `9a41833`, and the footer names nothing), so the second signal is read off the vt100 cell
 /// attributes via `CapturedTui::selection_bar_rows`, never off the screen text.
 fn attach_and_wait_for_board(dir: &std::path::Path) -> CapturedTui {
     let tui = spawn_captured(dir, &["top"]);

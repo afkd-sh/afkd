@@ -4772,7 +4772,7 @@ mod tests {
         // The anti-wedge guard, and the reason the gate is time-bounded rather than
         // a plain "is there a marker" test. An orphaned claim — a run whose lease
         // release never reached the board — must cost its card an hour at most, not
-        // forever; that permanent wedge is exactly what 08cad56 removed and this fix
+        // forever; that permanent wedge is exactly what c2d08f8 removed and this fix
         // must not re-create. Two hours old is stale to `age_of` (so no skip) *and*
         // stale to `won_claim` (7200s > CLAIM_LIFETIME from our own post time), so
         // the card is claimed normally.

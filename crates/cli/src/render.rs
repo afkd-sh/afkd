@@ -744,7 +744,7 @@ pub(crate) fn warning_lines(warnings: &[ConfigWarning]) -> Vec<String> {
 /// row's glyph/columns and the readiness line from the findings, so there is
 /// **one** presentation path rather than two near-identical entry points.
 ///
-/// The shape mirrors the sibling `validate` reformat (`55055ad`, "option D"): a
+/// The shape mirrors the sibling `validate` reformat (`2a0160a`, "option D"): a
 /// fixed-position glyph column (`✓`/`✗`), a per-check label (and, for a sandbox
 /// check, its policy name in its own aligned column), an aligned detail strip, and
 /// a trailing readiness line. `doctor` is a *host-readiness* check, so it renders

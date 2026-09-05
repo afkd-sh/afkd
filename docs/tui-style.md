@@ -297,7 +297,7 @@ the toggle is in *now*, not the one the key would move to.
 **No footer wears a cursor or a tree glyph.** Both arms open on a key, flush at column 0
 (matching the title row and the `Service` header). Selection is carried by the
 row's background bar — the list dropped its `> ` marker and the gutter that held it in
-`8e5d375` — so a `▸` on the footer marks a cursor that no longer exists, and it is a scaled
+`9a41833` — so a `▸` on the footer marks a cursor that no longer exists, and it is a scaled
 `▶`, the running-state glyph, sitting two cells from the real badge: the triangle family is
 reserved for **state** (§5, `layout.rs`'s `group_row_label` note). A chevron belongs to a
 row that has a subtree to toggle; the group footer arm words that state in the

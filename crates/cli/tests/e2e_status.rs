@@ -143,7 +143,7 @@ fn fire_once(dir: &std::path::Path) {
         log(dir)
     );
 
-    // The control verb that landed in `32c6ad9`, over the local socket: a fire at a
+    // The control verb that landed in `807bd77`, over the local socket: a fire at a
     // parked-armed service is admitted at once. Its exit 0 is asserted, so a *declined* fire
     // fails here rather than silently leaving `fires 0` for the report to trip over.
     let (code, out, err) = afkd(dir, &["fire", SVC]);
