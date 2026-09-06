@@ -610,7 +610,8 @@ const SERVICE_COL_MIN: u16 = 8;
 /// trace text must **not** inflate the column — it counts as zero. The `Queues` header and a
 /// lane row measure `row.service` like a named row: unlike a real peek they keep a genuine
 /// cell there (only their *band* escapes the grid), and measuring zero would leave the column
-/// too narrow for the band to start where [`render_queue_bands`] paints it.
+/// too narrow for the band to start where [`render_queue_bands`] paints it. The section's
+/// blank separator measures its empty cell — 0 — so the column never reflows for it.
 /// The span splits that arm
 /// draws ([`service_prefix_spans`], [`dim_separator_spans`]) are **colour-only**: every one of
 /// them is a byte partition that concatenates back to `row.service`, so measuring the string
@@ -624,6 +625,7 @@ pub(crate) fn service_cell_content_width(row: &Row) -> u16 {
         RowKind::Service { .. }
         | RowKind::Group { .. }
         | RowKind::Peek { status: None }
+        | RowKind::Spacer
         | RowKind::QueuesHeader
         | RowKind::Queue { .. } => width(&row.service),
         RowKind::Peek { status: Some(_) } => 0,
@@ -2713,6 +2715,7 @@ fn row_cell<'a>(row: &'a Row, col: Column, selected: bool, color: bool) -> Cell<
             // state badge — a lane's state is its band, which is overpainted past this column.
             RowKind::Group { crashed: false, .. }
             | RowKind::Peek { .. }
+            | RowKind::Spacer
             | RowKind::QueuesHeader
             | RowKind::Queue { .. } => aligned_cell(Line::from(""), col),
         },
@@ -2769,7 +2772,11 @@ fn row_cell<'a>(row: &'a Row, col: Column, selected: bool, color: bool) -> Cell<
                 Line::from(peek_prefix_spans(row.service.as_str(), true, color)),
                 col,
             ),
-            RowKind::Peek { status: Some(_) } => aligned_cell(Line::from(""), col),
+            // A real peek's Service cell is emptied (overpainted); the section's blank
+            // separator has nothing to spell in any column.
+            RowKind::Peek { status: Some(_) } | RowKind::Spacer => {
+                aligned_cell(Line::from(""), col)
+            }
             // The `Queues` section header: a plain bold word under the same
             // `group_name_style` a group header's name takes — it is a section title over the
             // lanes beneath it, exactly as a group header is over its members. It spells no
@@ -2833,9 +2840,14 @@ fn row_cell<'a>(row: &'a Row, col: Column, selected: bool, color: bool) -> Cell<
 /// other cell inherits the row tint. The `Row` stays fully populated at every width: `cols`
 /// alone decides which cells are emitted.
 fn render_row<'a>(row: &'a Row, cols: &[Column], selected: bool, color: bool) -> TableRow<'a> {
-    // A peek row and the `Queues` section header are never the cursor's row (the cursor skips
-    // both) — one binding so the line style and the cells cannot disagree about it.
-    let selected = selected && !matches!(row.kind, RowKind::Peek { .. } | RowKind::QueuesHeader);
+    // A peek row, the section's blank separator and the `Queues` section header are never the
+    // cursor's row (the cursor skips all three) — one binding so the line style and the cells
+    // cannot disagree about it.
+    let selected = selected
+        && !matches!(
+            row.kind,
+            RowKind::Peek { .. } | RowKind::Spacer | RowKind::QueuesHeader
+        );
     // A service row takes its badge-tinted whole-line style; a group header has no badge, so
     // it takes the neutral selection style (no state tint), ADR-0066.
     let line_style = match row.kind {
@@ -2848,11 +2860,13 @@ fn render_row<'a>(row: &'a Row, cols: &[Column], selected: bool, color: bool) ->
         // italic. A real peek's cells are overpainted (Service emptied), so this base is invisible for it;
         // the `None` placeholder carries its dim+italic in the Service cell span.
         RowKind::Peek { .. } => row_style(selected, color),
-        // A lane row and the section header carry no badge, so like a group header they take
-        // the neutral selection style — which is what makes a selected lane row's bar read
-        // exactly as a selected service row's, band included ([`render_queue_bands`] paints
-        // the same style past the column boundary).
-        RowKind::Queue { .. } | RowKind::QueuesHeader => row_style(selected, color),
+        // A lane row, the section header and its blank separator carry no badge, so like a
+        // group header they take the neutral selection style — which is what makes a selected
+        // lane row's bar read exactly as a selected service row's, band included
+        // ([`render_queue_bands`] paints the same style past the column boundary).
+        RowKind::Queue { .. } | RowKind::QueuesHeader | RowKind::Spacer => {
+            row_style(selected, color)
+        }
     };
     TableRow::new(cols.iter().map(|c| row_cell(row, *c, selected, color))).style(line_style)
 }
@@ -16416,7 +16430,9 @@ mod tests {
         // name too, which is why the band starts where the `State` column does.
         use crate::model::testkit::queue_board;
         use ratatui::backend::TestBackend;
-        let (w, h) = (110u16, 20u16);
+        // One row taller than the section's rows need, so the added blank separator cannot
+        // push the last lane off the bottom.
+        let (w, h) = (110u16, 21u16);
         let m = queue_board();
         let view = list_view(&m, m.started, stock());
         let mut state = TableState::default();
@@ -16432,18 +16448,32 @@ mod tests {
             .iter()
             .position(|l| l.trim() == "Queues")
             .unwrap_or_else(|| panic!("a `Queues` header row: {painted:#?}"));
+        // The separator, which is the section's whole point: one blank body line immediately
+        // above the bold word, and a real service row above *that* — so the `Queues` word
+        // never butts against the last service and reads as one more tree row.
+        assert!(
+            painted[header - 1].is_empty(),
+            "no blank row above the section: {painted:#?}"
+        );
+        assert!(
+            painted[header - 2].contains("lonely"),
+            "the blank row does not separate the last service row: {painted:#?}"
+        );
         // The three lanes, in order, each as one whole line: identity cell then band.
         for (i, (name, band)) in [
-            ("ops::gpu", "▮▮▯  parallelism 3 · 2 held · 1 waiting"),
-            ("ops::io", "▯    parallelism 1 · 0 held · 0 waiting"),
-            ("wide", "parallelism 12 · 0 held · 0 waiting"),
+            (
+                "ops::gpu",
+                "▮▮▯       parallelism  3 ·  2 held ·  1 waiting",
+            ),
+            ("ops::io", "▯         parallelism  1 ·  0 held ·  0 waiting"),
+            ("wide", "parallelism 12 ·  0 held ·  0 waiting"),
         ]
         .into_iter()
         .enumerate()
         {
             let line = painted[header + 1 + i];
             assert!(
-                line.contains(&format!("◫  {name}")),
+                line.contains(&format!("⇶  {name}")),
                 "lane {name} spells its identity cell: {line:?}"
             );
             assert!(
@@ -16453,20 +16483,157 @@ mod tests {
         }
         // The band starts at the `State` column's own origin — the same x the column header's
         // `State` label sits at — so the section reads as a column of prose, not a ragged one.
+        // Measured through the `parallelism` word, which the band's fixed bar field puts ten
+        // columns in on every lane: the bar-less `wide` row paints eight blank columns there,
+        // so its word lands at the same x as the two that draw bars.
         let head = header_line(buf, w);
         let state_x = head.find("State").expect("the State column header");
-        for (i, band) in ["▮▮▯  parallelism", "▯    parallelism", "parallelism 12"]
-            .into_iter()
-            .enumerate()
-        {
+        for i in 0..3 {
             let line = painted[header + 1 + i];
-            let at = line.find(band).expect("the band");
+            let at = line.find("parallelism").expect("the band's width clause");
             assert_eq!(
                 line[..at].width(),
-                state_x,
+                state_x + 10,
                 "the band starts at the State column: {line:?}"
             );
         }
+    }
+
+    #[test]
+    fn both_overpaint_passes_still_land_with_the_separator_in_the_sequence() {
+        // The separator is a genuine row in the flattened sequence and one screen line, so
+        // neither grid-escaping pass has to know about it: a peek rail and a lane band each
+        // land on `1 + d` for that row's own index `d` in `view.rows`, with the blank row
+        // sitting between them. Observed on a real backend over the adversarial fixture, with
+        // one service peeked so both passes have something to paint at once.
+        use crate::model::testkit::queue_board;
+        use afkd_engine::logclock::StampTime;
+        use afkd_engine::trace::{NodeKind, TraceEvent, TraceNode};
+        let mut m = queue_board();
+        m.apply_trace(
+            "lonely",
+            TraceEvent::Opened {
+                node: TraceNode {
+                    id: 1,
+                    parent: None,
+                    kind: NodeKind::Cmd,
+                    label: "tools/bcx --locked".into(),
+                    detail: String::new(),
+                },
+                at: StampTime {
+                    year: 2026,
+                    month: 7,
+                    day: 16,
+                    hour: 9,
+                    minute: 0,
+                    second: 0,
+                    millis: 0,
+                },
+            },
+        );
+        // Peek `lonely` — the un-namespaced service that sits last, directly above the
+        // section — so the peek run, the separator and the lanes are consecutive rows.
+        m.select_initial();
+        let lonely = m
+            .visible_rows()
+            .iter()
+            .position(|r| matches!(r, crate::model::VisibleRow::Service { card, .. } if card.name == "lonely"))
+            .expect("the un-namespaced service row");
+        m.select_index(lonely);
+        m.apply_intent(crate::model::UiIntent::ToggleCollapse);
+        let (w, h) = (110u16, 24u16);
+        m.set_list_content_width(list_content_width(w));
+        let view = list_view(&m, m.started, stock());
+        let terminal = render_list_buf(&m, w, h, false);
+        let buf = terminal.backend().buffer();
+        // Both passes index a row by its own position in `view.rows`, and the offset is 0 at
+        // this height, so row `d` paints on `LIST_TITLE_ROWS + 1 + d`.
+        let line_of = |d: usize| row_text(buf, LIST_TITLE_ROWS + 1 + d as u16, w);
+        let mut peeks = 0;
+        let mut lanes = 0;
+        for (d, row) in view.rows.iter().enumerate() {
+            let line = line_of(d);
+            match &row.kind {
+                RowKind::Peek { status: Some(_) } => {
+                    peeks += 1;
+                    assert!(
+                        line.contains("tools/bcx --locked"),
+                        "the peek rail landed off row {d}: {line:?}"
+                    );
+                }
+                RowKind::Queue { band, .. } => {
+                    lanes += 1;
+                    assert!(
+                        line.trim_end().ends_with(band.as_str()),
+                        "lane band landed off row {d}: {line:?}"
+                    );
+                }
+                RowKind::Spacer => assert!(
+                    line.trim().is_empty(),
+                    "the separator painted something on row {d}: {line:?}"
+                ),
+                _ => {}
+            }
+        }
+        assert_eq!((peeks, lanes), (1, 3), "both passes had work to do");
+    }
+
+    #[test]
+    fn every_lane_paints_its_whole_band_from_seventy_nine_columns_up() {
+        // The fixed field costs columns — the band wants 47 — and what it gets is the
+        // shed ladder's, not the terminal's. From **79** columns up the band's rect is at
+        // least `column_reserve - COLUMN_SPACING`, so every lane paints whole with no eliding
+        // `…` however long the lane names are; at 78 the ladder drops a column, the floor
+        // falls, and the band elides through the shared helper as it always did.
+        //
+        // Driven on the adversarial fixture *and* on a variant whose lane name is long enough
+        // to hold the `Service` column at its cap — which is the only shape that makes 79 the
+        // binding width (with the fixture's short names the band survives well below it).
+        use crate::model::testkit::queue_board;
+        let mut wide_name = queue_board();
+        for card in wide_name.cards.iter_mut().filter(|c| c.queue == "ops::io") {
+            card.queue = "ops::an-extremely-long-lane-name-indeed-yes".to_string();
+        }
+        // Every lane line at `w`, paired with the band its row carries.
+        let painted = |m: &crate::model::DashboardModel, w: u16| -> Vec<(String, String)> {
+            let view = list_view(m, m.started, stock());
+            let terminal = render_list_buf(m, w, 24, false);
+            let buf = terminal.backend().buffer();
+            view.rows
+                .iter()
+                .enumerate()
+                .filter_map(|(d, row)| match &row.kind {
+                    RowKind::Queue { band, .. } => Some((
+                        row_text(buf, LIST_TITLE_ROWS + 1 + d as u16, w),
+                        band.clone(),
+                    )),
+                    _ => None,
+                })
+                .collect()
+        };
+        for m in [&queue_board(), &wide_name] {
+            for w in [79u16, 80, 110] {
+                let lanes = painted(m, w);
+                assert_eq!(lanes.len(), 3, "{w} cols: the fixture's three lanes");
+                for (line, band) in lanes {
+                    assert!(
+                        line.trim_end().ends_with(band.as_str()),
+                        "{w} cols: a lane did not paint its whole band: {line:?}"
+                    );
+                    assert!(!line.contains('…'), "{w} cols: a lane elided: {line:?}");
+                }
+            }
+        }
+        // The floor is real and 79 is where it sits: one column narrower, the long-named
+        // board's bands elide. (This is the accepted trade — a band that is sometimes short
+        // beats one that never stands still.)
+        assert!(
+            painted(&wide_name, 78)
+                .iter()
+                .all(|(line, _)| line.contains('…')),
+            "78 columns should be past the floor: {:?}",
+            painted(&wide_name, 78)
+        );
     }
 
     #[test]

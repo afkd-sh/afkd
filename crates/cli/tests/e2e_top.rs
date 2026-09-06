@@ -1736,8 +1736,8 @@ fn top_lists_the_queue_lanes_and_moves_the_one_under_the_cursor() {
             lines.iter().enumerate().any(|(i, l)| {
                 l.trim() == "Queues"
                     && lines[i + 1..].iter().any(|row| {
-                        row.contains("◫  heavy")
-                            && row.contains("▯▯  parallelism 2 · 0 held · 0 waiting")
+                        row.contains("⇶  heavy")
+                            && row.contains("▯▯        parallelism  2 ·  0 held ·  0 waiting")
                     })
             })
         }),
@@ -1752,20 +1752,58 @@ fn top_lists_the_queue_lanes_and_moves_the_one_under_the_cursor() {
         "the section replaced nothing; last screen:\n{}",
         tui.screen()
     );
-    // Two lanes, sorted by canonical name — and the 32-wide one drops its bar entirely (past
-    // eight cells the eye counts nothing, and 32 cells would push the numbers off the board),
-    // so its band opens on the word instead.
+    // The separator: one blank body line immediately above the bold `Queues` word, with a
+    // service row above that — so the section does not read as one more tree row.
     assert!(
         tui.wait_until(BUDGET, |s| {
-            let lanes: Vec<&str> = s.lines().filter(|l| l.contains("◫")).collect();
+            let lines: Vec<&str> = s.lines().collect();
+            lines
+                .iter()
+                .position(|l| l.trim() == "Queues")
+                .is_some_and(|i| {
+                    i >= 2
+                        && lines[i - 1].trim().is_empty()
+                        && ["render", "encode", "archive"]
+                            .iter()
+                            .any(|svc| lines[i - 2].contains(svc))
+                })
+        }),
+        "the section never grew a blank row between the services and its header; last \
+         screen:\n{}",
+        tui.screen()
+    );
+    // Two lanes, sorted by canonical name — and the 32-wide one paints no bar at all (past
+    // eight cells the eye counts nothing, and 32 cells would push the numbers off the board),
+    // so its bar field is eight blank columns and the prose after it does not move.
+    assert!(
+        tui.wait_until(BUDGET, |s| {
+            let lanes: Vec<&str> = s.lines().filter(|l| l.contains("⇶")).collect();
             lanes.len() == 2
-                && lanes[0].contains("◫  bulk")
-                && lanes[0].contains("parallelism 32 · 0 held · 0 waiting")
+                && lanes[0].contains("⇶  bulk")
+                && lanes[0].contains("parallelism 32 ·  0 held ·  0 waiting")
                 && !lanes[0].contains('▯')
-                && lanes[1].contains("◫  heavy")
+                && lanes[1].contains("⇶  heavy")
         }),
         "the section never listed both lanes in name order with the wide one bar-less; last \
          screen:\n{}",
+        tui.screen()
+    );
+    // Measured, because `⇶`, `▮` and `▯` are multi-byte and a byte offset would lie.
+    let width_column = |tui: &CapturedTui| -> Vec<usize> {
+        use unicode_width::UnicodeWidthStr;
+        tui.screen()
+            .lines()
+            .filter(|l| l.contains("⇶"))
+            .filter_map(|l| {
+                l.find("parallelism")
+                    .map(|at| UnicodeWidthStr::width(&l[..at]))
+            })
+            .collect()
+    };
+    let aligned = width_column(&tui);
+    assert!(
+        aligned.len() == 2 && aligned[0] == aligned[1],
+        "the two lanes disagree on where their prose starts: {aligned:?}; last screen:\n{}",
         tui.screen()
     );
 
@@ -1796,10 +1834,18 @@ fn top_lists_the_queue_lanes_and_moves_the_one_under_the_cursor() {
         tui.screen()
     );
     assert!(
-        tui.wait_until(BUDGET, |s| s.lines().any(
-            |l| l.contains("◫  heavy") && l.contains("▯  parallelism 1 · 0 held · 0 waiting")
-        )),
+        tui.wait_until(BUDGET, |s| s.lines().any(|l| l.contains("⇶  heavy")
+            && l.contains("▯         parallelism  1 ·  0 held ·  0 waiting"))),
         "the lane row never followed the narrow; last screen:\n{}",
+        tui.screen()
+    );
+
+    // …and narrowing one lane moved **no** column of the other: the whole point of the fixed
+    // band fields, proved against a live daemon rather than a fixture.
+    assert_eq!(
+        width_column(&tui),
+        aligned,
+        "`h` on one lane moved the other lane's prose; last screen:\n{}",
         tui.screen()
     );
 
@@ -1820,7 +1866,7 @@ fn top_lists_the_queue_lanes_and_moves_the_one_under_the_cursor() {
     assert!(
         tui.screen()
             .lines()
-            .any(|l| l.contains("◫  heavy") && l.contains("parallelism 1 ·")),
+            .any(|l| l.contains("⇶  heavy") && l.contains("parallelism  1 ·")),
         "the lane moved below its floor; last screen:\n{}",
         tui.screen()
     );
@@ -1869,7 +1915,7 @@ fn top_lists_the_queue_lanes_and_moves_the_one_under_the_cursor() {
     assert!(
         tui.wait_until(BUDGET, |s| s
             .lines()
-            .any(|l| l.contains("◫  heavy") && l.contains("parallelism 2 ·"))),
+            .any(|l| l.contains("⇶  heavy") && l.contains("parallelism  2 ·"))),
         "`+` on a lane row never widened the lane under the cursor; last screen:\n{}",
         tui.screen()
     );
@@ -1877,7 +1923,7 @@ fn top_lists_the_queue_lanes_and_moves_the_one_under_the_cursor() {
     assert!(
         tui.wait_until(BUDGET, |s| s
             .lines()
-            .any(|l| l.contains("◫  heavy") && l.contains("parallelism 1 ·"))),
+            .any(|l| l.contains("⇶  heavy") && l.contains("parallelism  1 ·"))),
         "`-` on a lane row never narrowed it back; last screen:\n{}",
         tui.screen()
     );
@@ -1905,7 +1951,7 @@ fn top_lists_the_queue_lanes_and_moves_the_one_under_the_cursor() {
     assert!(
         tui.screen()
             .lines()
-            .any(|l| l.contains("◫  bulk") && l.contains("parallelism 32 ·")),
+            .any(|l| l.contains("⇶  bulk") && l.contains("parallelism 32 ·")),
         "the lane climbed past its ceiling; last screen:\n{}",
         tui.screen()
     );

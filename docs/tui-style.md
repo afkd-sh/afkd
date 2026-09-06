@@ -217,14 +217,19 @@ peek's `▏` bar always descends from the icon it hangs off.
 
 A **queue-lane row** (the `Queues` section under the last service row, ADR-0025's
 2026-09-06 amendment) reads as a top-level peer of the services above it: it spends the same
-view-keyed `top_level_lead`, then its `◫` and **two** spaces, so its lane name starts at the
+view-keyed `top_level_lead`, then its `⇶` and **two** spaces, so its lane name starts at the
 same column-3 origin a service row's width-2 🔹 icon plus its one space gives it — one
 column of names, whatever kind of row it belongs to. Its `Queues` header is a bare bold word
 at column 0 (the `group_name_style` a group header's name takes), with no chevron and no
-icon: the section does not fold, and nothing hangs off it. The lane's **band** is the one
-thing on the list that does not live in a grid cell — a `Table` cell clips to its column, so
-it is overpainted from the `State` column's x to the list's right edge, the same escape the
-activity peek's rail takes.
+icon: the section does not fold, and nothing hangs off it. Exactly one **blank body row**
+sits above that header — the section's separator, and the only blank row the list draws — so
+the bold word reads as a new section rather than as one more tree row; a board with lanes but
+no visible service row above them opens on the header instead, with no leading blank. The
+lane's **band** is the one thing on the list that does not live in a grid cell — a `Table`
+cell clips to its column, so it is overpainted from the `State` column's x to the list's
+right edge, the same escape the activity peek's rail takes. Its fields are fixed-width, so
+`parallelism` and the two counts start at the same column on every lane row whatever the
+lane widths are (ADR-0025's amendment).
 
 On a **narrow** terminal the list sheds whole columns right to left —
 `Next Run`, then `Last Activity`, then `Trigger` (`shell::visible_columns`) — so

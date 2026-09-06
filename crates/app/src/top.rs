@@ -4168,8 +4168,8 @@ mod tests {
     }
 
     /// The model's flattened row sequence as labels — `[group]` for a header, the service
-    /// name for a service row, `<peek>` for an activity-peek row — exactly as the fold left
-    /// it.
+    /// name for a service row, `<peek>` for an activity-peek row, `<spacer>` for the queues
+    /// section's blank separator — exactly as the fold left it.
     fn row_labels(model: &DashboardModel) -> Vec<String> {
         model
             .visible_rows()
@@ -4178,6 +4178,7 @@ mod tests {
                 afkd_tui::model::VisibleRow::Group { name, .. } => format!("[{name}]"),
                 afkd_tui::model::VisibleRow::Service { card, .. } => card.name.clone(),
                 afkd_tui::model::VisibleRow::Peek { .. } => "<peek>".to_string(),
+                afkd_tui::model::VisibleRow::Spacer => "<spacer>".to_string(),
                 afkd_tui::model::VisibleRow::QueuesHeader => "<queues>".to_string(),
                 afkd_tui::model::VisibleRow::Queue { lane, .. } => format!("<lane {lane}>"),
             })

@@ -1004,10 +1004,24 @@ pub enum VisibleRow<'a> {
         /// custom icon none).
         icon_width: usize,
     },
+    /// The **non-selectable** blank row separating the service tree from the `Queues`
+    /// section — emitted immediately above [`QueuesHeader`](Self::QueuesHeader), and only
+    /// when a service/group row precedes it (a board whose whole tree is hidden behind a `/`
+    /// needle opens on the header, never on a blank line).
+    ///
+    /// It costs one body row on a short terminal, and that is what buys the section its edge:
+    /// without it the bold `Queues` word butts against the last service and reads as one more
+    /// tree row. It is a genuine row in the flattened sequence and one screen line, so both
+    /// grid-escaping overpaint passes keep their `1 + (d - offset)` arithmetic
+    /// (`shell::render_peek_rails`, `shell::render_queue_bands`).
+    ///
+    /// Non-selectable — but the `is_selectable` predicate is a `matches!` over the selectable
+    /// variants, not an exhaustive match, so nothing forces a new variant to be named there.
+    /// It names this one deliberately.
+    Spacer,
     /// The **non-selectable** `Queues` section header, emitted once beneath the last
-    /// service/group row when the board holds at least one lane. Deliberately no blank
-    /// spacer row above it: a blank body row costs a service row on a short terminal, and
-    /// the peek overpaint pass assumes one screen line per row. Carries no data — the
+    /// service/group row when the board holds at least one lane, under the blank
+    /// [`Spacer`](Self::Spacer) that separates it from the tree. Carries no data — the
     /// renderer spells the word.
     QueuesHeader,
     /// One **queue lane** row (the section beneath [`QueuesHeader`](Self::QueuesHeader)),
@@ -1515,11 +1529,16 @@ fn in_subtree(group: &str, path: &str) -> bool {
 }
 
 /// Whether a flattened list row is a **selectable** selection target: a group header, a
-/// service or a queue-lane row, but **not** an activity peek ([`VisibleRow::Peek`]) nor the
-/// [`Queues`](VisibleRow::QueuesHeader) section header — the cursor jumps over both to the
-/// next selectable row, which is what makes `j` from the last service land straight on the
-/// first lane with no special case in [`DashboardModel::move_selection`]. The single
+/// service or a queue-lane row, but **not** an activity peek ([`VisibleRow::Peek`]), the
+/// section's blank [`Spacer`](VisibleRow::Spacer) nor the
+/// [`Queues`](VisibleRow::QueuesHeader) section header — the cursor jumps over all three to
+/// the next selectable row, which is what makes `j` from the last service land straight on
+/// the first lane with no special case in [`DashboardModel::move_selection`]. The single
 /// predicate behind the index-domain skip ([`nearest_selectable`]).
+///
+/// This is a `matches!` over the selectable variants, not an exhaustive match, so a new
+/// variant defaults to non-selectable **silently** — which is why the three excluded ones are
+/// named above rather than left to the compiler.
 fn is_selectable(row: &VisibleRow) -> bool {
     matches!(
         row,
@@ -1533,9 +1552,10 @@ fn is_selectable(row: &VisibleRow) -> bool {
 /// the group's **full path** (`a::b`, the spelling [`UiState::expanded`] keys on);
 /// `Service` carries the card's **qualified** name (globally unique — leaf names are not).
 /// `Queue` carries the lane's canonical name, so the cursor holds a lane across a reload
-/// exactly as it holds a service. An activity peek ([`VisibleRow::Peek`]) and the `Queues`
-/// section header have no identity: neither is selectable ([`is_selectable`]), so [`row_key`]
-/// returns `None` for them.
+/// exactly as it holds a service. An activity peek ([`VisibleRow::Peek`]), the section's
+/// blank [`Spacer`](VisibleRow::Spacer) and the `Queues` section header have no identity:
+/// none of the three is selectable ([`is_selectable`]), so [`row_key`] returns `None` for
+/// them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum RowKey {
     /// A group header, keyed by its full path.
@@ -1574,14 +1594,15 @@ enum SelectStep {
     Last,
 }
 
-/// The [`RowKey`] of a flattened row, or `None` for a non-selectable activity peek or
-/// `Queues` header — the row→identity half of [`is_selectable`].
+/// The [`RowKey`] of a flattened row, or `None` for a non-selectable activity peek, the
+/// section's blank spacer or the `Queues` header — the row→identity half of
+/// [`is_selectable`].
 fn row_key(row: &VisibleRow) -> Option<RowKey> {
     match row {
         VisibleRow::Group { name, .. } => Some(RowKey::Group((*name).to_string())),
         VisibleRow::Service { card, .. } => Some(RowKey::Service(card.name.clone())),
         VisibleRow::Queue { lane, .. } => Some(RowKey::Queue((*lane).to_string())),
-        VisibleRow::Peek { .. } | VisibleRow::QueuesHeader => None,
+        VisibleRow::Peek { .. } | VisibleRow::Spacer | VisibleRow::QueuesHeader => None,
     }
 }
 
@@ -2702,20 +2723,26 @@ impl DashboardModel {
         rows
     }
 
-    /// Append the `Queues` section — the non-selectable header plus one
-    /// [`VisibleRow::Queue`] per [`queue_lanes`](Self::queue_lanes) entry — beneath every
-    /// service/group row. Called from [`build_rows`](Self::build_rows) at **both** its
-    /// return points (the flat early return and the grouped tail), so the flattened sequence
-    /// the selection indexes over stays the single source of the "row *n* is row *n*"
-    /// invariant, and the section reaches the render *and* the `Service`-column measurement
-    /// at once.
+    /// Append the `Queues` section — the blank [`VisibleRow::Spacer`], the non-selectable
+    /// header, then one [`VisibleRow::Queue`] per [`queue_lanes`](Self::queue_lanes) entry —
+    /// beneath every service/group row. Called from [`build_rows`](Self::build_rows) at
+    /// **both** its return points (the flat early return and the grouped tail), so the
+    /// flattened sequence the selection indexes over stays the single source of the "row *n*
+    /// is row *n*" invariant, and the section reaches the render *and* the `Service`-column
+    /// measurement at once.
     ///
-    /// A board with no lane appends **nothing at all** — not even the header — which is what
-    /// makes a lane-less list byte-for-byte what it was before the section existed.
+    /// Two invariants at the edges: a board with no lane appends **nothing at all** — not even
+    /// the header — which is what makes a lane-less list byte-for-byte what it was before the
+    /// section existed; and a board with lanes but **no visible service row** (the section
+    /// folds over every card, not the visible ones, so a `/` needle matching nothing still
+    /// leaves the lanes) opens on the header, never on a blank line.
     fn push_queue_rows<'a>(&'a self, rows: &mut Vec<VisibleRow<'a>>) {
         let lanes = self.queue_lanes();
         if lanes.is_empty() {
             return;
+        }
+        if !rows.is_empty() {
+            rows.push(VisibleRow::Spacer);
         }
         rows.push(VisibleRow::QueuesHeader);
         rows.extend(lanes.into_iter().map(|l| VisibleRow::Queue {
@@ -2981,7 +3008,9 @@ impl DashboardModel {
             // empty model (or either unreachable row) targets nothing.
             Some(VisibleRow::Queue { .. })
             | None
-            | Some(VisibleRow::Peek { .. } | VisibleRow::QueuesHeader) => vec![],
+            | Some(VisibleRow::Peek { .. } | VisibleRow::Spacer | VisibleRow::QueuesHeader) => {
+                vec![]
+            }
         }
     }
 
@@ -3453,10 +3482,12 @@ impl DashboardModel {
             VisibleRow::Service { card, .. } => card.group.as_str(),
             // A lane row belongs to no group, so a directional key that fell through to
             // `overview.group_collapse` there folds nothing. `selected_index` never rests on
-            // a peek row or the section header, so those are unreachable in practice.
-            VisibleRow::Queue { .. } | VisibleRow::Peek { .. } | VisibleRow::QueuesHeader => {
-                return None
-            }
+            // a peek row, the section's blank separator or its header, so those are
+            // unreachable in practice.
+            VisibleRow::Queue { .. }
+            | VisibleRow::Peek { .. }
+            | VisibleRow::Spacer
+            | VisibleRow::QueuesHeader => return None,
         };
         rows.iter().enumerate().find_map(|(idx, row)| match row {
             VisibleRow::Group { name, .. } if *name == group => Some(((*name).to_string(), idx)),
@@ -3503,6 +3534,7 @@ impl DashboardModel {
                 VisibleRow::Service { .. }
                 | VisibleRow::Peek { .. }
                 | VisibleRow::Queue { .. }
+                | VisibleRow::Spacer
                 | VisibleRow::QueuesHeader => None,
             })
             .collect();
@@ -7656,6 +7688,7 @@ mod tests {
                 VisibleRow::Service { .. }
                 | VisibleRow::Peek { .. }
                 | VisibleRow::Queue { .. }
+                | VisibleRow::Spacer
                 | VisibleRow::QueuesHeader => None,
             })
             .collect();
@@ -7765,6 +7798,7 @@ mod tests {
                     line.map_or("<empty>", |l| l.label.as_str()),
                     if *last { " last" } else { "" }
                 ),
+                VisibleRow::Spacer => "Q <spacer>".to_string(),
                 VisibleRow::QueuesHeader => "Q <header>".to_string(),
                 VisibleRow::Queue {
                     lane,
@@ -9124,6 +9158,7 @@ mod tests {
                 VisibleRow::Group { .. }
                 | VisibleRow::Peek { .. }
                 | VisibleRow::Queue { .. }
+                | VisibleRow::Spacer
                 | VisibleRow::QueuesHeader => None,
                 VisibleRow::Service { card, .. } => Some(card.name.clone()),
             })
@@ -9463,6 +9498,7 @@ mod tests {
                     collapsed,
                     last,
                 } => format!("group {name} d{depth} n{members} collapsed={collapsed} last={last}"),
+                VisibleRow::Spacer => "spacer".to_string(),
                 VisibleRow::QueuesHeader => "queues".to_string(),
                 VisibleRow::Queue {
                     lane,
@@ -9674,6 +9710,7 @@ mod tests {
                 VisibleRow::Group { .. }
                 | VisibleRow::Peek { .. }
                 | VisibleRow::Queue { .. }
+                | VisibleRow::Spacer
                 | VisibleRow::QueuesHeader => None,
             })
             .collect()
@@ -10064,6 +10101,7 @@ mod tests {
                 VisibleRow::Group { name, .. } => format!("[{name}]"),
                 VisibleRow::Service { card, .. } => card.name.clone(),
                 VisibleRow::Peek { .. } => "<peek>".to_string(),
+                VisibleRow::Spacer => "<spacer>".to_string(),
                 VisibleRow::QueuesHeader => "<queues>".to_string(),
                 VisibleRow::Queue { lane, .. } => format!("<lane {lane}>"),
             })
@@ -12847,6 +12885,28 @@ mod tests {
                 .iter()
                 .position(|r| matches!(r, VisibleRow::QueuesHeader))
                 .unwrap_or_else(|| panic!("{view}: the board grows a Queues header"));
+            // The section opens on its blank separator, and the row above *that* is the last
+            // row of the service tree — so exactly one blank body row sits between them.
+            assert!(
+                matches!(rows[header - 1], VisibleRow::Spacer),
+                "{view}: the header opens on a blank separator: {:?}",
+                shape(&rows)
+            );
+            assert!(
+                matches!(
+                    rows[header - 2],
+                    VisibleRow::Service { .. } | VisibleRow::Group { .. }
+                ),
+                "{view}: the separator sits under the last service/group row: {:?}",
+                shape(&rows)
+            );
+            assert_eq!(
+                rows.iter()
+                    .filter(|r| matches!(r, VisibleRow::Spacer))
+                    .count(),
+                1,
+                "{view}: exactly one blank row on the board"
+            );
             assert!(
                 rows[..header]
                     .iter()
@@ -12894,7 +12954,39 @@ mod tests {
                 )),
                 "every row is still one the flatten emitted before the section existed"
             );
+            assert!(
+                !rows.iter().any(|r| matches!(r, VisibleRow::Spacer)),
+                "and no blank separator either — the section is the only thing that emits one"
+            );
         }
+    }
+
+    #[test]
+    fn a_board_with_no_visible_service_row_opens_on_the_header_not_a_blank_line() {
+        // The section folds over every card, not the visible ones, so a `/` needle that
+        // matches no service leaves the lanes standing — and the board must then open on the
+        // bold word, never on a leading blank line with nothing above it to separate.
+        let mut m = queue_board();
+        m.apply_intent(UiIntent::FilterBegin);
+        for c in "zzz-matches-nothing".chars() {
+            m.apply_intent(UiIntent::FilterPush(c));
+        }
+        let rows = m.visible_rows();
+        assert!(
+            matches!(rows.first(), Some(VisibleRow::QueuesHeader)),
+            "the board opens on the header: {:?}",
+            shape(&rows)
+        );
+        assert!(
+            !rows.iter().any(|r| matches!(r, VisibleRow::Spacer)),
+            "no separator with nothing above it to separate: {:?}",
+            shape(&rows)
+        );
+        assert_eq!(
+            lane_rows(&m),
+            ["ops::gpu p3 h2 w1", "ops::io p1 h0 w0", "wide p12 h0 w0"],
+            "the needle does not reach the lanes"
+        );
     }
 
     #[test]
@@ -12912,6 +13004,11 @@ mod tests {
             !is_selectable(&rows[header]),
             "the header is not selectable"
         );
+        assert!(
+            matches!(rows[header - 1], VisibleRow::Spacer) && !is_selectable(&rows[header - 1]),
+            "nor is the blank separator above it — `is_selectable` is a `matches!`, so this \
+             is the only thing holding it"
+        );
         // The last selectable row above the section.
         let last_service = (0..header)
             .rev()
@@ -12928,6 +13025,15 @@ mod tests {
         m.apply_intent(UiIntent::SelectUp);
         assert_eq!(m.selected_index(), last_service, "`k` steps back over it");
         assert!(m.selected_queue().is_none(), "a service row names no lane");
+        assert_eq!(
+            last_service,
+            header - 2,
+            "`j` and `k` stepped over two rows: the blank separator and the header"
+        );
+        // Landing on the separator by index is impossible too — the cursor settles on a
+        // selectable neighbour, exactly as it does on the header below it.
+        m.select_index(header - 1);
+        assert_ne!(m.selected_index(), header - 1);
 
         m.apply_intent(UiIntent::SelectLast);
         assert_eq!(
