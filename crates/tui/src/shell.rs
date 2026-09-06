@@ -5566,9 +5566,12 @@ mod tests {
                 .map(|r| legend::render_text(r))
                 .collect::<Vec<_>>(),
             [
-                "o output      g/G first/last  / find    Ctrl+R reload",
-                "i info        v grouped                 ? help",
-                "Enter peek    b busy ○                  q quit",
+                // A service still running its `init` sheds `s start`/`t trigger` and keeps
+                // `x stop`/`r restart` — the same 13-column actions rail the `Idle` golden
+                // above opens with, `r restart` being the widest cell either way.
+                "x stop       o output      g/G first/last  / find    Ctrl+R reload",
+                "r restart    i info        v grouped                 ? help",
+                "             Enter peek    b busy ○                  q quit",
             ]
         );
         // Below the shed rung the hide is unchanged: at 40 columns, `? help` alone.

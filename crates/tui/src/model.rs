@@ -134,15 +134,19 @@ impl Badge {
     }
 
     /// Whether `x` (stop) applies to a service in this state (ADR-0026 §key gating):
-    /// only a live **idle**, **queued**, **checking** or **busy** service can be stopped —
-    /// not one already `stopping`/`stopped` or terminal. A `queued` service is stoppable for
-    /// the same reason an idle one is (it is live and nothing is mid-flight), and the stop is
-    /// exactly what the lane's stop-aware acquire abandons its wait on; a `checking` one cuts
-    /// the same way, its in-flight vendor call bounding the drain.
+    /// only a live **starting**, **idle**, **queued**, **checking** or **busy** service can
+    /// be stopped — not one already `stopping`/`stopped` or terminal. A `queued` service is
+    /// stoppable for the same reason an idle one is (it is live and nothing is mid-flight),
+    /// and the stop is exactly what the lane's stop-aware acquire abandons its wait on; a
+    /// `checking` one cuts the same way, its in-flight vendor call bounding the drain. A
+    /// `starting` one is stoppable because `rearm` spawns the thread with a live `StopToken`
+    /// **before** `init` runs, so the supervisor's `Stop`/`Running` arm takes the stop and
+    /// drains the `init` — a service wedged in a slow `init` is exactly the one an operator
+    /// most needs `[x]` for.
     pub fn can_stop(self) -> bool {
         matches!(
             self,
-            Badge::Idle | Badge::Queued | Badge::Checking | Badge::Busy
+            Badge::Starting | Badge::Idle | Badge::Queued | Badge::Checking | Badge::Busy
         )
     }
 
@@ -4037,8 +4041,15 @@ impl DashboardModel {
                 if let Some(card) = self.card_mut(&service) {
                     // The engine confirms the off-loaded control stop completed: settle
                     // the (optimistically `Stopping`) card to the terminal `Stopped`.
-                    // `paused == false` is the resume mirror → back to `Idle`.
-                    let badge = if paused { Badge::Stopped } else { Badge::Idle };
+                    // `paused == false` is the resume mirror, and it lands `Starting`, not
+                    // `Idle`: `rearm` emits it before the fresh thread runs its `init`, so
+                    // the card holds the transitional for as long as `init` does and
+                    // `ServiceArmed` above is what settles it `Idle`.
+                    let badge = if paused {
+                        Badge::Stopped
+                    } else {
+                        Badge::Starting
+                    };
                     if paused {
                         // The force-abandon reclaim: a poisoned service reaches this
                         // terminal-stop edge by exactly one route — the daemon's
@@ -7079,6 +7090,29 @@ mod tests {
         // And it counts as up: the operator's `up N/total` must not read a service that is
         // mid-poll as down.
         assert!(Badge::Checking.is_alive(), "a checking service is up");
+    }
+
+    #[test]
+    fn a_starting_badge_offers_stop_and_restart_but_not_start_or_fire() {
+        // The key gating a `Starting` card carries. `x` is offered: `rearm` spawns the
+        // service thread with a live `StopToken` *before* it runs `init`, so a stop lands on
+        // the supervisor's `Stop`/`Running` arm and drains the `init` — the wedged-`init`
+        // case is exactly the one an operator needs it for. `r` is offered for the same
+        // reason (its live arm is gated on `can_stop`). `s` is not — the service is not
+        // terminal, it is already coming up — and neither is `t`: nothing is armed to fire
+        // until `init` returns.
+        assert!(
+            Badge::Starting.can_stop(),
+            "a starting service is stoppable"
+        );
+        assert!(
+            !Badge::Starting.can_start(),
+            "a starting service is already coming up"
+        );
+        assert!(!Badge::Starting.can_fire(), "nothing is armed to fire yet");
+        // And it counts as up: a service running its `init` is a live thread, so the
+        // operator's `up N/total` must not read it as down.
+        assert!(Badge::Starting.is_alive(), "a starting service is up");
     }
 
     #[test]

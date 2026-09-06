@@ -1835,8 +1835,8 @@ fn footer(
             // `s`/`x`: live only when a fire is (`can_fire`, i.e. Idle), matching the
             // `fire_selected` dispatch so the key is never inert when it reads live.
             hints.extend(keys.hint_gated(act::LIST_FIRE, "trigger", badge.can_fire()));
-            // `r restart` dims while the card is mid-transition (Starting/Stopping), so the
-            // advertised weight matches the now-inert restart routing — mirrors how
+            // `r restart` dims while the card is draining (`Stopping`), so the advertised
+            // weight matches the now-inert restart routing — mirrors how
             // `control_hints` dims `s`/`x`. A settled orphan keeps it live (drop). The poison
             // gate is the same one `control_hints` applies to `[s]` and `command_for_card`
             // applies to the dispatch: a force-abandoned card's restart is a daemon-side
@@ -1847,7 +1847,7 @@ fn footer(
             hints.extend(keys.hint_gated(
                 act::LIST_RESTART,
                 "restart",
-                !poisoned && !matches!(badge, Badge::Starting | Badge::Stopping),
+                !poisoned && !matches!(badge, Badge::Stopping),
             ));
             // `+ widen` / `- narrow` move the selected service's **queue lane**, so they are
             // gated on the selection naming one rather than on its badge: a lane-less service
@@ -1988,7 +1988,7 @@ fn stop_cell(stopping: bool, can_stop: bool, keys: Keys<'_>) -> Option<Hint> {
 /// the per-service gating — the same four cells in the same order, each **live when at least
 /// one member can take it** and dim otherwise, exactly as [`control_hints`] and the service
 /// branch's `[t]`/`[r]` cells gate at the per-service grain. Folds the same
-/// `can_start`/`can_stop`/`can_fire` (and the not-`Starting`/`Stopping` restart) gates over
+/// `can_start`/`can_stop`/`can_fire` (and the not-`Stopping` restart) gates over
 /// `members` — **including** the poison gate both `[s]` and `[r]` carry per service, so a
 /// group whose only otherwise-eligible members are force-abandoned advertises neither as live
 /// and never dispatches an empty batch — so the advertised group key and the fanned-out
@@ -2019,7 +2019,7 @@ fn group_control_hints(members: &[&CardModel], keys: Keys<'_>) -> Vec<Hint> {
             "restart",
             members
                 .iter()
-                .any(|c| !c.poisoned && !matches!(c.badge, Badge::Starting | Badge::Stopping)),
+                .any(|c| !c.poisoned && !matches!(c.badge, Badge::Stopping)),
         ),
     );
     // The lane keys are the one pair that does **not** fan out over the members: `+`/`-` act
@@ -5075,13 +5075,34 @@ mod tests {
                 v.footer_text()
             );
         }
-        // The operator cells are present and wholly dim — no member of an all-`Starting`
-        // group can take any of them.
+        // The operator cells are all present, weighted by whether *any* member can take
+        // them: an all-`Starting` group is stoppable and restartable, and startable and
+        // fireable by nobody.
+        for (cell, live) in [
+            ("s start", false),
+            ("x stop", true),
+            ("t trigger", false),
+            ("r restart", true),
+        ] {
+            assert_eq!(
+                v.footer_cell(cell),
+                Some(live),
+                "{cell:?} on an all-Starting group: {:?}",
+                v.footer_cells()
+            );
+        }
+        // Poison the two web.conf members onto a force-abandoned `Crashed`: now no member is
+        // eligible for anything, and all four cells are still printed — wholly dim.
+        for i in [0, 2] {
+            m.cards[i].badge = crate::model::Badge::Crashed;
+            m.cards[i].poisoned = true;
+        }
+        let v = view(&m, m.started);
         for dim in ["s start", "x stop", "t trigger", "r restart"] {
             assert_eq!(
                 v.footer_cell(dim),
                 Some(false),
-                "{dim:?} is printed dim on an all-Starting group: {:?}",
+                "{dim:?} is printed dim on an all-poisoned group: {:?}",
                 v.footer_cells()
             );
         }
@@ -6975,7 +6996,10 @@ mod tests {
         // documented table; `crates/app` folds the *real* dispatch against it. The two trailing
         // `false`s are the lane cells: this card names no lane, so no badge lights them.
         for (badge, poisoned, want) in [
-            (Badge::Starting, false, [false, false, false, false]),
+            // `Starting` reads exactly like `Busy`: a service still running its `init` is
+            // live (its thread holds a `StopToken`), so `x`/`r` reach it — the one badge
+            // whose row this change moved.
+            (Badge::Starting, false, [false, true, false, true]),
             (Badge::Idle, false, [false, true, true, true]),
             (Badge::Queued, false, [false, true, false, true]),
             (Badge::Checking, false, [false, true, false, true]),
@@ -7239,12 +7263,15 @@ mod tests {
     }
 
     #[test]
-    fn contextual_footer_dims_every_control_key_for_starting() {
-        // The default seeded/selected card is `Starting` — both control gates false, `t`
-        // false and restart gated too. All four cells are still printed, in order, wholly
-        // dim: this is the state that used to drop the whole actions column and slide the
-        // remaining three 13 columns left. The always-on keys are untouched.
-        let m = model();
+    fn contextual_footer_dims_every_control_key_for_a_poisoned_crash() {
+        // The force-abandoned `Crashed` card is the one arm where all four operator cells
+        // gate off — `s`/`r` on the poison, `x`/`t` on the terminal badge. All four are
+        // still printed, in order, wholly dim: this is the state that used to drop the whole
+        // actions column and slide the remaining three 13 columns left. The always-on keys
+        // are untouched.
+        let mut m = model();
+        m.cards[0].badge = Badge::Crashed;
+        m.cards[0].poisoned = true;
         let v = view(&m, m.started);
         for dim in ["s start", "x stop", "t trigger", "r restart"] {
             assert_eq!(

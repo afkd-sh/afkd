@@ -1513,11 +1513,12 @@ fn command_for_card(
         Control::FireSelected if card.badge.can_fire() => {
             Some((Command::Fire { service: name }, None))
         }
-        // A running service restarts through the stop edge (optimistic `Stopping`); a
+        // A live service restarts through the stop edge (optimistic `Stopping`); a
         // stopped/crashed one re-arms with no local edge (the daemon settles it via
-        // events). Mid-transition (starting/stopping) is a gated no-op, as on the run side.
-        // No poison gate on this arm: `can_stop()` is `Idle|Busy` and a poisoned card is
-        // always `Crashed`, so it can only reach the terminal arm below.
+        // events). A draining card (`Stopping`) is a gated no-op, as on the run side — its
+        // thread is already joining and the supervisor drops the restart. No poison gate on
+        // this arm: `can_stop()` refuses a `Crashed` card, which is what a poisoned one
+        // always is, so it can only reach the terminal arm below.
         Control::RestartSelected if card.badge.can_stop() => Some((
             Command::Restart {
                 service: name.clone(),
@@ -6142,7 +6143,8 @@ mod tests {
             ]
         );
 
-        let m = grouped_model(vec![card("a", Badge::Starting), card("b", Badge::Stopping)]);
+        // `Stopping` is the one badge every verb refuses: a `Starting` card takes `x`/`r`.
+        let m = grouped_model(vec![card("a", Badge::Stopping), card("b", Badge::Stopping)]);
         assert_eq!(top_command(&Control::StopSelected, &m), vec![]);
         assert_eq!(top_command(&Control::StartSelected, &m), vec![]);
         assert_eq!(top_command(&Control::FireSelected, &m), vec![]);
@@ -6982,7 +6984,7 @@ mod tests {
         let restart_fixture = vec![
             card("a", Badge::Idle),
             card("b", Badge::Stopped),
-            card("c", Badge::Starting), // mid-transition: gated no-op
+            card("c", Badge::Stopping), // draining: gated no-op
         ];
         let cases: [(Control, ConfirmVerb, Vec<CardModel>, Vec<proto::Command>); 2] = [
             (
@@ -7036,12 +7038,13 @@ mod tests {
         // The instant path is untouched. A group whose only eligible member is one
         // service, and an individual service row inside a multi-member group, both write on
         // the first press with no modal — for all three verbs. `eligible`/`ineligible` are the
-        // badges that verb's gate does and does not take (no `Stopping`, which would divert
-        // an `x` to the force arm).
+        // badges that verb's gate does and does not take — the `x` row avoiding `Stopping`,
+        // which would divert that press to the force arm. `r` refuses only a draining card,
+        // so `Stopping` is its ineligible badge (nothing diverts a restart).
         for (control, eligible, ineligible) in [
             (Control::StopSelected, Badge::Idle, Badge::Stopped),
             (Control::StartSelected, Badge::Stopped, Badge::Idle),
-            (Control::RestartSelected, Badge::Stopped, Badge::Starting),
+            (Control::RestartSelected, Badge::Stopped, Badge::Stopping),
         ] {
             // (a) a group header whose only eligible member is `a`.
             let mut group = grouped_model(vec![

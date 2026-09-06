@@ -247,25 +247,27 @@ fn declined(verb: ControlVerb, pre: &Pre, service: &str) -> Report {
 /// Whether the daemon owes a prompt frame for this (verb, state) pair, derived arm by arm
 /// from the supervisor's `dispatch_control` (`crates/engine/src/supervisor.rs`):
 ///
-/// - a `stop` onto a service already `stopping` joins the in-flight waiters and reports
-///   nothing until the join,
-/// - a `restart` of a live service takes the drain arm, which — unlike `Stop`'s — emits no
-///   `ServiceStopping` at all; its first frame is the `paused(false)` the post-drain re-arm
-///   produces,
+/// - a `stop` **or a `restart`** onto a service already `stopping` joins the in-flight
+///   waiters and reports nothing until the join,
 /// - a `fire` at a service that is *not* parked at its gate (starting, busy, queued,
 ///   checking) is delivered but wakes nothing observable until the run in flight ends.
 ///
 /// Everything else answers at once — synchronously through the reporter (a `start`'s
-/// `paused(false)`, a `stop`'s `ServiceStopping`, a `force`'s poisoned crash) or through the
-/// ack thread's `Meta::ControlNoOp`. `Drains` skips the accept deadline entirely and starts
-/// the command out accepted: the daemon *has* taken it, and there is nothing for it to say
-/// yet. `crates/engine`'s `the_admission_edges_a_control_client_reads` pins the cells, so a
-/// supervisor edit that moves one reddens there rather than silently turning a verb's report
-/// into a lie.
+/// `paused(false)`, a `stop`'s or a live `restart`'s `ServiceStopping`, a `force`'s poisoned
+/// crash) or through the ack thread's `Meta::ControlNoOp`. `Drains` skips the accept deadline
+/// entirely and starts the command out accepted: the daemon *has* taken it, and there is
+/// nothing for it to say yet. `crates/engine`'s
+/// `the_admission_edges_a_control_client_reads` pins the cells, so a supervisor edit that
+/// moves one reddens there rather than silently turning a verb's report into a lie.
 fn admission(verb: ControlVerb, pre: &Pre) -> Admission {
     match verb {
-        ControlVerb::Stop if pre.state == "stopping" => Admission::Drains,
-        ControlVerb::Restart if pre.is_live() => Admission::Drains,
+        // Both verbs join an in-flight drain silently: a `Stop` onto `Stopping` extends its
+        // waiters, and a `Restart` onto `Restarting` — the entry a live restart's own
+        // announcement makes read `stopping` — extends its own. The other route into
+        // `stopping`, a `restart` onto a `Stopping` entry, is a gated no-op whose
+        // `Meta::ControlNoOp` still resolves the command; `Drains` skips the accept deadline,
+        // it never suppresses a verdict.
+        ControlVerb::Stop | ControlVerb::Restart if pre.state == "stopping" => Admission::Drains,
         ControlVerb::Fire if pre.is_live() && pre.state != "armed" => Admission::Drains,
         _ => Admission::Prompt,
     }
@@ -357,7 +359,13 @@ fn classify_event(verb: ControlVerb, pre: &Pre, service: &str, event: &Event) ->
                 ..
             },
         ) => settled(Report::fail(format!("{service}: init faulted - {reason}"))),
-        (ControlVerb::Stop, Event::ServiceStopping { .. }) => Verdict::Admitted,
+        // A live `restart` announces its drain at the token flip exactly as a `stop` does
+        // (ADR-0026's 2026-09-06 amendment), and with `Prompt` on that cell this arm is what
+        // admits the command — the settle then waits, unbounded, for the re-arm's
+        // `ServiceArmed` above.
+        (ControlVerb::Stop | ControlVerb::Restart, Event::ServiceStopping { .. }) => {
+            Verdict::Admitted
+        }
         (ControlVerb::Stop, Event::ServicePaused { paused: true, .. }) => {
             settled(Report::ok(format!("{service}: {}", verb.past())))
         }
@@ -964,17 +972,23 @@ mod tests {
     #[test]
     fn the_admission_matrix_names_the_three_arms_that_announce_nothing() {
         // D6, cell by cell. The three `Drains` cells are exactly the supervisor arms that
-        // report nothing until a drain (or a run in flight) ends: a stop joining an
-        // in-flight stop, a restart of a live service, and a fire at a service that is not
-        // parked at its gate. Everything else must answer promptly, and is held to the
-        // accept deadline.
+        // report nothing until a drain (or a run in flight) ends: a stop **or a restart**
+        // joining an in-flight drain, and a fire at a service that is not parked at its gate.
+        // Everything else must answer promptly, and is held to the accept deadline — a
+        // *live* `restart` included, since its drain arm now announces `ServiceStopping` at
+        // the token flip exactly as a `stop` does.
         let drains = |verb: ControlVerb, state: &str| admission(verb, &pre(state));
         assert_eq!(drains(ControlVerb::Stop, "stopping"), Admission::Drains);
+        assert_eq!(
+            drains(ControlVerb::Restart, "stopping"),
+            Admission::Drains,
+            "a restart joining an in-flight restart extends its waiters and says nothing"
+        );
         for state in ["starting", "armed", "busy", "queued", "checking"] {
             assert_eq!(
                 drains(ControlVerb::Restart, state),
-                Admission::Drains,
-                "restart of a live service takes the silent drain arm ({state})"
+                Admission::Prompt,
+                "a live restart announces `ServiceStopping` synchronously ({state})"
             );
             assert_eq!(
                 drains(ControlVerb::Stop, state),

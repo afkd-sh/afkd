@@ -10,11 +10,13 @@
 //!
 //! A control verb holds the daemon to two deadlines: **accept** (5s — something about this
 //! service must arrive) and **settle** (30s — the terminal edge, matching the daemon's own
-//! `CONTROL_ACK_WAIT`). Two cases below deliberately outrun the settle one — a `start` whose
-//! `init` is a long `sleep`, and a `stop` onto a drain that cannot finish — so they shorten
-//! it with `AFKD_CONTROL_SETTLE_MS` on the child rather than each paying 30 seconds of wall
-//! clock. That is the `AFKD_FAKE_NOW` idiom: a test-only knob, set on the child only, so a
-//! parallel test cannot race the axis.
+//! `CONTROL_ACK_WAIT`). Three cases below deliberately outrun the settle one — a `start`
+//! whose `init` is a long `sleep`, a `stop` onto a drain that cannot finish, and a `restart`
+//! of a wedged-busy service — so they shorten it with `AFKD_CONTROL_SETTLE_MS` on the child
+//! rather than each paying 30 seconds of wall clock. The restart case shortens
+//! `AFKD_CONTROL_ACCEPT_MS` alongside it, because the frame it is really about is the
+//! *accept* one. That is the `AFKD_FAKE_NOW` idiom: a test-only knob, set on the child only,
+//! so a parallel test cannot race the axis.
 
 mod common;
 
@@ -81,6 +83,32 @@ fn wait_for_log(dir: &std::path::Path, needle: &str) -> bool {
             return false;
         }
         std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// `afkd status`'s whole report, for a failure message.
+fn status_text(dir: &std::path::Path) -> String {
+    String::from_utf8_lossy(&run_subcommand(dir, "status").stdout).to_string()
+}
+
+/// Poll `afkd status` until [`SVC`]'s line carries `state`, up to [`BUDGET`] — the
+/// coarse-state barrier, and the one surface that reads the same fold a reconnecting `afkd
+/// top` client seeds its board from. Polled rather than read once because the status file is
+/// written by the daemon's own reporter, which runs *after* the control frame the transcript
+/// records.
+fn wait_for_status(dir: &std::path::Path, state: &str) -> bool {
+    let deadline = std::time::Instant::now() + BUDGET;
+    loop {
+        if status_text(dir)
+            .lines()
+            .any(|l| l.contains(SVC) && l.contains(state))
+        {
+            return true;
+        }
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(50));
     }
 }
 
@@ -349,6 +377,128 @@ fn control_start_of_a_slow_init_reports_in_flight_and_exits_zero() {
 
     // The arm is parked in its `sleep 45`, so the graceful drain cannot complete.
     force_quit(daemon);
+}
+
+/// A `restart` of a **live, busy** service — the composite this change's engine and client
+/// halves only satisfy together. The drain arm now announces `ServiceStopping` at the token
+/// flip, so a live restart is held to the **accept** deadline like a `stop` rather than
+/// skipping it as `Drains`, and it is `classify_event`'s `Stop | Restart, ServiceStopping`
+/// arm that admits it. With the fire wedged on a sentinel the drain cannot finish, so that
+/// announcement is the *only* frame inside the accept window — drop it and this verb reads
+/// `the daemon did not answer` at exit 1 for a command the daemon plainly took.
+///
+/// A *second* restart onto that same drain is the other half of the same move: that arm is
+/// still silent, so it keeps the `Drains` cell the live one gave up. Both are asserted here
+/// because they are the two sides of one edit — take the drain cell away from both and the
+/// joining restart is the one that starts lying.
+///
+/// Both waits are shortened, and the case then walks the whole restart on the daemon's own
+/// coarse state — `stopping` for the drain, `starting` for the re-arm's `init`, `armed` once
+/// it returns — read off `afkd status`, the surface a reconnecting client's snapshot seed
+/// shares its fold's vocabulary with.
+#[test]
+fn control_restart_of_a_live_service_reports_in_flight_and_exits_zero() {
+    let (dir, daemon) = daemon_with(
+        r#"
+        service lunchbox::develop {
+          trigger interval { every 100ms }
+          init { run_cmd "until [ -f GO_INIT ]; do sleep 0.05; done" }
+          run {
+            if run_cmd "test ! -f started.marker" {
+              run_cmd "touch started.marker"
+              run_cmd "until [ -f GO_FIRE ]; do sleep 0.05; done"
+            }
+          }
+        }
+        "#,
+    );
+    // Present at boot, so the boot `init` passes at once and the service really arms; the
+    // first fire then wedges on the absent `GO_FIRE`, which is what keeps the drain below
+    // from finishing inside the accept window.
+    std::fs::write(dir.path().join("GO_INIT"), b"").expect("create the GO_INIT sentinel");
+    assert!(
+        wait_for(&dir.path().join("started.marker"), BUDGET),
+        "the wedging fire never started; log=\n{}",
+        log(dir.path())
+    );
+    // Removed now, so the **re-arm**'s `init` blocks once the drain does land.
+    std::fs::remove_file(dir.path().join("GO_INIT")).expect("hold the re-arm's init");
+
+    let (code, out, err) = control_with_env(
+        dir.path(),
+        &["restart", SVC],
+        &[
+            ("AFKD_CONTROL_ACCEPT_MS", "1500"),
+            ("AFKD_CONTROL_SETTLE_MS", "1500"),
+        ],
+    );
+    assert_eq!(
+        code,
+        Some(0),
+        "a daemon that announced its drain has not failed; stderr=\n{err}"
+    );
+    assert_eq!(out, format!("{SVC}: restarting - not armed yet"));
+    assert!(
+        log(dir.path()).contains(&format!("control from client #0: restart {SVC}")),
+        "the daemon really was handed the restart; log=\n{}",
+        log(dir.path())
+    );
+
+    // The drain is still in flight — the fire is parked on `GO_FIRE` — and the coarse state
+    // says so. Before this change it read `busy` for the whole window.
+    assert!(
+        wait_for_status(dir.path(), "stopping"),
+        "the restart's drain never reached the coarse state; last status:\n{}",
+        status_text(dir.path())
+    );
+
+    // A *second* restart, landing on that same in-flight drain: the supervisor's
+    // `Restarting` arm only extends its waiters and announces nothing — the re-announce this
+    // change removed — so this one has no prompt frame of its own and keeps the `Drains` cell,
+    // exactly as the joining `stop` below does. Under an accept deadline it would read `the
+    // daemon did not answer` at exit 1 for a command the daemon took, which is the trap the
+    // *live* restart's move to `Prompt` opens.
+    let (code, out, err) = control_with_env(
+        dir.path(),
+        &["restart", SVC],
+        &[
+            ("AFKD_CONTROL_ACCEPT_MS", "1500"),
+            ("AFKD_CONTROL_SETTLE_MS", "1500"),
+        ],
+    );
+    assert_eq!(
+        code,
+        Some(0),
+        "joining an in-flight restart is not a failure; stderr=\n{err}"
+    );
+    assert_eq!(out, format!("{SVC}: restarting - not armed yet"));
+    assert_eq!(
+        log(dir.path())
+            .matches(&format!("control from client #1: restart {SVC}"))
+            .count(),
+        1,
+        "the second restart reached the daemon on its own connection; log=\n{}",
+        log(dir.path())
+    );
+
+    // Release the fire: the join lands, `finish_stop` re-arms, and the re-arm's `init`
+    // blocks — so the same surface holds `starting` rather than dropping to `idle`.
+    std::fs::write(dir.path().join("GO_FIRE"), b"").expect("release the wedged fire");
+    assert!(
+        wait_for_status(dir.path(), "starting"),
+        "the re-arm's init never reached the coarse state; last status:\n{}",
+        status_text(dir.path())
+    );
+
+    // …and `init` returning is what finally lands `idle`, on the engine's own `armed` edge.
+    std::fs::write(dir.path().join("GO_INIT"), b"").expect("release the re-arm's init");
+    assert!(
+        wait_for_status(dir.path(), "idle"),
+        "the re-armed service never settled; last status:\n{}",
+        status_text(dir.path())
+    );
+
+    drain(daemon);
 }
 
 /// A second `stop` landing on an in-flight drain. The supervisor joins it to the waiters

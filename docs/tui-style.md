@@ -256,10 +256,11 @@ rules, no box-drawing, no hue. The seam is a **4-space gutter**, against the ord
 inside a category that spills into a sibling column; each cell is left-aligned, so every
 column has exactly one rail and no interior padding. A **state-gated** key contributes its
 column whatever the state: the cells and their order are a constant of the *arm*, and only
-their weight tracks the gate (§5) — a `Starting` card's four operator cells are all there,
-all dim, so nothing right of them slides when the daemon moves the card — as are the two
-lane cells (`+ widen`/`- narrow`) beside them, which gate on the selection naming a `queue`
-rather than on its badge, and are dim on a group header, which names no lane. Only an arm that
+their weight tracks the gate (§5) — a force-abandoned `Crashed` card's four operator cells
+are all there, all dim, so nothing right of them slides when the daemon moves the card — as
+are the two lane cells (`+ widen`/`- narrow`) beside them, which gate on the selection
+naming a `queue` rather than on its badge, and are dim on a group header, which names no
+lane. Only an arm that
 composes no such category at all (the no-selection arm acts on nothing) leaves the column
 out. The affordance — a confirmed filter's needle, its leading ` · ` shed — is the
 **header row** above the grid; a `Hint::Note` (the poison `✕` line) takes a full-width row

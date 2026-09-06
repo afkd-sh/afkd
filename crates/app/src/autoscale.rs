@@ -907,6 +907,13 @@ impl Reporter for Autoscale {
 
     fn service_stopping(&self, service: &str) {
         self.inner.service_stopping(service);
+        // Every drain lands here, including the one an operator `r` on a pool copy now
+        // announces (ADR-0026's 2026-09-06 amendment) — the same shape an operator `x` on
+        // one has always had. Transient by construction on that path: `pool.retiring` is
+        // untouched (only `commit_retire` sets it, so the one-retire-at-a-time gate does not
+        // engage), and the re-arm's `service_paused(false)` puts the member straight back to
+        // idle. What it buys for the window is what it buys for a stop: a draining copy is
+        // not counted as capacity.
         self.set_member(service, Member::Retiring);
     }
 

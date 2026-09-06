@@ -375,10 +375,13 @@ impl StatusHandle {
         });
     }
 
-    /// A control pause/resume: mark the service stopped (paused) or idle (resumed).
+    /// A control pause/resume: mark the service stopped (paused) or starting (resumed).
+    /// The resume edge fires before the re-armed thread runs its `init`, so `starting` —
+    /// this file's own boot vocabulary (`StatusModel::new`) — is what it means; `armed`
+    /// arrives on its own edge once `init` returns.
     pub(crate) fn paused(&self, service: &str, paused: bool) {
         self.update(|m| {
-            m.service_mut(service).state = if paused { "stopped" } else { "idle" }.to_string();
+            m.service_mut(service).state = if paused { "stopped" } else { "starting" }.to_string();
         });
     }
 

@@ -1449,10 +1449,10 @@ fn dispatch_control(
                     service.state = ServiceState::Stopping {
                         acks: ack.into_iter().collect(),
                     };
-                    // Downgrading the pending re-arm to `Stopping` lands the same observable
-                    // `→ Stopping` edge; the `Restart` `Running` arm emitted nothing, so this
-                    // is the first and only announcement on that path — no double-emit.
-                    service.spec.report.service_stopping();
+                    // Silent, deliberately: a `Restarting` entry is reachable only from the
+                    // `Restart` `Running` arm below, which announces its drain at the token
+                    // flip — so the card already reads `Stopping` and this downgrade would be
+                    // a re-announce, exactly what the already-`Stopping` arm above refuses.
                     // The restart's own joiner owns the join, and it now reports onto a
                     // `Stopping` entry: that settle is where this park forfeits the make-up.
                     service.forget_due_on_settle = true;
@@ -1462,8 +1462,8 @@ fn dispatch_control(
                 // bit clears on it — so it must mean "genuinely parked `Stopped`", never
                 // "a stale client stopped a service whose thread is still leaked". Only the
                 // leaked thread's own join (via `finish_stop`) lifts the poison. Unreachable
-                // from the UI (`can_stop()` is `Idle|Busy`, so `[x]` is never offered on a
-                // poisoned `Crashed` card); this is the daemon-side backstop.
+                // from the UI (`Badge::can_stop()` refuses a poisoned `Crashed` card, so
+                // `[x]` is never offered on one); this is the daemon-side backstop.
                 ServiceState::Abandoned => {
                     service.state = ServiceState::Abandoned;
                     resolve_ack(ack, LifecycleOutcome::NoOp);
@@ -1494,6 +1494,10 @@ fn dispatch_control(
                 ServiceState::Running { stop, handle } => {
                     // Drain exactly as `Stop` does; `finish_stop` re-arms on the edge.
                     stop.stop();
+                    // …and announce it exactly as `Stop` does, so the coarse state a
+                    // reconnecting client seeds from reads `Stopping` for the whole drain
+                    // rather than whatever the service was doing before the restart.
+                    service.spec.report.service_stopping();
                     spawn_join_notifier(format!("supervisor-restart-{name}"), handle, name, tx);
                     service.state = ServiceState::Restarting {
                         acks: ack.into_iter().collect(),
@@ -5334,14 +5338,14 @@ mod tests {
     }
 
     #[test]
-    fn control_stop_on_restarting_announces_stopping() {
-        // A control-`Stop` that finds the service `Restarting` downgrades it to
-        // `Stopping` to cancel the pending re-arm — the same observable `→ Stopping` edge,
-        // and it announces. The `Restart` `Running` arm emits no `service_stopping`, so this
-        // is the first and only announcement on the path (no double-emit). We `Restart` a
-        // service with a gated fire (→ `Restarting`, join pending, silent), await the token
-        // flip so the Stop is guaranteed to find `Restarting`, then `Stop` (→ downgrade +
-        // announce), and finally release so it parks `Stopped` (no re-arm).
+    fn control_stop_on_restarting_does_not_re_announce_stopping() {
+        // The `Restart` `Running` arm announces its drain at
+        // the token flip, so a control-`Stop` that then finds the service `Restarting`
+        // downgrades it to `Stopping` **silently** — the card already reads `Stopping` and a
+        // second emit would be the re-announce the already-`Stopping` arm beside it refuses.
+        // We `Restart` a service with a gated fire (→ `Restarting`, join pending, announced),
+        // await that announcement so the Stop is guaranteed to find `Restarting`, then `Stop`
+        // (→ downgrade, silent), and finally release so it parks `Stopped` (no re-arm).
         let runner = GatedFireRunner::new();
         let entered = runner.entered_signal();
         let gate = runner.gate();
@@ -5377,7 +5381,7 @@ mod tests {
             thread::spawn(move || supervisor.run(sig_for_run, groups_for_run.as_ref(), &|_| {}));
 
         // A fire is in flight and stuck on the gate; Restart flips the token and off-loads
-        // the join → state is `Restarting`, and its `Running` arm announces nothing.
+        // the join → state is `Restarting`, and its `Running` arm announces the drain.
         wait_flag(&entered, "entered");
         let stop = loop_stop
             .lock()
@@ -5389,27 +5393,41 @@ mod tests {
             await_stop_flip(&stop),
             "the Restart must be dispatched (token flipped) before the Stop is sent",
         );
-        let seen = events.lock().unwrap().clone();
-        assert_eq!(
-            seen.iter().filter(|e| *e == "stopping:svc").count(),
-            0,
-            "the Restart Running arm must not announce; saw {seen:?}",
-        );
-
-        // Stop now finds `Restarting` → downgrades to `Stopping` and announces once.
-        sender.send(ServiceControl::Stop("svc".into()));
+        // The drain is announced by the `Restart` arm itself, once — and waiting on it is
+        // also what guarantees the Stop below finds a `Restarting` entry.
         wait_for(&events, "stopping:svc");
         let seen = events.lock().unwrap().clone();
         assert_eq!(
             seen.iter().filter(|e| *e == "stopping:svc").count(),
             1,
-            "the Stop that downgrades a Restarting service announces exactly once; saw {seen:?}",
+            "the Restart Running arm announces its drain exactly once; saw {seen:?}",
+        );
+
+        // Stop now finds `Restarting` → downgrades to `Stopping`, silently. A silent arm
+        // publishes no edge to wait on, so `dispatched` is the barrier that replaces the one
+        // the old body got for free from waiting on the Stop's own announcement: it proves
+        // the downgrade has run through `dispatch_control` before anything below, so the
+        // count is a real assertion rather than a race the joiner could win.
+        sender.send(ServiceControl::Stop("svc".into()));
+        dispatched(&sender);
+        let seen = events.lock().unwrap().clone();
+        assert_eq!(
+            seen.iter().filter(|e| *e == "stopping:svc").count(),
+            1,
+            "the Stop that downgrades a Restarting service must not re-announce; saw {seen:?}",
         );
 
         // Release the gate: the fire returns, the thread joins, and the surviving `Stopping`
-        // parks `Stopped` (the downgrade cancelled the re-arm) → paused:true.
+        // parks `Stopped` (the downgrade cancelled the re-arm) → paused:true. Still one
+        // announcement: nothing on the settle path re-announces it either.
         set_flag(&gate);
         wait_for(&events, "paused:svc:true");
+        let seen = events.lock().unwrap().clone();
+        assert_eq!(
+            seen.iter().filter(|e| *e == "stopping:svc").count(),
+            1,
+            "the park must not re-announce the drain either; saw {seen:?}",
+        );
 
         signals.release();
         let outcome = run.join().unwrap();
@@ -7205,9 +7223,25 @@ mod tests {
         assert_eq!(said, vec![format!("paused:{name}:false")]);
         assert_eq!(settled, Some(LifecycleOutcome::Completed));
 
-        // `restart` of a live service: the drain arm, which — unlike `Stop`'s — announces
-        // **nothing**. **Drains**; its first frame is the `paused(false)` the post-drain
-        // re-arm produces.
+        // `restart` of a live service: the drain arm announces at the token flip exactly as
+        // `Stop`'s does. **Prompt** — the client hears `ServiceStopping` at once, and the
+        // settle then waits, unbounded, for the post-drain re-arm.
+        let (said, settled) = dispatch_and_hear(
+            ServiceControl::Restart { name: name.into() },
+            &mut services,
+            &tx,
+            &reporter,
+            &events,
+            &sender,
+        );
+        assert_eq!(said, vec![format!("stopping:{name}")]);
+        assert_eq!(settled, None, "…and parks its waiter on the re-arm");
+
+        // `restart` onto that in-flight restart: the waiters join the drain already running
+        // and **nothing at all** is emitted — re-announcing the `Stopping` the arm above just
+        // announced is exactly what this change removed. **Drains**, the joining-stop cell's
+        // twin: the coarse state is `stopping` by now, so holding this to an accept deadline
+        // would report a daemon that did not answer for a command it took.
         let (said, settled) = dispatch_and_hear(
             ServiceControl::Restart { name: name.into() },
             &mut services,
@@ -7218,9 +7252,9 @@ mod tests {
         );
         assert!(
             said.is_empty(),
-            "a live restart announces nothing: {said:?}"
+            "a joining restart announces nothing: {said:?}"
         );
-        assert_eq!(settled, None, "…and parks its waiter on the re-arm");
+        assert_eq!(settled, None, "…and its ack parks alongside the first one");
 
         // Release the restart's parked thread so the test leaves nothing running.
         assert!(finish_stop(name, &mut services, None));

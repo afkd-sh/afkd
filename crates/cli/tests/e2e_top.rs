@@ -125,6 +125,29 @@ fn wait_for_log_count(dir: &std::path::Path, needle: &str, count: usize) -> bool
     }
 }
 
+/// The `afkd status` line naming `service`, polled until it contains `needle` (or [`BUDGET`]
+/// expires) and returned either way, so a failure prints what the daemon actually said. The
+/// status file is folded by the daemon's own reporter, which runs *after* the control frame
+/// the transcript records — so a single read straight after a keypress races the fold, and
+/// this poll is what makes the second operator surface a deterministic assertion rather than
+/// a timing one.
+fn status_line_containing(dir: &std::path::Path, service: &str, needle: &str) -> String {
+    let deadline = std::time::Instant::now() + BUDGET;
+    loop {
+        let out = run_subcommand(dir, "status");
+        let text = String::from_utf8_lossy(&out.stdout).to_string();
+        let line = text
+            .lines()
+            .find(|l| l.contains(service))
+            .unwrap_or("<no line for the service>")
+            .to_string();
+        if line.contains(needle) || std::time::Instant::now() >= deadline {
+            return line;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 /// Attach `afkd top` and wait for the painted board. The overview boots **flat** (ADR-0066
 /// amendment), so every service is already a top-level, fully-qualified row and the boot cursor
 /// is on the first one — there is no header to expand and **no key is sent**. A case that needs
@@ -500,8 +523,8 @@ fn top_s_recovers_a_service_that_crashed_on_init() {
 
     // Leg 2 — `[s]` inside the crash window. The `Start` is refused (the entry is still
     // `Running` over the dead thread) and emits no event, so the optimistic `Starting` the
-    // keypress painted has nothing to settle it — on `Starting` every one of `[s]`/`[x]`/`[r]`
-    // is gated off, so the card would be unrecoverable short of reattaching. The daemon's
+    // keypress painted has nothing to settle it — and on `Starting` a second `[s]` is gated
+    // off, so the card would be stuck short of reattaching. The daemon's
     // `control_no_op` answer takes the badge straight back (the fast path); the park's
     // re-announced crash is the backstop behind it. The optimistic badge is now too short-lived
     // to observe reliably, so this waits on the settled end state, not the transient.
@@ -7617,6 +7640,378 @@ fn top_operator_x_stop_shows_stopping_then_settles_stopped() {
     );
 
     detach_and_drain(tui, daemon);
+}
+
+/// Both halves are snapshot-seeded state — the second client never saw the `ServiceStopping`
+/// broadcast and never pressed a key, so its badge can only have come from `Meta::Snapshot`'s
+/// coarse `state`. Before this change the restart's drain arm announced nothing, so that
+/// snapshot still read `busy` and the second client painted `▶ Busy` with a live `x stop` — an
+/// `x` there *cancels* the pending re-arm.
+///
+/// `worker`'s first fire blocks on a `RELEASE` sentinel, holding the drain window open across
+/// the detach/re-attach; `HOLD_INIT`, created only after the board has painted `Busy`, is what
+/// opens an observable `Starting` window on the **re-arm** (the boot `init` passes at once, so
+/// the service is genuinely running before the `r`).
+#[test]
+fn top_operator_r_restart_reads_stopping_then_starting_across_a_reattach() {
+    let dir = dir_with_config(
+        r#"
+        service grp::worker {
+          trigger interval { every 100ms }
+          init { run_cmd "while [ -f HOLD_INIT ]; do sleep 0.05; done" }
+          run {
+            if run_cmd "test ! -f worker.firing" {
+              run_cmd "touch worker.firing"
+              run_cmd "until [ -f RELEASE ]; do sleep 0.05; done"
+            }
+          }
+        }
+        "#,
+    );
+
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    // The board boots flat with the cursor on the one service (ADR-0066 amendment), so `r`
+    // needs no navigation step. The first fire is blocked on `RELEASE`: the row reads `Busy`.
+    let first = attach_and_wait_for_board(dir.path());
+    assert!(
+        first.wait_until(BUDGET, |s| s.contains("worker") && s.contains("Busy")),
+        "worker never rendered Busy; last screen:\n{}",
+        first.screen()
+    );
+
+    // Arm the re-arm's `init` to block *before* the restart, so the `Starting` window below is
+    // held open by a sentinel rather than raced for.
+    std::fs::write(dir.path().join("HOLD_INIT"), b"").expect("create the HOLD_INIT sentinel");
+
+    // `r` sends a wire `Restart`. Waiting on the daemon's own transcript is what proves the
+    // keypress crossed the socket — the client's `Stopping` here is its optimistic edge, and
+    // the whole point of this test is that the badge must not depend on it.
+    first.send(b"r");
+    assert!(
+        wait_for_log_count(dir.path(), "restart grp::worker", 1),
+        "the `r` never reached the daemon as a control; last screen:\n{}",
+        first.screen()
+    );
+    assert!(
+        first.wait_until(BUDGET, |s| s.contains("worker") && s.contains("Stopping")),
+        "the pressing client never rendered Stopping after `r`; last screen:\n{}",
+        first.screen()
+    );
+    first.send(b"q");
+    assert_eq!(
+        first.wait_exit(BUDGET).status.code(),
+        Some(0),
+        "the first client detaches with exit 0, leaving the restart draining"
+    );
+
+    // The reported symptom, inverted: a client that attached *after* the `r` reads the same
+    // `Stopping`, seeded from the snapshot's coarse state. Read off the row, not the screen,
+    // so a `Stopping` word anywhere else cannot satisfy it.
+    let second = attach_and_wait_for_board(dir.path());
+    assert!(
+        second.wait_until(BUDGET, |s| s
+            .lines()
+            .any(|l| l.contains("worker") && l.contains("Stopping"))),
+        "a re-attach mid-restart never rendered Stopping (the reported bug); last screen:\n{}",
+        second.screen()
+    );
+
+    // Release the fire: the drain's join lands and `finish_stop` re-arms, so the second client
+    // — still having pressed nothing — moves to `Starting` and holds it for as long as the
+    // re-arm's `init` blocks on `HOLD_INIT`.
+    std::fs::write(dir.path().join("RELEASE"), b"").expect("create the RELEASE sentinel");
+    assert!(
+        second.wait_until(BUDGET, |s| s
+            .lines()
+            .any(|l| l.contains("worker") && l.contains("Starting"))),
+        "the re-arm's init never surfaced as Starting on the re-attached client; last \
+         screen:\n{}",
+        second.screen()
+    );
+
+    // `init` returns: the engine's `service_armed` settles the card `Idle`. The interval keeps
+    // beating, but `worker.firing` already exists so every later fire is a skipped `if`.
+    std::fs::remove_file(dir.path().join("HOLD_INIT")).expect("release the init");
+    assert!(
+        second.wait_until(BUDGET, |s| s
+            .lines()
+            .any(|l| l.contains("worker") && l.contains("Idle"))),
+        "worker never settled Idle once its init finished; last screen:\n{}",
+        second.screen()
+    );
+
+    detach_and_drain(second, daemon);
+}
+
+/// It is the compound of the two halves this change moves: the restart announces its drain
+/// (so the reconnect reads `Stopping` rather than `Busy`), and the `Stopping` card is what
+/// the force gate is keyed on (`top.rs`'s `Control::StopSelected` force arm). Today the same
+/// reconnect reads `Busy`, so `x` there sends a plain `Stop` — which the supervisor takes as
+/// *cancel the pending re-arm* — and a wedged restart cannot be abandoned from a fresh client
+/// at all.
+///
+/// The wedge is the FIFO of [`top_force_stops_a_wedged_service_and_reclaims_it_on_the_join`]:
+/// `cat wedge.fifo` blocks on the open with no writer, so the restart's drain can never
+/// complete on its own. `Force` SIGKILLs that group, the abandoned thread joins at once, and
+/// `finish_stop` reclaims the entry — from a `Restarting` state, which its `Stopping |
+/// Restarting` arm takes exactly as it takes a plain stop's.
+#[test]
+fn top_a_reattached_client_force_stops_a_restart_it_did_not_start() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let dir = dir_with_config(
+        r#"
+        service grp::wedged {
+          trigger none
+          run { run_cmd "cat wedge.fifo" }
+        }
+        "#,
+    );
+    let fifo = dir.path().join("wedge.fifo");
+    let cpath = std::ffi::CString::new(fifo.as_os_str().as_bytes()).expect("fifo path");
+    assert_eq!(
+        unsafe { libc::mkfifo(cpath.as_ptr(), 0o600) },
+        0,
+        "mkfifo failed"
+    );
+
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    let first = attach_and_wait_for_board(dir.path());
+    assert!(
+        first.wait_until(BUDGET, |s| s.contains("wedged") && s.contains("Idle")),
+        "wedged never armed Idle; last screen:\n{}",
+        first.screen()
+    );
+
+    // `t` fires the `none` service → `cat wedge.fifo` blocks → the card goes `Busy`.
+    first.send(b"t");
+    assert!(
+        first.wait_until(BUDGET, |s| s.contains("Busy")),
+        "wedged never went Busy after `t`; last screen:\n{}",
+        first.screen()
+    );
+
+    // `r`, not `x`: the drain this test abandons is a **restart's**.
+    first.send(b"r");
+    assert!(
+        wait_for_log_count(dir.path(), "restart grp::wedged", 1),
+        "the `r` never reached the daemon as a control; last screen:\n{}",
+        first.screen()
+    );
+    assert!(
+        first.wait_until(BUDGET, |s| s.contains("Stopping")),
+        "the pressing client never rendered Stopping after `r`; last screen:\n{}",
+        first.screen()
+    );
+    first.send(b"q");
+    assert_eq!(
+        first.wait_exit(BUDGET).status.code(),
+        Some(0),
+        "the first client detaches with exit 0, leaving the restart wedged"
+    );
+
+    // The re-attach: `Stopping` on the row, and the `x` cell reading `force-stop` — **live**,
+    // read off its hue, since every operator cell is printed whatever its weight and a bare
+    // `contains` would pass on a dim one.
+    let second = attach_and_wait_for_board(dir.path());
+    assert!(
+        second.wait_until(BUDGET, |s| s
+            .lines()
+            .any(|l| l.contains("wedged") && l.contains("Stopping"))
+            && s.contains("x force-stop")),
+        "a re-attach mid-restart never offered force-stop on a Stopping row; last screen:\n{}",
+        second.screen()
+    );
+    assert_eq!(
+        footer_key_is_live(&second, "x force-stop"),
+        Some(true),
+        "the force-stop cell must be live on the re-attached client; last screen:\n{}",
+        second.screen()
+    );
+
+    // The gesture itself, from the client that started nothing: `x` opens the confirm, `y`
+    // sends the `Force`. The SIGKILL frees `cat`, the abandoned thread joins, and
+    // `finish_stop` reclaims the `Restarting` entry to a parked `Stopped`.
+    second.send(b"x");
+    assert!(
+        second.wait_until(BUDGET, |s| s.contains("Force-stop 1 stuck service?")),
+        "the second `x` never opened the force-stop confirm; last screen:\n{}",
+        second.screen()
+    );
+    second.send(b"y");
+    assert!(
+        second.wait_until(BUDGET, |s| s.contains("Stopped")
+            && !s.to_lowercase().contains("reconnecting")),
+        "the forced restart never reclaimed to Stopped (or the daemon died); last screen:\n{}",
+        second.screen()
+    );
+
+    detach_and_drain(second, daemon);
+}
+
+///
+/// This is the fold that was actively lying: `rearm` emits `service_paused(false)` *before* it
+/// spawns the thread, and both the wire fold and the status file mapped `paused == false` to
+/// `armed`/`idle`, so a service eight seconds into a blocking `init` reported as parked-armed
+/// on every surface. `init` here blocks on a `RELEASE` sentinel and then reads a `FAIL` one,
+/// so the window is held open by hand and both settles — `Idle` on success, `Crashed` on an
+/// init fault — are driven on the same fixture.
+///
+/// It carries this change's **surface-parity** claim too. `paused == false` is one datum folded
+/// independently by two surfaces — `host::BroadcastReporter` for the wire seed and
+/// `StatusHandle` for `status.json` — which is exactly the shape that drifts when each is
+/// tested alone. Both are read here over the *same* held-open `init` window on one live
+/// daemon: the board must paint `Starting` and `afkd status` must say `starting` at the same
+/// instant. A synthetic fixture could only assert two hand-written words; this asserts the two
+/// production folds agree about one real service.
+#[test]
+fn top_operator_s_start_holds_starting_through_init_across_a_reattach() {
+    let dir = dir_with_config(
+        r#"
+        service grp::svc {
+          autostart false
+          trigger interval { every 1h }
+          init {
+            run_cmd "until [ -f RELEASE ]; do sleep 0.05; done"
+            run_cmd "test ! -f FAIL"
+          }
+          run { run_cmd "true" }
+        }
+        "#,
+    );
+
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    let first = attach_and_wait_for_board(dir.path());
+    assert!(
+        first.wait_until(BUDGET, |s| s.contains("svc") && s.contains("Stopped")),
+        "the parked svc row never rendered Stopped; last screen:\n{}",
+        first.screen()
+    );
+
+    // `s` arms it; `init` blocks on the absent `RELEASE`, so the `Starting` window stays open
+    // until this test closes it. The transcript wait is what proves the control landed.
+    first.send(b"s");
+    assert!(
+        wait_for_log_count(dir.path(), "start grp::svc", 1),
+        "the `s` never reached the daemon as a control; last screen:\n{}",
+        first.screen()
+    );
+    assert!(
+        first.wait_until(BUDGET, |s| s.contains("svc") && s.contains("Starting")),
+        "the pressing client never rendered Starting after `s`; last screen:\n{}",
+        first.screen()
+    );
+    first.send(b"q");
+    assert_eq!(
+        first.wait_exit(BUDGET).status.code(),
+        Some(0),
+        "the first client detaches with exit 0, leaving the arm mid-init"
+    );
+
+    // The reported symptom: a client attaching mid-`init` used to paint `● Idle` within a
+    // beat, because the snapshot's coarse state read `armed`. It reads `starting` now.
+    let second = attach_and_wait_for_board(dir.path());
+    assert!(
+        second.wait_until(BUDGET, |s| s
+            .lines()
+            .any(|l| l.contains("svc") && l.contains("Starting"))),
+        "a re-attach mid-init never rendered Starting (the reported bug); last screen:\n{}",
+        second.screen()
+    );
+
+    // The second surface over the same live window: `afkd status` reads the status file, whose
+    // own `paused(false)` fold used to say `idle`. Both operator surfaces must agree.
+    let starting = status_line_containing(dir.path(), "svc", "starting");
+    assert!(
+        starting.contains("starting"),
+        "`afkd status` must report a mid-init service as starting: {starting:?}"
+    );
+
+    // `x` and `r` are **live** on a `Starting` card — read off the hue, since both cells
+    // are printed whatever their weight. A service still running its `init` holds a live
+    // `StopToken`, so both keys genuinely act.
+    assert_eq!(
+        footer_key_is_live(&second, "x stop"),
+        Some(true),
+        "`x stop` must be live on a Starting card; last screen:\n{}",
+        second.screen()
+    );
+    assert_eq!(
+        footer_key_is_live(&second, "r restart"),
+        Some(true),
+        "`r restart` must be live on a Starting card; last screen:\n{}",
+        second.screen()
+    );
+
+    // Pressing `x` mid-`init` really moves the service — the supervisor's
+    // `Stop`/`Running` arm takes it, because `rearm` spawned the thread before `init` ran.
+    second.send(b"x");
+    assert!(
+        wait_for_log_count(dir.path(), "stop grp::svc", 1),
+        "the `x` never reached the daemon as a control; last screen:\n{}",
+        second.screen()
+    );
+    let stopping = status_line_containing(dir.path(), "svc", "stopping");
+    assert!(
+        stopping.contains("stopping"),
+        "an `x` on a mid-init service must move the daemon to stopping: {stopping:?}"
+    );
+
+    // Let `init` finish so the drained thread can exit and park the service.
+    std::fs::write(dir.path().join("RELEASE"), b"").expect("create the RELEASE sentinel");
+    assert!(
+        second.wait_until(BUDGET, |s| s
+            .lines()
+            .any(|l| l.contains("svc") && l.contains("Stopped"))),
+        "the stopped arm never parked the service; last screen:\n{}",
+        second.screen()
+    );
+
+    // The other settle: an `init` that **faults** lands `Crashed`, on the same re-attached
+    // client. `RELEASE` now exists, so step 1 passes at once and step 2 is the fault.
+    std::fs::write(dir.path().join("FAIL"), b"").expect("arm the failing init");
+    second.send(b"s");
+    assert!(
+        second.wait_until(BUDGET, |s| s
+            .lines()
+            .any(|l| l.contains("svc") && l.contains("Crashed"))),
+        "a faulting init never surfaced as Crashed; last screen:\n{}",
+        second.screen()
+    );
+
+    // And the recovery, once the park has joined the crashed thread (the daemon's second
+    // announcement of the same crash): `s` re-arms and the card settles `Idle`.
+    assert!(
+        wait_for_log_count(dir.path(), "service grp::svc: crashed", 2),
+        "the park never joined the crashed thread; last screen:\n{}",
+        second.screen()
+    );
+    std::fs::remove_file(dir.path().join("FAIL")).expect("clear the init's fault");
+    second.send(b"s");
+    assert!(
+        second.wait_until(BUDGET, |s| s
+            .lines()
+            .any(|l| l.contains("svc") && l.contains("Idle"))),
+        "the re-`Start` never re-armed the crashed service; last screen:\n{}",
+        second.screen()
+    );
+
+    detach_and_drain(second, daemon);
 }
 
 /// The **run history** end to end: every run statistic on the info view is the

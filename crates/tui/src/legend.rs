@@ -1060,12 +1060,13 @@ mod tests {
     }
 
     #[test]
-    fn an_all_gated_category_still_contributes_its_column() {
-        // A `Starting` card can take none of `s`/`x`/`t`/`r` — and its actions column is
-        // there all the same, wholly dim, opening the row at offset 0 exactly where an `Idle`
-        // card's does. That is the reversal: the column is a constant of the arm, only the
-        // weight tracks the badge, so nothing right of it slides when the daemon moves the
-        // card. The rendered grid is byte-identical to the `Idle` one, at every rung.
+    fn a_part_gated_category_still_contributes_its_column() {
+        // A `Starting` card can take `x`/`r` but neither `s` nor `t` — and its actions column
+        // is there all the same, the gated pair dim, opening the row at offset 0 exactly
+        // where an `Idle` card's does. That is the reversal: the column is a constant of the
+        // arm, only the weight tracks the badge, so nothing right of it slides when the
+        // daemon moves the card. The rendered grid is byte-identical to the `Idle` one, at
+        // every rung.
         let starting = list_footer(|m| m.cards[0].badge = Badge::Starting);
         let idle = list_footer(|_| {});
         for width in SERVICE_BAND {
@@ -1083,25 +1084,40 @@ mod tests {
                 "t trigger  - narrow     Enter peek    b busy ○                  q quit",
             ]
         );
-        // Every one of those four cells is dim, and the row still opens flush at column 0.
+        // `s start` and `t trigger` are the two gated cells; `x stop`/`r restart` reach a
+        // service still running its `init`. The row still opens flush at column 0.
         let rows = grid_rows(&starting, 80).expect("the starting grid fits 80");
         assert_eq!(cell_offsets(&rows[0])[0], ("s start".to_string(), 0));
-        assert!(
-            starting
-                .iter()
-                .take_while(|h| !matches!(h, Hint::Break))
-                .all(|h| matches!(h, Hint::Key { live: false, .. })),
-            "a Starting card's whole actions category is dim: {starting:?}"
-        );
-        // Shed, the same footer is the one today's build-time gate produced: no actions
-        // category at all, so the inspect column opens the row — which is the shape a
-        // terminal too narrow for the full block still gets (`shell::footer_rows`).
+        let actions: Vec<(String, bool)> = starting
+            .iter()
+            .take_while(|h| !matches!(h, Hint::Break))
+            .map(|h| match h {
+                Hint::Key { live, .. } => (render_text(std::slice::from_ref(h)), *live),
+                other => panic!("the actions category is keys, got {other:?}"),
+            })
+            .collect();
         assert_eq!(
-            grid_text(&shed_dim(&starting), 60),
+            actions,
+            vec![
+                ("s start".to_string(), false),
+                ("x stop".to_string(), true),
+                ("t trigger".to_string(), false),
+                ("r restart".to_string(), true),
+                ("+ widen".to_string(), false),
+                ("- narrow".to_string(), false),
+            ],
+            "a Starting card's actions category is part-gated: {starting:?}"
+        );
+        // Shed, the two gated cells go and the two live ones hold the actions column open —
+        // the shape a terminal too narrow for the full block still gets
+        // (`shell::footer_rows`). `r restart` is the widest survivor, so the rail stays the
+        // same 13 columns the unshed grid opens with.
+        assert_eq!(
+            grid_text(&shed_dim(&starting), 68),
             [
-                "o output      g/G first/last  / find    Ctrl+R reload",
-                "i info        v grouped                 ? help",
-                "Enter peek    b busy ○                  q quit",
+                "x stop       o output      g/G first/last  / find    Ctrl+R reload",
+                "r restart    i info        v grouped                 ? help",
+                "             Enter peek    b busy ○                  q quit",
             ]
         );
         // The group arm has no inspect category and the no-selection arm no actions category;

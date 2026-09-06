@@ -650,10 +650,11 @@ impl SocketHost {
             next_fire_at: HashMap::new(),
             last_activity_at,
             // The seed states (`starting` for an autostart service that has not armed yet,
-            // `stopped` for one that never will) are entered *now*, at boot — and the reporter
-            // never re-emits them, so without this stamp those two states would have no entry
-            // and a late attach would fall back to the attach instant for exactly the badge
-            // this field exists to fix.
+            // `stopped` for one that never will) are entered *now*, at boot — and nothing
+            // re-emits them on the **boot** path (the reporter's `starting` belongs to a
+            // re-arm, which by definition has not happened yet), so without this stamp those
+            // two states would have no entry and a late attach would fall back to the attach
+            // instant for exactly the badge this field exists to fix.
             state_entered_at: seed
                 .iter()
                 .map(|s| (s.name.clone(), boot))
@@ -1315,12 +1316,17 @@ impl BroadcastReporter {
                 }),
             }
             // Track the in-flight fire's start so the snapshot can stamp its elapsed. A
-            // fire begins at `busy` and settles at `armed`/`stopped`/`crashed`; `stopping`
-            // (a drain) leaves the marker, since the fire may still be running. The two
-            // pre-fire states, `queued` and `checking`, touch it deliberately in **neither**
-            // direction: the fire has not begun, so there is nothing to stamp, and the
-            // `busy` that follows a claim is what starts the clock — which is what keeps
-            // the lane wait and the board check out of `busy_ms`.
+            // fire begins at `busy` and settles at `armed`/`stopped`/`crashed`, or is
+            // discarded at `starting` (a re-arm spawns a fresh thread, so no fire of the
+            // instance the restart interrupted can still be in flight — and without this
+            // the restart route `busy → stopping → starting` would leave the marker
+            // standing, so a reconnect would read a growing `busy_ms` under a `Starting`
+            // badge and the served backfill would arm run seams for a fire that ended);
+            // `stopping` (a drain) leaves the marker, since the fire may still be running.
+            // The two pre-fire states, `queued` and `checking`, touch it deliberately in
+            // **neither** direction: the fire has not begun, so there is nothing to stamp,
+            // and the `busy` that follows a claim is what starts the clock — which is what
+            // keeps the lane wait and the board check out of `busy_ms`.
             match state {
                 "busy" => {
                     inner
@@ -1328,7 +1334,7 @@ impl BroadcastReporter {
                         .entry(service.to_string())
                         .or_insert_with(Instant::now);
                 }
-                "armed" | "stopped" | "crashed" => {
+                "armed" | "starting" | "stopped" | "crashed" => {
                     inner.fire_started_at.remove(service);
                 }
                 _ => {}
@@ -1336,12 +1342,13 @@ impl BroadcastReporter {
             // Manage the next-fire deadline in lock-step (ADR-0070 §5 "exactly one timing
             // cell live"): a fire in flight (`busy`), a beat waiting at a lane's door
             // (`queued`) and one looking at its board (`checking`) all have no next fire,
-            // and a stopped or crashed service is not armed — clear all five. `armed`
-            // leaves it alone: the drive loop re-reports the fresh deadline via
+            // a service still running its `init` (`starting`) is not armed yet, and a stopped
+            // or crashed one is not armed at all — clear all six. `armed` leaves it
+            // alone: the drive loop re-reports the fresh deadline via
             // `service_next_fire` on its next beat, and `stopping` (a drain, the daemon
             // exiting) is a harmless transient.
             match state {
-                "busy" | "queued" | "checking" | "stopped" | "crashed" => {
+                "busy" | "queued" | "checking" | "starting" | "stopped" | "crashed" => {
                     inner.next_fire_at.remove(service);
                 }
                 _ => {}
@@ -1407,7 +1414,12 @@ impl Reporter for BroadcastReporter {
 
     fn service_paused(&self, service: &str, paused: bool) {
         self.inner.service_paused(service, paused);
-        let state = if paused { "stopped" } else { "armed" };
+        // `rearm` emits `paused(false)` **before** it spawns the thread, so the resume
+        // mirror is `starting`, not `armed`: `init` has not run yet, and the engine's own
+        // `service_armed` (post-`init`) is what lands `armed`. Folding it to `armed` here
+        // made the coarse state actively false for the whole of a blocking `init`, so a
+        // client attaching mid-start read `Idle`.
+        let state = if paused { "stopped" } else { "starting" };
         self.emit(
             service,
             Some(state),
@@ -4822,6 +4834,61 @@ mod tests {
     }
 
     #[test]
+    fn a_re_arm_after_a_drain_clears_the_interrupted_fires_clock() {
+        // The restart route, folded on the reporter exactly as the supervisor drives it: a
+        // service mid-fire (`busy`, clock running) takes an `r`, whose drain announces
+        // `stopping` and whose post-drain `rearm` announces `paused(false)`. Neither the
+        // drain nor the state it settles from clears the fire clock, so without `starting`
+        // in `emit`'s first match a client attaching during the re-arm's `init` would read a
+        // growing `busy_ms` under a `Starting` badge — the clock of the fire the restart
+        // interrupted.
+        let (host, path, _rx, _dir) = started(&["web"]);
+        let observer = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
+
+        observer.service_next_fire("web", Some(Duration::from_secs(1800)));
+        observer.fire_started("web");
+        // The drain: the badge moves, the clock deliberately does **not** — the fire may
+        // still be running. Asserted so the clear below is attributed to the `starting`
+        // fold rather than to an already-empty map; the pause is only so the elapsed has a
+        // whole millisecond to be non-zero in.
+        std::thread::sleep(Duration::from_millis(5));
+        observer.service_stopping("web");
+        let draining = snapshot_service(&path, "web");
+        assert_eq!(draining.state, "stopping");
+        assert!(
+            draining.busy_ms > 0,
+            "the drain leaves the interrupted fire's clock running; got {}",
+            draining.busy_ms
+        );
+
+        // The re-arm, before the fresh thread's `init` has returned.
+        observer.service_paused("web", false);
+        let starting = snapshot_service(&path, "web");
+        assert_eq!(
+            starting.state, "starting",
+            "the re-arm's coarse state is `starting`, not `armed`"
+        );
+        assert_eq!(
+            starting.busy_ms, 0,
+            "a reconnect during the re-arm's init reads no fire in flight"
+        );
+        assert_eq!(
+            starting.next_ms, None,
+            "a service running its init is not armed, so it has no next fire"
+        );
+        assert!(
+            starting.state_ms.is_some(),
+            "the `Starting` dwell is stamped, so a mid-init attach reads its true age"
+        );
+
+        // `init` returns: the engine's own `service_armed` settles it, and the drive loop's
+        // next beat re-reports the deadline.
+        observer.service_armed("web");
+        assert_eq!(snapshot_service(&path, "web").state, "armed");
+        drop(host);
+    }
+
+    #[test]
     fn a_queue_wait_folds_to_queued_and_starts_no_fire_clock() {
         // The wire half of the `Queued` state. A wait broadcasts its own additive event
         // and folds the coarse state to `queued`, which (a) blanks the `Next Run`
@@ -5306,10 +5373,11 @@ mod tests {
 
     #[test]
     fn a_seeded_starting_service_carries_a_state_age_with_no_events() {
-        // The `Starting` half of the fix: the reporter never emits `"starting"` — it is only
-        // ever a boot-seed state — so an emit-only stamp would leave a service that is *still*
-        // starting at attach with no entry, and the badge would restart from zero: exactly the
-        // bug. `SocketHost::start` therefore stamps every seeded name at boot, so the age is
+        // The `Starting` half of the fix: the reporter emits `"starting"` on a **re-arm**
+        // only (`service_paused(false)`), never at boot — a service still running its boot
+        // `init` reaches attach with no event at all, so an emit-only stamp would leave it
+        // with no entry and the badge would restart from zero: exactly the bug.
+        // `SocketHost::start` therefore stamps every seeded name at boot, so the age is
         // there with no event at all.
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sock");
