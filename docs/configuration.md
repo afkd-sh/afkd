@@ -2024,10 +2024,28 @@ declared number. A service that joined no queue has no `Queue` row at all.
 ### Widening a lane from the dashboard
 
 A lane's parallelism is also a **runtime** lever, for the 2am case where you want to let
-one more through for the next hour while you watch. Select any service that names the
-lane and press `+` to widen it by one, `-` to narrow it, bounded by 32 above and 1 below.
-Pressing either at its bound changes nothing and flashes the parallelism the lane already
-has. Both keys are rebindable, under `keys { overview { … } }`.
+one more through for the next hour while you watch.
+
+Every lane the board knows about is listed in its own **`Queues`** section under the last
+service row, one row per lane, showing the lane's live parallelism as a bar and how many
+services hold it and wait at it:
+
+```text
+Queues
+◫  ops::gpu   ▮▮▯  parallelism 3 · 2 held · 1 waiting
+◫  ops::io    ▯    parallelism 1 · 0 held · 0 waiting
+```
+
+Put the cursor on a lane row and press `l` to widen it by one, `h` to narrow it (the
+arrow keys work too), bounded by 32 above and 1 below. The section ignores the `/` filter
+and the busy lens, so a lane is reachable even when nothing on it matches what you typed.
+A board with no lane at all draws no section.
+
+The second way is from a **service**: select any service that names the lane and press
+`+` to widen it, `-` to narrow it. All four keys are rebindable — the lane row's under
+`keys { queues { … } }`, the service row's under `keys { overview { … } }`. Pressing any
+of them at the lane's bound changes nothing and flashes the parallelism the lane already
+has.
 
 The change takes effect at once — widening admits a fire waiting at the lane's door
 immediately — and **narrowing never stops a running fire**: every fire already in the lane
@@ -2216,6 +2234,7 @@ the parser does not know is an error.
 |----------------|---------------------------------------------------------------|
 | `global`       | every view                                                    |
 | `overview`     | the service list                                              |
+| `queues`       | the service list's `Queues` rows, while the cursor is on one   |
 | `output`       | the output view's frame, whichever pane is shown              |
 | `output.tree`  | the output view's tree pane, while it is shown                |
 | `output.log`   | the output view's log pane, while it is shown                 |
@@ -2224,6 +2243,13 @@ the parser does not know is an error.
 
 `output.tree` and `output.log` are written as `tree { … }` / `log { … }`
 sub-blocks inside `output { … }`; no other scope has sub-blocks.
+
+`queues` is a top-level scope of its own, not a sub-block of `overview`. A lane row lives
+inside the service list, so the two scopes are live at the same instant — but `queues` is
+consulted **first** and `overview` only on a miss, so a `queues` binding **shadows** the
+`overview` one on the same key rather than colliding with it. That is how the stock
+`queues { narrow h left }` coexists with `overview { group_collapse h left }`: on a lane
+row `h` narrows the lane, everywhere else it folds a group.
 
 Each scope binds a closed set of actions, and an action outside its scope's set
 is an error. The full table, with the stock chord each action ships with:
@@ -2252,6 +2278,8 @@ is an error. The full table, with the stock chord each action ships with:
 | `overview` | `filter_busy` | `b` | show only the services that are busy or crashed |
 | `overview` | `queue_widen` | `"+"` | let the selected service's queue lane admit one more fire at once |
 | `overview` | `queue_narrow` | `"-"` | let it admit one fewer |
+| `queues` | `narrow` | `h left` | let the queue lane at the cursor admit one fewer fire at once |
+| `queues` | `widen` | `l right` | let it admit one more |
 | `output` | `focus_next` | `tab` | switch the output view between the log and the tree |
 | `output` | `scope` | `s` | scope the log to the tree cursor's node and show it |
 | `output` | `back` | `o esc` | return to the overview |

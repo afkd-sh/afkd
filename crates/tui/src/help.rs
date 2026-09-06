@@ -89,6 +89,8 @@ pub(crate) fn help_lines(view: &ViewMode, flat: bool, keys: Keys<'_>) -> Vec<Hin
                 keys.hint(act::LIST_RESTART, "Restart service"),
                 keys.hint(act::LIST_QUEUE_WIDEN, "Widen the service's queue lane"),
                 keys.hint(act::LIST_QUEUE_NARROW, "Narrow the service's queue lane"),
+                keys.hint(act::QUEUE_ROW_NARROW, "Narrow the queue lane at the cursor"),
+                keys.hint(act::QUEUE_ROW_WIDEN, "Widen the queue lane at the cursor"),
                 keys.hint(act::RELOAD, "Reload config"),
                 keys.hint(act::LIST_OUTPUT, "Output"),
                 keys.hint(act::LIST_INFO, "Info view"),
@@ -781,5 +783,50 @@ mod tests {
         }
         assert_no_literal_key_survives(&help_lines(&ViewMode::List, false, keys.quitting(true)));
         assert_no_literal_key_survives(&help_lines(&ViewMode::List, true, keys));
+    }
+    #[test]
+    fn the_list_legend_names_both_lane_pairs_and_tells_them_apart() {
+        // The `?` overlay documents four lane keys, in two pairs that differ by *what they
+        // move it from*: `+`/`-` from a service row on the lane, `h`/`l` from the lane's own
+        // `Queues` row. Both pairs are unconditional (the section's keys are inert on a
+        // service row, exactly as `+`/`-` are on a lane-less one — a legend advertises the
+        // vocabulary, not this instant's gate), and the labels are spelled in parallel so the
+        // contrast reads without cross-referencing the keys.
+        for legend in [joined(&ViewMode::List), joined_grouped(&ViewMode::List)] {
+            for needle in [
+                "+ Widen the service's queue lane",
+                "- Narrow the service's queue lane",
+                "h Narrow the queue lane at the cursor",
+                "l Widen the queue lane at the cursor",
+            ] {
+                assert!(
+                    legend.contains(needle),
+                    "the list legend names {needle:?}:\n{legend}"
+                );
+            }
+        }
+        // A `queues` rebind moves the glyphs the overlay teaches, and an
+        // unbound verb drops its row rather than advertising an unpressable key.
+        let moved = keymap_of("keys { queues { narrow \",\" ; widen \".\" } }");
+        let legend = joined_with(&ViewMode::List, Keys::from(&moved));
+        assert!(
+            legend.contains(", Narrow the queue lane at the cursor"),
+            "{legend}"
+        );
+        assert!(
+            legend.contains(". Widen the queue lane at the cursor"),
+            "{legend}"
+        );
+        assert!(!legend.contains("h Narrow the queue lane"), "{legend}");
+        let unbound = keymap_of("keys { queues { narrow } }");
+        let legend = joined_with(&ViewMode::List, Keys::from(&unbound));
+        assert!(
+            !legend.contains("Narrow the queue lane at the cursor"),
+            "{legend}"
+        );
+        assert!(
+            legend.contains("l Widen the queue lane at the cursor"),
+            "{legend}"
+        );
     }
 }

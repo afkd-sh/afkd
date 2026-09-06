@@ -26,7 +26,7 @@ use crate::legend::Hint;
 pub type Action = (Scope, &'static str);
 
 /// The action vocabulary the render surfaces name, a 1:1 mirror of the config crate's
-/// `DEFAULT_KEYS` table (49 rows). Naming an action through a const rather than a string
+/// `DEFAULT_KEYS` table (51 rows). Naming an action through a const rather than a string
 /// literal makes a typo a compile error, and [`act::ALL`] lets a unit test assert every
 /// referenced action is really bound in [`Keymap::default`] — an unknown pair would
 /// silently render no hint at all.
@@ -83,6 +83,11 @@ pub(crate) mod act {
     pub(crate) const LIST_QUEUE_WIDEN: Action = (Scope::Overview, "queue_widen");
     /// Narrow the selected service's queue lane by one.
     pub(crate) const LIST_QUEUE_NARROW: Action = (Scope::Overview, "queue_narrow");
+
+    /// Narrow the lane under the cursor by one, from its own `Queues` row.
+    pub(crate) const QUEUE_ROW_NARROW: Action = (Scope::Queues, "narrow");
+    /// Widen the lane under the cursor by one, from its own `Queues` row.
+    pub(crate) const QUEUE_ROW_WIDEN: Action = (Scope::Queues, "widen");
 
     /// Swap which of the run view's panes is shown.
     pub(crate) const RUN_FOCUS_NEXT: Action = (Scope::Output, "focus_next");
@@ -169,6 +174,8 @@ pub(crate) mod act {
         LIST_FILTER_BUSY,
         LIST_QUEUE_WIDEN,
         LIST_QUEUE_NARROW,
+        QUEUE_ROW_NARROW,
+        QUEUE_ROW_WIDEN,
         RUN_FOCUS_NEXT,
         RUN_SCOPE,
         RUN_BACK,
@@ -251,6 +258,8 @@ pub(crate) const REFUSED_WHILE_QUITTING: &[Action] = &[
     act::LIST_RESTART,
     act::LIST_QUEUE_WIDEN,
     act::LIST_QUEUE_NARROW,
+    act::QUEUE_ROW_NARROW,
+    act::QUEUE_ROW_WIDEN,
     act::RELOAD,
 ];
 
@@ -418,11 +427,18 @@ pub(crate) mod testkit {
     use crate::legend::Hint;
     use afkd_config::Keymap;
 
-    /// The characters [`total_rebind`] draws its unique bindings from: `a-z` minus `o`/`r`
-    /// plus `A-Z` (50 for 49 actions). `o` and `r` are excluded so the ` or ` a *composed*
-    /// cell contributes can never be mistaken for a bound key, and `/`/space are excluded
-    /// because they are the composition characters themselves.
-    pub(crate) const POOL: &str = "abcdefghijklmnpqstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    /// The characters [`total_rebind`] draws its unique bindings from: `a-z` minus `o`/`r`,
+    /// plus `A-Z`, plus the ten digits (60 for 51 actions — headroom on purpose, so the next
+    /// action added does not re-open the choice). `o` and `r` are excluded so the ` or ` a
+    /// *composed* cell contributes can never be mistaken for a bound key, and `/`/space are
+    /// excluded because they are the composition characters themselves. The digits are safe on
+    /// both counts: neither the ` or ` sweep nor the composition characters spell one, and no
+    /// digit can reach a [`Hint::Key`] cell except through a bound chord — the whole glyph
+    /// vocabulary ([`super::named_glyph`], `Ctrl+<letter>`, a printable char) is digit-free.
+    /// A bare digit lexes as a key atom exactly as a letter does (`service_start 0` validates
+    /// and binding `0` twice reports a collision **on `0`**), which is what the unquoted
+    /// `{action} {key}` line [`total_rebind_source`] emits requires.
+    pub(crate) const POOL: &str = "abcdefghijklmnpqstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
 
     /// Build a lowered keymap from a `keys`-only config source — the seam the rebind tests
     /// drive display (and, in `shell`, dispatch) through; mirrors `validate.rs`'s
@@ -452,6 +468,12 @@ pub(crate) mod testkit {
 
     /// The `keys { … }` source [`total_rebind`] loads: every [`act::ALL`] row bound to its
     /// own pool char, grouped into the DSL's scope blocks.
+    ///
+    /// The skeleton below is **fixed**, so a new [`Scope`] needs a block *and* a `body(…)`
+    /// argument here: without them its actions land in `per_scope` and are silently dropped,
+    /// and the parity guards then fail on a surviving *default* glyph rather than on the
+    /// omission. Growing [`act::ALL`] past [`POOL`]'s length is the other silent trap — it
+    /// `panic!`s at the `pool.next()` below rather than failing an assertion.
     fn total_rebind_source() -> String {
         let mut pool = POOL.chars();
         let mut per_scope: Vec<(afkd_config::Scope, Vec<String>)> = Vec::new();
@@ -475,12 +497,14 @@ pub(crate) mod testkit {
             "keys {{\n\
              global {{\n{}\n}}\n\
              overview {{\n{}\n}}\n\
+             queues {{\n{}\n}}\n\
              output {{\n{}\ntree {{\n{}\n}}\nlog {{\n{}\n}}\n}}\n\
              info {{\n{}\n}}\n\
              confirm {{\n{}\n}}\n\
              }}\n",
             body(afkd_config::Scope::Global),
             body(afkd_config::Scope::Overview),
+            body(afkd_config::Scope::Queues),
             body(afkd_config::Scope::Output),
             body(afkd_config::Scope::OutputTree),
             body(afkd_config::Scope::OutputLog),
@@ -674,7 +698,7 @@ mod tests {
         }
     }
 
-    /// The parity fixture really is total: each of the 49 actions holds exactly one chord,
+    /// The parity fixture really is total: each of the 51 actions holds exactly one chord,
     /// and every one of those chords is a distinct pool char (so a surviving default glyph
     /// anywhere is unambiguous).
     #[test]
@@ -748,9 +772,12 @@ mod tests {
                 assert_eq!(drained.all(action), live.all(action), "{action:?}");
             }
         }
-        // The two lane keys are in it because they *mutate the daemon* — a draining daemon
+        // The four lane keys are in it because they *mutate the daemon* — a draining daemon
         // refuses the wire command outright — unlike the busy lens and `view`, which are pure
-        // client-side toggles (named below).
+        // client-side toggles (named below). Both spellings of the lane verbs are listed: the
+        // `+`/`-` pair a service row spends and the `h`/`l` pair a `Queues` row spends resolve
+        // to the same two wire commands, so a drain must take away both or the footer would
+        // advertise an `h` its own dispatch refuses.
         assert_eq!(
             REFUSED_WHILE_QUITTING,
             &[
@@ -760,10 +787,12 @@ mod tests {
                 act::LIST_RESTART,
                 act::LIST_QUEUE_WIDEN,
                 act::LIST_QUEUE_NARROW,
+                act::QUEUE_ROW_NARROW,
+                act::QUEUE_ROW_WIDEN,
                 act::RELOAD
             ]
         );
-        // Without the bit the table is inert — the same `Keys` advertises all seven.
+        // Without the bit the table is inert — the same `Keys` advertises all nine.
         assert!(REFUSED_WHILE_QUITTING
             .iter()
             .all(|&a| live.primary(a).is_some()));

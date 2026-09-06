@@ -2171,4 +2171,63 @@ mod tests {
             v.sections
         );
     }
+    #[test]
+    fn the_lane_row_and_every_members_queue_row_read_one_parallelism() {
+        // Parity across a duplicated surface: the `Queues` row and the info view's `Queue`
+        // row both render the lane's live width. One adversarial fixture, two readings, no
+        // hand-written expected string on either side — after a `QueueParallelism` fold the
+        // number the lane row shows is the number **every** member's info view shows.
+        //
+        // Anchored on the fold deliberately: before it the two legitimately differ, since a
+        // member holding a stale `0` renders no parallelism at all while the lane row shows
+        // the `max` over its members — and the fold is the only way the number moves.
+        let mut m = crate::model::testkit::queue_board();
+        for width in [7u32, 2] {
+            m.apply(
+                ServiceEvent::QueueParallelism {
+                    queue: "ops::gpu".into(),
+                    parallelism: width,
+                },
+                m.started,
+            );
+            // The list's reading: the lane row's own number.
+            let row = crate::layout::list_view(&m, m.started, stock())
+                .rows
+                .into_iter()
+                .find(|r| r.name == "ops::gpu")
+                .expect("the lane row");
+            let crate::layout::RowKind::Queue { parallelism, .. } = row.kind else {
+                panic!("the lane row carries its width");
+            };
+            assert_eq!(parallelism, width);
+            // The info view's reading, once per member of the lane.
+            let members: Vec<String> = m
+                .cards
+                .iter()
+                .filter(|c| c.queue == "ops::gpu")
+                .map(|c| c.name.clone())
+                .collect();
+            assert!(members.len() > 1, "the lane has several members");
+            for name in members {
+                let mut m = m.clone();
+                let idx = m
+                    .visible_rows()
+                    .iter()
+                    .position(|r| matches!(r, crate::model::VisibleRow::Service { card, .. } if card.name == name))
+                    .expect("the member's row");
+                m.select_index(idx);
+                open_info(&mut m);
+                let view = info_view_stock(&m, m.started).expect("the info view");
+                let queue_row = view
+                    .rows()
+                    .find(|(label, _)| label == "Queue")
+                    .map(|(_, value)| value)
+                    .unwrap_or_else(|| panic!("{name} shows a Queue row"));
+                assert!(
+                    queue_row.ends_with(&format!(" · parallelism {parallelism}")),
+                    "{name}: the info view reads the lane row's number, got {queue_row:?}"
+                );
+            }
+        }
+    }
 }

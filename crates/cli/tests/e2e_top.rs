@@ -1678,6 +1678,272 @@ fn top_default_icon_grows_the_diamond_while_a_fire_executes() {
     );
 }
 
+/// **The `Queues` section, end to end against a real daemon.**
+///
+/// Driven over a declared `queue heavy { parallelism 2 }` with two services on it, one of them
+/// deliberately **stopped**: `s` on a lane row must reach no wire, and a still-`Stopped` row is
+/// the observable that proves it (the same key one row up would have started it).
+///
+/// The run: the section appears under the services with its bar and its counts; `G` lands the
+/// cursor on the lane row; `h` narrows it and the footer flashes the daemon's effective value;
+/// a second `h` **at the floor** flashes `1` again and the row does not move; `l` widens it and
+/// the member service's own info view reads the same number back.
+#[test]
+fn top_lists_the_queue_lanes_and_moves_the_one_under_the_cursor() {
+    let dir = dir_with_config(
+        r#"
+        queue heavy { parallelism 2 }
+        queue bulk { parallelism 32 }
+
+        service render {
+          queue heavy
+          trigger interval { every 1h }
+          run { run_cmd "true" }
+        }
+
+        service encode {
+          queue heavy
+          autostart false
+          trigger interval { every 1h }
+          run { run_cmd "true" }
+        }
+
+        service archive {
+          queue bulk
+          trigger interval { every 1h }
+          run { run_cmd "true" }
+        }
+        "#,
+    );
+
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    let tui = attach_and_wait_for_board(dir.path());
+    // The section: a `Queues` header under the last service row, then one row per lane — the
+    // lane's identity cell and the band that escapes the grid beside it. Nothing is running,
+    // so both slots read free and both counts read zero.
+    assert!(
+        tui.wait_until(BUDGET, |s| {
+            let lines: Vec<&str> = s.lines().collect();
+            lines.iter().enumerate().any(|(i, l)| {
+                l.trim() == "Queues"
+                    && lines[i + 1..].iter().any(|row| {
+                        row.contains("◫  heavy")
+                            && row.contains("▯▯  parallelism 2 · 0 held · 0 waiting")
+                    })
+            })
+        }),
+        "the board never drew its Queues section; last screen:\n{}",
+        tui.screen()
+    );
+    // The section is below the services, not above them: every row is still on the board.
+    assert!(
+        ["render", "encode", "archive"]
+            .iter()
+            .all(|row| tui.screen().contains(row)),
+        "the section replaced nothing; last screen:\n{}",
+        tui.screen()
+    );
+    // Two lanes, sorted by canonical name — and the 32-wide one drops its bar entirely (past
+    // eight cells the eye counts nothing, and 32 cells would push the numbers off the board),
+    // so its band opens on the word instead.
+    assert!(
+        tui.wait_until(BUDGET, |s| {
+            let lanes: Vec<&str> = s.lines().filter(|l| l.contains("◫")).collect();
+            lanes.len() == 2
+                && lanes[0].contains("◫  bulk")
+                && lanes[0].contains("parallelism 32 · 0 held · 0 waiting")
+                && !lanes[0].contains('▯')
+                && lanes[1].contains("◫  heavy")
+        }),
+        "the section never listed both lanes in name order with the wide one bar-less; last \
+         screen:\n{}",
+        tui.screen()
+    );
+
+    // `G` is the last row, which is the lane — the selection bar lands on it and the footer
+    // becomes the lane arm (its two verbs, and nothing that is inert there).
+    tui.send(b"G");
+    assert!(
+        tui.wait_for_selection(BUDGET, |rows| rows.iter().any(|r| r.contains("heavy")))
+            .is_ok(),
+        "`G` never put the selection bar on the lane row; last screen:\n{}",
+        tui.screen()
+    );
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("h narrow")
+            && s.contains("l widen")
+            && !s.contains("s start")
+            && !s.contains("t trigger")),
+        "the lane row's footer never replaced the service arm; last screen:\n{}",
+        tui.screen()
+    );
+
+    // `h` narrows the lane over the wire; the flash is the **daemon's** effective value, and
+    // the row moves with it — bar included.
+    tui.send(b"h");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("Queue heavy · parallelism 1")),
+        "`h` never flashed the daemon's narrowed lane; last screen:\n{}",
+        tui.screen()
+    );
+    assert!(
+        tui.wait_until(BUDGET, |s| s.lines().any(
+            |l| l.contains("◫  heavy") && l.contains("▯  parallelism 1 · 0 held · 0 waiting")
+        )),
+        "the lane row never followed the narrow; last screen:\n{}",
+        tui.screen()
+    );
+
+    // At the floor `h` changes nothing and flashes `1` again — the client applies no bound of
+    // its own, so this is the daemon's clamp answering. Asserted after letting the first flash
+    // expire, so the second one is a fresh answer and not the first one still on screen.
+    assert!(
+        tui.wait_until(BUDGET, |s| !s.contains("Queue heavy · parallelism")),
+        "the first lane flash never expired; last screen:\n{}",
+        tui.screen()
+    );
+    tui.send(b"h");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("Queue heavy · parallelism 1")),
+        "`h` at the floor never flashed the width the lane already held; last screen:\n{}",
+        tui.screen()
+    );
+    assert!(
+        tui.screen()
+            .lines()
+            .any(|l| l.contains("◫  heavy") && l.contains("parallelism 1 ·")),
+        "the lane moved below its floor; last screen:\n{}",
+        tui.screen()
+    );
+
+    // `s` on a lane row reaches no wire: `encode` is **stopped**, and the same key one row up
+    // would arm it. The observable is the row itself — read before and after, with a full
+    // flash window in between so an ack or a state change would have had time to land.
+    let encode_state = |tui: &CapturedTui| -> String {
+        tui.screen()
+            .lines()
+            .find(|l| l.contains("encode"))
+            .unwrap_or_default()
+            .to_string()
+    };
+    assert!(
+        encode_state(&tui).contains("Stopped"),
+        "the fixture's second service is stopped before the press; last screen:\n{}",
+        tui.screen()
+    );
+    tui.send(b"s");
+    std::thread::sleep(Duration::from_millis(1500));
+    let screen = tui.screen();
+    assert!(
+        encode_state(&tui).contains("Stopped"),
+        "`s` on a lane row started the stopped service; last screen:\n{screen}"
+    );
+    assert!(
+        !screen.contains("Started") && !screen.contains("Starting"),
+        "`s` on a lane row reached the wire; last screen:\n{screen}"
+    );
+    assert!(
+        !screen.contains("y confirm") && !screen.contains("Start 2 services"),
+        "`s` on a lane row raised a confirm modal; last screen:\n{screen}"
+    );
+    // …and the cursor never left the lane, so the next key lands where the operator thinks.
+    assert!(
+        tui.wait_for_selection(BUDGET, |rows| rows.iter().any(|r| r.contains("heavy")))
+            .is_ok(),
+        "the selection left the lane row; last screen:\n{}",
+        tui.screen()
+    );
+
+    // `+`/`-` are the same verb by its other spelling: the overview's own lane keys keep
+    // working on a lane row, and act on the lane under the cursor there rather than on a card.
+    tui.send(b"+");
+    assert!(
+        tui.wait_until(BUDGET, |s| s
+            .lines()
+            .any(|l| l.contains("◫  heavy") && l.contains("parallelism 2 ·"))),
+        "`+` on a lane row never widened the lane under the cursor; last screen:\n{}",
+        tui.screen()
+    );
+    tui.send(b"-");
+    assert!(
+        tui.wait_until(BUDGET, |s| s
+            .lines()
+            .any(|l| l.contains("◫  heavy") && l.contains("parallelism 1 ·"))),
+        "`-` on a lane row never narrowed it back; last screen:\n{}",
+        tui.screen()
+    );
+
+    // The ceiling, the mirror of the floor above: `k` steps up to the 32-wide `bulk` lane and
+    // `l` there flashes 32 again without moving it — the daemon's clamp, not a client bound.
+    assert!(
+        tui.wait_until(BUDGET, |s| !s.contains("Queue heavy · parallelism")),
+        "the lane flash never expired; last screen:\n{}",
+        tui.screen()
+    );
+    tui.send(b"k");
+    assert!(
+        tui.wait_for_selection(BUDGET, |rows| rows.iter().any(|r| r.contains("bulk")))
+            .is_ok(),
+        "`k` never stepped up to the other lane row; last screen:\n{}",
+        tui.screen()
+    );
+    tui.send(b"l");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("Queue bulk · parallelism 32")),
+        "`l` at the ceiling never flashed the width the lane already held; last screen:\n{}",
+        tui.screen()
+    );
+    assert!(
+        tui.screen()
+            .lines()
+            .any(|l| l.contains("◫  bulk") && l.contains("parallelism 32 ·")),
+        "the lane climbed past its ceiling; last screen:\n{}",
+        tui.screen()
+    );
+
+    // Back down to `heavy`, widen it, and read the number off the **member service's own info
+    // view** — one lane, two surfaces, no disagreement.
+    tui.send(b"j");
+    tui.send(b"l");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("Queue heavy · parallelism 2")),
+        "`l` never widened the lane back; last screen:\n{}",
+        tui.screen()
+    );
+    tui.send(b"g");
+    tui.send(b"i");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.lines().any(
+            |l| l.contains("Queue") && l.contains("heavy (normal) · parallelism 2")
+        )),
+        "the member's info view never agreed with the lane row; last screen:\n{}",
+        tui.screen()
+    );
+
+    tui.send(b"i");
+    tui.send(b"q");
+    let client = tui.wait_exit(BUDGET);
+    assert_eq!(
+        client.status.code(),
+        Some(0),
+        "the client detaches with exit 0"
+    );
+
+    signal_child(&daemon, libc::SIGINT);
+    let out = wait_or_kill(daemon, BUDGET);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "the daemon drains cleanly (exit 0); stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 /// A queue-blocked fire's `▷ Queued` state on a real screen: two services on one `queue heavy`
 /// lane, one pinned inside a slow run, the other force-fired behind it.
 ///

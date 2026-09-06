@@ -21,6 +21,13 @@
 //! frame action folds into **both** the tree and log sub-panes, but tree and log
 //! never share a context — so the stock default (which binds `k`/`up` under both
 //! `output.tree` and `output.log`) lowers collision-free.
+//!
+//! Contexts stack by **precedence**, not by union: dispatch tries `global`, then the
+//! narrower context, then the view's own scope, and the first hit wins. A chord bound in
+//! a nearer context therefore **shadows** the same chord further out rather than colliding
+//! with it — which is why `global.quit`'s `q` and an `overview` rebind of `q` coexist, and
+//! why `queues` may bind the `h`/`l` that `overview` already spends on
+//! `group_collapse`/`group_expand` (see [`Ctx::Queues`]).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
@@ -33,7 +40,7 @@ use crate::settings::{SettingsTree, SettingsValue};
 use crate::warning::ConfigWarning;
 
 /// A dispatch context a key binding applies in: one named view (`global`,
-/// `overview`, `info`, `confirm`) or one focused output pane (`output.tree` /
+/// `overview`, `queues`, `info`, `confirm`) or one focused output pane (`output.tree` /
 /// `output.log`). It is the collision grain — two bindings collide iff a single
 /// key maps to two different actions **in one context**.
 ///
@@ -46,6 +53,15 @@ use crate::warning::ConfigWarning;
 enum Ctx {
     Global,
     Overview,
+    /// The overview's **queue-lane rows** (the `Queues` section at the foot of the
+    /// board). A lane row lives inside the overview, so `overview` bindings are live at
+    /// the same instant — but the dispatch consults `queues` **first** and falls through
+    /// to `overview` only on a miss, so `queues` **shadows** `overview` rather than
+    /// colliding with it. That is why the stock `queues.narrow`/`widen` may take the
+    /// `h`/`l` that `overview.group_collapse`/`group_expand` already hold. It is the shape
+    /// [`Ctx::Global`] already has — `global` bindings are live alongside every view's and
+    /// shadow them the same way — one rung further in.
+    Queues,
     OutputTree,
     OutputLog,
     Info,
@@ -61,6 +77,10 @@ pub enum Scope {
     Global,
     /// The service overview list.
     Overview,
+    /// The overview's queue-lane rows (`narrow`/`widen`) — live only while the cursor
+    /// sits on one, and consulted **before** [`Overview`](Scope::Overview), which it
+    /// shadows (see [`Ctx::Queues`]).
+    Queues,
     /// The output view's frame (focus/scope/back) — active whichever
     /// pane is shown.
     Output,
@@ -80,6 +100,7 @@ impl Scope {
         match self {
             Scope::Global => "global",
             Scope::Overview => "overview",
+            Scope::Queues => "queues",
             Scope::Output => "output",
             Scope::OutputTree => "output.tree",
             Scope::OutputLog => "output.log",
@@ -95,6 +116,7 @@ impl Scope {
         match self {
             Scope::Global => &[Ctx::Global],
             Scope::Overview => &[Ctx::Overview],
+            Scope::Queues => &[Ctx::Queues],
             Scope::Output => &[Ctx::OutputTree, Ctx::OutputLog],
             Scope::OutputTree => &[Ctx::OutputTree],
             Scope::OutputLog => &[Ctx::OutputLog],
@@ -287,6 +309,10 @@ const DEFAULT_KEYS: &[(Scope, &str, &str)] = &[
     (Scope::Overview, "filter_busy", "b"),
     (Scope::Overview, "queue_widen", "+"),
     (Scope::Overview, "queue_narrow", "-"),
+    // queues (the overview's lane rows) — `h`/`l` here shadow the `overview` group
+    // fold, which is live at the same instant but consulted second.
+    (Scope::Queues, "narrow", "h left"),
+    (Scope::Queues, "widen", "l right"),
     // output frame
     (Scope::Output, "focus_next", "tab"),
     (Scope::Output, "scope", "s"),
@@ -393,6 +419,7 @@ fn scope_from_dsl(name: &str) -> Option<Scope> {
     Some(match name {
         "global" => Scope::Global,
         "overview" => Scope::Overview,
+        "queues" => Scope::Queues,
         "output" => Scope::Output,
         "info" => Scope::Info,
         "confirm" => Scope::Confirm,
@@ -885,9 +912,10 @@ mod tests {
     ];
 
     /// Every [`Scope`] — same forcing shape as [`ALL_NAMED_KEYS`].
-    const ALL_SCOPES: [Scope; 7] = [
+    const ALL_SCOPES: [Scope; 8] = [
         Scope::Global,
         Scope::Overview,
+        Scope::Queues,
         Scope::Output,
         Scope::OutputTree,
         Scope::OutputLog,
@@ -944,6 +972,7 @@ mod tests {
             match scope {
                 Scope::Global
                 | Scope::Overview
+                | Scope::Queues
                 | Scope::Output
                 | Scope::OutputTree
                 | Scope::OutputLog

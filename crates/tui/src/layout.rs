@@ -321,6 +321,27 @@ pub enum RowKind {
         /// `status_cell`/`status_style` (the peek and tree cannot drift into two colour maps).
         status: Option<NodeStatus>,
     },
+    /// The **non-selectable** `Queues` section header. Its [`service`](Row::service) cell
+    /// carries the bare word; every other cell is empty, and the shell renders it through the
+    /// same `group_name_style` a group header's name takes.
+    QueuesHeader,
+    /// A **queue lane** row: the identity cell lives in [`service`](Row::service) like every
+    /// other row, and the band beside it rides here as a pre-composed string.
+    ///
+    /// The band cannot live in a table cell — a ratatui `Table` cell clips to its column and
+    /// `State` is a fixed 19 — so it takes the same escape the activity peek takes: the shell
+    /// overpaints it from the `State` column's x to the list's right edge
+    /// (`shell::render_queue_bands`). `RowKind` is `Clone`, not `Copy`, so the `String` rides
+    /// in the kind and no new [`Row`] field is needed.
+    Queue {
+        /// The composed band — `{bar}  parallelism {N} · {held} held · {waiting} waiting`,
+        /// built by [`queue_band`] and already padded to the section's widest bar, unfitted
+        /// to any width (the shell owns the rect and elides it).
+        band: String,
+        /// The lane's live parallelism — the number `h`/`l` compute their absolute target
+        /// from, carried so a render surface can read it without re-parsing the band.
+        parallelism: u32,
+    },
 }
 
 /// The typed data behind the `afkd top` title bar (ADR-0025 header), split into two
@@ -746,6 +767,17 @@ pub fn list_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> ListVi
         target: model.target.clone(),
     };
 
+    // The `Queues` section pads every bar to its widest, so the prose after them aligns down
+    // the section. Folded once here and captured by `to_row` below: the lane fold reads
+    // `model.cards` (never the filtered iterator), so the same pad is right for both the
+    // displayed rows and the fully-expanded measurement pass.
+    let bar_pad = model
+        .queue_lanes()
+        .iter()
+        .map(|lane| queue_bar_cells(lane.parallelism))
+        .max()
+        .unwrap_or(0);
+
     // Rows reflect the VISIBLE (filtered) tree (ADR-0066): one header per group, then its
     // member services indented beneath (unless collapsed). A group header leads its Service
     // cell with the collapse chevron; a service is indented by its tree connector. Selection
@@ -924,6 +956,59 @@ pub fn list_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> ListVi
                     // A peek sub-row has no countdown, so no dim.
                     next_far: false,
                     kind: RowKind::Peek { status },
+                }
+            }
+            // The section's header: the bare word at column 0, no lead and no icon. It is
+            // not selectable and not a tree node, so it carries no name identity either —
+            // the shell renders the cell bold through the same `group_name_style` a group
+            // header's name takes.
+            VisibleRow::QueuesHeader => Row {
+                service: QUEUES_HEADER.to_string(),
+                name_range: 0..0,
+                name: String::new(),
+                trigger: String::new(),
+                liveness: String::new(),
+                liveness_stale: false,
+                next: String::new(),
+                next_far: false,
+                kind: RowKind::QueuesHeader,
+            },
+            // A lane row is two pieces: this identity cell, which lives in the `Service`
+            // column like every other row, and the band beside it, which escapes the grid
+            // (the shell overpaints it — `RowKind::Queue` carries it).
+            VisibleRow::Queue {
+                lane,
+                parallelism,
+                held,
+                waiting,
+            } => {
+                // The lane sits at the list's top level, so it spends the same view-keyed
+                // lead a `depth == 0` service row spends — then its width-1 glyph and two
+                // spaces put the name at the same column-3 origin a width-2 icon gives a
+                // service name.
+                let lead = top_level_lead(model);
+                let prefix = format!("{lead}{QUEUE_LANE_GLYPH}  ");
+                let service = format!("{prefix}{lane}");
+                Row {
+                    // The lane's `::` recedes exactly as a service's and a group's does, so
+                    // the name range spans the name alone (composed from the prefix's byte
+                    // length, not a search).
+                    name_range: prefix.len()..service.len(),
+                    service,
+                    // The lane's canonical name — the row's identity, what the cursor holds
+                    // and what `h`/`l` move.
+                    name: lane.to_string(),
+                    // A lane has no trigger, no liveness and no countdown of its own: what it
+                    // has to say rides its band.
+                    trigger: String::new(),
+                    liveness: String::new(),
+                    liveness_stale: false,
+                    next: String::new(),
+                    next_far: false,
+                    kind: RowKind::Queue {
+                        band: queue_band(parallelism, held, waiting, bar_pad),
+                        parallelism,
+                    },
                 }
             }
         }
@@ -1511,6 +1596,74 @@ fn group_row_label(collapsed: bool, display: &str) -> (String, Range<usize>) {
     )
 }
 
+/// The `Queues` section header's word — a plain label, not a tree node: it carries no
+/// chevron (the section does not fold) and no icon.
+pub(crate) const QUEUES_HEADER: &str = "Queues";
+
+/// The glyph leading a **queue lane** row's identity cell (U+25EB, "square with vertical
+/// bisecting line"). EAW *Narrow* with no emoji presentation, so it is width 1 under
+/// ADR-0025's glyph-width discipline — followed by **two** spaces, which lands the lane name
+/// at the same column-3 origin a service row's width-2 🔹 icon plus its one space gives it.
+pub(crate) const QUEUE_LANE_GLYPH: char = '\u{25EB}';
+
+/// A **held** slot cell in a lane's bar (U+25AE, black vertical rectangle) — EAW *Narrow*.
+pub(crate) const QUEUE_SLOT_HELD: char = '\u{25AE}';
+
+/// A **free** slot cell in a lane's bar (U+25AF, white vertical rectangle) — EAW *Narrow*,
+/// the same cell budget as its filled twin so a bar never reflows as slots fill.
+pub(crate) const QUEUE_SLOT_FREE: char = '\u{25AF}';
+
+/// Past this many slots a lane draws **no** bar at all: past eight cells the eye counts
+/// nothing, and a 32-wide lane (`MAX_QUEUE_PARALLELISM`) would push the numbers off an
+/// 80-column board. The numbers in the band still tell the whole truth.
+const QUEUE_BAR_MAX: u32 = 8;
+
+/// How many bar cells a lane of `parallelism` draws: one per slot up to
+/// [`QUEUE_BAR_MAX`], and **none** either above it or at `0` (an unknown width has no bar to
+/// draw). The section folds its widest over every lane to pad the shorter bars, so the prose
+/// after them aligns.
+pub(crate) fn queue_bar_cells(parallelism: u32) -> usize {
+    if (1..=QUEUE_BAR_MAX).contains(&parallelism) {
+        parallelism as usize
+    } else {
+        0
+    }
+}
+
+/// A lane row's **band**: `{bar}  parallelism {N} · {held} held · {waiting} waiting`, the one
+/// fixed shape — no `idle` short form and no dropped `0 waiting` cell, so nothing in it moves
+/// as the numbers change.
+///
+/// The bar paints [`QUEUE_SLOT_HELD`] for `min(held, N)` cells and [`QUEUE_SLOT_FREE`] for the
+/// rest, so a lane still **draining a narrow** (`held` may exceed the new capacity) paints a
+/// full bar and the number tells the truth. It is right-padded to `bar_pad`, the widest bar in
+/// the section, and dropped entirely — pad included — when the lane draws none
+/// ([`queue_bar_cells`]).
+///
+/// A resolved parallelism of `0` means the daemon has sent none for any member of the lane
+/// (wire skew, or a card that learned its lane from a live `Queued` event): the whole
+/// `parallelism N · ` clause is omitted too, so the band reads `{held} held · {waiting}
+/// waiting` — the posture the info view's `Queue` row takes for an unknown width. **Pure**.
+pub(crate) fn queue_band(parallelism: u32, held: usize, waiting: usize, bar_pad: usize) -> String {
+    let cells = queue_bar_cells(parallelism);
+    let bar = if cells == 0 {
+        String::new()
+    } else {
+        let filled = held.min(cells);
+        let bar: String = std::iter::repeat_n(QUEUE_SLOT_HELD, filled)
+            .chain(std::iter::repeat_n(QUEUE_SLOT_FREE, cells - filled))
+            .collect();
+        // Both glyphs are width 1, so the pad is a plain char count.
+        format!("{bar}{:width$}  ", "", width = bar_pad - cells)
+    };
+    let width = if parallelism == 0 {
+        String::new()
+    } else {
+        format!("parallelism {parallelism} · ")
+    };
+    format!("{bar}{width}{held} held · {waiting} waiting")
+}
+
 /// The connector a tree row at `depth` draws before its own glyph: none at the root (the
 /// list's top level draws flush), else `└─`/`├─` by whether it is its parent's last visible
 /// child. Shared by the group-header and service arms so a header and a member at the same
@@ -1560,6 +1713,9 @@ fn tree_guides(rows: &[VisibleRow<'_>]) -> Vec<Vec<Guide>> {
             // A peek is not a tree node: it reads the stack (which still ends with its parent
             // service's own flag) but never pushes to it.
             VisibleRow::Peek { .. } => columns(&last_at),
+            // The `Queues` section hangs off no tree node — it sits below the whole tree and
+            // nothing follows it — so its rows draw no guide and leave the stack alone.
+            VisibleRow::QueuesHeader | VisibleRow::Queue { .. } => Vec::new(),
         })
         .collect()
 }
@@ -1906,12 +2062,57 @@ fn footer(
             hints.extend(affordance);
             hints
         }
+        // A queue-lane row is selected: it is not a card, so every operator verb and every
+        // inspect key is inert on it (the inspect category is absent, as on the group arm).
+        // What *does* work there is the pair of lane verbs, so they lead the arm; the rest is
+        // movement/view and the globals. It names no lane — the selection bar does that.
+        Some(Row {
+            kind: RowKind::Queue { .. },
+            ..
+        }) => {
+            let mut hints: Vec<Hint> = [
+                keys.hint(act::QUEUE_ROW_NARROW, "narrow"),
+                keys.hint(act::QUEUE_ROW_WIDEN, "widen"),
+            ]
+            .into_iter()
+            .flatten()
+            .collect();
+            hints.push(Hint::Break);
+            hints.extend(
+                [
+                    keys.hint_pair(act::LIST_FIRST, act::LIST_LAST, "first/last"),
+                    // A lane row exists in **both** views, so the label is state-keyed like
+                    // the service arm's — a fixed word would lie in one of them.
+                    keys.hint(
+                        act::LIST_VIEW,
+                        if model.is_flat() { "grouped" } else { "flat" },
+                    ),
+                    busy,
+                    keys.hint(act::LIST_FILTER, "find"),
+                ]
+                .into_iter()
+                .flatten(),
+            );
+            hints.push(Hint::Break);
+            hints.extend(
+                [
+                    keys.hint(act::RELOAD, "reload"),
+                    keys.hint(act::HELP, HELP_LABEL),
+                    keys.hint(act::QUIT, "quit"),
+                ]
+                .into_iter()
+                .flatten(),
+            );
+            hints.extend(affordance);
+            hints
+        }
         // No selection: start/stop/restart need a selection, so they are omitted; the
-        // remaining keys are all global. A peek row is never the selected row (the cursor skips
-        // it), so a `Some(Peek)` here is unreachable — it falls back to this global footer.
+        // remaining keys are all global. A peek row and the `Queues` section header are never
+        // the selected row (the cursor skips both), so a `Some` of either here is
+        // unreachable — it falls back to this global footer.
         None
         | Some(Row {
-            kind: RowKind::Peek { .. },
+            kind: RowKind::Peek { .. } | RowKind::QueuesHeader,
             ..
         }) => {
             // Category seams as on the service arm, minus the actions category — nothing here
@@ -2115,8 +2316,10 @@ mod tests {
     use super::*;
     use crate::event::ServiceEvent;
     use crate::keys::testkit::{assert_no_literal_key_survives, keymap_of, stock, total_rebind};
+    use crate::model::testkit::queue_board;
     use crate::model::CardModel;
     use std::time::Duration;
+    use unicode_width::UnicodeWidthStr;
 
     /// The list laid out against the **stock** keymap — what every test that is not about a
     /// rebind wants, so today's default glyphs are what they assert.
@@ -2248,7 +2451,10 @@ mod tests {
     fn badge_of(row: &Row) -> Badge {
         match row.kind {
             RowKind::Service { badge, .. } => badge,
-            RowKind::Group { .. } | RowKind::Peek { .. } => panic!("row has no badge"),
+            RowKind::Group { .. }
+            | RowKind::Peek { .. }
+            | RowKind::QueuesHeader
+            | RowKind::Queue { .. } => panic!("row has no badge"),
         }
     }
 
@@ -2257,7 +2463,10 @@ mod tests {
     fn orphan_of(row: &Row) -> bool {
         match row.kind {
             RowKind::Service { orphan, .. } => orphan,
-            RowKind::Group { .. } | RowKind::Peek { .. } => panic!("row has no orphan flag"),
+            RowKind::Group { .. }
+            | RowKind::Peek { .. }
+            | RowKind::QueuesHeader
+            | RowKind::Queue { .. } => panic!("row has no orphan flag"),
         }
     }
 
@@ -2266,7 +2475,10 @@ mod tests {
     fn stale_of(row: &Row) -> bool {
         match &row.kind {
             RowKind::Service { stale, .. } => *stale,
-            RowKind::Group { .. } | RowKind::Peek { .. } => panic!("row has no stale flag"),
+            RowKind::Group { .. }
+            | RowKind::Peek { .. }
+            | RowKind::QueuesHeader
+            | RowKind::Queue { .. } => panic!("row has no stale flag"),
         }
     }
 
@@ -2277,7 +2489,10 @@ mod tests {
     fn elapsed_of(row: &Row) -> Option<String> {
         match &row.kind {
             RowKind::Service { elapsed, .. } => elapsed.clone(),
-            RowKind::Group { .. } | RowKind::Peek { .. } => panic!("row has no elapsed"),
+            RowKind::Group { .. }
+            | RowKind::Peek { .. }
+            | RowKind::QueuesHeader
+            | RowKind::Queue { .. } => panic!("row has no elapsed"),
         }
     }
 
@@ -4107,7 +4322,10 @@ mod tests {
                 VisibleRow::Group { depth, last, .. } | VisibleRow::Service { depth, last, .. } => {
                     (*depth, *last)
                 }
-                VisibleRow::Peek { .. } => continue,
+                // Neither a peek nor the `Queues` section is a tree node with a depth.
+                VisibleRow::Peek { .. } | VisibleRow::QueuesHeader | VisibleRow::Queue { .. } => {
+                    continue
+                }
             };
             assert_eq!(
                 g.len(),
@@ -4248,8 +4466,26 @@ mod tests {
                             row.service
                         );
                     }
-                    // A peek names nothing, so it has no name region.
-                    RowKind::Peek { .. } => assert_eq!(row.name_range, 0..0),
+                    // A peek names nothing, and neither does the `Queues` section header, so
+                    // neither has a name region.
+                    RowKind::Peek { .. } | RowKind::QueuesHeader => {
+                        assert_eq!(row.name_range, 0..0)
+                    }
+                    // A lane row's range addresses the lane's own canonical name, which — like
+                    // a service's and a header's — is the tail of its cell.
+                    RowKind::Queue { .. } => {
+                        assert_eq!(
+                            displayed, row.name,
+                            "flat={flat}: the lane row's range addresses its lane: {:?}",
+                            row.service
+                        );
+                        assert_eq!(
+                            row.name_range.end,
+                            row.service.len(),
+                            "a lane name is the cell's tail: {:?}",
+                            row.service
+                        );
+                    }
                 }
             }
             assert_eq!(
@@ -6188,6 +6424,11 @@ mod tests {
         crate::legend::assert_canonical_key_glyphs(&view(&g, g.started).footer);
         let m = model(); // a service row is selected
         crate::legend::assert_canonical_key_glyphs(&view(&m, m.started).footer);
+        // …and the queue-lane arm, whose two verbs bind an arrow beside their letter — the
+        // one place a lane footer could grow a lowercase `left`/`right`.
+        let mut q = queue_board();
+        q.apply_intent(crate::model::UiIntent::SelectLast);
+        crate::legend::assert_canonical_key_glyphs(&view(&q, q.started).footer);
     }
 
     #[test]
@@ -9347,6 +9588,274 @@ mod tests {
             view(&m, now).load,
             None,
             "the frozen board carries no live-looking load numbers"
+        );
+    }
+    /// The `Queues` section of a rendered view: each lane row as `(identity cell, band)`.
+    fn queue_cells(v: &ListView) -> Vec<(String, String)> {
+        v.rows
+            .iter()
+            .filter_map(|row| match &row.kind {
+                RowKind::Queue { band, .. } => Some((row.service.clone(), band.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_lane_row_reads_its_bar_its_width_and_who_holds_it() {
+        // `ops::gpu` paints two held cells (the
+        // `Busy` member and the `Checking` one, which holds its lane while it asks its board)
+        // and one free, with the `Queued` member waiting; `ops::io`'s single cell is padded
+        // out to `ops::gpu`'s three so the prose after it aligns; and `wide` (12, past the
+        // eight-cell cap) drops its bar and its pad entirely.
+        let m = queue_board();
+        let v = view(&m, m.started);
+        let bands: Vec<String> = queue_cells(&v).into_iter().map(|(_, b)| b).collect();
+        assert_eq!(
+            bands,
+            [
+                "▮▮▯  parallelism 3 · 2 held · 1 waiting",
+                "▯    parallelism 1 · 0 held · 0 waiting",
+                "parallelism 12 · 0 held · 0 waiting",
+            ]
+        );
+        // The alignment claim, asserted as an alignment rather than as two literals: the two
+        // bar-bearing lanes start their prose at the same display column.
+        let at = |band: &str| {
+            UnicodeWidthStr::width(&band[..band.find("parallelism").expect("the width clause")])
+        };
+        assert_eq!(at(&bands[0]), at(&bands[1]), "the pad aligns the prose");
+    }
+
+    #[test]
+    fn a_draining_narrow_paints_a_full_bar_and_an_unknown_width_paints_none() {
+        // The two edges of the band, both pure: a lane still **draining a narrow** holds more
+        // slots than its new capacity, so the bar saturates (never a wider bar than the width
+        // says) and the number tells the truth; and a lane whose daemon has sent no width at
+        // all drops the bar *and* the whole `parallelism N · ` clause — the posture the info
+        // view's `Queue` row takes for an unknown width.
+        assert_eq!(
+            queue_band(2, 4, 1, 2),
+            "▮▮  parallelism 2 · 4 held · 1 waiting"
+        );
+        assert_eq!(queue_band(0, 1, 0, 0), "1 held · 0 waiting");
+        // A `0` lane in a section whose other lanes draw bars spends no pad either — its band
+        // starts at column 0, which is the accepted cost of dropping the bar.
+        assert_eq!(queue_band(0, 1, 0, 3), "1 held · 0 waiting");
+        // The cap: eight cells draw, nine draw none.
+        assert_eq!(queue_bar_cells(8), 8);
+        assert_eq!(queue_bar_cells(9), 0);
+        assert_eq!(queue_bar_cells(0), 0);
+        assert!(queue_band(9, 0, 0, 8).starts_with("parallelism 9 "));
+    }
+
+    #[test]
+    fn every_queue_glyph_is_one_display_cell() {
+        // ADR-0025's glyph-width discipline: the three section glyphs are EAW *Narrow* with no
+        // emoji presentation, so a bar's length is its slot count and the lane name's column
+        // origin is fixed. Measured, not read off a table.
+        for glyph in [QUEUE_LANE_GLYPH, QUEUE_SLOT_HELD, QUEUE_SLOT_FREE] {
+            assert_eq!(
+                UnicodeWidthStr::width(glyph.to_string().as_str()),
+                1,
+                "{glyph:?} must hold one cell"
+            );
+        }
+    }
+
+    #[test]
+    fn a_lane_name_starts_where_a_top_level_service_name_starts() {
+        // The qualifier is load-bearing — a *nested* member leads with its tree connector,
+        // so its name sits well right of this origin.
+        let mut m = queue_board();
+        for view_name in ["grouped", "flat"] {
+            let v = view(&m, m.started);
+            // `lonely` is the fixture's un-namespaced service: `depth == 0` in either view.
+            let service = v
+                .rows
+                .iter()
+                .find(|r| r.name == "lonely")
+                .expect("the top-level service row");
+            let origin = |row: &Row| UnicodeWidthStr::width(&row.service[..row.name_range.start]);
+            for row in v
+                .rows
+                .iter()
+                .filter(|r| matches!(r.kind, RowKind::Queue { .. }))
+            {
+                assert_eq!(
+                    origin(row),
+                    origin(service),
+                    "{view_name}: {:?} starts where {:?} does",
+                    row.service,
+                    service.service
+                );
+            }
+            m.apply_intent(crate::model::UiIntent::ViewToggle);
+        }
+    }
+
+    #[test]
+    fn the_lane_row_shows_the_width_the_daemon_holds_and_a_broadcast_moves_it() {
+        // The number on the row is the daemon's live one, and a
+        // `QueueParallelism` broadcast moves it — the row is derived from the member cards the
+        // fold re-stamps, so nothing here is optimistic.
+        let mut m = queue_board();
+        let parallelism = |m: &DashboardModel| {
+            view(m, m.started)
+                .rows
+                .iter()
+                .find_map(|row| match (&row.kind, row.name.as_str()) {
+                    (RowKind::Queue { parallelism, .. }, "ops::gpu") => Some(*parallelism),
+                    _ => None,
+                })
+        };
+        assert_eq!(parallelism(&m), Some(3));
+        m.apply(
+            ServiceEvent::QueueParallelism {
+                queue: "ops::gpu".to_string(),
+                parallelism: 7,
+            },
+            m.started,
+        );
+        assert_eq!(parallelism(&m), Some(7));
+        assert_eq!(
+            queue_cells(&view(&m, m.started))[0].1,
+            "▮▮▯▯▯▯▯  parallelism 7 · 2 held · 1 waiting",
+            "the bar grew with the width"
+        );
+    }
+
+    #[test]
+    fn the_queues_header_row_is_a_bare_bold_word_with_no_other_cell() {
+        // The header is a section title, not a row about anything: it names itself, holds no
+        // identity, spends no lead, and leaves every other cell empty (so nothing in the grid
+        // reads as a value belonging to it).
+        let m = queue_board();
+        let v = view(&m, m.started);
+        let header = v
+            .rows
+            .iter()
+            .find(|r| matches!(r.kind, RowKind::QueuesHeader))
+            .expect("the header row");
+        assert_eq!(header.service, "Queues");
+        assert_eq!(header.name, "");
+        assert_eq!(header.name_range, 0..0);
+        for cell in [&header.trigger, &header.liveness, &header.next] {
+            assert!(cell.is_empty(), "the header fills no other cell: {cell:?}");
+        }
+    }
+
+    #[test]
+    fn queue_footer_offers_the_two_lane_verbs_and_nothing_that_is_inert_there() {
+        // A lane row's footer advertises exactly what works there — the two
+        // lane verbs, then movement/view, then the globals. No operator key (`s`/`x`/`t`/`r`),
+        // no inspect key (`o`/`i`/`Enter`), and no lane name: the selection bar says which row
+        // it describes.
+        let mut m = queue_board();
+        // Onto `ops::gpu`, the lane whose name a footer naming its selection could not hide
+        // inside a label (unlike `wide`, which lives inside the word `widen`).
+        m.apply_intent(crate::model::UiIntent::SelectLast);
+        m.apply_intent(crate::model::UiIntent::SelectUp);
+        m.apply_intent(crate::model::UiIntent::SelectUp);
+        assert_eq!(m.selected_queue().map(|(l, _)| l), Some("ops::gpu"));
+        let v = view(&m, m.started);
+        let cells = v.footer_cells();
+        assert_eq!(
+            cells.first(),
+            Some(&("h narrow".to_string(), true)),
+            "the arm opens on the narrow verb: {cells:?}"
+        );
+        assert!(
+            cells.iter().any(|(c, live)| c == "l widen" && *live),
+            "…and offers the widen verb: {cells:?}"
+        );
+        let ft = v.footer_text();
+        for absent in [
+            "start", "stop", "trigger", "restart", "output", "info", "peek", "Queues", "ops::", "◫",
+        ] {
+            assert!(
+                !ft.contains(absent),
+                "the lane footer names {absent:?}: {ft:?}"
+            );
+        }
+        // It keeps what it shares with every other arm: movement, the view toggle keyed to
+        // the view it would switch **to** (a lane row exists in both, so the label is
+        // state-keyed — the fixture parks grouped, so it offers `flat`), the lens and the find.
+        for cell in ["g/G first/last", "v flat", "b busy ○", "/ find", "q quit"] {
+            assert!(
+                cells.iter().any(|(c, live)| c == cell && *live),
+                "the lane footer keeps {cell:?}: {cells:?}"
+            );
+        }
+        m.apply_intent(crate::model::UiIntent::ViewToggle);
+        let v = view(&m, m.started);
+        assert!(
+            v.footer_cells().iter().any(|(c, _)| c == "v grouped"),
+            "the view hint names the destination in the other view too: {:?}",
+            v.footer_cells()
+        );
+    }
+
+    #[test]
+    fn a_draining_daemon_advertises_neither_lane_verb_on_a_lane_row() {
+        // `Keys::quitting` reads a refused action as unbound, and both lane
+        // verbs are in `REFUSED_WHILE_QUITTING` — so the arm drops both cells rather than
+        // advertising an `h` the dispatch would swallow.
+        let mut m = queue_board();
+        m.apply_intent(crate::model::UiIntent::SelectLast);
+        // The drain bit is the **model's** — `list_view` re-derives it from the run state, so
+        // a footer built against a quitting model can never advertise a refused key.
+        m.begin_quitting(m.started);
+        let v = view(&m, m.started);
+        let cells = v.footer_cells();
+        for gone in ["h narrow", "l widen"] {
+            assert!(
+                !cells.iter().any(|(c, _)| c == gone),
+                "a drain takes {gone:?} away: {cells:?}"
+            );
+        }
+        // The arm is not emptied — the keys that still work are still there.
+        assert!(cells.iter().any(|(c, _)| c == "q quit"), "{cells:?}");
+    }
+
+    #[test]
+    fn no_queue_footer_glyph_survives_a_total_rebind() {
+        // The keymap-sourcing guard, extended to the new arm: rendered against a keymap where
+        // every action is rebound to a unique pool char, no default glyph may survive in the
+        // lane footer — a hardcoded `h` or `l` would show up here.
+        let keymap = total_rebind();
+        let mut m = queue_board();
+        m.apply_intent(crate::model::UiIntent::SelectLast);
+        let v = list_view(&m, m.started, Keys::from(&keymap));
+        assert!(
+            v.rows[m.selected_index()].name == "wide",
+            "the fixture selects a lane row"
+        );
+        assert_no_literal_key_survives(&v.footer);
+    }
+
+    #[test]
+    fn a_rebound_lane_key_moves_the_footer_cell_and_an_unbound_one_drops_it() {
+        // The `queues` scope is a real keymap scope, so a rebind moves the
+        // glyph the footer teaches, and an unbound verb renders no cell at all (a footer never
+        // advertises an unpressable key).
+        let mut m = queue_board();
+        m.apply_intent(crate::model::UiIntent::SelectLast);
+        let moved = keymap_of("keys { queues { narrow \",\" ; widen \".\" } }");
+        let cells = list_view(&m, m.started, Keys::from(&moved)).footer_cells();
+        assert!(
+            cells.iter().any(|(c, _)| c == ", narrow") && cells.iter().any(|(c, _)| c == ". widen"),
+            "the moved glyphs reach the footer: {cells:?}"
+        );
+        let unbound = keymap_of("keys { queues { narrow } }");
+        let cells = list_view(&m, m.started, Keys::from(&unbound)).footer_cells();
+        assert!(
+            !cells.iter().any(|(c, _)| c.ends_with("narrow")),
+            "an unbound verb has no cell: {cells:?}"
+        );
+        assert!(
+            cells.iter().any(|(c, _)| c == "l widen"),
+            "…and its twin is untouched: {cells:?}"
         );
     }
 }

@@ -924,12 +924,13 @@ pub enum UiIntent {
     TreeCollapseAll,
 }
 
-/// One row of the collapsible tree view (ADR-0066): either a **group header** or a
-/// **service** nested under one. This is the flattened sequence selection indexes over —
-/// group rows are selectable (you can press a key on one), but [`selected_card`] returns
-/// `None` on a group. The layer that renders it ([`crate::layout`]) projects each variant
-/// onto a neutral row; the pure model owns the flattening so the "row *n* is row *n*"
-/// invariant lives in exactly one place.
+/// One row of the collapsible tree view (ADR-0066): a **group header**, a **service**
+/// nested under one, that service's activity **peek**, or — beneath the whole tree — the
+/// `Queues` section's header and its lane rows (ADR-0025's 2026-09-06 amendment). This is
+/// the flattened sequence selection indexes over — group and lane rows are selectable (you
+/// can press a key on one), but [`selected_card`] returns `None` on either. The layer that
+/// renders it ([`crate::layout`]) projects each variant onto a neutral row; the pure model
+/// owns the flattening so the "row *n* is row *n*" invariant lives in exactly one place.
 ///
 /// [`selected_card`]: DashboardModel::selected_card
 #[derive(Debug, Clone, Copy)]
@@ -1002,6 +1003,48 @@ pub enum VisibleRow<'a> {
         /// custom icon none).
         icon_width: usize,
     },
+    /// The **non-selectable** `Queues` section header, emitted once beneath the last
+    /// service/group row when the board holds at least one lane. Deliberately no blank
+    /// spacer row above it: a blank body row costs a service row on a short terminal, and
+    /// the peek overpaint pass assumes one screen line per row. Carries no data — the
+    /// renderer spells the word.
+    QueuesHeader,
+    /// One **queue lane** row (the section beneath [`QueuesHeader`](Self::QueuesHeader)),
+    /// folded from the cards on the lane by [`queue_lanes`]: the lane's live width plus who
+    /// is on it right now. Selectable — it is what `h`/`l` move — but it is not a card, so
+    /// every operator verb is inert on it.
+    ///
+    /// [`queue_lanes`]: DashboardModel::queue_lanes
+    Queue {
+        /// The lane's canonical name (`ops::gpu`), borrowed from a member card's
+        /// [`queue`](CardModel::queue) — the row's identity across a reload.
+        lane: &'a str,
+        /// The lane's live parallelism, the `max` over its members'
+        /// [`queue_parallelism`](CardModel::queue_parallelism) so one card holding a stale
+        /// `0` cannot blank the row. `0` ⇒ the daemon has sent none for any member.
+        parallelism: u32,
+        /// How many lane-mates hold a slot right now: those badged `Busy` **or**
+        /// `Checking` (a claim-bearing forge trigger acquires the lane before it polls and
+        /// holds it across its own fire).
+        held: usize,
+        /// How many lane-mates are badged `Queued` — waiting at the lane's door.
+        waiting: usize,
+    },
+}
+
+/// One lane of the `Queues` section: the lane and the board's live reading of it — what
+/// [`queue_lanes`](DashboardModel::queue_lanes) folds and [`VisibleRow::Queue`] mirrors onto
+/// a row. `Copy` borrows throughout, like the row set itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct QueueLane<'a> {
+    /// The lane's canonical name.
+    pub(crate) lane: &'a str,
+    /// The lane's live parallelism (the `max` over its members), `0` when unknown.
+    pub(crate) parallelism: u32,
+    /// Lane-mates holding a slot (`Busy` or `Checking`).
+    pub(crate) held: usize,
+    /// Lane-mates waiting at the door (`Queued`).
+    pub(crate) waiting: usize,
 }
 
 /// A folded rollup of a group's **visible** members (ADR-0066/ADR-0064), the source of a
@@ -1470,12 +1513,17 @@ fn in_subtree(group: &str, path: &str) -> bool {
             .is_some_and(|rest| rest.starts_with(SEP))
 }
 
-/// Whether a flattened list row is a **selectable** selection target: a group header or a
-/// service, but **not** an activity peek ([`VisibleRow::Peek`]) — the cursor jumps over peek
-/// rows to the next service/group. The single predicate behind the index-domain skip
-/// ([`nearest_selectable`]).
+/// Whether a flattened list row is a **selectable** selection target: a group header, a
+/// service or a queue-lane row, but **not** an activity peek ([`VisibleRow::Peek`]) nor the
+/// [`Queues`](VisibleRow::QueuesHeader) section header — the cursor jumps over both to the
+/// next selectable row, which is what makes `j` from the last service land straight on the
+/// first lane with no special case in [`DashboardModel::move_selection`]. The single
+/// predicate behind the index-domain skip ([`nearest_selectable`]).
 fn is_selectable(row: &VisibleRow) -> bool {
-    matches!(row, VisibleRow::Group { .. } | VisibleRow::Service { .. })
+    matches!(
+        row,
+        VisibleRow::Group { .. } | VisibleRow::Service { .. } | VisibleRow::Queue { .. }
+    )
 }
 
 /// The **identity** of a selectable list row (ADR-0025) — what the list cursor holds
@@ -1483,14 +1531,18 @@ fn is_selectable(row: &VisibleRow) -> bool {
 /// reload, a filter's force-expand) cannot move it onto another service. `Group` carries
 /// the group's **full path** (`a::b`, the spelling [`UiState::expanded`] keys on);
 /// `Service` carries the card's **qualified** name (globally unique — leaf names are not).
-/// An activity peek ([`VisibleRow::Peek`]) has no identity: it is not selectable
-/// ([`is_selectable`]), so [`row_key`] returns `None` for it.
+/// `Queue` carries the lane's canonical name, so the cursor holds a lane across a reload
+/// exactly as it holds a service. An activity peek ([`VisibleRow::Peek`]) and the `Queues`
+/// section header have no identity: neither is selectable ([`is_selectable`]), so [`row_key`]
+/// returns `None` for them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum RowKey {
     /// A group header, keyed by its full path.
     Group(String),
     /// A service row, keyed by its qualified name.
     Service(String),
+    /// A queue-lane row, keyed by the lane's canonical name.
+    Queue(String),
 }
 
 /// The list cursor: the [`RowKey`] it sits on, plus the row index that key last resolved
@@ -1521,13 +1573,14 @@ enum SelectStep {
     Last,
 }
 
-/// The [`RowKey`] of a flattened row, or `None` for a non-selectable activity peek — the
-/// row→identity half of [`is_selectable`].
+/// The [`RowKey`] of a flattened row, or `None` for a non-selectable activity peek or
+/// `Queues` header — the row→identity half of [`is_selectable`].
 fn row_key(row: &VisibleRow) -> Option<RowKey> {
     match row {
         VisibleRow::Group { name, .. } => Some(RowKey::Group((*name).to_string())),
         VisibleRow::Service { card, .. } => Some(RowKey::Service(card.name.clone())),
-        VisibleRow::Peek { .. } => None,
+        VisibleRow::Queue { lane, .. } => Some(RowKey::Queue((*lane).to_string())),
+        VisibleRow::Peek { .. } | VisibleRow::QueuesHeader => None,
     }
 }
 
@@ -2380,6 +2433,54 @@ impl DashboardModel {
             .filter(move |c| !busy_only || c.badge.is_working() || c.badge == Badge::Crashed)
     }
 
+    /// The distinct queue lanes the board knows about, sorted by canonical name — the
+    /// `Queues` section's whole data source, folded from the cards that name a lane.
+    ///
+    /// Deliberately over **`self.cards`**, not [`visible_cards`](Self::visible_cards): the
+    /// section ignores the `/` needle and the busy lens, because hiding `ops::gpu` when no
+    /// *service* name matched would hide the very lever the operator went looking for. That
+    /// is also what makes the section identical in [`visible_rows`](Self::visible_rows) and
+    /// [`expanded_rows`](Self::expanded_rows), so one measured bar pad is right for both
+    /// render passes.
+    ///
+    /// The lane's width is the `max` of its members' `queue_parallelism`, so one card
+    /// holding a stale `0` (wire skew, or a card that learned its lane from a live `Queued`
+    /// event) cannot blank the row. `held` counts the members badged `Busy` **or**
+    /// `Checking` — a claim-bearing forge trigger acquires the lane *before* it polls and
+    /// holds it across its own fire — and `waiting` the members badged `Queued`. Both are
+    /// the **board's** counts, folded from the same cards the rows above describe, never the
+    /// daemon-side [`QueueSlot`](afkd_engine::queue::QueueSlot) totals: the section and the
+    /// services above it can then never disagree. A lane declared in config but joined by no
+    /// service never appears — it has no card to hang off.
+    ///
+    /// Recomputed per call, matching [`visible_cards`]'s recompute pattern (N is small).
+    ///
+    /// [`visible_cards`]: Self::visible_cards
+    pub(crate) fn queue_lanes(&self) -> Vec<QueueLane<'_>> {
+        let mut lanes: Vec<QueueLane<'_>> = Vec::new();
+        for card in self.cards.iter().filter(|c| !c.queue.is_empty()) {
+            let held = matches!(card.badge, Badge::Busy | Badge::Checking) as usize;
+            let waiting = matches!(card.badge, Badge::Queued) as usize;
+            match lanes.iter_mut().find(|l| l.lane == card.queue) {
+                Some(lane) => {
+                    lane.parallelism = lane.parallelism.max(card.queue_parallelism);
+                    lane.held += held;
+                    lane.waiting += waiting;
+                }
+                None => lanes.push(QueueLane {
+                    lane: card.queue.as_str(),
+                    parallelism: card.queue_parallelism,
+                    held,
+                    waiting,
+                }),
+            }
+        }
+        // By canonical name — byte order, which for the resolved `a::b` spellings is the
+        // operator-visible alphabetical order.
+        lanes.sort_unstable_by_key(|l| l.lane);
+        lanes
+    }
+
     /// The flattened tree rows (ADR-0066) currently visible. In the default **flat** view
     /// ([`is_flat`](Self::is_flat), `v`) that is simply every visible card as a `depth: 0`
     /// [`VisibleRow::Service`] in config order — no headers at all, the collapse set neither
@@ -2482,6 +2583,7 @@ impl DashboardModel {
                 });
                 self.push_peek_rows(&mut rows, card, 0, true);
             }
+            self.push_queue_rows(&mut rows);
             return rows;
         }
         /// One child of a level: a sub-namespace node, or a service that lives directly here.
@@ -2571,7 +2673,32 @@ impl DashboardModel {
         }
         let mut rows = Vec::new();
         flatten(self, &mut rows, roots, 0, all_expanded);
+        self.push_queue_rows(&mut rows);
         rows
+    }
+
+    /// Append the `Queues` section — the non-selectable header plus one
+    /// [`VisibleRow::Queue`] per [`queue_lanes`](Self::queue_lanes) entry — beneath every
+    /// service/group row. Called from [`build_rows`](Self::build_rows) at **both** its
+    /// return points (the flat early return and the grouped tail), so the flattened sequence
+    /// the selection indexes over stays the single source of the "row *n* is row *n*"
+    /// invariant, and the section reaches the render *and* the `Service`-column measurement
+    /// at once.
+    ///
+    /// A board with no lane appends **nothing at all** — not even the header — which is what
+    /// makes a lane-less list byte-for-byte what it was before the section existed.
+    fn push_queue_rows<'a>(&'a self, rows: &mut Vec<VisibleRow<'a>>) {
+        let lanes = self.queue_lanes();
+        if lanes.is_empty() {
+            return;
+        }
+        rows.push(VisibleRow::QueuesHeader);
+        rows.extend(lanes.into_iter().map(|l| VisibleRow::Queue {
+            lane: l.lane,
+            parallelism: l.parallelism,
+            held: l.held,
+            waiting: l.waiting,
+        }));
     }
 
     /// Emit the activity-peek rows for `card` beneath its just-pushed service row, when the
@@ -2719,6 +2846,17 @@ impl DashboardModel {
                 return idx;
             }
         }
+        // A lane row resolves the same way, by identity — which is what keeps the cursor on
+        // `ops::gpu` across a reload that adds or removes services, and across a filter that
+        // hides every one of its members (the section ignores both axes).
+        if let RowKey::Queue(lane) = key {
+            if let Some(idx) = rows
+                .iter()
+                .position(|row| matches!(row, VisibleRow::Queue { lane: l, .. } if *l == *lane))
+            {
+                return idx;
+            }
+        }
         // The path to walk, gated on the key's referent still existing at all. An alive
         // `Service` key with an **empty** path is a bare (un-namespaced) card whose row is
         // gone from the *rows* while surviving the filter — there is no header to climb to,
@@ -2732,6 +2870,10 @@ impl DashboardModel {
                 path.clone()
             }
             RowKey::Group(_) => return positional(),
+            // A lane whose row is gone (its last member left the config) has no ancestry to
+            // climb — no header above it and no subtree below — so it falls through to the
+            // positional resort, exactly as a bare un-namespaced service does.
+            RowKey::Queue(_) => return positional(),
         };
         // 2. the nearest visible ancestor header, then 3. the subtree's first member.
         std::iter::successors(Some(path.as_str()), |p| {
@@ -2772,6 +2914,25 @@ impl DashboardModel {
         }
     }
 
+    /// The selected **lane** and its live parallelism, if the selected row is a queue-lane
+    /// row — the lane-verb twin of [`selected_card`](Self::selected_card), and the seam
+    /// `h`/`l` resolve their target through. `None` on every other row (including the
+    /// `Queues` header, which the cursor never rests on), so the app's lane-verb dispatch
+    /// falls back to it only when the selection is not a card on a lane.
+    ///
+    /// The parallelism is the row's own — the `max` over the lane's members
+    /// ([`queue_lanes`](Self::queue_lanes)) — so the absolute target `h`/`l` compute is
+    /// computed from the number the operator is looking at, exactly as `+`/`-` compute
+    /// theirs from the card's.
+    pub fn selected_queue(&self) -> Option<(&str, u32)> {
+        match self.visible_rows().into_iter().nth(self.selected_index()) {
+            Some(VisibleRow::Queue {
+                lane, parallelism, ..
+            }) => Some((lane, parallelism)),
+            _ => None,
+        }
+    }
+
     /// The cards an operator key acts on given the current selection (ADR-0064) — the seam
     /// that turns "the selected row" into "the cards a group op targets". A selected
     /// **service** row is its one card (including a top-level un-namespaced row — its own
@@ -2789,9 +2950,13 @@ impl DashboardModel {
                 .visible_cards()
                 .filter(|c| in_subtree(&c.group, name))
                 .collect(),
-            // `selected_index` never resolves to a non-selectable peek row; an empty model
-            // (or the unreachable peek) targets nothing.
-            None | Some(VisibleRow::Peek { .. }) => vec![],
+            // A **lane** row is not a card and names no set of services: every operator key
+            // (`s`/`x`/`t`/`r`) is inert on it, and no fan-out confirm modal can open.
+            // `selected_index` never resolves to a non-selectable peek or section header; an
+            // empty model (or either unreachable row) targets nothing.
+            Some(VisibleRow::Queue { .. })
+            | None
+            | Some(VisibleRow::Peek { .. } | VisibleRow::QueuesHeader) => vec![],
         }
     }
 
@@ -3261,8 +3426,12 @@ impl DashboardModel {
         let group = match rows.get(sel)? {
             VisibleRow::Group { name, .. } => return Some(((*name).to_string(), sel)),
             VisibleRow::Service { card, .. } => card.group.as_str(),
-            // `selected_index` never rests on a peek row, so this is unreachable in practice.
-            VisibleRow::Peek { .. } => return None,
+            // A lane row belongs to no group, so a directional key that fell through to
+            // `overview.group_collapse` there folds nothing. `selected_index` never rests on
+            // a peek row or the section header, so those are unreachable in practice.
+            VisibleRow::Queue { .. } | VisibleRow::Peek { .. } | VisibleRow::QueuesHeader => {
+                return None
+            }
         };
         rows.iter().enumerate().find_map(|(idx, row)| match row {
             VisibleRow::Group { name, .. } if *name == group => Some(((*name).to_string(), idx)),
@@ -3306,7 +3475,10 @@ impl DashboardModel {
             .into_iter()
             .filter_map(|row| match row {
                 VisibleRow::Group { name, .. } => Some(name.to_string()),
-                VisibleRow::Service { .. } | VisibleRow::Peek { .. } => None,
+                VisibleRow::Service { .. }
+                | VisibleRow::Peek { .. }
+                | VisibleRow::Queue { .. }
+                | VisibleRow::QueuesHeader => None,
             })
             .collect();
         for name in names {
@@ -4564,11 +4736,77 @@ pub(crate) mod testkit {
         .collect();
         DashboardModel::seed("root.conf", Instant::now(), cards)
     }
+
+    /// The **queue-lane** fixture, shared by the row flatten here, the `layout` band/footer
+    /// assertions and the `shell` render/style ones — deliberately adversarial across every
+    /// axis the `Queues` section has:
+    ///
+    /// - **three lanes**, so the bar pad is a fold over more than one: `ops::gpu` at
+    ///   parallelism 3 with one `Busy`, one `Checking` (a claim-bearing poll, which *holds*
+    ///   its lane) and one `Queued` member; `ops::io` at 1 with an idle member, so its
+    ///   shorter bar has to be padded to `ops::gpu`'s; and `wide` at 12 — past
+    ///   `QUEUE_BAR_MAX`, so it drops its bar entirely;
+    /// - one member of `ops::gpu` carrying a **stale `0`** parallelism, so the lane's `max`
+    ///   fold is exercised rather than assumed;
+    /// - lanes named **out of alphabetical order** in config order (`wide` first), so the
+    ///   sort is not vacuous, and a lane name whose `::` recedes;
+    /// - a **grouped** board with a long, wide-CJK service name that sets the `Service`
+    ///   column, a nested member and a bare un-namespaced service — so the lane rows' column
+    ///   origin is measured against a real top-level row rather than a lone flush one;
+    /// - a **lane-less** service, so "a card naming no lane joins no lane" is live.
+    ///
+    /// Parks grouped with every group expanded, cursor on the first row.
+    pub(crate) fn queue_board() -> DashboardModel {
+        let cards = [
+            // (name, group, lane, parallelism, badge)
+            (
+                "ops::db::backup::夜間",
+                "ops::db::backup",
+                "wide",
+                12,
+                super::Badge::Idle,
+            ),
+            ("ops::gpu-render", "ops", "ops::gpu", 3, super::Badge::Busy),
+            (
+                "ops::gpu-encode",
+                "ops",
+                "ops::gpu",
+                3,
+                super::Badge::Checking,
+            ),
+            // The stale `0`: a card that learned its lane from a live `Queued` event and
+            // never saw config metadata. The lane's `max` keeps the row at 3.
+            ("ops::gpu-thumb", "ops", "ops::gpu", 0, super::Badge::Queued),
+            (
+                "shipping::io-sync",
+                "shipping",
+                "ops::io",
+                1,
+                super::Badge::Idle,
+            ),
+            ("lonely", "", "", 0, super::Badge::Idle),
+        ]
+        .into_iter()
+        .map(|(name, group, lane, parallelism, badge)| {
+            let mut card = CardModel::seed(name, "Every 5m", false);
+            card.group = group.to_string();
+            card.queue = lane.to_string();
+            card.queue_parallelism = parallelism;
+            card.badge = badge;
+            card
+        })
+        .collect();
+        let mut m = DashboardModel::seed("root.conf", Instant::now(), cards);
+        m.apply_intent(super::UiIntent::ViewToggle); // the grouped board
+        m.apply_intent(super::UiIntent::GroupExpandAll);
+        m.select_initial();
+        m
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::testkit::{ambiguous_leaves, namespaced_boot, nested};
+    use super::testkit::{ambiguous_leaves, namespaced_boot, nested, queue_board};
     use super::*;
     use std::time::Duration;
 
@@ -7390,7 +7628,10 @@ mod tests {
             .iter()
             .filter_map(|r| match r {
                 VisibleRow::Group { name, .. } => Some(*name),
-                VisibleRow::Service { .. } | VisibleRow::Peek { .. } => None,
+                VisibleRow::Service { .. }
+                | VisibleRow::Peek { .. }
+                | VisibleRow::Queue { .. }
+                | VisibleRow::QueuesHeader => None,
             })
             .collect();
         assert_eq!(groups, ["web.conf", "workers.conf"]);
@@ -7499,6 +7740,13 @@ mod tests {
                     line.map_or("<empty>", |l| l.label.as_str()),
                     if *last { " last" } else { "" }
                 ),
+                VisibleRow::QueuesHeader => "Q <header>".to_string(),
+                VisibleRow::Queue {
+                    lane,
+                    parallelism,
+                    held,
+                    waiting,
+                } => format!("Q {lane} p{parallelism} h{held} w{waiting}"),
             })
             .collect()
     }
@@ -8848,7 +9096,10 @@ mod tests {
             .visible_rows()
             .iter()
             .map(|r| match r {
-                VisibleRow::Group { .. } | VisibleRow::Peek { .. } => None,
+                VisibleRow::Group { .. }
+                | VisibleRow::Peek { .. }
+                | VisibleRow::Queue { .. }
+                | VisibleRow::QueuesHeader => None,
                 VisibleRow::Service { card, .. } => Some(card.name.clone()),
             })
             .collect();
@@ -9187,6 +9438,13 @@ mod tests {
                     collapsed,
                     last,
                 } => format!("group {name} d{depth} n{members} collapsed={collapsed} last={last}"),
+                VisibleRow::QueuesHeader => "queues".to_string(),
+                VisibleRow::Queue {
+                    lane,
+                    parallelism,
+                    held,
+                    waiting,
+                } => format!("queue {lane} p{parallelism} h{held} w{waiting}"),
                 VisibleRow::Service { card, depth, last } => {
                     format!("service {} d{depth} last={last}", card.name)
                 }
@@ -9388,7 +9646,10 @@ mod tests {
             .iter()
             .filter_map(|row| match row {
                 VisibleRow::Service { card, .. } => Some(card.name.clone()),
-                VisibleRow::Group { .. } | VisibleRow::Peek { .. } => None,
+                VisibleRow::Group { .. }
+                | VisibleRow::Peek { .. }
+                | VisibleRow::Queue { .. }
+                | VisibleRow::QueuesHeader => None,
             })
             .collect()
     }
@@ -9778,6 +10039,8 @@ mod tests {
                 VisibleRow::Group { name, .. } => format!("[{name}]"),
                 VisibleRow::Service { card, .. } => card.name.clone(),
                 VisibleRow::Peek { .. } => "<peek>".to_string(),
+                VisibleRow::QueuesHeader => "<queues>".to_string(),
+                VisibleRow::Queue { lane, .. } => format!("<lane {lane}>"),
             })
             .collect()
     }
@@ -12527,5 +12790,265 @@ mod tests {
         // Once expired it never resurrects, however far ahead the read is: there is no
         // never-expiring flash left for a stale post to be mistaken for.
         assert_eq!(m.flash_message(t1 + FLASH_TIMEOUT * 1000), None);
+    }
+    /// The lane rows of `m`'s flatten, as `lane p{parallelism} h{held} w{waiting}` — read off
+    /// the rows themselves, so no assertion below hand-writes what the fold produced.
+    fn lane_rows(m: &DashboardModel) -> Vec<String> {
+        m.visible_rows()
+            .iter()
+            .filter_map(|row| match row {
+                VisibleRow::Queue {
+                    lane,
+                    parallelism,
+                    held,
+                    waiting,
+                } => Some(format!("{lane} p{parallelism} h{held} w{waiting}")),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_queues_section_lists_every_lane_under_the_services_in_both_views() {
+        // One header plus one row per distinct lane, sorted by canonical name, after the
+        // last service/group row — and the same section in the grouped tree and the flat list,
+        // since the fold reads the cards, not the row set.
+        let mut m = queue_board();
+        for view in ["grouped", "flat"] {
+            let rows = m.visible_rows();
+            // The section is a contiguous tail: everything before the header is a
+            // service/group row, everything after it is a lane.
+            let header = rows
+                .iter()
+                .position(|r| matches!(r, VisibleRow::QueuesHeader))
+                .unwrap_or_else(|| panic!("{view}: the board grows a Queues header"));
+            assert!(
+                rows[..header]
+                    .iter()
+                    .all(|r| !matches!(r, VisibleRow::Queue { .. })),
+                "{view}: no lane row precedes the header"
+            );
+            assert!(
+                rows[header + 1..]
+                    .iter()
+                    .all(|r| matches!(r, VisibleRow::Queue { .. })),
+                "{view}: the section is the board's tail"
+            );
+            // Sorted by name; the stale `0` member does not blank `ops::gpu`'s width (the
+            // lane's `max` holds it at 3), a `Checking` mate counts held beside the `Busy`
+            // one, and the `Queued` one waits.
+            assert_eq!(
+                lane_rows(&m),
+                ["ops::gpu p3 h2 w1", "ops::io p1 h0 w0", "wide p12 h0 w0",],
+                "{view}"
+            );
+            m.apply_intent(UiIntent::ViewToggle);
+        }
+    }
+
+    #[test]
+    fn a_lane_less_board_grows_no_queues_section() {
+        // With no card naming a lane the flatten appends nothing at all —
+        // not even the header — so the row set is exactly the services it always was. (The
+        // byte-for-byte half of the promise is carried by the existing lane-less render
+        // goldens, which this change leaves untouched.)
+        for m in [nested(), ambiguous_leaves(), namespaced_boot(), model()] {
+            assert!(m.queue_lanes().is_empty(), "the fixture names no lane");
+            let rows = m.visible_rows();
+            assert!(
+                !rows
+                    .iter()
+                    .any(|r| matches!(r, VisibleRow::QueuesHeader | VisibleRow::Queue { .. })),
+                "a lane-less board grows no section: {:?}",
+                rows.len()
+            );
+            assert!(
+                rows.iter().all(|r| matches!(
+                    r,
+                    VisibleRow::Service { .. } | VisibleRow::Group { .. } | VisibleRow::Peek { .. }
+                )),
+                "every row is still one the flatten emitted before the section existed"
+            );
+        }
+    }
+
+    #[test]
+    fn the_cursor_steps_over_the_queues_header_onto_the_first_lane() {
+        // `j` from the last service row lands on the first LANE row (the header is not
+        // selectable and is skipped), `k` comes back, `g` reaches the first service and `G`
+        // the last lane.
+        let mut m = queue_board();
+        let rows = m.visible_rows();
+        let header = rows
+            .iter()
+            .position(|r| matches!(r, VisibleRow::QueuesHeader))
+            .expect("the header");
+        assert!(
+            !is_selectable(&rows[header]),
+            "the header is not selectable"
+        );
+        // The last selectable row above the section.
+        let last_service = (0..header)
+            .rev()
+            .find(|&i| is_selectable(&rows[i]))
+            .expect("a service row");
+        m.select_index(last_service);
+        m.apply_intent(UiIntent::SelectDown);
+        assert_eq!(
+            m.selected_index(),
+            header + 1,
+            "`j` steps over the header onto the first lane"
+        );
+        assert_eq!(m.selected_queue().map(|(l, _)| l), Some("ops::gpu"));
+        m.apply_intent(UiIntent::SelectUp);
+        assert_eq!(m.selected_index(), last_service, "`k` steps back over it");
+        assert!(m.selected_queue().is_none(), "a service row names no lane");
+
+        m.apply_intent(UiIntent::SelectLast);
+        assert_eq!(
+            m.selected_queue().map(|(l, _)| l),
+            Some("wide"),
+            "`G` lands on the last lane"
+        );
+        m.apply_intent(UiIntent::SelectFirst);
+        assert!(
+            matches!(
+                m.visible_rows()[m.selected_index()],
+                VisibleRow::Group { .. } | VisibleRow::Service { .. }
+            ),
+            "`g` lands at the top of the services, not in the section"
+        );
+        // Landing on the header by index is impossible: the cursor settles on a selectable
+        // neighbour instead.
+        m.select_index(header);
+        assert_ne!(m.selected_index(), header);
+    }
+
+    #[test]
+    fn every_operator_verb_is_inert_on_a_lane_row() {
+        // A lane row is not a card and names no set of services, so the
+        // fan-out targets nothing (no confirm modal can open), no card resolves, no group
+        // resolves, and `Enter` changes nothing.
+        let mut m = queue_board();
+        m.apply_intent(UiIntent::SelectLast);
+        assert!(m.selected_queue().is_some(), "the cursor is on a lane");
+        assert!(m.selected_targets().is_empty(), "no fan-out target");
+        assert!(m.selected_card().is_none(), "a lane is not a card");
+        assert_eq!(m.selected_group_target(), None, "a lane is in no group");
+        let before = m.visible_rows().len();
+        let selected = m.selected_index();
+        m.apply_intent(UiIntent::ToggleCollapse);
+        assert_eq!(m.visible_rows().len(), before, "`Enter` folds nothing");
+        assert_eq!(m.selected_index(), selected, "…and moves nothing");
+    }
+
+    #[test]
+    fn the_needle_and_the_busy_lens_leave_the_lane_rows_untouched() {
+        // The section reads the cards, not the filtered set — hiding `ops::gpu` because
+        // no *service* name matched would hide the very lever the operator went looking for.
+        // A needle matching nothing therefore leaves the section as the only thing on board.
+        let mut m = queue_board();
+        let all = lane_rows(&m);
+        m.apply_intent(UiIntent::FilterBusyToggle);
+        assert_eq!(lane_rows(&m), all, "the busy lens leaves the lanes");
+        m.apply_intent(UiIntent::FilterBusyToggle);
+
+        m.apply_intent(UiIntent::FilterBegin);
+        for c in "zzz".chars() {
+            m.apply_intent(UiIntent::FilterPush(c));
+        }
+        m.apply_intent(UiIntent::FilterConfirm);
+        assert_eq!(m.visible_cards().count(), 0, "the needle matches nothing");
+        assert_eq!(lane_rows(&m), all, "…and the section still stands");
+        assert_eq!(
+            m.visible_rows().len(),
+            all.len() + 1,
+            "the section is the only thing on the board"
+        );
+    }
+
+    #[test]
+    fn the_cursor_holds_its_lane_across_a_reload_and_a_broadcast_moves_the_row() {
+        // The cursor is an identity, so a reload that adds and removes services keeps it on
+        // `ops::io` — and a `QueueParallelism` frame arriving with no keypress here (a second
+        // dashboard pressing `l`) re-stamps every member, so the row the fold derives from
+        // them moves too.
+        let mut m = queue_board();
+        m.apply_intent(UiIntent::SelectLast);
+        m.apply_intent(UiIntent::SelectUp);
+        assert_eq!(m.selected_queue(), Some(("ops::io", 1)));
+
+        let now = m.started;
+        m.apply(
+            ServiceEvent::Dropped {
+                service: "lonely".to_string(),
+            },
+            now,
+        );
+        m.apply(
+            ServiceEvent::Added {
+                service: "shipping::io-drain".to_string(),
+                trigger_label: "Every 1m".to_string(),
+                trigger_detail: String::new(),
+                trigger_fields: Vec::new(),
+                confined: false,
+                group: "shipping".to_string(),
+                icon: String::new(),
+                description: String::new(),
+                queue: String::new(),
+                queue_priority: String::new(),
+                queue_parallelism: 0,
+                is_poller: false,
+            },
+            now,
+        );
+        assert_eq!(
+            m.selected_queue(),
+            Some(("ops::io", 1)),
+            "the cursor holds the lane, not the row index"
+        );
+
+        m.apply(
+            ServiceEvent::QueueParallelism {
+                queue: "ops::io".to_string(),
+                parallelism: 4,
+            },
+            now,
+        );
+        assert_eq!(
+            m.selected_queue(),
+            Some(("ops::io", 4)),
+            "a broadcast moves the row with no keypress here"
+        );
+        // …and every member moved with it — the row is derived from them, never stamped apart.
+        for card in m.cards.iter().filter(|c| c.queue == "ops::io") {
+            assert_eq!(card.queue_parallelism, 4, "{} moved too", card.name);
+        }
+    }
+
+    #[test]
+    fn a_lane_whose_last_member_leaves_drops_its_row_and_settles_the_cursor() {
+        // The `RowKey::Queue` fall-through: a lane has no header to climb to and no subtree to
+        // descend into, so a cursor whose lane is gone lands positionally — never on nothing,
+        // and never wedged on a row that no longer exists.
+        let mut m = queue_board();
+        m.apply_intent(UiIntent::SelectLast);
+        assert_eq!(m.selected_queue().map(|(l, _)| l), Some("wide"));
+        m.apply(
+            ServiceEvent::Dropped {
+                service: "ops::db::backup::夜間".to_string(),
+            },
+            m.started,
+        );
+        assert!(
+            !lane_rows(&m).iter().any(|r| r.starts_with("wide ")),
+            "the lane went with its last member: {:?}",
+            lane_rows(&m)
+        );
+        let rows = m.visible_rows();
+        assert!(
+            is_selectable(&rows[m.selected_index()]),
+            "the cursor settled on a selectable row"
+        );
     }
 }

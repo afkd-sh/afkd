@@ -2702,6 +2702,15 @@ mod tests {
         }
     }
 
+    /// The named-key twin of [`chord`] (`left`, `right`, …) — the two lane verbs bind an
+    /// arrow beside their letter, so their assertions need one.
+    fn named(key: NamedKey) -> KeyChord {
+        KeyChord {
+            ctrl: false,
+            key: KeyToken::Named(key),
+        }
+    }
+
     #[test]
     fn unknown_key_at_the_agent_level_is_rejected() {
         // The agent level is a fixed-key core block `{timeout, worker}`; a vendor key
@@ -6544,6 +6553,87 @@ service {name} {{ {quiet} }}
         assert!(matches!(
             load("keys { output { back w\ntree { up w } } }").unwrap_err(),
             ConfigError::KeyCollision { .. }
+        ));
+    }
+
+    #[test]
+    fn the_queues_scope_shadows_the_overview_fold_without_colliding_or_stealing() {
+        // `queues` is its own scope with its own dispatch context, so the stock
+        // `queues.narrow`/`widen` (`h`/`l`) coexist with `overview.group_collapse`/
+        // `group_expand` on the same chords — no collision (that is per-context) and no steal
+        // (likewise). A within-block duplicate inside `queues { … }` is still a hard error, so
+        // the new scope loses none of the validation the others get.
+        let keymap = Keymap::default();
+        assert_eq!(
+            keymap.chords(Scope::Queues, "narrow"),
+            &[chord("h"), named(NamedKey::Left)]
+        );
+        assert_eq!(
+            keymap.chords(Scope::Queues, "widen"),
+            &[chord("l"), named(NamedKey::Right)]
+        );
+        assert_eq!(
+            keymap.chords(Scope::Overview, "group_collapse"),
+            &[chord("h"), named(NamedKey::Left)],
+            "the overview keeps the same chords, in its own context"
+        );
+
+        // Binding `h` under `queues` raises neither an error nor a steal against
+        // `overview.group_collapse` — the two are live at one instant but resolved by
+        // precedence, not by union.
+        let (cfg, warnings) = load_with_warnings("keys { queues { narrow h } }").unwrap();
+        assert_eq!(cfg.keymap.chords(Scope::Queues, "narrow"), &[chord("h")]);
+        assert!(
+            !warnings
+                .iter()
+                .any(|w| matches!(w, ConfigWarning::KeySteal { .. })),
+            "a `queues` binding steals nothing from `overview`: {warnings:?}"
+        );
+
+        // A rebind moves both verbs and leaves the rest of the map alone.
+        let keymap = keymap_of("keys { queues { narrow \",\" ; widen \".\" } }");
+        assert_eq!(keymap.chords(Scope::Queues, "narrow"), &[chord(",")]);
+        assert_eq!(keymap.chords(Scope::Queues, "widen"), &[chord(".")]);
+        assert_eq!(
+            keymap.chords(Scope::Overview, "group_collapse"),
+            &[chord("h"), named(NamedKey::Left)]
+        );
+        // An action with no value unbinds it, leaving its twin bound.
+        let keymap = keymap_of("keys { queues { narrow } }");
+        assert!(keymap.chords(Scope::Queues, "narrow").is_empty());
+        assert_eq!(
+            keymap.chords(Scope::Queues, "widen"),
+            &[chord("l"), named(NamedKey::Right)]
+        );
+
+        // …and a duplicate *within* `queues` is the same hard error every other scope raises.
+        match load("keys { queues { narrow z; widen z } }").unwrap_err() {
+            ConfigError::KeyCollision {
+                key,
+                first,
+                second,
+                scope,
+                ..
+            } => {
+                assert_eq!((key.as_str(), first.as_str()), ("z", "narrow"));
+                assert_eq!((second.as_str(), scope.as_str()), ("widen", "queues"));
+            }
+            other => panic!("expected KeyCollision, got {other:?}"),
+        }
+        // An action `queues` does not have is still refused, so the scope is a closed set.
+        match load("keys { queues { service_start s } }").unwrap_err() {
+            ConfigError::KeyUnknownAction { scope, action, .. } => {
+                assert_eq!(
+                    (scope.as_str(), action.as_str()),
+                    ("queues", "service_start")
+                );
+            }
+            other => panic!("expected KeyUnknownAction, got {other:?}"),
+        }
+        // `queues` is a top-level block, not a sub-block of `overview`.
+        assert!(matches!(
+            load("keys { overview { queues { narrow z } } }").unwrap_err(),
+            ConfigError::KeyUnknownAction { .. } | ConfigError::KeyUnknownScope { .. }
         ));
     }
 

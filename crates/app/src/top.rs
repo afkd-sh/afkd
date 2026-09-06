@@ -779,6 +779,7 @@ fn await_reconnect(shell: &mut Shell, model: &mut DashboardModel, target: &Targe
                 model.is_log_view(),
                 model.is_info_view(),
                 model.is_tree_view(),
+                model.selected_queue().is_some(),
             )
             .map_err(|_| ());
         // `q`/`Ctrl-C` (or a terminal read error) detach cleanly; every other key is
@@ -913,6 +914,7 @@ where
                 model.is_log_view(),
                 model.is_info_view(),
                 model.is_tree_view(),
+                model.selected_queue().is_some(),
             )
             .map_err(|_| ());
         let d = dispatch_top_control(polled, model, writer, now, last_view);
@@ -1406,32 +1408,39 @@ fn top_command(
     if matches!(control, Control::Reload) {
         return vec![(Command::Reload, None)];
     }
-    // The two lane verbs, ahead of the fan-out: they act on the lane the **selected card**
-    // names, not on a set of services, so a group header (which is not a card) is a no-op and
-    // never raises a confirm modal. The target is **absolute** — `current ± 1` off the
-    // parallelism the card is showing — so two dashboards pressing `+` in the same second
+    // The two lane verbs, ahead of the fan-out: they act on **a lane** — the one the selected
+    // card names, or the one the selected `Queues` row *is* — never on a set of services, so a
+    // group header (neither a card nor a lane) is a no-op and never raises a confirm modal.
+    // The target is **absolute** — `current ± 1` off the parallelism the selected row is
+    // showing — so two dashboards pressing `+` in the same second
     // converge instead of stacking two deltas. No bound is applied here and none is checked:
     // the daemon clamps into `1..=MAX_QUEUE_PARALLELISM` and broadcasts the effective value,
-    // which is what flashes and what re-stamps every card on the lane. A card whose daemon
+    // which is what flashes and what re-stamps every card on the lane. A row whose daemon
     // sent no parallelism (`0`) is read as the default lane of one, so `+` asks for 2 and `-`
     // asks for 0 — which the daemon clamps back to 1 and the broadcast then corrects.
     // No optimistic edge either: the number on screen is the daemon's, always.
     if let Control::QueueWiden | Control::QueueNarrow = control {
-        let Some(card) = model.selected_card().filter(|c| !c.queue.is_empty()) else {
+        // Two selections name a lane, and the keys are the two spellings of one verb: a
+        // **service** row on a lane (`+`/`-`), read first, and a **lane row** in the `Queues`
+        // section (`h`/`l`), the fallback. Both read the width the row in front of the
+        // operator is showing — a card's own, or the lane's `max` over its members — so the
+        // absolute target is computed off the number on screen either way. Neither resolving
+        // is a no-op.
+        let lane = match model.selected_card().filter(|c| !c.queue.is_empty()) {
+            Some(card) => Some((card.queue.clone(), card.queue_parallelism)),
+            None => model
+                .selected_queue()
+                .map(|(lane, parallelism)| (lane.to_string(), parallelism)),
+        };
+        let Some((queue, parallelism)) = lane else {
             return Vec::new();
         };
-        let base = card.queue_parallelism.max(1);
+        let base = parallelism.max(1);
         let parallelism = match control {
             Control::QueueWiden => base.saturating_add(1),
             _ => base.saturating_sub(1),
         };
-        return vec![(
-            Command::QueueParallelism {
-                queue: card.queue.clone(),
-                parallelism,
-            },
-            None,
-        )];
+        return vec![(Command::QueueParallelism { queue, parallelism }, None)];
     }
     // Fan out to each targeted card, dropping the ineligible ones (the "skip the rest"
     // rule); the returned commands own their names, so the vec holds no borrow of `model`.
@@ -2760,6 +2769,159 @@ mod tests {
         }
     }
 
+    /// Put the cursor on the `Queues` row for `lane` — the section is the board's tail, so
+    /// `G` lands in it and `k` walks up to the lane wanted.
+    fn select_lane(model: &mut DashboardModel, lane: &str) {
+        model.apply_intent(UiIntent::SelectLast);
+        while model.selected_queue().is_some_and(|(l, _)| l != lane) {
+            model.apply_intent(UiIntent::SelectUp);
+        }
+        assert_eq!(
+            model.selected_queue().map(|(l, _)| l),
+            Some(lane),
+            "the fixture holds a `{lane}` lane row"
+        );
+    }
+
+    #[test]
+    fn the_lane_verbs_resolve_the_lane_row_under_the_cursor_when_no_card_names_one() {
+        // The `Queues` row's half of the two lane verbs: with the cursor on a lane row —
+        // where `selected_card()` is `None`, so the card path cannot resolve — `h`/`l` (the
+        // same two controls `+`/`-` emit) compute their **absolute** target from the width the
+        // lane row itself shows, exactly as the card path computes its own from the card's.
+        let mut model = lane_board(2);
+        select_lane(&mut model, "ops::媒体-gpu");
+        assert!(
+            model.selected_card().is_none(),
+            "a lane row is not a card, so only the fallback can resolve it"
+        );
+        for (control, want) in [(Control::QueueWiden, 3), (Control::QueueNarrow, 1)] {
+            assert_eq!(
+                top_command(&control, &model),
+                vec![(
+                    Command::QueueParallelism {
+                        queue: "ops::媒体-gpu".into(),
+                        parallelism: want,
+                    },
+                    None
+                )],
+                "{control:?} on the lane row"
+            );
+        }
+
+        // No client-side bound here either: a lane showing 1 still writes a `-` of 0 and a
+        // lane showing nothing (`0`, the daemon sent none) is read as the default lane of one.
+        // The daemon clamps into `1..=32` and broadcasts the effective value.
+        for (showing, widen, narrow) in [(1u32, 2u32, 0u32), (0, 2, 0)] {
+            let mut model = lane_board(showing);
+            select_lane(&mut model, "ops::媒体-gpu");
+            for (control, want) in [(Control::QueueWiden, widen), (Control::QueueNarrow, narrow)] {
+                assert_eq!(
+                    top_command(&control, &model),
+                    vec![(
+                        Command::QueueParallelism {
+                            queue: "ops::媒体-gpu".into(),
+                            parallelism: want,
+                        },
+                        None
+                    )],
+                    "showing {showing}, {control:?} on the lane row"
+                );
+            }
+        }
+
+        // The card path is untouched: on a **service** row the same two controls resolve the
+        // selected card's lane, and the fallback is not consulted.
+        let mut model = lane_board(2);
+        select_row(&mut model, "媒体::thumbs");
+        assert!(model.selected_queue().is_none(), "not on a lane row");
+        assert_eq!(
+            top_command(&Control::QueueWiden, &model),
+            vec![(
+                Command::QueueParallelism {
+                    queue: "ops::媒体-gpu".into(),
+                    parallelism: 3,
+                },
+                None
+            )]
+        );
+    }
+
+    #[test]
+    fn no_operator_verb_reaches_the_wire_from_a_lane_row() {
+        // A lane row names no card and no set of services, so every
+        // operator verb is a gated no-op — nothing on the wire, no optimistic edge, no flash,
+        // and (the sharp one) no fan-out confirm modal, which would otherwise be the one way a
+        // key on a non-card row could still act.
+        let mut model = lane_board(2);
+        select_lane(&mut model, "ops::媒体-gpu");
+        for control in [
+            Control::StartSelected,
+            Control::StopSelected,
+            Control::FireSelected,
+            Control::RestartSelected,
+        ] {
+            assert_eq!(
+                top_command(&control, &model),
+                vec![],
+                "{control:?} resolves to nothing on a lane row"
+            );
+            assert_eq!(
+                fanout_confirm(&control, &model),
+                None,
+                "{control:?} opens no confirm modal on a lane row"
+            );
+            let now = Instant::now();
+            let (_, recorded) = dispatch_at(control.clone(), &mut model, now);
+            assert!(recorded.is_empty(), "{control:?} wrote nothing");
+            assert!(model.pending_confirm().is_none(), "{control:?}: no modal");
+            assert_eq!(model.flash_message(now), None, "{control:?}: no flash");
+        }
+    }
+
+    #[test]
+    fn a_lane_row_press_moves_the_lane_row_and_every_member_on_the_broadcast() {
+        // End-to-end through the dispatch seam, as the operator sees it: press on the lane
+        // row, the daemon answers with its effective value, and the one fold moves the row the
+        // cursor is on **and** every service on the lane — the row is derived from those
+        // cards, so the two can never disagree. The next press then starts from the new value.
+        let mut model = lane_board(2);
+        select_lane(&mut model, "ops::媒体-gpu");
+        let now = Instant::now();
+        let (_, recorded) = dispatch_at(Control::QueueWiden, &mut model, now);
+        assert_eq!(
+            recorded,
+            vec![Command::QueueParallelism {
+                queue: "ops::媒体-gpu".into(),
+                parallelism: 3,
+            }]
+        );
+        // Nothing moved yet — the number on screen is the daemon's, always.
+        assert_eq!(model.selected_queue(), Some(("ops::媒体-gpu", 2)));
+        model.apply(
+            ServiceEvent::QueueParallelism {
+                queue: "ops::媒体-gpu".into(),
+                parallelism: 3,
+            },
+            now,
+        );
+        assert_eq!(model.selected_queue(), Some(("ops::媒体-gpu", 3)));
+        for card in model.cards.iter().filter(|c| !c.queue.is_empty()) {
+            assert_eq!(card.queue_parallelism, 3, "{} moved too", card.name);
+        }
+        // …and the next press computes from it.
+        assert_eq!(
+            top_command(&Control::QueueWiden, &model),
+            vec![(
+                Command::QueueParallelism {
+                    queue: "ops::媒体-gpu".into(),
+                    parallelism: 4,
+                },
+                None
+            )]
+        );
+    }
+
     #[test]
     fn a_selection_that_names_no_lane_sends_nothing() {
         // The footer dims both cells for a lane-less selection, and the
@@ -4016,6 +4178,8 @@ mod tests {
                 afkd_tui::model::VisibleRow::Group { name, .. } => format!("[{name}]"),
                 afkd_tui::model::VisibleRow::Service { card, .. } => card.name.clone(),
                 afkd_tui::model::VisibleRow::Peek { .. } => "<peek>".to_string(),
+                afkd_tui::model::VisibleRow::QueuesHeader => "<queues>".to_string(),
+                afkd_tui::model::VisibleRow::Queue { lane, .. } => format!("<lane {lane}>"),
             })
             .collect()
     }

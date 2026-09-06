@@ -607,7 +607,11 @@ const SERVICE_COL_MIN: u16 = 8;
 /// whatever that row carries (nothing extra when unmarked); a `Group`
 /// header and an **empty** `Peek` likewise carry `row.service` raw; a **real** `Peek` empties
 /// its Service cell (its rail overpaints past the column, [`render_peek_rails`]) so its long
-/// trace text must **not** inflate the column — it counts as zero. The span splits that arm
+/// trace text must **not** inflate the column — it counts as zero. The `Queues` header and a
+/// lane row measure `row.service` like a named row: unlike a real peek they keep a genuine
+/// cell there (only their *band* escapes the grid), and measuring zero would leave the column
+/// too narrow for the band to start where [`render_queue_bands`] paints it.
+/// The span splits that arm
 /// draws ([`service_prefix_spans`], [`dim_separator_spans`]) are **colour-only**: every one of
 /// them is a byte partition that concatenates back to `row.service`, so measuring the string
 /// still measures exactly the spans that render. **Pure**.
@@ -617,9 +621,11 @@ const SERVICE_COL_MIN: u16 = 8;
 pub(crate) fn service_cell_content_width(row: &Row) -> u16 {
     let width = |s: &str| s.width() as u16;
     match row.kind {
-        RowKind::Service { .. } | RowKind::Group { .. } | RowKind::Peek { status: None } => {
-            width(&row.service)
-        }
+        RowKind::Service { .. }
+        | RowKind::Group { .. }
+        | RowKind::Peek { status: None }
+        | RowKind::QueuesHeader
+        | RowKind::Queue { .. } => width(&row.service),
         RowKind::Peek { status: Some(_) } => 0,
     }
 }
@@ -885,8 +891,9 @@ impl Shell {
 
     /// Poll for a key for up to `timeout`, translating it to a [`Control`]. The surface
     /// flags all come from the model (`is_confirming`/`is_help_open`/`is_filter_typing`/
-    /// `is_log_view`/`is_info_view`/`is_tree_view`) — the single source of truth for which
-    /// surface owns the keys; the shell holds no parallel flag. The **confirm
+    /// `is_log_view`/`is_info_view`/`is_tree_view`, and `on_queue_row` from
+    /// `selected_queue().is_some()`) — the single source of truth for which surface owns the
+    /// keys; the shell holds no parallel flag. The **confirm
     /// modal** (`is_confirm`) takes precedence over every other surface, then the capturing
     /// help overlay (`is_help`). `/` begins filter typing; while typing, characters feed the
     /// filter and Enter confirms / Esc cancels. With no key (or a not-yet-wired one) it
@@ -903,6 +910,7 @@ impl Shell {
         is_log: bool,
         is_info: bool,
         is_tree: bool,
+        on_queue_row: bool,
     ) -> io::Result<Control> {
         if !event::poll(timeout)? {
             return Ok(Control::Continue);
@@ -915,6 +923,7 @@ impl Shell {
             is_log,
             is_info,
             is_tree,
+            on_queue_row,
             event::read()?,
         ))
     }
@@ -1294,6 +1303,17 @@ fn render_list(
     // render, when ratatui has clamped the selected row visible, so the geometry is authoritative.
     render_peek_rails(frame, view, chunks[1], table_state.offset(), color);
 
+    // Overpaint each queue-lane row's band past the `Service` column boundary, from the
+    // `State` column's own x — the same escape the peek rail takes, and off the same offset.
+    render_queue_bands(
+        frame,
+        view,
+        chunks[1],
+        service_w,
+        table_state.offset(),
+        color,
+    );
+
     // Each wrapped row is styled independently via `hint_line`: the trailing
     // ` · /needle (esc)` affordance is a glued `Bare` (not whitened, and nothing in the footer
     // is hued), the keys whiten structurally, and wrap keeps the affordance on the last row.
@@ -1351,6 +1371,61 @@ fn render_peek_rails(
         };
         frame.render_widget(
             Paragraph::new(peek_row_spans(row.service.as_str(), status, color)),
+            rect,
+        );
+    }
+}
+
+/// Overpaint each **queue-lane** row's band ([`RowKind::Queue`]) into the strip to the right
+/// of the `Service` column, so it reads as one run of prose instead of clipping to the 19-cell
+/// `State` column a ratatui `Table` would confine it to. The lane's *identity* cell stays in
+/// the grid (ratatui draws it, and the selection bar with it); only the band escapes — the
+/// same trick [`render_peek_rails`] plays, one column further right.
+///
+/// The rect starts at the `State` column's own origin — `table.x + service_w +
+/// COLUMN_SPACING`, the two values [`render_list`] hands ratatui, passed in rather than
+/// recomputed so the band can never start somewhere the table did not — and runs to the list's
+/// right edge, with the band elided to fit. The width **saturates** and a zero width is
+/// skipped: the `Service` column is capped against the fixed columns' reserve so it should not
+/// reach the table width, but a bare subtraction would panic in debug the moment it did.
+///
+/// The band carries `row_style(selected, color)`, the neutral selection style its row takes
+/// ([`render_row`]), so the selection bar runs under it exactly as ratatui's own row style
+/// runs under the cells beside it. `offset` is the table's scroll offset read **after** its
+/// render, and the window arithmetic is the peek rail's verbatim.
+fn render_queue_bands(
+    frame: &mut ratatui::Frame,
+    view: &ListView,
+    table: Rect,
+    service_w: u16,
+    offset: usize,
+    color: bool,
+) {
+    for (d, row) in view.rows.iter().enumerate() {
+        let RowKind::Queue { band, .. } = &row.kind else {
+            continue;
+        };
+        if d < offset {
+            continue;
+        }
+        let below_header = 1 + (d - offset) as u16;
+        if below_header >= table.height {
+            continue;
+        }
+        let x = service_w.saturating_add(COLUMN_SPACING);
+        let width = table.width.saturating_sub(x);
+        if width == 0 {
+            continue;
+        }
+        let rect = Rect {
+            x: table.x + x,
+            y: table.y + below_header,
+            width,
+            height: 1,
+        };
+        let text = treeview::truncate_width(band, width as usize);
+        frame.render_widget(
+            Paragraph::new(Line::from(text)).style(row_style(Some(d) == view.selected, color)),
             rect,
         );
     }
@@ -2633,10 +2708,12 @@ fn row_cell<'a>(row: &'a Row, col: Column, selected: bool, color: bool) -> Cell<
             RowKind::Group { crashed: true, .. } => {
                 badge_cell(Badge::Crashed, None, selected, color)
             }
-            // A group with no crash, and every peek row, carry no state badge.
-            RowKind::Group { crashed: false, .. } | RowKind::Peek { .. } => {
-                aligned_cell(Line::from(""), col)
-            }
+            // A group with no crash, every peek row, and the whole `Queues` section carry no
+            // state badge — a lane's state is its band, which is overpainted past this column.
+            RowKind::Group { crashed: false, .. }
+            | RowKind::Peek { .. }
+            | RowKind::QueuesHeader
+            | RowKind::Queue { .. } => aligned_cell(Line::from(""), col),
         },
         // A service cell carries its composed `service` string — tree-connector, status icon,
         // the ADR-0028 reconcile marker (🪦 orphan / 🕸️ stale, and nothing at all on an unmarked
@@ -2692,6 +2769,26 @@ fn row_cell<'a>(row: &'a Row, col: Column, selected: bool, color: bool) -> Cell<
                 col,
             ),
             RowKind::Peek { status: Some(_) } => aligned_cell(Line::from(""), col),
+            // The `Queues` section header: a plain bold word under the same
+            // `group_name_style` a group header's name takes — it is a section title over the
+            // lanes beneath it, exactly as a group header is over its members. It spells no
+            // name, so there is nothing inside it to split.
+            RowKind::QueuesHeader => {
+                aligned_cell(Line::from(row.service.as_str()), col).style(group_name_style())
+            }
+            // A lane row's identity cell — glyph, two pad spaces, the lane name — with the
+            // name's own `::` separators receding inside it exactly as a service's and a
+            // group's do. Its band is **not** here: it escapes the column
+            // ([`render_queue_bands`]).
+            RowKind::Queue { .. } => aligned_cell(
+                Line::from(dim_separator_spans(
+                    row.service.as_str(),
+                    row.name_range.clone(),
+                    selected,
+                    color,
+                )),
+                col,
+            ),
         },
         // The `Trigger` cell is the app's described cadence, built with no knowledge of this
         // column's width — and a config-sourced duration (`every 100ms..500ms`) can outgrow any
@@ -2735,9 +2832,9 @@ fn row_cell<'a>(row: &'a Row, col: Column, selected: bool, color: bool) -> Cell<
 /// other cell inherits the row tint. The `Row` stays fully populated at every width: `cols`
 /// alone decides which cells are emitted.
 fn render_row<'a>(row: &'a Row, cols: &[Column], selected: bool, color: bool) -> TableRow<'a> {
-    // A peek row is never the cursor's row (the cursor skips it) — one binding so the line style
-    // and the cells cannot disagree about it.
-    let selected = selected && !matches!(row.kind, RowKind::Peek { .. });
+    // A peek row and the `Queues` section header are never the cursor's row (the cursor skips
+    // both) — one binding so the line style and the cells cannot disagree about it.
+    let selected = selected && !matches!(row.kind, RowKind::Peek { .. } | RowKind::QueuesHeader);
     // A service row takes its badge-tinted whole-line style; a group header has no badge, so
     // it takes the neutral selection style (no state tint), ADR-0066.
     let line_style = match row.kind {
@@ -2750,6 +2847,11 @@ fn render_row<'a>(row: &'a Row, cols: &[Column], selected: bool, color: bool) ->
         // italic. A real peek's cells are overpainted (Service emptied), so this base is invisible for it;
         // the `None` placeholder carries its dim+italic in the Service cell span.
         RowKind::Peek { .. } => row_style(selected, color),
+        // A lane row and the section header carry no badge, so like a group header they take
+        // the neutral selection style — which is what makes a selected lane row's bar read
+        // exactly as a selected service row's, band included ([`render_queue_bands`] paints
+        // the same style past the column boundary).
+        RowKind::Queue { .. } | RowKind::QueuesHeader => row_style(selected, color),
     };
     TableRow::new(cols.iter().map(|c| row_cell(row, *c, selected, color))).style(line_style)
 }
@@ -3090,11 +3192,20 @@ fn translate_event(
     is_log: bool,
     is_info: bool,
     is_tree: bool,
+    on_queue_row: bool,
     event: Event,
 ) -> Control {
     match event {
         Event::Key(key) => translate_key(
-            keymap, is_confirm, is_help, is_typing, is_log, is_info, is_tree, key,
+            keymap,
+            is_confirm,
+            is_help,
+            is_typing,
+            is_log,
+            is_info,
+            is_tree,
+            on_queue_row,
+            key,
         ),
         Event::Resize(_, _) => Control::Redraw,
         _ => Control::Continue,
@@ -3119,6 +3230,7 @@ fn translate_key(
     is_log: bool,
     is_info: bool,
     is_tree: bool,
+    on_queue_row: bool,
     key: KeyEvent,
 ) -> Control {
     if is_confirm {
@@ -3143,7 +3255,7 @@ fn translate_key(
         // printable key is literal input, so it takes no keymap.
         translate_filter_key(key)
     } else {
-        translate_list_key(keymap, key)
+        translate_list_key(keymap, on_queue_row, key)
     }
 }
 
@@ -3226,6 +3338,19 @@ fn overview_control(action: &str) -> Control {
         // card and gating a selection that names none.
         "queue_widen" => Control::QueueWiden,
         "queue_narrow" => Control::QueueNarrow,
+        _ => Control::Continue,
+    }
+}
+
+/// The [`Control`] a resolved `queues` action emits: the two lane verbs a `Queues` row
+/// spends. They resolve to the **same** [`Control::QueueNarrow`]/[`Control::QueueWiden`] the
+/// overview's `+`/`-` emit, so the drain gate ([`quitting_refuses`]), the app's dispatch arm
+/// and the flash path are one implementation, not two — only the scope the chord is looked up
+/// in differs, and with it which target the app resolves.
+fn queues_control(action: &str) -> Control {
+    match action {
+        "narrow" => Control::QueueNarrow,
+        "widen" => Control::QueueWiden,
         _ => Control::Continue,
     }
 }
@@ -3358,15 +3483,27 @@ fn translate_split_key(keymap: &Keymap, tree_focused: bool, key: KeyEvent) -> Co
 }
 
 /// List-mode keys (not typing): the `global` keys (quit/reload/help) live in every base
-/// view, then the `overview` scope (start/stop/fire/restart, movement, first/last, group
+/// view, then — while the cursor sits on a **queue-lane** row (`on_queue_row`) — the `queues`
+/// scope, then the `overview` scope (start/stop/fire/restart, movement, first/last, group
 /// fold, filter, info/output drill). Emits neutral controls (`s`/`x`/`r`/`t`, resolved
 /// app-side) and pure [`UiIntent`]s the caller applies to the model.
-fn translate_list_key(keymap: &Keymap, key: KeyEvent) -> Control {
+///
+/// The two-step lookup is the shape [`translate_split_key`] already uses for the output
+/// frame against its panes: `queues` **shadows** `overview` on a lane row and falls through to
+/// it on a miss, so `h`/`l` move the lane there while every other overview key — movement,
+/// the filter, the view toggle — keeps working. An unbound `queues.narrow` therefore falls
+/// through to `overview.group_collapse`, which a lane row has no group to fold.
+fn translate_list_key(keymap: &Keymap, on_queue_row: bool, key: KeyEvent) -> Control {
     let Some(chord) = chord_of(key) else {
         return Control::Continue;
     };
     if let Some(action) = keymap.action_for(Scope::Global, chord) {
         return global_control(action);
+    }
+    if on_queue_row {
+        if let Some(action) = keymap.action_for(Scope::Queues, chord) {
+            return queues_control(action);
+        }
     }
     match keymap.action_for(Scope::Overview, chord) {
         Some(action) => overview_control(action),
@@ -3417,9 +3554,21 @@ mod tests {
         list_with(&Keymap::default(), key)
     }
 
-    /// Translate in list mode against an arbitrary `keymap` (the rebind tests' seam).
+    /// Translate in list mode against an arbitrary `keymap` (the rebind tests' seam), with
+    /// the cursor on a **service/group** row (not a `Queues` lane row).
     fn list_with(keymap: &Keymap, key: KeyEvent) -> Control {
-        translate_key(keymap, false, false, false, false, false, false, key)
+        translate_key(keymap, false, false, false, false, false, false, false, key)
+    }
+
+    /// Translate in list mode with the cursor on a **queue-lane** row — the flag the app
+    /// sources from `model.selected_queue().is_some()`. Against the stock default keymap.
+    fn list_on_lane(key: KeyEvent) -> Control {
+        list_on_lane_with(&Keymap::default(), key)
+    }
+
+    /// [`list_on_lane`] against an arbitrary `keymap`.
+    fn list_on_lane_with(keymap: &Keymap, key: KeyEvent) -> Control {
+        translate_key(keymap, false, false, false, false, false, false, true, key)
     }
 
     /// Translate while the model reports it is mid-filter-typing.
@@ -3429,6 +3578,7 @@ mod tests {
             false,
             false,
             true,
+            false,
             false,
             false,
             false,
@@ -3443,7 +3593,7 @@ mod tests {
 
     /// Translate while the log view is open against an arbitrary `keymap`.
     fn logview_with(keymap: &Keymap, key: KeyEvent) -> Control {
-        translate_key(keymap, false, false, false, true, false, false, key)
+        translate_key(keymap, false, false, false, true, false, false, false, key)
     }
 
     /// Translate while the info view is open (ADR-0030).
@@ -3456,6 +3606,7 @@ mod tests {
             false,
             true,
             false,
+            false,
             key,
         )
     }
@@ -3467,7 +3618,7 @@ mod tests {
 
     /// Translate while the run-tree view is open against an arbitrary `keymap`.
     fn treeview_with(keymap: &Keymap, key: KeyEvent) -> Control {
-        translate_key(keymap, false, false, false, false, false, true, key)
+        translate_key(keymap, false, false, false, false, false, true, false, key)
     }
 
     /// Translate while the `?` help overlay is open: the capturing surface. Against the
@@ -3478,7 +3629,7 @@ mod tests {
 
     /// Translate while the `?` help overlay is open against an arbitrary `keymap`.
     fn help_with(keymap: &Keymap, key: KeyEvent) -> Control {
-        translate_key(keymap, false, true, false, false, false, false, key)
+        translate_key(keymap, false, true, false, false, false, false, false, key)
     }
 
     /// Translate while the confirm modal is up (ADR-0026): the capturing surface,
@@ -3487,6 +3638,7 @@ mod tests {
         translate_key(
             &Keymap::default(),
             true,
+            false,
             false,
             false,
             false,
@@ -3525,6 +3677,7 @@ mod tests {
             is_log,
             is_info,
             is_tree,
+            false,
             event,
         )
     }
@@ -3578,6 +3731,7 @@ mod tests {
                         is_log,
                         is_info,
                         is_tree,
+                        false,
                         k,
                     ),
                     "{k:?} in the {surface} must translate as it always did"
@@ -3698,11 +3852,14 @@ mod tests {
     #[test]
     fn confirm_modal_outranks_every_other_surface() {
         // The confirm flag is checked FIRST in `translate_key`, so even with the help/log/
-        // info/tree/typing flags also set, a `y` routes to the modal's confirm — the modal
-        // is the top-precedence capturing overlay (Decision 2).
+        // info/tree/typing flags also set — and the cursor parked on a queue-lane row — a `y`
+        // routes to the modal's confirm; the modal is the top-precedence capturing overlay
+        // (Decision 2). The lane flag is a *list-mode* refinement, so it must not outrank an
+        // overlay any more than the overview scope it shadows does.
         assert_eq!(
             translate_key(
                 &Keymap::default(),
+                true,
                 true,
                 true,
                 true,
@@ -4341,7 +4498,8 @@ mod tests {
         // `a` accept and the old `y` inert; the modal stays a hard gate — a `global` key
         // (`q`/quit) never leaks through the capturing overlay.
         let km = keymap_of("keys { confirm { accept a } }");
-        let confirm_with = |k| translate_key(&km, true, false, false, false, false, false, k);
+        let confirm_with =
+            |k| translate_key(&km, true, false, false, false, false, false, false, k);
         assert_eq!(confirm_with(key('a')), Control::ConfirmAccepted);
         assert_eq!(confirm_with(key('y')), Control::Continue);
         // `n`/`Esc` still cancel (the `cancel` action is untouched).
@@ -14873,10 +15031,12 @@ mod tests {
         use crate::model::CardModel;
         use ratatui::backend::TestBackend;
 
-        // The list help legend is the tallest overlay (18 keys + a blank separator + 2 sigil
-        // rows = 21 content rows, +4 chrome with the gutter padding), so give it a terminal
-        // tall enough to center within — the point of the test is centering, not the fit.
-        let (w, h) = (100u16, 30u16);
+        // The list help legend is the tallest overlay (20 keys in flat view + a blank
+        // separator + 4 sigil rows = 25 content rows, +4 chrome with the gutter padding), so
+        // give it a terminal tall enough to center within — the point of the test is
+        // centering, not the fit, and a terminal that only just holds it would leave the
+        // border on the frame edge and fail (b) for a reason the test is not about.
+        let (w, h) = (100u16, 34u16);
         let mut m = crate::model::DashboardModel::seed(
             "afkd.conf",
             Instant::now(),
@@ -16113,5 +16273,182 @@ mod tests {
                 "{icon}: a VS16-free frame's diff is untouched by the pass"
             );
         }
+    }
+    #[test]
+    fn the_lane_verbs_shadow_the_group_fold_only_on_a_lane_row() {
+        // On a lane row `h`/`←` and `l`/`→` resolve through the `queues` scope to the two lane
+        // verbs; on every other row the same chords fall through to `overview`'s group fold,
+        // exactly as before. Both directions are asserted, so the two-step lookup can neither
+        // leak the lane verbs onto a service row nor let the group fold swallow them on a lane
+        // row.
+        for chord in [key('h'), code(KeyCode::Left)] {
+            assert_eq!(list_on_lane(chord), Control::QueueNarrow, "{chord:?}");
+            assert_eq!(
+                list(chord),
+                Control::Intent(UiIntent::GroupCollapse),
+                "{chord:?} off a lane row"
+            );
+        }
+        for chord in [key('l'), code(KeyCode::Right)] {
+            assert_eq!(list_on_lane(chord), Control::QueueWiden, "{chord:?}");
+            assert_eq!(
+                list(chord),
+                Control::Intent(UiIntent::GroupExpand),
+                "{chord:?} off a lane row"
+            );
+        }
+        // Everything else in the overview keeps working on a lane row — the `queues` scope
+        // shadows two chords, it does not capture the surface.
+        for (chord, want) in [
+            (key('j'), Control::Intent(UiIntent::SelectDown)),
+            (key('v'), Control::Intent(UiIntent::ViewToggle)),
+            (key('/'), Control::Intent(UiIntent::FilterBegin)),
+            (key('s'), Control::StartSelected),
+            (key('q'), Control::Quit),
+        ] {
+            assert_eq!(list_on_lane(chord), want, "{chord:?} still routes normally");
+        }
+    }
+
+    #[test]
+    fn an_unbound_lane_verb_falls_through_to_the_group_fold() {
+        // `keys { queues { narrow } }` leaves `narrow` unbound, so `h` on a lane row
+        // falls through to `overview.group_collapse` — which a lane row has no group to fold
+        // (the model's `selected_group_target` returns `None` there). The fall-through is the
+        // whole point of looking `queues` up *first* rather than instead.
+        let km = keymap_of("keys { queues { narrow } }");
+        assert_eq!(
+            list_on_lane_with(&km, key('h')),
+            Control::Intent(UiIntent::GroupCollapse),
+        );
+        // Its twin is untouched.
+        assert_eq!(list_on_lane_with(&km, key('l')), Control::QueueWiden);
+        // And a rebind moves the verb onto the new chord, leaving the old one to `overview`.
+        let km = keymap_of("keys { queues { narrow \",\" ; widen \".\" } }");
+        assert_eq!(list_on_lane_with(&km, key(',')), Control::QueueNarrow);
+        assert_eq!(list_on_lane_with(&km, key('.')), Control::QueueWiden);
+        assert_eq!(
+            list_on_lane_with(&km, key('h')),
+            Control::Intent(UiIntent::GroupCollapse),
+        );
+    }
+
+    #[test]
+    fn a_selected_lane_row_wears_a_service_rows_selection_bar_band_and_all() {
+        // A lane row carries no badge, so its whole line takes the neutral
+        // selection style — which is byte-identical to a **service** row's for every badge,
+        // since `stopped_recede` is false whenever the row is selected. Asserted over the
+        // badge set rather than against a hand-written `Style`, so a future tint that broke
+        // the promise fails here.
+        for badge in [
+            Badge::Idle,
+            Badge::Busy,
+            Badge::Queued,
+            Badge::Checking,
+            Badge::Stopped,
+            Badge::Crashed,
+            Badge::Stopping,
+            Badge::Starting,
+        ] {
+            for color in [true, false] {
+                assert_eq!(
+                    row_line_style(badge, true, color),
+                    row_style(true, color),
+                    "{badge:?} (color={color}): a selected row's bar is the neutral one"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_queues_section_renders_its_band_past_the_service_column() {
+        // The observed render, on a real backend over the adversarial fixture: the header
+        // reads `Queues`, each lane row spells its glyph + name in the `Service` column, and
+        // its band — which a `Table` cell would clip at the 19-cell `State` column — lands
+        // whole to the right of it. The `Service` column is content-fit to the longest lane
+        // name too, which is why the band starts where the `State` column does.
+        use crate::model::testkit::queue_board;
+        use ratatui::backend::TestBackend;
+        let (w, h) = (110u16, 20u16);
+        let m = queue_board();
+        let view = list_view(&m, m.started, stock());
+        let mut state = TableState::default();
+        state.select(view.selected);
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+        terminal
+            .draw(|frame| render_list(frame, &view, &mut state, m.run_state, false))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let lines: Vec<String> = (0..h).map(|y| row_text(buf, y, w)).collect();
+        let painted: Vec<&str> = lines.iter().map(|l| l.trim_end()).collect();
+        let header = painted
+            .iter()
+            .position(|l| l.trim() == "Queues")
+            .unwrap_or_else(|| panic!("a `Queues` header row: {painted:#?}"));
+        // The three lanes, in order, each as one whole line: identity cell then band.
+        for (i, (name, band)) in [
+            ("ops::gpu", "▮▮▯  parallelism 3 · 2 held · 1 waiting"),
+            ("ops::io", "▯    parallelism 1 · 0 held · 0 waiting"),
+            ("wide", "parallelism 12 · 0 held · 0 waiting"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let line = painted[header + 1 + i];
+            assert!(
+                line.contains(&format!("◫  {name}")),
+                "lane {name} spells its identity cell: {line:?}"
+            );
+            assert!(
+                line.ends_with(band),
+                "lane {name} paints its whole band past the column: {line:?}"
+            );
+        }
+        // The band starts at the `State` column's own origin — the same x the column header's
+        // `State` label sits at — so the section reads as a column of prose, not a ragged one.
+        let head = header_line(buf, w);
+        let state_x = head.find("State").expect("the State column header");
+        for (i, band) in ["▮▮▯  parallelism", "▯    parallelism", "parallelism 12"]
+            .into_iter()
+            .enumerate()
+        {
+            let line = painted[header + 1 + i];
+            let at = line.find(band).expect("the band");
+            assert_eq!(
+                line[..at].width(),
+                state_x,
+                "the band starts at the State column: {line:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_service_column_fits_the_longest_lane_name() {
+        // The measurement half: unlike a real peek (whose long trace text must NOT inflate the
+        // column), a lane row keeps a genuine `Service` cell — so it is measured, and a lane
+        // name longer than every service name widens the column rather than being clipped by
+        // it. Measured through the same `service_cell_content_width` the shell folds.
+        use crate::model::testkit::queue_board;
+        let mut m = queue_board();
+        for card in m.cards.iter_mut().filter(|c| c.queue == "ops::io") {
+            card.queue = "ops::a-very-long-lane-name-indeed".to_string();
+        }
+        let v = list_view(&m, m.started, stock());
+        let lane = v
+            .rows
+            .iter()
+            .find(|r| r.name == "ops::a-very-long-lane-name-indeed")
+            .expect("the renamed lane row");
+        assert_eq!(
+            service_cell_content_width(lane),
+            lane.service.width() as u16,
+            "a lane row measures its whole identity cell"
+        );
+        assert!(
+            v.service_content_width >= service_cell_content_width(lane),
+            "the column fits the longest lane name: {} vs {}",
+            v.service_content_width,
+            service_cell_content_width(lane)
+        );
     }
 }

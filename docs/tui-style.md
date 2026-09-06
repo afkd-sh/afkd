@@ -212,6 +212,17 @@ shares the group-icon column. One helper (`layout::top_level_lead`) resolves tha
 lead from the view flag, and the row and its activity peek both read it, so the
 peek's `▏` bar always descends from the icon it hangs off.
 
+A **queue-lane row** (the `Queues` section under the last service row, ADR-0025's
+2026-09-06 amendment) reads as a top-level peer of the services above it: it spends the same
+view-keyed `top_level_lead`, then its `◫` and **two** spaces, so its lane name starts at the
+same column-3 origin a service row's width-2 🔹 icon plus its one space gives it — one
+column of names, whatever kind of row it belongs to. Its `Queues` header is a bare bold word
+at column 0 (the `group_name_style` a group header's name takes), with no chevron and no
+icon: the section does not fold, and nothing hangs off it. The lane's **band** is the one
+thing on the list that does not live in a grid cell — a `Table` cell clips to its column, so
+it is overpainted from the `State` column's x to the list's right edge, the same escape the
+activity peek's rail takes.
+
 On a **narrow** terminal the list sheds whole columns right to left —
 `Next Run`, then `Last Activity`, then `Trigger` (`shell::visible_columns`) — so
 the columns that survive keep their full named width instead of every
@@ -260,7 +271,10 @@ their weight tracks the gate (§5) — a force-abandoned `Crashed` card's four o
 are all there, all dim, so nothing right of them slides when the daemon moves the card — as
 are the two lane cells (`+ widen`/`- narrow`) beside them, which gate on the selection
 naming a `queue` rather than on its badge, and are dim on a group header, which names no
-lane. Only an arm that
+lane. A **queue-lane** row is the third selection arm: it is not a card, so it composes the
+two lane verbs (`h narrow`/`l widen`, the `queues` scope) as its whole actions category and
+— like the group arm — **no inspect category at all**, since `o`/`i`/`Enter` do nothing
+there. Only an arm that
 composes no such category at all (the no-selection arm acts on nothing) leaves the column
 out. The affordance — a confirmed filter's needle, its leading ` · ` shed — is the
 **header row** above the grid; a `Hint::Note` (the poison `✕` line) takes a full-width row
@@ -271,7 +285,9 @@ band** and steps to a shorter, wider shape at each band edge (the selected-servi
 rows at 77–104 columns, 2 at 105–167, 1 from 168 — one ladder for **every** badge, since the
 cells no longer move; a card wedged in `Stopping` is the single exemption, at 80/110/174,
 where the `x` cell's `force-stop` spelling widens its column by 3. The group arm: 73/99/165;
-the no-selection arm, which composes no actions category at all: 43/59/85).
+the no-selection arm, which composes no actions category at all: 43/59/85; the
+**queue-lane** arm, whose actions category is the two lane verbs alone and which composes no
+inspect category: 51/61/97).
 An operator resizing inside a band sees nothing move; a wide terminal *does* collapse the
 legend to a line, and the body gets the rows back.
 

@@ -634,6 +634,27 @@ mod tests {
         })
     }
 
+    /// The production **queue-lane** footer: a service on a lane, so the board grows its
+    /// `Queues` section, with the cursor stepped onto the lane row (`G` — the lane rows are
+    /// the last thing on the board).
+    fn queue_footer() -> Vec<Hint> {
+        let mut m = DashboardModel::seed(
+            "lunchbox.conf",
+            Instant::now(),
+            vec![CardModel::seed(
+                "lunchbox::stäubchen-north",
+                "Every 5m",
+                false,
+            )],
+        );
+        m.cards[0].badge = Badge::Idle;
+        m.cards[0].queue = "ops::gpu".to_string();
+        m.cards[0].queue_parallelism = 3;
+        m.select_initial();
+        m.apply_intent(UiIntent::SelectLast);
+        crate::layout::list_view(&m, m.started, stock()).footer
+    }
+
     /// The service arm's band edges — **one** set for every badge but `Stopping`, which is
     /// the whole point of the fixed four-cell actions category: the cells and their widths no
     /// longer move with the state, so neither do the rungs. Named so the equality is visible
@@ -663,6 +684,7 @@ mod tests {
                 SERVICE_BAND,
             ),
             ("group header".to_string(), group_footer(), [73, 99, 165]),
+            ("queue row".to_string(), queue_footer(), [51, 61, 97]),
             (
                 "no selection".to_string(),
                 no_selection_footer(),

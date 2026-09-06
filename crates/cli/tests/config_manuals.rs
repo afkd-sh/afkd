@@ -483,7 +483,7 @@ const KEY_INVENTORY: &[(&str, &[&str])] = &[
     (
         "keymap.rs: keys-block scopes",
         &[
-            "global", "overview", "output", "tree", "log", "info", "confirm",
+            "global", "overview", "queues", "output", "tree", "log", "info", "confirm",
         ],
     ),
     // `crates/config/src/keymap.rs` `DEFAULT_KEYS` — the legal action names, deduped
@@ -518,6 +518,8 @@ const KEY_INVENTORY: &[(&str, &[&str])] = &[
             "filter_busy",
             "queue_widen",
             "queue_narrow",
+            "narrow",
+            "widen",
             "focus_next",
             "scope",
             "back",

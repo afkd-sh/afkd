@@ -494,18 +494,25 @@ A `keys { … }` block rebinds the `afkd top` dashboard's keyboard. It is always
 its default. Several blocks (in one file or across an include tree) merge in load
 order, last definition wins per action.
 
-The body nests by **scope** — the view a binding is live in. There are five scope
+The body nests by **scope** — the view a binding is live in. There are six scope
 blocks, and `output` has two sub-blocks of its own, `tree` and `log`:
 
 | Scope block          | Live in                                                  |
 |----------------------|----------------------------------------------------------|
 | `global { … }`       | every view                                               |
 | `overview { … }`     | the service list                                         |
+| `queues { … }`       | the service list's `Queues` rows, while the cursor is on one |
 | `output { … }`       | the run view's frame, whichever pane is shown            |
 | `output { tree { … } }` | the run-tree pane, while it is shown                   |
 | `output { log { … } }`  | the log pane, while it is shown                        |
 | `info { … }`         | the service info view                                    |
 | `confirm { … }`      | the confirm modal                                        |
+
+`queues` is its own top-level block, not a sub-block of `overview`: a lane row lives in
+the service list, so both scopes are live at once, but `queues` is consulted first and
+`overview` only on a miss — a `queues` binding **shadows** the `overview` one on the same
+key instead of colliding with it, which is how the stock `h`/`l` mean "narrow/widen the
+lane" on a lane row and "fold/unfold the group" everywhere else.
 
 Inside a scope, a statement is `<action> <chord>…`. The action name must be one the
 scope actually has (the table below is the allowlist — an unknown one is a load
@@ -547,6 +554,8 @@ The legal actions, with their stock bindings:
 | `overview`    | `filter_busy`         | `b`            | show only the services that are busy or crashed |
 | `overview`    | `queue_widen`         | `+`            | widen the selected service's queue lane by one |
 | `overview`    | `queue_narrow`        | `-`            | narrow it by one            |
+| `queues`      | `narrow`              | `h` `left`     | narrow the queue lane at the cursor by one |
+| `queues`      | `widen`               | `l` `right`    | widen it by one             |
 | `output`      | `focus_next`          | `tab`          | switch the run view between the log and the tree |
 | `output`      | `scope`               | `s`            | scope the log to the tree cursor's node and show it |
 | `output`      | `back`                | `o` `esc`      | leave the run view          |
@@ -886,9 +895,14 @@ under `Group`, reading `<lane> (<level>) · parallelism <N>` — `ops::heavy (no
 parallelism 1` for a bare reference, since the level is always shown. The parallelism is
 the **live** one, read off the running daemon.
 
-A lane's parallelism is a runtime lever too: with a service on the lane selected, `+` in
-`afkd top` widens the lane by one and `-` narrows it, bounded by `MAX_QUEUE_PARALLELISM`
-(32) above and 1 below, with a press at either bound flashing the value already held. The
+A lane's parallelism is a runtime lever too, reachable two ways. `afkd top` lists every
+lane the board knows about in a **`Queues`** section under the last service row — one row
+per lane, `◫  ops::gpu  ▮▮▯  parallelism 3 · 2 held · 1 waiting` — where `l` widens the
+lane at the cursor by one and `h` narrows it; a board with no lane draws no section, and
+the section ignores the `/` filter and the busy lens so a lane stays reachable when its
+services are hidden. From a **service** row on the lane, `+` and `-` do the same two
+things. All four are bounded by `MAX_QUEUE_PARALLELISM` (32) above and 1 below, with a
+press at either bound flashing the value already held. The
 change is immediate — widening admits a waiter at once, and narrowing never stops a
 running fire, it only stops admitting — and lives **only in the daemon's memory**: nothing
 is written anywhere, and a restart or **any** config reload puts the declared parallelism
