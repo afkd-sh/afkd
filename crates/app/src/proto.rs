@@ -659,6 +659,29 @@ pub enum Meta {
         /// the same skew-free posture [`Status`](Meta::Status) takes.
         now_ms: u64,
     },
+    /// The daemon host's load, sampled once a second and broadcast to every attached
+    /// client (ADR-0080) — the numbers the `afkd top` list view's load strip renders.
+    /// Never recorded to the daemon log: it is telemetry, not an event.
+    ///
+    /// Sampled **daemon-side** by construction: `afkd top` is always a client (ADR-0060
+    /// [D3]), so a client reading its own `/proc` would report the wrong machine the moment
+    /// anyone attached over TCP. The client folds these five numbers and renders them, and
+    /// samples nothing itself. Additive variant, so an older client decodes it to
+    /// [`Unknown`](Meta::Unknown) and ignores it (§3 skew) — no [`PROTO_VERSION`] bump, and
+    /// the two **scripted** clients (`afkd stop`, `afkd status`) skip it through their
+    /// existing catch-alls rather than growing an arm.
+    HostLoad {
+        /// Whole-host CPU busy share since the previous sample, `0..=100`.
+        cpu_pct: u8,
+        /// `MemTotal − MemAvailable`, bytes.
+        mem_used: u64,
+        /// `MemTotal`, bytes.
+        mem_total: u64,
+        /// Receive rate summed over every interface but `lo`, bytes/second.
+        rx_bps: u64,
+        /// Transmit rate, same basis.
+        tx_bps: u64,
+    },
     /// An out-of-band error message the server sends to a client.
     Error {
         /// The error text.
@@ -1712,6 +1735,42 @@ mod tests {
         assert_eq!(
             PROTO_VERSION, 1,
             "both lane variants are additive — no version bump"
+        );
+    }
+
+    #[test]
+    fn a_host_load_frame_round_trips_and_is_additive() {
+        // The periodic telemetry frame (ADR-0080), over a reading no test machine could
+        // produce — a saturated CPU on a 7 TiB box moving GiB/s — so the five fields are
+        // pinned to their own key by value rather than by a plausible-looking coincidence.
+        let load = Frame::Meta(Meta::HostLoad {
+            cpu_pct: 100,
+            mem_used: 7 * 1024 * 1024 * 1024 * 1024,
+            mem_total: 8 * 1024 * 1024 * 1024 * 1024,
+            rx_bps: 3 * 1024 * 1024 * 1024,
+            tx_bps: 0,
+        });
+        let line = to_line(&load);
+        assert_eq!(
+            line,
+            r#"{"type":"meta","meta":"host_load","cpu_pct":100,"mem_used":7696581394432,"mem_total":8796093022208,"rx_bps":3221225472,"tx_bps":0}"#
+        );
+        assert_eq!(from_line::<Frame>(&line).unwrap(), load);
+
+        // The skew direction that matters: an **older** peer does not know the tag, so it
+        // decodes to `Meta::Unknown` and ignores the frame rather than faulting the
+        // connection (§3, the mechanism `unknown_meta_tag_decodes_to_the_catch_all` pins).
+        // Spelled as the tag such a build would meet.
+        assert_eq!(
+            from_line::<Frame>(
+                r#"{"type":"meta","meta":"host_load_v2","cpu_pct":38,"mem_used":1,"mem_total":2,"rx_bps":3,"tx_bps":4}"#
+            )
+            .unwrap(),
+            Frame::Meta(Meta::Unknown)
+        );
+        assert_eq!(
+            PROTO_VERSION, 1,
+            "the host-load frame is additive — no version bump"
         );
     }
 

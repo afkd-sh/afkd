@@ -480,6 +480,18 @@ struct Inner {
     /// non-daemon path (unit tests, `validate`/`doctor`), which answers the command with the
     /// unknown-lane refusal and stamps no parallelism at all.
     lanes: Option<Arc<dyn QueueLanes>>,
+    /// The most recent host-load frame the sampler broadcast (ADR-0080), **already
+    /// serialized** — the same `Arc<str>` line the fan-out sent, replayed onto the seed queue
+    /// right after the attach `Snapshot` so a newly-attached client is seeded with the latest
+    /// reading instead of staring at a blank strip for a cadence. `None` until the first
+    /// sample lands (and for good on a daemon whose `/proc` never parsed), which is the same
+    /// blank strip a client sees before the first tick.
+    ///
+    /// Stored as the serialized line rather than as a [`Meta`] or a sample: the seed queue is
+    /// a `Sender<Arc<str>>`, so the seed is a straight `try_send` of the very value the
+    /// fan-out already built — one `proto::to_line` per tick, and no chance of the seeded
+    /// bytes drifting from the broadcast ones.
+    host_load: Option<Arc<str>>,
 }
 
 /// Stamp `state`'s `queue_parallelism` from the **live** lane, never from the config: a client
@@ -654,6 +666,7 @@ impl SocketHost {
             daemon_log,
             status: None,
             lanes: None,
+            host_load: None,
         }));
         let stop = Arc::new(AtomicBool::new(false));
         let mut handles = Vec::new();
@@ -793,6 +806,41 @@ impl SocketHost {
         )
         .into();
         lock(&self.shared)
+            .clients
+            .retain(|c| c.tx.try_send(line.clone()).is_ok());
+    }
+
+    /// Broadcast one host-load reading to every attached client as a
+    /// [`Frame::Meta(Meta::HostLoad)`] (ADR-0080), and **retain** it as the seed a client
+    /// attaching before the next tick is given.
+    ///
+    /// Takes the sample, not a frame: [`broadcast_reload`](Self::broadcast_reload) takes
+    /// domain values and builds the `Meta` itself, and doing the same here keeps `proto` out
+    /// of the daemon caller's signature and puts the one `hostload::HostLoad → Meta` mapping
+    /// in the host, where the frame is built.
+    ///
+    /// The store and the fan-out share **one** lock acquisition, so a client attaching
+    /// between them cannot be seeded with a reading it is also about to receive live — and if
+    /// it were, a duplicate load frame is idempotent by construction (last write wins).
+    /// Best-effort like every other broadcast: a full or gone client is pruned on a failed
+    /// `try_send`, losing a frame costs nothing (another lands next second), and a broadcast
+    /// with zero clients attached is a no-op — the sampler ticks regardless of who is
+    /// watching, so the delta after a quiet stretch is still "now".
+    pub(crate) fn broadcast_host_load(&self, load: afkd_system::hostload::HostLoad) {
+        let line: Arc<str> = format!(
+            "{}\n",
+            proto::to_line(&Frame::Meta(Meta::HostLoad {
+                cpu_pct: load.cpu_pct,
+                mem_used: load.mem_used,
+                mem_total: load.mem_total,
+                rx_bps: load.rx_bps,
+                tx_bps: load.tx_bps,
+            }))
+        )
+        .into();
+        let mut inner = lock(&self.shared);
+        inner.host_load = Some(Arc::clone(&line));
+        inner
             .clients
             .retain(|c| c.tx.try_send(line.clone()).is_ok());
     }
@@ -2218,6 +2266,16 @@ fn handle_connection(
         .into();
         if seed_tx.try_send(snapshot).is_err() {
             return; // the writer already went away — do not register
+        }
+        // Seed the latest host-load reading (ADR-0080) so the strip is populated at attach
+        // rather than blank for a cadence. Strictly **after** the snapshot, which is what the
+        // client's `classify_snapshot` requires — it treats any frame other than
+        // `Meta::Snapshot` immediately after `Welcome` as a protocol breach. A failed
+        // `try_send` here is deliberately non-fatal, unlike the snapshot's: abandoning a
+        // connection over a telemetry frame would be absurd when the next second's broadcast
+        // covers it.
+        if let Some(load) = &inner.host_load {
+            let _ = seed_tx.try_send(Arc::clone(load));
         }
         // The disk the backfill burst below reads, cloned out under this same lock.
         runs_base = inner.runs_base.clone();
@@ -7029,6 +7087,77 @@ mod tests {
     }
 
     #[test]
+    fn a_late_attach_is_seeded_with_the_latest_sample_after_its_snapshot() {
+        // ADR-0080's two fan-out halves on a real host. A client already attached hears each
+        // reading live; a client attaching between ticks is seeded with the latest one, so
+        // its strip is populated at attach rather than blank for a cadence.
+        //
+        // The **ordering** is the load-bearing part: the seed goes strictly after the
+        // `Snapshot`, because a client's `classify_snapshot` treats anything other than a
+        // snapshot immediately after the `Welcome` as a protocol breach (the mechanism is
+        // `top::tests::classify_snapshot_accepts_snapshot_and_rejects_others`). So the late
+        // attacher's frames are read here in order and asserted one by one.
+        let (host, path, _rx, _dir) = started(&["web"]);
+        let mut watching = TestClient::connect(&path);
+        watching.attach();
+
+        let sample = afkd_system::hostload::HostLoad {
+            cpu_pct: 38,
+            mem_used: 10_415_140_044,
+            mem_total: 16 * 1024 * 1024 * 1024,
+            rx_bps: 1_258_291,
+            tx_bps: 90_112,
+        };
+        host.broadcast_host_load(sample);
+        let want = Frame::Meta(Meta::HostLoad {
+            cpu_pct: 38,
+            mem_used: 10_415_140_044,
+            mem_total: 16 * 1024 * 1024 * 1024,
+            rx_bps: 1_258_291,
+            tx_bps: 90_112,
+        });
+        assert_eq!(
+            watching.read::<Frame>(),
+            want,
+            "an attached client hears the reading live"
+        );
+
+        // The late attacher: Welcome, then the Snapshot, then the retained reading.
+        let mut late = TestClient::connect(&path);
+        late.hello(PROTO_VERSION);
+        let _welcome: Handshake = late.read();
+        assert!(
+            matches!(late.read::<Frame>(), Frame::Meta(Meta::Snapshot { .. })),
+            "the snapshot is still the very next frame after the welcome"
+        );
+        assert_eq!(
+            late.read::<Frame>(),
+            want,
+            "…and the retained reading follows it, so the strip is not blank at attach"
+        );
+
+        // A second reading replaces the first: the seed is a snapshot, not a backlog.
+        host.broadcast_host_load(afkd_system::hostload::HostLoad {
+            cpu_pct: 100,
+            ..sample
+        });
+        let mut later = TestClient::connect(&path);
+        later.attach();
+        assert_eq!(
+            later.read::<Frame>(),
+            Frame::Meta(Meta::HostLoad {
+                cpu_pct: 100,
+                mem_used: 10_415_140_044,
+                mem_total: 16 * 1024 * 1024 * 1024,
+                rx_bps: 1_258_291,
+                tx_bps: 90_112,
+            }),
+            "the newest reading is the one seeded"
+        );
+        drop(host);
+    }
+
+    #[test]
     fn a_lane_change_reaches_every_attached_client() {
         // The answer is a **broadcast**, not a reply to the asker — a second dashboard's
         // cards, and therefore its next `+`, start from the truth rather than from a value
@@ -7773,6 +7902,7 @@ mod tests {
             daemon_log: None,
             status: None,
             lanes: None,
+            host_load: None,
         }));
 
         // A log frame to the full client is dropped; the client stays registered, and
@@ -7829,6 +7959,7 @@ mod tests {
             daemon_log: None,
             status: None,
             lanes: None,
+            host_load: None,
         }));
 
         let reporter = BroadcastReporter {
@@ -7983,6 +8114,7 @@ mod tests {
             daemon_log: None,
             status: None,
             lanes: None,
+            host_load: None,
         }));
 
         // A trace frame to the full client is dropped; the client stays registered.

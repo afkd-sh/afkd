@@ -12,11 +12,13 @@
 //! [`shell`]: crate::shell
 
 use std::ops::Range;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::keys::{act, Keys};
 use crate::legend::{Hint, HELP_LABEL};
-use crate::model::{Badge, CardModel, DashboardModel, Filter, RunState, VisibleRow, PEEK_EMPTY};
+use crate::model::{
+    Badge, CardModel, DashboardModel, Filter, HostLoad, RunState, VisibleRow, PEEK_EMPTY,
+};
 use crate::tracetree::NodeStatus;
 use crate::treeview::{Connector, Guide};
 
@@ -494,6 +496,149 @@ fn header_right(h: &HeaderView, level: usize) -> String {
     segs.join(" · ")
 }
 
+/// One drawn run of the host-load strip: `lit` cells paint at **normal** weight, everything
+/// else `DIM`. The shell maps that one bool onto a modifier and decides nothing else — in
+/// particular it sets no colour, which is why the strip reads identically under `NO_COLOR`
+/// (`docs/tui-style.md` §5: the grayscale ladder, never a threshold hue).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoadSpan {
+    /// The drawn text — the very string the width was measured over.
+    pub text: String,
+    /// Whether this run paints at normal weight (the bar's filled cells) rather than dim.
+    pub lit: bool,
+}
+
+/// The resolved host-load strip the shell paints span-for-span (ADR-0080): the row directly
+/// under the title bar in the list view, `cpu ███░░░░░  38% · mem █████░░░ 9.7G/16G · net
+/// ↓1.2M/s ↑88k/s`, already shed to fit the pane by [`plan_load_strip`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoadStrip {
+    /// The drawn runs, in paint order — concatenating their text yields the whole line.
+    pub spans: Vec<LoadSpan>,
+}
+
+/// How old a host-load reading may be at the render instant before the strip blanks: three
+/// heartbeats (`shell::HEARTBEAT_CADENCE` is 1 s, and the daemon samples on that same
+/// cadence), so two lost frames still render but a daemon that stopped sending does not
+/// leave a frozen number looking live.
+pub(crate) const STRIP_MAX_AGE: Duration = Duration::from_secs(3);
+
+/// The bar's width in cells, in the `█`/`░` pair `shell::render_scrollbar` already draws —
+/// no new glyph family.
+const BAR_CELLS: usize = 8;
+
+/// How many of `cells` a `pct` reading fills, rounded half up — and **never zero for a
+/// non-zero reading**, the scrollbar thumb's min-length rule: a box at 3% is doing
+/// something, and an empty bar would say it is not.
+fn filled(pct: u8, cells: usize) -> usize {
+    let n = (pct as usize * cells + 50) / 100;
+    if pct == 0 {
+        0
+    } else {
+        n.clamp(1, cells)
+    }
+}
+
+/// A `pct` bar as its two runs: the filled prefix (lit) then the remainder (dim). An empty
+/// or a full bar contributes one run, not an empty second one — the spans are the drawn
+/// text, so a zero-width span would be a lie in the measurement.
+fn bar_spans(pct: u8) -> Vec<LoadSpan> {
+    let lit = filled(pct, BAR_CELLS);
+    let mut spans = Vec::new();
+    if lit > 0 {
+        spans.push(LoadSpan {
+            text: "█".repeat(lit),
+            lit: true,
+        });
+    }
+    if lit < BAR_CELLS {
+        spans.push(LoadSpan {
+            text: "░".repeat(BAR_CELLS - lit),
+            lit: false,
+        });
+    }
+    spans
+}
+
+/// A dim run of plain text.
+fn dim_span(text: impl Into<String>) -> LoadSpan {
+    LoadSpan {
+        text: text.into(),
+        lit: false,
+    }
+}
+
+/// The memory segment's fill share, `0..=100` — the ratio the bar carries so the numbers
+/// beside it can read `used/total` rather than a second percentage. A host reporting no
+/// total (an unparseable `/proc/meminfo` never reaches here, but the wire is a peer's) reads
+/// an empty bar rather than dividing by zero.
+fn mem_pct(load: &HostLoad) -> u8 {
+    if load.mem_total == 0 {
+        return 0;
+    }
+    let share = (200 * load.mem_used as u128 / load.mem_total as u128).div_ceil(2);
+    share.min(100) as u8
+}
+
+/// Plan the load strip at `width`: assemble the three segments, then shed whole ones — in
+/// order **net → mem → the cpu bar** — until the measured spans fit, or return `None` when
+/// even the bare `cpu  38%` does not. Pure, and shaped like [`plan_header`]: each rung is
+/// chosen by measuring the very spans the shell draws, which is what makes "never wraps and
+/// never clips" a property rather than a hope.
+pub(crate) fn plan_load_strip(load: &HostLoad, width: usize) -> Option<LoadStrip> {
+    use unicode_width::UnicodeWidthStr;
+
+    for rung in 0..=3 {
+        let mut segments: Vec<Vec<LoadSpan>> = Vec::new();
+        // `cpu` is the last thing standing, and its bar is the last thing shed. The percent
+        // is padded to four cells (` 38%` / `100%`) so the segments right of it do not
+        // jitter as the reading moves.
+        let mut cpu = vec![dim_span("cpu ")];
+        if rung < 3 {
+            cpu.extend(bar_spans(load.cpu_pct));
+            cpu.push(dim_span(" "));
+        }
+        cpu.push(dim_span(format!("{:>3}%", load.cpu_pct)));
+        segments.push(cpu);
+        if rung < 2 {
+            // Memory shows used over total, not a second percentage: the bar already carries
+            // the ratio, and the absolute numbers are what an operator acts on.
+            let mut mem = vec![dim_span("mem ")];
+            mem.extend(bar_spans(mem_pct(load)));
+            mem.push(dim_span(format!(
+                " {}/{}",
+                format_bytes(load.mem_used),
+                format_bytes(load.mem_total)
+            )));
+            segments.push(mem);
+        }
+        if rung < 1 {
+            segments.push(vec![dim_span(format!(
+                "net ↓{}/s ↑{}/s",
+                format_bytes(load.rx_bps),
+                format_bytes(load.tx_bps)
+            ))]);
+        }
+        // The house ` · ` connector between segments (`docs/tui-style.md` §6), never a bare
+        // gap.
+        let mut spans: Vec<LoadSpan> = Vec::new();
+        for segment in segments {
+            if !spans.is_empty() {
+                spans.push(dim_span(" · "));
+            }
+            spans.extend(segment);
+        }
+        let drawn: usize = spans
+            .iter()
+            .map(|s| UnicodeWidthStr::width(s.text.as_str()))
+            .sum();
+        if drawn <= width {
+            return Some(LoadStrip { spans });
+        }
+    }
+    None
+}
+
 /// The whole neutral list view: a pinned header line, the column header labels, the
 /// service [`Row`]s, and a footer hint. The shell pins the header/footer and flexes
 /// the body to fill the terminal height (ADR-0025).
@@ -503,6 +648,12 @@ pub struct ListView {
     /// it into the pinned title row via [`plan_header`], which sheds whole telemetry segments
     /// and right-flushes the pane. Version + skew live inside it (they are header-only).
     pub header: HeaderView,
+    /// The **daemon host's** load strip (ADR-0080), painted on row 1 of the list's title
+    /// band, or `None` when there is nothing honest to draw — no sample yet, a reading older
+    /// than [`STRIP_MAX_AGE`], a board frozen behind the disconnected overlay, or a pane too
+    /// narrow for even the bare `cpu  38%`. All four render the identical blank row: the band
+    /// reserves it either way, so the board never jumps when the first sample lands.
+    pub load: Option<LoadStrip>,
     /// One row per **visible** (filtered) service — plus the group headers they nest under —
     /// in the model's config order, each service appearing exactly once.
     pub rows: Vec<Row>,
@@ -807,8 +958,22 @@ pub fn list_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> ListVi
     let selected = (!rows.is_empty()).then(|| model.selected_index());
     let footer = footer(model, &rows, selected, now, keys);
 
+    // The host-load strip (ADR-0080), resolved here because this is where `now` and the
+    // stamped pane width both are. It is blanked — never frozen — once its reading is older
+    // than three heartbeats at the render instant, and while the board sits behind the
+    // disconnected overlay, where the render clock itself is pinned to a single instant
+    // (`top::drive_top`) so age alone would stop growing and a reading captured a second
+    // before the drop would sit there looking live. A pane too narrow for the last rung
+    // sheds to `None` the same way, and all of them paint the identical blank row.
+    let load = model
+        .host_load()
+        .filter(|_| !model.is_disconnected())
+        .filter(|(_, at)| now.saturating_duration_since(*at) <= STRIP_MAX_AGE)
+        .and_then(|(load, _)| plan_load_strip(&load, model.list_content_width()));
+
     ListView {
         header,
+        load,
         rows,
         service_content_width,
         selected,
@@ -1874,6 +2039,33 @@ pub(crate) fn format_tokens(n: u64) -> String {
         format!("{:.1}k", n as f64 / 1_000.0)
     } else {
         format!("{:.1}M", n as f64 / 1_000_000.0)
+    }
+}
+
+/// Format a byte count by magnitude for the host-load strip (ADR-0080), on
+/// [`format_tokens`]' discipline one base over: powers of **1024**, one decimal below ten
+/// (`"9.7G"`), none at or above (`"16G"`), suffixes `k`/`M`/`G`/`T`, and a bare integer
+/// below `1024` (`"0"`, `"512"`).
+///
+/// **One** formatter for both memory and rates — the rate sites append `/s` — so a strip can
+/// never spell 1.2 megabytes two ways. The rounding is applied *before* the ten-boundary
+/// test, so `10 * 1024 - 1` reads `"10k"` rather than a four-cell `"10.0k"`.
+pub(crate) fn format_bytes(n: u64) -> String {
+    const UNITS: [&str; 4] = ["k", "M", "G", "T"];
+    if n < 1024 {
+        return format!("{n}");
+    }
+    let mut value = n as f64 / 1024.0;
+    let mut unit = 0;
+    while value >= 1024.0 && unit + 1 < UNITS.len() {
+        value /= 1024.0;
+        unit += 1;
+    }
+    let rounded = (value * 10.0).round() / 10.0;
+    if rounded < 10.0 {
+        format!("{rounded:.1}{}", UNITS[unit])
+    } else {
+        format!("{rounded:.0}{}", UNITS[unit])
     }
 }
 
@@ -8726,6 +8918,224 @@ mod tests {
             Some(0),
             "the header's icon sits at column 0 — no connector and no indent: {:?}",
             header.service
+        );
+    }
+
+    /// The realistic host-load reading the strip tests render: a busy-but-not-pegged box,
+    /// 9.7G of 16G resident, asymmetric traffic — real magnitudes, not round placeholders.
+    fn load() -> HostLoad {
+        HostLoad {
+            cpu_pct: 38,
+            mem_used: 10_415_140_044,
+            mem_total: 16 * 1024 * 1024 * 1024,
+            rx_bps: 1_258_291,
+            tx_bps: 90_112,
+        }
+    }
+
+    /// A strip's drawn text — the spans concatenated, i.e. exactly what the shell paints.
+    fn strip_text(strip: &LoadStrip) -> String {
+        strip.spans.iter().map(|s| s.text.as_str()).collect()
+    }
+
+    /// A strip's drawn width, measured the way the terminal measures it.
+    fn strip_width(strip: &LoadStrip) -> usize {
+        unicode_width::UnicodeWidthStr::width(strip_text(strip).as_str())
+    }
+
+    #[test]
+    fn format_bytes_switches_its_decimal_at_ten() {
+        // The magnitude ladder, across every boundary that decides a spelling — including the
+        // one that rounds *up* across the ten-boundary (10 * 1024 − 1 is 9.999k, which must
+        // read `10k` rather than a four-cell `10.0k`) and `u64::MAX`, which must neither
+        // panic nor overflow past the `T` suffix.
+        for (n, want) in [
+            (0u64, "0"),
+            (1, "1"),
+            (1023, "1023"),
+            (1024, "1.0k"),
+            (10 * 1024 - 1, "10k"),
+            (10 * 1024, "10k"),
+            (90_112, "88k"),
+            (1_258_291, "1.2M"),
+            (10_415_140_044, "9.7G"),
+            (16 * 1024 * 1024 * 1024, "16G"),
+            (1024u64.pow(4), "1.0T"),
+            (u64::MAX, "16777216T"),
+        ] {
+            assert_eq!(format_bytes(n), want, "format_bytes({n})");
+        }
+    }
+
+    #[test]
+    fn the_strip_draws_three_segments_over_the_house_connector() {
+        // The full rung at a roomy width: three segments joined by ` · ` (§6, never a bare
+        // gap), the cpu percent padded to four cells so nothing right of it jitters as the
+        // reading moves, memory as used/total (the bar carries the ratio), and both rate
+        // directions with their arrows.
+        let strip = plan_load_strip(&load(), 100).expect("a wide pane draws the full strip");
+        assert_eq!(
+            strip_text(&strip),
+            "cpu ███░░░░░  38% · mem █████░░░ 9.7G/16G · net ↓1.2M/s ↑88k/s"
+        );
+        // The lit runs are the bars' filled cells and nothing else: the numbers and labels
+        // ride the dim weight, so the contrast is the grayscale ladder, not a second colour
+        // vocabulary.
+        let lit: Vec<&str> = strip
+            .spans
+            .iter()
+            .filter(|s| s.lit)
+            .map(|s| s.text.as_str())
+            .collect();
+        assert_eq!(lit, ["███", "█████"]);
+    }
+
+    #[test]
+    fn the_strip_never_rounds_a_live_reading_down_to_an_empty_bar() {
+        // The scrollbar thumb's min-length rule: 1% is a box doing something, and (1*8+50)/100
+        // floors to 0 — which would read as idle. A true zero, and only a true zero, is empty.
+        let live = HostLoad {
+            cpu_pct: 1,
+            ..load()
+        };
+        assert!(
+            strip_text(&plan_load_strip(&live, 100).unwrap()).starts_with("cpu █░░░░░░░   1%"),
+            "1% lights one cell: {:?}",
+            strip_text(&plan_load_strip(&live, 100).unwrap())
+        );
+        // The guard/zero-output case: an idle box with no traffic and no memory reading at
+        // all (a peer could send one) — empty bars, no division by zero, and the pad still
+        // holds the percent's four cells.
+        let idle = HostLoad {
+            cpu_pct: 0,
+            mem_used: 0,
+            mem_total: 0,
+            rx_bps: 0,
+            tx_bps: 0,
+        };
+        let strip = plan_load_strip(&idle, 100).unwrap();
+        assert_eq!(
+            strip_text(&strip),
+            "cpu ░░░░░░░░   0% · mem ░░░░░░░░ 0/0 · net ↓0/s ↑0/s"
+        );
+        assert!(!strip.spans.iter().any(|s| s.lit), "nothing lights at zero");
+        // …and a pegged box fills the bar whole rather than overshooting it.
+        let pegged = HostLoad {
+            cpu_pct: 100,
+            mem_used: 16 * 1024 * 1024 * 1024,
+            ..load()
+        };
+        let strip = plan_load_strip(&pegged, 100).unwrap();
+        assert!(
+            strip_text(&strip).starts_with("cpu ████████ 100% · mem ████████ 16G/16G"),
+            "a pegged box fills both bars: {:?}",
+            strip_text(&strip)
+        );
+    }
+
+    #[test]
+    fn the_strip_sheds_net_then_mem_then_the_bar_and_never_overruns() {
+        // The ladder, swept exhaustively rather than sampled: at **every** width from 1 to
+        // 200 the drawn spans must fit the pane (never wrap, never clip), and each segment,
+        // once shed, must stay shed as the pane narrows — so a rung can never come back and
+        // re-overrun a width below the one that dropped it.
+        let load = load();
+        let (mut had_net, mut had_mem, mut had_bar) = (false, false, false);
+        for w in (1..=200usize).rev() {
+            let Some(strip) = plan_load_strip(&load, w) else {
+                // Below the last rung there is nothing to draw — and once nothing fits,
+                // nothing wider is being asserted here (the sweep runs widest-first).
+                continue;
+            };
+            let text = strip_text(&strip);
+            assert!(
+                strip_width(&strip) <= w,
+                "the strip overran a {w}-column pane: {text:?}"
+            );
+            let (net, mem, bar) = (
+                text.contains("net "),
+                text.contains("mem "),
+                text.contains('░') || text.contains('█'),
+            );
+            if w < 200 {
+                assert!(!(net && !had_net), "`net` came back at {w}: {text:?}");
+                assert!(!(mem && !had_mem), "`mem` came back at {w}: {text:?}");
+                assert!(!(bar && !had_bar), "the bar came back at {w}: {text:?}");
+            }
+            (had_net, had_mem, had_bar) = (net, mem, bar);
+        }
+        // The exact rung boundaries, so a future width change fails loudly rather than
+        // silently shedding a segment one column earlier.
+        let at = |w: usize| plan_load_strip(&load, w).map(|s| strip_text(&s));
+        assert_eq!(at(62).as_deref().map(|t| t.contains("net ")), Some(true));
+        assert_eq!(at(61).as_deref().map(|t| t.contains("net ")), Some(false));
+        assert_eq!(at(61).as_deref().map(|t| t.contains("mem ")), Some(true));
+        assert_eq!(at(40).as_deref().map(|t| t.contains("mem ")), Some(false));
+        assert_eq!(at(17).as_deref(), Some("cpu ███░░░░░  38%"));
+        assert_eq!(at(16).as_deref(), Some("cpu  38%"));
+        assert_eq!(
+            at(7),
+            None,
+            "below the bare percent there is nothing honest"
+        );
+    }
+
+    #[test]
+    fn the_strip_renders_only_the_reading_it_was_given() {
+        // The strip draws the numbers it was handed and nothing else, so
+        // the machine it describes is whichever one sent them. Driven over a reading no
+        // machine running this test could produce — a 7.6 TB working set on an 8 TiB box
+        // moving 3 GiB/s — which a strip fed by a local `/proc` read could never show.
+        // `top::tests::a_host_load_frame_folds_the_daemons_numbers_verbatim` is the other
+        // half: those same numbers arriving off the wire.
+        let remote = HostLoad {
+            cpu_pct: 97,
+            mem_used: 7_600_000_000_000,
+            mem_total: 8 * 1024 * 1024 * 1024 * 1024,
+            rx_bps: 3 * 1024 * 1024 * 1024,
+            tx_bps: 0,
+        };
+        let strip = plan_load_strip(&remote, 100).expect("a wide pane draws the full strip");
+        assert_eq!(
+            strip_text(&strip),
+            "cpu ████████  97% · mem ███████░ 6.9T/8.0T · net ↓3.0G/s ↑0/s"
+        );
+    }
+
+    #[test]
+    fn the_strip_blanks_when_the_sample_is_stale_or_missing_or_frozen() {
+        // Blank, never stale and never frozen: the four ways a strip has nothing honest to
+        // say all resolve to the same `None`, which the shell paints as the row it reserves
+        // anyway. Driven through `list_view` — the surface that owns the staleness decision —
+        // with the pane width the shell stamps.
+        let now = Instant::now();
+        let mut m = model();
+        m.set_list_content_width(100);
+        assert_eq!(view(&m, now).load, None, "no sample yet → a blank row");
+
+        m.set_host_load(load(), now - Duration::from_secs(2));
+        assert!(
+            view(&m, now).load.is_some(),
+            "two heartbeats old is still live — a dropped frame must not blank the strip"
+        );
+
+        m.set_host_load(load(), now - Duration::from_secs(4));
+        assert_eq!(
+            view(&m, now).load,
+            None,
+            "past three cadences the reading is stale, so it is not drawn"
+        );
+
+        // A daemon that went away mid-session: the client pins its render clock at the drop,
+        // so age alone would stop growing and a reading captured a second earlier would sit
+        // there looking live. The disconnected flag is what makes the blanking honest.
+        m.set_host_load(load(), now);
+        assert!(view(&m, now).load.is_some(), "a fresh reading draws");
+        m.mark_disconnected();
+        assert_eq!(
+            view(&m, now).load,
+            None,
+            "the frozen board carries no live-looking load numbers"
         );
     }
 }

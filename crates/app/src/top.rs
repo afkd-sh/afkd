@@ -49,8 +49,8 @@ use afkd_engine::trace::{
 use afkd_engine::wallclock::WallClock;
 use afkd_system::{SystemLogClock, SystemWallClock};
 use afkd_tui::{
-    Badge, CardModel, ConfirmVerb, Control, DashboardModel, LogLine, PendingConfirm, ServiceEvent,
-    Shell, ViewState,
+    Badge, CardModel, ConfirmVerb, Control, DashboardModel, HostLoad, LogLine, PendingConfirm,
+    ServiceEvent, Shell, ViewState,
 };
 
 use crate::endpoint::with_default_port;
@@ -1266,6 +1266,37 @@ where
             model.apply(ServiceEvent::QueueParallelism { queue, parallelism }, now);
             Repaint::Now
         }
+        // The daemon host's load, sampled once a second on the daemon (ADR-0080): folded
+        // straight onto the model, stamped with *this* client's `Instant` so the layout can
+        // age it, and rendered by the list view's strip. The client samples nothing itself —
+        // these five numbers describe the machine the daemon runs on, which under
+        // `afkd @host:port top` is not the one this terminal is on.
+        //
+        // `Coalesced`, never `Now`: the strip lives in the list view, which the 1 Hz
+        // heartbeat repaints anyway, and a `Coalesced` verdict is the one kind that *adds*
+        // nothing to `should_draw` — a pending redraw, the heartbeat and a visible log pane
+        // each paint on their own strength regardless, and the run view (where a `Coalesced`
+        // frame does force a paint) does not draw the strip at all. So a load frame never
+        // buys a paint between heartbeats.
+        Frame::Meta(Meta::HostLoad {
+            cpu_pct,
+            mem_used,
+            mem_total,
+            rx_bps,
+            tx_bps,
+        }) => {
+            model.set_host_load(
+                HostLoad {
+                    cpu_pct,
+                    mem_used,
+                    mem_total,
+                    rx_bps,
+                    tx_bps,
+                },
+                Instant::now(),
+            );
+            Repaint::Coalesced
+        }
         // The daemon crossed its drain edge: enter `Quitting` live (a client already
         // attached at the edge). A late attacher instead seeds it from the snapshot flag.
         Frame::Meta(Meta::Quitting) => {
@@ -2264,6 +2295,88 @@ mod tests {
     /// A model whose selection sits on row 0, for the control-gating tests.
     fn model_with(cards: Vec<CardModel>) -> DashboardModel {
         DashboardModel::seed("sock", Instant::now(), cards)
+    }
+
+    #[test]
+    fn a_host_load_frame_folds_coalesced_and_never_forces_a_paint() {
+        // The strip advances on the heartbeat and never buys a paint of its own. The
+        // frame folds `Coalesced`, which is the one verdict that adds nothing to
+        // `should_draw` outside the run view — and the run view does not draw the strip.
+        // `log_visible = false` is load-bearing, not filler: a visible log pane paints every
+        // iteration on its own strength, so the no-extra-paint claim is only observable with
+        // that arm off.
+        let mut model = model_with(vec![card("web", Badge::Idle)]);
+        let sink_for = |_: &str| -> Arc<dyn LogSink> { unreachable!("a meta frame mints no sink") };
+        let mut sinks: HashMap<String, Arc<dyn LogSink>> = HashMap::new();
+        let repaint = apply_frame(
+            Frame::Meta(Meta::HostLoad {
+                cpu_pct: 38,
+                mem_used: 10_415_140_044,
+                mem_total: 16 * 1024 * 1024 * 1024,
+                rx_bps: 1_258_291,
+                tx_bps: 90_112,
+            }),
+            &mut model,
+            &sink_for,
+            &mut sinks,
+        );
+        assert_eq!(
+            repaint,
+            Repaint::Coalesced,
+            "telemetry rides the heartbeat rather than forcing a paint"
+        );
+        assert!(
+            !should_draw(false, repaint, false, false, false),
+            "a load frame paints nothing between heartbeats"
+        );
+        assert!(
+            should_draw(false, repaint, false, false, true),
+            "…and the heartbeat one second later carries it onto the board"
+        );
+    }
+
+    #[test]
+    fn a_host_load_frame_folds_the_daemons_numbers_verbatim() {
+        // The strip describes the **daemon's** host. The client samples nothing — it
+        // folds the five numbers off the wire and renders those — so a frame carrying values
+        // no machine running this test could produce (a 7.6 TB working set on an 8 TiB box
+        // moving 3 GiB/s) must land on the model exactly as sent. A client that read its own
+        // `/proc` could not pass this. `layout::tests::the_strip_renders_only_the_reading_it_was_given`
+        // is the other half: those same numbers on the drawn strip.
+        let mut model = model_with(vec![card("web", Badge::Idle)]);
+        assert_eq!(model.host_load(), None, "nothing before the first frame");
+        let sink_for = |_: &str| -> Arc<dyn LogSink> { unreachable!("a meta frame mints no sink") };
+        let mut sinks: HashMap<String, Arc<dyn LogSink>> = HashMap::new();
+        apply_frame(
+            Frame::Meta(Meta::HostLoad {
+                cpu_pct: 97,
+                mem_used: 7_600_000_000_000,
+                mem_total: 8 * 1024 * 1024 * 1024 * 1024,
+                rx_bps: 3 * 1024 * 1024 * 1024,
+                tx_bps: 0,
+            }),
+            &mut model,
+            &sink_for,
+            &mut sinks,
+        );
+        let (load, at) = model.host_load().expect("the frame folded");
+        assert_eq!(
+            load,
+            afkd_tui::HostLoad {
+                cpu_pct: 97,
+                mem_used: 7_600_000_000_000,
+                mem_total: 8 * 1024 * 1024 * 1024 * 1024,
+                rx_bps: 3 * 1024 * 1024 * 1024,
+                tx_bps: 0,
+            },
+            "every field is the daemon's, carried through untouched"
+        );
+        // Stamped on the *client's* own monotonic clock at fold time — the layout ages the
+        // reading against the render instant, and no wall clock crosses the wire.
+        assert!(
+            at.elapsed() < Duration::from_secs(5),
+            "the reading is stamped when it lands"
+        );
     }
 
     #[test]

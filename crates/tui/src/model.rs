@@ -1962,6 +1962,38 @@ pub struct DashboardModel {
     /// [`take_confirm`](Self::take_confirm) / [`cancel_confirm`](Self::cancel_confirm) and by
     /// [`begin_quitting`](Self::begin_quitting) (the drain frame owns the screen).
     confirm: Option<PendingConfirm>,
+    /// The **daemon host's** last load reading and the client instant it landed on
+    /// (ADR-0080) — what the list view's load strip renders. `None` until the first
+    /// [`HostLoad`] the app folds off the wire lands, and for good on a daemon too old to
+    /// send one, which renders as the same blank strip.
+    ///
+    /// The stamp is the *client's* own `Instant`, taken by the app at fold time
+    /// ([`set_host_load`](Self::set_host_load)) — the pure core stays clock-free — and it is
+    /// what makes the strip blank rather than freeze: the layout drops a reading older than
+    /// three heartbeats at the render instant.
+    host_load: Option<(HostLoad, Instant)>,
+}
+
+/// One host-load reading as the strip renders it (ADR-0080): the **daemon's** machine, not
+/// the client's. The app builds one from the wire frame and stamps it into the model; the
+/// pure core never samples anything.
+///
+/// A third spelling of the same five numbers, deliberately: the sample lives in
+/// `afkd_system::hostload` (daemon-side), the wire in `afkd_app::proto::Meta::HostLoad`, and
+/// the view here — the crate DAG forbids `tui → system`, and a shared type would need a
+/// fourth crate for no seam.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HostLoad {
+    /// Whole-host CPU busy share over the daemon's last sample interval, `0..=100`.
+    pub cpu_pct: u8,
+    /// `MemTotal − MemAvailable` on the daemon's host, bytes.
+    pub mem_used: u64,
+    /// `MemTotal` on the daemon's host, bytes.
+    pub mem_total: u64,
+    /// Receive rate summed over every interface but `lo`, bytes/second.
+    pub rx_bps: u64,
+    /// Transmit rate, same basis.
+    pub tx_bps: u64,
 }
 
 impl DashboardModel {
@@ -1993,6 +2025,7 @@ impl DashboardModel {
             flash: None,
             ui: UiState::default(),
             confirm: None,
+            host_load: None,
         };
         model.seed_expanded_groups();
         model.select_initial();
@@ -2089,6 +2122,21 @@ impl DashboardModel {
     /// daemon it watches rather than the client build rendering it.
     pub fn set_version(&mut self, version: impl Into<String>) {
         self.version = version.into();
+    }
+
+    /// Stamp the daemon host's latest load reading — [`host_load`](Self::host_load).
+    /// The app calls this from its `Meta::HostLoad` fold with `Instant::now()`, so the
+    /// pure core still holds no clock, and the layout ages the reading against the render
+    /// instant. Last write wins: a reading is a snapshot, never an accumulation.
+    pub fn set_host_load(&mut self, load: HostLoad, at: Instant) {
+        self.host_load = Some((load, at));
+    }
+
+    /// The daemon host's latest load reading and when it landed, or `None` before the
+    /// first frame. The layout decides whether it is fresh enough to draw — this is a plain
+    /// reader, not a freshness gate.
+    pub fn host_load(&self) -> Option<(HostLoad, Instant)> {
+        self.host_load
     }
 
     /// Whether the dashboard has entered **quitting** mode (`q`, ADR-0026): the

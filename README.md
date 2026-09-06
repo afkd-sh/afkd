@@ -35,6 +35,7 @@ afkd                                  # seeds ~/.config/afkd/afkd.conf, then sup
 
 ```text
 afkd 0.2.0 · ● Running 6s · 1 up                                                       0 tok · $0.00
+cpu ██░░░░░░  19% · mem ███░░░░░ 5.9G/16G · net ↓12k/s ↑3.4k/s
 
 Service      State                 Trigger            Last Activity   Next Run
 🔹 welcome   ● Idle                Every 1h                            59m 53s

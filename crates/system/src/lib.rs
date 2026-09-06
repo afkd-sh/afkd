@@ -44,6 +44,11 @@
 //!   exit (ADR-0058): a `--managed` afkd SIGKILLs every other member of its own
 //!   cgroup as its last act, so a leaked straggler cannot stall the next
 //!   self-update restart. Inert for any non-managed (dev / test / manual) run.
+//! - [`hostload::HostLoadSampler`] — the daemon's `/proc` load sampler
+//!   (ADR-0080): whole-host CPU / memory / network, sampled once a second and
+//!   broadcast to every attached `afkd top`. Daemon-side by construction — a
+//!   client that read its own `/proc` would report the wrong machine over TCP —
+//!   so it is constructed in exactly one place, `run_headless`.
 //! - [`service::ServiceRunner`] — [`afkd_engine::step::StepsRunner`],
 //!   bridging a trigger to the interpreter with per-run context setup.
 //! - [`readiness::probe_host`] — the system-side host-readiness probe executor
@@ -62,6 +67,7 @@ pub mod clock;
 pub mod command;
 pub mod fs;
 pub mod fswatch;
+pub mod hostload;
 pub mod logclock;
 pub mod prefix;
 pub mod readiness;

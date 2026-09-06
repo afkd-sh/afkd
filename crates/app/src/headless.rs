@@ -36,6 +36,7 @@ use std::time::Duration;
 
 use afkd_config::{Config, ConfigError, Service, StripSpans};
 use afkd_engine::active_runs::ActiveRuns;
+use afkd_engine::clock::{Clock, WaitOutcome};
 use afkd_engine::control::{control_channel, ControlSender, ServiceControl};
 use afkd_engine::interrupt::{Interrupt, SignalSource};
 use afkd_engine::queue::QueueRegistry;
@@ -43,6 +44,7 @@ use afkd_engine::report::Reporter;
 use afkd_engine::sandbox::SandboxPolicy;
 use afkd_engine::supervisor::{Shutdown, SupervisedService, Supervisor};
 use afkd_engine::sync::StopToken;
+use afkd_system::hostload::HostLoadSampler;
 use afkd_system::{
     ChildProcessGroups, SignalListener, SignalObserver, SystemClock, SystemLogClock,
 };
@@ -413,6 +415,20 @@ pub fn run_headless(
         thread::spawn(move || autoscale.run_ticks(&stop))
     };
 
+    // The host-load sampler (ADR-0080): one `/proc` reading per second, broadcast to every
+    // attached `afkd top`. Owned exactly like the pool tick — a `StopToken` this function
+    // flips right after the supervisor drains, joined beside it — and spawned **only** when
+    // the socket host bound, since with no wire there is nobody to tell. It broadcasts
+    // unconditionally, so every attached client (including the scripted `afkd stop` /
+    // `afkd status` ones, which skip unknown frames through their own catch-alls) sees load
+    // frames interleaved with its own traffic.
+    let hostload_stop = StopToken::new();
+    let hostload_tick = socket_host.as_ref().map(|host| {
+        let host = Arc::clone(host);
+        let stop = hostload_stop.clone();
+        thread::spawn(move || sample_host_load_until(&host, &SystemClock::new(), &stop))
+    });
+
     // The reload forwarder: each SIGHUP wakes the main loop to reconcile. Detached; it
     // parks in `next_reload` and dies with the process.
     {
@@ -483,6 +499,12 @@ pub fn run_headless(
     // closed channel.
     autoscale_stop.stop();
     let _ = autoscale_tick.join();
+    // …and the host-load sampler with it: it holds an `Arc<SocketHost>`, and a tick from
+    // here could only broadcast to clients the host is about to drop.
+    hostload_stop.stop();
+    if let Some(handle) = hostload_tick {
+        let _ = handle.join();
+    }
 
     // Stamp the exit into the status snapshot before the handle drops (ADR-0059). The
     // file outlives the daemon by design (`afkd status` crosses it against the run-lock
@@ -520,6 +542,37 @@ pub fn run_headless(
     // cross-check the former.)
     daemon.exit(reason, outcome.exit_code());
     Ok(outcome)
+}
+
+/// How often the daemon samples its host's load (ADR-0080), and therefore how often the
+/// `afkd top` load strip advances. One second — deliberately the shell's own
+/// `HEARTBEAT_CADENCE`, and the same tick the pool controller runs at: every `now`-fed cell
+/// on the board (elapsed, ages, countdowns) already moves on that beat, so a load number
+/// ticking on some other clock would be the one thing on screen out of step.
+const SAMPLE_TICK: Duration = Duration::from_secs(1);
+
+/// Sample the daemon's host once per [`SAMPLE_TICK`] and broadcast each reading, until
+/// `stop` is flipped (ADR-0080).
+///
+/// Primes the sampler's counters before the first wait, so the first *broadcast* reading is
+/// a real one-second delta rather than an average over the daemon's whole uptime. It samples
+/// on **every** tick regardless of who is attached — the delta after a quiet stretch must
+/// still be "now", not a multi-hour average — and the broadcast itself is a no-op when no
+/// client is watching. A read or parse fault yields no sample and therefore no frame, which
+/// the client renders as the same blank strip it shows before the first tick.
+///
+/// The `clock` is the interruptible [`Clock::wait`] seam the pool controller waits on, so the
+/// thread returns promptly on the stop edge instead of sleeping out its second. Named (not an
+/// inline closure) so a test can drive the loop with a flipped token and no thread, exactly as
+/// `Autoscale::run_ticks` is.
+fn sample_host_load_until(host: &SocketHost, clock: &dyn Clock, stop: &StopToken) {
+    let mut sampler = HostLoadSampler::new();
+    let _ = sampler.sample(); // prime the counters; the priming pass has no delta to report
+    while clock.wait(SAMPLE_TICK, stop) == WaitOutcome::Elapsed {
+        if let Some(load) = sampler.sample() {
+            host.broadcast_host_load(load);
+        }
+    }
 }
 
 /// Apply a config reload (ADR-0028) — the run-path reconcile a SIGHUP or an `afkd top`
@@ -1712,6 +1765,32 @@ mod tests {
     /// string production hands it rather than a short placeholder.
     const FORCE_ABANDON_REASON: &str = "force-stopped; thread abandoned — it reclaims once \
          the thread finishes (the fix is bounding the trigger I/O)";
+
+    #[test]
+    fn the_host_load_sampler_returns_when_its_token_is_flipped() {
+        // The sampler thread is joined right after the pool controller, so it must return on
+        // the stop edge and not outlive the run — it holds an `Arc<SocketHost>`, and a tick
+        // from beyond the drain could only broadcast to clients the host is about to drop.
+        // Driven through the named loop with an already-flipped token: the wait returns
+        // `Interrupted` at once and the loop never broadcasts.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sock");
+        let (sender, _rx) = afkd_engine::control::control_channel();
+        let host =
+            SocketHost::start(&path, sender, Arc::new(|| {}), &[], None, None, None).unwrap();
+        let stop = StopToken::new();
+        stop.stop();
+        sample_host_load_until(&host, &SystemClock::new(), &stop);
+    }
+
+    #[test]
+    fn the_sampler_ticks_on_the_dashboards_own_heartbeat() {
+        // The cadence is not free-floating: the strip advances in step with every other
+        // `now`-fed cell on the board (elapsed, ages, countdowns), all of which move on the
+        // shell's 1 s `HEARTBEAT_CADENCE`. A load number ticking on a second clock would be
+        // the one thing on screen out of step.
+        assert_eq!(SAMPLE_TICK, Duration::from_secs(1));
+    }
 
     #[test]
     fn build_first_is_ready_for_a_well_formed_config() {

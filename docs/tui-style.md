@@ -44,6 +44,12 @@ lowercase-data exemption. The `Queue` row's value takes it too: the level in
 Their *labels* are not exempt: `trigger_rows` runs each config key through
 `infoview::pretty_key`, so they render `Board`, `Pick from`.
 
+The host-load strip's `cpu` / `mem` / `net` (ADR-0080) are exempt for the same
+reason the header's `tok` is: a **unit word riding a measurement**, not a column
+or a field label — `cpu 38%` reads like `15.8M tok`, and `Cpu 38%` would read like
+a column header the strip does not have. They are deliberately **not** added to
+the Title-case label sets `assert_title_case_labels` guards.
+
 The list's `Trigger` cell is likewise **not** data: it is a **described cadence**
 authored by afkd (`headless::trigger_label` — `Daily at 02:00`, `Every 10m`,
 `Manual`), so it is Title Case, outside ADR-0032's "true connector prose and data
@@ -118,6 +124,12 @@ Pick the right formatter for the surface — **do not reinvent** one. They diver
   the layout fn, not a bug; do **not** "unify" them.)
 - `treeview::format_took` — the run-tree node's `took` duration.
 - `infoview::format_hms` — a wall-clock time-of-day stamp.
+- `layout::format_bytes` — a byte magnitude on powers of **1024**, one decimal
+  below ten (`9.7G`), none at or above (`16G`), suffixes `k`/`M`/`G`/`T` and a
+  bare integer below 1024. **One** formatter for both halves of the host-load
+  strip (ADR-0080) — the memory pair and the two rates, which append `/s` — so a
+  strip can never spell one magnitude two ways. `format_tokens`' discipline, one
+  base over: tokens are counted in thousands, bytes in kibibytes.
 
 Number tokens format consistently: counts `15.8M tok`, cost `$25.33`.
 

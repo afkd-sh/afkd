@@ -1137,7 +1137,8 @@ fn hint_line(row: &[Hint], base: Style, color: bool) -> Line<'static> {
 
 /// Render the neutral [`ListView`] into the frame: a pinned header line, the flexing
 /// service table, and a pinned footer hint — no outer frame. The
-/// header is pinned by a `Constraint::Length(TITLE_ROWS)` band (title + blank spacer) and
+/// header is pinned by a `Constraint::Length(LIST_TITLE_ROWS)` band (the title, the host-load
+/// strip, then a blank spacer) and
 /// the footer by a `Constraint::Length` chunk; the table fills the
 /// `Constraint::Min(0)` chunk, so with fewer services the area below the last row is
 /// simply left blank (no filler rows). With more services than fit, the table body
@@ -1176,20 +1177,49 @@ fn render_list(
     spans.push(Span::raw(plan.right));
     let title = Line::from(spans);
 
+    // The host-load strip (ADR-0080), row 1 of the band: the daemon's own machine, already
+    // shed to this pane by `plan_load_strip` (pure — the shell decides nothing about its
+    // content). The style mapping is one bool: every run is DIM except the bars' filled
+    // cells, which paint at normal weight. No `Color` is set on any span at either colour
+    // mode — `render_list`'s `color` parameter is deliberately not consulted here — so the
+    // strip carries its information through weight alone and reads identically under
+    // `NO_COLOR` (`docs/tui-style.md` §5: no threshold hue). With no strip to draw the line
+    // is empty and row 1 renders blank, the band still three rows tall.
+    let strip = match &view.load {
+        Some(load) => Line::from(
+            load.spans
+                .iter()
+                .map(|s| {
+                    let style = if s.lit {
+                        Style::default()
+                    } else {
+                        Style::default().add_modifier(Modifier::DIM)
+                    };
+                    Span::styled(s.text.clone(), style)
+                })
+                .collect::<Vec<_>>(),
+        ),
+        None => Line::default(),
+    };
+
     // The footer wraps to as many lines as its legend needs at this width (ADR-0036:
     // geometry resolved shell-side), capped so the table keeps its body floor; the table
     // flexes against whatever height that takes.
     let footer_rows = footer_rows(&view.footer, area.width, area.height);
 
-    // title band(pinned, TITLE_ROWS: title + spacer) · table(flex) · footer(pinned, 1..N rows)
+    // title band(pinned, LIST_TITLE_ROWS: title + load strip + spacer) · table(flex) ·
+    // footer(pinned, 1..N rows)
     let chunks = Layout::vertical([
-        Constraint::Length(TITLE_ROWS),
+        Constraint::Length(LIST_TITLE_ROWS),
         Constraint::Min(0),
         Constraint::Length(footer_rows.len() as u16),
     ])
     .split(area);
 
-    frame.render_widget(Paragraph::new(title), chunks[0]);
+    // Two lines into a three-row rect: ratatui lands them on rows 0 and 1 and leaves row 2
+    // blank for free — the same trick the one-line title `Paragraph` in a `TITLE_ROWS` rect
+    // already relies on.
+    frame.render_widget(Paragraph::new(vec![title, strip]), chunks[0]);
 
     // The visible column set ([`visible_columns`]: the full [`COLUMN_ORDER`] on a terminal wide
     // enough for it, shedding `Next Run` → `Last Activity` → `Trigger` right to left as it
@@ -2740,6 +2770,14 @@ const FOOTER_BODY_FLOOR: u16 = 3;
 /// title `Paragraph` is still one `Line`; painted into a `TITLE_ROWS`-tall rect it lands on
 /// row 0 and leaves row 1 blank for free (ratatui leaves untouched cells blank).
 const TITLE_ROWS: u16 = 2;
+
+/// The **list** view's title band: [`TITLE_ROWS`] plus the host-load strip on row 1
+/// (ADR-0080), so the band reads title · strip · spacer. The strip row is reserved whether or
+/// not a sample has landed, so the board never jumps a row when the first one arrives, and
+/// the spacer's rationale ([`TITLE_ROWS`]) is unchanged — it still sits directly above the
+/// column headers. List-only: the strip is global chrome and the list is where global chrome
+/// lives, so the log, info and tree views keep [`TITLE_ROWS`] untouched.
+const LIST_TITLE_ROWS: u16 = TITLE_ROWS + 1;
 
 /// The footer rows the shell renders — the single source of truth for footer
 /// geometry, shared by all four render fns and by [`draw_split`](Shell::draw_split)'s viewport stamp so the
@@ -5775,9 +5813,14 @@ mod tests {
         }
         assert_eq!(
             seen,
-            [(3, 14), (2, 15), (1, 16)],
+            [(3, 13), (2, 14), (1, 15)],
             "each row the footer sheds becomes a service row",
         );
+        // The invariant is the **+1 step**, not the absolute counts: each of those is one
+        // lower than before ADR-0080 because the list's band grew a row for the host-load
+        // strip (`LIST_TITLE_ROWS`). Re-baselined rather than bought back by raising `h`,
+        // which would hide that geometry change from the one test measuring the list's body
+        // budget.
     }
 
     #[test]
@@ -8304,14 +8347,16 @@ mod tests {
     }
 
     /// The `Table`'s column-header row: the first row of `render_list`'s flexing chunk, i.e.
-    /// exactly `y == TITLE_ROWS` under the pinned title band. Read **positionally** rather than
+    /// exactly `y == LIST_TITLE_ROWS` under the list's pinned title band (title · host-load
+    /// strip · spacer, ADR-0080). Read **positionally** rather than
     /// by sniffing a row that spells `Service` and `Trigger`: `Trigger` is shed below 63 cols
     /// (`visible_columns`), and a whole-buffer scan can match a peek rail or a body cell that
     /// carries the same word — the shape of false positive `narrow_render_truncates_no_cell`
-    /// once rode on. If the title band ever changes height every caller fails loudly instead of
-    /// silently matching a body row.
+    /// once rode on. If the **list's** title band ever changes height again every caller fails
+    /// loudly instead of silently matching a body row — which is exactly what it did when the
+    /// strip took row 1.
     fn header_line(buf: &ratatui::buffer::Buffer, w: u16) -> String {
-        row_text(buf, TITLE_ROWS, w)
+        row_text(buf, LIST_TITLE_ROWS, w)
     }
 
     /// The list's **body** rows for `m` at `w`×`h`, rendered at `now`: everything under the
@@ -8324,7 +8369,7 @@ mod tests {
         let footer_h = footer_rows(&view.footer, w, h).len() as u16;
         let terminal = render_list_buf_at(m, now, w, h, false);
         let buf = terminal.backend().buffer();
-        (TITLE_ROWS + 1..h.saturating_sub(footer_h))
+        (LIST_TITLE_ROWS + 1..h.saturating_sub(footer_h))
             .map(|y| row_text(buf, y, w))
             .collect()
     }
@@ -8658,7 +8703,7 @@ mod tests {
             for col in [Column::Liveness, Column::Next] {
                 let (x, width) = column_span(buf, w, col).expect("the full set renders");
                 assert_eq!(
-                    column_slice(buf, w, x, width, TITLE_ROWS),
+                    column_slice(buf, w, x, width, LIST_TITLE_ROWS),
                     col.label(),
                     "the {} header saturates its {width}-cell column at {w} cols",
                     col.label(),
@@ -11447,6 +11492,25 @@ mod tests {
         );
     }
 
+    /// A realistic host-load reading for the strip tests (ADR-0080): a busy-but-not-pegged
+    /// box, 9.7G of 16G resident, with asymmetric traffic — the
+    /// `cpu ███░░░░░  38% · mem █████░░░ 9.7G/16G · net ↓1.2M/s ↑88k/s` line, at the
+    /// magnitudes a real machine reports rather than a round placeholder.
+    ///
+    /// Note that a model handed to `render_list_buf*` also needs
+    /// `set_list_content_width(list_content_width(w))`: those helpers deliberately do not
+    /// stamp the pane width (the drive loop does), and at width 0 the ladder sheds the strip
+    /// to `None` — so a strip test that forgets it passes vacuously on a blank row.
+    fn load_fixture() -> crate::model::HostLoad {
+        crate::model::HostLoad {
+            cpu_pct: 38,
+            mem_used: 10_415_140_044,
+            mem_total: 16 * 1024 * 1024 * 1024,
+            rx_bps: 1_258_291,
+            tx_bps: 90_112,
+        }
+    }
+
     /// Render the list view of `m` to a `TestBackend` of `w`×`h`, with a fresh
     /// [`TableState`] (the common case).
     fn render_list_buf(
@@ -11800,8 +11864,11 @@ mod tests {
         // offset must advance to reveal the tail.
         // Tall enough that the categorised footer leaves the 6 body rows this test is about —
         // at 150 columns that footer is the ladder's one-row rung, so `h` is sized against
-        // *that* shape rather than the footer being trimmed to fit.
-        let (w, h) = (150u16, 10u16);
+        // *that* shape rather than the footer being trimmed to fit. One taller than it used to
+        // be, because the list's title band grew a row for the host-load strip
+        // (`LIST_TITLE_ROWS`, ADR-0080): the fixture keeps its 6 body rows, so the offset bias
+        // this test measures is the same one it always measured.
+        let (w, h) = (150u16, 11u16);
         m.set_list_content_width(list_content_width(w));
         // Read through the body band, never the whole buffer: the column-header row and the
         // peek rails outside it would satisfy a needle on their own strength.
@@ -11832,8 +11899,10 @@ mod tests {
         let mut m = multi_service_model();
         m.select_initial();
         m.apply_intent(UiIntent::SelectLast); // onto `charlie`, but do NOT expand
-                                              // Tall enough to leave the same 6 body rows under the categorised footer's grid.
-        let (w, h) = (120u16, 12u16);
+                                              // Tall enough to leave the same 6 body rows under the categorised footer's grid —
+                                              // one taller than before, matching its sibling above, since the list band took a
+                                              // row for the host-load strip (`LIST_TITLE_ROWS`).
+        let (w, h) = (120u16, 13u16);
         m.set_list_content_width(list_content_width(w));
         // The body band, not the whole buffer — the surfaces outside it carry names too.
         let body = body_rows(&m, m.started, w, h).join("\n");
@@ -13983,14 +14052,15 @@ mod tests {
         use crate::model::UiIntent;
         let (w, h) = (100u16, 24u16);
 
-        // The table header renders on row 2 (row 0 title, row 1 the blank spacer). Find the
-        // column of its first non-blank glyph — the start of the leading `Service` header,
-        // which now sits flush at column 0.
+        // The table header renders on row 3 — the list's three-row band is row 0 the title,
+        // row 1 the host-load strip (ADR-0080), row 2 the blank spacer. Find the column of its
+        // first non-blank glyph — the start of the leading `Service` header, which now sits
+        // flush at column 0.
         let hdr_x = |m: &crate::model::DashboardModel| -> u16 {
             let terminal = render_list_buf(m, w, h, false);
             let buf = terminal.backend().buffer();
             (0..w)
-                .find(|&x| glyph(buf, x, 2) != " ")
+                .find(|&x| glyph(buf, x, LIST_TITLE_ROWS) != " ")
                 .expect("the table header always renders the `Service` column")
         };
 
@@ -14286,10 +14356,11 @@ mod tests {
             !whole_buf(backend.buffer(), w, h).contains('>'),
             "an empty model's first `/` open draws no selected row"
         );
-        // The body region (below the title row 0, the blank spacer row 1, and the
-        // column-header row 2, above the footer row) is entirely blank — no rows were
-        // fabricated.
-        let body_blank = (3..h - 1).all(|y| (0..w).all(|x| glyph(backend.buffer(), x, y) == " "));
+        // The body region (below the title row 0, the host-load strip row 1, the blank spacer
+        // row 2, and the column-header row 3, above the footer row) is entirely blank — no
+        // rows were fabricated.
+        let body_blank = (LIST_TITLE_ROWS + 1..h - 1)
+            .all(|y| (0..w).all(|x| glyph(backend.buffer(), x, y) == " "));
         assert!(body_blank, "an empty model's first `/` open draws no rows");
     }
 
@@ -14352,11 +14423,153 @@ mod tests {
     }
 
     #[test]
+    fn the_list_band_carries_the_load_strip_over_a_blank_spacer() {
+        // The strip lands on row 1 of the list's band, the blank spacer keeps its place
+        // directly above the body, and the column headers sit one row lower than they used
+        // to. Rendered through the real `render_list` on a model carrying a fresh, realistic
+        // reading and the pane width the drive loop stamps.
+        let (w, h) = (100u16, 24u16);
+        let mut m = one_service_model();
+        m.set_host_load(load_fixture(), m.started);
+        m.set_list_content_width(list_content_width(w));
+        let terminal = render_list_buf(&m, w, h, false);
+        let buf = terminal.backend().buffer();
+        assert!(row_text(buf, 0, w).contains("afkd"), "row 0 is the title");
+        assert_eq!(
+            row_text(buf, 1, w).trim_end(),
+            "cpu ███░░░░░  38% · mem █████░░░ 9.7G/16G · net ↓1.2M/s ↑88k/s",
+            "row 1 is the host-load strip",
+        );
+        assert_eq!(
+            row_text(buf, 2, w).trim(),
+            "",
+            "row 2 is the blank spacer: {:?}",
+            row_text(buf, 2, w),
+        );
+        assert!(
+            header_line(buf, w).contains("Service"),
+            "the column headers moved down to row {LIST_TITLE_ROWS}: {:?}",
+            header_line(buf, w),
+        );
+    }
+
+    #[test]
+    fn a_daemon_that_never_sends_the_frame_renders_a_blank_strip_row() {
+        // With no sample the band is still three rows — the strip row is
+        // reserved whether or not a reading has landed, so the board never jumps a row when
+        // the first one arrives. Exactly today's blank row, one row taller.
+        let (w, h) = (100u16, 24u16);
+        let mut m = one_service_model();
+        m.set_list_content_width(list_content_width(w));
+        let terminal = render_list_buf(&m, w, h, false);
+        let buf = terminal.backend().buffer();
+        for y in [1u16, 2] {
+            assert_eq!(
+                row_text(buf, y, w).trim(),
+                "",
+                "row {y} is blank with no sample: {:?}",
+                row_text(buf, y, w),
+            );
+        }
+        assert!(
+            header_line(buf, w).contains("Service"),
+            "the column headers still sit at row {LIST_TITLE_ROWS}: {:?}",
+            header_line(buf, w),
+        );
+    }
+
+    #[test]
+    fn the_strip_draws_whole_at_every_width_and_never_wraps() {
+        // Sweep the list from a roomy pane down to one too narrow
+        // for even the bare percent. At every width the painted row 1 must be *exactly* the
+        // line the ladder planned — nothing clipped at the pane edge — and the spacer below
+        // it must stay blank, so nothing ever wrapped into it.
+        let h = 24u16;
+        for w in (1..=120u16).rev() {
+            let mut m = one_service_model();
+            m.set_host_load(load_fixture(), m.started);
+            m.set_list_content_width(list_content_width(w));
+            let terminal = render_list_buf(&m, w, h, false);
+            let buf = terminal.backend().buffer();
+            let want = crate::layout::plan_load_strip(&load_fixture(), list_content_width(w))
+                .map(|strip| {
+                    strip
+                        .spans
+                        .iter()
+                        .map(|s| s.text.as_str())
+                        .collect::<String>()
+                })
+                .unwrap_or_default();
+            assert_eq!(
+                row_text(buf, 1, w).trim_end(),
+                want,
+                "the drawn strip is the planned one at {w} columns",
+            );
+            assert_eq!(
+                row_text(buf, 2, w).trim(),
+                "",
+                "nothing wrapped into the spacer at {w}: {:?}",
+                row_text(buf, 2, w),
+            );
+        }
+    }
+
+    #[test]
+    fn the_strip_carries_its_information_through_weight_alone() {
+        // The strip introduces no colour, so `NO_COLOR` loses nothing. The same model
+        // rendered with colour on and off must paint row 1 byte-identically, set no
+        // foreground on any of its cells, and light the *same* columns — the bars' filled
+        // cells, which are the only runs that drop the DIM weight.
+        let (w, h) = (100u16, 24u16);
+        let mut m = one_service_model();
+        m.set_host_load(load_fixture(), m.started);
+        m.set_list_content_width(list_content_width(w));
+        let read = |color: bool| -> (String, Vec<u16>) {
+            let terminal = render_list_buf(&m, w, h, color);
+            let buf = terminal.backend().buffer();
+            let text = row_text(buf, 1, w);
+            let painted = text.trim_end().chars().count() as u16;
+            let mut lit = Vec::new();
+            for x in 0..painted {
+                assert_eq!(
+                    cell_fg(buf, x, 1),
+                    Some(Color::Reset),
+                    "the strip sets no foreground at column {x} (color = {color})"
+                );
+                if !cell_mod(buf, x, 1).contains(Modifier::DIM) {
+                    // The only runs painted at normal weight are the bars' filled cells.
+                    assert_eq!(
+                        glyph(buf, x, 1),
+                        "█",
+                        "column {x} carries normal weight, so it is a filled bar cell"
+                    );
+                    lit.push(x);
+                }
+            }
+            (text, lit)
+        };
+        let (colored, lit_colored) = read(true);
+        let (plain, lit_plain) = read(false);
+        assert_eq!(colored, plain, "the strip's text is colour-independent");
+        assert_eq!(
+            lit_colored, lit_plain,
+            "the same cells carry normal weight either way"
+        );
+        assert_eq!(
+            lit_colored.len(),
+            8,
+            "the fixture's two bars light 3 + 5 cells: {lit_colored:?}"
+        );
+    }
+
+    #[test]
     fn a_blank_spacer_separates_the_title_band_from_the_body_in_every_view() {
-        // AC: one blank row sits directly under the title line so the dense chrome and the
-        // body's first row don't read as one flush block — row 0 is the title, row 1 is
-        // entirely blank, row 2 is the first body row. Proven in all four title-pinned views
-        // so the body offset is consistent and the chrome never jumps between views.
+        // AC: one blank row sits **directly above the body** in every title-pinned view, so
+        // the dense chrome and the body's first row don't read as one flush block. In the log,
+        // info and tree views that is row 1, with the first body row at 2. The **list** alone
+        // carries one extra chrome row between its title line and that spacer — the host-load
+        // strip (ADR-0080) — so it reads title · strip · spacer · column headers. Proven in
+        // all four so the body offset stays consistent per view and the chrome never jumps.
         use afkd_engine::trace::NodeKind::{Cmd, Workflow};
         use ratatui::backend::TestBackend;
         let (w, h) = (100u16, 24u16);
@@ -14369,15 +14582,31 @@ mod tests {
             );
         };
 
-        // List: row 0 the global header, row 2 the column-header row.
-        let list = render_list_buf(&one_service_model(), w, h, false);
+        // List: row 0 the global header, row 1 the load strip, row 2 the spacer, row 3 the
+        // column-header row. The model carries a fresh sample and the stamped pane width, so
+        // row 1 really is drawn chrome — asserting its *presence* is what keeps this guard
+        // load-bearing, since a bare re-index would pass on an all-blank band.
+        let mut m = one_service_model();
+        m.set_host_load(load_fixture(), m.started);
+        m.set_list_content_width(list_content_width(w));
+        let list = render_list_buf(&m, w, h, false);
         let lbuf = list.backend().buffer();
         assert!(row_text(lbuf, 0, w).contains("afkd"), "row 0 is the title");
-        blank(lbuf);
-        let hdr = row_text(lbuf, 2, w);
+        let strip = row_text(lbuf, 1, w);
+        assert!(
+            strip.starts_with("cpu ") && strip.contains('%'),
+            "row 1 is the host-load strip, not a blank: {strip:?}",
+        );
+        assert_eq!(
+            row_text(lbuf, 2, w).trim(),
+            "",
+            "row 2 is the list's blank spacer, directly above its body: {:?}",
+            row_text(lbuf, 2, w),
+        );
+        let hdr = row_text(lbuf, 3, w);
         assert!(
             hdr.contains("Service") && hdr.contains("Trigger"),
-            "row 2 is the column-header row: {hdr:?}",
+            "row 3 is the column-header row: {hdr:?}",
         );
 
         // Log pane: row 0 the fixed `Log` title, row 2 the first log line (ADR-0071).

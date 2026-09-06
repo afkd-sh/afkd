@@ -908,6 +908,42 @@ mod tests {
     }
 
     #[test]
+    fn a_host_load_frame_is_ignored_and_cannot_settle_a_command() {
+        // The daemon broadcasts its host load once a second (ADR-0080) to **every** attached
+        // client, including a scripted one mid-verdict — so `afkd stop` and its siblings now
+        // meet load frames on their own connection. The existing catch-alls are what carry
+        // that, and this pins them: the frame resolves nothing for any verb, and it does not
+        // count as the daemon "answering about this service" either, so it cannot satisfy the
+        // accept deadline the way a real frame does. Deliberately no `HostLoad` arm is added
+        // to `classify` — that would be the bug, not the fix.
+        let load = Frame::Meta(Meta::HostLoad {
+            cpu_pct: 100,
+            mem_used: 10_415_140_044,
+            mem_total: 16 * 1024 * 1024 * 1024,
+            rx_bps: 1_258_291,
+            tx_bps: 90_112,
+        });
+        for verb in [
+            ControlVerb::Start,
+            ControlVerb::Stop,
+            ControlVerb::Restart,
+            ControlVerb::Fire,
+            ControlVerb::Force,
+        ] {
+            assert_eq!(
+                classify(verb, &pre("armed"), SVC, &load),
+                Verdict::Ignore,
+                "{} ignores a load frame",
+                verb.word()
+            );
+        }
+        assert!(
+            !frame_names(&load, SVC),
+            "a load frame names no service, so it cannot arm the accept deadline"
+        );
+    }
+
+    #[test]
     fn the_daemons_own_refusal_text_is_what_the_verb_prints() {
         // A draining daemon answers every operator verb with `Meta::Error`. Its text is the
         // daemon's, not a re-worded client guess — prefixed `afkd <verb>: ` because it is a

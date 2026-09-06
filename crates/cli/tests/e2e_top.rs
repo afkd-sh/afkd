@@ -372,6 +372,82 @@ fn top_attaches_seeds_and_round_trips_a_control() {
     );
 }
 
+/// ADR-0080 — **the host-load strip, end to end against a real daemon.** The client samples
+/// nothing: the numbers come off the wire from the daemon's own `/proc`, once a second, and
+/// land on row 1 of the list's band.
+///
+/// The assertion is on the strip's **shape**, never on values: this runs on whatever machine CI
+/// hands it, and an idle box legitimately reads `cpu ░░░░░░░░   0%` with `↓0/s ↑0/s`.
+#[test]
+fn top_paints_the_daemons_host_load_strip() {
+    let dir = dir_with_config(
+        r#"
+        service grp::svc {
+          trigger interval { every 1h }
+          run { run_cmd "true" }
+        }
+        "#,
+    );
+
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    let tui = attach_and_wait_for_board(dir.path());
+    // The first *broadcast* reading is the sampler's second pass (the first primes its
+    // counters), so the strip lands a second or two after the board — the seed covers a
+    // client attaching later, and this one attaches first.
+    assert!(
+        tui.wait_until(BUDGET, |s| {
+            let strip = s.lines().nth(1).unwrap_or("");
+            strip.starts_with("cpu ")
+                && strip.contains('%')
+                && (strip.contains('█') || strip.contains('░'))
+                && strip.contains('↓')
+                && strip.contains('↑')
+                && strip.contains("/s")
+        }),
+        "row 1 never carried the host-load strip; last screen:\n{}",
+        tui.screen()
+    );
+
+    // The strip took row 1, the blank spacer kept its
+    // place directly above the body, and the column headers moved down to row 3.
+    let screen = tui.screen();
+    let rows: Vec<&str> = screen.lines().collect();
+    assert!(
+        rows[0].contains("afkd"),
+        "row 0 is the title; screen:\n{screen}"
+    );
+    assert_eq!(
+        rows[2].trim(),
+        "",
+        "row 2 is the blank spacer; screen:\n{screen}"
+    );
+    assert!(
+        rows[3].contains("Service") && rows[3].contains("Trigger"),
+        "row 3 is the column-header row; screen:\n{screen}"
+    );
+
+    // `q` detaches; the daemon — whose sampler thread is joined on the drain — still exits 0.
+    tui.send(b"q");
+    assert_eq!(
+        tui.wait_exit(BUDGET).status.code(),
+        Some(0),
+        "the client detaches with exit 0"
+    );
+    signal_child(&daemon, libc::SIGINT);
+    let out = wait_or_kill(daemon, BUDGET);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "the daemon drains cleanly with the sampler thread joined; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 /// A parked service's `init` faults (`test -f ready` with no `ready` file), so its thread
 /// reports `crashed` and exits — and nothing joined it, so the supervisor entry stayed
 /// `Running` and the `Start` guard turned every later `[s]` into a silent no-op. Three
