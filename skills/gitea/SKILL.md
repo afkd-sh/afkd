@@ -139,7 +139,7 @@ ADR-0017):
   `$AFKD_SCRATCH_DIR/issue/number`). `list_comments.py`/`post_comment.py` accept
   `--issue N` to override it for a different issue/PR.
 - `AFKD_SCRATCH_DIR` — additionally required by `fetch_attachment.py` (the
-  download destination) and by `ask.py` (where its park marker, `needs-input`, is
+  download destination) and by `ask.py` (where its park marker, `park`, is
   written). Both fail loudly when it is unset.
 - `GITEA_PR_BASE` — the PR base branch, defaulting to `main`.
 

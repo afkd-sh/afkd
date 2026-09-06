@@ -95,7 +95,7 @@ pub enum RunRefFault {
 }
 
 /// Check a comment's text for `@{run:…}` legality, given whether run facts are
-/// available at this moment (`true` for `on_done`/`on_fail`/`on_needs_input`,
+/// available at this moment (`true` for `on_done`/`on_fail`/`on_park`,
 /// `false` for `on_claim`). Returns the first fault, or `Ok(())` when every
 /// reference is legal (or there are none).
 ///

@@ -40,7 +40,7 @@ use crate::settings::{GiteaConfig, LifecycleAction};
 // scaffold (`RunFileLog`, `unit_run_name`, `panic_message`) is reached only by
 // `afkd_forge::drive` now, so it is no longer re-exported here.
 pub use afkd_forge::{
-    lock, render_feedback_section, FeedbackItem, ISSUE_DIR, NUMBER_FILE, TASK_FILE,
+    lock, render_feedback_section, FeedbackItem, ISSUE_DIR, NUMBER_FILE, PARK_FILE, TASK_FILE,
 };
 
 /// The in-progress label the claim adds (and `on_fail` removes by id). A fixed
@@ -54,29 +54,13 @@ pub const CLAIMED_LABEL: &str = "afkd/claimed";
 /// (the clarification gate), and removes again on the next claim. A fixed
 /// internal name, sibling of [`CLAIMED_LABEL`]: the trigger manages it itself so
 /// the awaiting state stays authoritative regardless of any user
-/// `on_needs_input` actions.
+/// `on_park` actions.
 pub(crate) const AWAITING_LABEL: &str = "afkd/awaiting-reply";
 
 /// The colour every afkd-managed label is created with (`CreateLabelOption`
 /// requires a `color` beside the name). One constant for both, so a repository
 /// afkd set up itself shows a consistent pair of badges.
 pub(crate) const AFKD_LABEL_COLOR: &str = "#7057ff";
-
-/// Scratch-root-relative marker file an agent writes (via the `gitea` skill's
-/// `ask` action) to request the run be parked pending human input. The workflow
-/// gates on it to stop the run at the ask — `if run_cmd "test -f
-/// $AFKD_SCRATCH_DIR/needs-input" { fail … }` — and the trigger then reads it to
-/// **park** the issue rather than fail it (labels `afkd/awaiting-reply`,
-/// unassigns), re-claiming once a human replies.
-///
-/// It lives in the attempt's scratch dir, which the agent reaches through
-/// [`afkd_engine::context::ENV_SCRATCH_DIR`], for two reasons. The scratch dir is *outside* any
-/// `in_worktree` copy, so agent, gate, and trigger name the same file whether the
-/// run is in-repo or in a worktree the engine tears down. And it is minted fresh
-/// per unit-attempt, so a marker can only ever speak for the attempt that wrote
-/// it — there is no stale marker to park the next issue, and no cleanup step to
-/// forget.
-pub(crate) const NEEDS_INPUT_FILE: &str = "needs-input";
 
 /// The scratch sub-location holding the bare PR number (PR-review trigger).
 pub const PR_DIR: &str = "pr";

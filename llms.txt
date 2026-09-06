@@ -1174,6 +1174,7 @@ finishes, or fails.
 | `on_claim`       | `{ <actions> }`          | no       | none                   |
 | `on_done`        | `{ <actions> }`          | no       | none                   |
 | `on_fail`        | `{ <actions> }`          | no       | none                   |
+| `on_park`        | `{ <actions> }`          | no       | none                   |
 
 The board address and the two credentials are **required in the config**: they flow
 config → child environment with no process-environment fallback, so an omitted one
@@ -1181,7 +1182,8 @@ would authenticate as the empty string rather than be picked up from the daemon'
 environment. They are checked last, after every other fault, and reported in the
 order `board`, `api_key`, `token`.
 
-The card-lifecycle actions legal inside `on_claim` / `on_done` / `on_fail`:
+The card-lifecycle actions legal inside `on_claim` / `on_done` / `on_fail` /
+`on_park`:
 
 | Action                                | Effect                                        |
 |---------------------------------------|-----------------------------------------------|
@@ -1203,9 +1205,26 @@ just did (ADR-0064): `@{run:duration}`, `@{run:cost}`, `@{run:turns}`, and
 `<service>/` (see `runs_dir`, §4), so the comment can point at that run's `run.log`
 — are substituted at run end. Unlike every other reference these resolve at *run time*,
 not at load — so they are legal **only in a moment with a run behind them**
-(`on_done`, `on_fail`, and gitea's `on_needs_input`). A `@{run:…}` in `on_claim`,
-or an unknown key like `@{run:bogus}`, is a hard load error. `comment` and its
-`@{run:…}` facts work the same way on the forge triggers below.
+(`on_done`, `on_fail`, and the `on_park` that `trello` and `gitea` also have). A
+`@{run:…}` in `on_claim`, or an unknown key like `@{run:bogus}`, is a hard load
+error. `comment` and its `@{run:…}` facts work the same way on the forge triggers
+below.
+
+**The clarification gate — `on_park` and the `Awaiting Reply` badge.** A card run has
+a third outcome between finish and fail. The bundled `trello` skill's **ask** action
+posts the agent's question on the card and writes the marker `park` into the run's
+scratch dir; the trigger reads that marker at run end — **whatever** signal the run
+ended with — and *parks* the card instead of failing it: it releases the claim, adds
+the `Awaiting Reply` label, and moves nothing. `on_fail` does not run and no
+`[afkd-attempt]` marker goes up, so the card keeps its place, its list and its unspent
+attempts. Ahead of `pick_from` on every beat the trigger asks the board which open
+cards carry that label (one small request; an idle beat pays nothing more) and
+re-claims any whose thread has a comment afkd did not write, newer than afkd's own
+last word — from wherever it sits, with the badge taken off and the reply in the fresh
+brief. Nothing needs configuring: the badge is the trigger's own, and `on_park` only
+adds extras on top. A multi-step workflow must still stop itself at the ask with
+`if run_cmd "test -f $AFKD_SCRATCH_DIR/park" { fail "…" }`, since the marker parks the
+card but does not halt the workflow.
 
 Without `require_member`, the poll claims the card at the head of `pick_from`. With
 it, the poll claims the **first eligible** card — the first one that member is
@@ -1262,6 +1281,7 @@ service board {
     on_done  { move_to "Review" { at top }; mark_complete; remove_label "ready"
                comment "Done in @{run:duration}." }
     on_fail  { move_to "Backlog" { at bottom }; add_label "needs-triage" }
+    on_park  { comment "parked after @{run:duration} — waiting on you" }
   }
   run { run_cmd "./work-the-card.sh" }
 }
@@ -1297,11 +1317,12 @@ only `gitea` has `org`.
 | `follow_comments` | the mid-run comment watch     | the mid-run comment watch (both kinds take it)              |
 | `author_me`    | **rejected** — not a key here | optional flag: only the bot's own PRs/MRs                   |
 
-`on_needs_input` is a fourth lifecycle block that **only `gitea` has**. It is
-rejected by every other trigger, including `gitea_pr_review`. `discuss_with` is
-likewise `gitea`-issue-only: `github`, `gitlab`, and all three review kinds reject
-it. `follow_comments` is the opposite — the one key **every** unit trigger takes,
-`trello` included.
+`on_park` is a fourth lifecycle block that, of these three, **only `gitea` has** —
+`trello` has one too (above), and nothing else does. It is rejected by `github`,
+`gitlab`, and all three review kinds, which re-fire off their own thread.
+`discuss_with` is likewise `gitea`-issue-only here (`trello` has its own):
+`github`, `gitlab`, and all three review kinds reject it. `follow_comments` is the
+opposite — the one key **every** unit trigger takes, `trello` included.
 
 **`gitea`'s `discuss_with` reply gate.** Without it, an issue that stays assigned to
 the bot is a candidate on *every* poll, so a finished run re-fires and the bot answers
@@ -1318,7 +1339,7 @@ there is no `self` operand: afkd's own login is struck from the list however it 
 written. Those same allowed replies are what the regenerated task brief hands the
 agent. Every gated turn ends with afkd as the last speaker: if the agent posts
 nothing, the trigger posts one terse backstop comment, which a `comment` in
-`on_done`/`on_fail`/`on_needs_input` suppresses.
+`on_done`/`on_fail`/`on_park` suppresses.
 
 **The `follow_comments` mid-run watch (every unit trigger).** Every gate above decides things
 *between* runs. The task brief is a snapshot taken at claim time, so a comment posted while
@@ -1387,7 +1408,7 @@ service gitea_issues {
     on_claim       { assign_me; label_add "afkd/working" }
     on_done        { label_remove "afkd/working"; close }
     on_fail        { label_remove "afkd/working"; unassign }
-    on_needs_input { label_add "afkd/question" }
+    on_park        { label_add "afkd/question" }
   }
   run { run_cmd "./fix-the-issue.sh" }
 }
@@ -2133,8 +2154,8 @@ scratch dir (§3).
    Neither spelling is accepted by the other family. `add_labels`, `remove_labels`,
    and `assignee_ids` are GitLab REST field names, not config keys.
 9. **Putting `source_label` on a review trigger, or `author_me` on an issue
-   trigger.** Each is rejected by the other family. `on_needs_input` exists only on
-   `gitea`.
+   trigger.** Each is rejected by the other family. `on_park` exists only on
+   `trello` and `gitea`.
 10. **`timeout` on a lifecycle verb with no wait to bound**, or `wait true` on the
     service running the step. Both are load errors. Remember `wait` already defaults
     to `true` for another service and to `false` for `self`.

@@ -36,10 +36,10 @@ the line that already set it — never a silently-kept first occurrence. So the 
 rule about cardinality reads both ways: a list key may be split across lines, and a
 single-valued key must appear at most once.
 
-The exception is a forge lifecycle body (`on_claim`/`on_done`/`on_fail`/
-`on_needs_input`), which is a **sequence of actions** rather than a set of
-settings: every key there may repeat, so two `label_add` lines add two labels and
-two `comment` lines post two comments, in source order.
+The exception is a lifecycle body (`on_claim`/`on_done`/`on_fail`/`on_park`),
+which is a **sequence of actions** rather than a set of settings: every key there
+may repeat, so two `label_add` lines add two labels and two `comment` lines post
+two comments, in source order.
 
 > **Verify before you depend on it.** `afkd validate <conf>` loads and
 > constructs the config offline; `afkd doctor <conf>` adds a host-readiness
@@ -413,11 +413,12 @@ on_done { comment "landed in @{run:duration} — log: runs/groom/@{run:name}/run
 ```
 
 Legality is checked at load, stamped `path:line`: a `@{run:…}` reference is **only**
-valid in a moment that has a run behind it — `on_done`, `on_fail`, and gitea's
-`on_needs_input`. In the pre-run `on_claim`, where no run has happened, it is a **hard
-error**, never a silent empty string; so is an **unknown key** (only `duration`,
-`cost`, `turns`, `name` are valid). Because the escape `@@{` is collapsed before the vendor
-sees the text, a literal `@{run:…}` cannot be written into a comment body.
+valid in a moment that has a run behind it — `on_done`, `on_fail`, and the `on_park`
+that `gitea` and `trello` also have. In the pre-run `on_claim`, where no run has
+happened, it is a **hard error**, never a silent empty string; so is an **unknown
+key** (only `duration`, `cost`, `turns`, `name` are valid). Because the escape `@@{`
+is collapsed before the vendor sees the text, a literal `@{run:…}` cannot be written
+into a comment body.
 
 ### Semantics
 
@@ -870,8 +871,9 @@ the provider layer.
 | `on_claim`       | `{ <actions> }`      | card-lifecycle actions when work starts |
 | `on_done`       | `{ <actions> }`      | card-lifecycle actions when work finishes |
 | `on_fail`       | `{ <actions> }`      | card-lifecycle actions when work fails |
+| `on_park`       | `{ <actions> }`      | optional extras when a run parks for a reply |
 
-The actions inside an `on_claim` / `on_done` / `on_fail` block are:
+The actions inside an `on_claim` / `on_done` / `on_fail` / `on_park` block are:
 
 | Action                              | Effect                                  |
 |-------------------------------------|-----------------------------------------|
@@ -882,7 +884,7 @@ The actions inside an `on_claim` / `on_done` / `on_fail` block are:
 | `remove_label "<name>"`             | remove a named label from the card; idempotent (removing a label not on the card is a no-op) |
 | `add_member "<name>" \| self`       | add a member to the card (`self` = the member the trigger's credentials authenticate as); additive and idempotent |
 | `remove_member "<name>" \| self`    | remove a member from the card (`self` = the member the trigger's credentials authenticate as); idempotent (removing a member not on the card is a no-op) |
-| `comment "<text>"`                  | post a comment on the card; `@{run:…}` interpolates run facts in `on_done`/`on_fail`, rejected in `on_claim` |
+| `comment "<text>"`                  | post a comment on the card; `@{run:…}` interpolates run facts in `on_done`/`on_fail`/`on_park`, rejected in `on_claim` |
 
 **Repeating an action.** The label and member verbs are all idempotent, so a
 retried card cannot fault on its own lifecycle: `add_label` and `add_member` are
@@ -940,6 +942,50 @@ all. Omitting the key leaves the claim path unchanged;
 afkd as the last speaker: if the agent posts nothing, the engine posts one terse
 backstop comment so the card does not re-fire on the next poll.
 
+**The clarification gate.** A run on a card has a third outcome between finish and
+fail: when the card is too ambiguous to build — or its premise does not hold at all
+— the agent can **ask first**. Give a worker the bundled `trello` skill (see
+[Skills](#skills)); its **ask** action posts the agent's message on the card and
+writes the marker `park` into the run's scratch dir (`$AFKD_SCRATCH_DIR`). The
+trigger reads that marker at the end of the run and *parks* the card instead of
+failing it: it releases the claim, adds the `Awaiting Reply` label, and **moves
+nothing** — the card keeps its place, its list, and its unspent attempts. `on_fail`
+does not run, no `[afkd-attempt]` marker goes up, and the poll goes on to the next
+card. The label is managed by the trigger itself, so the gate holds with no
+`on_park` block; `on_park` is only for extras (`on_park { move_to "Discussion" }`
+for a board that wants parked cards gathered somewhere).
+
+The badge is also how afkd **finds the card again**. Once a beat, before it reads
+`pick_from`, the trigger asks the board which of its open cards carry
+`Awaiting Reply`; a badged card whose thread has gained a comment afkd did not
+write, newer than afkd's own last word, is claimed again right there — wherever it
+sits on the board, ahead of anything queued — the badge comes off, and the reply
+arrives under **New comments** in the fresh brief. A badged card nobody has answered
+is left alone. Badge it with a `without_label` name to veto it; archive it and it
+stops being scanned at all. An idle beat costs exactly one extra board request.
+
+**Stop the run at the ask, yourself.** The marker is read whatever signal the run
+ended with, but the engine does not halt the workflow for you. A single-step
+workflow needs no gate — the run ends at the ask. A **multi-step** one must gate the
+rest on the marker, so nothing runs past the question:
+
+<!-- validate: steps -->
+```conf
+run_agent builder { prompt "build the card; run the trello skill's ask action if it is unclear" }
+if run_cmd "test -f $AFKD_SCRATCH_DIR/park" { fail "parked: awaiting a human reply" }
+# reviewer / commit steps below never run when the agent asked
+```
+
+The `fail` aborts the run; the trigger reclassifies that fault into the park. The
+scratch dir is **outside** any `in_worktree` copy, so the marker survives the copy
+being torn down and agent, gate, and trigger all name the same file.
+
+**The badge is findability, not a lock.** A service whose `on_claim` does not move
+the card out of `pick_from` will re-claim its own parked card on the next beat,
+exactly as an `on_done`-less config re-fires today — drag it elsewhere, or give the
+service an `on_claim { move_to … }`, as the example below does. A human who drags a
+badged card back into `pick_from` gets it claimed and unbadged, answered or not.
+
 <!-- validate: trigger -->
 ```conf
 trigger trello {
@@ -951,6 +997,7 @@ trigger trello {
   on_claim { move_to "In Progress" { at top } }
   on_done { move_to "Review"      { at top } }
   on_fail { move_to "Backlog"     { at bottom } }
+  on_park { comment "parked after @{run:duration} — waiting on you" }
 }
 ```
 
@@ -981,7 +1028,7 @@ signal suffices.
 | `on_claim`       | `{ <actions> }`   | issue-lifecycle actions when work starts           |
 | `on_done`       | `{ <actions> }`   | issue-lifecycle actions when work finishes         |
 | `on_fail`       | `{ <actions> }`   | issue-lifecycle actions when work fails            |
-| `on_needs_input`| `{ <actions> }`   | optional extras when a run parks for a reply       |
+| `on_park`       | `{ <actions> }`   | optional extras when a run parks for a reply       |
 
 **Exactly one** of `repo` (a single `owner/name`) or `org` (every repo of an org)
 is required — naming neither or both is rejected. `author_me` is **not** a key
@@ -1014,7 +1061,7 @@ vocabulary from trello's — they act through Gitea's native primitives:
 | `label_add "<name>"`    | add a named label                       |
 | `label_remove "<name>"` | remove a named label                    |
 | `close`                 | close the issue                         |
-| `comment "<text>"`      | post a comment on the issue/PR; `@{run:…}` interpolates run facts in `on_done`/`on_fail`/`on_needs_input`, rejected in `on_claim` |
+| `comment "<text>"`      | post a comment on the issue/PR; `@{run:…}` interpolates run facts in `on_done`/`on_fail`/`on_park`, rejected in `on_claim` |
 
 **Mind the spelling.** All three forges — `gitea`, `github`, `gitlab` — write their
 label actions verb-last, `label_add` and `label_remove`; `trello` writes the same
@@ -1044,15 +1091,15 @@ trigger gitea {
 **The clarification gate.** A run has a third outcome between finish and fail:
 when the issue is too ambiguous to implement, the agent can **ask first**. Give a
 worker the bundled `gitea` skill (see [Skills](#skills)); its **ask** action posts
-the agent's questions on the issue and writes the marker `needs-input` into the
-run's scratch dir (`$AFKD_SCRATCH_DIR`). The trigger reads that marker at the end of
+the agent's questions on the issue and writes the marker `park` into the run's
+scratch dir (`$AFKD_SCRATCH_DIR`). The trigger reads that marker at the end of
 the run and *parks* the issue instead of failing it — drops the claim, labels it
-`afkd/awaiting-reply`,
-removes the bot from the assignees, **without closing it**. The label is managed by the trigger itself, so
-the gate holds even with no `on_needs_input` block; `on_needs_input` is only for
-extras (a custom label, say). A parked issue is **re-claimed automatically on a
-later poll once a human replies** with a comment newer than the bot's last word —
-a fresh run starts with the answer in the thread (read it via the `gitea` skill).
+`afkd/awaiting-reply`, removes the bot from the assignees, **without closing it**.
+The label is managed by the trigger itself, so the gate holds even with no
+`on_park` block; `on_park` is only for extras (a custom label, say). A parked issue
+is **re-claimed automatically on a later poll once a human replies** with a comment
+newer than the bot's last word — a fresh run starts with the answer in the thread
+(read it via the `gitea` skill).
 The exchange repeats until the agent has what it needs, then it proceeds to
 `on_done` as usual.
 
@@ -1067,7 +1114,7 @@ it. One requirement remains:
 
   ```conf
   run_agent fixer { prompt """… run the gitea skill's ask action if unclear …""" }
-  if run_cmd "test -f $AFKD_SCRATCH_DIR/needs-input" { fail "parked: awaiting a human reply" }
+  if run_cmd "test -f $AFKD_SCRATCH_DIR/park" { fail "parked: awaiting a human reply" }
   # reviewer / commit / PR steps below never run when the agent asked
   ```
 
@@ -1094,7 +1141,7 @@ hands the agent, filtered by the same allow-list.
 Every gated turn ends with afkd as the last speaker: if the agent posts nothing, the
 trigger posts one terse backstop comment (`reviewed, nothing to add`, `awaiting a
 human reply`, or `run did not complete: …`) so the issue does not re-fire on the next
-poll. A `comment` in `on_done`/`on_fail`/`on_needs_input` counts as afkd speaking and
+poll. A `comment` in `on_done`/`on_fail`/`on_park` counts as afkd speaking and
 suppresses it. Omitting the key leaves the claim path unchanged — no comments are read
 at all outside the `afkd/awaiting-reply` re-arm above; `anyone` is an explicit value,
 not the same as omitting it. `discuss_with` is an **issue-trigger** key:

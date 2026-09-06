@@ -688,7 +688,7 @@ fn gitea_lost_claim_releases_and_does_not_fire() {
     assert!(!forge.saw("PATCH", "/issues/1"), "and assigns nobody");
 }
 
-/// The clarification gate **inside `in_worktree`**: the ask writes its `needs-input`
+/// The clarification gate **inside `in_worktree`**: the ask writes its `park`
 /// marker into `$AFKD_SCRATCH_DIR` from within the throwaway copy, the gate `fail`s
 /// to stop the run, the copy is torn down — and the trigger still finds the marker,
 /// so it **parks** the issue instead of failing it.
@@ -717,8 +717,8 @@ fn gitea_in_worktree_ask_parks_the_issue() {
         &forge,
         r#"on_claim { assign_me }"#,
         r#"in_worktree HEAD {
-             run_cmd "touch $AFKD_SCRATCH_DIR/needs-input"
-             if run_cmd "test -f $AFKD_SCRATCH_DIR/needs-input" { fail "parked: awaiting a human reply" }
+             run_cmd "touch $AFKD_SCRATCH_DIR/park"
+             if run_cmd "test -f $AFKD_SCRATCH_DIR/park" { fail "parked: awaiting a human reply" }
            }"#,
     );
     git_init_repo(dir.path());
@@ -894,6 +894,92 @@ fn trello_poll_claims_an_eligible_card_and_runs_it() {
     assert!(
         forge.saw("POST", "/cards/CARD/actions/comments"),
         "the claim comment was posted"
+    );
+}
+
+/// The clarification gate **inside `in_worktree`**, on trello: the ask writes its
+/// `park` marker into `$AFKD_SCRATCH_DIR` from within the throwaway copy, the gate
+/// `fail`s to stop the run, the copy is torn down — and the trigger still finds the
+/// marker, so it **parks** the card instead of failing it.
+///
+/// The first `run_cmd` stands in for `skills/trello/ask.py` (no worker provider is
+/// reachable hermetically); what follows it is the multi-step workflow gate exactly
+/// as `docs/configuration.md` teaches it. The park's positive signature is the
+/// `POST /cards/CARD/idLabels` attaching `Awaiting Reply` — the state the next
+/// beat's board-wide scan re-finds the card by — beside the claim `DELETE`.
+///
+/// The negative half is the point of the card: `on_fail` is configured with exactly
+/// the dead end a parked card used to land in (`Backlog` + a red `Problem` label),
+/// and neither reaches the board.
+///
+/// The two label routes are needed because `add_label` resolves the name against
+/// the board before attaching; the default `[]` reply would send it down the
+/// create-label branch instead. `GET /boards/BID/cards` falls to the default `[]`,
+/// so the parked scan finds nothing and costs one request a beat.
+#[test]
+fn trello_in_worktree_ask_parks_the_card() {
+    if !git_available() {
+        eprintln!("SKIP trello_in_worktree_ask_parks_the_card: `git` not found on PATH.");
+        return;
+    }
+    let forge = Loopback::builder()
+        .get(
+            "/boards/BID/lists",
+            r#"[{"id":"L1","name":"Up for Grabs"}]"#,
+        )
+        .get(
+            "/lists/L1/cards",
+            &format!(r#"[{{"id":"CARD","name":"Fix","desc":"do it","shortLink":"{SHORT_LINK}"}}]"#),
+        )
+        .post(
+            "/cards/CARD/actions/comments",
+            &format!(r#"{{"id":"{OURS}","data":{{"text":"[afkd-claim] owner=afkd"}}}}"#),
+        )
+        .get(
+            "/cards/CARD/actions",
+            &format!(r#"[{{"id":"{OURS}","data":{{"text":"[afkd-claim] owner=afkd"}}}}]"#),
+        )
+        .get(
+            "/boards/BID/labels",
+            r#"[{"id":"LBL","name":"Awaiting Reply"}]"#,
+        )
+        .post("/cards/CARD/idLabels", "{}")
+        .delete(&format!("/cards/CARD/actions/{OURS}/comments"), "{}")
+        .start();
+    let dir = dir_for_trello(
+        &forge,
+        r#"on_fail { move_to "Backlog"; add_label "Problem" }"#,
+        r#"in_worktree HEAD {
+             run_cmd "touch $AFKD_SCRATCH_DIR/park"
+             if run_cmd "test -f $AFKD_SCRATCH_DIR/park" { fail "parked: awaiting a human reply" }
+           }"#,
+    );
+    git_init_repo(dir.path());
+
+    let child = spawn_headless(dir.path(), &[]);
+    // Past the ~10 s claim settle, then the run and the park.
+    let parked = forge.wait_saw("POST", "/cards/CARD/idLabels", Duration::from_secs(25));
+    signal_child(&child, libc::SIGINT);
+    let out = wait_or_kill(child, Duration::from_secs(15));
+
+    assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
+    assert!(
+        parked,
+        "the park badged the card; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        forge.saw("DELETE", &format!("/cards/CARD/actions/{OURS}/comments")),
+        "the park released the claim comment"
+    );
+    assert!(
+        !forge.saw("PUT", "/cards/CARD"),
+        "a parked card does not move: captured={:?}",
+        forge.captured()
+    );
+    assert!(
+        !forge.saw("POST", "/boards/BID/labels"),
+        "`on_fail`'s `Problem` label was never created, so on_fail never ran"
     );
 }
 

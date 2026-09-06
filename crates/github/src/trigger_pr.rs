@@ -272,7 +272,7 @@ impl ForgeUnits for GithubPrUnits {
     ) -> bool {
         let actions = match outcome {
             UnitOutcome::Clean => &self.on_done,
-            UnitOutcome::NeedsInput | UnitOutcome::Failed => &self.on_fail,
+            UnitOutcome::Park | UnitOutcome::Failed => &self.on_fail,
         };
         // Whether the moment reached the remote (ADR-0059): an undelivered terminal
         // state holds the claim, so the spine's reaper retries the recovery.

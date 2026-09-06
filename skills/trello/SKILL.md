@@ -1,7 +1,7 @@
 ---
 name: trello
-description: Navigate and work the Trello card this run works on — read and post comments, rewrite the card's title and description, move it to another list, work the card's checklists, browse the board's lists and cards, handle attachments, and file a follow-up card. List the comments already on the card; re-read the card's checklists and tick an item you have genuinely completed; browse lists and cards to find related work; fetch an attachment (that is where a pasted screenshot lives, not in the comment text) so you can look at it; post a comment to report a finished plan, a blocker, or a changed approach; rename a groomed card into house style and move it out of the column it was groomed in; archive a card that has resolved to nothing so it leaves the board; attach an artifact back onto the card; or file follow-up work you discovered as a new card in the backlog instead of derailing onto it. Not for routine chatter.
-allowed-tools: Bash(*/list_lists.py *), Bash(*/list_lists.py), Bash(*/list_cards.py *), Bash(*/list_comments.py *), Bash(*/list_comments.py), Bash(*/list_checklists.py *), Bash(*/list_checklists.py), Bash(*/check_item.py *), Bash(*/list_attachments.py *), Bash(*/list_attachments.py), Bash(*/fetch_attachment.py *), Bash(*/post_comment.py *), Bash(*/post_attachment.py *), Bash(*/create_card.py *), Bash(*/read_description.py *), Bash(*/read_description.py), Bash(*/set_description.py *), Bash(*/set_name.py *), Bash(*/move_card.py *), Bash(*/archive_card.py *), Bash(*/archive_card.py), Bash(*/list_labels.py *), Bash(*/list_labels.py), Bash(*/add_label.py *), Bash(*/remove_label.py *)
+description: Navigate and work the Trello card this run works on — read and post comments, rewrite the card's title and description, move it to another list, work the card's checklists, browse the board's lists and cards, handle attachments, and file a follow-up card. List the comments already on the card; re-read the card's checklists and tick an item you have genuinely completed; browse lists and cards to find related work; fetch an attachment (that is where a pasted screenshot lives, not in the comment text) so you can look at it; post a comment to report a finished plan, a blocker, or a changed approach; ask a question that parks the card until a human replies, when it does not say enough to build or its premise does not hold; rename a groomed card into house style and move it out of the column it was groomed in; archive a card that has resolved to nothing so it leaves the board; attach an artifact back onto the card; or file follow-up work you discovered as a new card in the backlog instead of derailing onto it. Not for routine chatter.
+allowed-tools: Bash(*/list_lists.py *), Bash(*/list_lists.py), Bash(*/list_cards.py *), Bash(*/list_comments.py *), Bash(*/list_comments.py), Bash(*/list_checklists.py *), Bash(*/list_checklists.py), Bash(*/check_item.py *), Bash(*/list_attachments.py *), Bash(*/list_attachments.py), Bash(*/fetch_attachment.py *), Bash(*/post_comment.py *), Bash(*/ask.py *), Bash(*/post_attachment.py *), Bash(*/create_card.py *), Bash(*/read_description.py *), Bash(*/read_description.py), Bash(*/set_description.py *), Bash(*/set_name.py *), Bash(*/move_card.py *), Bash(*/archive_card.py *), Bash(*/archive_card.py), Bash(*/list_labels.py *), Bash(*/list_labels.py), Bash(*/add_label.py *), Bash(*/remove_label.py *)
 requires-executables: [python3]
 ---
 
@@ -28,6 +28,35 @@ rejects it and exits non-zero.
 !`"${CLAUDE_PLUGIN_ROOT}/skills/trello/post_comment.py" "<REPLACE WITH YOUR COMMENT>"`
 
 Pass `--card ID` to post to a different card (overrides `$TRELLO_CARD_ID`).
+
+## Ask for clarification and park the run
+
+Two situations mean you should **stop and ask a human** rather than build:
+
+- **A question.** The card does not say enough to implement it confidently — the
+  intent is unclear, a product decision is unmade, an acceptance criterion is
+  missing — and reading the code and the card's comments has not resolved it.
+- **A verdict.** The card's premise does not hold against the repository: the work
+  has already landed, the bug does not reproduce, the file or symbol it names does
+  not exist, or two of its requirements contradict each other.
+
+In either case state it plainly — the question, or what you found and why the card
+cannot be built as written — and run the helper with that as its single argument
+(**substitute your real message** for the placeholder):
+
+!`"${CLAUDE_PLUGIN_ROOT}/skills/trello/ask.py" "<REPLACE WITH YOUR QUESTIONS>"`
+
+In one step it posts your message as a comment on the active card **and** parks the
+run. afkd then **parks the card**: it releases its claim, adds the `Awaiting Reply`
+label, and moves nothing else — the card keeps its place, its list and its unspent
+attempts. Nothing re-picks it while it waits. When a human replies in the thread,
+afkd finds the badged card on a later poll, re-claims it wherever it sits, and a
+fresh run starts with the answer under **New comments** in its brief.
+
+After a successful call, **stop** — do not start implementing; the work resumes in
+the next run. Ask only about genuine ambiguities and genuine contradictions, not
+things the code itself would answer. Pass `--card ID` to ask on a different card
+(overrides `$TRELLO_CARD_ID`).
 
 ## Read and update the card description
 
@@ -278,6 +307,10 @@ locators are read **from the environment only** — the active card from
 `--card` / `--board` flag (there is no `$AFKD_SCRATCH_DIR/card/id` fallback). The
 helper paths are passed on the command line because `CLAUDE_PLUGIN_ROOT` is not
 exported into Bash subprocesses (ADR-0017).
+
+`AFKD_SCRATCH_DIR` — the per-run scratch dir — is additionally required by
+`fetch_attachment.py` (the download destination) and by `ask.py` (where its park
+marker, `park`, is written). Both fail loudly when it is unset.
 
 **Blast radius of the overrides.** The board token is account-wide, so `--card`
 and `--board` (and `list_cards.py`'s list id) can reach **any** board, list, or

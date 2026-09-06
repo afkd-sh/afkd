@@ -168,6 +168,12 @@ pub struct BoardConfig {
     pub on_done: Vec<LifecycleAction>,
     /// Actions performed when a card's work fails.
     pub on_fail: Vec<LifecycleAction>,
+    /// Optional extras performed when a run **parks** a card awaiting a human reply
+    /// (the clarification gate). The trigger manages the `Awaiting Reply` badge — the
+    /// state the parked scan re-finds the card by — itself, so the gate holds with no
+    /// block at all; this is only for a board that wants parked cards gathered
+    /// somewhere, or announced.
+    pub on_park: Vec<LifecycleAction>,
 }
 
 /// Redact the credential fields so a `{:?}` of a [`BoardConfig`] can never spill
@@ -194,6 +200,7 @@ impl std::fmt::Debug for BoardConfig {
             .field("on_claim", &self.on_claim)
             .field("on_done", &self.on_done)
             .field("on_fail", &self.on_fail)
+            .field("on_park", &self.on_park)
             .finish()
     }
 }
@@ -217,6 +224,7 @@ const ALLOWED_KEYS: &[&str] = &[
     "on_claim",
     "on_done",
     "on_fail",
+    "on_park",
 ];
 
 /// The subset of [`ALLOWED_KEYS`] a `trigger trello { … }` block may write **more than
@@ -303,6 +311,9 @@ pub fn board_config(settings: &SettingsTree) -> Result<BoardConfig, SettingsErro
         on_claim: parse_actions(settings.block("on_claim"), false)?,
         on_done: parse_actions(settings.block("on_done"), true)?,
         on_fail: parse_actions(settings.block("on_fail"), true)?,
+        // A park has a run behind it — the ask that wrote the marker — so `@{run:…}`
+        // is legal here too (ADR-0064).
+        on_park: parse_actions(settings.block("on_park"), true)?,
     };
     // The board address and credentials are required in the config (`api_key`/`token`
     // flow config → child env with no process-env fallback — an omitted cred injects
@@ -885,6 +896,58 @@ mod tests {
             cfg.on_done,
             vec![LifecycleAction::Comment("done in @{run:duration}".into())]
         );
+    }
+
+    #[test]
+    fn on_park_parses_its_extras_and_allows_run_refs() {
+        // The park moment's optional extras. A park has a run behind it — the ask that
+        // wrote the marker — so `@{run:…}` is legal here exactly as in `on_done`
+        // (ADR-0064), and the actions land in source order in their own field.
+        let cfg = board_config(&SettingsTree::from_entries(
+            [
+                creds(),
+                vec![block(
+                    "on_park",
+                    vec![
+                        scalar("move_to", "Discussion"),
+                        scalar("comment", "parked after @{run:duration}"),
+                    ],
+                )],
+            ]
+            .concat(),
+        ))
+        .expect("valid");
+        assert_eq!(
+            cfg.on_park,
+            vec![
+                LifecycleAction::MoveTo {
+                    list: "Discussion".into(),
+                    position: ListPosition::Top,
+                },
+                LifecycleAction::Comment("parked after @{run:duration}".into()),
+            ]
+        );
+        // An absent block is the expected case: the badge is the trigger's own.
+        let bare = board_config(&SettingsTree::from_entries(creds())).expect("valid");
+        assert!(bare.on_park.is_empty());
+    }
+
+    #[test]
+    fn a_repeated_on_park_is_rejected_as_single_valued() {
+        // `on_park` is a moment, not a list: two blocks would silently drop one, so a
+        // repeat is a load error naming the key and both lines — the same cardinality
+        // rule `on_done`/`on_fail` carry.
+        let mut first = block("on_park", vec![scalar("move_to", "Discussion")]);
+        first.line = 5;
+        let mut second = block("on_park", vec![scalar("move_to", "Backlog")]);
+        second.line = 11;
+        let err = board_config(&SettingsTree::from_entries(
+            [creds(), vec![first, second]].concat(),
+        ))
+        .expect_err("a repeated on_park is a load error");
+        assert_eq!(err.key, "on_park");
+        assert_eq!(err.line, 11, "the repeat's line — the one to delete");
+        assert!(err.problem.contains("more than once"), "{}", err.problem);
     }
 
     #[test]

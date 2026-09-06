@@ -9,7 +9,7 @@
 //! `settings.rs` chains [`LIFECYCLE_KEYS`] into its own allow-list union and calls
 //! [`parse_actions`] for each of its moments; which moment is wired with
 //! `run_refs_allowed` is the vendor's own answer, since only it knows its moments
-//! (gitea has a fourth, `on_needs_input`).
+//! (gitea and trello have a fourth, `on_park`).
 //!
 //! What stays per-vendor is the **dispatch**, in each vendor's `common.rs`: Gitea
 //! replaces the assignee set where GitHub adds and removes one and GitLab works by
@@ -69,8 +69,8 @@ pub const LIFECYCLE_REPEATABLE_KEYS: &[&str] = LIFECYCLE_KEYS;
 /// or a `label_add`/`label_remove` whose own scalar value names the label. An
 /// absent block is an empty list.
 /// `run_refs_allowed` is whether this moment receives the run's facts (`true` for
-/// the terminal moments — `on_done`/`on_fail`, and gitea's `on_needs_input` —
-/// `false` for the pre-run `on_claim`); it gates a `@{run:…}` reference in a
+/// the terminal moments — `on_done`/`on_fail`, and gitea's and trello's `on_park`
+/// — `false` for the pre-run `on_claim`); it gates a `@{run:…}` reference in a
 /// `comment` (ADR-0064).
 pub fn parse_actions(
     block: Option<&SettingsTree>,

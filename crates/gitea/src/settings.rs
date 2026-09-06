@@ -8,8 +8,8 @@
 //! and reject against different allow-lists. The [`LifecycleAction`] vocabulary and
 //! its parser are the forge triplet's shared ones ([`afkd_forge::lifecycle`]); what
 //! this file owns of them is the wiring — which moments exist (this provider has a
-//! fourth, `on_needs_input`), and which of them receive the run's facts. The core
-//! names no vendor either way (ADR-0006).
+//! fourth, `on_park`), and which of them receive the run's facts. The core names no
+//! vendor either way (ADR-0006).
 //!
 //! [`Trigger`]: afkd_config::Trigger
 
@@ -71,7 +71,7 @@ pub struct GiteaConfig {
     /// Actions performed when a unit **parks awaiting human input** (the
     /// clarification gate; issue trigger only). The trigger manages the
     /// `afkd/awaiting-reply` label itself; these are optional extras.
-    pub on_needs_input: Vec<LifecycleAction>,
+    pub on_park: Vec<LifecycleAction>,
     /// The comment-tail claim gate (issue trigger only): whose reply re-fires an
     /// issue afkd has already spoken on. `None` is the unset key — the claim path
     /// reads no comments at all; [`Anyone`](DiscussWith::Anyone) is an explicit
@@ -105,7 +105,7 @@ impl std::fmt::Debug for GiteaConfig {
             .field("on_claim", &self.on_claim)
             .field("on_done", &self.on_done)
             .field("on_fail", &self.on_fail)
-            .field("on_needs_input", &self.on_needs_input)
+            .field("on_park", &self.on_park)
             .field("discuss_with", &self.discuss_with)
             .field("follow_comments", &self.follow_comments)
             .finish()
@@ -113,7 +113,7 @@ impl std::fmt::Debug for GiteaConfig {
 }
 
 /// The issue trigger's full key set: the shared keys plus `source_label`,
-/// `discuss_with` and `on_needs_input`.
+/// `discuss_with` and `on_park`.
 const ALLOWED_ISSUE_KEYS: &[&str] = &[
     "base_url",
     "repo",
@@ -127,7 +127,7 @@ const ALLOWED_ISSUE_KEYS: &[&str] = &[
     "on_claim",
     "on_done",
     "on_fail",
-    "on_needs_input",
+    "on_park",
 ];
 
 /// The PR-review trigger's full key set: the shared keys plus `author_me` (and,
@@ -186,8 +186,8 @@ pub fn issue_config(settings: &SettingsTree) -> Result<GiteaConfig, SettingsErro
         .opt_scalar("source_label")
         .unwrap_or_default()
         .to_string();
-    // `on_needs_input` fires after a run that needs input, so its facts are available.
-    cfg.on_needs_input = parse_actions(settings.block("on_needs_input"), true)?;
+    // `on_park` fires after a run that asked for input, so its facts are available.
+    cfg.on_park = parse_actions(settings.block("on_park"), true)?;
     cfg.discuss_with = parse_discuss_with(settings)?;
     // The mid-run watch cadence. Unset ⇒ no watch, so an issue trigger costs exactly
     // what it did before the seam existed.
@@ -270,7 +270,7 @@ fn shared_config(settings: &SettingsTree) -> Result<GiteaConfig, SettingsError> 
         on_done: parse_actions(settings.block("on_done"), true)?,
         on_fail: parse_actions(settings.block("on_fail"), true)?,
         // Issue-only; `issue_config` fills them. The PR allow-list rejects both keys.
-        on_needs_input: Vec::new(),
+        on_park: Vec::new(),
         discuss_with: None,
         follow_comments: None,
     };
@@ -560,8 +560,8 @@ mod tests {
     /// vocabulary and every fault it can raise belong to `afkd_forge::lifecycle` and are
     /// tested there once; what is only provable here is that each moment reaches that
     /// parser under its own `run_refs_allowed` — `on_claim` runs before any fire, the
-    /// three post-run moments (this provider's `on_needs_input` included) after one —
-    /// and that each block lands in its own field, in order.
+    /// three post-run moments (this provider's `on_park` included) after one — and
+    /// that each block lands in its own field, in order.
     #[test]
     fn lifecycle_blocks_wire_each_moment_to_its_run_ref_rule() {
         let terminal = "done in @{run:duration} — log @{run:name}";
@@ -577,7 +577,7 @@ mod tests {
                 vec![scalar("label_remove", "afkd/claimed"), flag("unassign")],
             ),
             block("on_done", vec![flag("close"), scalar("comment", terminal)]),
-            block("on_needs_input", vec![scalar("comment", terminal)]),
+            block("on_park", vec![scalar("comment", terminal)]),
         ]))
         .expect("valid");
         assert_eq!(
@@ -602,10 +602,7 @@ mod tests {
             ]
         );
         // The clarification gate fires after a run, so it receives the facts too.
-        assert_eq!(
-            cfg.on_needs_input,
-            vec![LifecycleAction::Comment(terminal.into())]
-        );
+        assert_eq!(cfg.on_park, vec![LifecycleAction::Comment(terminal.into())]);
 
         // The very same comment is a hard fault at claim time — and on both entry
         // points, since they read `on_claim` through one shared body (ADR-0064).
@@ -630,7 +627,7 @@ mod tests {
 
     #[test]
     fn a_run_reference_in_a_terminal_comment_parses() {
-        // `on_done`/`on_fail`/`on_needs_input` receive the run's facts, so a `@{run:…}`
+        // `on_done`/`on_fail`/`on_park` receive the run's facts, so a `@{run:…}`
         // comment there is legal and carried verbatim (substituted at run end).
         let cfg = issue_config(&tree(vec![
             scalar("repo", "acme/widgets"),
@@ -650,30 +647,30 @@ mod tests {
     }
 
     #[test]
-    fn on_needs_input_parses_for_issues_and_is_rejected_for_prs() {
+    fn on_park_parses_for_issues_and_is_rejected_for_prs() {
         let cfg = issue_config(&tree(vec![
             scalar("repo", "acme/widgets"),
             scalar("token", "PAT"),
             block(
-                "on_needs_input",
+                "on_park",
                 vec![scalar("label_add", "afkd/awaiting-reply"), flag("unassign")],
             ),
         ]))
         .expect("valid");
         assert_eq!(
-            cfg.on_needs_input,
+            cfg.on_park,
             vec![
                 LifecycleAction::LabelAdd("afkd/awaiting-reply".into()),
                 LifecycleAction::Unassign,
             ]
         );
-        // `on_needs_input` is issue-only: the PR allow-list rejects it.
+        // `on_park` is issue-only: the PR allow-list rejects it.
         let err = pr_review_config(&tree(vec![
             scalar("repo", "acme/widgets"),
-            block("on_needs_input", vec![flag("unassign")]),
+            block("on_park", vec![flag("unassign")]),
         ]))
         .unwrap_err();
-        assert_eq!(err.key, "on_needs_input");
+        assert_eq!(err.key, "on_park");
     }
 
     /// Every lifecycle key is a **sequence** element, so an `on_done` body may

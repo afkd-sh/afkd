@@ -79,6 +79,23 @@ const PENDING_MAX: usize = 64;
 /// Marker prefix on the durable high-water-mark comment posted at run end.
 const RAN_MARKER: &str = "[afkd-ran]";
 
+/// The label the trigger adds when a run **parks** a card awaiting a human reply
+/// (the clarification gate), and takes off again on the next claim. Trello's
+/// analogue of gitea's `afkd/awaiting-reply`, but **not** a slug: a board label is
+/// furniture a person reads next to `Problem`, so it is spelled in title case.
+///
+/// It also does the finding. Trello claims strictly from `pick_from`, so a parked
+/// card sitting anywhere else is somewhere nothing looks; the badge rides the card
+/// record, which makes "which cards are parked?" one small board read a beat
+/// ([`BoardClient::board_cards`]) instead of every card's whole thread.
+const AWAITING_LABEL: &str = "Awaiting Reply";
+
+/// How many badged cards one beat reads in full, from a rotating cursor. A bound,
+/// not a limit on how many cards may be parked: a hundred unanswered questions
+/// must not turn a ten-second poll into a hundred card reads, and the cursor still
+/// reaches every one of them within a few beats.
+const PARK_SCAN_MAX: usize = 16;
+
 // --- Scratch-directory layout (internal spellings, referenced
 // by these constants, never spelled inline). ---
 
@@ -86,6 +103,11 @@ const RAN_MARKER: &str = "[afkd-ran]";
 /// spelling: `run.log` and `trace.jsonl` land beside it under the same two forge
 /// constants, minted by the spine rather than named here.
 pub use afkd_forge::TASK_FILE;
+
+/// The park marker an agent's ask writes into the attempt's scratch dir — the
+/// shared spelling, so agent (`skills/trello/ask.py`), workflow gate and
+/// [`classify`](ForgeUnits::classify) all name one file.
+pub use afkd_forge::PARK_FILE;
 
 // --- Environment merged into the worker child (credential + locator names are
 // internal). ---
@@ -134,6 +156,12 @@ struct PendingFinish {
     actions: Vec<LifecycleAction>,
     /// The finishing run's facts, for a `comment`'s `@{run:…}` interpolation.
     facts: RunFacts,
+    /// Whether the [`AWAITING_LABEL`] badge a park owes is still unwritten. The
+    /// badge is what the next beat's scan re-finds the card by, so a park whose
+    /// label write failed is *not* delivered: without this the reap would release
+    /// the claim and call the park done with no badge on the board, and the card —
+    /// question and all — would sit unparked in a list nothing polls.
+    park: bool,
     /// Whether the claim comment is still on the card, so the lease is still owed.
     release: bool,
     /// How many reaps have tried this entry, bounded by [`PENDING_FINISH_TRIES`].
@@ -171,6 +199,22 @@ enum ClaimRound {
     /// A stop arrived during the settle or at the commit point. Our claim comment is
     /// gone and nothing is claimed — including any candidate after this one.
     Abandoned,
+}
+
+/// What the parked-card scan decided for the whole badged set — the aggregate of
+/// its per-card [`ClaimRound`]s, and deliberately not that type: reusing it would
+/// make `Lost` mean "there was nothing parked to do", which is a different thing
+/// from "a rival took this one, try the next".
+enum ParkScan {
+    /// A parked card was answered and re-claimed; this is the beat's unit and
+    /// `pick_from` is not read at all.
+    Claimed(Box<Unit>),
+    /// A stop landed before a claim committed, so the poll claims nothing further —
+    /// the commit-point contract, reaching out of the scan.
+    Abandoned,
+    /// Nothing parked, or nothing answered: fall through to the ordinary
+    /// `pick_from` scan.
+    Nothing,
 }
 
 /// The card-board trigger's **constructor namespace**.
@@ -238,8 +282,16 @@ pub struct TrelloCardUnits {
     on_claim: Vec<LifecycleAction>,
     on_done: Vec<LifecycleAction>,
     on_fail: Vec<LifecycleAction>,
+    /// Optional extras for the park moment; the [`AWAITING_LABEL`] badge itself is
+    /// the trigger's, so an empty list still parks.
+    on_park: Vec<LifecycleAction>,
     /// This process's claim owner identity.
     owner: String,
+    /// Where the next beat's badged-card sweep resumes, so a badged set larger than
+    /// [`PARK_SCAN_MAX`] is covered across consecutive beats rather than the same
+    /// prefix being read forever. Taken modulo the set's length each beat, so cards
+    /// leaving or joining it can never index out of range.
+    park_cursor: Mutex<usize>,
     /// Terminal lifecycles this process could not deliver, drained by
     /// [`release_stale`](ForgeUnits::release_stale). A `Vec`, not a map: empty in the
     /// steady state, and its insertion order is what bounds it — past [`PENDING_MAX`]
@@ -280,6 +332,107 @@ impl TrelloCardUnits {
             anyone,
             allowed,
         }))
+    }
+
+    /// The parked-card sweep, run **ahead of** the `pick_from` resolve on every
+    /// beat: ask the board which of its open cards carry [`AWAITING_LABEL`], and
+    /// re-claim the first one a human has answered — wherever on the board it sits.
+    ///
+    /// This is the whole reason the park is a *label*. Trello claims strictly from
+    /// one list, so a card parked where the run left it is somewhere the ordinary
+    /// scan never looks; the badge rides the card record, which makes finding it one
+    /// small request. On the idle beat — nothing badged, the normal case — that
+    /// request is the entire cost: no card is read and no member is resolved.
+    ///
+    /// The reply test is the delta the trigger already computes
+    /// ([`feedback_comments`] against [`watermark_of`]), so afkd's own tail comments
+    /// cannot re-arm a card, and it is right on both paths: the `discuss_with` path
+    /// posts no `[afkd-ran]` watermark, and that function then falls back to afkd's
+    /// newest conversational comment — which, for a parked card, is the agent's
+    /// question.
+    ///
+    /// Only the deny gate is re-applied. `require_label`, `require_member` and
+    /// `min_age` are not: the card passed them at its first claim, and re-testing
+    /// them would strand a card whose `on_claim` moved it out from under them.
+    /// `without_label` is different — it is a human's live veto, so badging a parked
+    /// card excluded is how you take it off afkd's hands.
+    fn scan_parked(
+        &self,
+        diag: &Diagnostics,
+        clock: &dyn Clock,
+        stop: &StopToken,
+    ) -> Result<ParkScan, BoardError> {
+        let badged: Vec<String> = self
+            .board
+            .board_cards(&self.board_id)?
+            .into_iter()
+            .filter(|c| c.labels.iter().any(|l| l == AWAITING_LABEL))
+            .map(|c| c.id)
+            .collect();
+        if badged.is_empty() {
+            return Ok(ParkScan::Nothing);
+        }
+        // afkd's own member id, resolved **lazily** — only once something is badged,
+        // which is what keeps the idle beat at exactly one added request. The claim
+        // that usually supplies this identity has not been posted yet here, and
+        // without it `is_afkd` would degrade to control-markers-only: the agent's own
+        // question, posted mid-run and therefore after the `[afkd-ran]` boundary,
+        // would read as a human reply and re-arm the card against itself at once.
+        let me = self
+            .board
+            .resolve_member(&self.board_id, &MemberRef::SelfMember)?;
+        // A rotating window over the badged set, so a hundred unanswered questions
+        // cost a bounded number of card reads per beat and are still all reached
+        // across consecutive beats.
+        let take = badged.len().min(PARK_SCAN_MAX);
+        let start = {
+            let mut cursor = lock(&self.park_cursor);
+            let start = *cursor % badged.len();
+            *cursor = start + take;
+            start
+        };
+        for step in 0..take {
+            let card_id = &badged[(start + step) % badged.len()];
+            let full = match self.board.read_card(card_id) {
+                Ok(Some(card)) => card,
+                // Archived or deleted between the board read and this one. The board
+                // read lists only open cards, so a parked card simply stops appearing
+                // — there is no ledger entry to clean up.
+                Ok(None) => continue,
+                // One card's read failing is not the poll failing: it stays badged and
+                // is retried on a later beat.
+                Err(e) => {
+                    diag.err(&e);
+                    continue;
+                }
+            };
+            if self.without_label.iter().any(|l| full.labels.contains(l)) {
+                continue;
+            }
+            {
+                let comments = full.comments.as_deref().unwrap_or_default();
+                // Someone already has this card in hand — including a park whose badge
+                // outlived its own claim release.
+                if has_live_claim(comments, self.claim_lifetime) {
+                    continue;
+                }
+                // Nobody has answered yet: leave it alone.
+                if feedback_comments(comments, &me).is_empty() {
+                    continue;
+                }
+            }
+            // Routed through the ordinary claim, which re-runs `on_claim` (the card is
+            // being worked again, so it re-asserts the in-progress state it already
+            // had), takes the badge off, and hands back an ordinary fresh unit — so a
+            // resumed card gets a full `max_attempts` and can park, be answered and
+            // park again, one attempt per exchange.
+            match self.attempt_claim(full, diag, clock, stop)? {
+                ClaimRound::Won(unit) => return Ok(ParkScan::Claimed(unit)),
+                ClaimRound::Lost => continue,
+                ClaimRound::Abandoned => return Ok(ParkScan::Abandoned),
+            }
+        }
+        Ok(ParkScan::Nothing)
     }
 
     /// Race one candidate for the comment lock: post a claim, settle so a rival's
@@ -343,6 +496,23 @@ impl TrelloCardUnits {
         // First claim of this card: narrate the win, then the on_claim lifecycle runs
         // now (its own success lines follow this one).
         diag.narrate(&claimed_line(&card));
+        // The card is being worked, so it is no longer waiting on anyone: take the
+        // badge off. Here rather than in the parked scan, so the ordinary path is
+        // covered by the same rule — a human who drags a badged card into `pick_from`
+        // gets it claimed and unbadged with no second rule.
+        //
+        // Guarded by the card's own labels, which both read routes populate, so an
+        // ordinary claim of an unbadged card costs exactly what it always did.
+        // Best-effort: the claim is won either way, and a badge left standing is read
+        // by the next scan as a card under a live claim, which it steps over.
+        if card.labels.iter().any(|l| l == AWAITING_LABEL) {
+            if let Err(e) = self
+                .board
+                .remove_label(&self.board_id, &card.id, AWAITING_LABEL)
+            {
+                diag.err(&e);
+            }
+        }
         // on_claim runs before any fire, so neutral facts.
         self.apply_actions(&self.on_claim, &card, &RunFacts::none(), diag);
         // The human-feedback delta for this run, computed once from the comment read
@@ -458,11 +628,12 @@ impl TrelloCardUnits {
         Some(pending.remove(at))
     }
 
-    /// One beat's attempt at an owed terminal lifecycle: the actions that never ran,
-    /// then the lease release. `Some(true)` when everything landed (the journal entry
-    /// is cleared), `Some(false)` when something is still owed and this beat's
-    /// remainder was kept for the next one, and `None` once
-    /// [`PENDING_FINISH_TRIES`] beats have failed — the entry is dropped and the
+    /// One beat's attempt at an owed terminal lifecycle: the park badge, then the
+    /// actions that never ran, then the lease release — the same order `finish` runs
+    /// them in, so a partial delivery resumes rather than restarts. `Some(true)` when
+    /// everything landed (the journal entry is cleared), `Some(false)` when something
+    /// is still owed and this beat's remainder was kept for the next one, and `None`
+    /// once [`PENDING_FINISH_TRIES`] beats have failed — the entry is dropped and the
     /// caller falls through to the crash-victim reversal.
     fn retry_pending(
         &self,
@@ -471,9 +642,23 @@ impl TrelloCardUnits {
         diag: &Diagnostics,
     ) -> Option<bool> {
         owed.tries += 1;
-        let done = self.apply_actions(&owed.actions, &owed.card, &owed.facts, diag);
-        owed.actions.drain(..done);
-        if owed.actions.is_empty() && owed.release {
+        if owed.park {
+            match self
+                .board
+                .add_label(&self.board_id, &owed.card.id, AWAITING_LABEL)
+            {
+                Ok(()) => {
+                    diag.narrate(&parked_line(&owed.card));
+                    owed.park = false;
+                }
+                Err(e) => diag.err(&e),
+            }
+        }
+        if !owed.park {
+            let done = self.apply_actions(&owed.actions, &owed.card, &owed.facts, diag);
+            owed.actions.drain(..done);
+        }
+        if !owed.park && owed.actions.is_empty() && owed.release {
             match self.board.delete_comment(&owed.card.id, claim_id) {
                 Ok(()) => {
                     diag.narrate(&released_line(&owed.card));
@@ -482,7 +667,7 @@ impl TrelloCardUnits {
                 Err(e) => diag.err(&e),
             }
         }
-        if owed.actions.is_empty() && !owed.release {
+        if !owed.park && owed.actions.is_empty() && !owed.release {
             return Some(true);
         }
         if owed.tries >= PENDING_FINISH_TRIES {
@@ -576,7 +761,9 @@ impl ForgeUnits for TrelloCardUnits {
             on_claim: cfg.on_claim.clone(),
             on_done: cfg.on_done.clone(),
             on_fail: cfg.on_fail.clone(),
+            on_park: cfg.on_park.clone(),
             owner,
+            park_cursor: Mutex::new(0),
             pending: Mutex::new(Vec::new()),
         }
     }
@@ -632,6 +819,15 @@ impl ForgeUnits for TrelloCardUnits {
         clock: &dyn Clock,
         stop: &StopToken,
     ) -> Result<Option<Unit>, ClaimFault<BoardError>> {
+        // Parked work first: a card whose question a human has answered is more due
+        // than anything queued behind it, and it is claimed from wherever it sits
+        // rather than from `pick_from`. Nothing badged (the normal case) falls
+        // straight through, one board read the poorer.
+        match self.scan_parked(diag, clock, stop)? {
+            ParkScan::Claimed(unit) => return Ok(Some(*unit)),
+            ParkScan::Abandoned => return Ok(None),
+            ParkScan::Nothing => {}
+        }
         let list_id = self.board.resolve_list(&self.board_id, &self.pick_from)?;
         let cards = self.board.list_cards(&list_id)?;
         // Resolve each gate's identities once per poll (never per card), exactly as
@@ -728,10 +924,10 @@ impl ForgeUnits for TrelloCardUnits {
     ///
     /// **The lifecycle is still owed.** A key this process abandoned because its
     /// terminal moment never reached the board is replayed here, on the next beat and
-    /// ahead of any new claim: the outstanding actions, then the lease release. Full
-    /// success drops the entry and clears the journal; anything left is kept for the
-    /// next beat, up to [`PENDING_FINISH_TRIES`] — after which the card takes the
-    /// reversal below, where a human will see it.
+    /// ahead of any new claim: an owed park badge, then the outstanding actions, then
+    /// the lease release. Full success drops the entry and clears the journal;
+    /// anything left is kept for the next beat, up to [`PENDING_FINISH_TRIES`] —
+    /// after which the card takes the reversal below, where a human will see it.
     ///
     /// **Otherwise it is a crash victim** — a previous process's, or a unit whose run
     /// panicked before `finish` ran, so nothing was ever recorded as owed. Prune the
@@ -813,6 +1009,23 @@ impl ForgeUnits for TrelloCardUnits {
         )]
     }
 
+    /// The clarification gate's read: a [`PARK_FILE`] marker under the attempt's
+    /// scratch root means the agent asked for human input (`skills/trello/ask.py`
+    /// wrote it after its comment landed, and the workflow gate then `fail`ed to stop
+    /// the run), so that attempt **parks** the card rather than failing it.
+    ///
+    /// The marker is read **before** the signal, and is authoritative: an ask that
+    /// ends in `fail`, in `break`, or cleanly parks alike, because what the run asked
+    /// for is not a property of how the workflow chose to stop. `scratch` is the
+    /// attempt's own run dir — the one exported as `AFKD_SCRATCH_DIR` — so agent,
+    /// gate and trigger name one file, and no marker can speak for another attempt.
+    fn classify(&self, _unit: &Unit, scratch: &Path, facts: &RunFacts) -> UnitOutcome {
+        if scratch.join(PARK_FILE).is_file() {
+            return UnitOutcome::Park;
+        }
+        UnitOutcome::from_facts(facts)
+    }
+
     /// A faulting attempt leaves a marked comment on the card, so the budget spent
     /// on it is legible from the board itself.
     fn attempt_failed(&self, unit: &Unit, n: u32, max: u32, facts: &RunFacts, diag: &Diagnostics) {
@@ -852,6 +1065,12 @@ impl ForgeUnits for TrelloCardUnits {
     /// The terminal lifecycle: the moment's actions, the lease release, and then
     /// either the durable `[afkd-ran]` watermark (the default path) or the
     /// last-speaker backstop (the `discuss_with` grooming path).
+    ///
+    /// Three moments, not two: [`classify`](Self::classify) can hand back a
+    /// [`Park`](UnitOutcome::Park), whose arm adds the [`AWAITING_LABEL`] badge
+    /// itself before any configured `on_park` extras run. The watermark is posted on
+    /// that arm exactly as on a clean run — it is the boundary the human's reply is
+    /// measured against, and so the thing that lets the parked scan re-arm the card.
     fn finish(
         &self,
         unit: &Unit,
@@ -863,14 +1082,39 @@ impl ForgeUnits for TrelloCardUnits {
         // Terminal lifecycle: run the moment's actions; release the lease only
         // if they all succeeded. A card whose terminal state has not landed keeps its
         // claim comment, so no second worker takes it while the lifecycle is owed.
-        // Trello runs the spine's default `classify`, so `NeedsInput` cannot arise
-        // here — it folds into the clean arm rather than inventing a third lifecycle
-        // moment.
-        let clean = !matches!(outcome, UnitOutcome::Failed);
-        let actions = if clean { &self.on_done } else { &self.on_fail };
-        let done = self.apply_actions(actions, &unit.card, facts, diag);
+        let actions = match outcome {
+            UnitOutcome::Clean => &self.on_done,
+            UnitOutcome::Park => &self.on_park,
+            UnitOutcome::Failed => &self.on_fail,
+        };
+        // The badge, before any user extras and owned by the trigger itself — as
+        // gitea's `park_issue` is — so the gate holds with an empty `on_park`. It is
+        // also the *finding* half: with no badge on the board the card is parked
+        // nowhere anything looks, so it joins the delivery verdict below rather than
+        // being best-effort like the watermark.
+        let mut park_owed = matches!(outcome, UnitOutcome::Park);
+        if park_owed {
+            match self
+                .board
+                .add_label(&self.board_id, &unit.card.id, AWAITING_LABEL)
+            {
+                Ok(()) => {
+                    diag.narrate(&parked_line(&unit.card));
+                    park_owed = false;
+                }
+                Err(e) => diag.err(&e),
+            }
+        }
+        // An owed badge stops the moment where a failed action would: the extras are
+        // the badge's supplement, so running them over a card that is not parked would
+        // announce a state the board does not hold.
+        let done = if park_owed {
+            0
+        } else {
+            self.apply_actions(actions, &unit.card, facts, diag)
+        };
         let mut release_owed = true;
-        if done == actions.len() {
+        if !park_owed && done == actions.len() {
             // Release the lease; narrate it only when the delete actually
             // succeeds (mirroring the success-only contract of the action lines).
             match self.board.delete_comment(&unit.card.id, &unit.claim_id) {
@@ -884,7 +1128,9 @@ impl ForgeUnits for TrelloCardUnits {
         // Anything short of "every action landed AND the claim comment is gone" is an
         // undelivered terminal state: remember the remainder so the next beat's reap
         // finishes it, and tell the spine to hold the journal entry (ADR-0059). The
-        // claim comment is still on the card in both arms, so the lease is owed too.
+        // claim comment is still on the card in every such arm, so the lease is owed
+        // too — and an owed badge is one of them, since the release above is gated on
+        // it.
         let delivered = !release_owed;
         if !delivered {
             self.remember_pending(PendingFinish {
@@ -892,6 +1138,7 @@ impl ForgeUnits for TrelloCardUnits {
                 card: unit.card.clone(),
                 actions: actions[done..].to_vec(),
                 facts: facts.clone(),
+                park: park_owed,
                 release: true,
                 tries: 0,
             });
@@ -1069,6 +1316,15 @@ fn released_line(card: &Card) -> String {
     format!("{ACTION_TAG} released claim on card \"{}\"", card.title)
 }
 
+/// The success line for a parked card, naming the card's title and the badge a
+/// person will see on the board — the state that says "waiting on you".
+fn parked_line(card: &Card) -> String {
+    format!(
+        "{ACTION_TAG} parked card \"{}\" awaiting a reply (label \"{AWAITING_LABEL}\")",
+        card.title
+    )
+}
+
 /// Build the task text: the title, or the title, a blank line, then the body.
 fn task_text(card: &Card) -> String {
     if card.description.trim().is_empty() {
@@ -1127,9 +1383,11 @@ fn ran_text(owner: &str, upto: SystemTime) -> String {
 /// an exhausted run states why it did not finish.
 fn backstop_text(outcome: UnitOutcome, facts: &RunFacts) -> String {
     match outcome {
-        // Trello runs the spine's default `classify`, so `NeedsInput` is unreachable
-        // here; it reads as the clean, nothing-to-add turn rather than a third line.
-        UnitOutcome::Clean | UnitOutcome::NeedsInput => "reviewed, nothing to add".to_string(),
+        UnitOutcome::Clean => "reviewed, nothing to add".to_string(),
+        // A parked turn that said nothing still has to leave afkd last-speaker, or the
+        // reply gate re-fires it every poll. Gitea's wording, so one park reads the
+        // same whichever vendor posted it.
+        UnitOutcome::Park => "awaiting a human reply".to_string(),
         UnitOutcome::Failed => {
             // The deciding attempt is the last failed one, so its fault reason is the
             // exhaustion reason. A `Failed` paired with a non-fault signal cannot arise
@@ -1467,6 +1725,10 @@ mod tests {
             on_claim,
             on_done,
             on_fail,
+            // The park moment's extras are optional and rare, so the shared helper
+            // leaves them empty; the tests that want them set `.on_park` on the
+            // returned config.
+            on_park: Vec::new(),
             follow_comments: None,
         }
     }
@@ -3057,7 +3319,14 @@ mod tests {
     fn a_steady_state_poll_adds_no_board_traffic_per_beat() {
         // The reap runs every beat now instead of once per drive. With an empty victim
         // set that is one journal read and zero board calls, so an idle poll costs
-        // exactly what it cost before: one list resolve and one card read per beat.
+        // three requests flat: the parked scan's whole-board read, then the list
+        // resolve and the card read.
+        //
+        // The parked scan's floor is the point. Nothing is badged, so it stops at that
+        // one small `fields=name,labels` read — no `read card`, and no `resolve member`
+        // either (afkd's own id is resolved lazily, only once a badged card exists).
+        // That is what a comment-based park would have cost every card's whole thread
+        // for.
         let h = JournalHarness::new(cfg(1, vec![], vec![], vec![]), "me", MockJournal::empty());
         h.board.add_list("Up for Grabs");
         let clock = FakeClock::interrupting([
@@ -3073,8 +3342,12 @@ mod tests {
 
         assert_eq!(
             h.board.calls(),
-            ["resolve list", "list cards"].repeat(4),
-            "four idle beats, two calls each",
+            ["board cards", "resolve list", "list cards"].repeat(4),
+            "four idle beats, three calls each",
+        );
+        assert!(
+            h.board.card_reads().is_empty(),
+            "an idle beat reads no card in full"
         );
         assert!(
             h.journal.calls().is_empty(),
@@ -4081,18 +4354,25 @@ mod tests {
             );
         }
 
-        // Two round trips on the wire, not three: `discuss_with anyone` resolves
+        // Three round trips on the wire, not seven: `discuss_with anyone` resolves
         // only afkd's own identity, and the real `TrelloClient` memoizes
         // `/members/me` in its `me` OnceLock — which the mock does not reproduce, so
         // `resolve member` shows in the log but is paid once per client, not per
-        // poll.
+        // poll. `board cards` is the parked scan's flat one request per beat, ahead
+        // of everything: nothing here is badged, so it stops there.
         assert_eq!(
             nested.board.calls(),
-            ["resolve list", "list cards", "resolve member"],
+            [
+                "board cards",
+                "resolve list",
+                "list cards",
+                "resolve member"
+            ],
         );
         assert_eq!(
             plain.board.calls(),
             [
+                "board cards",
                 "resolve list",
                 "list cards",
                 "resolve member",
@@ -4111,7 +4391,7 @@ mod tests {
         // The twin above, on the path the gate actually decides: every card is
         // tail-open (a human asked at t=300, after afkd's reply at t=200) and would
         // be groomable but for the lease someone else holds on it. Five gate
-        // evaluations, and the call log is the identical three the all-quiet nested
+        // evaluations, and the call log is the identical four the all-quiet nested
         // scan shows — the gate reads the list `list_cards` already carried, buys no
         // round trip, and never falls through to posting a claim.
         let h = all_quiet_board(true);
@@ -4134,7 +4414,12 @@ mod tests {
         );
         assert_eq!(
             h.board.calls(),
-            ["resolve list", "list cards", "resolve member"],
+            [
+                "board cards",
+                "resolve list",
+                "list cards",
+                "resolve member"
+            ],
         );
     }
 
@@ -4171,6 +4456,7 @@ mod tests {
         assert_eq!(
             calls_before_the_claim(&h.board),
             [
+                "board cards",
                 "resolve list",
                 "list cards",
                 "resolve member",
@@ -6290,5 +6576,934 @@ mod tests {
         assert!(acts
             .iter()
             .any(|a| matches!(a, Action::DeleteComment { .. })));
+    }
+
+    // --- The clarification gate: park the card, badge it, re-arm on a reply ---
+
+    /// The agent's question, as `skills/trello/ask.py` posts it — multi-paragraph,
+    /// fenced, non-ASCII, with the trailing whitespace the brief trims. Nothing here
+    /// is a placeholder: the brief assertions below read this text back, so a naive
+    /// single-line fixture would hide exactly the wrapping and attribution bugs a
+    /// real question exposes.
+    const PARK_QUESTION: &str = "I can't build this confidently — the card reads two ways:\n\n\
+         1. `pick_from` names the **list** a card is claimed from, or\n\
+         2. it names the label 名前 the card must carry\n\n\
+         ```conf\ntrigger trello { pick_from \"Up for Grabs\" }\n```\n\n\
+         which did you mean? 🙏   ";
+
+    /// The human's answer, posted after afkd's last word — the comment that re-arms
+    /// a badged card. Deliberately as rich as the question it answers.
+    const PARK_REPLY: &str = "reading 1 — the **list**. 看 gallery/06:\n\n\
+         ```conf\npick_from \"Up for Grabs\"\n```\n\n\
+         drop the label idea entirely.  ";
+
+    /// A runner standing in for `skills/trello/ask.py`: it posts the question on the
+    /// card and *then* writes the [`PARK_FILE`] marker into the attempt's own scratch
+    /// dir — the helper's own order, so a test can never observe a parked card with
+    /// no question on it. Counts its runs, so "a park never burns the remaining
+    /// attempts" is a direct reading.
+    struct AskRunner {
+        board: Arc<MockBoard>,
+        card: String,
+        /// The facts the attempt reports. Its `outcome` is how the workflow chose to
+        /// stop at the ask — a `fail` gate, a `break`, or simply running out of steps
+        /// — which the park is deliberately indifferent to.
+        facts: RunFacts,
+        runs: Mutex<u32>,
+    }
+    impl AskRunner {
+        fn new(board: &Arc<MockBoard>, card: &str, outcome: Signal) -> Self {
+            Self::with_facts(
+                board,
+                card,
+                RunFacts {
+                    outcome,
+                    ..RunFacts::none()
+                },
+            )
+        }
+        fn with_facts(board: &Arc<MockBoard>, card: &str, facts: RunFacts) -> Self {
+            Self {
+                board: Arc::clone(board),
+                card: card.to_string(),
+                facts,
+                runs: Mutex::new(0),
+            }
+        }
+        fn runs(&self) -> u32 {
+            *lock(&self.runs)
+        }
+    }
+    impl StepsRunner for AskRunner {
+        fn run_once(&self, base: &RunContext) -> Signal {
+            self.run_once_facts(base).outcome
+        }
+        fn run_once_facts(&self, base: &RunContext) -> RunFacts {
+            *lock(&self.runs) += 1;
+            self.board
+                .post_comment(&self.card, PARK_QUESTION)
+                .expect("the question posts before anything parks");
+            std::fs::write(base.scratch_dir.join(PARK_FILE), b"").unwrap();
+            self.facts.clone()
+        }
+        fn run_body(&self, base: &RunContext, _body: &[afkd_config::Step]) -> Signal {
+            self.run_once(base)
+        }
+    }
+
+    /// The realistic service shape: two attempts allowed, `on_claim` moves the card
+    /// into `In Progress`, `on_done` moves it to `Review`, and `on_fail` is the
+    /// dead-end to avoid — `Backlog` under a red `Problem` label.
+    fn park_cfg() -> BoardConfig {
+        cfg(
+            2,
+            vec![move_to("In Progress")],
+            vec![move_to("Review")],
+            vec![move_to("Backlog"), add_label("Problem")],
+        )
+    }
+
+    /// One card in `pick_from` with a human's opening comment, a second card queued
+    /// behind it, and the `Backlog` list `on_fail` would use. The board every park
+    /// test starts from.
+    fn seed_park_board(board: &MockBoard) {
+        seed_source_card(board, "card1");
+        board.add_list("Backlog");
+        board.add_card("Up for Grabs", "queued", "Next up", "Body");
+        board.seed_comment_named(
+            "card1",
+            "h0",
+            "the retry backoff is wrong — see the header",
+            "mem-otto",
+            "Otto Ek",
+            100,
+        );
+        board.set_clock(1000);
+    }
+
+    /// Drive exactly one beat: the poll wait, the claim settle, then the loop-ending
+    /// interrupt on the next wait.
+    fn one_beat() -> FakeClock {
+        FakeClock::interrupting([Tick::Elapsed, Tick::Elapsed, Tick::Interrupted])
+    }
+
+    /// Whether the card carries the awaiting badge, read back off the board.
+    fn is_badged(board: &MockBoard, card: &str) -> bool {
+        board
+            .read_card(card)
+            .unwrap()
+            .is_some_and(|c| c.labels.iter().any(|l| l == AWAITING_LABEL))
+    }
+
+    #[test]
+    fn a_park_marker_parks_the_card_whatever_signal_ended_the_run() {
+        // The gate, end to end and over all three ways a workflow can stop at the ask:
+        // the `if … { fail }` gate the docs prescribe, a `break`, and a run that simply
+        // ends. `classify` reads the marker BEFORE the signal, so all three park —
+        // which is the point, since how the workflow chose to stop says nothing about
+        // what the agent asked for.
+        //
+        // With `max_attempts 2` and no `on_park` configured: one attempt runs, no
+        // `[afkd-attempt]` marker goes up, `on_fail` never fires (no move to Backlog,
+        // no `Problem` label), `on_done` never fires either, the card does not move
+        // again, it gains `Awaiting Reply`, and the claim comment is released.
+        for outcome in [
+            Signal::Fault("parked: awaiting a human reply".into()),
+            Signal::Break,
+            Signal::Proceed,
+        ] {
+            let h = Harness::new(park_cfg(), "me");
+            seed_park_board(&h.board);
+            let runner = AskRunner::new(&h.board, "card1", outcome.clone());
+
+            h.trigger.drive(&runner, &one_beat(), &StopToken::new());
+
+            assert_eq!(
+                runner.runs(),
+                1,
+                "a park is terminal, whatever ended it: {outcome:?}"
+            );
+            let comments = h.board.comments_on("card1");
+            assert!(
+                !comments.iter().any(|c| c.text.starts_with(ATTEMPT_MARKER)),
+                "a park is not a failed attempt: {comments:?}"
+            );
+            assert!(
+                comments.iter().all(|c| !is_claim(&c.text)),
+                "the lease is released: {comments:?}"
+            );
+            assert!(
+                comments.iter().any(|c| c.text == PARK_QUESTION),
+                "the agent's question is on the card: {comments:?}"
+            );
+            let acts = h.board.actions();
+            assert!(
+                acts.iter().any(
+                    |a| matches!(a, Action::AddLabel { card, label } if card == "card1" && label == AWAITING_LABEL)
+                ),
+                "the trigger badges the card itself, with no on_park block: {acts:?}"
+            );
+            assert!(
+                !acts
+                    .iter()
+                    .any(|a| matches!(a, Action::AddLabel { label, .. } if label == "Problem")),
+                "on_fail never ran: {acts:?}"
+            );
+            // The only move is `on_claim`'s: neither terminal moment fired, so the card
+            // sits where the run left it, badged.
+            let moves: Vec<&str> = acts
+                .iter()
+                .filter_map(|a| match a {
+                    Action::Move { list, .. } => Some(list.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(moves, ["In Progress"], "the card does not move on a park");
+            assert!(is_badged(&h.board, "card1"), "the badge is on the board");
+        }
+    }
+
+    #[test]
+    fn a_parked_card_is_re_armed_by_a_reply_ahead_of_pick_from() {
+        // The whole mechanism in one run: park a card for real, answer it, and watch
+        // the next beat pick it up — from `In Progress`, where its `on_claim` left it,
+        // ahead of the card waiting at the head of `pick_from`. The badge the scan
+        // finds is the one `finish` wrote; nothing here is hand-seeded.
+        let h = Harness::new(park_cfg(), "me");
+        seed_park_board(&h.board);
+        let runner = AskRunner::new(&h.board, "card1", Signal::Fault("parked".into()));
+        h.trigger.drive(&runner, &one_beat(), &StopToken::new());
+        assert!(is_badged(&h.board, "card1"));
+
+        // The human answers, after afkd's `[afkd-ran]` watermark.
+        h.board
+            .seed_comment_named("card1", "reply", PARK_REPLY, "mem-otto", "Otto Ek", 2000);
+
+        let unit = h
+            .trigger
+            .poll(
+                &(),
+                &FakeClock::interrupting([Tick::Elapsed]),
+                &StopToken::new(),
+            )
+            .expect("no fatal claim verdict")
+            .expect("the answered card is claimed");
+
+        assert_eq!(
+            unit.card.id, "card1",
+            "the parked card is claimed ahead of the head of pick_from"
+        );
+        assert!(
+            h.board.actions().iter().any(
+                |a| matches!(a, Action::RemoveLabel { card, label } if card == "card1" && label == AWAITING_LABEL)
+            ),
+            "the badge comes off on the re-claim: {:?}",
+            h.board.actions()
+        );
+        assert!(!is_badged(&h.board, "card1"));
+
+        // The fresh brief carries the reply as new, and the agent's own question as
+        // prior conversation attributed to afkd — never fed back as human feedback.
+        let layout = h.trigger.units().scratch_layout(&unit);
+        let (path, brief) = &layout[0];
+        assert_eq!(path, &PathBuf::from(TASK_FILE));
+        let (earlier, new) = brief
+            .split_once("## New comments")
+            .expect("the brief has a new-comments section");
+        assert!(
+            new.contains("**Otto Ek:** reading 1 — the **list**. 看 gallery/06:"),
+            "the reply is delivered under New comments: {new}"
+        );
+        assert!(
+            new.contains("drop the label idea entirely."),
+            "the reply's whole body is carried, trimmed: {new}"
+        );
+        assert!(
+            !new.contains("which did you mean?"),
+            "afkd's own question is not new feedback: {new}"
+        );
+        assert!(
+            earlier.contains("**afkd:** I can't build this confidently"),
+            "the question reads as afkd's prior turn: {earlier}"
+        );
+    }
+
+    #[test]
+    fn a_resumed_parked_card_gets_a_full_attempt_budget() {
+        // A re-armed card is an ordinary fresh claim, so it starts with all of
+        // `max_attempts` again — a card can park, be answered, and park again, one
+        // attempt per exchange, rather than spending its budget on the asking.
+        let h = Harness::new(park_cfg(), "me");
+        seed_park_board(&h.board);
+        h.trigger.drive(
+            &AskRunner::new(&h.board, "card1", Signal::Fault("parked".into())),
+            &one_beat(),
+            &StopToken::new(),
+        );
+        h.board
+            .seed_comment_named("card1", "reply", PARK_REPLY, "mem-otto", "Otto Ek", 2000);
+        let unit = h
+            .trigger
+            .poll(
+                &(),
+                &FakeClock::interrupting([Tick::Elapsed]),
+                &StopToken::new(),
+            )
+            .expect("no fatal claim verdict")
+            .expect("claimed");
+
+        let runner = ScriptRunner::new([
+            Signal::Fault("cargo test: 3 failed".into()),
+            Signal::Fault("cargo test: 1 failed".into()),
+        ]);
+        h.trigger.run_unit(&runner, &StopToken::new(), &unit, &());
+
+        assert_eq!(runner.runs(), 2, "the resumed card gets both attempts");
+    }
+
+    #[test]
+    fn a_discuss_service_re_arms_a_parked_card_from_its_own_last_word() {
+        // The grooming path posts no `[afkd-ran]` watermark, so the boundary the reply
+        // is measured against is afkd's newest conversational comment — which, on a
+        // parked card, is the agent's question. A comment after it re-arms the card;
+        // the question itself never does.
+        let h = Harness::new(
+            BoardConfig {
+                on_claim: vec![move_to("In Progress")],
+                ..discuss_cfg(DiscussWith::Anyone)
+            },
+            "me",
+        );
+        seed_park_board(&h.board);
+        h.trigger.drive(
+            &AskRunner::new(&h.board, "card1", Signal::Fault("parked".into())),
+            &one_beat(),
+            &StopToken::new(),
+        );
+        assert!(
+            !h.board.comments_on("card1").iter().any(|c| is_ran(&c.text)),
+            "the discuss path posts no watermark"
+        );
+        assert!(is_badged(&h.board, "card1"));
+
+        // Unanswered, it is left alone however many beats pass.
+        for _ in 0..2 {
+            assert!(
+                h.trigger
+                    .poll(
+                        &(),
+                        &FakeClock::interrupting([Tick::Elapsed]),
+                        &StopToken::new()
+                    )
+                    .expect("no fatal claim verdict")
+                    .is_none_or(|u| u.card.id != "card1"),
+                "an unanswered parked card is not re-claimed"
+            );
+        }
+
+        h.board
+            .seed_comment_named("card1", "reply", PARK_REPLY, "mem-otto", "Otto Ek", 3000);
+        let unit = h
+            .trigger
+            .poll(
+                &(),
+                &FakeClock::interrupting([Tick::Elapsed]),
+                &StopToken::new(),
+            )
+            .expect("no fatal claim verdict")
+            .expect("claimed");
+        assert_eq!(unit.card.id, "card1");
+    }
+
+    #[test]
+    fn a_silent_parked_discuss_turn_backstops_awaiting_a_reply() {
+        // A parked turn on the `discuss_with` path that said nothing still has to
+        // leave afkd last-speaker, or the reply gate re-fires the card every poll.
+        // Gitea's wording, so one park reads the same whichever vendor posted it.
+        let clean = backstop_text(UnitOutcome::Clean, &RunFacts::none());
+        let parked = backstop_text(UnitOutcome::Park, &RunFacts::none());
+        assert_eq!(parked, "awaiting a human reply");
+        assert_ne!(parked, clean, "a park is not a nothing-to-add turn");
+        assert!(!is_control_marker(&parked), "{parked}");
+
+        let h = Harness::new(discuss_cfg(DiscussWith::Anyone), "me");
+        seed_source_card(&h.board, "card1");
+        h.board
+            .seed_comment("card1", "myclaim", &claim_text("me"), 1);
+        // A runner that parks without posting anything: the marker alone.
+        struct SilentAsk;
+        impl StepsRunner for SilentAsk {
+            fn run_once(&self, base: &RunContext) -> Signal {
+                std::fs::write(base.scratch_dir.join(PARK_FILE), b"").unwrap();
+                Signal::Fault("parked".into())
+            }
+            fn run_body(&self, base: &RunContext, _body: &[afkd_config::Step]) -> Signal {
+                self.run_once(base)
+            }
+        }
+
+        h.trigger
+            .run_unit(&SilentAsk, &StopToken::new(), &claimed_unit("card1"), &());
+
+        let comments = h.board.comments_on("card1");
+        let replies: Vec<&Comment> = comments
+            .iter()
+            .filter(|c| c.author == SELF_ID && !is_control_marker(&c.text))
+            .collect();
+        assert_eq!(replies.len(), 1, "exactly one backstop: {comments:?}");
+        assert_eq!(replies[0].text, "awaiting a human reply");
+    }
+
+    // --- The parked scan: what it reads, what it skips, what it costs ---
+
+    /// A board with one badged card parked in `In Progress` and one ordinary card at
+    /// the head of `pick_from`, hand-seeded so a scan test starts from the state a
+    /// park leaves behind without re-driving one. `reply` adds the human answer.
+    ///
+    /// The thread is the realistic one: the human's opening ask, afkd's question, and
+    /// the run's `[afkd-ran]` watermark drawing the line the reply is measured from.
+    fn parked_board(h: &Harness, reply: bool) {
+        h.board.add_list("Up for Grabs");
+        h.board.add_list("In Progress");
+        h.board
+            .add_card("In Progress", "parked", "Fix the retry backoff", "Body");
+        h.board.seed_card_label("parked", AWAITING_LABEL);
+        h.board
+            .add_card("Up for Grabs", "queued", "Next up", "Body");
+        h.board.seed_comment_named(
+            "parked",
+            "h0",
+            "the retry backoff is wrong",
+            "mem-otto",
+            "Otto Ek",
+            100,
+        );
+        h.board
+            .seed_comment_by("parked", "ask", PARK_QUESTION, SELF_ID, 200);
+        h.board.seed_comment(
+            "parked",
+            "ran",
+            &ran_text("me", UNIX_EPOCH + Duration::from_secs(200)),
+            210,
+        );
+        if reply {
+            h.board
+                .seed_comment_named("parked", "reply", PARK_REPLY, "mem-otto", "Otto Ek", 300);
+        }
+        h.board.set_clock(1000);
+    }
+
+    /// One poll over `h`, returning the claimed card's id (if any).
+    fn poll_claim(h: &Harness) -> Option<String> {
+        h.trigger
+            .poll(
+                &(),
+                &FakeClock::interrupting([Tick::Elapsed]),
+                &StopToken::new(),
+            )
+            .expect("no fatal claim verdict")
+            .map(|u| u.card.id)
+    }
+
+    #[test]
+    fn a_badged_card_with_no_reply_is_left_alone_and_the_beat_claims_on() {
+        // The steady state while a question waits: the scan reads the badged card,
+        // finds no reply, leaves it exactly as it is — no claim, no badge change, no
+        // move — and the same beat goes on to claim the card waiting in `pick_from`.
+        // A scan that stalled the beat would starve the queue behind one question.
+        let h = Harness::new(cfg(1, vec![move_to("In Progress")], vec![], vec![]), "me");
+        parked_board(&h, false);
+
+        assert_eq!(poll_claim(&h).as_deref(), Some("queued"));
+        assert_eq!(h.board.card_reads(), ["parked"], "one full read, no more");
+        assert!(is_badged(&h.board, "parked"), "the badge stays on");
+        assert!(
+            !h.board
+                .actions()
+                .iter()
+                .any(|a| matches!(a, Action::RemoveLabel { card, .. } if card == "parked")),
+            "nothing is taken off an unanswered card: {:?}",
+            h.board.actions()
+        );
+        assert!(
+            h.board
+                .comments_on("parked")
+                .iter()
+                .all(|c| !is_claim(&c.text)),
+            "an unanswered card is never even claimed"
+        );
+    }
+
+    #[test]
+    fn an_archived_badged_card_is_never_scanned() {
+        // `GET /boards/{id}/cards` answers with the board's OPEN cards, so archiving a
+        // parked card is all it takes to retire it — no ledger entry to prune, and not
+        // even a read spent on it.
+        let h = Harness::new(cfg(1, vec![], vec![], vec![]), "me");
+        parked_board(&h, true);
+        h.board.archive_card("parked").unwrap();
+
+        assert_eq!(poll_claim(&h).as_deref(), Some("queued"));
+        assert!(
+            h.board.card_reads().is_empty(),
+            "an archived card costs no read: {:?}",
+            h.board.card_reads()
+        );
+    }
+
+    #[test]
+    fn a_card_gone_between_the_two_reads_is_skipped() {
+        // The narrow race the `Ok(None)` arm exists for: the board listed the card,
+        // and by the time its own read went out it had been archived. That is a state
+        // to step over, not an error — and the beat carries on into `pick_from`.
+        let h = Harness::new(cfg(1, vec![], vec![], vec![]), "me");
+        parked_board(&h, true);
+        h.board.vanish_on_read("parked");
+
+        assert_eq!(poll_claim(&h).as_deref(), Some("queued"));
+        assert_eq!(h.board.card_reads(), ["parked"]);
+        assert!(
+            h.board
+                .comments_on("parked")
+                .iter()
+                .all(|c| !is_claim(&c.text)),
+            "a vanished card is never claimed"
+        );
+    }
+
+    #[test]
+    fn a_badged_card_whose_read_fails_stays_badged_and_the_beat_polls_on() {
+        // A board fault on ONE card is not the poll failing: it is surfaced, the card
+        // keeps its badge so a later beat retries it, and `pick_from` is still read.
+        let h = DiagHarness::new(cfg(1, vec![], vec![], vec![]), "me");
+        h.board.add_list("Up for Grabs");
+        h.board.add_list("In Progress");
+        h.board
+            .add_card("In Progress", "parked", "Fix the retry backoff", "Body");
+        h.board.seed_card_label("parked", AWAITING_LABEL);
+        h.board
+            .add_card("Up for Grabs", "queued", "Next up", "Body");
+        h.board.set_clock(1000);
+        h.board.fail("read card");
+
+        let claimed = h
+            .trigger
+            .poll(
+                &(),
+                &FakeClock::interrupting([Tick::Elapsed]),
+                &StopToken::new(),
+            )
+            .expect("no fatal claim verdict")
+            .map(|u| u.card.id);
+
+        assert_eq!(claimed.as_deref(), Some("queued"), "the beat polls on");
+        let errs = stderr_lines(&h);
+        assert_eq!(errs.len(), 1, "the fault is surfaced once: {errs:?}");
+        assert!(errs[0].contains("read card"), "{errs:?}");
+        h.board.clear_failure();
+        assert!(
+            is_badged(&h.board, "parked"),
+            "it stays badged, to be retried"
+        );
+    }
+
+    #[test]
+    fn a_badged_card_carrying_a_denied_label_is_skipped() {
+        // `without_label` is the human's live veto, and the one intake gate the scan
+        // re-applies: badge a parked card excluded and afkd takes its hands off it,
+        // however new the reply. The gates it does NOT re-apply (`require_label`,
+        // `require_member`, `min_age`) were all passed at the first claim.
+        let h = Harness::new(
+            BoardConfig {
+                without_label: vec!["Hold".into()],
+                require_label: Some("Ready".into()),
+                ..cfg(1, vec![], vec![], vec![])
+            },
+            "me",
+        );
+        parked_board(&h, true);
+        h.board.seed_card_label("parked", "Hold");
+        // The queued card has to pass `require_label` to be the fall-through claim.
+        h.board.seed_card_label("queued", "Ready");
+
+        assert_eq!(poll_claim(&h).as_deref(), Some("queued"));
+        assert_eq!(h.board.card_reads(), ["parked"], "read, then vetoed");
+        assert!(
+            h.board
+                .comments_on("parked")
+                .iter()
+                .all(|c| !is_claim(&c.text)),
+            "a vetoed card is never claimed"
+        );
+        // And the gate it does not re-apply: the parked card carries no `Ready`, yet
+        // it was only the veto that stopped it — drop the veto and it claims.
+        let h2 = Harness::new(
+            BoardConfig {
+                require_label: Some("Ready".into()),
+                ..cfg(1, vec![], vec![], vec![])
+            },
+            "me",
+        );
+        parked_board(&h2, true);
+        h2.board.seed_card_label("queued", "Ready");
+        assert_eq!(
+            poll_claim(&h2).as_deref(),
+            Some("parked"),
+            "require_label is not re-applied to a card that already passed it"
+        );
+    }
+
+    #[test]
+    fn a_badged_card_under_a_live_claim_is_stepped_over() {
+        // Someone has it in hand — another process, or this one on a beat where the
+        // badge outlived the release. The claim race would only say the same thing,
+        // one round trip and one posted-then-deleted comment later.
+        let h = Harness::new(cfg(1, vec![], vec![], vec![]), "me");
+        parked_board(&h, true);
+        h.board.seed_comment_by(
+            "parked",
+            "rival",
+            &claim_text("other-host"),
+            "mem-other",
+            live_secs(5),
+        );
+
+        assert_eq!(poll_claim(&h).as_deref(), Some("queued"));
+        assert_eq!(h.board.card_reads(), ["parked"]);
+    }
+
+    #[test]
+    fn a_badged_card_dragged_into_pick_from_is_claimed_once_and_unbadged() {
+        // The badge is findability, not a lock: a human who drags a badged card back
+        // into `pick_from` — without answering — gets it claimed by the ordinary scan
+        // and unbadged there, with no second rule. Exactly one claim comment is
+        // posted, so the two scans cannot both take it.
+        let h = Harness::new(cfg(1, vec![], vec![], vec![]), "me");
+        h.board.add_list("Up for Grabs");
+        h.board
+            .add_card("Up for Grabs", "parked", "Fix the retry backoff", "Body");
+        h.board.seed_card_label("parked", AWAITING_LABEL);
+        h.board
+            .seed_comment_by("parked", "ask", PARK_QUESTION, SELF_ID, 200);
+        h.board.set_clock(1000);
+
+        assert_eq!(poll_claim(&h).as_deref(), Some("parked"));
+        assert_eq!(
+            h.board
+                .comments_on("parked")
+                .iter()
+                .filter(|c| is_claim(&c.text))
+                .count(),
+            1,
+            "claimed once, by one scan or the other — never both"
+        );
+        assert_eq!(
+            h.board
+                .actions()
+                .iter()
+                .filter(
+                    |a| matches!(a, Action::RemoveLabel { label, .. } if label == AWAITING_LABEL)
+                )
+                .count(),
+            1,
+            "and unbadged once: {:?}",
+            h.board.actions()
+        );
+        assert!(!is_badged(&h.board, "parked"));
+    }
+
+    #[test]
+    fn forty_badged_cards_are_read_sixteen_a_beat_and_all_within_three() {
+        // The bound, and the thing the bound must not cost. A hundred unanswered
+        // questions cannot turn a ten-second poll into a hundred card reads, so one
+        // beat reads at most `PARK_SCAN_MAX`; the cursor rotates, so no card is
+        // starved — three consecutive beats reach all forty.
+        let h = Harness::new(cfg(1, vec![], vec![], vec![]), "me");
+        h.board.add_list("Up for Grabs");
+        h.board.add_list("In Progress");
+        for n in 0..40 {
+            let id = format!("p{n:02}");
+            h.board.add_card("In Progress", &id, "Parked", "Body");
+            h.board.seed_card_label(&id, AWAITING_LABEL);
+            // Answered by nobody: afkd asked last, so none of them re-arms.
+            h.board
+                .seed_comment_by(&id, &format!("ask-{id}"), PARK_QUESTION, SELF_ID, 200);
+        }
+        h.board.set_clock(1000);
+
+        assert_eq!(poll_claim(&h), None, "nothing answered, nothing claimed");
+        assert_eq!(
+            h.board.card_reads().len(),
+            PARK_SCAN_MAX,
+            "one beat reads at most the cap"
+        );
+        assert_eq!(
+            h.board.card_reads(),
+            (0..16).map(|n| format!("p{n:02}")).collect::<Vec<_>>(),
+            "and it starts at the top of the badged set"
+        );
+
+        assert_eq!(poll_claim(&h), None);
+        assert_eq!(poll_claim(&h), None);
+        let reached: HashSet<String> = h.board.card_reads().into_iter().collect();
+        assert_eq!(
+            reached.len(),
+            40,
+            "three beats reach every badged card: {reached:?}"
+        );
+        assert_eq!(
+            h.board.card_reads().len(),
+            3 * PARK_SCAN_MAX,
+            "and never more than the cap per beat"
+        );
+    }
+
+    // --- `on_park` extras, and the park's own delivery verdict ---
+
+    #[test]
+    fn on_park_actions_run_after_the_badge() {
+        // The badge is the trigger's and lands first; `on_park` only adds to it. So a
+        // board that wants its parked cards gathered somewhere gets the move *after*
+        // the state a scan reads — and the extras receive the run's facts, since a park
+        // has a run behind it (ADR-0064).
+        let h = Harness::new(
+            BoardConfig {
+                on_park: vec![
+                    move_to("Discussion"),
+                    comment_action("parked after @{run:duration} — @{run:turns} turns"),
+                ],
+                ..park_cfg()
+            },
+            "me",
+        );
+        seed_park_board(&h.board);
+        h.board.add_list("Discussion");
+        let runner = AskRunner::with_facts(
+            &h.board,
+            "card1",
+            RunFacts {
+                outcome: Signal::Fault("parked: awaiting a human reply".into()),
+                duration: Duration::from_secs(5),
+                cost: 1.5,
+                turns: Some(3),
+                tokens: None,
+                run_name: Some("260906-085008-card-K3IuJQiy-1".into()),
+            },
+        );
+
+        h.trigger.drive(&runner, &one_beat(), &StopToken::new());
+
+        // The badge, then the extras' move — in that order, and after `on_claim`'s.
+        let ordered: Vec<String> = h
+            .board
+            .actions()
+            .iter()
+            .filter_map(|a| match a {
+                Action::Move { list, .. } => Some(format!("move {list}")),
+                Action::AddLabel { label, .. } => Some(format!("label {label}")),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            ordered,
+            [
+                "move In Progress".to_string(),
+                format!("label {AWAITING_LABEL}"),
+                "move Discussion".to_string()
+            ]
+        );
+        assert!(
+            h.board
+                .comments_on("card1")
+                .iter()
+                .any(|c| c.text == "parked after 5.00s — 3 turns"),
+            "the extras' comment interpolated the run's facts: {:?}",
+            h.board.comments_on("card1")
+        );
+    }
+
+    /// The park whose badge cannot reach the board, driven through exactly one beat —
+    /// the `add label` stage failing is the one thing that makes a park undelivered.
+    /// `extras` are the `on_park` block, because *empty* is the case that matters most:
+    /// with nothing else owed, only the badge stands between a released claim and a
+    /// card parked nowhere anything looks.
+    fn a_park_whose_badge_cannot_land_with(extras: Vec<LifecycleAction>) -> JournalHarness {
+        let h = JournalHarness::new(
+            BoardConfig {
+                on_park: extras,
+                ..park_cfg()
+            },
+            "me",
+            MockJournal::empty(),
+        );
+        seed_park_board(&h.board);
+        h.board.add_list("Discussion");
+        h.board.fail("add label");
+        h.trigger.drive(
+            &AskRunner::new(&h.board, "card1", Signal::Fault("parked".into())),
+            &one_beat(),
+            &StopToken::new(),
+        );
+        h
+    }
+
+    /// The realistic shape: an `on_park` block a board added to gather parked cards.
+    fn a_park_whose_badge_cannot_land() -> JournalHarness {
+        a_park_whose_badge_cannot_land_with(vec![move_to("Discussion")])
+    }
+
+    #[test]
+    fn a_park_with_no_extras_whose_badge_fails_still_holds_the_claim() {
+        // The default configuration, and the one the badge alone has to carry: with an
+        // empty `on_park` there is nothing else for the delivery verdict to fail on, so
+        // a release gated only on "every action landed" would count zero actions as a
+        // finished park — freeing the claim over a card with no badge on it, which the
+        // next beat's scan can no longer find and the poll will not re-pick either.
+        let h = a_park_whose_badge_cannot_land_with(Vec::new());
+
+        assert_eq!(
+            h.journal.calls(),
+            vec!["claim me card1#c1000", "abandon me card1#c1000"],
+            "the park is undelivered, so the entry is held"
+        );
+        assert!(
+            h.board
+                .comments_on("card1")
+                .iter()
+                .any(|c| is_claim(&c.text)),
+            "the lease is held while the badge is owed: {:?}",
+            h.board.comments_on("card1"),
+        );
+
+        // And the reap finishes it once the board is back: the badge lands, THEN the
+        // claim goes — the same order `finish` runs them in.
+        h.board.clear_failure();
+        h.trigger.reap_stale_claims(&());
+        assert_eq!(
+            h.board
+                .actions()
+                .iter()
+                .filter_map(|a| match a {
+                    Action::AddLabel { label, .. } => Some(format!("label {label}")),
+                    Action::DeleteComment { .. } => Some("release".to_string()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>(),
+            [format!("label {AWAITING_LABEL}"), "release".to_string()],
+        );
+        assert!(is_badged(&h.board, "card1"));
+        assert_eq!(
+            h.journal.calls().last().map(String::as_str),
+            Some("release me card1#c1000"),
+        );
+    }
+
+    #[test]
+    fn a_park_whose_badge_fails_is_undelivered_and_holds_the_claim() {
+        // Both halves of a park enter the delivery verdict, and the badge is the half
+        // that matters most: without it the card is parked nowhere anything looks. So
+        // a failed label write holds the lease rather than reporting the park done —
+        // and the extras do not run either, since they would announce a state the
+        // board does not hold.
+        let h = a_park_whose_badge_cannot_land();
+
+        assert_eq!(
+            h.journal.calls(),
+            vec!["claim me card1#c1000", "abandon me card1#c1000"],
+        );
+        assert!(
+            h.board
+                .comments_on("card1")
+                .iter()
+                .any(|c| is_claim(&c.text)),
+            "the lease is held while the badge is owed: {:?}",
+            h.board.comments_on("card1"),
+        );
+        assert!(
+            !h.board
+                .actions()
+                .iter()
+                .any(|a| matches!(a, Action::Move { list, .. } if list == "Discussion")),
+            "the extras wait for the badge: {:?}",
+            h.board.actions()
+        );
+        // The question is on the card either way — it was posted before the marker.
+        assert!(h
+            .board
+            .comments_on("card1")
+            .iter()
+            .any(|c| c.text == PARK_QUESTION));
+    }
+
+    #[test]
+    fn a_recovered_board_delivers_the_owed_badge_then_the_extras() {
+        // The ordinary recovery: the board comes back, so the next beat's reap
+        // finishes what was owed in the same order `finish` runs it — badge, extras,
+        // release — and only then is the key cleared.
+        let h = a_park_whose_badge_cannot_land();
+        h.board.clear_failure();
+
+        h.trigger.reap_stale_claims(&());
+
+        assert_eq!(
+            h.board
+                .actions()
+                .iter()
+                .filter_map(|a| match a {
+                    Action::Move { list, .. } => Some(format!("move {list}")),
+                    Action::AddLabel { label, .. } => Some(format!("label {label}")),
+                    Action::DeleteComment { .. } => Some("release".to_string()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>(),
+            [
+                "move In Progress".to_string(),
+                format!("label {AWAITING_LABEL}"),
+                "move Discussion".to_string(),
+                "release".to_string(),
+            ],
+        );
+        assert_eq!(
+            h.journal.calls().last().map(String::as_str),
+            Some("release me card1#c1000"),
+        );
+    }
+
+    #[test]
+    fn a_park_owed_five_beats_returns_the_card_to_pick_from_with_the_question_on_it() {
+        // The give-up path, unchanged and shared: after `PENDING_FINISH_TRIES` beats
+        // the crash-victim reversal prunes the claim comment and drops the card at the
+        // BOTTOM of `pick_from`, so a human finds it where work is picked up — with
+        // the agent's question already on it. Retried, never lost.
+        let h = a_park_whose_badge_cannot_land();
+        for _ in 0..PENDING_FINISH_TRIES {
+            h.trigger.reap_stale_claims(&());
+        }
+
+        assert!(
+            h.saw()
+                .iter()
+                .any(|l| l.contains("giving up on the terminal lifecycle")),
+            "{:?}",
+            h.saw()
+        );
+        assert!(
+            h.board.actions().iter().any(|a| matches!(
+                a,
+                Action::Move { card, list, position }
+                    if card == "card1" && list == "Up for Grabs" && *position == ListPosition::Bottom
+            )),
+            "the card lands at the bottom of pick_from: {:?}",
+            h.board.actions()
+        );
+        let comments = h.board.comments_on("card1");
+        assert!(
+            comments.iter().all(|c| !is_claim(&c.text)),
+            "the stale claim is pruned: {comments:?}"
+        );
+        assert!(
+            comments.iter().any(|c| c.text == PARK_QUESTION),
+            "and the question is still on it: {comments:?}"
+        );
     }
 }

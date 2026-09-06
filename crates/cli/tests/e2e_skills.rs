@@ -856,7 +856,7 @@ fn gitea_ask_posts_the_question_and_writes_the_park_marker_in_scratch() {
         "the question was posted to the issue"
     );
     assert!(
-        scratch.path().join("needs-input").is_file(),
+        scratch.path().join("park").is_file(),
         "the park marker landed in scratch, where the trigger reads it"
     );
     assert!(
@@ -2440,6 +2440,220 @@ fn trello_post_comment_honours_card_override() {
         forge.saw("POST", "/cards/OTHER/actions"),
         "the comment targeted the --card override"
     );
+    assert!(
+        !forge.saw("POST", "/cards/CARD/actions"),
+        "the env card id was not used when --card overrides it"
+    );
+}
+
+/// Decode an `application/x-www-form-urlencoded` value — `+` for a space, `%XX` for
+/// everything else — so a test reads back the exact comment body a helper put on
+/// the wire rather than an escaped approximation of it.
+fn form_decode(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            b'%' if i + 2 < bytes.len() => match u8::from_str_radix(&raw[i + 1..i + 3], 16) {
+                Ok(byte) => {
+                    out.push(byte);
+                    i += 3;
+                }
+                Err(_) => {
+                    out.push(b'%');
+                    i += 1;
+                }
+            },
+            byte => {
+                out.push(byte);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// `ask.py` posts the question and then writes its park marker **into scratch** —
+/// the file the trello trigger probes to reclassify the run's outcome into a park.
+/// The cwd is deliberately a *different* directory from scratch, and is asserted to
+/// stay clean: a cwd-relative marker silently fails the gate under `in_worktree`
+/// (the cwd is a copy, torn down before the trigger reads it).
+///
+/// The question is the realistic shape — multi-paragraph, fenced, unicode, an `&`
+/// and a `+` that a naive query builder would mangle — so this also pins that the
+/// url-encoded query round-trips the body verbatim.
+#[test]
+fn trello_ask_posts_the_question_and_writes_the_park_marker_in_scratch() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder()
+        .post("/1/cards/CARD/actions/comments", "{}")
+        .start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+    let scratch = tempfile::TempDir::new().expect("tempdir for scratch");
+    let cwd = tempfile::TempDir::new().expect("tempdir for the cwd");
+    let question = "I can't build this — the card reads two ways:\n\n\
+                    1. `pick_from` names the **list**, or\n2. it names the label 名前\n\n\
+                    ```conf\ntrigger trello { pick_from \"Up for Grabs\" }\n```\n\n\
+                    which did you mean? 🙏 (a + b & c)";
+
+    let out = run_skill_in(
+        "trello/ask.py",
+        Some(cwd.path()),
+        bin.path(),
+        &[
+            ("TRELLO_API_BASE", forge.base_url()),
+            ("TRELLO_API_KEY", "k"),
+            ("TRELLO_TOKEN", "t"),
+            ("TRELLO_CARD_ID", "CARD"),
+            ("AFKD_SCRATCH_DIR", scratch.path().to_str().expect("utf-8")),
+        ],
+        &[question],
+    );
+
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", stderr_of(&out));
+    let posted = forge
+        .captured()
+        .into_iter()
+        .find(|c| c.method == "POST" && c.path().contains("/cards/CARD/actions"))
+        .expect("the question was posted to the card");
+    let text = posted
+        .target
+        .split_once("text=")
+        .and_then(|(_, rest)| rest.split('&').next())
+        .map(form_decode)
+        .expect("the comment text rides the query string");
+    assert_eq!(text, question, "the whole question survives url-encoding");
+    assert!(
+        !posted.target.contains("<REPLACE"),
+        "no placeholder reached the board: {}",
+        posted.target
+    );
+    assert!(
+        scratch.path().join("park").is_file(),
+        "the park marker landed in scratch, where the trigger reads it"
+    );
+    assert!(
+        !cwd.path().join("park").exists(),
+        "nothing was written relative to the cwd (a worktree copy would swallow it)"
+    );
+}
+
+/// `ask.py` without `AFKD_SCRATCH_DIR` fails **before** posting: it has nowhere to
+/// write the park marker, and a posted question that nothing can park would leave
+/// the card claimed with a question on it and then fail the run outright. The dual
+/// of the "post first, mark second" ordering.
+#[test]
+fn trello_ask_without_scratch_dir_fails_before_posting() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder()
+        .post("/1/cards/CARD/actions/comments", "{}")
+        .start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+
+    let out = run_skill(
+        "trello/ask.py",
+        bin.path(),
+        &[
+            ("TRELLO_API_BASE", forge.base_url()),
+            ("TRELLO_API_KEY", "k"),
+            ("TRELLO_TOKEN", "t"),
+            ("TRELLO_CARD_ID", "CARD"),
+        ],
+        &["which of the two did you mean?"],
+    );
+
+    assert_ne!(out.status.code(), Some(0), "a missing scratch dir fails");
+    assert!(
+        stderr_of(&out).contains("AFKD_SCRATCH_DIR"),
+        "the error names the missing variable; stderr=\n{}",
+        stderr_of(&out)
+    );
+    assert!(
+        !forge.saw("POST", "/actions/comments"),
+        "the question was never posted, so no card is left asking with no park"
+    );
+}
+
+/// A non-2xx post leaves **no** marker: the run then fails normally rather than
+/// parking a card that has no question on it — the other half of the ordering.
+#[test]
+fn trello_ask_leaves_no_marker_when_the_post_fails() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder()
+        .route("POST", "/1/cards/CARD/actions/comments", 401, "invalid key")
+        .start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+    let scratch = tempfile::TempDir::new().expect("tempdir for scratch");
+
+    let out = run_skill(
+        "trello/ask.py",
+        bin.path(),
+        &[
+            ("TRELLO_API_BASE", forge.base_url()),
+            ("TRELLO_API_KEY", "k"),
+            ("TRELLO_TOKEN", "supersecret"),
+            ("TRELLO_CARD_ID", "CARD"),
+            ("AFKD_SCRATCH_DIR", scratch.path().to_str().expect("utf-8")),
+        ],
+        &["which of the two did you mean?"],
+    );
+
+    assert_ne!(out.status.code(), Some(0), "a refused post fails");
+    assert!(forge.saw("POST", "/actions/comments"), "it did try");
+    assert!(
+        !scratch.path().join("park").exists(),
+        "no marker: a card with no question on it must never be parked"
+    );
+    assert!(
+        !stderr_of(&out).contains("supersecret") && !stdout_of(&out).contains("supersecret"),
+        "the token is never echoed; stderr=\n{}",
+        stderr_of(&out)
+    );
+}
+
+/// `ask.py --card` asks on the OVERRIDE card, not `$TRELLO_CARD_ID` — the same
+/// `--card` > env precedence its sibling helpers carry.
+#[test]
+fn trello_ask_honours_the_card_override() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder()
+        .post("/1/cards/OTHER/actions/comments", "{}")
+        .start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+    let scratch = tempfile::TempDir::new().expect("tempdir for scratch");
+
+    let out = run_skill(
+        "trello/ask.py",
+        bin.path(),
+        &[
+            ("TRELLO_API_BASE", forge.base_url()),
+            ("TRELLO_API_KEY", "k"),
+            ("TRELLO_TOKEN", "t"),
+            ("TRELLO_CARD_ID", "CARD"),
+            ("AFKD_SCRATCH_DIR", scratch.path().to_str().expect("utf-8")),
+        ],
+        &["which of the two did you mean?", "--card", "OTHER"],
+    );
+
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", stderr_of(&out));
+    assert!(forge.saw("POST", "/cards/OTHER/actions"));
     assert!(
         !forge.saw("POST", "/cards/CARD/actions"),
         "the env card id was not used when --card overrides it"

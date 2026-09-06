@@ -402,6 +402,7 @@ const KEY_INVENTORY: &[(&str, &[&str])] = &[
             "on_claim",
             "on_done",
             "on_fail",
+            "on_park",
             "mark_complete",
             "archive",
             "move_to",
@@ -418,11 +419,11 @@ const KEY_INVENTORY: &[(&str, &[&str])] = &[
     // `crates/forge/src/lifecycle.rs`, which all three chain into their own union.
     // The three vendors' target keys differ — `base_url`+`repo`|`org` (gitea),
     // `host`+`repo` (github), `base_url`+`project` (gitlab) — and `source_label`
-    // is issue-only while `author_me` is review-only; `on_needs_input` and
-    // `discuss_with` are gitea's alone (and `discuss_with` is issue-only even there —
-    // `gitea_pr_review` rejects it). `follow_comments` is the one key here that every
-    // trigger takes, trello's included. The doc must make all four asymmetries
-    // explicit.
+    // is issue-only while `author_me` is review-only; `discuss_with` is gitea's alone
+    // among the three (and issue-only even there — `gitea_pr_review` rejects it), while
+    // `on_park` is gitea's and trello's, rejected by github, gitlab, and all three
+    // review kinds. `follow_comments` is the one key here that every trigger takes,
+    // trello's included. The doc must make all four asymmetries explicit.
     (
         "gitea|github|gitlab/settings.rs: trigger + lifecycle keys",
         &[
@@ -441,7 +442,7 @@ const KEY_INVENTORY: &[(&str, &[&str])] = &[
             "on_claim",
             "on_done",
             "on_fail",
-            "on_needs_input",
+            "on_park",
             "assign_me",
             "unassign",
             "label_add",
@@ -650,6 +651,9 @@ const NON_KEY_TOKENS: &[&str] = &[
     "f",
     "v",
     "y",
+    // The clarification gate's scratch marker FILE (`afkd_forge::PARK_FILE`), named
+    // in both manuals beside the `on_park` key it is not.
+    "park",
     "empty", // the placeholder a peeked service with no captured activity shows
     // Markdown fence info strings the doc talks about.
     "conf",

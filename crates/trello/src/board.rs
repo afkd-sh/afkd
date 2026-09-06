@@ -169,6 +169,23 @@ pub trait BoardClient: Send + Sync {
     /// List the cards currently in list `list_id`, in board order.
     fn list_cards(&self, list_id: &str) -> Result<Vec<Card>, BoardError>;
 
+    /// Every **open** card on board `board_id`, wherever it sits — the whole-board
+    /// read the parked-card scan needs, since a parked card is claimed from no list.
+    ///
+    /// Deliberately **partial**: only the fields the scan reads (`id`, `title`,
+    /// `labels`) are asked for, so an idle beat costs one small request rather than
+    /// every card's description, checklists and thread. A caller that needs the
+    /// whole card reads it back with [`read_card`](BoardClient::read_card).
+    fn board_cards(&self, board_id: &str) -> Result<Vec<Card>, BoardError>;
+
+    /// Read one card whole — the same fully-formed [`Card`] a
+    /// [`list_cards`](BoardClient::list_cards) poll yields, comments nested.
+    ///
+    /// `Ok(None)` is "the board no longer has this card": archived or deleted
+    /// between the scan's board read and this one. That is a state to step over,
+    /// not an error, so it is distinguished from a genuine board fault.
+    fn read_card(&self, card_id: &str) -> Result<Option<Card>, BoardError>;
+
     /// Read the comments on card `card_id`.
     fn card_comments(&self, card_id: &str) -> Result<Vec<Comment>, BoardError>;
 
@@ -259,6 +276,12 @@ impl<T: BoardClient> BoardClient for std::sync::Arc<T> {
     }
     fn list_cards(&self, list_id: &str) -> Result<Vec<Card>, BoardError> {
         (**self).list_cards(list_id)
+    }
+    fn board_cards(&self, board_id: &str) -> Result<Vec<Card>, BoardError> {
+        (**self).board_cards(board_id)
+    }
+    fn read_card(&self, card_id: &str) -> Result<Option<Card>, BoardError> {
+        (**self).read_card(card_id)
     }
     fn card_comments(&self, card_id: &str) -> Result<Vec<Comment>, BoardError> {
         (**self).card_comments(card_id)
@@ -354,6 +377,11 @@ mod mock {
         nest_comments: bool,
         complete: bool,
         archived: bool,
+        /// Whether `read_card` answers `Ok(None)` for this card while
+        /// `board_cards` still lists it — the card archived *between* the scan's
+        /// board read and its own, which single-threaded tests cannot otherwise
+        /// reach (a card archived before the scan never reaches `read_card`).
+        vanish_on_read: bool,
         /// What `list_cards` projects as [`Card::created_at`] — the board dating
         /// the card for free.
         created_at: Option<SystemTime>,
@@ -378,6 +406,7 @@ mod mock {
                 nest_comments: false,
                 complete: false,
                 archived: false,
+                vanish_on_read: false,
                 created_at: Some(UNIX_EPOCH),
                 created_action: UNIX_EPOCH,
             }
@@ -469,6 +498,9 @@ mod mock {
         /// Every board call's stage name, in order — the request log a test reads
         /// to pin what a poll costs, not just what it decided.
         calls: Mutex<Vec<&'static str>>,
+        /// The card ids `read_card` was asked for, in order — so a test can pin
+        /// *which* cards a bounded scan reached, not merely how many.
+        card_reads: Mutex<Vec<String>>,
     }
 
     impl MockBoard {
@@ -586,6 +618,20 @@ mod mock {
         /// asked the board for.
         pub(crate) fn calls(&self) -> Vec<&'static str> {
             lock(&self.calls).clone()
+        }
+
+        /// The card ids `read_card` has been asked for, in order.
+        pub(crate) fn card_reads(&self) -> Vec<String> {
+            lock(&self.card_reads).clone()
+        }
+
+        /// Make `read_card` answer `Ok(None)` for this card while `board_cards`
+        /// still lists it — the card archived between the two reads.
+        pub(crate) fn vanish_on_read(&self, card: &str) {
+            lock(&self.cards)
+                .get_mut(card)
+                .expect("card exists")
+                .vanish_on_read = true;
         }
 
         /// Make `list_cards` nest this card's comments into [`Card::comments`], the
@@ -739,6 +785,61 @@ mod mock {
                 .collect())
         }
 
+        fn board_cards(&self, _board_id: &str) -> Result<Vec<Card>, BoardError> {
+            self.guard("board cards")?;
+            let lists = lock(&self.lists);
+            let cards = lock(&self.cards);
+            // Lists in board order, cards in list order — deterministic, unlike the
+            // `cards` map, which is what a rotation assertion needs to read.
+            Ok(lists
+                .iter()
+                .flat_map(|l| l.cards.iter())
+                .filter_map(|id| {
+                    cards.get(id).filter(|c| !c.archived).map(|c| Card {
+                        id: id.clone(),
+                        short_link: id.clone(),
+                        title: c.title.clone(),
+                        labels: c.labels.clone(),
+                        // The narrow `fields=name,labels` projection, spelled out:
+                        // a caller reading a description, a checklist, a member or a
+                        // thread off the board-wide read finds nothing here rather
+                        // than passing on the mock's generosity.
+                        description: String::new(),
+                        checklists: Vec::new(),
+                        members: Vec::new(),
+                        created_at: None,
+                        comments: None,
+                    })
+                })
+                .collect())
+        }
+
+        fn read_card(&self, card_id: &str) -> Result<Option<Card>, BoardError> {
+            self.guard("read card")?;
+            lock(&self.card_reads).push(card_id.to_string());
+            let cards = lock(&self.cards);
+            let Some(c) = cards
+                .get(card_id)
+                .filter(|c| !c.archived && !c.vanish_on_read)
+            else {
+                return Ok(None);
+            };
+            // The per-card route always carries the thread — that is what it is for —
+            // so `nest_comments` (which models the *list* poll's nesting) does not
+            // gate it.
+            Ok(Some(Card {
+                id: card_id.to_string(),
+                short_link: card_id.to_string(),
+                title: c.title.clone(),
+                description: c.description.clone(),
+                checklists: c.checklists.clone(),
+                members: c.members.clone(),
+                labels: c.labels.clone(),
+                created_at: c.created_at,
+                comments: Some(c.comments.clone()),
+            }))
+        }
+
         fn card_comments(&self, card_id: &str) -> Result<Vec<Comment>, BoardError> {
             self.guard("read comments")?;
             Ok(lock(&self.cards)
@@ -837,6 +938,15 @@ mod mock {
             label_name: &str,
         ) -> Result<(), BoardError> {
             self.guard("add label")?;
+            // Attach the label too, the mirror of `remove_label`'s detach: a badge the
+            // trigger adds itself has to be what the *next* beat's board read sees, or
+            // no test could prove the park's own label is what re-finds the card.
+            // Idempotent, like the real client's.
+            if let Some(card) = lock(&self.cards).get_mut(card_id) {
+                if !card.labels.iter().any(|l| l == label_name) {
+                    card.labels.push(label_name.to_string());
+                }
+            }
             lock(&self.actions).push(Action::AddLabel {
                 card: card_id.to_string(),
                 label: label_name.to_string(),
@@ -948,6 +1058,110 @@ mod mock {
                 .collect::<Vec<_>>(),
             vec!["c2"]
         );
+    }
+
+    #[test]
+    fn board_cards_lists_every_open_card_across_lists_and_projects_only_labels() {
+        // The whole-board read the parked scan runs on: lists in board order, cards in
+        // list order, archived ones gone — and *narrow*. Only the id, the title and the
+        // labels survive, mirroring the real client's `fields=name,labels`, so a caller
+        // that reached for a description, a checklist or a thread here would find
+        // nothing rather than passing on the mock's generosity.
+        let board = MockBoard::new();
+        board.add_list("Up for Grabs");
+        board.add_list("In Progress");
+        board.add_card("Up for Grabs", "c1", "one", "d1");
+        board.add_card("Up for Grabs", "c2", "two", "d2");
+        board.add_card("In Progress", "c3", "three", "d3");
+        board.seed_card_label("c3", "Awaiting Reply");
+        board.seed_checklist("c1", "Acceptance", &[("i1", "does the thing", true)]);
+        board.seed_comment("c1", "x1", "hello", 100);
+
+        let cards = board.board_cards("BID").unwrap();
+        assert_eq!(
+            cards.iter().map(|c| c.id.clone()).collect::<Vec<_>>(),
+            vec!["c1", "c2", "c3"]
+        );
+        assert_eq!(cards[2].labels, vec!["Awaiting Reply".to_string()]);
+        assert_eq!(cards[0].title, "one");
+        assert_eq!(cards[0].description, "");
+        assert!(cards[0].checklists.is_empty());
+        assert_eq!(cards[0].comments, None);
+
+        board.archive_card("c2").unwrap();
+        assert_eq!(
+            board
+                .board_cards("BID")
+                .unwrap()
+                .iter()
+                .map(|c| c.id.clone())
+                .collect::<Vec<_>>(),
+            vec!["c1", "c3"],
+            "an archived card drops out of the board read on its own"
+        );
+    }
+
+    #[test]
+    fn read_card_answers_the_whole_card_or_none_when_it_is_gone() {
+        // The per-card read the scan follows the board read with: the same fully-formed
+        // card `list_cards` yields, comments nested unconditionally (that is what this
+        // route is for). `Ok(None)` — not an error — for a card that is archived,
+        // unknown, or vanished between the two reads.
+        let board = MockBoard::new();
+        board.add_list("src");
+        board.add_card("src", "c1", "one", "the body");
+        board.seed_checklist("c1", "Acceptance", &[("i1", "does the thing", true)]);
+        board.seed_card_label("c1", "Awaiting Reply");
+        board.seed_comment("c1", "x1", "hello", 100);
+        board.add_card("src", "c2", "two", "");
+        board.add_card("src", "c3", "three", "");
+
+        let card = board.read_card("c1").unwrap().expect("the card is open");
+        assert_eq!(card.description, "the body");
+        assert_eq!(card.labels, vec!["Awaiting Reply".to_string()]);
+        assert_eq!(card.checklists.len(), 1);
+        assert_eq!(
+            card.comments.as_deref().map(|c| c.len()),
+            Some(1),
+            "the per-card route always carries the thread"
+        );
+
+        board.archive_card("c2").unwrap();
+        board.vanish_on_read("c3");
+        assert_eq!(board.read_card("c2").unwrap(), None, "archived");
+        assert_eq!(
+            board.read_card("c3").unwrap(),
+            None,
+            "gone between the reads"
+        );
+        assert_eq!(board.read_card("ghost").unwrap(), None, "never existed");
+        // A vanished card is still listed by the board read — that is the race.
+        assert!(board
+            .board_cards("BID")
+            .unwrap()
+            .iter()
+            .any(|c| c.id == "c3"));
+        assert_eq!(board.card_reads(), ["c1", "c2", "c3", "ghost"]);
+    }
+
+    #[test]
+    fn add_label_attaches_and_remove_label_detaches() {
+        // The pair is symmetric, and both are idempotent — which is what lets a park's
+        // own badge be the thing the next beat's board read finds, and lets the claim
+        // take it off again with no bookkeeping.
+        let board = MockBoard::new();
+        board.add_list("src");
+        board.add_card("src", "c1", "one", "");
+        board.add_label("BID", "c1", "Awaiting Reply").unwrap();
+        board.add_label("BID", "c1", "Awaiting Reply").unwrap();
+        assert_eq!(
+            board.list_cards("src").unwrap()[0].labels,
+            vec!["Awaiting Reply".to_string()],
+            "attached once, however many times it is added"
+        );
+        board.remove_label("BID", "c1", "Awaiting Reply").unwrap();
+        board.remove_label("BID", "c1", "Awaiting Reply").unwrap();
+        assert!(board.list_cards("src").unwrap()[0].labels.is_empty());
     }
 
     #[test]

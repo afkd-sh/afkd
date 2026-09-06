@@ -134,7 +134,7 @@ fn cfg(
         on_claim,
         on_done,
         on_fail,
-        on_needs_input: Vec::new(),
+        on_park: Vec::new(),
         discuss_with: None,
         follow_comments: None,
     }

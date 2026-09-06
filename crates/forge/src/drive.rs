@@ -119,8 +119,8 @@ impl Default for Diagnostics {
 pub enum UnitOutcome {
     /// An attempt completed cleanly (the vendor's `on_done` moment).
     Clean,
-    /// An attempt asked for human input (park; the vendor's `on_needs_input` moment).
-    NeedsInput,
+    /// An attempt asked for human input (park; the vendor's `on_park` moment).
+    Park,
     /// Every attempt faulted (the vendor's `on_fail` moment).
     Failed,
 }
@@ -687,7 +687,7 @@ impl<U: ForgeUnits> UnitTrigger<U> {
             self.units.finish(unit, me, outcome, &facts, &self.diag),
             Ordering::SeqCst,
         );
-        matches!(outcome, UnitOutcome::Clean | UnitOutcome::NeedsInput)
+        matches!(outcome, UnitOutcome::Clean | UnitOutcome::Park)
     }
 
     /// Run the unit's **rounds**: up to `max_attempts` attempts each, stopping at the
@@ -1250,10 +1250,6 @@ mod tests {
         script: Arc<Script>,
     }
 
-    /// The marker the scripted vendor's clarification gate reads — the shape gitea's
-    /// issue trigger uses.
-    const NEEDS_INPUT: &str = "needs-input";
-
     impl ForgeUnits for ScriptUnits {
         type Client = Arc<Script>;
         type Config = ScriptCfg;
@@ -1378,8 +1374,8 @@ mod tests {
 
         fn classify(&self, _unit: &ScriptUnit, scratch: &Path, facts: &RunFacts) -> UnitOutcome {
             lock(&self.script.classified).push(scratch.to_path_buf());
-            if scratch.join(NEEDS_INPUT).is_file() {
-                return UnitOutcome::NeedsInput;
+            if scratch.join(crate::PARK_FILE).is_file() {
+                return UnitOutcome::Park;
             }
             UnitOutcome::from_facts(facts)
         }
@@ -1410,7 +1406,7 @@ mod tests {
     }
 
     /// A runner standing in for the bundled skills' *ask* action: it writes the
-    /// `needs-input` marker into the attempt's scratch dir, then returns cleanly.
+    /// `park` marker into the attempt's scratch dir, then returns cleanly.
     struct MarkerRunner {
         seen: Mutex<Vec<PathBuf>>,
     }
@@ -1428,7 +1424,7 @@ mod tests {
     impl StepsRunner for MarkerRunner {
         fn run_once(&self, base: &RunContext) -> Signal {
             lock(&self.seen).push(base.scratch_dir.clone());
-            std::fs::write(base.scratch_dir.join(NEEDS_INPUT), b"").unwrap();
+            std::fs::write(base.scratch_dir.join(crate::PARK_FILE), b"").unwrap();
             Signal::Proceed
         }
         fn run_body(&self, base: &RunContext, _body: &[afkd_config::Step]) -> Signal {
@@ -1663,11 +1659,11 @@ mod tests {
     }
 
     #[test]
-    fn a_needs_input_classification_is_terminal_and_does_not_burn_attempts() {
+    fn a_park_classification_is_terminal_and_does_not_burn_attempts() {
         // The clarification gate, spine-side: the vendor's `classify` reads its marker
         // out of the attempt's own scratch dir and parks. A park is terminal like a
         // clean run — three attempts were allowed, one ran — and it reaches `finish` as
-        // `NeedsInput`, not as a failure.
+        // `Park`, not as a failure.
         let h = Harness::with(
             Script::shared(),
             ScriptCfg {
@@ -1689,7 +1685,7 @@ mod tests {
             1,
             "a park never burns the remaining attempts"
         );
-        assert_eq!(h.script.finished()[0].1, UnitOutcome::NeedsInput);
+        assert_eq!(h.script.finished()[0].1, UnitOutcome::Park);
         assert!(did_work, "a park did work, like a clean run");
         // The dir `classify` was handed is the attempt's own — the marker can only ever
         // speak for the attempt that wrote it.
@@ -2402,7 +2398,7 @@ mod tests {
         assert_eq!(
             cadence(script, &MarkerRunner::new()),
             vec![Duration::ZERO, Duration::ZERO],
-            "a needs-input park re-polls immediately"
+            "a park re-polls immediately"
         );
     }
 

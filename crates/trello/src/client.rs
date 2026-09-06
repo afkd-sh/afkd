@@ -20,6 +20,7 @@
 //! Errors are typed [`BoardError`]s tagged with the stage they struck; an HTTP
 //! failure never panics.
 
+use std::cell::Cell;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -262,6 +263,63 @@ impl BoardClient for TrelloClient {
             .query("action_memberCreator_fields", "fullName,username");
         let body = self.http.send(stage, req)?;
         parse_cards(stage, &body)
+    }
+
+    fn board_cards(&self, board_id: &str) -> Result<Vec<Card>, BoardError> {
+        let stage = "board cards";
+        // `GET /boards/{id}/cards` is documented as *all of the open Cards on a
+        // Board*, so an archived card drops out of the parked scan on its own — no
+        // bookkeeping to clean up.
+        //
+        // `fields=` is what keeps a whole-board read cheap: on an 800-card board the
+        // default card fields (description, badges, dates, …) would be megabytes a
+        // beat, while `name,labels` is tens of kilobytes. `name` rides along because
+        // `card_from_value` requires it — and a `Card` the log lines cannot name is
+        // no cheaper to print. Nothing else is asked for: the scan reads `id` and
+        // `labels` and re-reads the whole card through `read_card` before claiming.
+        //
+        // The label match is client-side. Trello has no server-side label filter
+        // outside `/search`, whose index lags writes by minutes — long enough for a
+        // badge afkd just added to be invisible on the next beat.
+        let req = self
+            .http
+            .request("GET", &format!("/boards/{board_id}/cards"))
+            .query("fields", "name,labels");
+        let body = self.http.send(stage, req)?;
+        parse_cards(stage, &body)
+    }
+
+    fn read_card(&self, card_id: &str) -> Result<Option<Card>, BoardError> {
+        let stage = "read card";
+        // `list_cards`' own query minus the list, and with no `fields=`, so Trello's
+        // default card fields supply `shortLink`/`name`/`desc`/`idMembers`/`labels`
+        // exactly as the poll gets them: the card decodes into the same fully-formed
+        // `Card`, comments nested, that the claim path already handles.
+        let req = self
+            .http
+            .request("GET", &format!("/cards/{card_id}"))
+            .query("checklists", "all")
+            .query("checkItems", "all")
+            .query("actions", "commentCard")
+            .query("actions_limit", "1000")
+            .query("action_memberCreator_fields", "fullName,username");
+        // A 404 is "the card is gone", not a fault — the one status this call reads
+        // as an answer. It rides the tolerating send (as `attach_member` does) with
+        // the verdict latched here, so a body that *is* a 404 but fails to decode
+        // still comes back `Ok(None)` while every other status stays an error.
+        let gone = Cell::new(false);
+        let body = self.http.send_tolerating(stage, req, |status, _| {
+            let is_404 = status == 404;
+            gone.set(is_404);
+            is_404
+        })?;
+        if gone.get() {
+            return Ok(None);
+        }
+        let value = BoardError::decode_json(stage, &body)?;
+        card_from_value(&value)
+            .ok_or_else(|| decode_err(stage, "card missing id or name"))
+            .map(Some)
     }
 
     fn card_comments(&self, card_id: &str) -> Result<Vec<Comment>, BoardError> {
@@ -538,43 +596,49 @@ pub(crate) fn parse_created_id(stage: &'static str, body: &str) -> Result<String
         .ok_or_else(|| decode_err(stage, "created object missing id"))
 }
 
-/// Parse a list's `cards` array into [`Card`]s (`name` → title, `desc` → body).
-///
-/// `shortLink` arrives for free in Trello's default card fields (the `list_cards`
-/// fetch passes no `fields=`). A missing, non-string, or empty one falls back to
-/// the card's `id`, so [`Card::short_link`] is always a usable name component.
+/// Parse a list's `cards` array into [`Card`]s. A card the reader cannot identify
+/// (no `id`, no `name`) is skipped rather than faulting the whole poll.
 pub(crate) fn parse_cards(stage: &'static str, body: &str) -> Result<Vec<Card>, BoardError> {
     let value = BoardError::decode_json(stage, body)?;
     let array = BoardError::as_array(stage, &value, "cards")?;
-    Ok(array
-        .iter()
-        .filter_map(|c| {
-            let id = c.get("id")?.as_str()?.to_string();
-            Some(Card {
-                short_link: c
-                    .get("shortLink")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                    .map_or_else(|| id.clone(), str::to_string),
-                // Trello dates no card field, but its id is an ObjectId whose prefix
-                // is the creation second — the same decode `posted_at` makes, kept an
-                // `Option` so the `min_age` gate can tell "the board dated it" from
-                // "the board did not" and pay for `card_created_at` only then.
-                created_at: object_id_timestamp(&id),
-                id,
-                title: c.get("name")?.as_str().unwrap_or("").to_string(),
-                description: c
-                    .get("desc")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string(),
-                checklists: parse_checklists(c),
-                members: parse_members_field(c),
-                labels: parse_labels_field(c),
-                comments: parse_nested_comments(c),
-            })
-        })
-        .collect())
+    Ok(array.iter().filter_map(card_from_value).collect())
+}
+
+/// One card object read into a [`Card`] (`name` → title, `desc` → body), or `None`
+/// when it carries no `id`/`name`. The single decode both the list poll
+/// ([`parse_cards`]) and the per-card read (`read_card`) go through, so a card
+/// arrives the same shape whichever route fetched it.
+///
+/// `shortLink` arrives for free in Trello's default card fields (neither of those
+/// two fetches passes a `fields=` naming it). A missing, non-string, or empty one
+/// falls back to the card's `id`, so [`Card::short_link`] is always a usable name
+/// component. Every other field degrades to its empty value, so the narrowed
+/// `fields=name,labels` projection the board-wide read asks for still decodes.
+pub(crate) fn card_from_value(c: &Value) -> Option<Card> {
+    let id = c.get("id")?.as_str()?.to_string();
+    Some(Card {
+        short_link: c
+            .get("shortLink")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map_or_else(|| id.clone(), str::to_string),
+        // Trello dates no card field, but its id is an ObjectId whose prefix
+        // is the creation second — the same decode `posted_at` makes, kept an
+        // `Option` so the `min_age` gate can tell "the board dated it" from
+        // "the board did not" and pay for `card_created_at` only then.
+        created_at: object_id_timestamp(&id),
+        id,
+        title: c.get("name")?.as_str().unwrap_or("").to_string(),
+        description: c
+            .get("desc")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        checklists: parse_checklists(c),
+        members: parse_members_field(c),
+        labels: parse_labels_field(c),
+        comments: parse_nested_comments(c),
+    })
 }
 
 /// Parse a card's `createCard` action array into the card's creation time.
@@ -1016,6 +1080,119 @@ mod tests {
         let req = stub.captured();
         assert_eq!(req.method, "GET");
         assert_eq!(req.path(), "/lists/L9/cards");
+    }
+
+    #[test]
+    fn board_cards_reads_the_whole_board_narrowly() {
+        // The parked scan's one request per beat. It hits the board's own card
+        // collection — documented as every OPEN card — and asks for `name,labels`
+        // only: on an 800-card board the default card fields would be megabytes a
+        // beat. `name` rides along because `card_from_value` requires it, and the
+        // narrowed reply still decodes, with every unasked-for field at its empty
+        // value (this is what a `fields=labels` reply would look like otherwise:
+        // every card dropped, and the scan silently finding nothing).
+        let body = r#"[{"id":"c1","name":"Fix the retry backoff","labels":[{"id":"l1","name":"Awaiting Reply"}]},
+                       {"id":"c2","name":"Next up","labels":[]}]"#;
+        let stub = Stub::serve(ok_json(body));
+        let client = stub.client("k", "t");
+
+        let cards = client.board_cards("BID").unwrap();
+        assert_eq!(
+            cards.len(),
+            2,
+            "no card is dropped by the narrow projection"
+        );
+        assert_eq!(cards[0].labels, vec!["Awaiting Reply".to_string()]);
+        assert_eq!(cards[0].title, "Fix the retry backoff");
+        assert_eq!(cards[0].description, "");
+        assert_eq!(cards[0].comments, None);
+        assert!(cards[1].labels.is_empty());
+
+        let req = stub.captured();
+        assert_eq!(req.method, "GET");
+        assert_eq!(req.path(), "/boards/BID/cards");
+        assert!(
+            req.has_query("fields", "name,labels"),
+            "the narrow projection: {:?}",
+            req.query()
+        );
+    }
+
+    #[test]
+    fn read_card_asks_the_list_polls_own_query_and_decodes_one_whole_card() {
+        // The per-card read carries `list_cards`' query minus the list, and no
+        // `fields=` — so Trello's default card fields supply shortLink/desc/labels
+        // and the card decodes into the *same* fully-formed `Card`, comments nested,
+        // the poll already hands the claim path.
+        let body = r#"{"id":"c1","name":"Fix the retry backoff","desc":"body 修复","shortLink":"9Ywonlbz",
+            "labels":[{"id":"l1","name":"Awaiting Reply"}],
+            "checklists":[{"name":"Acceptance","checkItems":[{"id":"i1","name":"first","state":"complete"}]}],
+            "actions":[{"id":"a1","type":"commentCard","date":"2026-09-06T08:50:08.000Z",
+                        "idMemberCreator":"mem-otto","data":{"text":"reading 1 — the list."},
+                        "memberCreator":{"fullName":"Otto Ek","username":"otto"}}]}"#;
+        let stub = Stub::serve(ok_json(body));
+        let client = stub.client("k", "t");
+
+        let card = client.read_card("c1").unwrap().expect("an open card");
+        assert_eq!(card.short_link, "9Ywonlbz");
+        assert_eq!(card.description, "body 修复");
+        assert_eq!(card.labels, vec!["Awaiting Reply".to_string()]);
+        assert_eq!(card.checklists.len(), 1);
+        let comments = card.comments.expect("the thread is nested");
+        assert_eq!(comments.len(), 1);
+        assert_eq!(comments[0].author, "mem-otto");
+        assert_eq!(comments[0].author_name, "Otto Ek");
+
+        let req = stub.captured();
+        assert_eq!(req.method, "GET");
+        assert_eq!(req.path(), "/cards/c1");
+        for (k, v) in [
+            ("checklists", "all"),
+            ("checkItems", "all"),
+            ("actions", "commentCard"),
+            ("actions_limit", "1000"),
+            ("action_memberCreator_fields", "fullName,username"),
+        ] {
+            assert!(req.has_query(k, v), "{k}={v} missing: {:?}", req.query());
+        }
+        assert!(
+            !req.query().iter().any(|(k, _)| k == "fields"),
+            "no `fields=`, or the default card fields would be withheld: {:?}",
+            req.query()
+        );
+    }
+
+    #[test]
+    fn read_card_answers_none_for_a_404_and_errors_on_anything_else() {
+        // A card archived or deleted between the board read and its own is `Ok(None)`
+        // — a state to step over, not a fault. Every other status stays an error, so
+        // a board that is merely broken never reads as "the card is gone".
+        let gone = "HTTP/1.1 404 Not Found\r\nContent-Length: 32\r\nContent-Type: text/plain\r\n\r\nThe requested resource was not";
+        let stub = Stub::serve(gone);
+        let client = stub.client("k", "t");
+        assert_eq!(client.read_card("c1").unwrap(), None);
+        let _ = stub.captured();
+
+        let denied = "HTTP/1.1 401 Unauthorized\r\nContent-Length: 12\r\nContent-Type: text/plain\r\n\r\ninvalid key\n";
+        let stub = Stub::serve(denied);
+        let client = stub.client("k", "t");
+        assert!(matches!(
+            client.read_card("c1").unwrap_err(),
+            BoardError::Status {
+                stage: "read card",
+                status: 401
+            }
+        ));
+        let _ = stub.captured();
+
+        // And a 200 whose body is not a card is a decode fault, not a silent `None`.
+        let stub = Stub::serve(ok_json(r#"{"no":"id here"}"#));
+        let client = stub.client("k", "t");
+        assert!(matches!(
+            client.read_card("c1").unwrap_err(),
+            BoardError::Decode { .. }
+        ));
+        let _ = stub.captured();
     }
 
     #[test]

@@ -42,7 +42,7 @@
 //!   key table and one set of faults, so a change to the run-fact vocabulary lands
 //!   once instead of in three `settings.rs` files. Only the vocabulary: which
 //!   moments exist and which of them receive the run's facts stays with the vendor
-//!   (gitea has a fourth, `on_needs_input`), as does the dispatch below.
+//!   (gitea and trello have a fourth, `on_park`), as does the dispatch below.
 //!
 //! This is the *base*, not the variant. What stays per-vendor is what genuinely
 //! diverges: the eligibility rule and the target iteration (one repo, an org's
@@ -98,6 +98,21 @@ pub const RUN_LOG_FILE: &str = "run.log";
 /// beside [`RUN_LOG_FILE`] since the dir already carries the timestamp/kind/id.
 /// Reserved — no agent artifact may claim it.
 pub const TRACE_FILE: &str = "trace.jsonl";
+
+/// Scratch-root-relative marker file an agent writes (via its vendor skill's `ask`
+/// action) to request the run be **parked** pending human input. The workflow gates
+/// on it to stop the run at the ask — `if run_cmd "test -f $AFKD_SCRATCH_DIR/park"
+/// { fail … }` — and the vendor's `classify` then reads it to park the unit rather
+/// than fail it, re-claiming once a human replies.
+///
+/// It lives in the attempt's scratch dir, which the agent reaches through
+/// [`afkd_engine::context::ENV_SCRATCH_DIR`], for two reasons. The scratch dir is
+/// *outside* any `in_worktree` copy, so agent, gate, and trigger name the same file
+/// whether the run is in-repo or in a worktree the engine tears down. And it is
+/// minted fresh per unit-attempt, so a marker can only ever speak for the attempt
+/// that wrote it — there is no stale marker to park the next unit, and no cleanup
+/// step to forget.
+pub const PARK_FILE: &str = "park";
 
 /// The scratch sub-location holding the bare issue number/iid (issue trigger), so
 /// the bundled skills can find which issue a run belongs to.

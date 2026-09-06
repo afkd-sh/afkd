@@ -17,7 +17,7 @@
 //! poll/attempt/lifecycle drive around it is `afkd_forge`'s, shared with the other
 //! five forge triggers. This is the one trigger that overrides the spine's
 //! [`classify`](ForgeUnits::classify), because it is the one with a clarification
-//! gate — the third [`UnitOutcome::NeedsInput`] disposition.
+//! gate — the third [`UnitOutcome::Park`] disposition.
 //!
 //! Work is only ever claimed from the assigned-or-labelled, unclaimed set; an
 //! issue already carrying `afkd/claimed` is never re-picked (a human's or a
@@ -51,7 +51,7 @@ use crate::common::{
     apply_actions, claim_issue, claim_key_for, claim_label_fault, comment_watermark, creds_env,
     delete_marker, ensure_issue_labels, new_reply_comments, park_issue, release_stale,
     render_feedback_section, unit_key, Claimed, FeedbackItem, AWAITING_LABEL, CLAIMED_LABEL,
-    ENV_ISSUE_NUMBER, ENV_REPO, ISSUE_DIR, NEEDS_INPUT_FILE, NUMBER_FILE, TASK_FILE,
+    ENV_ISSUE_NUMBER, ENV_REPO, ISSUE_DIR, NUMBER_FILE, PARK_FILE, TASK_FILE,
 };
 use crate::settings::{DiscussWith, GiteaConfig, LifecycleAction};
 
@@ -138,7 +138,7 @@ pub struct GiteaIssueUnits {
     on_fail: Vec<LifecycleAction>,
     /// Actions run when a unit **parks** awaiting human input (the clarification
     /// gate). Optional extras; the trigger manages the `afkd/awaiting-reply` label.
-    on_needs_input: Vec<LifecycleAction>,
+    on_park: Vec<LifecycleAction>,
     /// The comment-tail claim gate (`discuss_with`): whose reply re-fires an issue
     /// afkd has already spoken on. `None` leaves the claim path reading no comments
     /// outside the awaiting-reply re-arm.
@@ -294,7 +294,7 @@ impl ForgeUnits for GiteaIssueUnits {
             on_claim: cfg.on_claim.clone(),
             on_done: cfg.on_done.clone(),
             on_fail: cfg.on_fail.clone(),
-            on_needs_input: cfg.on_needs_input.clone(),
+            on_park: cfg.on_park.clone(),
             discuss_with: cfg.discuss_with.clone(),
         }
     }
@@ -505,14 +505,14 @@ impl ForgeUnits for GiteaIssueUnits {
         )))
     }
 
-    /// The clarification gate's read: a `needs-input` marker under the attempt's
+    /// The clarification gate's read: a [`PARK_FILE`] marker under the attempt's
     /// scratch root means the agent asked for human input (the `gitea` skill's ask
     /// action wrote it and the workflow gate then `fail`ed to stop the run), so that
     /// fault is reclassified as a **park**, not a failure. The marker is
     /// authoritative; otherwise the engine signal maps to clean or failed.
     fn classify(&self, _unit: &Unit, scratch: &Path, facts: &RunFacts) -> UnitOutcome {
-        if scratch.join(NEEDS_INPUT_FILE).is_file() {
-            return UnitOutcome::NeedsInput;
+        if scratch.join(PARK_FILE).is_file() {
+            return UnitOutcome::Park;
         }
         UnitOutcome::from_facts(facts)
     }
@@ -539,7 +539,7 @@ impl ForgeUnits for GiteaIssueUnits {
             UnitOutcome::Failed => {
                 self.apply(&unit.repo, unit.number, &self.on_fail, me, facts, diag)
             }
-            UnitOutcome::NeedsInput => {
+            UnitOutcome::Park => {
                 // Park the issue (awaiting-reply label, claim dropped, unassigned),
                 // then run any user-configured extras. The trigger owns the awaiting
                 // label so the gate holds even with an empty block. Both are evaluated
@@ -552,14 +552,7 @@ impl ForgeUnits for GiteaIssueUnits {
                         false
                     }
                 };
-                let extras = self.apply(
-                    &unit.repo,
-                    unit.number,
-                    &self.on_needs_input,
-                    me,
-                    facts,
-                    diag,
-                );
+                let extras = self.apply(&unit.repo, unit.number, &self.on_park, me, facts, diag);
                 parked && extras
             }
         };
@@ -573,8 +566,8 @@ impl ForgeUnits for GiteaIssueUnits {
             diag.err(&e);
         }
         // Last, after the terminal lifecycle: a `comment` action there counts as afkd
-        // speaking, so a configured on_done/on_fail/on_needs_input comment suppresses
-        // the backstop (afkd *is* then the last speaker).
+        // speaking, so a configured on_done/on_fail/on_park comment suppresses the
+        // backstop (afkd *is* then the last speaker).
         if self.discuss_with.is_some() {
             self.post_backstop_if_silent(unit, me, outcome, facts, diag);
         }
@@ -617,7 +610,7 @@ fn tail_decision(
 fn backstop_text(outcome: UnitOutcome, facts: &RunFacts) -> String {
     match outcome {
         UnitOutcome::Clean => "reviewed, nothing to add".to_string(),
-        UnitOutcome::NeedsInput => "awaiting a human reply".to_string(),
+        UnitOutcome::Park => "awaiting a human reply".to_string(),
         UnitOutcome::Failed => match &facts.outcome {
             afkd_engine::signal::Signal::Fault(reason) => {
                 format!("run did not complete: {reason}")
@@ -671,7 +664,7 @@ mod tests {
     // the shared (deliberately passive) `ScriptRunner` does not do. ---
 
     /// A runner that simulates the bundled `gitea` skill's ask action: it writes the
-    /// `needs-input` marker into the attempt's scratch dir, then returns cleanly — the
+    /// `park` marker into the attempt's scratch dir, then returns cleanly — the
     /// run that asks for human input. Counts its runs so a test can prove a park never
     /// burns the remaining attempts.
     struct MarkerRunner {
@@ -692,7 +685,7 @@ mod tests {
             *lock(&self.runs) += 1;
             // Stand in for the ask action: write the marker into the attempt's scratch
             // dir, which `prepare_scratch` already created — as the real skill does.
-            std::fs::write(base.scratch_dir.join(NEEDS_INPUT_FILE), b"").unwrap();
+            std::fs::write(base.scratch_dir.join(PARK_FILE), b"").unwrap();
             Signal::Proceed
         }
         fn run_body(&self, base: &RunContext, _body: &[afkd_config::Step]) -> Signal {
@@ -707,7 +700,7 @@ mod tests {
     struct WorktreeRunner;
     impl StepsRunner for WorktreeRunner {
         fn run_once(&self, base: &RunContext) -> Signal {
-            std::fs::write(base.scratch_dir.join(NEEDS_INPUT_FILE), b"").unwrap();
+            std::fs::write(base.scratch_dir.join(PARK_FILE), b"").unwrap();
             std::fs::create_dir_all(&base.working_dir).unwrap();
             std::fs::remove_dir_all(&base.working_dir).unwrap();
             Signal::Fault("parked: awaiting a human reply".into())
@@ -736,7 +729,7 @@ mod tests {
             on_claim,
             on_done,
             on_fail,
-            on_needs_input: Vec::new(),
+            on_park: Vec::new(),
             discuss_with: None,
             follow_comments: None,
         }
@@ -1582,10 +1575,10 @@ mod tests {
         assert!(!h.client.has_label(1, "afkd/claimed"));
     }
 
-    // --- The clarification gate (needs-input → park → re-arm on reply) ---
+    // --- The clarification gate (the `park` marker → park → re-arm on reply) ---
 
     #[test]
-    fn a_needs_input_marker_parks_the_issue_without_burning_attempts() {
+    fn a_park_marker_parks_the_issue_without_burning_attempts() {
         // max_attempts = 3, on_done would close — neither should happen on a park.
         let h = Harness::new(
             cfg(
@@ -1622,9 +1615,9 @@ mod tests {
     }
 
     #[test]
-    fn on_needs_input_extras_run_after_the_park() {
+    fn on_park_extras_run_after_the_park() {
         let mut config = cfg("acme/widgets", 1, vec![], vec![], vec![]);
-        config.on_needs_input = vec![LifecycleAction::LabelAdd("needs-triage".into())];
+        config.on_park = vec![LifecycleAction::LabelAdd("needs-triage".into())];
         let h = Harness::new(config, "me");
         h.defines_the_afkd_labels();
         // The user's own extra is a label the repository defines — an undefined one
@@ -1646,7 +1639,7 @@ mod tests {
     fn a_park_delivers_only_when_both_halves_land() {
         // The delivery verdict (ADR-0059) for the one terminal arm with real
         // composition. A park is two writes — the trigger-managed label swap that the
-        // re-arm gate reads, and the user's `on_needs_input` extras — and the claim is
+        // re-arm gate reads, and the user's `on_park` extras — and the claim is
         // finished only if BOTH reached the forge: a park whose label swap failed
         // leaves `afkd/claimed` standing, so the issue is neither parked nor re-picked.
         //
@@ -1656,7 +1649,7 @@ mod tests {
         // anyway.
         let park_harness = || {
             let mut config = cfg("acme/widgets", 1, vec![], vec![], vec![]);
-            config.on_needs_input = vec![LifecycleAction::Comment(
+            config.on_park = vec![LifecycleAction::Comment(
                 "parked — 看起来 the token expiry needs a human call 🙏\n\n\
                  which of the two backoffs should it take?"
                     .into(),
@@ -1677,7 +1670,7 @@ mod tests {
             h.trigger.units().finish(
                 &unit(1),
                 &me(),
-                UnitOutcome::NeedsInput,
+                UnitOutcome::Park,
                 &RunFacts::none(),
                 &diag(),
             )
