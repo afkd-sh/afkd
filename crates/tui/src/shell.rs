@@ -9237,6 +9237,87 @@ mod tests {
     }
 
     #[test]
+    fn the_busy_lens_leaves_every_column_at_the_same_x() {
+        // The rendered half of the layout twin `service_content_width_stable_across_the_busy_
+        // lens`: the measurement scalar is the input, the column positions are what the
+        // operator sees. A short-named `Busy` service beside a long, wide-unicode (CJK +
+        // emoji + diacritics) `Idle` group-mate, so the lens hides the widest name — the shape
+        // that reflowed the whole fixed cluster on one keypress. Both board shapes.
+        use crate::model::{Badge, CardModel, DashboardModel, UiIntent};
+        const BUSY: &str = "lunchbox::vakt";
+        const QUIET: &str = "lunchbox::reports_📈_début_för_långa_宽字符";
+        // The leaf the grouped board spells, and a substring of the flat board's qualified
+        // name — one needle that reads both views.
+        const QUIET_LEAF: &str = "reports_📈_début_för_långa_宽字符";
+        const COLUMNS: [&str; 5] = ["Service", "State", "Trigger", "Last Activity", "Next Run"];
+        let (w, h) = (120u16, 16u16);
+
+        for grouped in [false, true] {
+            let mut m = DashboardModel::seed(
+                "root.conf",
+                Instant::now(),
+                vec![
+                    CardModel::seed(BUSY, "Manual", false),
+                    CardModel::seed(QUIET, "Every 1h", false),
+                ],
+            );
+            for c in &mut m.cards {
+                c.group = "lunchbox".to_string();
+                c.badge = Badge::Idle;
+            }
+            m.cards[0].badge = Badge::Busy;
+            if grouped {
+                m.apply_intent(UiIntent::ViewToggle);
+                m.apply_intent(UiIntent::GroupExpandAll);
+            }
+            let now = m.started;
+            let xs = |m: &DashboardModel| -> Vec<usize> {
+                let terminal = render_list_buf_at(m, now, w, h, false);
+                let buf = terminal.backend().buffer();
+                COLUMNS
+                    .iter()
+                    .map(|label| {
+                        header_x(buf, w, label)
+                            .unwrap_or_else(|| panic!("{label} header (grouped={grouped})"))
+                    })
+                    .collect()
+            };
+            // The rendered `Service` cell reads back with a blank after every wide glyph.
+            let painted_leaf = painted_form(QUIET_LEAF);
+            let quiet_row = |m: &DashboardModel| {
+                body_rows(m, now, w, h)
+                    .into_iter()
+                    .find(|row| row.contains(&painted_leaf))
+            };
+
+            let unlensed = xs(&m);
+            let long_row = quiet_row(&m)
+                .unwrap_or_else(|| panic!("the long name renders un-clipped (grouped={grouped})"));
+            // The un-lensed column is genuinely **content-fit**, not clamped to `avail` — a
+            // clamped column would sit at the same x whatever the content, and the equality
+            // below would pass on the pre-change tree too.
+            let col_w = (unlensed[1] - unlensed[0]) as u16 - COLUMN_SPACING;
+            assert!(
+                col_w < service_col_width(u16::MAX, w),
+                "the long name sizes the column ({col_w}) below the `avail` clamp \
+                 ({}, grouped={grouped}): {long_row:?}",
+                service_col_width(u16::MAX, w),
+            );
+
+            m.apply_intent(UiIntent::FilterBusyToggle);
+            assert!(
+                quiet_row(&m).is_none(),
+                "the lens genuinely hides it, so the equality is not vacuous (grouped={grouped})"
+            );
+            assert_eq!(
+                xs(&m),
+                unlensed,
+                "`b` moves no column: {COLUMNS:?} (grouped={grouped})"
+            );
+        }
+    }
+
+    #[test]
     fn service_col_width_clamps_content_between_floor_and_avail() {
         // `service_col_width` sizes to the widest visible *Service-cell* content,
         // clamped to `[SERVICE_COL_MIN, avail]`. Realistic/adversarial rows: an orphan-marker

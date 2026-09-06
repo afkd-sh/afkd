@@ -2327,6 +2327,22 @@ impl DashboardModel {
         self.cards.iter().map(|c| c.cost_total).sum()
     }
 
+    /// The cards surviving the **name** axis alone — the `/` needle, matching the service or
+    /// its group name. [`visible_cards`](Self::visible_cards) is this set with the busy lens
+    /// laid over it; the content-fit `Service` column measurement
+    /// ([`expanded_rows`](Self::expanded_rows)) reads *this* one instead, so the lens cannot
+    /// reflow the table.
+    pub(crate) fn needle_cards(&self) -> impl Iterator<Item = &CardModel> {
+        let needle = self.ui.filter().needle().map(str::to_lowercase);
+        self.cards.iter().filter(move |c| match &needle {
+            None => true,
+            Some(needle) => {
+                c.name.to_lowercase().contains(needle.as_str())
+                    || c.group.to_lowercase().contains(needle.as_str())
+            }
+        })
+    }
+
     /// The cards currently **visible** under the active filter (case-insensitive
     /// substring match on the service **or its group name**, ADR-0064), in config order,
     /// as a borrowing iterator (no `Vec` allocation). A group-name match pulls in every
@@ -2343,26 +2359,20 @@ impl DashboardModel {
     /// plus the `Crashed` alarm, the one exception, spelled out at the filter below because a
     /// lens that can hide an alarm is a trap — and a card survives only if it satisfies
     /// both. Filtering here rather than at the row builder is what makes the lens reach
-    /// every consumer at once: the row sequence, the
-    /// [`expanded_rows`](Self::expanded_rows) column measurement, a group's
+    /// every consumer at once: the row sequence, a group's
     /// [`selected_targets`](Self::selected_targets) rollup and the selection resolution all
     /// read this one funnel — so under the lens a group header rolls up only its surviving
-    /// members, exactly as it already does under a needle.
+    /// members, exactly as it already does under a needle. The one deliberate exception is
+    /// the content-fit `Service` column measurement, which reads the needle axis alone
+    /// ([`needle_cards`](Self::needle_cards)): the column is sized for **stability**, the
+    /// same argument that already makes it collapse-independent, and the lensed set churns
+    /// on its own as fires start and end.
     ///
     /// This is the set the selection resolves against (and the aliveness gate its fallback
     /// cascade consults); the layout renumbers `1..N` (ADR-0025 filter).
     pub fn visible_cards(&self) -> impl Iterator<Item = &CardModel> {
-        let needle = self.ui.filter().needle().map(str::to_lowercase);
         let busy_only = self.ui.busy_only;
-        self.cards
-            .iter()
-            .filter(move |c| match &needle {
-                None => true,
-                Some(needle) => {
-                    c.name.to_lowercase().contains(needle.as_str())
-                        || c.group.to_lowercase().contains(needle.as_str())
-                }
-            })
+        self.needle_cards()
             .filter(move |c| !busy_only || c.badge.is_working() || c.badge == Badge::Crashed)
     }
 
@@ -2407,16 +2417,22 @@ impl DashboardModel {
         self.build_rows(self.visible_cards(), filtering)
     }
 
-    /// The row set as if **every** group were expanded (the collapse set ignored), still
-    /// honoring the `/` filter's [`visible_cards`](Self::visible_cards) survivors. Used only
-    /// for **measurement**: the layout sizes the content-fit `Service` column to this stable
-    /// set so a collapse/expand can't reflow the column (a folded group's members — often the
-    /// longest names — would otherwise drop out of the measured width). Not rendered.
+    /// The row set as if **every** group were expanded (the collapse set ignored), over the
+    /// `/` needle's [`needle_cards`](Self::needle_cards) survivors — the **name** axis alone,
+    /// the busy lens deliberately left out. Used only for **measurement**: the layout sizes
+    /// the content-fit `Service` column to this stable set so nothing that is not a name can
+    /// reflow the column. A collapse/expand can't (a folded group's members — often the
+    /// longest names — would otherwise drop out of the measured width), and neither can the
+    /// lens: a set that churns on its own — a service joins the lensed board the moment it
+    /// goes busy and drops off when it finishes — must not size a column, or the table
+    /// reflows under an operator who never touched a key. Not rendered.
     /// It follows the view flag exactly as [`visible_rows`](Self::visible_rows) does, so the
     /// column is measured over the *same* spelling that renders — flat view's qualified names
     /// are wider than the grouped view's leaves, and the measurement must not disagree.
+    /// Its other consumer, [`expand_all_groups`](Self::expand_all_groups), moves with it
+    /// rather than growing a second row builder that differs by one filter.
     pub(crate) fn expanded_rows(&self) -> Vec<VisibleRow<'_>> {
-        self.build_rows(self.visible_cards(), true)
+        self.build_rows(self.needle_cards(), true)
     }
 
     /// Bucket `cards` (config order) into the nested group/service row sequence shared by
@@ -3268,9 +3284,14 @@ impl DashboardModel {
     }
 
     /// Expand **every** group (`L`, ADR-0066): insert each group path into the `expanded` set.
-    /// Sources its paths from [`expanded_rows`](Self::expanded_rows), **not** the visible set:
-    /// a descendant header currently hidden under a collapsed ancestor must be expanded too,
-    /// or `L` leaves the tree half-open (ADR-0073).
+    /// Sources its paths from [`expanded_rows`](Self::expanded_rows), **not** the visible set: a
+    /// descendant header currently hidden under a collapsed ancestor must be expanded too, or
+    /// `L` leaves the tree half-open (ADR-0073). Since that set reads the needle axis alone, `L`
+    /// under the busy lens also expands the groups whose members are all quiet — deliberate: the
+    /// lens is display-only everywhere else in the model (it never mutates the collapse set), so
+    /// it has no business shaping a persistent write either, and the alternative leaves a tree
+    /// that reads half-open the moment the lens comes off. The write is purely additive
+    /// (`set_collapsed(…, false)`), so nothing can regress through it.
     fn expand_all_groups(&mut self) {
         let names: Vec<String> = self
             .expanded_rows()
@@ -10657,6 +10678,53 @@ mod tests {
         assert!(
             !fresh.view_state().busy_only,
             "and clearing the lens is pushed too",
+        );
+    }
+
+    #[test]
+    fn expand_all_groups_under_the_lens_leaves_no_group_collapsed() {
+        // `L` sources its paths from `expanded_rows`, which reads the **needle** axis alone
+        // since the column measurement moved off the lens — so `L` under the lens expands the
+        // all-quiet groups too, and dropping the lens reveals a fully open tree rather than the
+        // half-open one the lensed set used to leave. Deliberate: the lens is display-only
+        // everywhere else in the model, so it has no business shaping a persistent write.
+        let mut m = every_badge_board();
+        m.apply_intent(UiIntent::GroupCollapseAll);
+        m.apply_intent(UiIntent::FilterBusyToggle);
+        m.apply_intent(UiIntent::GroupExpandAll);
+
+        // Every group path on the board, the ancestors of a deep namespace included. `afkd`,
+        // `afkd::selfdev` (its only member is `Queued`) and `internal` (`Checking` + `Stopped`)
+        // have no member the lens keeps — they are the ones the old set never reached.
+        for path in [
+            "lunchbox",
+            "ops",
+            "ops::db",
+            "ops::db::backup",
+            "afkd",
+            "afkd::selfdev",
+            "internal",
+            "研究 · агенты 🧪",
+        ] {
+            assert!(
+                !m.ui.is_collapsed(path),
+                "`L` under the lens expanded {path} too",
+            );
+        }
+
+        m.apply_intent(UiIntent::FilterBusyToggle);
+        let services: Vec<&str> = m
+            .visible_rows()
+            .iter()
+            .filter_map(|row| match row {
+                VisibleRow::Service { card, .. } => Some(card.name.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            services.len(),
+            8,
+            "dropping the lens shows a fully open tree, not a half-open one: {services:?}",
         );
     }
 

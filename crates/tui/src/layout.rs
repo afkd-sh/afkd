@@ -658,11 +658,15 @@ pub struct ListView {
     /// in the model's config order, each service appearing exactly once.
     pub rows: Vec<Row>,
     /// The widest `Service`-cell content over the **fully-expanded** tree (every group's
-    /// members, whether or not currently collapsed — the `/` filter still applies). The shell
-    /// sizes the content-fit `Service` column to this so a collapse/expand can't reflow the
-    /// column: measuring the collapse-filtered `rows` would drop a folded group's members —
-    /// often the longest names — and narrow the column. Folded once here (over
-    /// [`DashboardModel::expanded_rows`]) via [`shell::service_cell_content_width`].
+    /// members, whether or not currently collapsed — the `/` filter still applies, the busy
+    /// lens deliberately does not). The shell sizes the content-fit `Service` column to this so
+    /// neither a collapse/expand nor a `b` can reflow the column: measuring the
+    /// collapse-filtered `rows` would drop a folded group's members — often the longest names —
+    /// and narrow the column, and measuring the lensed set would resize it every time a service
+    /// goes busy or quiet. Under the lens the measured set is therefore a *superset* of what
+    /// renders: the column can only ever be wider than the lensed content needs, never
+    /// narrower. Folded once here (over [`DashboardModel::expanded_rows`]) via
+    /// [`shell::service_cell_content_width`].
     pub service_content_width: u16,
     /// The selected row index over `rows` (the visible set), clamped. The shell syncs
     /// ratatui's `TableState` selection from this — the model stays the source of
@@ -940,9 +944,10 @@ pub fn list_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> ListVi
 
     // The Service column is content-fit to the FULLY-EXPANDED tree, not `rows` (the visible,
     // collapse-filtered set): fold the widest Service-cell content over every group's members
-    // (the `/` filter still applies) so a collapse/expand never reflows the column — the folded
-    // groups' members, often the longest names, keep counting. Same `to_row` + width fn the
-    // shell would use, so the measurement can't drift from what renders.
+    // (the `/` filter still applies; the busy lens deliberately does not, so `b` cannot reflow
+    // the table) so a collapse/expand never reflows the column — the folded groups' members,
+    // often the longest names, keep counting. Same `to_row` + width fn the shell would use, so
+    // the measurement can't drift from what renders.
     let service_content_width = render(model.expanded_rows())
         .iter()
         .map(crate::shell::service_cell_content_width)
@@ -2894,6 +2899,185 @@ mod tests {
             w_collapsed >= widest_member,
             "the collapsed width ({w_collapsed}) already reserved the widest member ({widest_member})"
         );
+    }
+
+    /// The short-named `Busy` card of [`a_busy_card_beside_a_long_quiet_one`] — the whole
+    /// lensed board, and the narrow measurement a lens-reading column would collapse to.
+    const LENS_BUSY: &str = "lunchbox::vakt";
+    /// Its long, wide-unicode `Idle` group-mate: the widest Service cell on the board, and
+    /// the one the lens hides.
+    const LENS_QUIET: &str = "lunchbox::reports_📈_début_för_långa_abonnemang_宽字符";
+
+    /// Two cards in one group for the busy-lens measurement tests: a short-named `Busy`
+    /// service beside a long, wide-unicode (CJK + emoji) `Idle` one. The lens keeps the busy
+    /// card alone, so a measurement that read it would collapse the column from the long
+    /// name's width to the short one's — the reflow these tests exist to catch.
+    fn a_busy_card_beside_a_long_quiet_one() -> DashboardModel {
+        let mut m = DashboardModel::seed(
+            "root.conf",
+            Instant::now(),
+            vec![
+                CardModel::seed(LENS_BUSY, "Manual", false),
+                CardModel::seed(LENS_QUIET, "Every 1h", false),
+            ],
+        );
+        park(&mut m); // seeds are `Starting`; park first, then stamp the one busy card
+        for card in &mut m.cards {
+            card.group = "lunchbox".to_string();
+        }
+        m.cards[0].badge = Badge::Busy;
+        m
+    }
+
+    /// Move `m` onto the **grouped** board with every group open — the second shape every
+    /// measurement assertion runs on, since [`DashboardModel::expanded_rows`] follows the view
+    /// flag and the two views spell a member differently (flat: the qualified name; grouped: an
+    /// indented leaf).
+    fn enter_grouped(m: &mut DashboardModel) {
+        m.apply_intent(crate::model::UiIntent::ViewToggle);
+        m.apply_intent(crate::model::UiIntent::GroupExpandAll);
+    }
+
+    /// The widest Service-cell content over `rows` — the same fold `list_view` stamps on
+    /// [`ListView::service_content_width`], run over a *rendered* row set for comparison.
+    fn widest_cell(rows: &[Row]) -> u16 {
+        rows.iter()
+            .map(crate::shell::service_cell_content_width)
+            .max()
+            .unwrap_or(0)
+    }
+
+    #[test]
+    fn service_content_width_stable_across_the_busy_lens() {
+        // The twin of `service_content_width_stable_across_collapse` on the other filter axis:
+        // the content-fit Service column is measured over the NEEDLE axis alone, so neither `b`
+        // nor a service going busy/quiet under the lens can reflow the table. Both board
+        // shapes, because the measurement follows the view flag.
+        use crate::model::UiIntent;
+        for grouped in [false, true] {
+            let mut m = a_busy_card_beside_a_long_quiet_one();
+            if grouped {
+                enter_grouped(&mut m);
+            }
+            let now = m.started;
+            let whole = view(&m, now);
+            let cell = |v: &ListView, name: &str| {
+                crate::shell::service_cell_content_width(
+                    service_rows(v)
+                        .into_iter()
+                        .find(|r| r.name == name)
+                        .unwrap_or_else(|| panic!("{name} renders (grouped={grouped})")),
+                )
+            };
+
+            // Vacuity guard, as the collapse twin has: the long name genuinely belongs to the
+            // card the lens HIDES, so the equality below reads the fix rather than a fixture
+            // whose two names happen to measure the same.
+            let (quiet_w, busy_w) = (cell(&whole, LENS_QUIET), cell(&whole, LENS_BUSY));
+            assert!(
+                quiet_w > busy_w,
+                "the quiet card carries the wider cell ({quiet_w} vs {busy_w}, grouped={grouped})"
+            );
+
+            let unlensed = whole.service_content_width;
+            m.apply_intent(UiIntent::FilterBusyToggle);
+            let lensed = view(&m, now);
+            assert_eq!(
+                service_rows(&lensed).len(),
+                1,
+                "the lens really does hide the long name (grouped={grouped})"
+            );
+            // The measured scalar is unmoved, so `service_col_width` — a deterministic
+            // clamp of this one input — hands the shell the identical column.
+            assert_eq!(
+                lensed.service_content_width, unlensed,
+                "the lens does not reflow the Service column (grouped={grouped})"
+            );
+            // The measured set is a superset of the rendered one, so nothing on the
+            // lensed board is measured short and no name that fit un-lensed can clip.
+            assert!(
+                lensed.service_content_width >= widest_cell(&lensed.rows),
+                "the lensed rows all fit the measured width (grouped={grouped})"
+            );
+
+            // The measurement reads no badge state at all. With the lens still on, empty
+            // the lensed board…
+            for card in &mut m.cards {
+                card.badge = Badge::Idle;
+            }
+            let empty = view(&m, now);
+            assert!(
+                empty.rows.is_empty(),
+                "every card quiet leaves the lensed board bare (grouped={grouped})"
+            );
+            assert_eq!(
+                empty.service_content_width, unlensed,
+                "an empty lensed board still measures the whole tree (grouped={grouped})"
+            );
+            // …then flip the badges the other way round: the long-named card is now the only
+            // survivor, the short one is hidden. Still the same width.
+            m.cards[0].badge = Badge::Idle;
+            m.cards[1].badge = Badge::Busy;
+            let flipped = view(&m, now);
+            assert_eq!(
+                service_rows(&flipped)
+                    .first()
+                    .map(|r| r.name.as_str())
+                    .unwrap_or_default(),
+                LENS_QUIET,
+                "the flip really did swap which card survives (grouped={grouped})"
+            );
+            assert_eq!(
+                flipped.service_content_width, unlensed,
+                "which card is busy is not an input to the width (grouped={grouped})"
+            );
+
+            // And dropping the lens lands back where it started — `b` twice is a no-op.
+            m.apply_intent(UiIntent::FilterBusyToggle);
+            assert_eq!(view(&m, now).service_content_width, unlensed);
+        }
+    }
+
+    #[test]
+    fn service_content_width_still_follows_the_needle() {
+        // `/` is a sustained, operator-chosen narrowing and
+        // keeps resizing the column exactly as it does today — this change froze the column
+        // against the lens, not against the needle. Clearing the needle restores the width.
+        use crate::model::UiIntent;
+        for grouped in [false, true] {
+            let mut m = a_busy_card_beside_a_long_quiet_one();
+            if grouped {
+                enter_grouped(&mut m);
+            }
+            let now = m.started;
+            let whole = view(&m, now).service_content_width;
+
+            m.apply_intent(UiIntent::FilterBegin);
+            for c in "vakt".chars() {
+                m.apply_intent(UiIntent::FilterPush(c));
+            }
+            let needled = view(&m, now);
+            assert_eq!(
+                service_rows(&needled)
+                    .iter()
+                    .map(|r| r.name.as_str())
+                    .collect::<Vec<_>>(),
+                [LENS_BUSY],
+                "the needle keeps the short name alone (grouped={grouped})"
+            );
+            assert!(
+                needled.service_content_width < whole,
+                "the needle still narrows the column ({} vs {whole}, grouped={grouped})",
+                needled.service_content_width
+            );
+
+            m.apply_intent(UiIntent::FilterClear);
+            assert_eq!(
+                view(&m, now).service_content_width,
+                whole,
+                "and clearing it puts the board back (grouped={grouped})"
+            );
+        }
     }
 
     #[test]
