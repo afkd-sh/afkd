@@ -184,6 +184,12 @@ pub trait GithubClient: Send + Sync {
     /// **repo**, not the issue, so no number is carried.
     fn delete_comment(&self, repo: &Repo, comment_id: u64) -> Result<(), GithubError>;
 
+    /// Rewrite one comment's body by id (renewing a claim marker) —
+    /// `PATCH /repos/{o}/{r}/issues/comments/{id}`. Repo-scoped like the delete it
+    /// sits beside, and it moves the comment's `updated_at` — which is what a rival's
+    /// claim decision reads as liveness.
+    fn edit_comment(&self, repo: &Repo, comment_id: u64, text: &str) -> Result<(), GithubError>;
+
     /// List a PR's reviews — `GET /repos/{o}/{r}/pulls/{number}/reviews`.
     fn list_pull_reviews(&self, repo: &Repo, index: u64) -> Result<Vec<Review>, GithubError>;
 }
@@ -250,6 +256,9 @@ impl<T: GithubClient> GithubClient for std::sync::Arc<T> {
     }
     fn delete_comment(&self, repo: &Repo, comment_id: u64) -> Result<(), GithubError> {
         (**self).delete_comment(repo, comment_id)
+    }
+    fn edit_comment(&self, repo: &Repo, comment_id: u64, text: &str) -> Result<(), GithubError> {
+        (**self).edit_comment(repo, comment_id, text)
     }
     fn list_pull_reviews(&self, repo: &Repo, index: u64) -> Result<Vec<Review>, GithubError> {
         (**self).list_pull_reviews(repo, index)
@@ -511,6 +520,23 @@ impl GithubClient for Github {
             ),
         );
         self.http.send(stage, req).map(|_| ())
+    }
+
+    fn edit_comment(&self, repo: &Repo, comment_id: u64, text: &str) -> Result<(), GithubError> {
+        let stage = "edit comment";
+        // PATCH /repos/{o}/{r}/issues/comments/{id} { body } → rewrite ONE comment,
+        // off the same repo-scoped path the DELETE beside it uses (ADR-0041). The
+        // reply is the updated comment; a renewal needs nothing from it.
+        let req = self.http.request(
+            "PATCH",
+            &format!(
+                "/repos/{}/{}/issues/comments/{comment_id}",
+                repo.owner, repo.name
+            ),
+        );
+        self.http
+            .send_json(stage, req, &json!({ "body": text }))
+            .map(|_| ())
     }
 
     fn list_pull_reviews(&self, repo: &Repo, index: u64) -> Result<Vec<Review>, GithubError> {
@@ -785,6 +811,13 @@ mod mock {
         DeleteComment {
             /// The comment id removed.
             id: u64,
+        },
+        /// A comment's body was rewritten (by id) — a claim marker's renewal.
+        EditComment {
+            /// The comment id edited.
+            id: u64,
+            /// The body it now carries.
+            body: String,
         },
     }
 
@@ -1202,6 +1235,31 @@ mod mock {
                 thread.retain(|c| c.id != comment_id);
             }
             lock(&self.actions).push(Action::DeleteComment { id: comment_id });
+            Ok(())
+        }
+
+        fn edit_comment(
+            &self,
+            _repo: &Repo,
+            comment_id: u64,
+            text: &str,
+        ) -> Result<(), GithubError> {
+            self.guard("edit comment")?;
+            // The forge rewrites the body and moves `updated_at` — the half a rival's
+            // claim decision reads as liveness — leaving `created_at` (the order half)
+            // exactly where it was.
+            let edited_at =
+                UNIX_EPOCH + Duration::from_secs(lock(&self.post_clock).unwrap_or(POSTED_ID_BASE));
+            for thread in lock(&self.comments).values_mut() {
+                for comment in thread.iter_mut().filter(|c| c.id == comment_id) {
+                    comment.body = text.to_string();
+                    comment.updated_at = edited_at;
+                }
+            }
+            lock(&self.actions).push(Action::EditComment {
+                id: comment_id,
+                body: text.to_string(),
+            });
             Ok(())
         }
 
@@ -1977,6 +2035,28 @@ mod http_tests {
         let req = stub.captured();
         assert_eq!(req.method, "DELETE");
         assert_eq!(req.path(), "/repos/acme/widgets/issues/comments/90210");
+    }
+
+    /// The renewal's wire contract: a PATCH on the **same** repo-scoped comment path
+    /// the DELETE uses, carrying the renewed body. Editing by id is what keeps a
+    /// renewal from minting a second marker.
+    #[test]
+    fn edit_comment_patches_the_repo_scoped_comment_path() {
+        let stub = Stub::serve(ok_json(r#"{"id":90210,"body":"x"}"#));
+        let client = stub.client("t");
+        client
+            .edit_comment(
+                &repo(),
+                90210,
+                "[afkd-claim] owner=björn-öst[bot] renewal=7",
+            )
+            .unwrap();
+        let req = stub.captured();
+        assert_eq!(req.method, "PATCH");
+        assert_eq!(req.path(), "/repos/acme/widgets/issues/comments/90210");
+        assert!(req.body.contains("afkd-claim"), "{}", req.body);
+        assert!(req.body.contains("renewal=7"), "{}", req.body);
+        assert!(req.body.contains("björn-öst[bot]"), "{}", req.body);
     }
 
     #[test]

@@ -308,9 +308,11 @@ mod tests {
     /// do damage if counted — ours *after* the bot's own last word (it would push the
     /// watermark forward and swallow the newest reply) and the rival's newest of all
     /// (it would read as fresh feedback and re-fire the unit every poll).
-    #[test]
-    fn a_claim_marker_is_not_feedback() {
-        let conversation = [
+    /// The adversarial thread both marker tests are judged against: multi-line
+    /// bodies, non-ASCII and wide handles, an edited comment. Shared so the two read
+    /// the *same* conversation and their parity assertions cannot drift apart.
+    fn conversation() -> Vec<IssueComment> {
+        vec![
             edited_comment(1, "me", 100, 500),
             IssueComment {
                 id: 2,
@@ -322,8 +324,18 @@ mod tests {
                 updated_at: UNIX_EPOCH + Duration::from_secs(600),
             },
             comment(3, "陳大文", 700),
-        ];
-        let reviews = [review(4, "me", 300), review(5, "alice", 800)];
+        ]
+    }
+
+    /// The reviews beside [`conversation`]: the bot's own, and a human's newest.
+    fn conversation_reviews() -> Vec<Review> {
+        vec![review(4, "me", 300), review(5, "alice", 800)]
+    }
+
+    #[test]
+    fn a_claim_marker_is_not_feedback() {
+        let conversation = conversation();
+        let reviews = conversation_reviews();
 
         let mut with_markers = conversation.to_vec();
         with_markers.push(IssueComment {
@@ -363,6 +375,56 @@ mod tests {
             authors(&delta(&with_markers, &reviews, "me")),
             vec!["bob-döner", "陳大文", "alice"]
         );
+        assert!(!bodies(&delta(&with_markers, &reviews, "me"))
+            .iter()
+            .any(|b| b.contains(crate::claim::CLAIM_MARKER)));
+    }
+
+    /// A **renewed** claim marker is still bookkeeping. A marker the fire holding the
+    /// unit re-asserts every few minutes carries a fresh `updated_at` — newer than the
+    /// bot's last real word and newer than every human comment — which is exactly the
+    /// shape that would swallow the newest reply if it counted as the bot speaking, or
+    /// re-fire the unit forever if a rival's counted as feedback. Same parity form as
+    /// the sibling above, over the same thread: renewing must move nothing.
+    #[test]
+    fn a_renewed_claim_marker_moves_neither_the_watermark_nor_the_delta() {
+        let conversation = conversation();
+        let reviews = conversation_reviews();
+
+        let renewed = |id: u64, login: &str, renewal: u64, updated: u64| IssueComment {
+            id,
+            body: crate::claim::claim_renewal_text(login, renewal),
+            user: User {
+                login: login.into(),
+            },
+            // Posted long before the thread's newest word, edited long after it: the
+            // two times pull in opposite directions, which is the whole point.
+            created_at: UNIX_EPOCH + Duration::from_secs(50),
+            updated_at: UNIX_EPOCH + Duration::from_secs(updated),
+        };
+        let mut with_markers = conversation.to_vec();
+        with_markers.push(renewed(6, "me", 132, 9_000));
+        with_markers.push(renewed(7, "björn-öst[bot]", 7, 9_100));
+
+        assert_eq!(
+            watermark(&with_markers, &reviews, "me"),
+            watermark(&conversation, &reviews, "me"),
+            "a renewal is not the bot's last word"
+        );
+        assert_eq!(
+            delta(&with_markers, &reviews, "me"),
+            delta(&conversation, &reviews, "me"),
+            "a renewal is neither delivered nor a boundary"
+        );
+        assert_eq!(
+            has_new(&with_markers, &reviews, "me"),
+            has_new(&conversation, &reviews, "me")
+        );
+        // Not vacuous: the renewals really are the newest things on the thread, and
+        // none of their text reaches the brief.
+        assert!(with_markers
+            .iter()
+            .all(|c| c.id < 6 || c.updated_at > UNIX_EPOCH + Duration::from_secs(800)));
         assert!(!bodies(&delta(&with_markers, &reviews, "me"))
             .iter()
             .any(|b| b.contains(crate::claim::CLAIM_MARKER)));

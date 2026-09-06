@@ -93,10 +93,17 @@ pub struct Comment {
     /// (`fullName` → `username` → the raw member id, so it is never empty). Display
     /// only — the brief attributes each comment with this; nothing gates on it.
     pub author_name: String,
-    /// When the comment was posted, as the board reports it. Claim lifetimes are
-    /// measured from each claim's own post time, so this is read, never trusted
-    /// against a local clock.
+    /// When the comment was posted, as the board reports it (recovered from the
+    /// comment's own ObjectId). The **order** half of the claim decision: an edit
+    /// must never reshuffle who spoke first. Read, never trusted against a local
+    /// clock.
     pub posted_at: SystemTime,
+    /// When the comment was last edited, as the board reports it (the action's
+    /// `dateLastEdited`), falling back to [`posted_at`](Self::posted_at) for a
+    /// comment nobody has edited. The **liveness** half: a claim marker is renewed
+    /// by editing it, so this is what says its holder is still alive. Read the same
+    /// way — never against a local clock.
+    pub renewed_at: SystemTime,
 }
 
 /// A failure reaching the board, tagged with the stage it struck so a swallowed
@@ -201,6 +208,11 @@ pub trait BoardClient: Send + Sync {
     /// Delete comment `comment_id` from card `card_id` (releasing a claim lease).
     fn delete_comment(&self, card_id: &str, comment_id: &str) -> Result<(), BoardError>;
 
+    /// Rewrite comment `comment_id` on card `card_id` to `text` (renewing a claim
+    /// lease). Trello stamps the edited action with `dateLastEdited`, which is what
+    /// a rival's claim decision reads as liveness.
+    fn edit_comment(&self, card_id: &str, comment_id: &str, text: &str) -> Result<(), BoardError>;
+
     /// Move card `card_id` into list `list_id`, landing at `position`.
     fn move_card(
         &self,
@@ -294,6 +306,9 @@ impl<T: BoardClient> BoardClient for std::sync::Arc<T> {
     }
     fn delete_comment(&self, card_id: &str, comment_id: &str) -> Result<(), BoardError> {
         (**self).delete_comment(card_id, comment_id)
+    }
+    fn edit_comment(&self, card_id: &str, comment_id: &str, text: &str) -> Result<(), BoardError> {
+        (**self).edit_comment(card_id, comment_id, text)
     }
     fn move_card(
         &self,
@@ -439,6 +454,15 @@ mod mock {
             card: String,
             /// The deleted comment id.
             comment: String,
+        },
+        /// A comment's text was rewritten — a claim lease's renewal.
+        EditComment {
+            /// The card the comment is on.
+            card: String,
+            /// The edited comment id.
+            comment: String,
+            /// The text it now carries.
+            text: String,
         },
         /// A named label was added to a card.
         AddLabel {
@@ -691,7 +715,32 @@ mod mock {
                     author: author.to_string(),
                     author_name: author_name.to_string(),
                     posted_at: UNIX_EPOCH + Duration::from_secs(secs),
+                    // A seeded comment is unedited: written when it was last touched.
+                    renewed_at: UNIX_EPOCH + Duration::from_secs(secs),
                 });
+        }
+
+        /// Seed a comment posted `secs` after the epoch and last **edited** at
+        /// `renewed_secs` — a claim marker its holder is still renewing, which is
+        /// what tells the order half of the claim decision from the liveness half.
+        pub(crate) fn seed_comment_renewed(
+            &self,
+            card: &str,
+            id: &str,
+            text: &str,
+            secs: u64,
+            renewed_secs: u64,
+        ) {
+            self.seed_comment(card, id, text, secs);
+            if let Some(comment) = lock(&self.cards)
+                .get_mut(card)
+                .expect("card exists")
+                .comments
+                .iter_mut()
+                .find(|c| c.id == id)
+            {
+                comment.renewed_at = UNIX_EPOCH + Duration::from_secs(renewed_secs);
+            }
         }
 
         /// Make every call belonging to `stage` fail until cleared.
@@ -867,6 +916,8 @@ mod mock {
                 author: SELF_ID.into(),
                 author_name: SELF_ID.into(),
                 posted_at: UNIX_EPOCH + Duration::from_secs(secs),
+                // Freshly posted: never edited, so the two times agree.
+                renewed_at: UNIX_EPOCH + Duration::from_secs(secs),
             };
             lock(&self.cards)
                 .get_mut(card_id)
@@ -884,6 +935,31 @@ mod mock {
             lock(&self.actions).push(Action::DeleteComment {
                 card: card_id.to_string(),
                 comment: comment_id.to_string(),
+            });
+            Ok(())
+        }
+
+        fn edit_comment(
+            &self,
+            card_id: &str,
+            comment_id: &str,
+            text: &str,
+        ) -> Result<(), BoardError> {
+            self.guard("edit comment")?;
+            // The board rewrites the text and stamps `dateLastEdited` — the half the
+            // claim decision reads as liveness — leaving the ObjectId, and so the
+            // post time the order is taken on, exactly where it was.
+            let edited_at = UNIX_EPOCH + Duration::from_secs(self.next_post.load(Ordering::SeqCst));
+            if let Some(card) = lock(&self.cards).get_mut(card_id) {
+                for comment in card.comments.iter_mut().filter(|c| c.id == comment_id) {
+                    comment.text = text.to_string();
+                    comment.renewed_at = edited_at;
+                }
+            }
+            lock(&self.actions).push(Action::EditComment {
+                card: card_id.to_string(),
+                comment: comment_id.to_string(),
+                text: text.to_string(),
             });
             Ok(())
         }

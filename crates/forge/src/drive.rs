@@ -20,10 +20,11 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use afkd_config::DurationSpec;
 use afkd_engine::claimjournal::ClaimTracker;
-use afkd_engine::clock::Clock;
+use afkd_engine::clock::{Clock, WaitOutcome};
 use afkd_engine::context::{RunContext, RunToken};
 use afkd_engine::fire::FireGate;
 use afkd_engine::log::{stdio_sink, JsonlTraceSink, LogSink, LogStream, RunFileTee};
@@ -35,6 +36,7 @@ use afkd_engine::step::{RunFacts, StepsRunner};
 use afkd_engine::sync::StopToken;
 use afkd_engine::trigger::{drive_poll_loop, DriveOutcome, PollBeat, Trigger};
 
+use crate::claim::CLAIM_RENEW;
 use crate::watch::{ClaimMemory, Unheard};
 use crate::{panic_message, unit_run_name, RunFileLog};
 
@@ -209,7 +211,11 @@ pub trait ForgeUnits: Send + Sync {
     type Identity: Clone;
     /// One unit of work taken on: the payload the brief and the run environment are
     /// built from.
-    type Unit;
+    ///
+    /// `Send + Sync` because the unit is borrowed by the claim-renewal thread
+    /// [`run_unit`](UnitTrigger::run_unit) keeps alive beside the fire. Every unit is
+    /// plain data, so this costs no vendor anything.
+    type Unit: Send + Sync;
     /// The vendor's forge error. Only its rendering reaches the spine.
     type Error: std::fmt::Display;
 
@@ -270,6 +276,21 @@ pub trait ForgeUnits: Send + Sync {
         let (location, number) = afkd_engine::claimjournal::split_unit_key(key)?;
         Some(self.release_stale_claim(location, number, me))
     }
+
+    /// Refresh this unit's claim so a rival reads it as still live. Called every
+    /// `renew_interval` for as long as the fire holds the claim; best-effort, so a
+    /// failure is diagnosed through `diag` and never reaches the run.
+    ///
+    /// The claim's lifetime (`CLAIM_LIFETIME`) is measured from the marker's last
+    /// renewal, so a fire that outlives it keeps its unit and a rival posting
+    /// meanwhile loses the race. `renewal` counts from 1 and is monotonic across the
+    /// whole fire — attempts and follow-up rounds alike — and rides into the marker's
+    /// body, which must *change* each time or a vendor is free not to move its
+    /// last-touched stamp.
+    ///
+    /// The default does nothing, so a vendor that claims nothing on a remote (or a
+    /// test double) is untouched.
+    fn renew_claim(&self, _unit: &Self::Unit, _renewal: u64, _diag: &Diagnostics) {}
 
     /// The unit's in-flight journal key (ADR-0059): `<location>#<number>`.
     fn unit_key(&self, unit: &Self::Unit) -> String;
@@ -387,6 +408,12 @@ pub struct UnitTrigger<U: ForgeUnits> {
     /// How often a claimed unit is re-read while its run is in flight
     /// (`crate::watch`), from [`SpineSettings::watch_interval`]. `None` ⇒ no watch.
     watch_interval: Option<DurationSpec>,
+    /// How often the fire re-asserts the claim it holds
+    /// ([`ForgeUnits::renew_claim`]), so a run outliving [`CLAIM_LIFETIME`] is not
+    /// double-booked. [`CLAIM_RENEW`] but for a test, which injects a short one
+    /// through [`with_renew_interval`](Self::with_renew_interval): no fake clock can
+    /// shorten this wait, since it is the stop token's own.
+    renew_interval: Duration,
     /// Root the per-unit-attempt scratch directories are created under.
     scratch_root: PathBuf,
     /// Working directory each run uses (the service root).
@@ -457,6 +484,7 @@ impl<U: ForgeUnits> UnitTrigger<U> {
             poll_interval: settings.poll_interval,
             max_attempts: settings.max_attempts.max(1),
             watch_interval: settings.watch_interval,
+            renew_interval: CLAIM_RENEW,
             scratch_root: scratch_root.into(),
             working_dir: working_dir.into(),
             creds_env: settings.creds_env,
@@ -492,6 +520,16 @@ impl<U: ForgeUnits> UnitTrigger<U> {
     /// tests inject a fixed clock for a deterministic name.
     pub fn with_naming_clock(mut self, clock: Arc<dyn LogClock>) -> Self {
         self.naming_clock = clock;
+        self
+    }
+
+    /// Set how often the fire re-asserts the claim it holds
+    /// ([`ForgeUnits::renew_claim`]). Production runs at [`CLAIM_RENEW`]; a test
+    /// injects a few milliseconds, because the wait is the stop token's own and no
+    /// fake clock can shorten it — the same reason
+    /// [`with_naming_clock`](Self::with_naming_clock) exists.
+    pub fn with_renew_interval(mut self, interval: Duration) -> Self {
+        self.renew_interval = interval;
         self
     }
 
@@ -590,12 +628,22 @@ impl<U: ForgeUnits> UnitTrigger<U> {
         }
     }
 
-    /// Run one unit. A caught panic is surfaced as a non-fire diagnostic so the serial
-    /// poll loop keeps going rather than the panic propagating out of `drive`; the
-    /// `catch_unwind` runs inside a
-    /// [`RecoveryScope`](afkd_engine::recover::RecoveryScope) so an interactive
-    /// front-end's global panic hook stands down (ADR-0024). Returns whether the beat
-    /// **did work**.
+    /// Run one unit, keeping its claim alive for the extent of the fire. A caught
+    /// panic is surfaced as a non-fire diagnostic so the serial poll loop keeps going
+    /// rather than the panic propagating out of `drive`; the `catch_unwind` runs
+    /// inside a [`RecoveryScope`](afkd_engine::recover::RecoveryScope) so an
+    /// interactive front-end's global panic hook stands down (ADR-0024). Returns
+    /// whether the beat **did work**.
+    ///
+    /// The renewal ([`ForgeUnits::renew_claim`]) runs on a scoped thread beside the
+    /// fire — a scope rather than a detached spawn because it borrows the vendor half
+    /// and the unit rather than owning clones — and is stopped after the unwind is
+    /// caught and *before* [`settle_claim`](Self::settle_claim), so it covers
+    /// `finish` as well as the attempts: the terminal lifecycle is itself a slow
+    /// round-trip during which a rival must still lose. One race is accepted rather
+    /// than closed: `finish` deletes the marker while the thread is still alive, so a
+    /// renewal can land on a comment just removed — the edit 404s, the hook is
+    /// best-effort, and the miss is one diagnostic on a claim that is over.
     pub fn run_unit(
         &self,
         runner: &(dyn StepsRunner + Sync),
@@ -608,12 +656,25 @@ impl<U: ForgeUnits> UnitTrigger<U> {
         // undelivered and holds the claim rather than clearing it. Declared outside the
         // `catch_unwind` so the verdict survives the unwind.
         let delivered = AtomicBool::new(false);
-        let outcome = {
-            let _recover = afkd_engine::recover::RecoveryScope::enter();
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                self.run_unit_inner(runner, stop, unit, me, &delivered)
-            }))
-        };
+        // A child of the run's stop, so a daemon shutdown reaches the renewal too and
+        // the fire can end it alone without touching the run's own token.
+        let renew_stop = stop.child();
+        let outcome = std::thread::scope(|scope| {
+            scope.spawn(|| self.renew_while(unit, &renew_stop));
+            // Nothing panicky sits in the scope outside this `catch_unwind`: a scoped
+            // thread's panic is resumed at scope exit, and an unwind through the scope
+            // itself would fly past the recovery below and out of the drive loop.
+            let outcome = {
+                let _recover = afkd_engine::recover::RecoveryScope::enter();
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    self.run_unit_inner(runner, stop, unit, me, &delivered)
+                }))
+            };
+            // Before the scope's implicit join, so the thread is always stopped —
+            // including on the panic path, which reaches here with the unwind caught.
+            renew_stop.stop();
+            outcome
+        });
         let did_work = match outcome {
             Ok(did_work) => did_work,
             Err(payload) => {
@@ -627,6 +688,45 @@ impl<U: ForgeUnits> UnitTrigger<U> {
         };
         self.settle_claim(unit, delivered.load(Ordering::SeqCst));
         did_work
+    }
+
+    /// Re-assert the unit's claim every `renew_interval` until `stop` is flipped —
+    /// the body of the renewal thread [`run_unit`](Self::run_unit) runs beside the
+    /// fire.
+    ///
+    /// The wait is the stop token's own rather than an engine [`Clock`]: `run_unit`
+    /// holds none (a [`UnitTrigger`] carries only a `naming_clock`) and `dyn Clock` is
+    /// not `Sync`, so threading one in would widen every vendor's
+    /// [`try_claim_next`](ForgeUnits::try_claim_next). The *period* is injectable
+    /// instead ([`with_renew_interval`](Self::with_renew_interval)), since no fake
+    /// clock can shorten a real wait.
+    ///
+    /// The counter starts at 1 on the first *elapsed* interval, never at t=0: the
+    /// marker was posted moments ago and needs no refresh yet.
+    ///
+    /// A vendor's hook that panics is caught here and ends the renewal. A scoped
+    /// thread's panic is re-raised at scope exit, which would fly straight past
+    /// `run_unit`'s own `catch_unwind` and take the drive loop down with it — a
+    /// vendor bug must cost the claim's liveness, not the service.
+    fn renew_while(&self, unit: &U::Unit, stop: &StopToken) {
+        let mut renewal = 0;
+        while stop.wait_timeout(self.renew_interval) == WaitOutcome::Elapsed {
+            renewal += 1;
+            let renewed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                self.units.renew_claim(unit, renewal, &self.diag)
+            }));
+            if let Err(payload) = renewed {
+                // The vendor's own word rather than the unit key: naming the unit
+                // would mean calling `unit_key` here, outside any `catch_unwind`, on
+                // the one path where the vendor half has just proved it can panic.
+                self.diag.diagnose(&format!(
+                    "afkd: {} panicked renewing a claim; it will age out: {}",
+                    U::VENDOR,
+                    panic_message(payload.as_ref())
+                ));
+                return;
+            }
+        }
     }
 
     /// Clear or hold the unit's journal entry now the fire is over (ADR-0059).
@@ -1066,6 +1166,7 @@ mod tests {
     //! than any vendor: what is proven here is the drive, once, for all six triggers.
 
     use super::*;
+    use crate::claim::{claim_renewal_text, is_claim};
     use crate::{lock, ISSUE_DIR, NUMBER_FILE, RUN_LOG_FILE, TASK_FILE};
     use afkd_config::QueuePriority;
     use afkd_engine::claimjournal::ClaimJournal;
@@ -1076,7 +1177,7 @@ mod tests {
     use afkd_engine::trace::TraceHandle;
     use std::collections::VecDeque;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-    use std::sync::Mutex;
+    use std::sync::{Condvar, Mutex};
     use std::thread;
     use std::time::{Duration, Instant};
     use tempfile::TempDir;
@@ -3079,6 +3180,478 @@ mod tests {
                 "check_done:svc".to_string(),
             ],
             "the wait's close did not land before the fire began"
+        );
+    }
+
+    // --- Keeping the claim alive for the life of the fire ---
+
+    /// One claimed unit as the renewal sees it: the marker's comment id and the
+    /// identity it was claimed as — the two every production unit already carries.
+    #[derive(Clone, Debug)]
+    struct RenewUnit {
+        location: String,
+        number: u64,
+        claim_id: String,
+        owner: String,
+    }
+
+    /// The claimed unit the renewal acts on. A real 24-hex Trello-shaped marker id
+    /// and a forge login with punctuation and non-ASCII in it: both ride into the
+    /// marker body verbatim, and the id is what an edit-by-id addresses.
+    fn renew_unit() -> RenewUnit {
+        RenewUnit {
+            location: "harbor/webapp".into(),
+            number: 1048,
+            claim_id: "6a7f118d0000000000000045".into(),
+            owner: "björn-öst[bot]".into(),
+        }
+    }
+
+    /// What the renewing double was asked for, shared between the test, the vendor
+    /// half and the scripted runner.
+    #[derive(Default)]
+    struct RenewLog {
+        /// Every **successful** renewal, as `(claim_id, body, renewal)` — what an
+        /// edit-by-id would carry onto the marker.
+        renewals: Mutex<Vec<(String, String, u64)>>,
+        /// How many times the hook was called at all, failures included, and the
+        /// condvar the runner waits on for the first — so a test is sequenced on the
+        /// renewal happening rather than on a sleep.
+        calls: Mutex<u64>,
+        renewed: Condvar,
+        /// `renew_claim` reports a failure through `diag` and records nothing while
+        /// set — the best-effort path.
+        failing: AtomicBool,
+        /// `renew_claim` panics while set: the vendor bug a scoped thread would
+        /// otherwise re-raise at scope exit, past the fire's own `catch_unwind`.
+        panicking: AtomicBool,
+        /// Every terminal lifecycle, in order — the claim's release is one of these,
+        /// so "cleared exactly once" is a direct reading.
+        finished: Mutex<Vec<String>>,
+    }
+
+    /// How long a test waits for the renewal thread before giving up. Bounded, so a
+    /// spine that never renews fails on an assertion rather than hanging the suite.
+    const RENEW_DEADLINE: Duration = Duration::from_secs(5);
+
+    impl RenewLog {
+        fn shared() -> Arc<Self> {
+            Arc::new(Self::default())
+        }
+        fn renewals(&self) -> Vec<(String, String, u64)> {
+            lock(&self.renewals).clone()
+        }
+        fn calls(&self) -> u64 {
+            *lock(&self.calls)
+        }
+        fn finished(&self) -> Vec<String> {
+            lock(&self.finished).clone()
+        }
+        /// Record one hook call and wake whoever waits for the first.
+        fn called(&self) {
+            *lock(&self.calls) += 1;
+            self.renewed.notify_all();
+        }
+        /// Block until the hook has been called at least once, or [`RENEW_DEADLINE`]
+        /// passes. Returning on the deadline rather than panicking is deliberate: the
+        /// caller is the *runner*, which runs inside `run_unit`'s `catch_unwind`, so a
+        /// panic here would be swallowed into a diagnostic instead of failing the test.
+        fn await_first_renewal(&self) {
+            let deadline = Instant::now() + RENEW_DEADLINE;
+            let mut calls = lock(&self.calls);
+            while *calls == 0 {
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    return;
+                }
+                calls = self
+                    .renewed
+                    .wait_timeout(calls, left)
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .0;
+            }
+        }
+    }
+
+    /// A vendor half that **implements** the renewal hook — deliberately not a
+    /// `ScriptUnits` override, so "a vendor that does not implement it is untouched"
+    /// stays a real assertion over the default. Only `run_unit` drives it, so the
+    /// poll-side seams are `unreachable!()`.
+    struct RenewUnits {
+        log: Arc<RenewLog>,
+    }
+
+    impl ForgeUnits for RenewUnits {
+        type Client = Arc<RenewLog>;
+        type Config = ScriptCfg;
+        type Identity = Me;
+        type Unit = RenewUnit;
+        type Error = String;
+
+        const RUN_KIND: &'static str = "issue";
+        const VENDOR: &'static str = "renewforge";
+
+        fn new(client: Self::Client, _cfg: &Self::Config) -> Self {
+            Self { log: client }
+        }
+
+        fn spine(cfg: &Self::Config) -> SpineSettings {
+            SpineSettings {
+                poll_interval: cfg.poll_interval,
+                max_attempts: cfg.max_attempts,
+                creds_env: BTreeMap::new(),
+                watch_interval: cfg.watch_interval,
+            }
+        }
+
+        fn resolve_me(&self) -> Result<Me, String> {
+            unreachable!("the renewal double is driven through run_unit alone")
+        }
+
+        fn try_claim_next(
+            &self,
+            _me: &Me,
+            _diag: &Diagnostics,
+            _clock: &dyn Clock,
+            _stop: &StopToken,
+        ) -> Result<Option<RenewUnit>, ClaimFault<String>> {
+            unreachable!("the renewal double is driven through run_unit alone")
+        }
+
+        fn release_stale_claim(&self, _location: &str, _number: u64, _me: &Me) -> bool {
+            unreachable!("the renewal double is driven through run_unit alone")
+        }
+
+        fn renew_claim(&self, unit: &RenewUnit, renewal: u64, diag: &Diagnostics) {
+            // Counted first, so a failing or panicking renewal still releases the
+            // runner blocked on the first one.
+            self.log.called();
+            if self.log.panicking.load(Ordering::SeqCst) {
+                panic!("mock renewforge panic in renew_claim");
+            }
+            if self.log.failing.load(Ordering::SeqCst) {
+                diag.err(&"renewforge edit comment: no response (mock failure)");
+                return;
+            }
+            lock(&self.log.renewals).push((
+                unit.claim_id.clone(),
+                claim_renewal_text(&unit.owner, renewal),
+                renewal,
+            ));
+        }
+
+        fn unit_key(&self, unit: &RenewUnit) -> String {
+            format!("{}#{}", unit.location, unit.number)
+        }
+
+        fn unit_id(&self, unit: &RenewUnit) -> String {
+            unit.number.to_string()
+        }
+
+        fn unit_env(&self, _unit: &RenewUnit) -> BTreeMap<String, String> {
+            BTreeMap::new()
+        }
+
+        fn scratch_layout(&self, unit: &RenewUnit) -> Vec<(PathBuf, String)> {
+            vec![(PathBuf::from(TASK_FILE), format!("issue {}", unit.number))]
+        }
+
+        fn finish(
+            &self,
+            unit: &RenewUnit,
+            _me: &Me,
+            _outcome: UnitOutcome,
+            _facts: &RunFacts,
+            _diag: &Diagnostics,
+        ) -> bool {
+            lock(&self.log.finished).push(self.unit_key(unit));
+            true
+        }
+    }
+
+    /// A runner that **outlasts the renewal interval**: it blocks until the vendor
+    /// double has been asked for its first renewal, so the test is deterministic
+    /// rather than timed, and gives up after [`RENEW_DEADLINE`] so a regression fails
+    /// on an assertion instead of hanging.
+    struct RenewingRunner {
+        log: Arc<RenewLog>,
+        /// Panic once that first renewal has landed — a fire dying with a live
+        /// renewal thread beside it, which is the case a scope must still join.
+        panic_after: bool,
+        seen: Mutex<Vec<PathBuf>>,
+    }
+
+    impl RenewingRunner {
+        fn new(log: &Arc<RenewLog>, panic_after: bool) -> Self {
+            Self {
+                log: Arc::clone(log),
+                panic_after,
+                seen: Mutex::new(Vec::new()),
+            }
+        }
+        /// The scratch dir of each attempt, in call order.
+        fn attempts(&self) -> Vec<PathBuf> {
+            lock(&self.seen).clone()
+        }
+    }
+
+    impl StepsRunner for RenewingRunner {
+        fn run_once(&self, base: &RunContext) -> Signal {
+            lock(&self.seen).push(base.scratch_dir.clone());
+            self.log.await_first_renewal();
+            assert!(!self.panic_after, "boom mid-fire, with a renewal in flight");
+            Signal::Proceed
+        }
+        fn run_body(&self, base: &RunContext, _body: &[afkd_config::Step]) -> Signal {
+            self.run_once(base)
+        }
+    }
+
+    /// A runner that simply takes `dur` — long enough to outlast many renewal
+    /// intervals, so "this vendor renewed nothing" is an observation rather than a
+    /// race with a fire that finished first.
+    struct SlowRunner {
+        dur: Duration,
+        seen: Mutex<Vec<PathBuf>>,
+    }
+
+    impl SlowRunner {
+        fn new(dur: Duration) -> Self {
+            Self {
+                dur,
+                seen: Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    impl StepsRunner for SlowRunner {
+        fn run_once(&self, base: &RunContext) -> Signal {
+            lock(&self.seen).push(base.scratch_dir.clone());
+            thread::sleep(self.dur);
+            Signal::Proceed
+        }
+        fn run_body(&self, base: &RunContext, _body: &[afkd_config::Step]) -> Signal {
+            self.run_once(base)
+        }
+    }
+
+    /// A trigger over the renewing double, with its diagnostics captured and its
+    /// renewal period injected — no fake clock can shorten the stop token's own wait.
+    struct RenewHarness {
+        _tmp: TempDir,
+        capture: Arc<RecordingSink>,
+        trigger: UnitTrigger<RenewUnits>,
+    }
+
+    impl RenewHarness {
+        fn new(log: &Arc<RenewLog>, interval: Duration) -> Self {
+            let tmp = TempDir::new().unwrap();
+            let capture = RecordingSink::shared();
+            let trigger = UnitTrigger::<RenewUnits>::new(
+                Arc::clone(log),
+                &ScriptCfg::default(),
+                tmp.path().join("work"),
+                tmp.path().join("scratch"),
+            )
+            .with_sink(Arc::clone(&capture) as Arc<dyn LogSink>)
+            .with_renew_interval(interval);
+            Self {
+                _tmp: tmp,
+                capture,
+                trigger,
+            }
+        }
+    }
+
+    /// A few milliseconds: the renewal period every test below injects, so a fire
+    /// that blocks for a moment provably outlives it.
+    const FAST_RENEW: Duration = Duration::from_millis(5);
+
+    /// A fire whose runner outlasts the interval edits its marker at least once: by
+    /// the claim's own comment id, with a body that still reads as a claim, under a
+    /// counter that starts at 1 and only goes up.
+    #[test]
+    fn a_runner_outlasting_the_interval_renews_its_marker() {
+        let log = RenewLog::shared();
+        let h = RenewHarness::new(&log, FAST_RENEW);
+        let runner = RenewingRunner::new(&log, false);
+        let unit = renew_unit();
+
+        let did_work = h.trigger.run_unit(&runner, &StopToken::new(), &unit, &me());
+
+        assert!(did_work, "the fire ran cleanly");
+        let renewals = log.renewals();
+        assert!(
+            !renewals.is_empty(),
+            "a fire that outlived the renewal interval never re-asserted its claim"
+        );
+        for (i, (id, body, n)) in renewals.iter().enumerate() {
+            // The verb edits **by id**, so a renewal has no way to mint a second
+            // comment: the marker the claim was won on is the one that moves.
+            assert_eq!(*id, unit.claim_id, "a renewal named another comment");
+            assert!(
+                is_claim(body),
+                "a renewal stopped reading as a claim: {body:?}"
+            );
+            assert_eq!(*n, i as u64 + 1, "the counter starts at 1 and is monotonic");
+            assert_eq!(
+                body,
+                &claim_renewal_text(&unit.owner, *n),
+                "the body must move each renewal, or the vendor may leave its stamp"
+            );
+        }
+    }
+
+    /// The renewal is the fire's, not the service's: nothing is edited once `run_unit`
+    /// returns, and the terminal lifecycle that clears the marker ran once.
+    #[test]
+    fn the_renewal_stops_when_the_fire_does() {
+        let log = RenewLog::shared();
+        let h = RenewHarness::new(&log, FAST_RENEW);
+        let runner = RenewingRunner::new(&log, false);
+        let unit = renew_unit();
+
+        h.trigger.run_unit(&runner, &StopToken::new(), &unit, &me());
+
+        let settled = log.calls();
+        assert!(settled >= 1, "the fire never renewed at all");
+        // Forty intervals' worth of quiet: a thread the scope failed to stop and join
+        // would have renewed many times over by now.
+        thread::sleep(FAST_RENEW * 40);
+        assert_eq!(
+            log.calls(),
+            settled,
+            "the renewal outlived the fire that held the claim"
+        );
+        assert_eq!(
+            log.finished(),
+            vec!["harbor/webapp#1048".to_string()],
+            "the claim's terminal lifecycle ran exactly once"
+        );
+    }
+
+    /// A renewal the vendor could not deliver is best-effort: the attempt, the outcome
+    /// and the terminal lifecycle are what they are without it. Asserted as a *parity*
+    /// between the two fires rather than against a hand-written expectation — and
+    /// deliberately not on the diagnostic, which the double writes itself (the
+    /// per-vendor failure tests carry that half against the real `renew_marker`).
+    #[test]
+    fn a_failing_renewal_does_not_touch_the_outcome() {
+        let fire = |failing: bool| {
+            let log = RenewLog::shared();
+            log.failing.store(failing, Ordering::SeqCst);
+            let h = RenewHarness::new(&log, FAST_RENEW);
+            let runner = RenewingRunner::new(&log, false);
+            let did_work = h
+                .trigger
+                .run_unit(&runner, &StopToken::new(), &renew_unit(), &me());
+            assert!(log.calls() >= 1, "the fire never renewed at all");
+            assert_eq!(
+                log.renewals().is_empty(),
+                failing,
+                "the failing renewal recorded an edit, or the healthy one did not"
+            );
+            (did_work, log.finished(), runner.attempts().len())
+        };
+
+        assert_eq!(
+            fire(true),
+            fire(false),
+            "a failing renewal changed the attempt or the fire's outcome"
+        );
+    }
+
+    /// A fire that panics mid-run still stops and joins the renewal thread. The test
+    /// completing at all is the "does not hang" half; the frozen call count after it
+    /// returns is the "still stopped" one.
+    #[test]
+    fn a_panicking_fire_stops_its_renewal() {
+        let log = RenewLog::shared();
+        let h = RenewHarness::new(&log, FAST_RENEW);
+        // Panics only once a renewal has landed, so the thread is provably live at the
+        // moment the fire dies.
+        let runner = RenewingRunner::new(&log, true);
+
+        let did_work = h
+            .trigger
+            .run_unit(&runner, &StopToken::new(), &renew_unit(), &me());
+
+        assert!(!did_work, "a caught panic is not work");
+        assert!(h.capture.saw("panicked"), "{:?}", h.capture.texts());
+        let settled = log.calls();
+        assert!(settled >= 1, "the fire panicked before it ever renewed");
+        thread::sleep(FAST_RENEW * 40);
+        assert_eq!(
+            log.calls(),
+            settled,
+            "the renewal outlived the fire that panicked"
+        );
+    }
+
+    /// A vendor whose renewal **panics** costs the claim its liveness and nothing
+    /// else. A scoped thread's panic is re-raised at scope exit, which would fly past
+    /// `run_unit`'s own `catch_unwind` and take the drive loop down with it — so the
+    /// renewal catches its own.
+    #[test]
+    fn a_panicking_renewal_does_not_take_the_fire_down() {
+        let log = RenewLog::shared();
+        log.panicking.store(true, Ordering::SeqCst);
+        let h = RenewHarness::new(&log, FAST_RENEW);
+        let runner = RenewingRunner::new(&log, false);
+
+        let did_work = h
+            .trigger
+            .run_unit(&runner, &StopToken::new(), &renew_unit(), &me());
+
+        assert!(
+            did_work,
+            "a panicking renewal failed the fire it rode beside"
+        );
+        assert_eq!(
+            log.finished(),
+            vec!["harbor/webapp#1048".to_string()],
+            "the terminal lifecycle never ran"
+        );
+        assert!(
+            h.capture.saw("renewforge panicked renewing a claim"),
+            "{:?}",
+            h.capture.texts()
+        );
+        // The loop ends at the panic rather than re-panicking every interval.
+        assert_eq!(log.calls(), 1, "the renewal kept going after it panicked");
+    }
+
+    /// `ScriptUnits` does not implement the hook, so a fire of it at a
+    /// five-millisecond renewal interval and the same fire at the production one are
+    /// the same fire — asserted over the script's own witnesses rather than as "it
+    /// recorded no renewal", which it has nowhere to record.
+    #[test]
+    fn the_default_hook_leaves_a_vendor_untouched() {
+        let fire = |renew: Duration| {
+            let h = Harness::with(Script::shared(), watching(1));
+            let script = Arc::clone(&h.script);
+            let trigger = h.trigger.with_renew_interval(renew);
+            // Long enough to outlast a dozen of the short interval's ticks.
+            let runner = SlowRunner::new(Duration::from_millis(60));
+            trigger.run_unit(
+                &runner,
+                &StopToken::new(),
+                &ScriptUnit::new("acme/widgets", 7),
+                &me(),
+            );
+            let finished: Vec<(String, UnitOutcome)> = script
+                .finished()
+                .into_iter()
+                .map(|(key, outcome, _)| (key, outcome))
+                .collect();
+            let timeline = lock(&script.timeline).clone();
+            (timeline, finished, script.sweeps())
+        };
+
+        assert_eq!(
+            fire(FAST_RENEW),
+            fire(crate::claim::CLAIM_RENEW),
+            "a vendor with no renewal hook was moved by the renewal interval"
         );
     }
 }

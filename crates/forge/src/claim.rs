@@ -20,17 +20,28 @@ use std::time::{Duration, SystemTime};
 /// Marker prefix on a claim comment (the lightweight lock).
 pub const CLAIM_MARKER: &str = "[afkd-claim]";
 
-/// A claim's lifetime, measured from its own post time — after it, the claim is
+/// A claim's lifetime, measured from its **last renewal** — after it, the claim is
 /// stale and no longer keeps a rival out. Not a DSL knob:
 /// one number every vendor claims under, so no board can be half-locked.
+///
+/// It no longer bounds a *live* run: the fire holding a claim renews it every
+/// [`CLAIM_RENEW`] for as long as it runs, so this only says how long a **dead**
+/// run's marker keeps others out.
 pub const CLAIM_LIFETIME: Duration = Duration::from_secs(3600);
+
+/// How often a fire re-asserts the claim it holds, so a rival reads it as still
+/// live however long the run takes. Twelve missed renewals before a claim whose
+/// holder has stopped renewing reads as dead ([`CLAIM_LIFETIME`]) — wide enough
+/// that a flaky forge or a slow round-trip cannot age out a claim somebody is
+/// actively working under.
+pub const CLAIM_RENEW: Duration = Duration::from_secs(300);
 
 /// The settle period waited after posting a claim before re-reading, so a rival's
 /// concurrently-posted marker is visible in the read the winner is computed from.
 pub const CLAIM_SETTLE: Duration = Duration::from_secs(1);
 
 /// One comment as the claim decision sees it: the identity ties are broken on, the
-/// post time the order and the age are measured with, and the text the marker
+/// two times the order and the age are measured with, and the text the marker
 /// predicate reads. `Id` is the vendor's own comment-id type — a Trello ObjectId
 /// `String`, a forge's `u64` — and its [`Ord`] is what makes `(posted_at, id)` a
 /// total order (see [`won_claim`]).
@@ -38,8 +49,16 @@ pub const CLAIM_SETTLE: Duration = Duration::from_secs(1);
 pub struct ClaimMarker<Id> {
     /// The comment's vendor id, unique within the unit's log.
     pub id: Id,
-    /// When the vendor says the comment was posted.
+    /// When the vendor says the comment was posted — the **order** half: an edit
+    /// must never reshuffle who spoke first.
     pub posted_at: SystemTime,
+    /// The last moment the *vendor itself* reports this comment as touched — the
+    /// **liveness** half, which a fire holding the claim moves forward every
+    /// [`CLAIM_RENEW`] for as long as it runs. Equal to
+    /// [`posted_at`](Self::posted_at) for a marker nobody has renewed, which is
+    /// exactly the pre-renewal rule. The `created_at`/`updated_at` split every
+    /// vendor already decodes ([`IssueComment`](crate::IssueComment)).
+    pub renewed_at: SystemTime,
     /// The comment's text, verbatim.
     pub text: String,
 }
@@ -47,6 +66,17 @@ pub struct ClaimMarker<Id> {
 /// The text of a claim comment carrying `owner`'s identity.
 pub fn claim_text(owner: &str) -> String {
     format!("{CLAIM_MARKER} owner={owner}")
+}
+
+/// The text of a claim comment's `renewal`th **renewal** — still a claim
+/// ([`is_claim`]), and still carrying `owner`.
+///
+/// The counter is in the body deliberately: a vendor asked to edit a comment to
+/// the text it already holds is entitled to leave its last-touched stamp where it
+/// was, and that stamp is the whole liveness signal. A body that changes every
+/// renewal cannot be optimized away.
+pub fn claim_renewal_text(owner: &str, renewal: u64) -> String {
+    format!("{CLAIM_MARKER} owner={owner} renewal={renewal}")
 }
 
 /// Whether a comment's text is a claim comment.
@@ -69,10 +99,16 @@ pub fn is_claim(text: &str) -> bool {
 /// order would hand two contenders different answers.
 ///
 /// Liveness is judged relative to our own claim's post time `t0` (no shared clock
-/// is trusted): a *different* claim `c` is a threat iff it is still within
-/// `lifetime` of `t0` *and* strictly earlier in the order —
-/// `c.posted_at < t0 || (c.posted_at == t0 && c.id < my_id)`. A same-second rival
-/// has age 0 (live); the smaller id wins it. We win iff nothing threatens.
+/// is trusted), and off the **renewal** rather than the post: a *different* claim
+/// `c` is a threat iff it is strictly earlier in the order —
+/// `c.posted_at < t0 || (c.posted_at == t0 && c.id < my_id)` — *and* its last
+/// renewal is no more than `lifetime` before `t0`. The two times answer two
+/// questions: an edit must not reshuffle who spoke first, but it *is* what says the
+/// holder is still alive, so a rival whose fire has been renewing for eight hours
+/// still keeps us out. A renewal at or after `t0` — `duration_since` gives `Err` —
+/// reads live, not stale: a rival renewing while we were posting is precisely the
+/// case we must lose. A same-second rival has age 0 (live); the smaller id wins it.
+/// We win iff nothing threatens.
 ///
 /// `markers` is the vendor's *whole* mapped comment list: the claim filter lives
 /// here, welded to the decision, so no vendor can filter differently.
@@ -84,11 +120,10 @@ pub fn won_claim<Id: Ord>(markers: &[ClaimMarker<Id>], my_id: &Id, lifetime: Dur
     let t0 = mine.posted_at;
     !claims.iter().any(|m| {
         let earlier_in_order = m.posted_at < t0 || (m.posted_at == t0 && m.id < *my_id);
-        m.id != *my_id
-            && earlier_in_order
-            && t0
-                .duration_since(m.posted_at)
-                .is_ok_and(|age| age <= lifetime)
+        let stale = t0
+            .duration_since(m.renewed_at)
+            .is_ok_and(|age| age > lifetime);
+        m.id != *my_id && earlier_in_order && !stale
     })
 }
 
@@ -127,11 +162,14 @@ mod tests {
 
     /// A marker posted `secs` after the epoch — decades from any wall clock, so an
     /// implementation that consulted `SystemTime::now()` would judge every fixture
-    /// aged out and fail the "an earlier live claim beats us" cases.
+    /// aged out and fail the "an earlier live claim beats us" cases. Unrenewed
+    /// (`renewed_at == posted_at`), which is the pre-renewal shape every case below
+    /// the new ones is written against.
     fn marker<Id>(id: Id, text: &str, secs: u64) -> ClaimMarker<Id> {
         ClaimMarker {
             id,
             posted_at: UNIX_EPOCH + Duration::from_secs(secs),
+            renewed_at: UNIX_EPOCH + Duration::from_secs(secs),
             text: text.into(),
         }
     }
@@ -139,6 +177,16 @@ mod tests {
     /// A claim marker posted `secs` after the epoch, by `owner`.
     fn claim<Id>(id: Id, owner: &str, secs: u64) -> ClaimMarker<Id> {
         marker(id, &claim_text(owner), secs)
+    }
+
+    /// A claim marker posted `posted` after the epoch and last **renewed** at
+    /// `renewed` — the shape a fire that has outlived its claim's lifetime leaves
+    /// on the unit it is still working.
+    fn claim_renewed<Id>(id: Id, owner: &str, posted: u64, renewed: u64) -> ClaimMarker<Id> {
+        ClaimMarker {
+            renewed_at: UNIX_EPOCH + Duration::from_secs(renewed),
+            ..claim(id, owner, posted)
+        }
     }
 
     /// Build one claim per id, **all posted in the same second**, assert exactly one
@@ -259,6 +307,62 @@ mod tests {
         ));
         let past = claim("r", "rival", base - CLAIM_LIFETIME.as_secs() - 1);
         assert!(won_claim(&[past, mine], &"mine", CLAIM_LIFETIME));
+    }
+
+    // Regression: two fires worked one issue and each opened a pull request. The
+    // rival's marker was 68 minutes old — past `CLAIM_LIFETIME` — so it read as
+    // stale and the second fire judged itself the winner of a unit somebody was
+    // actively holding. Liveness is the *renewal*, not the post.
+
+    #[test]
+    fn a_renewed_rival_blocks_us_however_old_it_is() {
+        // A rival posted ten hours before us, still renewing a minute ago: its
+        // holder is alive and we must lose.
+        let base = 100_000;
+        let mine = claim("mine", "me", base);
+        let held = claim_renewed("r", "rival", base - 36_000, base - 60);
+        assert!(!won_claim(&[held, mine.clone()], &"mine", CLAIM_LIFETIME));
+        // …and the same rival, having stopped renewing an hour and a second ago, is
+        // dead and does not: it is the renewal that decides, not the age.
+        let dropped = claim_renewed(
+            "r",
+            "rival",
+            base - 36_000,
+            base - CLAIM_LIFETIME.as_secs() - 1,
+        );
+        assert!(won_claim(&[dropped, mine.clone()], &"mine", CLAIM_LIFETIME));
+        // A rival renewing *while we were posting* stamps its marker at or after our
+        // own post time, so the age subtraction underflows. That is the live case,
+        // not the stale one — the race we must lose.
+        let concurrent = claim_renewed("r", "rival", base - 36_000, base + 1);
+        assert!(!won_claim(&[concurrent, mine], &"mine", CLAIM_LIFETIME));
+    }
+
+    #[test]
+    fn renewal_text_is_still_a_claim_and_changes_per_renewal() {
+        assert_eq!(
+            claim_renewal_text("me", 4),
+            "[afkd-claim] owner=me renewal=4"
+        );
+        // The same vendor identities `claim_text` carries verbatim — a forge login
+        // with punctuation and non-ASCII, a bare ObjectId, and the empty owner a
+        // board that names nobody yields.
+        for owner in ["me", "björn-öst[bot]", "6a7f118d0000000000000045", ""] {
+            assert!(
+                is_claim(&claim_renewal_text(owner, 1)),
+                "a renewal is still a claim for {owner:?}"
+            );
+            // The body MUST move each renewal, or a vendor may leave the
+            // last-touched stamp — the whole liveness signal — where it was.
+            assert_ne!(
+                claim_renewal_text(owner, 1),
+                claim_renewal_text(owner, 2),
+                "renewals differ for {owner:?}"
+            );
+            // And a renewal never reads as the first post, so the two are
+            // distinguishable in a thread.
+            assert_ne!(claim_renewal_text(owner, 1), claim_text(owner));
+        }
     }
 
     #[test]

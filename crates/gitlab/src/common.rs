@@ -39,7 +39,8 @@ use afkd_engine::run_ref;
 use afkd_engine::step::RunFacts;
 use afkd_engine::sync::StopToken;
 use afkd_forge::claim::{
-    claim_key, claim_text, split_claim_key, won_claim, ClaimMarker, CLAIM_LIFETIME, CLAIM_SETTLE,
+    claim_key, claim_renewal_text, claim_text, split_claim_key, won_claim, ClaimMarker,
+    CLAIM_LIFETIME, CLAIM_SETTLE,
 };
 use afkd_forge::Diagnostics;
 
@@ -284,17 +285,19 @@ pub(crate) fn claim_item(
 }
 
 /// Map an item's notes into the vendor-blind view the shared claim decision reads
-/// ([`won_claim`]): the note id ties are broken on, the **creation** time the order
-/// and the age are measured with, and the text the marker predicate reads. Creation,
-/// not `updated_at`: editing an older note must not reshuffle who spoke first (the
-/// MR watermark reads the other time, for the opposite reason). The whole list is
-/// handed over unfiltered — the marker predicate lives inside the decision.
+/// ([`won_claim`]): the note id ties are broken on, both of the note's times, and the
+/// text the marker predicate reads. The two times have one reader each — **creation
+/// orders** (editing an older note must not reshuffle who spoke first) and the
+/// **update judges liveness** (a claim its holder is still renewing is live however
+/// old it is; the MR watermark reads that same time, for its own reason). The whole
+/// list is handed over unfiltered — the marker predicate lives inside the decision.
 fn claim_markers(notes: &[Note]) -> Vec<ClaimMarker<u64>> {
     notes
         .iter()
         .map(|n| ClaimMarker {
             id: n.id,
             posted_at: n.created_at,
+            renewed_at: n.updated_at,
             text: n.body.clone(),
         })
         .collect()
@@ -313,6 +316,38 @@ fn delete_marker(
     diag: &Diagnostics,
 ) {
     if let Err(e) = client.delete_comment(project, kind, iid, marker_id) {
+        diag.err(&e);
+    }
+}
+
+/// Renew one claim marker: rewrite it to [`claim_renewal_text`], which moves the
+/// note's `updated_at` and so keeps a rival reading it as live for another
+/// [`CLAIM_LIFETIME`]. Best-effort, like the delete it sits beside: a failure is
+/// diagnosed, never propagated — the fire holding the claim must not fail because
+/// the forge would not take an edit, and the next renewal is a few minutes away.
+/// Item-scoped too, so the `kind`/`iid` ride along.
+// One argument over the lint, for the same reason `claim_item` above is: GitLab's
+// item coordinate is three values (`project`/`kind`/`iid`), the spelling every call
+// in this module uses, and the renewal adds the marker, the owner it renews as, the
+// counter its body carries, and `diag`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn renew_marker(
+    client: &dyn GitlabClient,
+    project: &Project,
+    kind: ItemKind,
+    iid: u64,
+    marker_id: u64,
+    owner: &str,
+    renewal: u64,
+    diag: &Diagnostics,
+) {
+    if let Err(e) = client.edit_comment(
+        project,
+        kind,
+        iid,
+        marker_id,
+        &claim_renewal_text(owner, renewal),
+    ) {
         diag.err(&e);
     }
 }

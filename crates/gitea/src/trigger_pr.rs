@@ -37,8 +37,8 @@ use afkd_forge::{
 use crate::client::{GiteaClient, GiteaError, Repo};
 use crate::common::{
     apply_actions, claim_issue, claim_key_for, claim_label_fault, creds_env, delete_marker,
-    ensure_claimed_label, release_stale, unit_key, Claimed, FeedbackItem, CLAIMED_LABEL,
-    ENV_PR_BRANCH, ENV_PR_NUMBER, ENV_REPO, NUMBER_FILE, PR_DIR, TASK_FILE,
+    ensure_claimed_label, release_stale, renew_marker, unit_key, Claimed, FeedbackItem,
+    CLAIMED_LABEL, ENV_PR_BRANCH, ENV_PR_NUMBER, ENV_REPO, NUMBER_FILE, PR_DIR, TASK_FILE,
 };
 use crate::settings::{GiteaConfig, LifecycleAction};
 
@@ -232,6 +232,19 @@ impl ForgeUnits for GiteaPrUnits {
     /// the journal key's third component has no place in this seam's two halves.
     fn release_stale_claim(&self, _location: &str, _number: u64, _me: &String) -> bool {
         false
+    }
+
+    /// Keep this unit's claim marker alive for as long as the fire holds it, so a
+    /// run outliving `CLAIM_LIFETIME` is not double-claimed by a sibling instance.
+    fn renew_claim(&self, unit: &Unit, renewal: u64, diag: &Diagnostics) {
+        renew_marker(
+            &*self.client,
+            &unit.repo,
+            unit.claim_id,
+            &unit.claimed_as,
+            renewal,
+            diag,
+        );
     }
 
     fn unit_key(&self, unit: &Unit) -> String {
@@ -932,6 +945,49 @@ mod tests {
         assert!(
             sink.text().contains("patch assignees"),
             "the on_fail failure names its stage"
+        );
+    }
+
+    /// The renewal over the real `renew_marker`: the claim marker is edited **in
+    /// place** — same id, a body that still reads as a claim — and the forge's
+    /// last-touched stamp moves with it, which is the whole liveness signal.
+    #[test]
+    fn renewing_a_claim_edits_the_marker_in_place() {
+        let h = Harness::new(cfg("acme/widgets"));
+        h.client.add_pull(7, "me", "feature/x");
+        h.client
+            .add_comment_body(7, 9, "me", &afkd_forge::claim::claim_text("me"), 100);
+        let unit = Unit {
+            repo: repo(),
+            number: 7,
+            claim_id: 9,
+            head_branch: "feature/x".into(),
+            feedback: Vec::new(),
+            claimed_as: "me".into(),
+            before_comments: Vec::new(),
+        };
+
+        h.trigger.units().renew_claim(&unit, 3, &Diagnostics::new());
+
+        let renewed = afkd_forge::claim::claim_renewal_text("me", 3);
+        assert_eq!(
+            h.client.actions(),
+            vec![Action::EditComment {
+                id: 9,
+                body: renewed.clone(),
+            }],
+            "the marker was not edited by its own id"
+        );
+        let thread = h
+            .client
+            .list_issue_comments(&repo(), 7)
+            .expect("read the thread");
+        assert_eq!(thread.len(), 1, "a renewal minted a second comment");
+        assert_eq!(thread[0].id, 9, "the comment id moved");
+        assert_eq!(thread[0].body, renewed);
+        assert!(
+            thread[0].updated_at > thread[0].created_at,
+            "the liveness half did not move"
         );
     }
 }

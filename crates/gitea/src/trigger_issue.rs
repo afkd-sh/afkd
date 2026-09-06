@@ -50,8 +50,8 @@ use crate::client::{GiteaClient, GiteaError, Issue, IssueComment, Repo};
 use crate::common::{
     apply_actions, claim_issue, claim_key_for, claim_label_fault, comment_watermark, creds_env,
     delete_marker, ensure_issue_labels, new_reply_comments, park_issue, release_stale,
-    render_feedback_section, unit_key, Claimed, FeedbackItem, AWAITING_LABEL, CLAIMED_LABEL,
-    ENV_ISSUE_NUMBER, ENV_REPO, ISSUE_DIR, NUMBER_FILE, PARK_FILE, TASK_FILE,
+    render_feedback_section, renew_marker, unit_key, Claimed, FeedbackItem, AWAITING_LABEL,
+    CLAIMED_LABEL, ENV_ISSUE_NUMBER, ENV_REPO, ISSUE_DIR, NUMBER_FILE, PARK_FILE, TASK_FILE,
 };
 use crate::settings::{DiscussWith, GiteaConfig, LifecycleAction};
 
@@ -440,6 +440,19 @@ impl ForgeUnits for GiteaIssueUnits {
     /// the journal key's third component has no place in this seam's two halves.
     fn release_stale_claim(&self, _location: &str, _number: u64, _me: &String) -> bool {
         false
+    }
+
+    /// Keep this unit's claim marker alive for as long as the fire holds it, so a
+    /// run outliving `CLAIM_LIFETIME` is not double-claimed by a sibling instance.
+    fn renew_claim(&self, unit: &Unit, renewal: u64, diag: &Diagnostics) {
+        renew_marker(
+            &*self.client,
+            &unit.repo,
+            unit.claim_id,
+            &unit.claimed_as,
+            renewal,
+            diag,
+        );
     }
 
     fn unit_key(&self, unit: &Unit) -> String {
@@ -1313,6 +1326,152 @@ mod tests {
             vec![afkd_forge::claim::claim_text("rival")],
             "only the winner's marker is left"
         );
+    }
+
+    // Two fires must never work one issue and each open a pull request. A human may
+    // take `afkd/claimed` off mid-run, and a marker nobody renews reads as stale once
+    // it is older than `CLAIM_LIFETIME`, so a second fire would win a unit somebody is
+    // actively working. The marker is renewed for the life of the run, so the second
+    // fire loses the race instead.
+
+    #[test]
+    fn a_renewed_rival_marker_loses_us_the_claim_with_no_label() {
+        let h = Harness::new(cfg("acme/widgets", 1, vec![], vec![], vec![]), "me");
+        // The issue: open, source-labelled, and with **no**
+        // `afkd/claimed` — a human took it off — so it is fully eligible.
+        h.client
+            .add_issue(1048, "Fix", "the retry storm", &["afkd/ready"]);
+        // The holder's marker: posted eleven hours ago, renewed a minute ago.
+        h.client.add_comment_edited(
+            1048,
+            42,
+            "workerbot",
+            &afkd_forge::claim::claim_renewal_text("workerbot", 132),
+            T - 40_000,
+            T - 60,
+        );
+        h.client.set_clock(T);
+
+        let issue = h
+            .client
+            .list_issues(&repo(), "open", "")
+            .expect("read the issues")
+            .into_iter()
+            .find(|i| i.number == 1048)
+            .expect("the seeded issue");
+        assert!(
+            h.trigger.units().eligible(&issue),
+            "the label gate is open — that is the whole premise"
+        );
+
+        assert!(
+            h.trigger
+                .poll(&me(), &settling(), &StopToken::new())
+                .expect("no fatal claim verdict")
+                .is_none(),
+            "we claimed an issue a live run is holding"
+        );
+
+        // The holder's marker is the only one left: ours was posted and taken back.
+        assert_eq!(
+            claim_markers_on(&h, 1048),
+            vec![afkd_forge::claim::claim_renewal_text("workerbot", 132)],
+            "only the holder's marker is left"
+        );
+        assert!(
+            !h.client.has_label(1048, CLAIMED_LABEL),
+            "nothing was claimed"
+        );
+        let posted: Vec<u64> = h
+            .client
+            .actions()
+            .into_iter()
+            .filter_map(|a| match a {
+                Action::Comment { .. } => Some(0),
+                Action::DeleteComment { id } => Some(id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            posted.len(),
+            2,
+            "exactly one marker posted and one deleted: {:?}",
+            h.client.actions()
+        );
+        assert_eq!(posted[0], 0, "the post came first");
+        assert!(posted[1] >= 1_000_000, "the delete named our own marker");
+    }
+
+    /// The renewal itself, over the real `renew_marker`: the claim comment is edited
+    /// **in place** — same id, a body that still reads as a claim — and the forge's
+    /// `updated_at` moves with it, which is the whole liveness signal.
+    #[test]
+    fn renewing_a_claim_edits_the_marker_in_place() {
+        let h = Harness::new(cfg("acme/widgets", 1, vec![], vec![], vec![]), "me");
+        h.client.add_issue(1, "Fix", "do it", &["afkd/ready"]);
+        h.client.add_comment_body(
+            1,
+            7,
+            "afkd-bot",
+            &afkd_forge::claim::claim_text("afkd-bot"),
+            100,
+        );
+        let mut unit = unit(1);
+        unit.claim_id = 7;
+
+        h.trigger.units().renew_claim(&unit, 3, &Diagnostics::new());
+
+        let renewed = afkd_forge::claim::claim_renewal_text("afkd-bot", 3);
+        assert_eq!(
+            h.client.actions(),
+            vec![Action::EditComment {
+                id: 7,
+                body: renewed.clone(),
+            }],
+            "the marker was not edited by its own id"
+        );
+        let thread = h
+            .client
+            .list_issue_comments(&repo(), 1)
+            .expect("read the thread");
+        assert_eq!(thread.len(), 1, "a renewal minted a second comment");
+        assert_eq!(thread[0].id, 7, "the comment id moved");
+        assert_eq!(thread[0].body, renewed);
+        assert!(is_claim(&thread[0].body), "a renewal stopped being a claim");
+        assert!(
+            thread[0].updated_at > thread[0].created_at,
+            "the liveness half did not move"
+        );
+    }
+
+    /// A renewal the forge refuses is one diagnostic line and nothing else: the hook
+    /// returns normally, the marker is untouched, and no fire ever learns of it.
+    #[test]
+    fn a_failing_renewal_raises_one_diagnostic_and_nothing_else() {
+        let h = Harness::new(cfg("acme/widgets", 1, vec![], vec![], vec![]), "me");
+        h.client.add_issue(1, "Fix", "do it", &["afkd/ready"]);
+        let claim = afkd_forge::claim::claim_text("afkd-bot");
+        h.client.add_comment_body(1, 7, "afkd-bot", &claim, 100);
+        h.client.fail("edit comment");
+        let capture = RecordingSink::shared();
+        let mut diag = Diagnostics::new();
+        diag.set_sink(Arc::clone(&capture) as Arc<dyn LogSink>);
+        let mut unit = unit(1);
+        unit.claim_id = 7;
+
+        h.trigger.units().renew_claim(&unit, 1, &diag);
+
+        let lines = capture.texts();
+        assert_eq!(lines.len(), 1, "not exactly one diagnostic: {lines:?}");
+        assert!(
+            lines[0].contains("edit comment"),
+            "the diagnostic does not name the stage: {lines:?}"
+        );
+        let thread = h
+            .client
+            .list_issue_comments(&repo(), 1)
+            .expect("read the thread");
+        assert_eq!(thread[0].body, claim, "a failed renewal changed the marker");
     }
 
     /// The `Lost` arm continues the candidate loop rather than ending the poll: the

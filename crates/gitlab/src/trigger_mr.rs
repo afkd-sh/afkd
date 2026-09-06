@@ -38,8 +38,8 @@ use afkd_forge::{ClaimFault, Diagnostics, ForgeUnits, SpineSettings, UnitOutcome
 use crate::client::{GitlabClient, GitlabError, ItemKind, Note, Project, User};
 use crate::common::{
     apply_actions, claim_item, claim_key_for, creds_env, release_stale, render_feedback_section,
-    unit_key, Claimed, FeedbackItem, CLAIMED_LABEL, ENV_MR_BRANCH, ENV_MR_NUMBER, ENV_PROJECT,
-    MR_DIR, NUMBER_FILE, TASK_FILE,
+    renew_marker, unit_key, Claimed, FeedbackItem, CLAIMED_LABEL, ENV_MR_BRANCH, ENV_MR_NUMBER,
+    ENV_PROJECT, MR_DIR, NUMBER_FILE, TASK_FILE,
 };
 use crate::settings::{GitlabConfig, LifecycleAction};
 
@@ -206,6 +206,21 @@ impl ForgeUnits for GitlabMrUnits {
     /// the journal key's third component has no place in this seam's two halves.
     fn release_stale_claim(&self, _location: &str, _iid: u64, _me: &User) -> bool {
         false
+    }
+
+    /// Keep this unit's claim marker alive for as long as the fire holds it, so a
+    /// run outliving `CLAIM_LIFETIME` is not double-claimed by a sibling instance.
+    fn renew_claim(&self, unit: &Unit, renewal: u64, diag: &Diagnostics) {
+        renew_marker(
+            &*self.client,
+            &self.project,
+            ItemKind::MergeRequest,
+            unit.iid,
+            unit.claim_id,
+            &unit.claimed_as,
+            renewal,
+            diag,
+        );
     }
 
     fn unit_key(&self, unit: &Unit) -> String {
@@ -1146,6 +1161,57 @@ mod tests {
             sink.text().contains("get item"),
             "the on_fail failure names its stage, got {:?}",
             sink.text()
+        );
+    }
+
+    /// The renewal over the real `renew_marker`: the claim marker is edited **in
+    /// place** — same id, a body that still reads as a claim — and the forge's
+    /// last-touched stamp moves with it, which is the whole liveness signal.
+    #[test]
+    fn renewing_a_claim_edits_the_marker_in_place() {
+        let h = Harness::new(cfg("group/widgets"), 1, "me");
+        h.client.add_mr(7, 1, "me", "feature/x");
+        h.client.add_note_body(
+            ItemKind::MergeRequest,
+            7,
+            9,
+            1,
+            "me",
+            &claim_text("me"),
+            100,
+        );
+        let unit = Unit {
+            iid: 7,
+            claim_id: 9,
+            source_branch: "feature/x".into(),
+            feedback: Vec::new(),
+            claimed_as: "me".into(),
+            before_notes: Vec::new(),
+        };
+
+        h.trigger.units().renew_claim(&unit, 3, &Diagnostics::new());
+
+        let renewed = afkd_forge::claim::claim_renewal_text("me", 3);
+        assert_eq!(
+            h.client.actions(),
+            vec![Action::EditComment {
+                kind: ItemKind::MergeRequest,
+                iid: 7,
+                id: 9,
+                body: renewed.clone(),
+            }],
+            "the marker was not edited by its own id, on its own item"
+        );
+        let thread = h
+            .client
+            .list_notes(&Project::new("group/widgets"), ItemKind::MergeRequest, 7)
+            .expect("read the thread");
+        assert_eq!(thread.len(), 1, "a renewal minted a second note");
+        assert_eq!(thread[0].id, 9, "the note id moved");
+        assert_eq!(thread[0].body, renewed);
+        assert!(
+            thread[0].updated_at > thread[0].created_at,
+            "the liveness half did not move"
         );
     }
 }

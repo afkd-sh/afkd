@@ -1035,7 +1035,10 @@ is required — naming neither or both is rejected. `author_me` is **not** a key
 here; it belongs to `gitea_pr_review`. The lifecycle actions only manage the
 issue's *status* — its assignee, labels, and state. The **claim** itself is a
 `[afkd-claim]` marker comment the trigger posts and releases on its own; nothing
-here holds or releases it. Opening the PR and posting the
+here holds or releases it. afkd keeps that marker **alive while the run is**,
+editing it every few minutes, so a run past an hour still holds its issue and a
+second instance loses the race rather than double-claiming it; only a marker
+nobody is renewing any more ages out. Opening the PR and posting the
 reply comment are the **agent's** job, done through the bundled `gitea` skill
 (see [Skills](#skills)), not through lifecycle verbs.
 
@@ -1266,7 +1269,10 @@ path-with-namespace `project` is URL-encoded to its `:id` (`group/widgets` →
 the issue's *status* — its assignees, labels, and state — through one `PUT` per
 action. The **claim** itself is a `[afkd-claim]` marker note the trigger posts and
 releases on its own; nothing here holds or releases it, and an issue a human is
-assigned to is still claimable (a person is not a competing claimant). GitLab's
+assigned to is still claimable (a person is not a competing claimant). afkd keeps
+that marker **alive while the run is**, editing it every few minutes, so a run
+past an hour still holds its issue and a second instance loses the race rather
+than double-claiming it; only a marker nobody is renewing any more ages out. GitLab's
 assignee write replaces the whole set, so `assign_me`/`unassign` read it first and
 write it back changed by one row — neither touches an assignment afkd did not make:
 
@@ -1345,6 +1351,10 @@ The lifecycle actions only manage the issue's *status* — its assignees, labels
 and state. The **claim** itself is a `[afkd-claim]` marker comment the trigger
 posts and releases on its own; nothing here holds or releases it, and an issue a
 human is assigned to is still claimable (a person is not a competing claimant).
+afkd keeps that marker **alive while the run is**, editing it every few minutes,
+so a run past an hour still holds its issue and a second instance loses the race
+rather than double-claiming it; only a marker nobody is renewing any more ages
+out.
 GitHub assignment is additive, so `assign_me`/`unassign` add/remove only the bot;
 label removal is by name (never GitHub's all-clearing `…/labels` path):
 

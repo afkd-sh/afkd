@@ -376,6 +376,20 @@ impl BoardClient for TrelloClient {
         self.http.send(stage, req).map(|_| ())
     }
 
+    fn edit_comment(&self, card_id: &str, comment_id: &str, text: &str) -> Result<(), BoardError> {
+        let stage = "edit comment";
+        // The delete route with the method changed and `post_comment`'s body: Trello
+        // spells a comment edit as a PUT on the comment action, and stamps the action
+        // with `dateLastEdited` — the liveness half `action_to_comment` reads back.
+        let req = self.http.request(
+            "PUT",
+            &format!("/cards/{card_id}/actions/{comment_id}/comments"),
+        );
+        self.http
+            .send_json(stage, req, &serde_json::json!({ "text": text }))
+            .map(|_| ())
+    }
+
     fn move_card(
         &self,
         card_id: &str,
@@ -794,12 +808,22 @@ fn action_to_comment(action: &Value) -> Option<Comment> {
         .map(str::to_string)
         .unwrap_or_else(|| author.clone());
     let posted_at = object_id_timestamp(&id).unwrap_or(UNIX_EPOCH);
+    // Trello's own last-edited stamp, written when a comment is edited and absent
+    // until then — so an unedited comment reads as renewed when it was posted, which
+    // is exactly the pre-renewal rule.
+    let renewed_at = action
+        .get("data")
+        .and_then(|d| d.get("dateLastEdited"))
+        .and_then(Value::as_str)
+        .and_then(parse_rfc3339)
+        .unwrap_or(posted_at);
     Some(Comment {
         id,
         text,
         author,
         author_name,
         posted_at,
+        renewed_at,
     })
 }
 
@@ -1580,6 +1604,31 @@ mod tests {
         assert_eq!(req.path(), "/cards/CARD/actions/CMT/comments");
         assert!(req.has_query("key", "k"));
         assert!(req.has_query("token", "t"));
+    }
+
+    /// The renewal's wire contract: the delete route with the method changed and
+    /// `post_comment`'s JSON body — the text rides the body, never the request line,
+    /// and the comment is edited **by id** so a renewal cannot mint a second marker.
+    #[test]
+    fn edit_comment_puts_the_text_on_the_comment_path() {
+        let stub = Stub::serve(ok_json("{}"));
+        let client = stub.client("k", "t");
+        let text = "[afkd-claim] owner=björn-öst[bot] renewal=7";
+        client.edit_comment("CARD", "CMT", text).unwrap();
+
+        let req = stub.captured();
+        assert_eq!(req.method, "PUT");
+        assert_eq!(req.path(), "/cards/CARD/actions/CMT/comments");
+        assert_eq!(req.body, serde_json::json!({ "text": text }).to_string());
+        assert!(req.has_query("key", "k"));
+        assert!(req.has_query("token", "t"));
+        // The text is in the body, not the query or the request line.
+        assert!(
+            !req.query().iter().any(|(k, _)| k == "text"),
+            "query: {:?}",
+            req.query()
+        );
+        assert!(!req.target.contains("renewal=7"), "target: {}", req.target);
     }
 
     #[test]
@@ -2674,6 +2723,54 @@ mod tests {
             comments[0].posted_at.duration_since(UNIX_EPOCH).unwrap(),
             Duration::from_secs(0x5f00_0000)
         );
+    }
+
+    /// The liveness half of a comment: Trello stamps an **edited** action with
+    /// `data.dateLastEdited` and writes nothing until then, so a renewed claim reads
+    /// back its edit time and an ordinary comment falls back to its ObjectId post
+    /// time. Real 24-hex ids and a real RFC-3339 stamp with an offset, since that
+    /// offset is what the reader has to normalise.
+    #[test]
+    fn an_edited_action_carries_its_last_edit_as_the_renewal_time() {
+        let body = r#"[{"id":"6a7f118d0000000000000045","idMemberCreator":"m1",
+                        "data":{"text":"[afkd-claim] owner=björn-öst[bot] renewal=12",
+                                "dateLastEdited":"2026-09-01T21:21:07+02:00"}},
+                       {"id":"6a7f118d0000000000000046","idMemberCreator":"m2",
+                        "data":{"text":"still stuck on this one 🤔\n\nsee the log above"}}]"#;
+        let comments = parse_comments("read comments", body).unwrap();
+        assert_eq!(comments.len(), 2);
+        // 2026-09-01T19:21:07Z, whichever offset spelled it — not the ObjectId's
+        // second, which is what an unedited comment falls back to.
+        let renewed = comments[0].renewed_at.duration_since(UNIX_EPOCH).unwrap();
+        assert_eq!(renewed, Duration::from_secs(1_788_290_467));
+        assert_ne!(comments[0].renewed_at, comments[0].posted_at);
+        assert_eq!(
+            comments[0].posted_at.duration_since(UNIX_EPOCH).unwrap(),
+            Duration::from_secs(0x6a7f_118d)
+        );
+        // No `dateLastEdited`: unedited, so the two times agree — the pre-renewal rule.
+        assert_eq!(comments[1].renewed_at, comments[1].posted_at);
+        assert_eq!(
+            comments[1].renewed_at.duration_since(UNIX_EPOCH).unwrap(),
+            Duration::from_secs(0x6a7f_118d)
+        );
+    }
+
+    /// A `dateLastEdited` the reader cannot make sense of degrades to the post time
+    /// rather than to the epoch — an unreadable stamp must not make a live claim look
+    /// 56 years stale.
+    #[test]
+    fn an_unreadable_last_edit_falls_back_to_the_post_time() {
+        for stamp in [r#""not a date""#, "null", "1788290467", r#""""#] {
+            let body = format!(
+                r#"[{{"id":"6a7f118d0000000000000045","data":{{"text":"x","dateLastEdited":{stamp}}}}}]"#
+            );
+            let comments = parse_comments("read comments", &body).unwrap();
+            assert_eq!(
+                comments[0].renewed_at, comments[0].posted_at,
+                "{stamp} did not fall back to the post time"
+            );
+        }
     }
 
     #[test]

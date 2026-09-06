@@ -53,7 +53,7 @@ use afkd_engine::signal::Signal;
 use afkd_engine::step::RunFacts;
 use afkd_engine::sync::StopToken;
 use afkd_forge::claim::{
-    claim_text, is_claim, won_claim, ClaimMarker, CLAIM_LIFETIME, CLAIM_SETTLE,
+    claim_renewal_text, claim_text, is_claim, won_claim, ClaimMarker, CLAIM_LIFETIME, CLAIM_SETTLE,
 };
 use afkd_forge::watch::{ClaimMemory, WatchSpec};
 use afkd_forge::{
@@ -978,6 +978,21 @@ impl ForgeUnits for TrelloCardUnits {
         false
     }
 
+    /// Keep this card's claim comment alive for as long as the fire holds it, so a
+    /// run outliving [`CLAIM_LIFETIME`] is not double-claimed by a sibling instance.
+    /// Inline rather than a helper, as the lease release beside it already is.
+    /// Best-effort: a failed edit is diagnosed, the fire is untouched, and the next
+    /// renewal is a few minutes away.
+    fn renew_claim(&self, unit: &Unit, renewal: u64, diag: &Diagnostics) {
+        if let Err(e) = self.board.edit_comment(
+            &unit.card.id,
+            &unit.claim_id,
+            &claim_renewal_text(&self.owner, renewal),
+        ) {
+            diag.err(&e);
+        }
+    }
+
     fn unit_key(&self, unit: &Unit) -> String {
         card_key(&unit.card.id, &unit.claim_id)
     }
@@ -1227,17 +1242,20 @@ fn split_card_key(key: &str) -> Option<(&str, &str)> {
 }
 
 /// Map a card's comments into the vendor-blind view the shared claim decision
-/// reads ([`won_claim`]): the comment id ties are broken on, the post time the
-/// order and the age are measured with, and the text the marker predicate reads.
-/// The claim analogue of the `FeedbackItem` mapping the forge vendors do — the
-/// whole list is handed over, unfiltered, because the marker predicate lives
-/// inside the decision.
+/// reads ([`won_claim`]): the comment id ties are broken on, both of the comment's
+/// times, and the text the marker predicate reads. The two have one reader each —
+/// the **post** time orders (an edit must not reshuffle who spoke first) and the
+/// **last edit** judges liveness (a claim its holder is still renewing is live
+/// however old it is). The claim analogue of the `FeedbackItem` mapping the forge
+/// vendors do — the whole list is handed over, unfiltered, because the marker
+/// predicate lives inside the decision.
 fn claim_markers(comments: &[Comment]) -> Vec<ClaimMarker<String>> {
     comments
         .iter()
         .map(|c| ClaimMarker {
             id: c.id.clone(),
             posted_at: c.posted_at,
+            renewed_at: c.renewed_at,
             text: c.text.clone(),
         })
         .collect()
@@ -1598,11 +1616,16 @@ fn age_of(created_at: SystemTime) -> Duration {
 /// Liveness is the *only* bound, deliberately. A leftover claim of afkd's own is
 /// not special-cased — the scan cannot tell it from a rival's lease, and must not,
 /// since the process holding it may still be alive — so an orphan costs its card at
-/// most [`CLAIM_LIFETIME`], never forever.
+/// most [`CLAIM_LIFETIME`] past its last renewal, never forever.
+///
+/// The age is taken on the **renewal**, matching [`won_claim`] beneath it. On the
+/// post time the outcome would still be *correct* — the race below loses properly
+/// either way — but every poll would post and delete a marker on a card it should
+/// have stepped over in silence.
 fn has_live_claim(comments: &[Comment], lifetime: Duration) -> bool {
     comments
         .iter()
-        .any(|c| is_claim(&c.text) && age_of(c.posted_at) <= lifetime)
+        .any(|c| is_claim(&c.text) && age_of(c.renewed_at) <= lifetime)
 }
 
 /// Whether a card's `comments` pass the `discuss_with` claim gate. The boundary is
@@ -1813,6 +1836,8 @@ mod tests {
             author: "x".into(),
             author_name: "Dana Rivera".into(),
             posted_at: UNIX_EPOCH + Duration::from_secs(secs),
+            // Unedited, so the liveness half agrees with the order half.
+            renewed_at: UNIX_EPOCH + Duration::from_secs(secs),
         }
     }
 
@@ -1883,6 +1908,9 @@ mod tests {
         // alone — nothing else writes them — and are never echoed back into the
         // delta, even when newer than the watermark.
         assert!(is_control_marker(&claim_text("me")));
+        // …including a claim the fire holding the card has **renewed**, whose body
+        // changes every few minutes and would otherwise read as somebody speaking.
+        assert!(is_control_marker(&claim_renewal_text("me", 132)));
         assert!(is_control_marker(&attempt_text(1, 3, "boom")));
         assert!(is_control_marker(&ran_text("me", UNIX_EPOCH)));
         assert!(!is_control_marker("a human comment"));
@@ -1894,6 +1922,8 @@ mod tests {
             comment("claim1", &claim_text("me"), 200),
             comment("att1", &attempt_text(1, 3, "boom"), 300),
             comment("h1", "real feedback", 400),
+            // Newest of all, as a renewal on a long-running fire is.
+            comment("claim2", &claim_renewal_text("me", 132), 500),
         ];
         let fb = feedback_comments(&comments, SELF_ID);
         let got: Vec<&str> = fb.iter().map(|c| c.text.as_str()).collect();
@@ -5505,6 +5535,7 @@ mod tests {
             author: SELF_ID.into(),
             author_name: SELF_ID.into(),
             posted_at: UNIX_EPOCH + Duration::from_secs(10),
+            renewed_at: UNIX_EPOCH + Duration::from_secs(10),
         };
         let prior1 = Comment {
             id: "ran-old1".into(),
@@ -5512,6 +5543,7 @@ mod tests {
             author: SELF_ID.into(),
             author_name: SELF_ID.into(),
             posted_at: UNIX_EPOCH + Duration::from_secs(20),
+            renewed_at: UNIX_EPOCH + Duration::from_secs(20),
         };
         h.board.seed_comment("card1", &prior0.id, &prior0.text, 10);
         h.board.seed_comment("card1", &prior1.id, &prior1.text, 20);
@@ -5556,6 +5588,7 @@ mod tests {
             author: SELF_ID.into(),
             author_name: SELF_ID.into(),
             posted_at: UNIX_EPOCH + Duration::from_secs(10),
+            renewed_at: UNIX_EPOCH + Duration::from_secs(10),
         };
         h.board.seed_comment("card1", &prior.id, &prior.text, 10);
 
@@ -7504,6 +7537,161 @@ mod tests {
         assert!(
             comments.iter().any(|c| c.text == PARK_QUESTION),
             "and the question is still on it: {comments:?}"
+        );
+    }
+
+    // --- Keeping the claim alive for the life of the run ---
+
+    // Regression: a claim marker only counted for an hour from its own post time, so
+    // a run past that hour read as free and a sibling instance double-claimed the
+    // unit. The marker is now renewed — edited — for the life of the fire, and both
+    // of Trello's readers age it against that edit.
+
+    /// The cheap pre-scan half: a card whose claim was posted ten hours ago but
+    /// edited a minute ago is somebody's live lease, so the scan steps over it in
+    /// **silence** — no marker posted, nothing deleted. Seeded against the wall
+    /// clock, which is the only clock `has_live_claim` has (an epoch-relative
+    /// fixture is ~56 years old to it and would prove nothing).
+    #[test]
+    fn a_card_with_an_edited_claim_is_stepped_over() {
+        let h = Harness::new(cfg(1, vec![], vec![], vec![]), "me");
+        seed_source_card(&h.board, "card1");
+        h.board.nest_comments("card1");
+        h.board.seed_comment_renewed(
+            "card1",
+            "rival1",
+            &claim_text("other"),
+            live_secs(36_000),
+            live_secs(60),
+        );
+        h.board.set_clock(live_secs(0));
+        let clock = FakeClock::interrupting([Tick::Elapsed]);
+
+        assert!(
+            h.trigger
+                .poll(&(), &clock, &StopToken::new())
+                .expect("no fatal claim verdict")
+                .is_none(),
+            "we claimed a card a live run is holding"
+        );
+        assert_eq!(
+            h.board.actions(),
+            vec![],
+            "the pre-scan wrote to a card it should have passed over"
+        );
+        let ids: Vec<String> = h
+            .board
+            .comments_on("card1")
+            .into_iter()
+            .map(|c| c.id)
+            .collect();
+        assert_eq!(ids, ["rival1"], "a marker was posted on a leased card");
+    }
+
+    /// The race half, reached by seeding **epoch-relative on a high base**: to the
+    /// wall-clock pre-scan that renewal is still decades old, so it does not skip and
+    /// the claim really runs. `won_claim` then sees a rival earlier in the order
+    /// (second 500 against our 40 000) whose renewal is sixty seconds old — stale by
+    /// post time, live by renewal — so we must lose and take our own marker back.
+    #[test]
+    fn an_edited_claim_loses_us_the_race_past_the_pre_scan() {
+        let h = Harness::new(cfg(1, vec![], vec![], vec![]), "me");
+        seed_source_card(&h.board, "card1");
+        h.board.nest_comments("card1");
+        h.board
+            .seed_comment_renewed("card1", "rival1", &claim_text("other"), 500, 39_940);
+        h.board.set_clock(40_000);
+        let clock = FakeClock::interrupting([Tick::Elapsed]);
+
+        assert!(
+            h.trigger
+                .poll(&(), &clock, &StopToken::new())
+                .expect("no fatal claim verdict")
+                .is_none(),
+            "we won a race against a claim its holder is still renewing"
+        );
+        let ids: Vec<String> = h
+            .board
+            .comments_on("card1")
+            .into_iter()
+            .map(|c| c.id)
+            .collect();
+        assert_eq!(ids, ["rival1"], "only the holder's marker is left");
+        assert!(
+            h.board
+                .actions()
+                .iter()
+                .any(|a| matches!(a, Action::DeleteComment { comment, .. } if comment == "c40000")),
+            "our own marker was not taken back: {:?}",
+            h.board.actions()
+        );
+    }
+
+    /// The renewal itself: the claim comment is edited **in place** — same id, a body
+    /// that still reads as a claim — and the board's last-edited stamp moves with it,
+    /// which is the whole liveness signal. The owner rides into the body verbatim, so
+    /// it carries punctuation and non-ASCII.
+    #[test]
+    fn renewing_a_claim_edits_the_marker_in_place() {
+        let owner = "björn-öst[bot]";
+        let h = Harness::new(cfg(1, vec![], vec![], vec![]), owner);
+        seed_source_card(&h.board, "card1");
+        h.board
+            .seed_comment("card1", "myclaim", &claim_text(owner), 1);
+        h.board.set_clock(50_000);
+
+        h.trigger
+            .units()
+            .renew_claim(&claimed_unit("card1"), 3, &h.diag);
+
+        let renewed = claim_renewal_text(owner, 3);
+        assert_eq!(
+            h.board.actions(),
+            vec![Action::EditComment {
+                card: "card1".into(),
+                comment: "myclaim".into(),
+                text: renewed.clone(),
+            }],
+            "the marker was not edited by its own id"
+        );
+        let comments = h.board.comments_on("card1");
+        assert_eq!(comments.len(), 1, "a renewal minted a second comment");
+        assert_eq!(comments[0].id, "myclaim", "the comment id moved");
+        assert_eq!(comments[0].text, renewed);
+        assert!(
+            is_claim(&comments[0].text),
+            "a renewal stopped being a claim"
+        );
+        assert!(
+            comments[0].renewed_at > comments[0].posted_at,
+            "the liveness half did not move"
+        );
+    }
+
+    /// A renewal the board refuses is one diagnostic line and nothing else: the hook
+    /// returns normally, the marker is untouched, and no fire ever learns of it.
+    #[test]
+    fn a_failing_renewal_raises_one_diagnostic_and_nothing_else() {
+        let h = DiagHarness::new(cfg(1, vec![], vec![], vec![]), "me");
+        seed_source_card(&h.board, "card1");
+        let claim = claim_text("me");
+        h.board.seed_comment("card1", "myclaim", &claim, 1);
+        h.board.fail("edit comment");
+
+        h.trigger
+            .units()
+            .renew_claim(&claimed_unit("card1"), 1, &h.diag);
+
+        let lines = stderr_lines(&h);
+        assert_eq!(lines.len(), 1, "not exactly one diagnostic: {lines:?}");
+        assert!(
+            lines[0].contains("edit comment"),
+            "the diagnostic does not name the stage: {lines:?}"
+        );
+        assert_eq!(
+            h.board.comments_on("card1")[0].text,
+            claim,
+            "a failed renewal changed the marker"
         );
     }
 }

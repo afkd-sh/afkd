@@ -26,8 +26,8 @@ use afkd_engine::run_ref;
 use afkd_engine::step::RunFacts;
 use afkd_engine::sync::StopToken;
 use afkd_forge::claim::{
-    claim_key, claim_text, is_claim, split_claim_key, won_claim, ClaimMarker, CLAIM_LIFETIME,
-    CLAIM_SETTLE,
+    claim_key, claim_renewal_text, claim_text, is_claim, split_claim_key, won_claim, ClaimMarker,
+    CLAIM_LIFETIME, CLAIM_SETTLE,
 };
 use afkd_forge::{ClaimFault, Diagnostics};
 
@@ -408,10 +408,11 @@ pub fn claim_issue(
 }
 
 /// Map an issue's comments into the vendor-blind view the shared claim decision
-/// reads ([`won_claim`]): the comment id ties are broken on, the **creation** time
-/// the order and the age are measured with, and the text the marker predicate
-/// reads. Creation, not `updated_at`: editing an older comment must not reshuffle
-/// who spoke first. The whole list is handed over unfiltered — the marker
+/// reads ([`won_claim`]): the comment id ties are broken on, both of the comment's
+/// times, and the text the marker predicate reads. The two times have one reader
+/// each — **creation orders** (editing an older comment must not reshuffle who spoke
+/// first) and the **update judges liveness** (a claim its holder is still renewing is
+/// live however old it is). The whole list is handed over unfiltered — the marker
 /// predicate lives inside the decision.
 fn claim_markers(comments: &[IssueComment]) -> Vec<ClaimMarker<u64>> {
     comments
@@ -419,6 +420,7 @@ fn claim_markers(comments: &[IssueComment]) -> Vec<ClaimMarker<u64>> {
         .map(|c| ClaimMarker {
             id: c.id,
             posted_at: c.created_at,
+            renewed_at: c.updated_at,
             text: c.body.clone(),
         })
         .collect()
@@ -436,6 +438,25 @@ pub(crate) fn delete_marker(
     diag: &Diagnostics,
 ) {
     if let Err(e) = client.delete_comment(repo, marker_id) {
+        diag.err(&e);
+    }
+}
+
+/// Renew one claim marker: rewrite it to [`claim_renewal_text`], which moves the
+/// comment's `updated_at` and so keeps a rival reading it as live for another
+/// [`CLAIM_LIFETIME`]. Best-effort, like the delete it sits beside: a failure is
+/// diagnosed, never propagated — the fire that holds the claim must not fail
+/// because the forge would not take an edit, and the next renewal is a few minutes
+/// away.
+pub(crate) fn renew_marker(
+    client: &dyn GiteaClient,
+    repo: &Repo,
+    marker_id: u64,
+    owner: &str,
+    renewal: u64,
+    diag: &Diagnostics,
+) {
+    if let Err(e) = client.edit_comment(repo, marker_id, &claim_renewal_text(owner, renewal)) {
         diag.err(&e);
     }
 }

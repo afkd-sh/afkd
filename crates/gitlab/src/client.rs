@@ -326,6 +326,19 @@ pub trait GitlabClient: Send + Sync {
         iid: u64,
         note_id: u64,
     ) -> Result<(), GitlabError>;
+
+    /// Rewrite one note's body by id (renewing a claim marker) —
+    /// `PUT /projects/:id/{issues|merge_requests}/:iid/notes/:note_id { body }`.
+    /// Item-scoped like the delete it sits beside, and it moves the note's
+    /// `updated_at` — which is what a rival's claim decision reads as liveness.
+    fn edit_comment(
+        &self,
+        project: &Project,
+        kind: ItemKind,
+        iid: u64,
+        note_id: u64,
+        text: &str,
+    ) -> Result<(), GitlabError>;
 }
 
 /// Sharing a client behind an [`Arc`](std::sync::Arc) keeps it a [`GitlabClient`],
@@ -414,6 +427,16 @@ impl<T: GitlabClient> GitlabClient for std::sync::Arc<T> {
         note_id: u64,
     ) -> Result<(), GitlabError> {
         (**self).delete_comment(project, kind, iid, note_id)
+    }
+    fn edit_comment(
+        &self,
+        project: &Project,
+        kind: ItemKind,
+        iid: u64,
+        note_id: u64,
+        text: &str,
+    ) -> Result<(), GitlabError> {
+        (**self).edit_comment(project, kind, iid, note_id, text)
     }
 }
 
@@ -656,6 +679,27 @@ impl GitlabClient for Gitlab {
             &format!("{}/notes/{note_id}", item_path(project, kind, iid)),
         );
         self.http.send(stage, req).map(|_| ())
+    }
+
+    fn edit_comment(
+        &self,
+        project: &Project,
+        kind: ItemKind,
+        iid: u64,
+        note_id: u64,
+        text: &str,
+    ) -> Result<(), GitlabError> {
+        let stage = "edit comment";
+        // PUT /api/v4/projects/:id/{issues|merge_requests}/:iid/notes/:note_id
+        // { body } → rewrite ONE note, off the same `item_path` the delete beside it
+        // builds from so the kind routing cannot drift (ADR-0041).
+        let req = self.http.request(
+            "PUT",
+            &format!("{}/notes/{note_id}", item_path(project, kind, iid)),
+        );
+        self.http
+            .send_json(stage, req, &json!({ "body": text }))
+            .map(|_| ())
     }
 }
 
@@ -908,6 +952,17 @@ mod mock {
             iid: u64,
             /// The note id removed.
             id: u64,
+        },
+        /// A note's body was rewritten (by id) — a claim marker's renewal.
+        EditComment {
+            /// Which resource.
+            kind: ItemKind,
+            /// The item's iid.
+            iid: u64,
+            /// The note id edited.
+            id: u64,
+            /// The body it now carries.
+            body: String,
         },
     }
 
@@ -1413,6 +1468,35 @@ mod mock {
                 kind,
                 iid,
                 id: note_id,
+            });
+            Ok(())
+        }
+
+        fn edit_comment(
+            &self,
+            _project: &Project,
+            kind: ItemKind,
+            iid: u64,
+            note_id: u64,
+            text: &str,
+        ) -> Result<(), GitlabError> {
+            self.guard("edit comment")?;
+            // The forge rewrites the body and moves `updated_at` — the half a rival's
+            // claim decision reads as liveness — leaving `created_at` (the order half)
+            // exactly where it was.
+            let edited_at =
+                UNIX_EPOCH + Duration::from_secs(lock(&self.post_clock).unwrap_or(POSTED_ID_BASE));
+            if let Some(thread) = lock(&self.notes).get_mut(&(kind, iid)) {
+                for note in thread.iter_mut().filter(|n| n.id == note_id) {
+                    note.body = text.to_string();
+                    note.updated_at = edited_at;
+                }
+            }
+            lock(&self.actions).push(Action::EditComment {
+                kind,
+                iid,
+                id: note_id,
+                body: text.to_string(),
             });
             Ok(())
         }
@@ -2206,6 +2290,51 @@ mod http_tests {
             .unwrap();
         let req = stub.captured();
         assert_eq!(req.method, "DELETE");
+        assert_eq!(
+            req.path(),
+            "/api/v4/projects/acme%2Fwidgets/merge_requests/7/notes/90210"
+        );
+    }
+
+    /// The renewal's wire contract: a PUT on the **same** item-scoped note path the
+    /// DELETE uses, carrying the renewed body — both `ItemKind`s, so the kind routing
+    /// cannot drift.
+    #[test]
+    fn edit_comment_puts_the_kind_note_path() {
+        let stub = Stub::serve(ok_json(r#"{"id":90210,"body":"x"}"#));
+        let client = stub.client("t");
+        client
+            .edit_comment(
+                &project(),
+                ItemKind::Issue,
+                5,
+                90210,
+                "[afkd-claim] owner=björn-öst[bot] renewal=7",
+            )
+            .unwrap();
+        let req = stub.captured();
+        assert_eq!(req.method, "PUT");
+        assert_eq!(
+            req.path(),
+            "/api/v4/projects/acme%2Fwidgets/issues/5/notes/90210"
+        );
+        assert!(req.body.contains("afkd-claim"), "{}", req.body);
+        assert!(req.body.contains("renewal=7"), "{}", req.body);
+        assert!(req.body.contains("björn-öst[bot]"), "{}", req.body);
+
+        let stub = Stub::serve(ok_json(r#"{"id":90210,"body":"x"}"#));
+        let client = stub.client("t");
+        client
+            .edit_comment(
+                &project(),
+                ItemKind::MergeRequest,
+                7,
+                90210,
+                "[afkd-claim] owner=me renewal=1",
+            )
+            .unwrap();
+        let req = stub.captured();
+        assert_eq!(req.method, "PUT");
         assert_eq!(
             req.path(),
             "/api/v4/projects/acme%2Fwidgets/merge_requests/7/notes/90210"
