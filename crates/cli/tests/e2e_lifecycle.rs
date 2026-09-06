@@ -521,6 +521,81 @@ fn a_waiting_stop_orders_the_targets_cleanup_before_the_next_step() {
     );
 }
 
+/// ADR-0047 #8, end to end: a base name addresses the whole family, so an `afkd_stop bosse`
+/// step in another service parks **all four** copies of `service bosse { instances 4 }` —
+/// the miss this fixes was three of them running on, silently, with a satisfied narration.
+///
+/// The `wait true` default covers the whole family too, and that is what the ordering
+/// proves: each copy's `cleanup` appends `parked-<index>` (`AFKD_INSTANCE`, ADR-0047 #5),
+/// the driver appends `after` on its very next step, and a fan-in that answered on the
+/// first copy would let `after` land in the middle.
+#[test]
+fn afkd_stop_of_a_base_parks_every_instance_copy() {
+    let dir = dir_with_config(
+        r#"
+        service bosse {
+          instances 4
+          trigger interval { every 100ms }
+          run { run_cmd "true" }
+          cleanup { run_cmd "echo parked-$AFKD_INSTANCE >> parked.log" }
+        }
+
+        service deploy {
+          trigger interval { every 100ms }
+          run {
+            if run_cmd "test ! -f driven.marker" {
+              run_cmd "touch driven.marker"
+              afkd_stop bosse
+              run_cmd "echo after >> parked.log"
+            }
+          }
+        }
+        "#,
+    );
+
+    let child = spawn_headless(dir.path(), &[]);
+    let parked = dir.path().join("parked.log");
+    let settled = {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let body = std::fs::read_to_string(&parked).unwrap_or_default();
+            if body.lines().count() >= 5 {
+                break true;
+            }
+            if std::time::Instant::now() >= deadline {
+                break false;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+
+    signal_child(&child, libc::SIGINT);
+    let out = wait_or_kill(child, Duration::from_secs(10));
+    assert!(
+        settled,
+        "the family never parked; parked.log=\n{}\nstderr=\n{}",
+        std::fs::read_to_string(&parked).unwrap_or_default(),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
+
+    let body = std::fs::read_to_string(&parked).unwrap_or_default();
+    let lines: Vec<&str> = body.lines().collect();
+    let (parked_lines, tail) = lines.split_at(lines.len() - 1);
+    let mut copies: Vec<&str> = parked_lines.to_vec();
+    copies.sort_unstable();
+    assert_eq!(
+        copies,
+        ["parked-0", "parked-1", "parked-2", "parked-3"],
+        "one `afkd_stop bosse` must park the base and every copy of it; log=\n{body}",
+    );
+    assert_eq!(
+        tail,
+        ["after"],
+        "the wait returned only once every copy had settled; log=\n{body}",
+    );
+}
+
 /// ADR-0052 §4: `timeout` bounds the wait, and on expiry the step **fails** — the same
 /// fallible-step contract ADR-0033 gives `run_cmd`. The target's `cleanup` outlives the
 /// bound, so the driver's step faults; the fire ends there (`never.marker` is not

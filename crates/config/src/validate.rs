@@ -24,9 +24,9 @@ use crate::error::ConfigError;
 use crate::grammar::{RawInstances, RawMap, RawService};
 use crate::keymap::lower_keymap;
 use crate::model::{
-    instance_name, Agent, BindSetting, Config, EnvBinding, Guard, LifecycleAction, LifecycleTarget,
-    PoolSpec, Prompt, Queue, QueueRef, RunsDirSetting, Sandbox, Service, Step, TopSetting,
-    Workflow, ENV_INSTANCE,
+    instance_base, instance_name, Agent, BindSetting, Config, EnvBinding, Guard, LifecycleAction,
+    LifecycleTarget, PoolSpec, Prompt, Queue, QueueRef, RunsDirSetting, Sandbox, Service, Step,
+    TopSetting, Workflow, ENV_INSTANCE,
 };
 use crate::namespace::{first_unknown_prefix, is_under, nearest_sibling, scope_chain};
 use crate::raw::{Located, RawConfig};
@@ -192,7 +192,8 @@ fn collect_semantic(mut raw: RawConfig) -> (Option<Config>, Vec<Finding>, Vec<Co
     // mint a spurious `UnknownService` on top of its own `ServiceWithoutTrigger`.
     // Authored, not expanded: `instances N` names its copies `foo`, `foo+1`, …
     // only on the clean path, and the operator writes against the name in the
-    // config (which is copy 0's name too, so that one operand does reach a service).
+    // config — which is copy 0's name too, and at run time addresses the whole
+    // family, copy 0 and every live `foo+<digits>` alike (ADR-0047 #8).
     // The namespace column feeds ADR-0072's qualified/local-first resolution.
     let service_registry: Vec<(String, String)> = raw
         .services
@@ -1765,26 +1766,10 @@ fn walk_for_bad_step_queue_width(steps: &[Step], errors: &mut Vec<ConfigError>) 
     }
 }
 
-/// The base a bare definition name would be a generated copy of — `Some("worker")` for
-/// `worker+07` — or `None` when the name is not instance-shaped.
-///
-/// The suffix is read off the **last** `+`, the one [`instance_name`] would have minted,
-/// so a base that itself carries one keeps its shape (`a+b+0` ⇒ `a+b`); both halves must
-/// be non-empty and the tail must be all ASCII digits, so `worker+x`, `worker+`, `+0`,
-/// `worker+1x` and a non-ASCII digit tail are not instance-shaped. A base containing `_`
-/// (`shard_worker`) is no longer a shape this split has to reason about.
-fn instance_base(bare: &str) -> Option<&str> {
-    let (base, digits) = bare.rsplit_once('+')?;
-    let shaped =
-        !base.is_empty() && !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit());
-    shaped.then_some(base)
-}
-
-/// Reject a definition whose name is one `instances N >= 2` — **or** `instances auto` —
-/// would mint (ADR-0047): a service asking for two or more copies, or for an elastic
-/// pool, **reserves** every `<base>+<digits>` name in its namespace, so a hand-written
-/// `worker+0` beside `service worker { instances 2 }` is a hard fault rather than a
-/// silent duplicate.
+/// Reject a definition whose name a service's instance copies could take (ADR-0047):
+/// **any** service named `<base>` **reserves** every `<base>+<digits>` name in its
+/// namespace, so a hand-written `worker+0` beside `service worker { … }` is a hard fault
+/// rather than a silent duplicate.
 ///
 /// Any digit suffix is reserved, not only an in-range one — `worker+5` beside
 /// `instances 2` collides with nothing today, but raising the count to 6 later would
@@ -1793,21 +1778,20 @@ fn instance_base(bare: &str) -> Option<&str> {
 /// `+0` stays reserved though the base is never suffixed. The reservation spans the
 /// **whole** definition namespace (a `workflow worker+1` is the same collision), keyed on
 /// `(namespace, bare)` exactly like [`check_unique_names`] via the shared
-/// [`definition_names`]. `instances 1` mints no copies and so reserves nothing.
+/// [`definition_names`]. A count of 1 (or none) reserves exactly as much: a lifecycle verb
+/// reads a family off the **live names** ([`crate::instance_family`], decision #8), which is only
+/// sound while no hand-written service can wear a copy's name — and raising a count to 2
+/// must never be the edit that turns a clean config into a collision (amended 2026-09-06).
 ///
 /// Runs over the **raw** definitions, before expansion, so the fault cites authored
 /// blocks and never the N in-memory copies (decision #7). The fault is located at the
 /// digit-suffixed definition — the one the user edits — and names the base's line.
 fn reject_reserved_instance_names(raw: &RawConfig, errors: &mut Vec<Finding>) {
-    // `(namespace, bare) -> authored line`, for every service minting copies. Built
-    // first so a config with no multi-instance service pays one pass and no allocation.
+    // `(namespace, bare) -> authored line`, for every service. Built first so a config
+    // with no service at all pays one pass and no allocation.
     let bases: HashMap<(&str, &str), usize> = raw
         .services
         .iter()
-        .filter(|s| match s.instances {
-            RawInstances::Fixed(n) => n >= 2,
-            RawInstances::Auto => true,
-        })
         .map(|s| {
             (
                 (s.namespace.as_str(), bare_of(&s.name, &s.namespace)),
@@ -6168,12 +6152,12 @@ queue ops::heavy
     }
 
     #[test]
-    fn a_non_digit_suffix_a_lone_copy_name_and_instances_one_all_load() {
-        // The three negatives that bound the rule: `+x` is not a digit suffix, a lone
-        // `worker+0` with no `worker` base beside it mints nothing to collide with, and
-        // `instances 1` reserves nothing (it makes no copies). Plus the footgun the `+`
-        // separator retired: an underscore-suffixed sibling is an ordinary authored name
-        // now, so `report_2024` beside `service report { instances 2 }` loads clean.
+    fn a_non_digit_suffix_and_a_lone_copy_name_both_load() {
+        // The two negatives that bound the rule: `+x` is not a digit suffix, and a lone
+        // `worker+0` with no `worker` base beside it has no base to collide with. Plus the
+        // footgun the `+` separator retired: an underscore-suffixed sibling is an ordinary
+        // authored name now, so `report_2024` beside `service report { instances 2 }`
+        // loads clean.
         let quiet = "trigger interval { every 1h } run { run_cmd \"go\" }";
         let two = "instances 2; trigger interval { every 1h } run { run_cmd \"go\" }";
         for src in [
@@ -6184,10 +6168,36 @@ queue ops::heavy
             format!("service worker {{ {two} }}\nservice worker+1x {{ {quiet} }}\n"),
             format!("service worker {{ {two} }}\nservice \"worker+١\" {{ {quiet} }}\n"),
             format!("service worker+0 {{ {quiet} }}\n"),
-            format!("service worker {{ instances 1; {quiet} }}\nservice worker+0 {{ {quiet} }}\n"),
             format!("service report {{ {two} }}\nservice report_2024 {{ {quiet} }}\n"),
         ] {
             assert!(load(&src).is_ok(), "should load: {src:?}");
+        }
+    }
+
+    #[test]
+    fn a_copy_name_beside_a_single_instance_service_is_reserved() {
+        // ADR-0047 decision #8's precondition: the reservation no longer turns on the
+        // count, because a lifecycle verb reads a family off the **live names** — a
+        // hand-written `worker+0` beside `service worker { instances 1 }` would silently
+        // join `worker`'s family. It used to load clean; now it is the same
+        // `ReservedInstanceName` fault a count of 2 raises, naming both lines.
+        let quiet = "trigger interval { every 1h } run { run_cmd \"go\" }";
+        for base in ["instances 1; ", ""] {
+            let src =
+                format!("service worker {{ {base}{quiet} }}\nservice worker+0 {{ {quiet} }}\n");
+            match load(&src).unwrap_err() {
+                ConfigError::ReservedInstanceName {
+                    name,
+                    base,
+                    base_line,
+                    line,
+                } => {
+                    assert_eq!(name, "worker+0", "for {src:?}");
+                    assert_eq!(base, "worker", "for {src:?}");
+                    assert_eq!((base_line, line), (1, 2), "for {src:?}");
+                }
+                other => panic!("expected ReservedInstanceName for {src:?}, got {other:?}"),
+            }
         }
     }
 

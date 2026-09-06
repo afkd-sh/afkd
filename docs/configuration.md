@@ -448,7 +448,7 @@ A service is the unit of supervision. Recognized keys (any other is rejected):
 | `autostart`    | `yes`/`no` (bool)              | run at boot; defaults to `true`. `false` seeds the service `Stopped` — it exists but does not fire until manually started (`s`). Boot-only: a service added by a **hot reload** is parked regardless, and is started with `s` |
 | `persist_runs` | `yes`/`no` (bool)              | keep each run's `runs/<service>/<stamp>/` dir; defaults to `true`. `false` mints the run's scratch under the OS temp dir instead — `$TMPDIR/afkd/runs/<service>/<stamp>/`, so it rides tmpfs and `runs/<service>/` is never created — deleting it at run end on **success**, and **moving a faulted one** onto `runs/<service>/` (or `runs_dir`) so a failure stays debuggable. For a high-frequency probe whose successful runs hold nothing worth reading. It covers every body the runner executes, `init` and `cleanup` as well as a fire, and once the last run dir under a temp `<service>/` root is reaped that root is removed too |
 | `stop_on_error`| `yes`/`no` (bool)              | stop the service on its **first** faulted `run` fire; defaults to `false` (today's service: the fault is reported and the next fire comes anyway). The faulting fire finishes, `cleanup` runs, and the service parks in the same `Stopped` an `afkd_stop self` gives — re-armable with `s`. Covers the `run` body only: an `init` fault still crashes the service outright and a `cleanup` fault is still logged and ignored |
-| `instances`    | `N` (1–10) or `auto`           | materialize N independent copies `name, name+1 … name+(N-1)` — the first keeps the authored name, unsuffixed; each copy's `env` gets `AFKD_INSTANCE` (matching its own suffix, `0` on the unsuffixed one) and `AFKD_INSTANCE_COUNT`; defaults to `1` (no suffix, no vars). `auto` instead grows an **elastic pool**: the authored service is the always-warm base, afkd mints the next suffixed copy the moment no copy is idle, and stops-then-drops a spare that has been idle **10 minutes** while another copy is idle, up to the same ceiling of 10 including the base. Stopping the base parks the pool: it mints nothing more, and every copy retires on its own 10-minute clock — the last one included — so stopping the service stops the work. `auto` takes no number, and injects `AFKD_INSTANCE` only (a `hash % COUNT` shard cannot be sound over a pool that resizes). It only adds *capacity* behind a claim-bearing trigger (the forge/board pollers) — on a timer or an event trigger each copy runs its own schedule, which is a load **warning**, as is `auto` beside a `queue` of parallelism 1 (the lane serializes the copies). A copy's name is an ordinary identifier, so it is a legal git branch and path segment — and a service with `N ≥ 2`, or `auto`, **reserves** every `name+<digits>` beside it, so a hand-written one is a hard error |
+| `instances`    | `N` (1–10) or `auto`           | materialize N independent copies `name, name+1 … name+(N-1)` — the first keeps the authored name, unsuffixed; each copy's `env` gets `AFKD_INSTANCE` (matching its own suffix, `0` on the unsuffixed one) and `AFKD_INSTANCE_COUNT`; defaults to `1` (no suffix, no vars). `auto` instead grows an **elastic pool**: the authored service is the always-warm base, afkd mints the next suffixed copy the moment no copy is idle, and stops-then-drops a spare that has been idle **10 minutes** while another copy is idle, up to the same ceiling of 10 including the base. Stopping the base parks the pool: it mints nothing more, and every copy retires on its own 10-minute clock — the last one included — so stopping the service stops the work. `auto` takes no number, and injects `AFKD_INSTANCE` only (a `hash % COUNT` shard cannot be sound over a pool that resizes). It only adds *capacity* behind a claim-bearing trigger (the forge/board pollers) — on a timer or an event trigger each copy runs its own schedule, which is a load **warning**, as is `auto` beside a `queue` of parallelism 1 (the lane serializes the copies). A copy's name is an ordinary identifier, so it is a legal git branch and path segment — and **any** service **reserves** every `name+<digits>` beside it, whatever its count, so a hand-written one is a hard error. The base name addresses the whole family on the lifecycle verbs: `afkd_restart name`, and `afkd restart name` from the shell, reach every live copy |
 | `sandbox`      | `NAME`                         | optional; confine the *whole* service under a top-level [`sandbox`](#sandboxes) policy — strict sugar over wrapping every lifecycle body in `in_sandbox NAME`. Absent ⇒ unconfined |
 | `queue`        | `NAME { priority … }?`         | optional; put the service's `run` fires on a top-level [`queue`](#queues) lane, so no more fires run at once across that lane's members than the lane's declared `parallelism` (1 by default). The optional same-line bag names the level this service waits at — `high`, `normal` or `low`, defaulting to `normal` — which decides who a freed lane goes to next. `init`/`cleanup` are not on the lane. Absent ⇒ no lane |
 | `icon`         | `"<string>"`                   | optional service icon in `afkd top`, rendered `<icon> <name>`; interpolable; any string ≤ 8 display cells, no control chars. Absent ⇒ 🔹. Measured with `unicode-width`. An **ambiguous-width** glyph may still render one cell off from the reserved column on a terminal that resolves it the other way. A **VS16** glyph (e.g. `⚙️`) is pinned to the measured width in every frame, so the row keeps its columns on any terminal that agrees with the crate. The residual caveat is the one `crates/tui/src/layout.rs` already records for afkd's own ▪️/🕸️ — a terminal that *ignores* VS16 paints one cell where afkd reserved two, and afkd never repaints the second — redrawing the row does not cover it — so ink from an earlier view can linger there. The row's own columns still hold. The default 🔹 is VS16-free |
@@ -1437,10 +1437,10 @@ sequence of steps. The complete set of step keywords:
 | `in_sandbox NAME { … }`       | confine the body under a named sandbox (Linux/bwrap)       |
 | `in_parallel { … }`           | run each direct child as a concurrent branch (fail-fast join) |
 | `in_env { <bindings> } { … }` | scope environment bindings around a body                   |
-| `afkd_start <name>`           | re-arm a stopped service (no-op if it is running)          |
-| `afkd_stop <self\|name>`      | drain, clean up, and park a running service                |
-| `afkd_restart <self\|name>`   | stop **one service** and re-arm it                         |
-| `afkd_trigger <self\|name>`   | force one run of a service, as pressing `[t]` does         |
+| `afkd_start <name>`           | re-arm a stopped service, and every live copy of it        |
+| `afkd_stop <self\|name>`      | drain, clean up, and park a running service (and its copies) |
+| `afkd_restart <self\|name>`   | stop a service **and every live copy of it** and re-arm each |
+| `afkd_trigger <self\|name>`   | force one run per live copy, as pressing `[t]` does per row |
 | `afkd_quit`                   | drain the **whole daemon** and exit 0; the process manager relaunches it |
 | `afkd_reload`                 | reload the config in place — re-read + reconcile, keeping the process (and other runs) alive |
 | `afkd_queue NAME { parallelism <n> }` | set a declared lane's width for the rest of this daemon's life (in memory only) |
@@ -1502,6 +1502,14 @@ Notes:
   name only — a `self` start is meaningless, and rejected at load, as is an operand
   naming no service. Don't confuse them with **`afkd_quit`**, which takes
   no operand and quits *afkd itself* (the process manager relaunches it).
+- A named operand addresses the service **and every live copy of it**. A service
+  declaring `instances` is materialized as `bosse, bosse+1 …`, and the base name means
+  the whole family: `afkd_restart bosse` restarts all of them, and
+  `afkd_trigger bosse` forces one run **per live copy**. A service with no copies is a
+  family of one, so nothing changes for it. The suffixed names stay unwritable in
+  config (they name no *authored* service, so an operand naming one is still a load
+  error) — they are addressable from the shell, where the daemon's live list is what
+  the name is checked against. `self` never fans out: it is one copy naming itself.
 - **`afkd_reload`** is nullary too, but the light, config-only sibling of
   `afkd_quit`: instead of draining and bouncing the process it re-reads the config
   and reconciles it in place (the same reconcile a SIGHUP or `afkd top`'s `ctrl-r`
@@ -1514,8 +1522,10 @@ Notes:
   returned, so `afkd_stop self` finishes the run (through `cleanup`) and then parks
   the service. A parked service stays parked across a reload, until an `afkd_start`.
 - Each verb takes an optional same-line `{ wait <bool>; timeout <duration> }` bag.
-  `wait` defaults to **`true`** when the operand names *another* service, and to
-  **`false`** for `self` (or for the step's own service, named explicitly). A
+  `wait` defaults to **`true`** when the operand names a service the step is not itself
+  part of, and to **`false`** for `self`, for the step's own service named explicitly,
+  and for the **base of the family this copy belongs to** — where a wait could only ever
+  block on the running copy's own join. A
   `wait true` step blocks until the supervisor confirms the action completed — the
   service reached `Stopped` for a stop, was re-armed for a start/restart — so
   `afkd_stop db; afkd_start db_new` in one body observes the ordering. `wait false`

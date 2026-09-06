@@ -56,7 +56,7 @@ use std::time::{Duration, Instant};
 
 use afkd_config::BindSetting;
 use afkd_engine::control::{
-    AckWaiter, ControlRequest, ControlSender, LifecycleOutcome, ServiceControl,
+    AckWaiter, ControlRequest, ControlScope, ControlSender, LifecycleOutcome, ServiceControl,
 };
 use afkd_engine::log::{LogSink, LogStream as EngineLogStream};
 use afkd_engine::logclock::StampTime;
@@ -2771,6 +2771,12 @@ fn awaited_service(control: &ServiceControl) -> Option<&str> {
 /// joins, which would stall every later key from this client. A thread per awaited command
 /// matches the host's other detached-thread seams and is bounded by operator keypress rate,
 /// by [`CONTROL_ACK_WAIT`], and by `conn_stop`.
+///
+/// The scope is always [`ControlScope::One`], which is what keeps `afkd top` out of
+/// ADR-0047 decision #8: each copy is already its own row with its own keys, and a key
+/// silently reaching rows the cursor is not on would be worse than the miss the family
+/// rule fixes. A client that wants the family fans out itself
+/// ([`run_control`](crate::run_control)) and sends one command per copy.
 fn spawn_ack_watch(
     command: ServiceControl,
     service: String,
@@ -2782,6 +2788,7 @@ fn spawn_ack_watch(
     control.send_request(ControlRequest {
         command,
         ack: Some(ack),
+        scope: ControlScope::One,
     });
     let stop = conn_stop.clone();
     std::thread::Builder::new()
@@ -6188,6 +6195,46 @@ mod tests {
             service: "web".into(),
         }));
         assert!(matches!(recv(&rx), ServiceControl::Fire { name } if name == "web"));
+
+        drop(host);
+    }
+
+    #[test]
+    fn a_dashboard_key_addresses_one_service_never_its_family() {
+        // ADR-0047 #8's carve-out for `afkd top`: each copy is already its own row with its
+        // own keys and the cursor is on exactly one, so a key must never reach a row the
+        // cursor is not on. The mux therefore sends `ControlScope::One` for every operator
+        // verb — including one pressed on the **base** row of a live pool, which is the
+        // whole shape the family rule would otherwise catch.
+        let (host, path, rx, _dir) = started(&["bosse", "bosse+1"]);
+        let mut client = TestClient::connect(&path);
+        client.attach();
+
+        for command in [
+            Command::Start {
+                service: "bosse".into(),
+            },
+            Command::Stop {
+                service: "bosse".into(),
+            },
+            Command::Restart {
+                service: "bosse".into(),
+            },
+            Command::Fire {
+                service: "bosse".into(),
+            },
+            Command::Force {
+                service: "bosse".into(),
+            },
+        ] {
+            client.send(&Frame::Command(command.clone()));
+            let request = recv_request(&rx);
+            assert_eq!(
+                request.scope,
+                ControlScope::One,
+                "{command:?} on the base row must stop at the base row",
+            );
+        }
 
         drop(host);
     }

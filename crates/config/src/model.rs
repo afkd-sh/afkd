@@ -324,9 +324,10 @@ pub enum Step {
         /// Source line of the `afkd_queue` keyword (for the validate-time diagnostics).
         line: usize,
     },
-    /// Drive **one service's** lifecycle from a running body (ADR-0052 §3):
-    /// `afkd_start` / `afkd_stop` / `afkd_restart` / `afkd_trigger`, each taking a
-    /// `self | <name>` operand and an optional same-line `{ wait; timeout }` bag.
+    /// Drive a service's lifecycle — **and every live copy of it** — from a running
+    /// body (ADR-0052 §3): `afkd_start` / `afkd_stop` / `afkd_restart` /
+    /// `afkd_trigger`, each taking a `self | <name>` operand and an optional same-line
+    /// `{ wait; timeout }` bag. `self` never fans out: it is one copy naming itself.
     ///
     /// One variant carrying an [`action`](LifecycleAction) — not four near-duplicate
     /// variants: the four verbs share grammar, validation, and dispatch, and differ
@@ -335,11 +336,17 @@ pub enum Step {
     ///
     /// A `Named` operand resolves against the **authored** service names at load
     /// (`validate` rejects an unknown one, §8). A service declaring `instances N`
-    /// expands to `foo`, `foo+1`, … at the very end of validation (ADR-0047), and those
-    /// suffixed names are ordinary bare `Word`s — writable — but they name no
+    /// expands to `foo`, `foo+1`, … at the very end of validation (ADR-0047), and
+    /// those suffixed names are ordinary bare `Word`s — writable — but they name no
     /// *authored* service, so an operand naming one is a hard `UnknownService` fault at
-    /// load. So the copies above the base stay unaddressable from config; the base does
-    /// not. A consequence of the one-scheme naming rule, surfaced here.
+    /// load. The **base** is addressable, though, and it addresses the whole family
+    /// (ADR-0047 #8): `afkd_stop foo` validates against the authored `foo` and, at run
+    /// time, reaches `foo` plus every live `foo+<digits>`. So the copies above the base
+    /// stay un*writable* from config while no longer being un*reached* — and under
+    /// `instances auto`, "stopping the base parks the pool" is no longer starvation
+    /// alone: the step parks every copy the pool has minted at that moment, and the
+    /// base then mints no more. A consequence of the one-scheme naming rule, surfaced
+    /// here.
     AfkdLifecycle {
         /// Which lifecycle verb was written.
         action: LifecycleAction,
@@ -347,9 +354,11 @@ pub enum Step {
         target: LifecycleTarget,
         /// Whether the step blocks until the supervisor confirms the action
         /// (ADR-0052 §4); `None` ⇒ apply the target-dependent default: a `Named`
-        /// target waits, a self-ish one does not. A `self` target that asks to
-        /// `wait true` is a validate-time fault — the terminal edge it would observe
-        /// is the join of the very thread waiting on it.
+        /// target the step is not itself part of waits, and a target that includes
+        /// the executing service does not — `self`, the step's own name written out,
+        /// and the **base of the family this copy belongs to** (ADR-0047 #8), where a
+        /// wait could only ever observe the running copy's own join. A `self` target
+        /// that asks to `wait true` is a validate-time fault, for that reason.
         wait: Option<bool>,
         /// The deadline bounding a blocking `wait` (ADR-0052 §4); `None` ⇒ unbounded.
         /// With no wait to bound — an explicit `wait false`, or a self-ish target,
@@ -884,6 +893,67 @@ pub fn instance_name(base: &str, index: usize) -> String {
     } else {
         format!("{base}+{index}")
     }
+}
+
+/// The base a name would be a generated copy of — `Some("worker")` for `worker+07` — or
+/// `None` when the name is not instance-shaped. [`instance_name`]'s inverse, and the read
+/// half of the same one naming rule (ADR-0047 decision #2).
+///
+/// The suffix is read off the **last** `+`, the one [`instance_name`] would have minted,
+/// so a base that itself carries one keeps its shape (`a+b+0` ⇒ `a+b`); both halves must
+/// be non-empty and the tail must be all ASCII digits, so `worker+x`, `worker+`, `+0`,
+/// `worker+1x` and a non-ASCII digit tail are not instance-shaped. A base containing `_`
+/// (`shard_worker`) is no longer a shape this split has to reason about.
+///
+/// Public because it serves the **runtime** family rule (ADR-0047 decision #8) as well as
+/// validate's name reservation: the engine reads it to tell a copy from an authored
+/// service, and works on **full** names — `ops::worker+1` rsplits to `ops::worker` — so no
+/// caller splits a namespace first.
+pub fn instance_base(name: &str) -> Option<&str> {
+    let (base, digits) = name.rsplit_once('+')?;
+    let shaped =
+        !base.is_empty() && !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit());
+    shaped.then_some(base)
+}
+
+/// Every live member of `base`'s instance family, in index order: `base` itself followed
+/// by each `base+<digits>` present in `names`. One member (the base alone) when the
+/// service has no copies, which is every ordinary service.
+///
+/// The family is defined **lexically** — no caller needs to know the word `instances` —
+/// so a fixed count and an elastic `auto` pool read identically, and a member the pool
+/// mints a moment later is simply not in the answer (ADR-0047 decision #8).
+///
+/// A family is defined by its **base**: with no `base` in `names` the answer is empty,
+/// even if suffixed names are present. That keeps a hand-written `worker+007` with no
+/// `worker` beside it — still a legal config — from making `worker` address a service the
+/// operator never named.
+///
+/// Sorted by the **parsed** index rather than lexically: at `MAX_INSTANCES` the two agree,
+/// but the order must not lean on the cap.
+pub fn instance_family<'a>(base: &str, names: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let mut members: Vec<(usize, &str)> = names
+        .filter_map(|name| {
+            if name == base {
+                return Some((0, name));
+            }
+            if instance_base(name) != Some(base) {
+                return None;
+            }
+            // Shape-checked above — the tail is a non-empty run of ASCII digits — so the
+            // parse fails only on a `usize` overflow, a name no mint could have produced.
+            let index = name.rsplit_once('+')?.1.parse().ok()?;
+            Some((index, name))
+        })
+        .collect();
+    if !members.iter().any(|&(index, _)| index == 0) {
+        return Vec::new();
+    }
+    members.sort_unstable();
+    members
+        .into_iter()
+        .map(|(_, name)| name.to_string())
+        .collect()
 }
 
 /// A named, reusable confinement policy (ADR-0008 §3) — the fourth top-level
@@ -1629,5 +1699,66 @@ mod tests {
             assert_eq!(level.word(), word, "{level:?}");
             assert_eq!(QueuePriority::from_word(level.word()), Some(level));
         }
+    }
+
+    #[test]
+    fn instance_base_reads_back_exactly_what_instance_name_mints() {
+        // The round trip, over the names a mint really produces — including a base that
+        // already carries a `+` (only the **last** one is the suffix) and a non-ASCII
+        // base, which the DSL's quoted names allow.
+        for base in ["bosse", "ops::bosse", "a+b", "städare", "shard_worker"] {
+            assert_eq!(
+                instance_base(&instance_name(base, 0)),
+                None,
+                "{base} copy 0"
+            );
+            for index in [1, 7, 42] {
+                let name = instance_name(base, index);
+                assert_eq!(instance_base(&name), Some(base), "{name}");
+            }
+        }
+        // And the shapes no mint produces: a non-digit tail, an empty half either side,
+        // a digit-led tail with a letter, and a non-ASCII digit.
+        for name in ["bosse", "bosse+x", "bosse+", "+0", "bosse+1x", "bosse+١"] {
+            assert_eq!(instance_base(name), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn instance_family_gathers_the_base_and_its_copies_in_index_order() {
+        let family = |base, names: &[&str]| instance_family(base, names.iter().copied());
+
+        // The live table hands names in hash order and holds other services, other
+        // families and a near-miss (`bosse_2` is an ordinary authored name, `bosse+x`
+        // is not instance-shaped). Ten copies, so the index order and the lexical one
+        // disagree: `bosse+10` sorts before `bosse+2` as a string.
+        let live = [
+            "bosse+10", "deploy", "bosse+2", "bosse", "bosse_2", "bosse+x", "bossey+1", "bosse+1",
+        ];
+        assert_eq!(
+            family("bosse", &live),
+            ["bosse", "bosse+1", "bosse+2", "bosse+10"]
+        );
+        // An ordinary service is a family of one, and a service with no copies live is
+        // too — which is what makes every caller's fan-out a no-op by default.
+        assert_eq!(family("deploy", &live), ["deploy"]);
+        // A family is defined by its base: without one, no copy is addressable through
+        // it (a lone hand-written `worker+007` stays reachable by its own name only).
+        assert!(family("bossey", &live).is_empty());
+        assert!(family("nosuch", &live).is_empty());
+        assert!(family("bosse", &[]).is_empty());
+
+        // Full names throughout — a namespaced base rsplits to itself, and a global
+        // `bosse+1` is not `ops::bosse`'s copy.
+        let namespaced = ["ops::bosse", "ops::bosse+1", "bosse+2", "ops::bosse+x"];
+        assert_eq!(
+            family("ops::bosse", &namespaced),
+            ["ops::bosse", "ops::bosse+1"]
+        );
+        // A base that itself ends in `+<digits>` is only reachable as itself: `a+1` is
+        // `a`'s copy, and `a+1+2` is `a+1`'s.
+        let nested = ["a", "a+1", "a+1+2"];
+        assert_eq!(family("a", &nested), ["a", "a+1"]);
+        assert_eq!(family("a+1", &nested), ["a+1", "a+1+2"]);
     }
 }

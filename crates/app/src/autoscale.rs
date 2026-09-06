@@ -1067,7 +1067,7 @@ mod tests {
     use std::sync::mpsc::Receiver;
 
     use afkd_config::{ConfigLoader, MemoryLoader};
-    use afkd_engine::control::{control_channel, ControlRequest};
+    use afkd_engine::control::{control_channel, ControlRequest, ControlScope};
     use afkd_engine::report::NoopReporter;
     use afkd_system::SignalListener;
 
@@ -1183,17 +1183,30 @@ mod tests {
             }
         }
 
-        /// Every control sent since the last drain, rendered `Verb:service`.
-        fn drain(&self) -> Vec<String> {
+        /// Every control sent since the last drain, rendered `Verb:service`, paired with
+        /// how it was **addressed** — the pool never speaks to a family (ADR-0047 #8).
+        fn drain_scoped(&self) -> Vec<(String, ControlScope)> {
             self.controls
                 .try_iter()
-                .map(|req| match req.command {
-                    ServiceControl::Insert(svc) => format!("Insert:{}", svc.name),
-                    ServiceControl::Start { name, .. } => format!("Start:{name}"),
-                    ServiceControl::Stop(name) => format!("Stop:{name}"),
-                    ServiceControl::Remove(name) => format!("Remove:{name}"),
-                    other => format!("{other:?}"),
+                .map(|req| {
+                    let scope = req.scope;
+                    let label = match req.command {
+                        ServiceControl::Insert(svc) => format!("Insert:{}", svc.name),
+                        ServiceControl::Start { name, .. } => format!("Start:{name}"),
+                        ServiceControl::Stop(name) => format!("Stop:{name}"),
+                        ServiceControl::Remove(name) => format!("Remove:{name}"),
+                        other => format!("{other:?}"),
+                    };
+                    (label, scope)
                 })
+                .collect()
+        }
+
+        /// Every control sent since the last drain, rendered `Verb:service`.
+        fn drain(&self) -> Vec<String> {
+            self.drain_scoped()
+                .into_iter()
+                .map(|(label, _)| label)
                 .collect()
         }
 
@@ -2287,6 +2300,74 @@ mod tests {
         h.autoscale.service_armed("bosse+1");
         let _ = h.drain();
         h
+    }
+
+    #[test]
+    fn the_pools_own_controls_never_fan_out_over_the_family() {
+        // Why ADR-0047 #8's fan-out is opt-in on the **envelope** and never inferred from
+        // the variant: the controller's own verbs are the same `Stop`/`Start` an operator
+        // sends. A blind fan-out on `Stop` would tear the whole pool down on one retire and
+        // desynchronize the slot bookkeeping; a fanned `Start` would arm every copy off one
+        // copy's recipe. So every request the pool makes — the `Insert`/`Start` of a mint,
+        // the `Stop` of a retire, the `Remove` of its drop — is addressed at exactly one
+        // copy, and never at the base.
+        let h = grown();
+        let labels = |sent: &[(String, ControlScope)]| {
+            sent.iter().map(|(l, _)| l.clone()).collect::<Vec<_>>()
+        };
+
+        // A mint: both live members are occupied, so the pool grows a copy of its own name.
+        h.autoscale.fire_started("bosse");
+        h.autoscale.fire_started("bosse+1");
+        h.autoscale.tick();
+        let mut sent = h.drain_scoped();
+        assert_eq!(labels(&sent), ["Insert:bosse+2", "Start:bosse+2"]);
+        h.autoscale.service_armed("bosse+2");
+
+        // Then `retire_all` — the one policy whose `Stop` could plausibly name the base,
+        // since it drains the pool whatever the copies are doing.
+        reload_onto(
+            &h,
+            r#"
+            service bosse {
+              instances auto
+              trigger interval { every "5m" }
+              run { run_cmd "true" }
+            }
+            "#,
+        );
+        for _ in 0..2 {
+            h.autoscale.tick();
+            for (label, scope) in h.drain_scoped() {
+                // Settle each stop on the spot, so the next retire is free to start.
+                if let Some(name) = label.strip_prefix("Stop:") {
+                    h.autoscale.service_paused(name, true);
+                }
+                sent.push((label, scope));
+            }
+            sent.extend(h.drain_scoped());
+        }
+        assert_eq!(
+            labels(&sent)[2..],
+            [
+                "Stop:bosse+1",
+                "Remove:bosse+1",
+                "Stop:bosse+2",
+                "Remove:bosse+2"
+            ],
+            "the pool sheds one chosen copy at a time",
+        );
+        for (label, scope) in &sent {
+            assert_eq!(
+                *scope,
+                ControlScope::One,
+                "{label} must address one service"
+            );
+            assert!(
+                !label.ends_with(":bosse"),
+                "the pool's own verb never names the base: {label}",
+            );
+        }
     }
 
     #[test]

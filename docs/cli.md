@@ -278,8 +278,10 @@ afkd @orion:9000 restart noodles::discuss
 afkd start lunchbox::develop @orion    # the target is position-free
 ```
 
-The five service verbs each take exactly one service, named as the daemon names it
-(`reload` takes none — it is global). The name is checked against the daemon's own
+The five service verbs each take one service name, named as the daemon names it
+(`reload` takes none — it is global). That name addresses the service **and, if it
+declares `instances`, every live copy of it** — `bosse` means `bosse, bosse+1 …`,
+while `bosse+2` means that copy alone. The name is checked against the daemon's own
 service list before anything is sent, so a typo is refused rather than silently
 doing nothing:
 
@@ -287,13 +289,27 @@ doing nothing:
 afkd stop: no service named lunchbox::develp at /home/you/.local/state/afkd/sock
 ```
 
-Each prints one line and exits `0` when the daemon did what was asked — or had
-already done it — and `1` when it did not:
+Each prints one line per addressed copy — in family order, whichever copy answered
+first — and exits `0` when the daemon did what was asked of every one of them, or had
+already done it, and `1` when any line is a failure:
 
 ```text
 lunchbox::develop: stopped
 lunchbox::develop: already stopped
 lunchbox::develop: the daemon did not fire it (state: stopped)
+```
+
+```text
+$ afkd restart bosse
+bosse: restarted
+bosse+1: restarted
+bosse+2: restarting - not armed yet
+bosse+3: restarted
+```
+
+```text
+$ afkd stop bosse+2
+bosse+2: stopped
 ```
 
 Repeating a verb is safe: stopping a stopped service, or starting a running one,

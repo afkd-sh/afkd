@@ -21,14 +21,14 @@ use std::sync::mpsc;
 use std::sync::Arc;
 use std::thread;
 
-use afkd_config::Step;
+use afkd_config::{instance_family, Step};
 
 use crate::active_runs::ActiveRuns;
 use crate::clock::Clock;
 use crate::context::RunContext;
 use crate::control::{
-    control_channel, AckSender, ControlHandle, ControlRequest, ControlSender, LifecycleOutcome,
-    ServiceControl,
+    control_channel, AckSender, AckWaiter, ControlHandle, ControlRequest, ControlScope,
+    ControlSender, LifecycleOutcome, ServiceControl,
 };
 use crate::duejournal::DueJournal;
 use crate::interrupt::SignalSource;
@@ -1282,6 +1282,158 @@ fn spawn_join_notifier(
     });
 }
 
+/// The five verbs a [`Family`](ControlScope::Family) request may fan out — the ones an
+/// operator or a lifecycle step addresses **by name** (ADR-0047 decision #8).
+///
+/// Split from the name it carries because [`ServiceControl`] is not `Clone` (it holds
+/// trait objects), so each member's command is rebuilt rather than copied.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FanVerb {
+    Start,
+    Stop,
+    Restart,
+    Fire,
+    Force,
+}
+
+impl FanVerb {
+    /// This verb's command for one family member.
+    fn command(self, name: String) -> ServiceControl {
+        match self {
+            FanVerb::Start => ServiceControl::Start { name, recipe: None },
+            FanVerb::Stop => ServiceControl::Stop(name),
+            FanVerb::Restart => ServiceControl::Restart { name },
+            FanVerb::Fire => ServiceControl::Fire { name },
+            FanVerb::Force => ServiceControl::Force(name),
+        }
+    }
+}
+
+/// The verb and base name a `Family` request fans out over, or `None` for a command that
+/// must **never** fan out however it was addressed.
+///
+/// Everything not in the five is engine-internal plumbing aimed at exactly one entry:
+/// reconcile's `Insert`/`Remove`/`Restage` and its recipe-bearing `Start` each carry one
+/// service's own recipe, and a `Crashed` notice names the one thread that raised it. A
+/// `Family` request carrying one of those is a programming error — it is dispatched as a
+/// [`One`](ControlScope::One) and left at that, since fanning a recipe across a family
+/// would arm every copy onto one copy's spec.
+fn fanned(command: &ServiceControl) -> Option<(FanVerb, &str)> {
+    match command {
+        ServiceControl::Start { name, recipe: None } => Some((FanVerb::Start, name)),
+        ServiceControl::Stop(name) => Some((FanVerb::Stop, name)),
+        ServiceControl::Restart { name } => Some((FanVerb::Restart, name)),
+        ServiceControl::Fire { name } => Some((FanVerb::Fire, name)),
+        ServiceControl::Force(name) => Some((FanVerb::Force, name)),
+        _ => None,
+    }
+}
+
+/// Fold the members' outcomes into the one the caller hears: the strongest thing that
+/// happened anywhere in the family, ranked `Completed > Superseded > Interrupted >
+/// Undelivered > NoOp`. An empty iterator is `NoOp` — nothing happened.
+///
+/// So a `wait true` `afkd_stop bosse` over four armed copies narrates `completed`, and one
+/// over a family with nothing running narrates `no-op`, exactly as the same verb does for
+/// a single service.
+fn fold_outcomes(outcomes: impl Iterator<Item = LifecycleOutcome>) -> LifecycleOutcome {
+    fn rank(outcome: LifecycleOutcome) -> u8 {
+        match outcome {
+            LifecycleOutcome::Completed => 5,
+            LifecycleOutcome::Superseded => 4,
+            LifecycleOutcome::Interrupted => 3,
+            LifecycleOutcome::Undelivered => 2,
+            LifecycleOutcome::NoOp => 1,
+            // Unreachable: only a **bounded** wait mints a `TimedOut` (`AckWaiter::wait`),
+            // and every member waits unbounded. Ranked below `NoOp` rather than
+            // `unreachable!`d, which keeps the fold total and lets nothing else lose to it.
+            LifecycleOutcome::TimedOut => 0,
+        }
+    }
+    outcomes
+        .max_by_key(|&outcome| rank(outcome))
+        .unwrap_or(LifecycleOutcome::NoOp)
+}
+
+/// Dispatch `verb` once per family member, and — when the caller is waiting — fold the
+/// members' acks into its one (ADR-0047 decision #8).
+///
+/// Each member goes through [`dispatch_control`] as an ordinary `One` request with its
+/// **own** `AckSender`, so the existing parking machinery (the `acks` vec on
+/// `Stopping`/`Restarting`) is reused unchanged and every arm's decision is byte for byte
+/// the single-service one.
+// The same pass-throughs `dispatch_control` takes, for the same reason.
+#[allow(clippy::too_many_arguments)]
+fn dispatch_family(
+    verb: FanVerb,
+    ack: Option<AckSender>,
+    members: Vec<String>,
+    services: &mut HashMap<String, Service>,
+    tx: &mpsc::Sender<Event>,
+    reporter: &Arc<dyn Reporter>,
+    sender: &ControlSender,
+    groups: &dyn ProcessGroups,
+    active_runs: &Arc<ActiveRuns>,
+    due: Option<&dyn DueJournal>,
+) {
+    // The fan-in waits on the **base's** retained clock — the injected `Clock` seam every
+    // other supervisor wait rides — taken before the member dispatches so this signature
+    // does not have to grow one. A missing entry is impossible (the members are the
+    // table's own keys); answering `NoOp` below keeps the fn total rather than panicking.
+    let clock = services.get(&members[0]).map(|s| Arc::clone(&s.spec.clock));
+    let mut dispatch = |command, ack| {
+        dispatch_control(
+            ControlRequest {
+                command,
+                ack,
+                scope: ControlScope::One,
+            },
+            services,
+            tx,
+            reporter,
+            sender,
+            groups,
+            active_runs,
+            due,
+        );
+    };
+    // Fire and forget: nothing to fan back in, so this is the whole of it.
+    let Some(ack) = ack else {
+        for name in members {
+            dispatch(verb.command(name), None);
+        }
+        return;
+    };
+    let Some(clock) = clock else {
+        resolve_ack(Some(ack), LifecycleOutcome::NoOp);
+        return;
+    };
+    // `AckWaiter::pair` parents each wake on a token, and the dispatch holds no global
+    // stop, so mint one purely to parent them. It is never flipped: termination comes from
+    // resolution alone, and that is total — every member's `AckSender` is either resolved
+    // on a dispatch edge or dropped with the state that parked it, and its `Drop` fills
+    // `Undelivered`.
+    let token = StopToken::new();
+    let base = members[0].clone();
+    let mut waiters = Vec::with_capacity(members.len());
+    for name in members {
+        let (member_ack, waiter) = AckWaiter::pair(&token);
+        waiters.push(waiter);
+        dispatch(verb.command(name), Some(member_ack));
+    }
+    // Fold on a short-lived thread ([`spawn_join_notifier`]'s idiom): a member's ack parks
+    // on its `Stopping`/`Restarting` state until the join lands, and the select loop must
+    // never block on that. Each member is waited **unbounded** — the step's own `timeout`
+    // is enforced by the caller's waiter in `interp`, so a fan-in outliving the step just
+    // resolves into an abandoned cell, which `fill` handles.
+    let _ = thread::Builder::new()
+        .name(format!("supervisor-family-{base}"))
+        .spawn(move || {
+            let outcome = fold_outcomes(waiters.into_iter().map(|w| w.wait(&*clock, &token, None)));
+            resolve_ack(Some(ack), outcome);
+        });
+}
+
 /// Dispatch one [`ControlRequest`] against the service table (ADR-0026), the
 /// **control-dispatch** concern kept separate from lifecycle and shutdown.
 ///
@@ -1354,6 +1506,11 @@ fn spawn_join_notifier(
 /// is installed only *after* `prev` has been matched and drained of its own acks.
 /// Installing it into the placeholder would silently drop it on the restore arm — releasing
 /// the waiter as `Undelivered` instead of `NoOp`, a quiet bug.
+///
+/// **A [`Family`](ControlScope::Family) request fans out first** (ADR-0047 decision #8):
+/// the family is read off the live table's own keys and the command is re-dispatched, once
+/// per member, as an ordinary [`One`](ControlScope::One) — so not one arm below knows the
+/// word `instances`, and a service with no copies takes today's path byte for byte.
 // One pass-through per collaborator an arm needs; bundling them into a context struct
 // would churn every call site and the test helper for no behavioural gain.
 #[allow(clippy::too_many_arguments)]
@@ -1367,7 +1524,37 @@ fn dispatch_control(
     active_runs: &Arc<ActiveRuns>,
     due: Option<&dyn DueJournal>,
 ) {
-    let ControlRequest { command, ack } = request;
+    let ControlRequest {
+        command,
+        ack,
+        scope,
+    } = request;
+    if scope == ControlScope::Family {
+        if let Some((verb, base)) = fanned(&command) {
+            let members = instance_family(base, services.keys().map(String::as_str));
+            // One member is an ordinary service, and **no** member means the base itself
+            // is not in the table — a family is defined by its base, so the command falls
+            // through to the single dispatch and hits its unknown-name `NoOp` even if
+            // suffixed copies are live. Not reachable in practice (a removal arrives
+            // through reconcile, which removes a family together), and the right reading
+            // if it ever were: nothing here names a service the operator did not.
+            if members.len() > 1 {
+                dispatch_family(
+                    verb,
+                    ack,
+                    members,
+                    services,
+                    tx,
+                    reporter,
+                    sender,
+                    groups,
+                    active_runs,
+                    due,
+                );
+                return;
+            }
+        }
+    }
     match command {
         ServiceControl::Stop(name) => {
             // A stop is a park, whoever sent it — the operator's `[x]`, an `afkd_stop` step,
@@ -3970,6 +4157,7 @@ mod tests {
                 recipe: None,
             },
             ack: Some(ack),
+            scope: ControlScope::One,
         });
         assert_eq!(
             waiter.wait(&FakeClock::new([]), &waiter_stop, None),
@@ -6337,7 +6525,11 @@ mod tests {
         due: &RecordingDueJournal,
     ) {
         dispatch_control(
-            ControlRequest { command, ack: None },
+            ControlRequest {
+                command,
+                ack: None,
+                scope: ControlScope::One,
+            },
             services,
             tx,
             reporter,
@@ -7100,6 +7292,7 @@ mod tests {
             ControlRequest {
                 command,
                 ack: Some(ack),
+                scope: ControlScope::One,
             },
             services,
             tx,
@@ -7270,7 +7463,11 @@ mod tests {
         sender: &ControlSender,
     ) {
         dispatch_control(
-            ControlRequest { command, ack: None },
+            ControlRequest {
+                command,
+                ack: None,
+                scope: ControlScope::One,
+            },
             services,
             tx,
             reporter,
@@ -8205,6 +8402,7 @@ mod tests {
         sender.send_request(ControlRequest {
             command: ServiceControl::Stop("svc".into()),
             ack: Some(ack),
+            scope: ControlScope::One,
         });
         assert!(
             await_stop_flip(&stop),
@@ -8760,10 +8958,22 @@ mod tests {
     /// Enqueue an awaited `command` and hand back its waiter **without** blocking — for
     /// the tests that must land a second control while the first is still in flight.
     fn pending(sender: &ControlSender, command: ServiceControl, stop: &StopToken) -> AckWaiter {
+        pending_scoped(sender, command, stop, ControlScope::One)
+    }
+
+    /// [`pending`] with the scope spelled out — the family tests' entry, and the only place
+    /// a test mints a [`ControlScope::Family`] request onto the real select loop.
+    fn pending_scoped(
+        sender: &ControlSender,
+        command: ServiceControl,
+        stop: &StopToken,
+        scope: ControlScope,
+    ) -> AckWaiter {
         let (ack, waiter) = AckWaiter::pair(stop);
         sender.send_request(ControlRequest {
             command,
             ack: Some(ack),
+            scope,
         });
         waiter
     }
@@ -9664,6 +9874,298 @@ mod tests {
             "a cooperative stop writes no timeout fault line, got {:?}",
             sink.texts(),
         );
+    }
+
+    // ---- ADR-0047 #8: a base name addresses the whole instance family ------------
+
+    /// The `bosse` family plus the neighbour that must never be caught by it: `bossey+1`
+    /// shares a prefix but is `bossey`'s copy, and `bosse_2` is an ordinary authored name.
+    const FAMILY: &[&str] = &["bosse", "bosse+1", "bosse+2"];
+    const OUTSIDERS: &[&str] = &["bossey+1", "bosse_2"];
+
+    /// One member of the family fixture: a recording service that parks at its gate, and
+    /// the tag log its `init`/`fire`/`cleanup` bodies land in.
+    fn family_member(name: &str) -> (SupervisedService, Arc<Mutex<Vec<String>>>) {
+        let runner = RecordingRunner::new();
+        let log = runner.log();
+        let svc = recording_service(
+            name,
+            runner,
+            vec![Tick::UntilStop],
+            RecordingRunner::body("init"),
+            RecordingRunner::body("cleanup"),
+            SandboxStack::default(),
+        );
+        (svc, log)
+    }
+
+    /// How many times `tag` was recorded in one member's log.
+    fn tag_count(log: &Arc<Mutex<Vec<String>>>, tag: &str) -> usize {
+        log.lock().unwrap().iter().filter(|t| *t == tag).count()
+    }
+
+    /// Send `command` addressed at a **family** and block on the folded answer — what a
+    /// `wait true` `afkd_stop <base>` does inside a step.
+    fn family_awaited(
+        sender: &ControlSender,
+        command: ServiceControl,
+        stop: &StopToken,
+    ) -> LifecycleOutcome {
+        settle(
+            pending_scoped(sender, command, stop, ControlScope::Family),
+            stop,
+        )
+    }
+
+    #[test]
+    fn a_family_verb_reaches_the_base_and_every_live_copy() {
+        // Decision #8 over the **real** select loop: naming the base acts on the base and
+        // on every live copy of it, and the members' acks fold into the one answer the
+        // waiting step hears. The fourth copy is minted the way an `instances auto` pool
+        // mints one — `Insert` then `Start`, at run time, with no load-time expansion — so
+        // the rule is shown to be lexical: neither the dispatch nor this fixture knows the
+        // word `instances`.
+        let stop = StopToken::new();
+        let mut services = Vec::new();
+        let mut logs = Vec::new();
+        for name in FAMILY {
+            let (svc, log) = family_member(name);
+            services.push(svc);
+            logs.push(log);
+        }
+        let outsiders: Vec<_> = OUTSIDERS
+            .iter()
+            .map(|name| {
+                let (svc, log) = family_member(name);
+                services.push(svc);
+                log
+            })
+            .collect();
+        let (sender, events, signals, run) = spawn_run(services);
+        for name in FAMILY.iter().chain(OUTSIDERS) {
+            wait_for(&events, &format!("armed:{name}"));
+        }
+
+        let (copy, copy_log) = family_member("bosse+3");
+        sender.send(ServiceControl::Insert(Box::new(copy)));
+        assert_eq!(
+            awaited(
+                &sender,
+                ServiceControl::Start {
+                    name: "bosse+3".into(),
+                    recipe: None,
+                },
+                &stop,
+            ),
+            LifecycleOutcome::Completed,
+        );
+        wait_for(&events, "armed:bosse+3");
+        logs.push(copy_log);
+        let members: Vec<&str> = FAMILY.iter().copied().chain(["bosse+3"]).collect();
+
+        // `afkd_trigger bosse`: one forced run **per live copy**, the honest reading of
+        // "force a run of this service" when the service is four copies.
+        assert_eq!(
+            family_awaited(
+                &sender,
+                ServiceControl::Fire {
+                    name: "bosse".into()
+                },
+                &stop,
+            ),
+            LifecycleOutcome::Completed,
+        );
+        for log in &logs {
+            wait_for_count(log, "fire", 1);
+        }
+        for (name, log) in OUTSIDERS.iter().zip(&outsiders) {
+            assert_eq!(tag_count(log, "fire"), 0, "{name} is not in bosse's family");
+        }
+
+        // `afkd_stop bosse`: every copy parks, and the fold answers only once the last of
+        // them has — each member's `cleanup` has already run when the waiter returns.
+        assert_eq!(
+            family_awaited(&sender, ServiceControl::Stop("bosse".into()), &stop),
+            LifecycleOutcome::Completed,
+        );
+        let seen = events.lock().unwrap().clone();
+        for name in &members {
+            assert!(
+                seen.contains(&format!("paused:{name}:true")),
+                "{name} never parked: {seen:?}",
+            );
+        }
+        for (name, log) in members.iter().zip(&logs) {
+            assert_eq!(
+                tag_count(log, "cleanup"),
+                1,
+                "{name} settled before the fold"
+            );
+        }
+        for name in OUTSIDERS {
+            assert!(
+                !seen.contains(&format!("paused:{name}:true")),
+                "{name} was parked by a verb that never named it: {seen:?}",
+            );
+        }
+
+        // A family in which nothing is running answers `no-op`, exactly as one stopped
+        // service does — the fold takes the strongest thing that happened anywhere.
+        assert_eq!(
+            family_awaited(&sender, ServiceControl::Stop("bosse".into()), &stop),
+            LifecycleOutcome::NoOp,
+        );
+
+        // `afkd_start bosse` re-arms all four; `afkd_restart bosse` then drains and re-arms
+        // all four again.
+        assert_eq!(
+            family_awaited(
+                &sender,
+                ServiceControl::Start {
+                    name: "bosse".into(),
+                    recipe: None,
+                },
+                &stop,
+            ),
+            LifecycleOutcome::Completed,
+        );
+        for name in &members {
+            wait_for_count(&events, &format!("armed:{name}"), 2);
+        }
+        assert_eq!(
+            family_awaited(
+                &sender,
+                ServiceControl::Restart {
+                    name: "bosse".into()
+                },
+                &stop,
+            ),
+            LifecycleOutcome::Completed,
+        );
+        for name in &members {
+            wait_for_count(&events, &format!("armed:{name}"), 3);
+        }
+        for (name, log) in OUTSIDERS.iter().zip(&outsiders) {
+            assert_eq!(
+                tag_count(log, "init"),
+                1,
+                "{name} was armed once, at boot, and never touched again",
+            );
+        }
+
+        signals.release();
+        assert_eq!(run.join().unwrap(), Shutdown::Graceful);
+    }
+
+    #[test]
+    fn a_family_of_one_and_an_unknown_base_both_take_the_single_dispatch() {
+        // The fall-through the fan-out rests on: an ordinary service is a family of one and
+        // its verb behaves byte for byte as it does today, and a name no service carries
+        // still resolves `NoOp` at once rather than hanging the step.
+        let stop = StopToken::new();
+        let (sender, events, signals, run) = spawn_run(vec![service("svc", vec![Tick::UntilStop])]);
+        wait_for(&events, "armed:svc");
+
+        assert_eq!(
+            family_awaited(&sender, ServiceControl::Stop("ghost".into()), &stop),
+            LifecycleOutcome::NoOp,
+        );
+        assert_eq!(
+            family_awaited(&sender, ServiceControl::Stop("svc".into()), &stop),
+            LifecycleOutcome::Completed,
+        );
+        wait_for(&events, "paused:svc:true");
+
+        signals.release();
+        assert_eq!(run.join().unwrap(), Shutdown::Graceful);
+    }
+
+    #[test]
+    fn the_family_fan_in_terminates_when_the_members_states_drop() {
+        // The termination argument as a **bounded** assertion. The fan-in holds a token
+        // nothing ever flips, so it can only end by resolution — and resolution is total
+        // because every member's `AckSender` is either resolved on a dispatch edge or
+        // dropped with the state that parked it, whose `Drop` fills `Undelivered`. Dropping
+        // the table exercises that second path for all three members at once.
+        let reporter: Arc<dyn Reporter> = Arc::new(RecordingReporter::new());
+        let (sender, _inbox) = control_channel();
+        let (tx, _rx) = mpsc::channel();
+        let mut services = armed_table(FAMILY, &reporter, &sender);
+        let dispatch_family_awaiting = |command, services: &mut HashMap<String, Service>| {
+            let conn = StopToken::new();
+            let (ack, waiter) = AckWaiter::pair(&conn);
+            dispatch_control(
+                ControlRequest {
+                    command,
+                    ack: Some(ack),
+                    scope: ControlScope::Family,
+                },
+                services,
+                &tx,
+                &reporter,
+                &sender,
+                &MockProcessGroups::new(),
+                &ActiveRuns::new(),
+                None,
+            );
+            (waiter, conn)
+        };
+
+        // First, the resolving path: a `Fire` resolves on the dispatch edge itself, so the
+        // caller hears the **folded** answer rather than the `Undelivered` a merely-dropped
+        // ack would give.
+        let (waiter, conn) = dispatch_family_awaiting(
+            ServiceControl::Fire {
+                name: "bosse".into(),
+            },
+            &mut services,
+        );
+        assert_eq!(
+            waiter.wait(&BoundedClock, &conn, Some(ACK_DEADLINE)),
+            LifecycleOutcome::Completed,
+        );
+
+        let (waiter, conn) =
+            dispatch_family_awaiting(ServiceControl::Stop("bosse".into()), &mut services);
+        // Every member really was dispatched: each `Running` stop flips its token and parks
+        // its minted `AckSender` on the `Stopping` state. Nothing resolves them here —
+        // there is no select loop to deliver `Event::Stopped`.
+        for name in FAMILY {
+            assert!(
+                matches!(services[*name].state, ServiceState::Stopping { .. }),
+                "{name} was not dispatched: it is not Stopping",
+            );
+        }
+
+        drop(services);
+        assert_eq!(
+            waiter.wait(&BoundedClock, &conn, Some(ACK_DEADLINE)),
+            LifecycleOutcome::Undelivered,
+            "the fan-in must wake on each member's fill, fold, resolve the caller and exit",
+        );
+    }
+
+    #[test]
+    fn the_family_fold_ranks_the_strongest_outcome_and_empties_to_no_op() {
+        use LifecycleOutcome::*;
+        // The precedence the caller's one answer is folded through, highest first —
+        // `Completed` (something really happened somewhere) down to `NoOp` (nothing did).
+        let fold = |outcomes: &[LifecycleOutcome]| fold_outcomes(outcomes.iter().copied());
+        assert_eq!(fold(&[]), NoOp, "no member, nothing happened");
+        for outcome in [Completed, Superseded, Interrupted, Undelivered, NoOp] {
+            assert_eq!(fold(&[outcome]), outcome, "a family of one folds to itself");
+        }
+        // The row the family case really produces: three copies were already stopped and
+        // the fourth really parked, so the step narrates `completed`, not `no-op`.
+        assert_eq!(fold(&[NoOp, NoOp, Completed, NoOp]), Completed);
+        assert_eq!(fold(&[NoOp, Superseded, Interrupted]), Superseded);
+        assert_eq!(fold(&[NoOp, Undelivered, Interrupted]), Interrupted);
+        assert_eq!(fold(&[NoOp, Undelivered]), Undelivered);
+        assert_eq!(fold(&[NoOp, NoOp]), NoOp);
+        // `TimedOut` is unreachable here (only a bounded wait mints one, and every member
+        // waits unbounded) and ranks below everything, so it can never mask a real answer.
+        assert_eq!(fold(&[TimedOut, NoOp]), NoOp);
+        assert_eq!(fold(&[TimedOut, Completed]), Completed);
     }
 
     // ---- the `queue NAME` lane, driven through the real `build_retained` wiring ----

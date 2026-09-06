@@ -76,9 +76,10 @@ pub use glob::glob_matches;
 pub use keymap::{KeyChord, KeyToken, Keymap, NamedKey, Scope};
 pub use loader::{normalize, resolve_include, FsLoader, MemoryLoader, SourceLoader};
 pub use model::{
-    instance_name, variant_name, Agent, AgentOverride, BindSetting, Config, EnvBinding, Guard,
-    LifecycleAction, LifecycleTarget, PoolSpec, Prompt, Queue, QueuePriority, QueueRef,
-    RunsDirSetting, Sandbox, Service, Step, TopSetting, Trigger, Workflow, ENV_INSTANCE,
+    instance_base, instance_family, instance_name, variant_name, Agent, AgentOverride, BindSetting,
+    Config, EnvBinding, Guard, LifecycleAction, LifecycleTarget, PoolSpec, Prompt, Queue,
+    QueuePriority, QueueRef, RunsDirSetting, Sandbox, Service, Step, TopSetting, Trigger, Workflow,
+    ENV_INSTANCE,
 };
 pub use namespace::name_segment;
 pub use report::{Finding, LoadOutcome};

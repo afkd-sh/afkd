@@ -20,7 +20,8 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;
 
 use afkd_config::{
-    Agent, EnvBinding, Guard, LifecycleAction, LifecycleTarget, Prompt, Step, Workflow,
+    instance_base, Agent, EnvBinding, Guard, LifecycleAction, LifecycleTarget, Prompt, Step,
+    Workflow,
 };
 
 use crate::clock::Clock;
@@ -1378,6 +1379,12 @@ impl<'a> Interpreter<'a> {
                 // `StopToken` and off-loads the join to a joiner thread, and that token
                 // is read at the trigger's drive-loop boundary, so the in-flight fire
                 // always finishes through `cleanup`. Nothing re-enters this body.
+                // A `Named` operand addresses the whole **instance family** it is the base
+                // of (ADR-0047 decision #8): `afkd_stop bosse` reaches `bosse` and every
+                // live `bosse+<n>`, which is the honest reading of "stop this service"
+                // when the service is four copies. `self` never fans out — it is one copy
+                // naming itself.
+                let family = matches!(target, LifecycleTarget::Named(_));
                 let Some(name) = (match target {
                     LifecycleTarget::Named(name) => Some(name.clone()),
                     // No service to be: a detached control handle anyway (a bare
@@ -1407,19 +1414,35 @@ impl<'a> Interpreter<'a> {
                 // this only ever silences a default that could not be honoured: the
                 // terminal edge such a wait would observe is the join of the very thread
                 // that is waiting, so it could only ever report `Interrupted`.
-                let targets_self = ctx.service.as_deref() == Some(name.as_str());
+                //
+                // The test is the **family**, not the name (ADR-0047 decision #8): running
+                // as `bosse+2`, an `afkd_stop bosse` fans out over a family that contains
+                // `bosse+2`, so a default `wait true` would park this thread on its own
+                // join. The vacuity is the same one, reached through the base name.
+                let targets_self = ctx.service.as_deref().is_some_and(|me| {
+                    me == name || (family && instance_base(me) == Some(name.as_str()))
+                });
                 if !wait.unwrap_or(!targets_self) {
                     // One `OK` line, not a `RUN`/`OK` pair: the step has no duration to
                     // bracket — it hands the command off and returns.
                     self.narrate(ctx, "OK", &format!("{keyword} {name} (queued)"));
-                    ctx.control.send(command);
+                    if family {
+                        ctx.control.send_family(command);
+                    } else {
+                        ctx.control.send(command);
+                    }
                     return Flow::proceed();
                 }
                 // A waiting step narrates once, when it resolves — there is nothing to
                 // report until then. A detached handle has no supervisor to answer, so the
                 // command is `Undelivered` and the step proceeds (`ControlHandle`'s
                 // "inert, never fatal" contract).
-                let outcome = match ctx.control.send_awaiting(command, &ctx.stop) {
+                let sent = if family {
+                    ctx.control.send_family_awaiting(command, &ctx.stop)
+                } else {
+                    ctx.control.send_awaiting(command, &ctx.stop)
+                };
+                let outcome = match sent {
                     Some(waiter) => waiter.wait(self.clock, &ctx.stop, *timeout),
                     None => LifecycleOutcome::Undelivered,
                 };
@@ -1874,6 +1897,7 @@ mod tests {
     use super::*;
     use crate::command::CommandStatus;
     use crate::context::{RunToken, ENV_SCRATCH_DIR};
+    use crate::control::ControlScope;
     use crate::sync::StopToken;
     use crate::testutil::{
         agent, FakeClock, MockCommands, MockFs, MockProcessGroups, MockWorktrees, Tick,
@@ -3288,10 +3312,17 @@ mod tests {
     }
 
     /// What one lifecycle step did: the signal it returned, the commands the supervisor
-    /// would have received, and the narration it emitted.
+    /// would have received, how each was addressed, and the narration it emitted.
     struct Dispatched {
         signal: Signal,
         sent: Vec<ServiceControl>,
+        /// One per `sent` entry — [`ControlScope::Family`] for a `Named` operand (the base
+        /// addresses every live copy, ADR-0047 decision #8) and `One` for `self`.
+        scopes: Vec<ControlScope>,
+        /// One per `sent` entry: whether the request carried an ack, i.e. whether the step
+        /// waited. The tell for the `wait` default, read off the request rather than off
+        /// the wall clock.
+        awaited: Vec<bool>,
         lines: Vec<String>,
     }
 
@@ -3311,13 +3342,17 @@ mod tests {
         let (tx, rx) = crate::control::control_channel();
         let drainer = std::thread::spawn(move || {
             let mut sent = Vec::new();
+            let mut scopes = Vec::new();
+            let mut awaited = Vec::new();
             for req in rx {
                 sent.push(req.command);
+                scopes.push(req.scope);
+                awaited.push(req.ack.is_some());
                 if let Some(ack) = req.ack {
                     ack.resolve(outcome);
                 }
             }
-            sent
+            (sent, scopes, awaited)
         });
 
         let captured = crate::testutil::RecordingSink::shared();
@@ -3334,13 +3369,29 @@ mod tests {
         }
         let signal = p.interp().run(&[step], &c);
         drop(c);
-        let sent = drainer.join().unwrap();
+        let (sent, scopes, awaited) = drainer.join().unwrap();
         let lines = captured.trimmed();
         Dispatched {
             signal,
             sent,
+            scopes,
+            awaited,
             lines,
         }
+    }
+
+    /// The service each dispatched command names, whatever verb it is — so a table over the
+    /// four verbs asserts the operand once instead of per variant.
+    fn named(sent: &[ServiceControl]) -> Vec<&str> {
+        sent.iter()
+            .map(|command| match command {
+                ServiceControl::Start { name, .. }
+                | ServiceControl::Restart { name }
+                | ServiceControl::Fire { name } => name.as_str(),
+                ServiceControl::Stop(name) | ServiceControl::Force(name) => name.as_str(),
+                other => panic!("not a name-addressed lifecycle command: {other:?}"),
+            })
+            .collect()
     }
 
     /// [`dispatched_resolving`] projected onto the signal and the commands, with every
@@ -3553,6 +3604,87 @@ mod tests {
         );
     }
 
+    /// ADR-0047 decision #8: a `Named` operand addresses the whole instance family, so all
+    /// four verbs send [`ControlScope::Family`] — and `self` never does, because it is one
+    /// copy naming itself.
+    #[test]
+    fn a_named_operand_addresses_the_family_and_self_never_does() {
+        for action in [
+            LifecycleAction::Start,
+            LifecycleAction::Stop,
+            LifecycleAction::Restart,
+            LifecycleAction::Trigger,
+        ] {
+            let d = dispatched_resolving(
+                lifecycle(action, LifecycleTarget::Named("bosse".into())),
+                Some("deploy"),
+                LifecycleOutcome::Completed,
+            );
+            assert_eq!(
+                d.scopes,
+                [ControlScope::Family],
+                "{} names a base: the family is the operand",
+                action.keyword()
+            );
+
+            let d = dispatched_resolving(
+                lifecycle(action, LifecycleTarget::SelfService),
+                Some("bosse+2"),
+                LifecycleOutcome::Completed,
+            );
+            assert_eq!(
+                d.scopes,
+                [ControlScope::One],
+                "{} self: one copy, whatever its siblings are doing",
+                action.keyword()
+            );
+            assert_eq!(
+                named(&d.sent),
+                ["bosse+2"],
+                "{} self names the running copy",
+                action.keyword()
+            );
+        }
+    }
+
+    /// The anti-deadlock half of decision #8: running **as a copy**, `afkd_stop <base>` fans
+    /// out over a family that contains this very copy — so a defaulted `wait true` would
+    /// park the step's own thread on its own join. The default drops to false for every
+    /// member, not only for the base, and the step still addresses the whole family.
+    #[test]
+    fn a_copy_naming_its_own_base_does_not_wait_on_its_own_join() {
+        let stop_bosse = || {
+            lifecycle(
+                LifecycleAction::Stop,
+                LifecycleTarget::Named("bosse".into()),
+            )
+        };
+        for me in ["bosse", "bosse+2", "bosse+10"] {
+            let d = dispatched_resolving(stop_bosse(), Some(me), LifecycleOutcome::Completed);
+            assert_eq!(d.scopes, [ControlScope::Family], "as {me}");
+            assert_eq!(
+                d.awaited,
+                [false],
+                "as {me}: a wait here could only ever observe this copy's own join"
+            );
+            assert!(
+                d.lines.len() == 1 && d.lines[0].contains("afkd_stop bosse (queued)"),
+                "as {me}: the narration names the operand, which is now the family — got {:?}",
+                d.lines
+            );
+        }
+        // The widening is *lexical*, not "any suffixed name": a copy of another family, and
+        // a name that merely starts with the operand, both still wait.
+        for me in ["bossey+1", "bosse_2", "deploy"] {
+            let d = dispatched_resolving(stop_bosse(), Some(me), LifecycleOutcome::Completed);
+            assert_eq!(
+                d.awaited,
+                [true],
+                "as {me}: another service's family, so the default is to wait"
+            );
+        }
+    }
+
     /// `timeout` expiry is the one outcome that fails the step: `Signal::Fault` on
     /// ADR-0033's fallible-step contract, and an `ERR` line naming the bound.
     ///
@@ -3562,7 +3694,7 @@ mod tests {
     #[test]
     fn a_wait_that_times_out_faults_the_step() {
         let p = Parts::with_ticks([Tick::Elapsed]);
-        let (tx, _rx) = crate::control::control_channel();
+        let (tx, rx) = crate::control::control_channel();
         let captured = crate::testutil::RecordingSink::shared();
         let narration = crate::log::CapturedOutput {
             sink: std::sync::Arc::clone(&captured) as std::sync::Arc<dyn crate::log::LogSink>,
@@ -3592,6 +3724,13 @@ mod tests {
             lines[0].contains("afkd_stop db (timed out after 30.00s)"),
             "got {lines:?}"
         );
+        // This is the **family** bounded-wait row too: the operand is a base, so the
+        // request that never settled addressed a whole family (ADR-0047 #8), and the
+        // step's own `timeout` is what bounds it — not anything the fan-in does.
+        let request = rx
+            .try_recv()
+            .expect("the request is still buffered, unresolved");
+        assert_eq!(request.scope, ControlScope::Family);
     }
 
     /// A shutdown during the wait is **not** a run failure — the rule `Step::Sleep`

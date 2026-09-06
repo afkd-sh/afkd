@@ -385,6 +385,23 @@ impl AckWaiter {
     }
 }
 
+/// Whether a request's name addresses **one** service or its whole instance family
+/// (ADR-0047 decision #8): `bosse` means `bosse` and every live `bosse+<digits>`, while
+/// `bosse+2` means that copy alone.
+///
+/// Carried on the **envelope**, never inferred from the [`ServiceControl`] variant. Fan-out
+/// is a property of how the command was *addressed*, and the same `Stop(name)` is sent by
+/// an operator naming a family and by the pool controller retiring one copy it chose —
+/// inferring would tear a whole pool down on one retire.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ControlScope {
+    /// The name addresses exactly the service it spells. Every sender's default.
+    One,
+    /// The name addresses its instance family, if it has one — minted only by
+    /// [`ControlHandle::send_family`] and its awaiting twin.
+    Family,
+}
+
 /// One command on the wire, with the optional single-shot handle the supervisor resolves
 /// it through (ADR-0052 §5a). `ack: None` is fire-and-forget — every front-end caller, and
 /// every `wait false` step.
@@ -394,6 +411,8 @@ pub struct ControlRequest {
     pub command: ServiceControl,
     /// Where to report the command's terminal state, or `None` to fire and forget.
     pub ack: Option<AckSender>,
+    /// Whether `command`'s name addresses one service or its whole instance family.
+    pub scope: ControlScope,
 }
 
 /// The sender half a front-end holds to drive per-service start/stop. A best-effort
@@ -411,6 +430,7 @@ impl ControlSender {
         self.send_request(ControlRequest {
             command: control,
             ack: None,
+            scope: ControlScope::One,
         });
     }
 
@@ -487,6 +507,38 @@ impl ControlHandle {
         sender.send_request(ControlRequest {
             command: control,
             ack: Some(ack),
+            scope: ControlScope::One,
+        });
+        Some(waiter)
+    }
+
+    /// [`send`](Self::send) with the name read as a **family** (ADR-0047 decision #8): the
+    /// command is dispatched once per live copy of the service it names, and unchanged for
+    /// a service with no copies. The only producer of [`ControlScope::Family`], beside its
+    /// awaiting twin — so no other call site can inherit fan-out by accident.
+    pub(crate) fn send_family(&self, control: ServiceControl) {
+        if let Some(sender) = &self.sender {
+            sender.send_request(ControlRequest {
+                command: control,
+                ack: None,
+                scope: ControlScope::Family,
+            });
+        }
+    }
+
+    /// [`send_awaiting`](Self::send_awaiting) over a family: the returned waiter resolves
+    /// once **every** copy has reached its terminal state, folded into one outcome.
+    pub(crate) fn send_family_awaiting(
+        &self,
+        control: ServiceControl,
+        stop: &StopToken,
+    ) -> Option<AckWaiter> {
+        let sender = self.sender.as_ref()?;
+        let (ack, waiter) = AckWaiter::pair(stop);
+        sender.send_request(ControlRequest {
+            command: control,
+            ack: Some(ack),
+            scope: ControlScope::Family,
         });
         Some(waiter)
     }

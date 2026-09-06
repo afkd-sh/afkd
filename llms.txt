@@ -67,12 +67,14 @@ The seven **control verbs** (ADR-0079 §2a) send the daemon exactly what the das
 `s`/`x`/`r`/`t`/`ctrl-r`/`+`/`-` keys send, one command per invocation, with no TUI — for a
 deploy step, a systemd `ExecStartPre`, or another service's `run_cmd`. The five service verbs
 each take one required service name, qualified as the daemon knows it, and any of the seven
-may carry the `@host[:port]` target. Each
-prints one line and exits 0 when the daemon did what was asked — or had already done it,
-so repeating a verb is safe — and 1 when it declined, when the name is not one the daemon
-has, or when a start's `init` faulted (its text is the line). A start reports the service
-armed only once that `init` has **succeeded**; work still in flight after 30s is reported
-as such, at exit 0.
+may carry the `@host[:port]` target. That name addresses the service **and every live copy of
+it** (ADR-0047 #8): naming the base reaches `bosse, bosse+1 …`, while `bosse+2` reaches that
+copy alone. Each prints one line per addressed copy, in family order, and exits 0 when the
+daemon did what was asked of every one of them — or had already done it, so repeating a verb
+is safe — and 1 when any line is a failure: it declined, the name is not one the daemon has,
+or a start's `init` faulted (its text is the line). A start reports the service armed only
+once that `init` has **succeeded**; work still in flight after 30s is reported as such, at
+exit 0.
 
 `afkd reload` is the sixth, and the asymmetric one: the wire's reload is global, so it takes
 **no** service and refuses a positional. It prints the one line the dashboard footer flashes
@@ -1501,10 +1503,10 @@ of steps.
 | `in_sandbox NAME { … }`        | confine the body under a named sandbox                |
 | `in_parallel { … }`            | run each direct child concurrently, joining fail-fast |
 | `in_env { <bindings> } { … }`  | scope environment bindings around a body              |
-| `afkd_start <name>`            | re-arm a stopped service                              |
-| `afkd_stop <self\|name>`       | drain, clean up, and park a service                   |
-| `afkd_restart <self\|name>`    | stop one service and re-arm it                        |
-| `afkd_trigger <self\|name>`    | force one run of a service, as `t` does               |
+| `afkd_start <name>`            | re-arm a stopped service, and every live copy of it   |
+| `afkd_stop <self\|name>`       | drain, clean up, and park a service and its copies    |
+| `afkd_restart <self\|name>`    | stop a service and every live copy of it, re-arm each |
+| `afkd_trigger <self\|name>`    | force one run per live copy, as `t` does per row      |
 | `afkd_quit`                    | drain **afkd itself** and exit 0; the process manager relaunches it |
 | `afkd_reload`                  | reload the config in place — re-read + reconcile, keep the process (and other runs) alive |
 | `afkd_queue NAME { parallelism <n> }` | set a declared lane's width for the rest of this daemon's life (in memory only) |
@@ -1596,11 +1598,15 @@ The four **per-service** verbs `afkd_start`, `afkd_stop`, `afkd_restart`, and
 `afkd_start self` is meaningless and rejected, as is an operand naming no service.
 A `self` action **defers** — it is queued and runs after the current body returns,
 so `afkd_stop self` finishes the run (through `cleanup`) and then parks the service.
+A named operand addresses the service **and every live copy of it** (ADR-0047 #8), so
+`afkd_restart bosse` restarts `bosse, bosse+1 …` and `afkd_trigger bosse` forces one run
+per live copy; `self` never fans out, and a suffixed name is still not writable in config.
 
 Each verb takes an optional same-line bag with two props, `wait` (boolean) and
-`timeout` (duration). `wait` defaults to `true` when the operand names *another*
-service, and to `false` for `self` (or for the step's own service named explicitly).
-A `wait true` step blocks until the supervisor confirms the action completed, so
+`timeout` (duration). `wait` defaults to `true` when the operand names a service the step
+is not itself part of, and to `false` for `self`, for the step's own service named
+explicitly, and for the base of the family this copy belongs to. A `wait true` step
+blocks until the supervisor confirms the action completed, so
 `afkd_stop db; afkd_start db_new` in one body observes the ordering; `wait false`
 queues the command and returns. `timeout` bounds a wait, and on expiry the step
 **fails**. A `timeout` with no wait to bound is a load error, as is `wait true` on the

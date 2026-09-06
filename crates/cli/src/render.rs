@@ -145,25 +145,25 @@ fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
     row(
         out,
         "start SERVICE",
-        "Re-arm one stopped service on a running daemon.",
+        "Re-arm a stopped service, and every live copy of it, on a running daemon.",
         ITEM_WIDTH,
     )?;
     row(
         out,
         "stop SERVICE",
-        "Park one service, draining whatever it has in flight.",
+        "Park a service and its live copies, draining whatever they have in flight.",
         ITEM_WIDTH,
     )?;
     row(
         out,
         "restart SERVICE",
-        "Drain one service and re-arm it, in one command.",
+        "Drain a service and its live copies and re-arm each, in one command.",
         ITEM_WIDTH,
     )?;
     row(
         out,
         "fire SERVICE",
-        "Force one run of an armed service now (the only way to fire a none trigger).",
+        "Force one run per live copy of an armed service (the only way to fire a none trigger).",
         ITEM_WIDTH,
     )?;
     row(
