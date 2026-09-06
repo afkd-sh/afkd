@@ -8580,6 +8580,195 @@ fn top_b_lenses_the_board_to_the_busy_services() {
     detach_and_drain(tui, daemon);
 }
 
+/// The lens's **two deliberate exclusions** on a real screen: a `▷ Queued` and a `◎ Checking`
+/// row both leave the lensed board, because neither is running anything of the service's own.
+///
+/// A board of forge pollers spends most of its wall time in exactly these two states, which is
+/// why an earlier lens that kept them separated nothing — the one question `b` exists to answer
+/// went unanswered on the only config that needed it. A unit test over a hand-badged fixture
+/// cannot prove the daemon really *produces* those badges on the wire, so this drives them:
+/// one `queue heavy` lane, a `holder` pinned inside a `sleep`, and a gitea `waiter` whose beat
+/// parks at the lane's door (`▷ Queued`), then holds it through a deliberately slow board read
+/// ([`CHECK_DELAY`]) once the lane frees (`◎ Checking`).
+///
+/// `alarm` — a service whose `init` faults at boot — is the anchor, and doubles as the lens's
+/// one exception: `✕ Crashed` runs nothing of its own either, but a lens that can hide an alarm
+/// is a trap, so it survives every leg below. Being terminal it is also free at teardown. Its
+/// permanence is what keeps each negative read honest: a blank screen or a dead client would
+/// satisfy "the poller is gone" trivially, and it cannot satisfy a board that must still paint
+/// the alarm. `holder` supplies the `● Idle` contrast in the second leg — it drops off the
+/// lensed board the moment its run settles.
+#[test]
+fn top_b_lenses_away_a_queued_and_a_checking_poller() {
+    // An empty board behind a slow `issues` route: the poll claims nothing, so the check is a
+    // watchable window rather than a sub-frame blink, and no fire ever starts behind it.
+    let forge = Loopback::builder()
+        .get("/api/v1/user", r#"{"login":"bot"}"#)
+        .get_slow("/api/v1/repos/acme/widgets/issues", "[]", CHECK_DELAY)
+        .start();
+
+    let dir = dir_with_config("placeholder");
+    std::fs::write(
+        main_conf(dir.path()),
+        format!(
+            r#"
+            queue heavy
+
+            service holder {{
+              queue heavy
+              trigger interval {{ every 1h }}
+              run {{ run_cmd "sleep 8" }}
+            }}
+
+            service waiter {{
+              work_dir "{root}"
+              queue heavy
+              trigger gitea {{
+                base_url "{base}"
+                repo "acme/widgets"
+                token "PAT"
+                source_label "afkd/ready"
+                poll_interval 30s
+              }}
+              run {{ run_cmd "true" }}
+            }}
+
+            service alarm {{
+              trigger interval {{ every 1h }}
+              init {{ run_cmd "test -f never-written" }}
+              run {{ run_cmd "true" }}
+            }}
+            "#,
+            root = dir.path().display(),
+            base = forge.base_url(),
+        ),
+    )
+    .expect("write the lensed-poller config");
+
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    let tui = attach_and_wait_for_board(dir.path());
+    // The **service rows** only, keyed off the status diamond every one carries and no header,
+    // footer or overlay line does — so a negative read can never be satisfied by the footer's
+    // own `b busy ●` cell or by a header tally. The board walks three cells of the icon's
+    // health×executing grid over the run (🔷 executing, 🔹 parked, 🔸 the crashed alarm), so
+    // the filter takes all four rather than depending on which one a row is in at the time.
+    // The `Every 1h` cell the sibling lens test keys off would miss the gitea poller, which is
+    // the row this case is about.
+    let rows = |s: &str| -> Vec<String> {
+        s.lines()
+            .filter(|l| ["🔹", "🔸", "🔷", "🔶"].iter().any(|d| l.contains(d)))
+            .map(str::to_string)
+            .collect()
+    };
+    assert!(
+        tui.wait_until(BUDGET, |s| rows(s).len() == 3
+            && s.lines()
+                .any(|l| l.contains("alarm") && l.contains("✕ Crashed"))
+            && s.contains("b busy ○")),
+        "the client never booted on the whole three-row board with a crashed alarm and an \
+         unlit lens cell; last screen:\n{}",
+        tui.screen()
+    );
+
+    // Force-fire `holder` (the boot cursor is on the first config row): it takes the lane for
+    // eight seconds.
+    tui.send(b"t");
+    assert!(
+        tui.wait_until(BUDGET, |s| s
+            .lines()
+            .any(|l| l.contains("holder") && l.contains("▶ Busy"))),
+        "the holder row never went ▶ Busy; last screen:\n{}",
+        tui.screen()
+    );
+
+    // …and `waiter` behind it. Its beat parks at the lane's door before it has asked the forge
+    // anything at all, and dwells there measurably rather than for a frame.
+    tui.send(b"jt");
+    assert!(
+        tui.wait_until(BUDGET, |s| s
+            .lines()
+            .any(|l| l.contains("waiter") && l.contains("▷ Queued 2s"))),
+        "the waiter row never dwelled a measurable `▷ Queued`; last screen:\n{}",
+        tui.screen()
+    );
+
+    // Leg one — `▷ Queued` is not working: the lens keeps the real fire and the alarm, and
+    // drops the row that is only promised a turn.
+    tui.send(b"b");
+    assert!(
+        tui.wait_until(BUDGET, |s| {
+            let rows = rows(s);
+            rows.len() == 2
+                && rows.iter().any(|l| l.contains("holder"))
+                && rows.iter().any(|l| l.contains("alarm"))
+                && s.contains("b busy ●")
+        }),
+        "`b` never lensed the board down to the running service and the alarm; last screen:\n{}",
+        tui.screen()
+    );
+    assert!(
+        !rows(&tui.screen()).iter().any(|l| l.contains("waiter")),
+        "the queued poller is off the lensed board — it is parked at a lane's door, burning no \
+         fire clock; last screen:\n{}",
+        tui.screen()
+    );
+
+    // Clear the lens and let the lane free: `holder`'s run settles `● Idle` and `waiter` takes
+    // the lane, spending `CHECK_DELAY` inside the vendor call as `◎ Checking`.
+    tui.send(b"b");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("b busy ○")
+            && s.lines()
+                .any(|l| l.contains("waiter") && l.contains("◎ Checking"))
+            && s.lines()
+                .any(|l| l.contains("holder") && l.contains("● Idle"))),
+        "the waiter never reached `◎ Checking` behind a settled holder; last screen:\n{}",
+        tui.screen()
+    );
+
+    // Leg two — `◎ Checking` is not working either: the poller is asking its *vendor* for work,
+    // which is not the service's own. Only the alarm is left, and the settled `holder` supplies
+    // the `● Idle` half of the rule off the same frame.
+    tui.send(b"b");
+    assert!(
+        tui.wait_until(BUDGET, |s| {
+            let rows = rows(s);
+            rows.len() == 1 && rows[0].contains("alarm") && s.contains("b busy ●")
+        }),
+        "`b` never lensed the checking board down to the alarm alone; last screen:\n{}",
+        tui.screen()
+    );
+    for gone in ["waiter", "holder"] {
+        assert!(
+            !rows(&tui.screen()).iter().any(|l| l.contains(gone)),
+            "{gone} is off the lensed board while it runs nothing of its own; last screen:\n{}",
+            tui.screen()
+        );
+    }
+
+    // …and a third `b` gives the whole board back, cell unlit again — with `waiter` **still**
+    // reading `◎ Checking`. That re-read is what makes the leg above a hiding rather than a
+    // settling: the row was dropped mid-check, not because its check had already closed behind
+    // the lens. [`CHECK_DELAY`] is what leaves room for the whole exchange inside one window.
+    tui.send(b"b");
+    assert!(
+        tui.wait_until(BUDGET, |s| rows(s).len() == 3
+            && s.contains("b busy ○")
+            && s.lines()
+                .any(|l| l.contains("waiter") && l.contains("◎ Checking"))),
+        "a third `b` never restored the whole board with the poller still checking; last \
+         screen:\n{}",
+        tui.screen()
+    );
+
+    detach_and_drain(tui, daemon);
+}
+
 /// **Widening and narrowing a queue lane from `afkd top`**, on a real PTY against a real
 /// daemon — the whole card end to end, on the one surface a unit test cannot reach.
 ///

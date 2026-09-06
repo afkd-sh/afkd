@@ -174,18 +174,31 @@ impl Badge {
         )
     }
 
-    /// Whether the service is **quiet by design**: `Idle` (armed, waiting for the next
-    /// fire) and `Stopped` (terminal until a `Start`) are the two states nothing is
-    /// expected to happen in, so the overview's busy lens (`b`) hides exactly them and
-    /// keeps everything else — the mid-flight states plus `Crashed`.
+    /// Whether a command **of the service's own** is in flight: its `init` (`Starting`),
+    /// its fire (`Busy`) or its `cleanup`/drain (`Stopping`). The overview's busy lens
+    /// (`b`) is these three plus the one alarm below — *keep only what is running
+    /// something*.
+    ///
+    /// [`Queued`](Badge::Queued) and [`Checking`](Badge::Checking) are the two deliberate
+    /// exclusions, and are not to be "fixed" back in: a queued beat is parked at its
+    /// `queue NAME` lane's door and promises a turn, not a fire (it may take the lane, look
+    /// at its board, find nothing and go straight back to `Idle`), and a checking one is
+    /// asking its *vendor* for work, which is not the service's own. Both burn no fire
+    /// clock, and a board of pollers spends most of its wall time in them — a lens that
+    /// kept them would separate nothing.
+    ///
+    /// `Crashed` is not `is_working` either (nothing is running), but the lens keeps it
+    /// anyway, at the [`visible_cards`](DashboardModel::visible_cards) funnel where the
+    /// exception is visible: it is the board's alarm state, and a lens that can hide an
+    /// alarm is a trap.
     ///
     /// Deliberately **not** `!is_alive`, which answers a different question — "does this
-    /// count toward the header's `up N`". As a hide-predicate it would part from this one on
-    /// two variants, and both ways round: it would hide `Crashed`, the board's alarm state,
-    /// and a lens that can hide an alarm is a trap; and it would *keep* every `Idle`, which
-    /// is the very row the lens exists to get out of the way. Two predicates, one job each.
-    pub(crate) fn is_quiet(self) -> bool {
-        matches!(self, Badge::Idle | Badge::Stopped)
+    /// count toward the header's `up N`". As the lens's keep-predicate it would part from
+    /// `is_working || Crashed` on **four** variants, both ways round: it would keep every
+    /// `Idle`, `Queued` and `Checking` — the very rows the lens exists to get out of the
+    /// way — and hide the `Crashed` alarm. Two predicates, one job each.
+    pub(crate) fn is_working(self) -> bool {
+        matches!(self, Badge::Starting | Badge::Busy | Badge::Stopping)
     }
 
     /// The leading status glyph for the `state` cell: `◌` starting (dotted circle =
@@ -783,9 +796,10 @@ pub enum UiIntent {
     FilterConfirm,
     /// Clear the filter entirely back to `Off` (Esc — from either typing or active).
     FilterClear,
-    /// Flip the overview's **busy lens** (`b`): hide every service that is quiet by design
-    /// ([`Badge::is_quiet`]) or show the whole board again. A second axis beside the needle,
-    /// not a replacement — it leaves the [`Filter`] exactly as it found it.
+    /// Flip the overview's **busy lens** (`b`): keep only the services running something of
+    /// their own ([`Badge::is_working`]) plus the `Crashed` alarm, or show the whole board
+    /// again. A second axis beside the needle, not a replacement — it leaves the [`Filter`]
+    /// exactly as it found it.
     FilterBusyToggle,
     /// Scroll the log view up one line (`i`/`↑`), toward older lines — disengages
     /// follow. A no-op outside the log view.
@@ -1643,10 +1657,11 @@ pub struct UiState {
     /// restored on re-attach, the coarser choice riding beside the fold rather than being
     /// forgotten while the fold survives.
     grouped: bool,
-    /// Whether the overview is **lensed to the busy services** (`b`): with it set, every
-    /// card whose badge is [quiet by design](Badge::is_quiet) — `Idle`/`Stopped` — drops
-    /// out of [`visible_cards`](DashboardModel::visible_cards), leaving the mid-flight ones
-    /// and the `Crashed` alarms. `false` (the whole board) is the boot default.
+    /// Whether the overview is **lensed to the busy services** (`b`): with it set, only the
+    /// cards [running something of their own](Badge::is_working) — `Starting`/`Busy`/
+    /// `Stopping` — plus the `Crashed` alarms survive
+    /// [`visible_cards`](DashboardModel::visible_cards); `Idle`, `Queued`, `Checking` and
+    /// `Stopped` all drop out. `false` (the whole board) is the boot default.
     ///
     /// A second, independent axis beside the `/` needle rather than a replacement for it:
     /// the needle matches names, the lens matches state, and a card must satisfy both. Like
@@ -1808,8 +1823,8 @@ pub struct ViewState {
     /// Whether the overview renders the grouped tree instead of flat (`false` ⇒ flat, the
     /// boot default).
     pub grouped: bool,
-    /// Whether the overview is lensed to the busy services (`false` ⇒ the whole board, the
-    /// boot default).
+    /// Whether the overview is lensed to the services that are working or crashed
+    /// (`false` ⇒ the whole board, the boot default).
     pub busy_only: bool,
 }
 
@@ -2185,7 +2200,7 @@ impl DashboardModel {
         !self.ui.grouped
     }
 
-    /// Whether the overview is lensed to the busy services — the
+    /// Whether the overview is lensed to the services that are working or crashed — the
     /// [`FilterBusyToggle`](UiIntent::FilterBusyToggle) state (`b`), `false` on boot. Read by
     /// the footer so its key cell can report the lens (`busy ●` / `busy ○`), the way the run
     /// view's `f follow ●/○` reports its own toggle; [`UiState`]'s fields are private to this
@@ -2276,9 +2291,11 @@ impl DashboardModel {
     ///
     /// The board shrinks on **two independent axes**, and they intersect: the needle above
     /// matches *names*, the busy lens ([`is_busy_only`](Self::is_busy_only), `b`) matches
-    /// *state* — dropping every card that is [quiet by design](Badge::is_quiet) — and a card
-    /// survives only if it satisfies both. Filtering here rather than at the row builder is
-    /// what makes the lens reach every consumer at once: the row sequence, the
+    /// *state* — keeping only the cards [running something of their own](Badge::is_working)
+    /// plus the `Crashed` alarm, the one exception, spelled out at the filter below because a
+    /// lens that can hide an alarm is a trap — and a card survives only if it satisfies
+    /// both. Filtering here rather than at the row builder is what makes the lens reach
+    /// every consumer at once: the row sequence, the
     /// [`expanded_rows`](Self::expanded_rows) column measurement, a group's
     /// [`selected_targets`](Self::selected_targets) rollup and the selection resolution all
     /// read this one funnel — so under the lens a group header rolls up only its surviving
@@ -2298,7 +2315,7 @@ impl DashboardModel {
                         || c.group.to_lowercase().contains(needle.as_str())
                 }
             })
-            .filter(move |c| !busy_only || !c.badge.is_quiet())
+            .filter(move |c| !busy_only || c.badge.is_working() || c.badge == Badge::Crashed)
     }
 
     /// The flattened tree rows (ADR-0066) currently visible. In the default **flat** view
@@ -10287,11 +10304,12 @@ mod tests {
     }
 
     #[test]
-    fn the_busy_lens_hides_only_the_badges_that_are_quiet_by_design() {
-        // `b` hides every `Idle` and `Stopped` service and keeps everything else — the
-        // five mid-flight states **plus** `Crashed`, which is the board's alarm and may never
-        // be lensed away. Driven over a board that carries all eight badges at once, so the
-        // rule is exercised on every variant in one pass rather than on a chosen pair.
+    fn the_busy_lens_keeps_only_the_services_running_something_and_the_alarm() {
+        // `b` keeps exactly the services with a command **of their own** in flight —
+        // `Starting` (its `init`), `Busy` (its fire), `Stopping` (its `cleanup`) — **plus**
+        // `Crashed`, which is the board's alarm and may never be lensed away. Driven over a
+        // board that carries all eight badges at once, so the rule is exercised on every
+        // variant in one pass rather than on a chosen pair.
         let mut m = every_badge_board();
         let whole = visible_names(&m);
         assert_eq!(
@@ -10306,18 +10324,31 @@ mod tests {
             visible_names(&m),
             [
                 "ops::db::backup::夜間",                               // Busy
-                "afkd::selfdev::builder",                              // Queued
-                "internal::refine",                                    // Checking
                 "printouts",                                           // Crashed
                 "lunchbox::print_weekly_résumé_for_every_subscribers", // Stopping
                 "研究 · агенты 🧪::wörker",                            // Starting
             ],
-            "the lens keeps the six non-quiet services, in config order",
+            "the lens keeps the four services running something plus the alarm, in config \
+             order",
         );
         assert!(
             visible_names(&m).iter().any(|n| n == "printouts"),
             "a Crashed service stays visible: a lens that can hide an alarm is a trap",
         );
+        // Its mirror, the two states this lens exists to drop: neither burns a fire clock and
+        // neither is running anything of the service's own — the builder is parked at its
+        // `queue NAME` lane's door promising a turn, not a fire, and `refine` is asking its
+        // vendor whether there is any work at all. A board of pollers lives in these two, so
+        // keeping them is what made the lens separate nothing.
+        for (parked, why) in [
+            ("afkd::selfdev::builder", "Queued: waiting at a lane's door"),
+            ("internal::refine", "Checking: a vendor poll, not its work"),
+        ] {
+            assert!(
+                !visible_names(&m).iter().any(|n| n == parked),
+                "{parked} is gone under the lens ({why})",
+            );
+        }
 
         m.apply_intent(UiIntent::FilterBusyToggle);
         assert!(!m.is_busy_only(), "a second press clears the lens");
@@ -10329,11 +10360,14 @@ mod tests {
     }
 
     #[test]
-    fn is_quiet_names_exactly_the_two_states_nothing_is_expected_to_happen_in() {
-        // The lens's single predicate, pinned over **every** `Badge` variant so a new one
-        // forces a decision rather than defaulting onto the visible side. It is deliberately
-        // not `!is_alive`: the two disagree on exactly `Crashed`, which `is_alive` calls dead
-        // (it is not `up`) while the lens keeps it on screen.
+    fn is_working_names_exactly_the_states_a_command_of_the_services_own_is_in_flight_in() {
+        // The lens's single predicate, pinned over **every** `Badge` variant. The
+        // **exhaustive `match`** below is the load-bearing construct: a ninth badge would
+        // redden production's own `match`es (`label`, `glyph`, …) but neither the `matches!`
+        // in the predicate nor a hand-written array here would mention it, so the lens test
+        // would pass without ever seeing it — and under a keep-predicate the silent default
+        // is the *hidden* side. The `match` stops this file compiling until someone assigns
+        // the new variant a side, which is the point.
         for badge in [
             Badge::Starting,
             Badge::Idle,
@@ -10344,14 +10378,22 @@ mod tests {
             Badge::Stopped,
             Badge::Crashed,
         ] {
+            let want = match badge {
+                Badge::Starting | Badge::Busy | Badge::Stopping => true,
+                Badge::Idle | Badge::Queued | Badge::Checking | Badge::Stopped | Badge::Crashed => {
+                    false
+                }
+            };
             assert_eq!(
-                badge.is_quiet(),
-                matches!(badge, Badge::Idle | Badge::Stopped),
-                "{badge:?} is quiet by design iff it is Idle or Stopped",
+                badge.is_working(),
+                want,
+                "{badge:?} runs a command of the service's own iff it is Starting, Busy or \
+                 Stopping",
             );
         }
-        // …and as a *hide*-predicate the two part both ways round, on two variants — the
-        // reason `is_quiet` is its own function rather than a negation at the call site.
+        // …and as the lens's *keep*-predicate (the alarm exception included) it parts from
+        // `is_alive` both ways round, on four variants — the reason `is_working` is its own
+        // function rather than a negation of the header's aliveness tally.
         let part: Vec<Badge> = [
             Badge::Starting,
             Badge::Idle,
@@ -10363,28 +10405,31 @@ mod tests {
             Badge::Crashed,
         ]
         .into_iter()
-        .filter(|b| b.is_quiet() != !b.is_alive())
+        .filter(|b| (b.is_working() || *b == Badge::Crashed) != b.is_alive())
         .collect();
         assert_eq!(
             part,
-            [Badge::Idle, Badge::Crashed],
-            "`!is_alive` would hide the Crashed alarm and keep every Idle — the two rows the \
-             lens most has to get right",
+            [Badge::Idle, Badge::Queued, Badge::Checking, Badge::Crashed],
+            "`is_alive` would keep all three of Idle, Queued and Checking — the rows the lens \
+             exists to get out of the way — and hide the Crashed alarm",
         );
     }
 
     #[test]
     fn the_busy_lens_and_the_needle_intersect() {
         // The two axes are independent and a card must satisfy **both**. The needle
-        // `internal` matches a group whose two members straddle the lens (`refine` is
-        // `Checking`, `deploy` is `Stopped`), so the intersection is strictly smaller than
+        // `lunchbox` matches a group whose two members straddle the lens (`reports` is
+        // `Idle`, the promo is `Stopping`), so the intersection is strictly smaller than
         // either axis alone — a fixture where one axis subsumed the other would prove nothing.
         let mut m = every_badge_board();
-        type_needle(&mut m, "internal");
+        type_needle(&mut m, "lunchbox");
         m.apply_intent(UiIntent::FilterConfirm);
         assert_eq!(
             visible_names(&m),
-            ["internal::refine", "internal::deploy"],
+            [
+                "lunchbox::reports_📈_début",
+                "lunchbox::print_weekly_résumé_for_every_subscribers",
+            ],
             "the needle alone keeps both members",
         );
         let needle = m.ui.filter().clone();
@@ -10392,7 +10437,7 @@ mod tests {
         m.apply_intent(UiIntent::FilterBusyToggle);
         assert_eq!(
             visible_names(&m),
-            ["internal::refine"],
+            ["lunchbox::print_weekly_résumé_for_every_subscribers"],
             "with the lens on, a card must match the needle *and* be working",
         );
         assert_eq!(
@@ -10407,18 +10452,19 @@ mod tests {
         assert!(m.is_busy_only(), "and the lens is not");
         assert_eq!(
             visible_names(&m).len(),
-            6,
-            "so the whole board's six non-quiet services are back",
+            4,
+            "so the whole board's four working-or-crashed services are back",
         );
     }
 
     #[test]
     fn the_busy_lens_force_expands_surviving_groups_and_drops_empty_ones() {
-        // Over a **collapsed** grouped board, the lens emits no header for a group whose
-        // every member is quiet, and force-expands the ones that survive so a busy member
+        // Over a **collapsed** grouped board, the lens emits no header for a group with
+        // no surviving member, and force-expands the ones that survive so a working member
         // inside a folded group is actually shown — display-only, so clearing the lens gives
-        // the folds back. `lunchbox` straddles it (a quiet `rapport` and a `Stopping` promo);
-        // `internal` too; the ops/afkd/研究 groups survive whole.
+        // the folds back. `lunchbox` straddles the lens (an `Idle` `reports` and a `Stopping`
+        // promo); `internal` (`Checking` + `Stopped`) and both `afkd` levels (`Queued`) drop
+        // out whole; the ops and 研究 groups survive whole.
         let mut m = every_badge_board();
         m.apply_intent(UiIntent::GroupCollapseAll);
         for path in ["lunchbox", "internal", "研究 · агенты 🧪"] {
@@ -10453,9 +10499,6 @@ mod tests {
                 ("ops", 1, false),
                 ("ops::db", 1, false),
                 ("ops::db::backup", 1, false),
-                ("afkd", 1, false),
-                ("afkd::selfdev", 1, false),
-                ("internal", 1, false),
                 ("lunchbox", 1, false),
                 ("研究 · агенты 🧪", 1, false),
             ],
@@ -10470,11 +10513,11 @@ mod tests {
             .collect();
         assert!(
             services.contains(&"lunchbox::print_weekly_résumé_for_every_subscribers"),
-            "the busy member inside the folded group is on screen: {services:?}",
+            "the working member inside the folded group is on screen: {services:?}",
         );
         assert!(
             !services.contains(&"lunchbox::reports_📈_début"),
-            "its quiet group-mate is not: {services:?}",
+            "its idle group-mate is not: {services:?}",
         );
 
         // The override is display-only, exactly as a needle's is.
@@ -10496,9 +10539,12 @@ mod tests {
 
     #[test]
     fn a_group_with_no_surviving_member_emits_no_header_under_the_lens() {
+        // The fixture must be a group that **would otherwise have survived**, or the test
+        // passes with its own setup deleted, so it re-badges the board's lone `Busy` card
+        // `Idle` and watches its whole ancestor chain go with it — not just the leaf group.
         let mut m = every_badge_board();
         for card in &mut m.cards {
-            if card.group == "internal" {
+            if card.name == "ops::db::backup::夜間" {
                 card.badge = Badge::Idle;
             }
         }
@@ -10511,10 +10557,12 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert!(
-            !headers.contains(&"internal"),
-            "an all-quiet group emits no header: {headers:?}",
-        );
+        for path in ["ops", "ops::db", "ops::db::backup"] {
+            assert!(
+                !headers.contains(&path),
+                "a group with no survivor emits no header, {path} included: {headers:?}",
+            );
+        }
     }
 
     #[test]
@@ -10553,7 +10601,7 @@ mod tests {
         );
         assert_eq!(
             visible_names(&fresh).len(),
-            6,
+            4,
             "and it renders the lensed board, not merely the flag",
         );
 
