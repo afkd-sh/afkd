@@ -16463,9 +16463,12 @@ mod tests {
         for (i, (name, band)) in [
             (
                 "ops::gpu",
-                "▮▮▯       parallelism  3 ·  2 held ·  1 waiting",
+                "▮▮▯      ▪      parallelism  3 ·  2 held ·  1 waiting",
             ),
-            ("ops::io", "▯         parallelism  1 ·  0 held ·  0 waiting"),
+            (
+                "ops::io",
+                "▯               parallelism  1 ·  0 held ·  0 waiting",
+            ),
             ("wide", "parallelism 12 ·  0 held ·  0 waiting"),
         ]
         .into_iter()
@@ -16483,9 +16486,9 @@ mod tests {
         }
         // The band starts at the `State` column's own origin — the same x the column header's
         // `State` label sits at — so the section reads as a column of prose, not a ragged one.
-        // Measured through the `parallelism` word, which the band's fixed bar field puts ten
-        // columns in on every lane: the bar-less `wide` row paints eight blank columns there,
-        // so its word lands at the same x as the two that draw bars.
+        // Measured through the `parallelism` word, which the band's fixed bar and pip fields
+        // put sixteen columns in on every lane: the bar-less `wide` row paints both fields
+        // blank there, so its word lands at the same x as the two that draw bars.
         let head = header_line(buf, w);
         let state_x = head.find("State").expect("the State column header");
         for i in 0..3 {
@@ -16493,7 +16496,7 @@ mod tests {
             let at = line.find("parallelism").expect("the band's width clause");
             assert_eq!(
                 line[..at].width(),
-                state_x + 10,
+                state_x + 16,
                 "the band starts at the State column: {line:?}"
             );
         }
@@ -16580,7 +16583,7 @@ mod tests {
 
     #[test]
     fn every_lane_paints_its_whole_band_from_seventy_nine_columns_up() {
-        // The fixed field costs columns — the band wants 47 — and what it gets is the
+        // The fixed fields cost columns — the band wants 53 — and what it gets is the
         // shed ladder's, not the terminal's. From **79** columns up the band's rect is at
         // least `column_reserve - COLUMN_SPACING`, so every lane paints whole with no eliding
         // `…` however long the lane names are; at 78 the ladder drops a column, the floor

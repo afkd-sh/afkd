@@ -2038,21 +2038,27 @@ one more through for the next hour while you watch.
 
 Every lane the board knows about is listed in its own **`Queues`** section under the last
 service row — separated from the services by one blank line — with one row per lane, showing
-the lane's live parallelism as a bar and how many services hold it and wait at it:
+the lane's live parallelism as a bar, the services waiting at it as pips beside that bar, and
+both counts in words:
 
 ```text
 🔹 render     ▶ Busy 12s            Every 1h
 
 Queues
-⇶  ops::gpu   ▮▮▯       parallelism  3 ·  2 held ·  1 waiting
-⇶  ops::io    ▯         parallelism  1 ·  0 held ·  0 waiting
-⇶  bulk                 parallelism 32 ·  0 held ·  0 waiting
+⇶  ops::gpu   ▮▮▯      ▪      parallelism  3 ·  2 held ·  1 waiting
+⇶  ops::io    ▮        ▪▪▪▪+  parallelism  1 ·  1 held ·  9 waiting
+⇶  bulk                       parallelism 32 ·  0 held ·  0 waiting
 ```
 
+A tall solid cell is a **held** slot, a tall hollow one a free slot, and each small `▪` after
+the bar is one service **waiting** at the lane — the line outside the door, which the bar
+itself says nothing about. Past four waiters the pips stop counting and the last one becomes
+a `+`; the prose beside them always gives the exact number.
+
 The band's columns are fixed, so the parallelism and the two counts start at the same place
-on every lane row whatever the widths are — a lane past eight slots (the third row above)
-simply paints no bar into the same eight columns, and a lane whose width the daemon has not
-sent reads a `?` where its number would be.
+on every lane row whatever the widths and the waits are — a lane past eight slots (the third
+row above) simply paints no bar and no pips into the same sixteen columns, and a lane whose
+width the daemon has not sent reads a `?` where its number would be.
 
 Put the cursor on a lane row and press `l` to widen it by one, `h` to narrow it (the
 arrow keys work too), bounded by 32 above and 1 below. The section ignores the `/` filter

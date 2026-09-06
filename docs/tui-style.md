@@ -227,9 +227,12 @@ the bold word reads as a new section rather than as one more tree row; a board w
 no visible service row above them opens on the header instead, with no leading blank. The
 lane's **band** is the one thing on the list that does not live in a grid cell — a `Table`
 cell clips to its column, so it is overpainted from the `State` column's x to the list's
-right edge, the same escape the activity peek's rail takes. Its fields are fixed-width, so
-`parallelism` and the two counts start at the same column on every lane row whatever the
-lane widths are (ADR-0025's amendment).
+right edge, the same escape the activity peek's rail takes. Its fields are fixed-width — an
+eight-column bar of `▮`/`▯` slots, then a five-column field of `▪` pips, one per lane-mate
+waiting, capped at four with a `+` past that — so `parallelism` and the two counts start at
+the same column on every lane row whatever the lane widths and the waits are (ADR-0025's
+amendment). A lane that draws no bar draws no pips either, and keeps both fields' columns
+blank.
 
 On a **narrow** terminal the list sheds whole columns right to left —
 `Next Run`, then `Last Activity`, then `Trigger` (`shell::visible_columns`) — so

@@ -897,9 +897,11 @@ the **live** one, read off the running daemon.
 
 A lane's parallelism is a runtime lever too, reachable two ways. `afkd top` lists every
 lane the board knows about in a **`Queues`** section one blank line under the last service
-row — one row per lane, `⇶  ops::gpu  ▮▮▯       parallelism  3 ·  2 held ·  1 waiting`, in
-fixed columns so no lane's prose moves when another lane's width does — where `l` widens the
-lane at the cursor by one and `h` narrows it; a board with no lane draws no section, and
+row — one row per lane, `⇶  ops::gpu  ▮▮▯      ▪      parallelism  3 ·  2 held ·  1 waiting`,
+where the bar is the lane's slots (solid held, hollow free) and each `▪` after it is one
+service waiting, capped at four with a `+` past that, in fixed columns so no lane's prose
+moves when another lane's width or wait does — where `l` widens the lane at the cursor by
+one and `h` narrows it; a board with no lane draws no section, and
 the section ignores the `/` filter and the busy lens so a lane stays reachable when its
 services are hidden. From a **service** row on the lane, `+` and `-` do the same two
 things. All four are bounded by `MAX_QUEUE_PARALLELISM` (32) above and 1 below, with a

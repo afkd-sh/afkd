@@ -1737,7 +1737,7 @@ fn top_lists_the_queue_lanes_and_moves_the_one_under_the_cursor() {
                 l.trim() == "Queues"
                     && lines[i + 1..].iter().any(|row| {
                         row.contains("⇶  heavy")
-                            && row.contains("▯▯        parallelism  2 ·  0 held ·  0 waiting")
+                            && row.contains("▯▯              parallelism  2 ·  0 held ·  0 waiting")
                     })
             })
         }),
@@ -1773,8 +1773,9 @@ fn top_lists_the_queue_lanes_and_moves_the_one_under_the_cursor() {
         tui.screen()
     );
     // Two lanes, sorted by canonical name — and the 32-wide one paints no bar at all (past
-    // eight cells the eye counts nothing, and 32 cells would push the numbers off the board),
-    // so its bar field is eight blank columns and the prose after it does not move.
+    // eight cells the eye counts nothing, and 32 cells would push the numbers off the board)
+    // and no waiting pip either, so its bar and pip fields are sixteen blank columns and the
+    // prose after them does not move.
     assert!(
         tui.wait_until(BUDGET, |s| {
             let lanes: Vec<&str> = s.lines().filter(|l| l.contains("⇶")).collect();
@@ -1788,7 +1789,8 @@ fn top_lists_the_queue_lanes_and_moves_the_one_under_the_cursor() {
          screen:\n{}",
         tui.screen()
     );
-    // Measured, because `⇶`, `▮` and `▯` are multi-byte and a byte offset would lie.
+    // Measured, because `⇶`, `▮`, `▯` and `▪` are all multi-byte and a byte offset would
+    // lie.
     let width_column = |tui: &CapturedTui| -> Vec<usize> {
         use unicode_width::UnicodeWidthStr;
         tui.screen()
@@ -1835,7 +1837,7 @@ fn top_lists_the_queue_lanes_and_moves_the_one_under_the_cursor() {
     );
     assert!(
         tui.wait_until(BUDGET, |s| s.lines().any(|l| l.contains("⇶  heavy")
-            && l.contains("▯         parallelism  1 ·  0 held ·  0 waiting"))),
+            && l.contains("▯               parallelism  1 ·  0 held ·  0 waiting"))),
         "the lane row never followed the narrow; last screen:\n{}",
         tui.screen()
     );
@@ -2082,6 +2084,24 @@ fn top_shows_a_queue_blocked_fire_as_queued_then_re_anchors_busy_on_acquire() {
          screen:\n{}",
         tui.screen()
     );
+    // The `Queues` section, in the same frame and on the same live board: the lane's one slot
+    // is **held** and the wait behind it is **one pip** — the picture the row's prose has
+    // always spelled in words. This is the only place a real daemon puts a waiter on a lane,
+    // so it is the only place the pip can be observed rather than composed.
+    let lane_band = |tui: &CapturedTui| -> Option<String> {
+        tui.screen()
+            .lines()
+            .find(|l| l.contains("⇶  heavy"))
+            .and_then(|l| l.find(['▮', '▯']).map(|at| l[at..].trim_end().to_string()))
+    };
+    assert!(
+        tui.wait_until(BUDGET, |_| lane_band(&tui).as_deref()
+            == Some("▮        ▪      parallelism  1 ·  1 held ·  1 waiting")),
+        "the lane row never drew its held slot and its waiting pip; last band {:?}; \
+         screen:\n{}",
+        lane_band(&tui),
+        tui.screen()
+    );
     // The cursor is on `waiter`, so the contextual footer is its own: once the `Fired waiter`
     // ack flash expires off the hint row, `[t]` must read **dim** (its turn is already
     // pending, and a second press was the inert keystroke this whole card is about) while
@@ -2109,6 +2129,16 @@ fn top_shows_a_queue_blocked_fire_as_queued_then_re_anchors_busy_on_acquire() {
                 .iter()
                 .any(|b| l.contains(b)))),
         "the waiter row never re-anchored to a freshly-started `▶ Busy`; last screen:\n{}",
+        tui.screen()
+    );
+    // …and the pip goes with the wait — the slot stays held by the service that took it, the
+    // prose still says so, and every column after the fields is exactly where it was while the
+    // pip was drawn.
+    assert!(
+        tui.wait_until(BUDGET, |_| lane_band(&tui).as_deref()
+            == Some("▮               parallelism  1 ·  1 held ·  0 waiting")),
+        "the lane row kept its pip after the wait ended; last band {:?}; screen:\n{}",
+        lane_band(&tui),
         tui.screen()
     );
     // …and once its own run finishes the same cell comes back to life, in the same place: the

@@ -2486,8 +2486,7 @@ impl DashboardModel {
     /// section ignores the `/` needle and the busy lens, because hiding `ops::gpu` when no
     /// *service* name matched would hide the very lever the operator went looking for. That
     /// is also what makes the section identical in [`visible_rows`](Self::visible_rows) and
-    /// [`expanded_rows`](Self::expanded_rows), so one measured bar pad is right for both
-    /// render passes.
+    /// [`expanded_rows`](Self::expanded_rows), so both render passes list the same lanes.
     ///
     /// The lane's width is the `max` of its members' `queue_parallelism`, so one card
     /// holding a stale `0` (wire skew, or a card that learned its lane from a live `Queued`
@@ -4798,11 +4797,11 @@ pub(crate) mod testkit {
     /// assertions and the `shell` render/style ones — deliberately adversarial across every
     /// axis the `Queues` section has:
     ///
-    /// - **three lanes**, so the bar pad is a fold over more than one: `ops::gpu` at
-    ///   parallelism 3 with one `Busy`, one `Checking` (a claim-bearing poll, which *holds*
-    ///   its lane) and one `Queued` member; `ops::io` at 1 with an idle member, so its
-    ///   shorter bar has to be padded to `ops::gpu`'s; and `wide` at 12 — past
-    ///   `QUEUE_BAR_MAX`, so it drops its bar entirely;
+    /// - **three lanes**, so the band's fixed fields are held against more than one: `ops::gpu`
+    ///   at parallelism 3 with one `Busy`, one `Checking` (a claim-bearing poll, which *holds*
+    ///   its lane) and one `Queued` member — so a lane drawing both a bar and a waiting pip is
+    ///   live; `ops::io` at 1 with an idle member, drawing a shorter bar and no pip at all;
+    ///   and `wide` at 12 — past `QUEUE_BAR_MAX`, so it draws neither, into the same columns;
     /// - one member of `ops::gpu` carrying a **stale `0`** parallelism, so the lane's `max`
     ///   fold is exercised rather than assumed;
     /// - lanes named **out of alphabetical order** in config order (`wide` first), so the
