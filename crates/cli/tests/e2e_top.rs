@@ -399,8 +399,10 @@ fn top_attaches_seeds_and_round_trips_a_control() {
 /// nothing: the numbers come off the wire from the daemon's own `/proc`, once a second, and
 /// land on row 1 of the list's band.
 ///
-/// The assertion is on the strip's **shape**, never on values: this runs on whatever machine CI
-/// hands it, and an idle box legitimately reads `cpu ░░░░░░░░   0%` with `↓0/s ↑0/s`.
+/// The assertion is on the strip's **shape**, never on values: this runs on whatever machine
+/// CI hands it, and an idle box legitimately reads `cpu ▁▁▁▁▁▁   0%` with `↓0/s ↑0/s`. The
+/// 100×40 grid is well above the width four lanes need, and every lane floors at `▁`, so an
+/// idle CI box satisfies it.
 #[test]
 fn top_paints_the_daemons_host_load_strip() {
     let dir = dir_with_config(
@@ -425,9 +427,11 @@ fn top_paints_the_daemons_host_load_strip() {
     assert!(
         tui.wait_until(BUDGET, |s| {
             let strip = s.lines().nth(1).unwrap_or("");
-            strip.starts_with("cpu ")
+            // The row may open on the trend budget's leftover pad, so the lead-in is read
+            // past it.
+            strip.trim_start().starts_with("cpu ")
                 && strip.contains('%')
-                && (strip.contains('█') || strip.contains('░'))
+                && strip.chars().any(|c| ('▁'..='█').contains(&c))
                 && strip.contains('↓')
                 && strip.contains('↑')
                 && strip.contains("/s")

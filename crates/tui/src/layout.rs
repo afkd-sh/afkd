@@ -525,13 +525,15 @@ fn header_right(h: &HeaderView, level: usize) -> String {
 pub struct LoadSpan {
     /// The drawn text — the very string the width was measured over.
     pub text: String,
-    /// Whether this run paints at normal weight (the bar's filled cells) rather than dim.
+    /// Whether this run paints at normal weight — each lane's **newest** trend cell and the
+    /// value it produced, and nothing else — rather than dim.
     pub lit: bool,
 }
 
 /// The resolved host-load strip the shell paints span-for-span (ADR-0080): the row directly
-/// under the title bar in the list view, `cpu ███░░░░░  38% · mem █████░░░ 9.7G/16G · net
-/// ↓1.2M/s ↑88k/s`, already shed to fit the pane by [`plan_load_strip`].
+/// under the title bar in the list view, `cpu ▃▃▃▄▃▃▃▃  38% · mem ▅▅▅▅▅▅▅▅ 9.7G/16G · net
+/// ↓▇▅▃▂▂▂▂▂ 1.2M/s ↑▂▂▂▂▂▂▂▂ 88k/s`, already sized and shed to fit the pane by
+/// [`plan_load_strip`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoadStrip {
     /// The drawn runs, in paint order — concatenating their text yields the whole line.
@@ -544,39 +546,92 @@ pub struct LoadStrip {
 /// leave a frozen number looking live.
 pub(crate) const STRIP_MAX_AGE: Duration = Duration::from_secs(3);
 
-/// The bar's width in cells, in the `█`/`░` pair `shell::render_scrollbar` already draws —
-/// no new glyph family.
-const BAR_CELLS: usize = 8;
+/// Index `0` is the floor: a zero reading draws `▁`, never a blank, so a blank cell in a
+/// lane means one thing only — no history yet.
+const TREND_LADDER: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
 
-/// How many of `cells` a `pct` reading fills, rounded half up — and **never zero for a
-/// non-zero reading**, the scrollbar thumb's min-length rule: a box at 3% is doing
-/// something, and an empty bar would say it is not.
-fn filled(pct: u8, cells: usize) -> usize {
-    let n = (pct as usize * cells + 50) / 100;
-    if pct == 0 {
-        0
-    } else {
-        n.clamp(1, cells)
-    }
+/// The narrowest a trend lane may be. Below four of these the whole trend group sheds at once:
+/// a row where cpu has history and net does not is worse than a row with none.
+const TREND_MIN_CELLS: usize = 6;
+
+/// The deepest history any lane draws — and, so there is one number, the depth of the model's
+/// ring ([`DashboardModel::set_host_load`](crate::model::DashboardModel::set_host_load)). A
+/// wide terminal buys more history up to this; past it the row right-flushes rather than
+/// growing a lane no reading fills.
+pub(crate) const TREND_MAX_CELLS: usize = 32;
+
+/// The floor of the net lanes' autoscale — btop's rule (`net_auto` "rescales down to 10
+/// Kibibytes at the lowest"), one octave up. It is a **noise** floor, never a guess at the
+/// link's speed: low enough that a host whose own ceiling is 12 kB/s still draws its shape,
+/// high enough that a few hundred bytes a second of keepalives cannot paint a saturated lane.
+const NET_SCALE_MIN: u64 = 16 * 1024;
+
+/// The ladder index of a `0..=100` reading, rounded half up — the absolute scale cpu and mem
+/// share, never a window autoscale: a box at 28% memory all day must *look* flat. Clamped
+/// because the reading is a peer's `u8`, not a checked percentage.
+fn pct_level(pct: u8) -> usize {
+    ((pct as usize * 7 + 50) / 100).min(TREND_LADDER.len() - 1)
 }
 
-/// A `pct` bar as its two runs: the filled prefix (lit) then the remainder (dim). An empty
-/// or a full bar contributes one run, not an empty second one — the spans are the drawn
-/// text, so a zero-width span would be a lie in the measurement.
-fn bar_spans(pct: u8) -> Vec<LoadSpan> {
-    let lit = filled(pct, BAR_CELLS);
+/// The scale both net lanes index against: the smallest power of two at or above the largest
+/// `rx_bps` **or** `tx_bps` in the last `cells` readings — the window actually drawn, so the
+/// lane explains itself from what is on screen — floored at [`NET_SCALE_MIN`].
+///
+/// One scale over both directions, because scaling them apart would draw a 2 MiB/s download
+/// and a 20 KiB/s upload at the same height, throwing away the asymmetry the split exists to
+/// show. The rounding to a doubling is what holds the lane still: a raw window-max re-levels
+/// every cell each second as the peak scrolls off, and a flat link would paint solid `█`.
+fn net_scale(window: &[HostLoad], cells: usize) -> u64 {
+    let peak = trend_tail(window, cells)
+        .iter()
+        .map(|load| load.rx_bps.max(load.tx_bps))
+        .max()
+        .unwrap_or(0);
+    // A peak past `2^63` has no next power of two; that host is not being drawn to scale
+    // either way, and saturating keeps the arithmetic total.
+    peak.checked_next_power_of_two()
+        .unwrap_or(u64::MAX)
+        .max(NET_SCALE_MIN)
+}
+
+/// The ladder index of a rate against [`net_scale`]'s octave: `round(v * 7 / scale)`, clamped.
+/// Folded through `u128` — `v * 14` overflows a `u64` past ~1.3e18, and a rate arrives off the
+/// wire from a peer.
+fn rate_level(v: u64, scale: u64) -> usize {
+    let scale = u128::from(scale.max(1));
+    // Half up, as `mem_pct` rounds its own ratio: the doubled quotient's `div_ceil(2)`.
+    ((v as u128 * 14) / scale)
+        .div_ceil(2)
+        .min((TREND_LADDER.len() - 1) as u128) as usize
+}
+
+/// The newest `cells` readings of `window`, oldest → newest — the slice every lane draws and
+/// [`net_scale`] scales against.
+fn trend_tail(window: &[HostLoad], cells: usize) -> &[HostLoad] {
+    &window[window.len().saturating_sub(cells)..]
+}
+
+/// One lane, `cells` wide: the newest `cells` ladder indices of `levels`, oldest cell left and
+/// newest hard against the number it produced, left-padded with blanks when the history is
+/// shorter than the lane. The **one** renderer behind all four lanes.
+///
+/// Three runs at most — the blank head, the older cells, then the newest cell alone and lit —
+/// and never an empty one: the spans are the drawn text, so a zero-width span would be a lie
+/// in the measurement. The lane is *not* sized to the history it has: a fresh client draws one
+/// lit cell and blanks, filling in over the next half minute, rather than reflowing the whole
+/// row for 32 seconds.
+fn trend_spans(levels: &[usize], cells: usize) -> Vec<LoadSpan> {
+    let glyph = |level: &usize| TREND_LADDER[(*level).min(TREND_LADDER.len() - 1)];
+    let drawn = &levels[levels.len().saturating_sub(cells)..];
     let mut spans = Vec::new();
-    if lit > 0 {
-        spans.push(LoadSpan {
-            text: "█".repeat(lit),
-            lit: true,
-        });
+    if drawn.len() < cells {
+        spans.push(dim_span(" ".repeat(cells - drawn.len())));
     }
-    if lit < BAR_CELLS {
-        spans.push(LoadSpan {
-            text: "░".repeat(BAR_CELLS - lit),
-            lit: false,
-        });
+    if let Some((newest, older)) = drawn.split_last() {
+        if !older.is_empty() {
+            spans.push(dim_span(older.iter().map(glyph).collect::<String>()));
+        }
+        spans.push(lit_span(glyph(newest).to_string()));
     }
     spans
 }
@@ -589,10 +644,18 @@ fn dim_span(text: impl Into<String>) -> LoadSpan {
     }
 }
 
-/// The memory segment's fill share, `0..=100` — the ratio the bar carries so the numbers
+/// A run painted at normal weight — a lane's newest cell, or a value.
+fn lit_span(text: impl Into<String>) -> LoadSpan {
+    LoadSpan {
+        text: text.into(),
+        lit: true,
+    }
+}
+
+/// The memory segment's share, `0..=100` — the ratio the trend lane carries so the numbers
 /// beside it can read `used/total` rather than a second percentage. A host reporting no
 /// total (an unparseable `/proc/meminfo` never reaches here, but the wire is a peer's) reads
-/// an empty bar rather than dividing by zero.
+/// the ladder's floor rather than dividing by zero.
 fn mem_pct(load: &HostLoad) -> u8 {
     if load.mem_total == 0 {
         return 0;
@@ -601,54 +664,30 @@ fn mem_pct(load: &HostLoad) -> u8 {
     share.min(100) as u8
 }
 
-/// Plan the load strip at `width`: assemble the three segments, then shed whole ones — in
-/// order **net → mem → the cpu bar** — until the measured spans fit, or return `None` when
-/// even the bare `cpu  38%` does not. Pure, and shaped like [`plan_header`]: each rung is
-/// chosen by measuring the very spans the shell draws, which is what makes "never wraps and
-/// never clips" a property rather than a hope.
-pub(crate) fn plan_load_strip(load: &HostLoad, width: usize) -> Option<LoadStrip> {
+/// Plan the load strip at `width` over `window`, the drawn readings oldest → newest — the
+/// **last** of them is the one whose numbers print, and the older ones are what the trend
+/// lanes are made of.
+///
+/// Rung 0 is the four elastic lanes, each sized to whatever the pane has left after the text,
+/// so a wide terminal buys more history rather than a wider mark and the row ends on the pane
+/// edge. Below the width four lanes of [`TREND_MIN_CELLS`] need, the trends shed **as one
+/// group**; then whole segments go, in order **net → mem**, until the measured spans fit — or
+/// `None` when even the bare `cpu  38%` does not. Pure, and shaped like [`plan_header`]: each
+/// rung is chosen by measuring the very spans the shell draws, which is what makes "never
+/// wraps and never clips" a property rather than a hope.
+pub(crate) fn plan_load_strip(window: &[HostLoad], width: usize) -> Option<LoadStrip> {
     use unicode_width::UnicodeWidthStr;
 
+    let load = window.last()?;
     for rung in 0..=3 {
-        let mut segments: Vec<Vec<LoadSpan>> = Vec::new();
-        // `cpu` is the last thing standing, and its bar is the last thing shed. The percent
-        // is padded to four cells (` 38%` / `100%`) so the segments right of it do not
-        // jitter as the reading moves.
-        let mut cpu = vec![dim_span("cpu ")];
-        if rung < 3 {
-            cpu.extend(bar_spans(load.cpu_pct));
-            cpu.push(dim_span(" "));
-        }
-        cpu.push(dim_span(format!("{:>3}%", load.cpu_pct)));
-        segments.push(cpu);
-        if rung < 2 {
-            // Memory shows used over total, not a second percentage: the bar already carries
-            // the ratio, and the absolute numbers are what an operator acts on.
-            let mut mem = vec![dim_span("mem ")];
-            mem.extend(bar_spans(mem_pct(load)));
-            mem.push(dim_span(format!(
-                " {}/{}",
-                format_bytes(load.mem_used),
-                format_bytes(load.mem_total)
-            )));
-            segments.push(mem);
-        }
-        if rung < 1 {
-            segments.push(vec![dim_span(format!(
-                "net ↓{}/s ↑{}/s",
-                format_bytes(load.rx_bps),
-                format_bytes(load.tx_bps)
-            ))]);
-        }
-        // The house ` · ` connector between segments (`docs/tui-style.md` §6), never a bare
-        // gap.
-        let mut spans: Vec<LoadSpan> = Vec::new();
-        for segment in segments {
-            if !spans.is_empty() {
-                spans.push(dim_span(" · "));
-            }
-            spans.extend(segment);
-        }
+        let spans = match rung {
+            0 => match trend_row(window, load, width) {
+                Some(spans) => spans,
+                // No room for four lanes at their floor: the whole group goes at once.
+                None => continue,
+            },
+            _ => shed_row(load, rung),
+        };
         let drawn: usize = spans
             .iter()
             .map(|s| UnicodeWidthStr::width(s.text.as_str()))
@@ -658,6 +697,158 @@ pub(crate) fn plan_load_strip(load: &HostLoad, width: usize) -> Option<LoadStrip
         }
     }
     None
+}
+
+/// The readings the trend lanes may draw, oldest → newest: the model's retained history walked
+/// back from the newest and **cut at the first gap** wider than [`STRIP_MAX_AGE`].
+///
+/// Gaps are cut, never interpolated and never bridged: a suspended laptop, a daemon restart or
+/// a reattach leaves a hole longer than three heartbeats, and a lane that drew a slope across
+/// it would be inventing seconds nobody sampled. A dropped connection's stale entries fall to
+/// the same walk, which is why the strip needs no disconnect hook of its own.
+fn load_window(model: &DashboardModel) -> Vec<HostLoad> {
+    let mut window = Vec::new();
+    let mut newer: Option<Instant> = None;
+    for (load, at) in model.host_load_history().rev() {
+        if newer.is_some_and(|newer| newer.saturating_duration_since(at) > STRIP_MAX_AGE) {
+            break;
+        }
+        window.push(load);
+        newer = Some(at);
+    }
+    window.reverse();
+    window
+}
+
+/// The trend rung: four lanes — cpu, mem, net down, net up — each hard against the number it
+/// produced, or `None` when `width` cannot hold four of [`TREND_MIN_CELLS`] beside the text.
+///
+/// The budget is `width` minus the **measured** text, never an assumed constant:
+/// [`format_bytes`] spells a magnitude in anything from one cell (`0`) to five (`9.9T`). It
+/// splits four ways so the net lanes are always equal — one wider than the other looks like a
+/// bug — with the odd cells going to cpu then mem and any last one to a leading pad, which is
+/// what keeps every lane **monotone** in the pane width: no lane may narrow as the terminal
+/// widens. Past the cap (`4 × TREND_MAX_CELLS`) the pad is the whole surplus, so the row
+/// right-flushes onto the pane edge instead of floating, with no `Paragraph::alignment` change
+/// — concatenate the spans and you still have the drawn line.
+fn trend_row(window: &[HostLoad], load: &HostLoad, width: usize) -> Option<Vec<LoadSpan>> {
+    use unicode_width::UnicodeWidthStr;
+
+    // The percent is padded to four cells (` 38%` / `100%`) so the segments right of it do not
+    // jitter as the reading moves. Memory shows used over total, not a second percentage: the
+    // lane already carries the ratio, and the absolute numbers are what an operator acts on.
+    let cpu_value = format!(" {:>3}%", load.cpu_pct);
+    let mem_value = format!(
+        " {}/{}",
+        format_bytes(load.mem_used),
+        format_bytes(load.mem_total)
+    );
+    let rx_value = format!(" {}/s", format_bytes(load.rx_bps));
+    let tx_value = format!(" {}/s", format_bytes(load.tx_bps));
+    // The house ` · ` connector between segments (`docs/tui-style.md` §6), never a bare gap;
+    // the two net lanes are one segment under one `net ` label.
+    let text: usize = [
+        "cpu ",
+        cpu_value.as_str(),
+        " · ",
+        "mem ",
+        mem_value.as_str(),
+        " · ",
+        "net ↓",
+        rx_value.as_str(),
+        " ↑",
+        tx_value.as_str(),
+    ]
+    .iter()
+    .map(|t| UnicodeWidthStr::width(*t))
+    .sum();
+
+    let budget = width.checked_sub(text)?;
+    if budget < 4 * TREND_MIN_CELLS {
+        return None;
+    }
+    let (share, odd) = (budget / 4, budget % 4);
+    let net = share.min(TREND_MAX_CELLS);
+    let cpu = (share + usize::from(odd >= 1)).min(TREND_MAX_CELLS);
+    let mem = (share + usize::from(odd >= 2)).min(TREND_MAX_CELLS);
+    let pad = budget - (cpu + mem + 2 * net);
+
+    // Both net lanes index one scale, taken over the readings the *drawn* net window holds.
+    let scale = net_scale(window, net);
+    let level = |cells: usize, of: fn(&HostLoad) -> usize| -> Vec<usize> {
+        trend_tail(window, cells).iter().map(of).collect()
+    };
+    let rates = |cells: usize, of: fn(&HostLoad) -> u64| -> Vec<usize> {
+        trend_tail(window, cells)
+            .iter()
+            .map(|load| rate_level(of(load), scale))
+            .collect()
+    };
+
+    let mut spans = Vec::new();
+    if pad > 0 {
+        spans.push(dim_span(" ".repeat(pad)));
+    }
+    spans.push(dim_span("cpu "));
+    spans.extend(trend_spans(
+        &level(cpu, |load| pct_level(load.cpu_pct)),
+        cpu,
+    ));
+    spans.push(lit_span(cpu_value));
+    spans.push(dim_span(" · "));
+    spans.push(dim_span("mem "));
+    spans.extend(trend_spans(
+        &level(mem, |load| pct_level(mem_pct(load))),
+        mem,
+    ));
+    spans.push(lit_span(mem_value));
+    spans.push(dim_span(" · "));
+    spans.push(dim_span("net ↓"));
+    spans.extend(trend_spans(&rates(net, |load| load.rx_bps), net));
+    spans.push(lit_span(rx_value));
+    spans.push(dim_span(" ↑"));
+    spans.extend(trend_spans(&rates(net, |load| load.tx_bps), net));
+    spans.push(lit_span(tx_value));
+    Some(spans)
+}
+
+/// A shed rung (`1..=3`): the same segments with no trend lanes at all — rung 1 keeps all
+/// three, rung 2 drops `net` and rung 3 drops `mem` too. With no lane to light, the **values**
+/// take normal weight and the labels and connectors stay dim — the loud thing in the row is
+/// the reading.
+fn shed_row(load: &HostLoad, rung: usize) -> Vec<LoadSpan> {
+    // `cpu` is the last thing standing. Its value keeps the four-cell pad; what it loses with
+    // the lanes is their leading space, so `mem 9.7G/16G` never reads with two.
+    let mut segments: Vec<Vec<LoadSpan>> = vec![vec![
+        dim_span("cpu "),
+        lit_span(format!("{:>3}%", load.cpu_pct)),
+    ]];
+    if rung < 3 {
+        segments.push(vec![
+            dim_span("mem "),
+            lit_span(format!(
+                "{}/{}",
+                format_bytes(load.mem_used),
+                format_bytes(load.mem_total)
+            )),
+        ]);
+    }
+    if rung < 2 {
+        segments.push(vec![
+            dim_span("net ↓"),
+            lit_span(format!("{}/s", format_bytes(load.rx_bps))),
+            dim_span(" ↑"),
+            lit_span(format!("{}/s", format_bytes(load.tx_bps))),
+        ]);
+    }
+    let mut spans: Vec<LoadSpan> = Vec::new();
+    for segment in segments {
+        if !spans.is_empty() {
+            spans.push(dim_span(" · "));
+        }
+        spans.extend(segment);
+    }
+    spans
 }
 
 /// The whole neutral list view: a pinned header line, the column header labels, the
@@ -1059,7 +1250,7 @@ pub fn list_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> ListVi
         .host_load()
         .filter(|_| !model.is_disconnected())
         .filter(|(_, at)| now.saturating_duration_since(*at) <= STRIP_MAX_AGE)
-        .and_then(|(load, _)| plan_load_strip(&load, model.list_content_width()));
+        .and_then(|_| plan_load_strip(&load_window(model), model.list_content_width()));
 
     ListView {
         header,
@@ -9373,8 +9564,9 @@ mod tests {
         );
     }
 
-    /// The realistic host-load reading the strip tests render: a busy-but-not-pegged box,
+    /// The realistic host-load reading the strip tests print: a busy-but-not-pegged box,
     /// 9.7G of 16G resident, asymmetric traffic — real magnitudes, not round placeholders.
+    /// The newest entry of [`window`], so it is the reading whose numbers the strip carries.
     fn load() -> HostLoad {
         HostLoad {
             cpu_pct: 38,
@@ -9385,6 +9577,26 @@ mod tests {
         }
     }
 
+    /// The 32 seconds behind that reading — a box that pulled a large clone and settled.
+    /// cpu wobbles through the thirties (a wobble, not a ramp: a lane that read as one slope
+    /// would prove nothing about the ladder), memory drifts a few hundred MB, the receive
+    /// rate decays from exactly 4 MiB/s to [`load`]'s 1.2M/s, and the transmit rate sits flat
+    /// at the ack rate throughout — the asymmetry the two net lanes exist to show. Oldest →
+    /// newest, `load()` last.
+    fn window() -> Vec<HostLoad> {
+        let mut window: Vec<HostLoad> = (0..TREND_MAX_CELLS - 1)
+            .map(|i| HostLoad {
+                cpu_pct: 30 + (i as u8 * 7) % 11,
+                mem_used: 10_415_140_044 - (i as u64 % 5) * 41_943_040,
+                // 4 MiB/s at the head, halving every four seconds toward the settled rate.
+                rx_bps: 1_258_291 + (2_936_013 >> (i / 4)),
+                ..load()
+            })
+            .collect();
+        window.push(load());
+        window
+    }
+
     /// A strip's drawn text — the spans concatenated, i.e. exactly what the shell paints.
     fn strip_text(strip: &LoadStrip) -> String {
         strip.spans.iter().map(|s| s.text.as_str()).collect()
@@ -9393,6 +9605,48 @@ mod tests {
     /// A strip's drawn width, measured the way the terminal measures it.
     fn strip_width(strip: &LoadStrip) -> usize {
         unicode_width::UnicodeWidthStr::width(strip_text(strip).as_str())
+    }
+
+    /// The strip's lit runs, in paint order — the four newest trend cells and the four values
+    /// at the trend rung, the values alone once the trends shed.
+    fn strip_lit(strip: &LoadStrip) -> Vec<&str> {
+        strip
+            .spans
+            .iter()
+            .filter(|s| s.lit)
+            .map(|s| s.text.as_str())
+            .collect()
+    }
+
+    /// Each lane's drawn text, read off the **drawn spans** rather than recomputed from the
+    /// allocator: the runs between a label and the value it feeds, in lane order (cpu, mem,
+    /// net down, net up). A shed rung yields none.
+    fn lanes(strip: &LoadStrip) -> Vec<String> {
+        let is_lane = |text: &str| text.chars().all(|c| c == ' ' || TREND_LADDER.contains(&c));
+        let mut lanes = Vec::new();
+        let mut cells = String::new();
+        let mut lane = false;
+        for span in &strip.spans {
+            match span.text.as_str() {
+                "cpu " | "mem " | "net ↓" | " ↑" => (lane, cells) = (true, String::new()),
+                text if lane && is_lane(text) => cells.push_str(text),
+                // The value the label feeds closes its lane — and a shed rung, whose label is
+                // followed straight by its value, contributes none.
+                _ if lane => {
+                    if !cells.is_empty() {
+                        lanes.push(std::mem::take(&mut cells));
+                    }
+                    lane = false;
+                }
+                _ => {}
+            }
+        }
+        lanes
+    }
+
+    /// Each lane's width in cells — every glyph the ladder and the blank head draw is width 1.
+    fn lane_widths(strip: &LoadStrip) -> Vec<usize> {
+        lanes(strip).iter().map(|l| l.chars().count()).collect()
     }
 
     #[test]
@@ -9420,44 +9674,62 @@ mod tests {
     }
 
     #[test]
-    fn the_strip_draws_three_segments_over_the_house_connector() {
-        // The full rung at a roomy width: three segments joined by ` · ` (§6, never a bare
-        // gap), the cpu percent padded to four cells so nothing right of it jitters as the
-        // reading moves, memory as used/total (the bar carries the ratio), and both rate
-        // directions with their arrows.
-        let strip = plan_load_strip(&load(), 100).expect("a wide pane draws the full strip");
+    fn the_strip_draws_four_trend_lanes_over_the_house_connector() {
+        // The trend rung at a roomy width: four lanes — cpu, mem, net down, net up — each its
+        // own last seconds with the oldest cell left and the newest hard against the number it
+        // produced, joined by the house ` · ` (§6, never a bare gap). The cpu percent keeps
+        // its four-cell pad so nothing right of it jitters as the reading moves, and memory
+        // reads used/total rather than a second percentage.
+        let strip = plan_load_strip(&window(), 100).expect("a wide pane draws the full strip");
         assert_eq!(
             strip_text(&strip),
-            "cpu ███░░░░░  38% · mem █████░░░ 9.7G/16G · net ↓1.2M/s ↑88k/s"
+            "cpu ▃▄▃▃▄▃▄▄▃▄▃▃▄  38% · mem ▅▅▅▅▅▅▅▅▅▅▅▅▅ 9.7G/16G · net ↓▆▆▆▆▆▅▅▅▅▅▅▅▅ 1.2M/s ↑▁▁▁▁▁▁▁▁▁▁▁▁▁ 88k/s"
         );
-        // The lit runs are the bars' filled cells and nothing else: the numbers and labels
-        // ride the dim weight, so the contrast is the grayscale ladder, not a second colour
-        // vocabulary.
-        let lit: Vec<&str> = strip
-            .spans
-            .iter()
-            .filter(|s| s.lit)
-            .map(|s| s.text.as_str())
-            .collect();
-        assert_eq!(lit, ["███", "█████"]);
+        // The row ends on the pane edge instead of floating 57 cells short of it: the trends
+        // took every cell the text left.
+        assert_eq!(strip_width(&strip), 100);
+        // Read off the drawn spans, not off the allocator: the two net lanes are always equal,
+        // cpu and mem differ by at most one, and every share is inside the clamp.
+        let lanes = lane_widths(&strip);
+        assert_eq!(lanes, vec![13, 13, 13, 13]);
+        assert_eq!(lanes[2], lanes[3], "the net lanes are equal: {lanes:?}");
+        assert!(lanes[0].abs_diff(lanes[1]) <= 1, "cpu vs mem: {lanes:?}");
+        assert!(
+            lanes
+                .iter()
+                .all(|n| (TREND_MIN_CELLS..=TREND_MAX_CELLS).contains(n)),
+            "a share left the clamp: {lanes:?}"
+        );
+        // Exactly eight lit runs: each lane's newest cell and the value it produced, adjacent,
+        // so the eye lands on "now" without a second hue. Nothing else leaves the dim line.
+        assert_eq!(
+            strip_lit(&strip),
+            [
+                "▄",
+                "  38%",
+                "▅",
+                " 9.7G/16G",
+                "▅",
+                " 1.2M/s",
+                "▁",
+                " 88k/s"
+            ]
+        );
+        // Every glyph the row draws is the one eighths ladder — no bar survives.
+        assert!(
+            !strip_text(&strip).contains('░'),
+            "a fill bar cell survived: {:?}",
+            strip_text(&strip)
+        );
     }
 
     #[test]
-    fn the_strip_never_rounds_a_live_reading_down_to_an_empty_bar() {
-        // The scrollbar thumb's min-length rule: 1% is a box doing something, and (1*8+50)/100
-        // floors to 0 — which would read as idle. A true zero, and only a true zero, is empty.
-        let live = HostLoad {
-            cpu_pct: 1,
-            ..load()
-        };
-        assert!(
-            strip_text(&plan_load_strip(&live, 100).unwrap()).starts_with("cpu █░░░░░░░   1%"),
-            "1% lights one cell: {:?}",
-            strip_text(&plan_load_strip(&live, 100).unwrap())
-        );
-        // The guard/zero-output case: an idle box with no traffic and no memory reading at
-        // all (a peer could send one) — empty bars, no division by zero, and the pad still
-        // holds the percent's four cells.
+    fn the_trend_floor_is_a_visible_mark_never_a_blank() {
+        // The guard/zero-output case: an idle box with no traffic and no memory reading at all
+        // (a peer could send one). Every lane draws the ladder's floor rather than a blank —
+        // a blank cell means "no history yet" and nothing else — and nothing divides by zero,
+        // neither `mem_pct`'s ratio nor the net lanes' scale (`0u64` has no next power of two
+        // above it, so the floor is what they land on).
         let idle = HostLoad {
             cpu_pct: 0,
             mem_used: 0,
@@ -9465,71 +9737,406 @@ mod tests {
             rx_bps: 0,
             tx_bps: 0,
         };
-        let strip = plan_load_strip(&idle, 100).unwrap();
+        let strip = plan_load_strip(&vec![idle; TREND_MAX_CELLS], 80).unwrap();
         assert_eq!(
             strip_text(&strip),
-            "cpu ░░░░░░░░   0% · mem ░░░░░░░░ 0/0 · net ↓0/s ↑0/s"
+            "cpu ▁▁▁▁▁▁▁▁▁▁▁   0% · mem ▁▁▁▁▁▁▁▁▁▁▁ 0/0 · net ↓▁▁▁▁▁▁▁▁▁▁ 0/s ↑▁▁▁▁▁▁▁▁▁▁ 0/s"
         );
-        assert!(!strip.spans.iter().any(|s| s.lit), "nothing lights at zero");
-        // …and a pegged box fills the bar whole rather than overshooting it.
+        // 1% reads the floor too: the ladder's bottom rung is already a visible mark, which
+        // retires the old bar's never-round-a-live-reading-down-to-empty rule.
+        assert_eq!(pct_level(0), pct_level(1));
+        // …and a pegged box tops the ladder out rather than overshooting it. `█` now means
+        // "top rung", never "the bar is full".
         let pegged = HostLoad {
             cpu_pct: 100,
             mem_used: 16 * 1024 * 1024 * 1024,
             ..load()
         };
-        let strip = plan_load_strip(&pegged, 100).unwrap();
+        let strip = plan_load_strip(&vec![pegged; TREND_MAX_CELLS], 100).unwrap();
         assert!(
-            strip_text(&strip).starts_with("cpu ████████ 100% · mem ████████ 16G/16G"),
-            "a pegged box fills both bars: {:?}",
+            strip_text(&strip).starts_with("cpu ██████████████ 100% · mem █████████████ 16G/16G"),
+            "a pegged box tops both lanes: {:?}",
+            strip_text(&strip)
+        );
+        // cpu and mem index an absolute `0..=100`, never the window: a box flat at 28% all day
+        // must *look* flat, and must not be lifted to the ladder's top by autoscaling.
+        let flat = HostLoad {
+            cpu_pct: 28,
+            mem_used: 4 * 1024 * 1024 * 1024,
+            ..load()
+        };
+        let strip = plan_load_strip(&vec![flat; TREND_MAX_CELLS], 100).unwrap();
+        assert!(
+            strip_text(&strip).starts_with("cpu ▃▃▃▃▃▃▃▃▃▃▃▃▃  28% · mem ▃▃▃▃▃▃▃▃▃▃▃▃▃ 4.0G/16G"),
+            "an absolute scale draws a flat box flat and low: {:?}",
             strip_text(&strip)
         );
     }
 
     #[test]
-    fn the_strip_sheds_net_then_mem_then_the_bar_and_never_overruns() {
-        // The ladder, swept exhaustively rather than sampled: at **every** width from 1 to
-        // 200 the drawn spans must fit the pane (never wrap, never clip), and each segment,
-        // once shed, must stay shed as the pane narrows — so a rung can never come back and
+    fn the_strip_sheds_the_trends_as_a_group_then_net_then_mem_and_never_overruns() {
+        // The ladder, swept exhaustively rather than sampled: at **every** width from 1 to 200
+        // the drawn spans must fit the pane (never wrap, never clip), and each thing, once
+        // shed, must stay shed as the pane narrows — so a rung can never come back and
         // re-overrun a width below the one that dropped it.
-        let load = load();
-        let (mut had_net, mut had_mem, mut had_bar) = (false, false, false);
+        let window = window();
+        let planned: Vec<Option<LoadStrip>> =
+            (0..=200).map(|w| plan_load_strip(&window, w)).collect();
+        let (mut had_trends, mut had_net, mut had_mem) = (false, false, false);
         for w in (1..=200usize).rev() {
-            let Some(strip) = plan_load_strip(&load, w) else {
+            let Some(strip) = &planned[w] else {
                 // Below the last rung there is nothing to draw — and once nothing fits,
                 // nothing wider is being asserted here (the sweep runs widest-first).
                 continue;
             };
-            let text = strip_text(&strip);
+            let text = strip_text(strip);
             assert!(
-                strip_width(&strip) <= w,
+                strip_width(strip) <= w,
                 "the strip overran a {w}-column pane: {text:?}"
             );
-            let (net, mem, bar) = (
+            assert!(
+                !text.contains('░'),
+                "a fill-bar cell survived at {w}: {text:?}"
+            );
+            let lanes = lane_widths(strip);
+            let (trends, net, mem) = (
+                !lanes.is_empty(),
                 text.contains("net "),
                 text.contains("mem "),
-                text.contains('░') || text.contains('█'),
             );
             if w < 200 {
+                assert!(
+                    !(trends && !had_trends),
+                    "a trend came back at {w}: {text:?}"
+                );
                 assert!(!(net && !had_net), "`net` came back at {w}: {text:?}");
                 assert!(!(mem && !had_mem), "`mem` came back at {w}: {text:?}");
-                assert!(!(bar && !had_bar), "the bar came back at {w}: {text:?}");
             }
-            (had_net, had_mem, had_bar) = (net, mem, bar);
+            (had_trends, had_net, had_mem) = (trends, net, mem);
+            if trends {
+                // At the trend rung the row is *exactly* the pane — it fills it below the cap
+                // and hangs on the right edge above — with the two net lanes equal, cpu and
+                // mem one cell apart at most, and every share inside the clamp.
+                assert_eq!(
+                    strip_width(strip),
+                    w,
+                    "the trend rung floats at {w}: {text:?}"
+                );
+                assert_eq!(lanes.len(), 4, "four lanes or none at {w}: {lanes:?}");
+                assert_eq!(lanes[2], lanes[3], "the net lanes differ at {w}: {lanes:?}");
+                assert!(
+                    lanes[0].abs_diff(lanes[1]) <= 1,
+                    "cpu vs mem at {w}: {lanes:?}"
+                );
+                assert!(
+                    lanes
+                        .iter()
+                        .all(|n| (TREND_MIN_CELLS..=TREND_MAX_CELLS).contains(n)),
+                    "a share left the clamp at {w}: {lanes:?}"
+                );
+                // …and no lane is narrower than it was one column *narrower*: a lane that
+                // shrank as the terminal grew would read as a bug in the row.
+                if let Some(previous) = planned[w - 1].as_ref().map(lane_widths) {
+                    if !previous.is_empty() {
+                        assert!(
+                            lanes
+                                .iter()
+                                .zip(&previous)
+                                .all(|(now, before)| now >= before),
+                            "a lane shrank between {} and {w}: {previous:?} → {lanes:?}",
+                            w - 1
+                        );
+                    }
+                }
+            }
         }
-        // The exact rung boundaries, so a future width change fails loudly rather than
-        // silently shedding a segment one column earlier.
-        let at = |w: usize| plan_load_strip(&load, w).map(|s| strip_text(&s));
-        assert_eq!(at(62).as_deref().map(|t| t.contains("net ")), Some(true));
-        assert_eq!(at(61).as_deref().map(|t| t.contains("net ")), Some(false));
-        assert_eq!(at(61).as_deref().map(|t| t.contains("mem ")), Some(true));
-        assert_eq!(at(40).as_deref().map(|t| t.contains("mem ")), Some(false));
-        assert_eq!(at(17).as_deref(), Some("cpu ███░░░░░  38%"));
-        assert_eq!(at(16).as_deref(), Some("cpu  38%"));
+        // The exact rung boundaries for this reading, so a future width change fails loudly
+        // rather than silently shedding a segment one column earlier. Below four lanes of
+        // `TREND_MIN_CELLS` the trends go **as one group**: a row where cpu has history and
+        // net does not is worse than a row with none.
+        let at = |w: usize| planned[w].as_ref().map(strip_text);
+        assert!(!lane_widths(planned[72].as_ref().unwrap()).is_empty());
+        assert!(lane_widths(planned[71].as_ref().unwrap()).is_empty());
+        assert_eq!(
+            at(71).as_deref(),
+            Some("cpu  38% · mem 9.7G/16G · net ↓1.2M/s ↑88k/s")
+        );
+        assert_eq!(at(44).as_deref().map(|t| t.contains("net ")), Some(true));
+        assert_eq!(at(43).as_deref().map(|t| t.contains("net ")), Some(false));
+        assert_eq!(at(43).as_deref().map(|t| t.contains("mem ")), Some(true));
+        assert_eq!(at(22).as_deref().map(|t| t.contains("mem ")), Some(false));
+        assert_eq!(at(8).as_deref(), Some("cpu  38%"));
         assert_eq!(
             at(7),
             None,
             "below the bare percent there is nothing honest"
         );
+    }
+
+    #[test]
+    fn the_net_lanes_share_one_scale_at_the_windows_peak_octave() {
+        // **One** scale over rx and tx together: a download ten times its upload is drawn ten
+        // times taller. Scaling the lanes apart would draw a 2 MiB/s download and a 200 KiB/s
+        // upload at the same height, throwing away the asymmetry the split exists to show.
+        let asymmetric = HostLoad {
+            rx_bps: 2_000_000,
+            tx_bps: 200_000,
+            ..load()
+        };
+        let strip = plan_load_strip(&vec![asymmetric; TREND_MAX_CELLS], 100).unwrap();
+        let text = strip_text(&strip);
+        assert!(
+            text.contains("↓████████████ 1.9M/s") && text.contains("↑▂▂▂▂▂▂▂▂▂▂▂▂ 195k/s"),
+            "the two lanes did not share one scale: {text:?}"
+        );
+
+        // The floor is a **noise** floor, not a guess at the link's speed: a host whose own
+        // ceiling is 12 kB/s still draws its own shape against it…
+        let trickle: Vec<HostLoad> = (0..TREND_MAX_CELLS)
+            .map(|i| HostLoad {
+                rx_bps: if i % 2 == 1 { 12_288 } else { 0 },
+                tx_bps: 0,
+                ..load()
+            })
+            .collect();
+        let text = strip_text(&plan_load_strip(&trickle, 100).unwrap());
+        assert!(
+            text.contains("↓▆▁▆▁▆▁▆▁▆▁▆▁▆ 12k/s"),
+            "a 12 kB/s link lost its shape against the floor: {text:?}"
+        );
+        // …while a few hundred bytes a second of keepalives cannot paint a lane that looks
+        // saturated, whatever the window's own peak is.
+        for peak in [0u64, 200, 1_000, 9_000, NET_SCALE_MIN - 1] {
+            let dribble = HostLoad {
+                rx_bps: peak,
+                tx_bps: 0,
+                ..load()
+            };
+            assert_eq!(
+                net_scale(&vec![dribble; TREND_MAX_CELLS], TREND_MAX_CELLS),
+                NET_SCALE_MIN,
+                "a peak of {peak} B/s moved the scale off its floor"
+            );
+        }
+        assert_eq!(
+            net_scale(
+                &[HostLoad {
+                    rx_bps: NET_SCALE_MIN + 1,
+                    tx_bps: 0,
+                    ..load()
+                }],
+                1
+            ),
+            2 * NET_SCALE_MIN,
+            "past the floor the scale is the peak's own octave"
+        );
+
+        // The quantization to a doubling is what holds a lane still: inside one octave the
+        // glyphs do not re-level as the window scrolls. Two consecutive seconds of the same
+        // link — the second having dropped the oldest reading and gained a new one — agree on
+        // every second they share.
+        let rates = [
+            1_100_000u64,
+            1_900_000,
+            1_600_000,
+            1_300_000,
+            1_500_000,
+            1_200_000,
+            1_700_000,
+            1_400_000,
+            1_250_000,
+            1_800_000,
+            1_350_000,
+            1_450_000,
+            1_550_000,
+        ];
+        let sample = |rx: u64| HostLoad {
+            rx_bps: rx,
+            tx_bps: rx / 8,
+            ..load()
+        };
+        let before: Vec<HostLoad> = rates[..12].iter().map(|&r| sample(r)).collect();
+        let after: Vec<HostLoad> = rates[1..].iter().map(|&r| sample(r)).collect();
+        let (before, after) = (
+            lanes(&plan_load_strip(&before, 100).unwrap()).remove(2),
+            lanes(&plan_load_strip(&after, 100).unwrap()).remove(2),
+        );
+        assert_eq!(before.chars().count(), 12);
+        assert_eq!(
+            before.chars().skip(1).collect::<String>(),
+            after.chars().take(11).collect::<String>(),
+            "the lane re-levelled as it scrolled inside one octave"
+        );
+
+        // The scale comes off the **drawn** window, so the lane explains itself from what is
+        // on screen: at 176 columns the clone's 4 MiB/s head is still in view and the settled
+        // traffic reads low against it; at 72 the head has scrolled off, the scale falls an
+        // octave and the very same rate reads higher. The printed rate is the anchor either
+        // way.
+        let window = window();
+        for (w, glyph) in [(176usize, '▃'), (72, '▅')] {
+            let strip = plan_load_strip(&window, w).unwrap();
+            let cells = lane_widths(&strip);
+            let scale = net_scale(&window, cells[2]);
+            // Each newest cell agrees
+            // with the number beside it *at the scale the row drew with*.
+            assert_eq!(
+                lanes(&strip)[2].chars().last(),
+                Some(TREND_LADDER[rate_level(load().rx_bps, scale)]),
+                "the newest down cell disagrees with 1.2M/s at {w} columns"
+            );
+            assert_eq!(
+                lanes(&strip)[3].chars().last(),
+                Some(TREND_LADDER[rate_level(load().tx_bps, scale)]),
+                "the newest up cell disagrees with 88k/s at {w} columns"
+            );
+            assert_eq!(
+                lanes(&strip)[2].chars().last(),
+                Some(glyph),
+                "the drawn window's own peak did not set the scale at {w} columns"
+            );
+        }
+    }
+
+    #[test]
+    fn the_history_is_cut_at_a_gap_and_never_fabricated() {
+        // The client's own ring, through `list_view` — the surface that owns both the
+        // freshness gate and the window it hands the planner.
+        let now = Instant::now();
+        let mut m = model();
+        m.set_list_content_width(100);
+
+        // A fresh client has exactly one sample (ADR-0080 §3 seeds it on attach): one lit cell
+        // per lane, blanks behind it, and the row already its final width — the lane is
+        // deliberately *not* sized to the history it has, or the row would reflow for the
+        // first half minute of every session.
+        m.set_host_load(load(), now);
+        let first = view(&m, now).load.expect("one sample draws a strip");
+        assert_eq!(strip_width(&first), 100);
+        assert_eq!(lane_widths(&first), vec![13, 13, 13, 13]);
+        assert_eq!(
+            lanes(&first),
+            vec![
+                "            ▄".to_string(),
+                "            ▅".to_string(),
+                "            ▅".to_string(),
+                "            ▁".to_string()
+            ],
+            "a one-sample client draws one cell and blanks"
+        );
+
+        // A hole longer than three heartbeats — a suspended laptop, a daemon restart, a
+        // reattach — is **cut**, never bridged: nothing before it is drawn, and no slope is
+        // fabricated across it. The pre-hole box was pegged, so a leaked cell would show.
+        let mut m = model();
+        m.set_list_content_width(100);
+        for age in (12..=16).rev() {
+            m.set_host_load(
+                HostLoad {
+                    cpu_pct: 90,
+                    ..load()
+                },
+                now - Duration::from_secs(age),
+            );
+        }
+        for age in (0..=2).rev() {
+            m.set_host_load(load(), now - Duration::from_secs(age));
+        }
+        let cut = view(&m, now).load.expect("the post-hole samples draw");
+        assert_eq!(
+            lanes(&cut)[0],
+            "          ▄▄▄",
+            // Ten blanks and the three seconds since the hole — nothing older is drawn.
+            "the walk drew across a ten-second hole"
+        );
+        assert!(
+            !strip_text(&cut).contains('▇'),
+            "a pre-hole reading survived the cut: {:?}",
+            strip_text(&cut)
+        );
+
+        // The ring is bounded at `TREND_MAX_CELLS`: a 33rd sample evicts the oldest, and the
+        // deepest lane a pane can ask for still draws only what is retained.
+        let mut m = model();
+        m.set_list_content_width(176);
+        for age in (0..=32u64).rev() {
+            m.set_host_load(
+                HostLoad {
+                    cpu_pct: if age == 32 { 100 } else { 30 },
+                    ..load()
+                },
+                now - Duration::from_secs(age),
+            );
+        }
+        assert_eq!(m.host_load_history().count(), TREND_MAX_CELLS);
+        let full = view(&m, now).load.expect("a full ring draws");
+        assert_eq!(lane_widths(&full), vec![32, 32, 32, 32]);
+        assert_eq!(
+            lanes(&full)[0],
+            "▃".repeat(TREND_MAX_CELLS),
+            "the 33rd sample did not evict the oldest"
+        );
+    }
+
+    #[test]
+    fn the_strip_right_flushes_above_the_cap() {
+        // Below the cap the trends spend every spare cell, so the row *fills* the pane. Above
+        // it there is no more history to draw — the ring is `TREND_MAX_CELLS` deep — so the
+        // row stops growing and hangs on the right edge instead of floating: the surplus is
+        // one leading dim run of spaces, which keeps "concatenate the spans and you have the
+        // drawn line" true with no `Paragraph::alignment` change.
+        let window = window();
+        let cap = plan_load_strip(&window, 176).unwrap();
+        assert_eq!(lane_widths(&cap), vec![32, 32, 32, 32]);
+        assert_eq!(strip_width(&cap), 176);
+        assert!(
+            !strip_text(&cap).starts_with(' '),
+            "at the cap the row is flush on both edges: {:?}",
+            strip_text(&cap)
+        );
+        let wide = plan_load_strip(&window, 200).unwrap();
+        assert_eq!(
+            lane_widths(&wide),
+            vec![32, 32, 32, 32],
+            "no lane grows past the cap"
+        );
+        assert_eq!(strip_width(&wide), 200);
+        assert_eq!(
+            wide.spans.first(),
+            Some(&dim_span(" ".repeat(24))),
+            "the surplus is one leading dim pad"
+        );
+        assert_eq!(
+            strip_text(&wide).trim_start(),
+            strip_text(&cap),
+            "the same row, right-flushed"
+        );
+    }
+
+    #[test]
+    fn the_shed_rungs_light_their_values_and_dim_their_labels() {
+        // The other half of the fix, at every rung below the trends: with no lane to light,
+        // the **values** take normal weight while the labels, arrows and connectors stay dim,
+        // so the loud thing in the row is the reading rather than a texture beside it. The
+        // values also lose the leading space the lanes were separated by — `mem 9.7G/16G`,
+        // never `mem  9.7G/16G`.
+        for (w, text, lit) in [
+            (
+                71,
+                "cpu  38% · mem 9.7G/16G · net ↓1.2M/s ↑88k/s",
+                vec![" 38%", "9.7G/16G", "1.2M/s", "88k/s"],
+            ),
+            (43, "cpu  38% · mem 9.7G/16G", vec![" 38%", "9.7G/16G"]),
+            (22, "cpu  38%", vec![" 38%"]),
+        ] {
+            let strip = plan_load_strip(&window(), w).unwrap();
+            assert_eq!(strip_text(&strip), text, "the shed rung at {w}");
+            assert_eq!(strip_lit(&strip), lit, "the lit runs at {w}");
+            assert!(
+                lane_widths(&strip).is_empty(),
+                "a shed rung still carries a lane at {w}"
+            );
+        }
     }
 
     #[test]
@@ -9547,10 +10154,11 @@ mod tests {
             rx_bps: 3 * 1024 * 1024 * 1024,
             tx_bps: 0,
         };
-        let strip = plan_load_strip(&remote, 100).expect("a wide pane draws the full strip");
+        let strip =
+            plan_load_strip(&vec![remote; TREND_MAX_CELLS], 100).expect("a wide pane draws it");
         assert_eq!(
             strip_text(&strip),
-            "cpu ████████  97% · mem ███████░ 6.9T/8.0T · net ↓3.0G/s ↑0/s"
+            "cpu ██████████████  97% · mem ▇▇▇▇▇▇▇▇▇▇▇▇▇ 6.9T/8.0T · net ↓▆▆▆▆▆▆▆▆▆▆▆▆▆ 3.0G/s ↑▁▁▁▁▁▁▁▁▁▁▁▁▁ 0/s"
         );
     }
 
@@ -9590,6 +10198,83 @@ mod tests {
             "the frozen board carries no live-looking load numbers"
         );
     }
+
+    /// The window the three documentation fences quote — thirteen seconds of a box pulling a
+    /// large repo, settling at 34% cpu, 5.9G of 16G resident, 1.4M/s down and 620k/s up.
+    /// Thirteen entries because thirteen is the widest lane at the fences' hundred cells; the
+    /// net lanes draw the newest twelve of them.
+    fn documented_window() -> Vec<HostLoad> {
+        // cpu %, resident MiB, rx B/s, tx B/s — oldest → newest.
+        [
+            (15, 5850, 40_960, 8_192),
+            (16, 5870, 61_440, 10_240),
+            (18, 5890, 92_160, 12_288),
+            (20, 5900, 122_880, 14_336),
+            (26, 5920, 307_200, 18_432),
+            (30, 5930, 604_160, 204_800),
+            (33, 5950, 1_198_080, 471_040),
+            (36, 5960, 1_402_880, 552_960),
+            (34, 5980, 1_536_000, 604_160),
+            (35, 5990, 1_599_078, 645_120),
+            (33, 6010, 1_505_280, 583_680),
+            (36, 6020, 1_290_240, 512_000),
+            (34, 6039, 1_468_006, 634_880),
+        ]
+        .iter()
+        .map(|&(cpu_pct, mem_mib, rx_bps, tx_bps)| HostLoad {
+            cpu_pct,
+            mem_used: mem_mib * 1024 * 1024,
+            mem_total: 16 * 1024 * 1024 * 1024,
+            rx_bps,
+            tx_bps,
+        })
+        .collect()
+    }
+
+    #[test]
+    fn the_documented_strip_line_is_one_the_layout_can_draw() {
+        // The three documentation fences quote **one** strip line, and this is what keeps it
+        // the renderer's own rather than a sketch that can drift from it: the fixture is
+        // planned at the fences' hundred cells and the drawn line is looked up in each file.
+        let strip = plan_load_strip(&documented_window(), 100).expect("the fences' pane");
+        let line = strip_text(&strip);
+        assert_eq!(
+            line,
+            " cpu ▂▂▂▂▃▃▃▄▃▃▃▄▃  34% · mem ▄▄▄▄▄▄▄▄▄▄▄▄▄ 5.9G/16G · net ↓▁▁▁▂▃▅▆▆▆▆▅▆ 1.4M/s ↑▁▁▁▁▂▃▃▃▃▃▃▃ 620k/s"
+        );
+        // Exactly as wide as the frame it sits in, whose title row is a hundred cells.
+        assert_eq!(strip_width(&strip), 100);
+        for (doc, text) in [
+            (
+                "README.md",
+                include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../README.md")),
+            ),
+            (
+                "docs/getting-started.md",
+                include_str!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../../docs/getting-started.md"
+                )),
+            ),
+            (
+                "docs/cli.md",
+                include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/cli.md")),
+            ),
+        ] {
+            assert!(
+                text.contains(&line),
+                "{doc} quotes a strip line the layout does not draw"
+            );
+        }
+        // Nothing on the row is newer than Unicode 1.1: the site ships no webfont, so the
+        // hero renders in whatever mono stack the visitor has.
+        assert!(
+            line.chars()
+                .all(|c| c.is_ascii() || "·↓↑".contains(c) || TREND_LADDER.contains(&c)),
+            "the documented line carries a glyph the visitor's font may not have: {line:?}"
+        );
+    }
+
     /// The `Queues` section of a rendered view: each lane row as `(identity cell, band)`.
     fn queue_cells(v: &ListView) -> Vec<(String, String)> {
         v.rows

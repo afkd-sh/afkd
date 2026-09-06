@@ -1187,9 +1187,10 @@ fn render_list(
     let title = Line::from(spans);
 
     // The host-load strip (ADR-0080), row 1 of the band: the daemon's own machine, already
-    // shed to this pane by `plan_load_strip` (pure — the shell decides nothing about its
-    // content). The style mapping is one bool: every run is DIM except the bars' filled
-    // cells, which paint at normal weight. No `Color` is set on any span at either colour
+    // sized and shed to this pane by `plan_load_strip` (pure — the shell decides nothing about
+    // its content). The style mapping is one bool: every run is DIM except each lane's newest
+    // cell and the value it produced, which paint at normal weight. No `Color` is set on any
+    // span at either colour
     // mode — `render_list`'s `color` parameter is deliberately not consulted here — so the
     // strip carries its information through weight alone and reads identically under
     // `NO_COLOR` (`docs/tui-style.md` §5: no threshold hue). With no strip to draw the line
@@ -11734,23 +11735,46 @@ mod tests {
         );
     }
 
-    /// A realistic host-load reading for the strip tests (ADR-0080): a busy-but-not-pegged
-    /// box, 9.7G of 16G resident, with asymmetric traffic — the
-    /// `cpu ███░░░░░  38% · mem █████░░░ 9.7G/16G · net ↓1.2M/s ↑88k/s` line, at the
-    /// magnitudes a real machine reports rather than a round placeholder.
+    /// A realistic 32-second host-load window for the strip tests (ADR-0080), oldest → newest:
+    /// a box that pulled a large clone and settled, ending on a busy-but-not-pegged reading —
+    /// 9.7G of 16G resident, the receive rate decayed from 4 MiB/s to 1.2M/s and the transmit
+    /// rate flat at the ack rate. Real magnitudes rather than round placeholders, and a real
+    /// *history*: the strip's lanes are drawn from the model's own ring, so a fixture of one
+    /// sample would paint one cell and a row of blanks.
     ///
     /// Note that a model handed to `render_list_buf*` also needs
     /// `set_list_content_width(list_content_width(w))`: those helpers deliberately do not
     /// stamp the pane width (the drive loop does), and at width 0 the ladder sheds the strip
     /// to `None` — so a strip test that forgets it passes vacuously on a blank row.
-    fn load_fixture() -> crate::model::HostLoad {
-        crate::model::HostLoad {
+    fn load_window_fixture() -> Vec<crate::model::HostLoad> {
+        let newest = crate::model::HostLoad {
             cpu_pct: 38,
             mem_used: 10_415_140_044,
             mem_total: 16 * 1024 * 1024 * 1024,
             rx_bps: 1_258_291,
             tx_bps: 90_112,
+        };
+        let mut window: Vec<crate::model::HostLoad> = (0..31u64)
+            .map(|i| crate::model::HostLoad {
+                cpu_pct: 30 + (i as u8 * 7) % 11,
+                mem_used: 10_415_140_044 - (i % 5) * 41_943_040,
+                rx_bps: 1_258_291 + (2_936_013 >> (i / 4)),
+                ..newest
+            })
+            .collect();
+        window.push(newest);
+        window
+    }
+
+    /// Push that window onto `m` one second apart, ending at the instant the render helpers
+    /// use for `now` (`m.started`) — the app's own one-write-site fold, replayed.
+    fn seed_load_history(m: &mut crate::model::DashboardModel) -> Vec<crate::model::HostLoad> {
+        let (window, started) = (load_window_fixture(), m.started);
+        for (i, load) in window.iter().enumerate() {
+            let age = std::time::Duration::from_secs((window.len() - 1 - i) as u64);
+            m.set_host_load(*load, started - age);
         }
+        window
     }
 
     /// Render the list view of `m` to a `TestBackend` of `w`×`h`, with a fresh
@@ -14669,17 +14693,18 @@ mod tests {
         // The strip lands on row 1 of the list's band, the blank spacer keeps its place
         // directly above the body, and the column headers sit one row lower than they used
         // to. Rendered through the real `render_list` on a model carrying a fresh, realistic
-        // reading and the pane width the drive loop stamps.
+        // window and the pane width the drive loop stamps — four trend lanes filling the pane
+        // to its last cell, each one hard against the number it produced.
         let (w, h) = (100u16, 24u16);
         let mut m = one_service_model();
-        m.set_host_load(load_fixture(), m.started);
+        seed_load_history(&mut m);
         m.set_list_content_width(list_content_width(w));
         let terminal = render_list_buf(&m, w, h, false);
         let buf = terminal.backend().buffer();
         assert!(row_text(buf, 0, w).contains("afkd"), "row 0 is the title");
         assert_eq!(
-            row_text(buf, 1, w).trim_end(),
-            "cpu ███░░░░░  38% · mem █████░░░ 9.7G/16G · net ↓1.2M/s ↑88k/s",
+            row_text(buf, 1, w),
+            "cpu ▃▄▃▃▄▃▄▄▃▄▃▃▄  38% · mem ▅▅▅▅▅▅▅▅▅▅▅▅▅ 9.7G/16G · net ↓▆▆▆▆▆▅▅▅▅▅▅▅▅ 1.2M/s ↑▁▁▁▁▁▁▁▁▁▁▁▁▁ 88k/s",
             "row 1 is the host-load strip",
         );
         assert_eq!(
@@ -14729,11 +14754,11 @@ mod tests {
         let h = 24u16;
         for w in (1..=120u16).rev() {
             let mut m = one_service_model();
-            m.set_host_load(load_fixture(), m.started);
+            let window = seed_load_history(&mut m);
             m.set_list_content_width(list_content_width(w));
             let terminal = render_list_buf(&m, w, h, false);
             let buf = terminal.backend().buffer();
-            let want = crate::layout::plan_load_strip(&load_fixture(), list_content_width(w))
+            let want = crate::layout::plan_load_strip(&window, list_content_width(w))
                 .map(|strip| {
                     strip
                         .spans
@@ -14760,11 +14785,11 @@ mod tests {
     fn the_strip_carries_its_information_through_weight_alone() {
         // The strip introduces no colour, so `NO_COLOR` loses nothing. The same model
         // rendered with colour on and off must paint row 1 byte-identically, set no
-        // foreground on any of its cells, and light the *same* columns — the bars' filled
-        // cells, which are the only runs that drop the DIM weight.
+        // foreground on any of its cells, and light the *same* columns — each lane's newest
+        // cell and the value it produced, the only runs that drop the DIM weight.
         let (w, h) = (100u16, 24u16);
         let mut m = one_service_model();
-        m.set_host_load(load_fixture(), m.started);
+        let window = seed_load_history(&mut m);
         m.set_list_content_width(list_content_width(w));
         let read = |color: bool| -> (String, Vec<u16>) {
             let terminal = render_list_buf(&m, w, h, color);
@@ -14779,12 +14804,6 @@ mod tests {
                     "the strip sets no foreground at column {x} (color = {color})"
                 );
                 if !cell_mod(buf, x, 1).contains(Modifier::DIM) {
-                    // The only runs painted at normal weight are the bars' filled cells.
-                    assert_eq!(
-                        glyph(buf, x, 1),
-                        "█",
-                        "column {x} carries normal weight, so it is a filled bar cell"
-                    );
                     lit.push(x);
                 }
             }
@@ -14797,10 +14816,36 @@ mod tests {
             lit_colored, lit_plain,
             "the same cells carry normal weight either way"
         );
+        // The lit *columns* are the plan's lit runs, cell for cell: the four newest trend
+        // cells and the four values they produced. Everything else — labels, arrows,
+        // connectors, older cells and the leading pad — stays dim.
+        let plan = crate::layout::plan_load_strip(&window, list_content_width(w))
+            .expect("a hundred-cell pane draws the trend rung");
+        let mut want = Vec::new();
+        let mut column = 0u16;
+        for span in &plan.spans {
+            let cells = span.text.chars().count() as u16;
+            if span.lit {
+                want.extend(column..column + cells);
+            }
+            column += cells;
+        }
         assert_eq!(
-            lit_colored.len(),
+            lit_colored, want,
+            "the painted weight is not the planned one: {colored:?}"
+        );
+        assert_eq!(
+            plan.spans.iter().filter(|s| s.lit).count(),
             8,
-            "the fixture's two bars light 3 + 5 cells: {lit_colored:?}"
+            "four newest cells and four values light, and nothing else"
+        );
+        let lit_glyphs: String = lit_colored
+            .iter()
+            .filter_map(|&x| colored.chars().nth(x as usize))
+            .collect();
+        assert_eq!(
+            lit_glyphs, "▄  38%▅ 9.7G/16G▅ 1.2M/s▁ 88k/s",
+            "the lit cells are each lane's newest mark and the number beside it"
         );
     }
 
@@ -14829,14 +14874,16 @@ mod tests {
         // row 1 really is drawn chrome — asserting its *presence* is what keeps this guard
         // load-bearing, since a bare re-index would pass on an all-blank band.
         let mut m = one_service_model();
-        m.set_host_load(load_fixture(), m.started);
+        seed_load_history(&mut m);
         m.set_list_content_width(list_content_width(w));
         let list = render_list_buf(&m, w, h, false);
         let lbuf = list.backend().buffer();
         assert!(row_text(lbuf, 0, w).contains("afkd"), "row 0 is the title");
         let strip = row_text(lbuf, 1, w);
         assert!(
-            strip.starts_with("cpu ") && strip.contains('%'),
+            // At a hundred cells the row opens on its one-cell pad (the trend budget's
+            // leftover), so the lead-in is read past it.
+            strip.trim_start().starts_with("cpu ") && strip.contains('%'),
             "row 1 is the host-load strip, not a blank: {strip:?}",
         );
         assert_eq!(

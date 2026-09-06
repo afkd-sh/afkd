@@ -14,6 +14,7 @@ use crate::event::ServiceEvent;
 use crate::logring::{LogEntry, LogRing, LogSeam};
 use crate::logsink::LogLine;
 use crate::logview::{civil_date, wrap_rows_of};
+use crate::ring::Ring;
 use crate::tracetree::TraceTree;
 use crate::treeview::{self, TreeRow};
 
@@ -2029,6 +2030,17 @@ pub struct DashboardModel {
     /// what makes the strip blank rather than freeze: the layout drops a reading older than
     /// three heartbeats at the render instant.
     host_load: Option<(HostLoad, Instant)>,
+    /// The last [`TREND_MAX_CELLS`](crate::layout::TREND_MAX_CELLS) readings and their client
+    /// stamps, oldest → newest — the strip's trend lanes, and the client's own memory of what
+    /// arrived rather than anything the wire carries (ADR-0080 §3 already sends one sample a
+    /// second). Never persisted, never sampled here: [`set_host_load`](Self::set_host_load) is
+    /// its one write site, which is what makes "the newest entry is the reading whose numbers
+    /// print" an invariant rather than a hope.
+    ///
+    /// The layout does the ageing, as it does for [`host_load`](Self::host_load): it walks
+    /// back from the newest and cuts at the first gap wider than three heartbeats, so a
+    /// suspend, a restart or a reattach never draws a slope across the hole.
+    host_load_history: Ring<(HostLoad, Instant)>,
 }
 
 /// One host-load reading as the strip renders it (ADR-0080): the **daemon's** machine, not
@@ -2083,6 +2095,7 @@ impl DashboardModel {
             ui: UiState::default(),
             confirm: None,
             host_load: None,
+            host_load_history: Ring::new(crate::layout::TREND_MAX_CELLS),
         };
         model.seed_expanded_groups();
         model.select_initial();
@@ -2181,12 +2194,15 @@ impl DashboardModel {
         self.version = version.into();
     }
 
-    /// Stamp the daemon host's latest load reading — [`host_load`](Self::host_load).
+    /// Stamp the daemon host's latest load reading — [`host_load`](Self::host_load) — and push
+    /// it onto the trend ring ([`host_load_history`](Self::host_load_history)).
     /// The app calls this from its `Meta::HostLoad` fold with `Instant::now()`, so the
     /// pure core still holds no clock, and the layout ages the reading against the render
-    /// instant. Last write wins: a reading is a snapshot, never an accumulation.
+    /// instant. Last write wins for the *latest*: a reading is a snapshot, never an
+    /// accumulation — the ring is the memory of the snapshots that came before it.
     pub fn set_host_load(&mut self, load: HostLoad, at: Instant) {
         self.host_load = Some((load, at));
+        self.host_load_history.push((load, at));
     }
 
     /// The daemon host's latest load reading and when it landed, or `None` before the
@@ -2194,6 +2210,15 @@ impl DashboardModel {
     /// reader, not a freshness gate.
     pub fn host_load(&self) -> Option<(HostLoad, Instant)> {
         self.host_load
+    }
+
+    /// The retained host-load readings and their stamps, **oldest → newest** — what the
+    /// strip's trend lanes are drawn from. At most
+    /// [`TREND_MAX_CELLS`](crate::layout::TREND_MAX_CELLS) deep, and the last entry is always
+    /// the one [`host_load`](Self::host_load) returns. A plain reader: the layout owns both
+    /// the freshness gate and the gap cut.
+    pub fn host_load_history(&self) -> impl DoubleEndedIterator<Item = (HostLoad, Instant)> + '_ {
+        self.host_load_history.iter().copied()
     }
 
     /// Whether the dashboard has entered **quitting** mode (`q`, ADR-0026): the

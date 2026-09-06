@@ -140,8 +140,11 @@ Number tokens format consistently: counts `15.8M tok`, cost `$25.33`.
 
 Coherent single-sourced families: the Badge state glyphs (`Badge::glyph`), the
 kind glyphs, the status (ST) glyphs, the 🔹/🔸/🔷/🔶 diamonds and their ▪️
-switched-off sibling (`layout::card_icon`), and the `!`/`*`
-sigils. Color means **one** thing (the badge-palette philosophy: restrained,
+switched-off sibling (`layout::card_icon`), the eighths ladder `▁▂▃▄▅▆▇█`
+(`layout::TREND_LADDER`) every host-load trend lane draws on, and the `!`/`*`
+sigils. The strip's weight rule is the ladder's companion: each lane's **newest**
+cell and the value it produced are the only lit runs on the row, so the eye lands
+on "now" without a second hue (ADR-0080 §2). Color means **one** thing (the badge-palette philosophy: restrained,
 earned — red = broken, one accent, a grayscale ladder); a signal is not dyed two
 ways. Every coherence claim must hold under `NO_COLOR` too (bold / dim / glyph
 carry it).
