@@ -211,7 +211,7 @@ flowchart TD
   core --> effects --> backends --> vendor --> frontend
 ```
 
-Quality is enforced, not aspirational: **190+ test files across the workspace**,
+Quality is enforced, not aspirational: **210+ test files across the workspace**,
 and `tools/bcx` runs fmt-check, clippy, build, and test exactly as CI does.
 
 ## 🛡️ Offline safety net

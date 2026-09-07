@@ -467,6 +467,20 @@ pub enum Command {
     /// [`Unknown`](Command::Unknown) and ignores it (§3 skew) — **no [`PROTO_VERSION`]
     /// bump**, and the asking client times out honestly.
     Doctor,
+    /// Ask the daemon whether the config **on its own disk** still loads — the dry run a
+    /// scripted `afkd @host validate` performs (ADR-0079 §2g). Carries nothing, for
+    /// [`Doctor`](Command::Doctor)'s reason: the config is the one that daemon loaded, never
+    /// one the client names, so there is no field with which to turn a served command into a
+    /// file reader for anyone who can open the port.
+    ///
+    /// Unlike `doctor` it does not execute: it re-reads one small file and composes a card —
+    /// no spawn, no network — so it needs neither the endpoint gate nor a single-flight guard,
+    /// and sits with [`Status`](Command::Status) and [`Runs`](Command::Runs) as a plain
+    /// read-only query: answered on the asking client's own queue as [`Meta::Validate`],
+    /// placed ahead of the drain guard, and kept out of the control audit. Additive unit
+    /// variant, so an older daemon decodes it to [`Unknown`](Command::Unknown) and ignores it
+    /// (§3 skew) — **no [`PROTO_VERSION`] bump**, and the asking client times out honestly.
+    Validate,
     /// Set how many fires a **queue lane** admits at once, for as long as this daemon lives
     /// (the dashboard's `+`/`-`). Names a lane, not a service, and carries no recipe — so,
     /// like [`Reload`](Command::Reload), it is **not** a `ServiceControl`: the host routes it
@@ -689,6 +703,29 @@ pub enum Meta {
         /// string for the same reason `Status`'s is: one producer and one consumer
         /// (`doctorclient::to_document` / `from_document`), so a wire struct here would be a
         /// third spelling of the row to keep in step.
+        json: String,
+    },
+    /// The daemon's own **findings card**, the answer to a [`Command::Validate`] query
+    /// (ADR-0079 §2g). Sent only to the client that asked, never broadcast. Additive variant,
+    /// so an older client decodes it to [`Unknown`](Meta::Unknown) and ignores it (§3 skew) —
+    /// no [`PROTO_VERSION`] bump.
+    ///
+    /// Carries **no** `now_ms`, for [`Doctor`](Meta::Doctor)'s reason: a findings card is a
+    /// statement about a file's contents, not about a moment, so there is no absolute stamp for
+    /// a client to render an age from. A field nothing reads is a field that drifts.
+    Validate {
+        /// The card, served **compact**: `{"config_path":…,"rows":[{"glyph":…,"loc":…,
+        /// "body":…,"fix":…,"trail":…}, …],"n_errors":…,"n_warnings":…,"stopped_early":…,
+        /// "subject":…,"k_files":…,"files":[…]}`. An opaque string for the same reason
+        /// `Status`'s is: one producer and one consumer (`card::to_document` /
+        /// `card::from_document`), so a wire struct here would be a third spelling to keep in
+        /// step.
+        ///
+        /// The card crosses, rather than the config core's `ConfigError`: a row is already
+        /// plain strings worded by that core's own accessors, so shipping it needs no
+        /// `Serialize` derived across a crate that deliberately carries none — and, because
+        /// both transports then end at one renderer, the remote card is byte-identical to the
+        /// local one by construction.
         json: String,
     },
     /// The daemon host's load, sampled once a second and broadcast to every attached

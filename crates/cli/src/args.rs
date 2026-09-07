@@ -63,13 +63,26 @@ pub(crate) enum Route {
         /// transient `afkd`.
         managed: bool,
     },
-    /// Offline validation (ADR-0010): load + construct the config and report,
-    /// without starting the supervisor. `None` ⇒ the default `afkd.conf`;
-    /// `Some(path)` ⇒ validate the config at `path`.
-    Validate(Option<String>),
+    /// Offline validation (ADR-0010, ADR-0079 §2g): load + construct a config and report,
+    /// without starting the supervisor. `doctor`'s two-transport shape, and for the same
+    /// reason it is the other command that keeps a local positional: with **no** target it
+    /// validates a file on *this* host, and with one it asks the named daemon to re-read
+    /// **its own** config — the dry run a reload is not — so a positional beside a target is
+    /// a refusal, not a file that crosses.
+    Validate {
+        /// The optional positional config path, local arm only. `None` ⇒ the default
+        /// `afkd.conf`.
+        path: Option<String>,
+        /// The `@host[:port]` target with its sigil stripped; `None` ⇒ the local validation. A
+        /// configured `top { endpoint }` deliberately does **not** fill this (see
+        /// `afkd_app::query_validate`): silently reporting on another machine's config when
+        /// the operator named a local file would make the command a lie.
+        target: Option<String>,
+    },
     /// Host-readiness diagnosis (ADR-0014, ADR-0079 §2f): `validate` plus a readiness
     /// pass — load + construct a config, then ask whether a host can run it. Two
-    /// transports, and the only target-consuming command that keeps a local positional:
+    /// transports, and one of the two target-consuming commands that keep a local positional
+    /// ([`Validate`](Route::Validate) is the other):
     /// with **no** target it takes `validate`'s optional `PATH` and probes *this* host,
     /// and with one it asks the named daemon to probe **its** host against **its own**
     /// config — so a positional beside a target is a refusal, not a file that crosses.
@@ -400,8 +413,8 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
         }
     }
     // A target names a daemon, so only the daemon-facing commands may consume it: `top`,
-    // `status`, `reload`, `runs`, `queue`, `doctor` and the five service control verbs
-    // (ADR-0079 §2a/§2b/§2d/§2e/§2f).
+    // `status`, `reload`, `runs`, `queue`, `doctor`, `validate` and the five service control
+    // verbs (ADR-0079 §2a/§2b/§2d/§2e/§2f/§2g).
     // Anywhere
     // else — including the implicit run — the selector is unrecognized input, refused by the
     // token as typed, sigil included.
@@ -418,6 +431,7 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
                 | Command::Runs
                 | Command::Queue
                 | Command::Doctor
+                | Command::Validate
         )
     ) {
         if let Some(token) = target_token {
@@ -429,25 +443,25 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
     // any of them is a surplus refusal. `reload` in particular acts on the config the
     // *daemon* holds, so naming one here would be a promise afkd cannot keep.
     //
-    // `doctor` joins them **conditionally** (ADR-0079 §2f): it is the one target-consuming
-    // command that keeps a local `[PATH]`, and a remote pass answers for the config the
-    // *daemon* loaded — the client cannot read a file on that host, and naming one here would
-    // be the same promise afkd cannot keep. So the positional is `doctor`'s only while the
-    // invocation names no daemon.
+    // `doctor` and `validate` join them **conditionally** (ADR-0079 §2f/§2g): they are the two
+    // target-consuming commands that keep a local `[PATH]`, and a remote pass or dry run
+    // answers for the config the *daemon* loaded — the client cannot read a file on that host,
+    // and naming one here would be the same promise afkd cannot keep. So the positional is
+    // theirs only while the invocation names no daemon.
     if matches!(
         command,
         Some(Command::Status | Command::Top | Command::UnpackSkills | Command::Reload)
-    ) || (matches!(command, Some(Command::Doctor)) && target.is_some())
+    ) || (matches!(command, Some(Command::Doctor | Command::Validate)) && target.is_some())
     {
         if let Some(surplus) = positional.take() {
-            // `doctor`'s surplus is the second refusal with a spelling to point at: a path
-            // that works locally is refused beside a target, and a bare "unrecognized input"
-            // would not say why. The hint interpolates the operator's own target, so it names
-            // the invocation they meant.
-            if matches!(command, Some(Command::Doctor)) {
+            // The file-naming pair's surplus is the second refusal with a spelling to point
+            // at: a path that works locally is refused beside a target, and a bare
+            // "unrecognized input" would not say why. The hint interpolates the operator's own
+            // target and their own verb, so it names the invocation they meant.
+            if let Some(word) = remote_config_word(command) {
                 let host = target.as_deref().unwrap_or_default();
                 let hint = format!(
-                    "a remote doctor answers for the daemon's own config: afkd @{host} doctor"
+                    "a remote {word} answers for the daemon's own config: afkd @{host} {word}"
                 );
                 unrecognized.push(surplus);
                 return Ok(Route::Unrecognized {
@@ -490,7 +504,13 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
             json,
             managed,
         }),
-        Some(Command::Validate) => Ok(Route::Validate(positional)),
+        // `validate` keeps its optional PATH on the **local** arm and carries the invocation's
+        // target for the remote one (ADR-0079 §2g) — the two never arrive together, since the
+        // block above refuses a positional beside a target.
+        Some(Command::Validate) => Ok(Route::Validate {
+            path: positional,
+            target,
+        }),
         // `doctor` mirrors `validate`'s optional-PATH handling on the **local** arm, and
         // carries the invocation's target for the remote one (ADR-0079 §2f) — the two never
         // arrive together, since the block above refuses a positional beside a target.
@@ -537,6 +557,20 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
             parallelism: second,
             target,
         }),
+    }
+}
+
+/// The command word to name in the surplus-positional hint, for the two commands that read a
+/// **config file** locally and answer for the *daemon's* config remotely (ADR-0079 §2f/§2g);
+/// `None` for every other command, whose surplus refuses without a spelling to point at.
+///
+/// One function rather than two hint strings: the sentence is identical bar the verb, and the
+/// operator's own word is what they need to see echoed back.
+fn remote_config_word(command: Option<Command>) -> Option<&'static str> {
+    match command {
+        Some(Command::Doctor) => Some("doctor"),
+        Some(Command::Validate) => Some("validate"),
+        _ => None,
     }
 }
 
@@ -720,15 +754,101 @@ mod tests {
 
     #[test]
     fn validate_word_with_no_path_defaults() {
-        assert_eq!(route(&["validate"]), Route::Validate(None));
+        assert_eq!(
+            route(&["validate"]),
+            Route::Validate {
+                path: None,
+                target: None
+            }
+        );
     }
 
     #[test]
     fn validate_word_with_path_carries_it() {
         assert_eq!(
             route(&["validate", "other.conf"]),
-            Route::Validate(Some("other.conf".into()))
+            Route::Validate {
+                path: Some("other.conf".into()),
+                target: None
+            }
         );
+    }
+
+    #[test]
+    fn a_target_reaches_validate_from_either_position() {
+        // The selector belongs to the invocation, so the two orders are the SAME invocation —
+        // asserted as a parity check between the two parses rather than two hand-written
+        // expectations, over the address shapes that break a parser.
+        for host in ["orion", "orion:9000", "[::1]:9000", "münchen.example"] {
+            let token = format!("@{host}");
+            let before = route(&[&token, "validate"]);
+            let after = route(&["validate", &token]);
+            assert_eq!(before, after, "the two orders differ for `{token}`");
+            assert_eq!(
+                before,
+                Route::Validate {
+                    path: None,
+                    target: Some(host.into())
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn a_targeted_validate_refuses_a_positional() {
+        // A remote validate answers for the config the *daemon* loaded — the client
+        // cannot read a file on that host — so a path beside a target is a usage refusal,
+        // hinted so the operator learns why a path that works locally does not here. Every
+        // order, since the selector is position-free and the refusal must not depend on where
+        // it was typed.
+        for args in [
+            vec!["@orion", "validate", "some.conf"],
+            vec!["validate", "some.conf", "@orion"],
+            vec!["validate", "@orion", "some.conf"],
+        ] {
+            assert_eq!(
+                route(&args),
+                Route::Unrecognized {
+                    words: vec!["some.conf".into()],
+                    hint: Some(
+                        "a remote validate answers for the daemon's own config: \
+                         afkd @orion validate"
+                            .into()
+                    ),
+                },
+                "`afkd {}`",
+                args.join(" ")
+            );
+        }
+        // The hint names the operator's **own** target, not a canned one — and the verb is
+        // theirs too, so the shared hint cannot tell a `validate` user to run `doctor`.
+        assert_eq!(
+            route(&["@münchen.example:9000", "validate", "x.conf"]),
+            Route::Unrecognized {
+                words: vec!["x.conf".into()],
+                hint: Some(
+                    "a remote validate answers for the daemon's own config: \
+                     afkd @münchen.example:9000 validate"
+                        .into()
+                ),
+            }
+        );
+    }
+
+    #[test]
+    fn validate_with_a_path_and_no_target_is_untouched() {
+        // With no daemon named, `validate PATH` is what it always was — including for a path
+        // that looks like a command word.
+        for path in ["some.conf", "doctor", "./@thing"] {
+            assert_eq!(
+                route(&["validate", path]),
+                Route::Validate {
+                    path: Some(path.into()),
+                    target: None
+                },
+                "`afkd validate {path}`"
+            );
+        }
     }
 
     #[test]
@@ -874,12 +994,11 @@ mod tests {
 
     #[test]
     fn a_target_on_a_command_that_takes_none_is_unrecognized() {
-        // `top`, `status`, `reload`, `runs`, `queue`, `doctor` and the five control verbs are
-        // the commands with a daemon to name. Everywhere else — the implicit run included —
-        // the selector is unrecognized input, refused by the `@…` token itself, sigil
-        // included. `doctor` left this set with ADR-0079 §2f; `validate` is deliberately
-        // still in it (it reads a config file and never dials anything).
-        for command in [&[][..], &["validate"], &["unpack-skills"], &["trace"]] {
+        // `top`, `status`, `reload`, `runs`, `queue`, `doctor`, `validate` and the five control
+        // verbs are the commands with a daemon to name. Everywhere else — the implicit run
+        // included — the selector is unrecognized input, refused by the `@…` token itself,
+        // sigil included.
+        for command in [&[][..], &["unpack-skills"], &["trace"]] {
             let mut args = vec!["@orion"];
             args.extend_from_slice(command);
             assert_eq!(
@@ -913,9 +1032,11 @@ mod tests {
     #[test]
     fn a_target_and_a_run_only_flag_both_refuse() {
         // The new block composes with the run-only-flag block rather than short-circuiting
-        // it: two faults, two offenders, in the order the parser decides them.
+        // it: two faults, two offenders, in the order the parser decides them. Aimed at
+        // `trace` — a command word that still refuses a target — since `validate` left the
+        // refusing set with ADR-0079 §2g and would now contribute only the one fault.
         assert_eq!(
-            route(&["@orion", "validate", "--log-format=json"]),
+            route(&["@orion", "trace", "--log-format=json"]),
             Route::unrecognized(vec!["--log-format".into(), "@orion".into()])
         );
     }
@@ -1498,7 +1619,10 @@ mod tests {
         // PATH slot does it refuse (the second assertion).
         assert_eq!(
             route(&["validate", "doctor"]),
-            Route::Validate(Some("doctor".into()))
+            Route::Validate {
+                path: Some("doctor".into()),
+                target: None
+            }
         );
         // And a known command word given as the second positional past the PATH
         // refuses outright.

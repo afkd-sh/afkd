@@ -128,6 +128,15 @@
 //!     drops, an outcome it collapses, or a reason the codec mangles reddens here rather than
 //!     as a mismatched byte in an e2e.
 //!
+//! 21. [`the_card_the_daemon_frames_is_the_card_the_client_renders`] — the `validate` twin of
+//!     criterion 20: one findings card is printed by two transports, the load this host ran and
+//!     the one the daemon an `@host` target named ran off its own disk (ADR-0079 §2g). Again
+//!     exactly one renderer, so byte-identity reduces to card equality — asserted over one
+//!     adversarial config really loaded from disk ([`validation_fixture`]: an `include`d fault,
+//!     a wide/long path, a warning between two errors, a row with no fix) and driven through
+//!     the daemon's real framing. A row the codec reorders, a trail it drops or a glyph it
+//!     mangles reddens here rather than as a mismatched byte in an e2e.
+//!
 //! The fixture ([`parity_events`]) is deliberately realistic/adversarial (multi-line and
 //! unicode/long labels, an empty and a rich detail, a guard/zero-output node, an open and a
 //! closed-with-cost node) — the inputs that actually break things. It lives in `app` because
@@ -136,6 +145,8 @@
 //! in one module is the "one shared fixture, reused by both" contract.
 
 use std::collections::BTreeMap;
+
+use unicode_width::UnicodeWidthStr;
 
 use afkd_engine::log::JsonlTraceSink;
 use afkd_engine::logclock::StampTime;
@@ -2789,5 +2800,132 @@ fn the_report_the_daemon_frames_is_the_report_the_client_renders() {
         report.findings.iter().any(|f| f.target.is_some())
             && report.findings.iter().any(|f| f.target.is_none()),
         "the fixture is missing one of the two target shapes",
+    );
+}
+
+/// One `validate` findings card as a **real** load produces one — the fixture criterion 21
+/// sends across the wire. Not hand-built: a config is written to a tempdir and run through
+/// [`crate::validate_report`] and [`crate::validate_card`], so every row is worded by the
+/// config core's own accessors rather than by this fixture's idea of them.
+///
+/// Deliberately adversarial where the document and the renderer actually work:
+///
+/// - an `include`d fragment that carries its own fault, so the `(included by …)` trail crosses
+///   and `subject`/`k_files` describe **two** files rather than one,
+/// - the fragment's directory named in **wide CJK** and at length, so a row's `loc` has a
+///   terminal width its `char` count does not predict — the class the column-alignment bug
+///   lives in,
+/// - a warning **between** two errors in source order, so the mixed sort is on the wire,
+/// - a row whose fault has no one-line fix (an empty `fix`, which the renderer's `→` column is
+///   omitted for) beside three that do,
+/// - a fault whose **body** quotes a wide/unicode service name, so the second aligned column is
+///   measured over more than ASCII too.
+///
+/// Shared with [`crate::card`]'s and [`crate::validateclient`]'s tests, so the document's own
+/// field-level assertions and this cross-surface one cannot drift onto two different cards.
+pub(crate) fn validation_fixture() -> crate::ValidateCard {
+    // A long, wide directory name for the include: the row it produces is the one whose `loc`
+    // measures differently in cells than in chars.
+    const FRAGMENT_DIR: &str = "フラグメント-deployed-by-configuration-management";
+    let dir = tempfile::TempDir::new().expect("tempdir for the validation fixture");
+    let fragment_dir = dir.path().join(FRAGMENT_DIR);
+    std::fs::create_dir(&fragment_dir).expect("create the fragment directory");
+    // Two faults in the include, so the trail rides more than one row: an agent nothing
+    // declares (a fault with **no** one-line fix) and a wide/unicode-named service with no
+    // trigger (whose body quotes that name, so the `body` column is measured in cells too).
+    std::fs::write(
+        fragment_dir.join("inner.conf"),
+        "service München::部署 {\n  \
+           trigger interval { every 1h }\n  \
+           run { run_agent nonexistent-agent-name }\n\
+         }\n\n\
+         service 東京::デプロイ {\n  \
+           run { run_cmd \"true\" }\n\
+         }\n",
+    )
+    .expect("write the included fragment");
+    let root = dir.path().join("afkd.conf");
+    std::fs::write(
+        &root,
+        format!(
+            "bind {{\n  \
+               listen \"127.0.0.1:8799\"\n  \
+               password none\n\
+             }}\n\n\
+             include \"{FRAGMENT_DIR}/inner.conf\"\n\n\
+             agent poster {{\n  \
+               worker claude {{ model opus }}\n\
+             }}\n\n\
+             service lunchbox::develop {{\n  \
+               trigger interval {{ every 1h }}\n  \
+               run {{ run_agnt poster }}\n\
+             }}\n\n\
+             workflow empty-one {{\n\
+             }}\n"
+        ),
+    )
+    .expect("write the root config");
+    let report = crate::validate_report(&root);
+    crate::validate_card(&root.display().to_string(), &report)
+}
+
+#[test]
+fn the_card_the_daemon_frames_is_the_card_the_client_renders() {
+    // Both end at the one renderer (`render::validate_card`), so the two outputs are
+    // byte-identical exactly when the two cards are equal, and equality is what is asserted
+    // here — over the daemon's **real** framing and the client's **real** document reader, so
+    // the codec's escaping is on the path.
+    let card = validation_fixture();
+    let line = crate::host::card_answer(&card);
+
+    let Ok(Frame::Meta(Meta::Validate { json })) =
+        crate::proto::from_line::<Frame>(line.trim_end())
+    else {
+        panic!("the daemon frames a card as `Meta::Validate`: {line}");
+    };
+    assert_eq!(
+        crate::card::from_document(&json),
+        Some(card.clone()),
+        "the remote arm renders a different card than the local one would",
+    );
+
+    // Not vacuous: the fixture really carries every class the wire could lose, so a codec that
+    // dropped any of them would have to move the assertion above.
+    assert!(
+        card.n_errors >= 2 && card.n_warnings >= 1,
+        "the fixture needs both severities on the card: {card:?}",
+    );
+    assert_eq!(card.k_files, 2, "the errors must span two files: {card:?}");
+    assert!(
+        card.files.len() >= 2,
+        "the closure must name the include: {card:?}",
+    );
+    assert!(
+        card.rows.iter().any(|r| !r.trail.is_empty()),
+        "an included fault must carry its `(included by …)` trail: {card:?}",
+    );
+    assert!(
+        card.rows.iter().any(|r| r.fix.is_empty()) && card.rows.iter().any(|r| !r.fix.is_empty()),
+        "the fixture needs a row with a fix and one without: {card:?}",
+    );
+    // Both aligned columns are measured over wide cells, not just the first: a `loc` under the
+    // CJK fragment directory, and a `body` quoting a CJK service name. A cell whose terminal
+    // width differs from its `char` count is the class the width arithmetic gets wrong.
+    let wide = |cell: &str| cell.width() != cell.chars().count();
+    assert!(
+        card.rows.iter().any(|r| wide(&r.loc)),
+        "the fixture needs a wide `loc`, the class the column widths are measured in: {card:?}",
+    );
+    assert!(
+        card.rows.iter().any(|r| wide(&r.body)),
+        "…and a wide `body`, so the second aligned column is exercised too: {card:?}",
+    );
+    // The mixed sort really is mixed: a warning sits between two errors, so a wire that
+    // reordered the rows would print a differently-ordered card.
+    let glyphs: Vec<char> = card.rows.iter().map(|r| r.glyph).collect();
+    assert!(
+        glyphs.windows(3).any(|w| w[0] == '⚠' && w[1] == '✗')
+            || glyphs.windows(3).any(|w| w[0] == '✗' && w[1] == '⚠'),
+        "the fixture must interleave the two severities: {glyphs:?}",
     );
 }

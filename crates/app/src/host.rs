@@ -493,15 +493,16 @@ struct Inner {
     /// bytes drifting from the broadcast ones.
     host_load: Option<Arc<str>>,
     /// The config file **this daemon loaded**, the one a [`Command::Doctor`] query runs its
-    /// readiness pass against (ADR-0079 §2f). Set by `run_headless` through
-    /// [`SocketHost::set_config_path`]; `None` on every non-daemon path (unit tests,
-    /// `validate`/`doctor`), which answers the query `Meta::Error` instead.
+    /// readiness pass against (ADR-0079 §2f) and a [`Command::Validate`] query re-reads
+    /// (ADR-0079 §2g). Set by `run_headless` through [`SocketHost::set_config_path`]; `None` on
+    /// every non-daemon path (unit tests, `validate`/`doctor`), which answers either query
+    /// `Meta::Error` instead.
     ///
-    /// A path rather than the built `Config`: the pass re-loads and re-builds the file
-    /// ([`crate::doctor`]), so it answers for the config as it stands **now** — which is also
-    /// what a reload would load. A remote `doctor` can therefore report a fault the running
-    /// daemon is not yet suffering from, which is the honest reading of "can this host run its
-    /// config" and is written down in ADR-0079 §2f.
+    /// A path rather than the built `Config`: both queries re-load the file
+    /// ([`crate::doctor`], [`crate::validate_report`]), so each answers for the config as it
+    /// stands **now** — which is also what a reload would load. A remote `doctor`/`validate`
+    /// can therefore report a fault the running daemon is not yet suffering from, which is the
+    /// honest reading of both questions and is written down in ADR-0079 §2f/§2g.
     config_path: Option<PathBuf>,
     /// Whether a readiness pass is in flight, the single-flight guard a [`Command::Doctor`]
     /// query takes (ADR-0079 §2f). The one served query that **executes**: a client that asked
@@ -2430,6 +2431,16 @@ fn handle_connection(
                         Command::Doctor => {
                             let _ = reply_tx.try_send(doctor_answer(&shared, doctor_gated));
                         }
+                        // The config dry run (ADR-0079 §2g), beside the three above and ahead
+                        // of the drain guard for the same reason: it applies nothing, so there
+                        // is nothing for the guard to drop, and "would this config still load?"
+                        // is a fair question of a daemon that is winding down. Unlike `doctor`
+                        // it does not execute — one bounded read of a small file — so it needs
+                        // neither the endpoint gate nor a single-flight guard, and it carries
+                        // no field for a client to widen the work with.
+                        Command::Validate => {
+                            let _ = reply_tx.try_send(validate_answer(&shared));
+                        }
                         // While draining, refuse every operator command *and* `reload`
                         // rather than forward it into a loop that would silently drop it (or
                         // kick off a reconcile against a draining supervisor). Reply
@@ -2886,12 +2897,66 @@ pub(crate) fn report_answer(report: &crate::ReadinessReport) -> Arc<str> {
     line.into()
 }
 
+/// The pre-framed answer to one [`Command::Validate`] query (ADR-0079 §2g): the findings card
+/// for the config **this daemon loaded**, re-read from its own disk right now, served compact.
+///
+/// Unlike its `doctor` sibling it does not execute either, so it needs no endpoint gate, no
+/// single-flight guard and no deadline: a repeated query costs one bounded read of a small file
+/// per ask.
+///
+/// One refusal beyond the frame cap, `Meta::Error` so the operator reads a reason rather than a
+/// timeout: a host with no injected config path — a non-daemon host (unit tests, `validate`/
+/// `doctor`'s own in-process host), which has no config to answer for.
+///
+/// The path is cloned out **under** the registry lock and the config walk happens outside it,
+/// the discipline this module's docs state for every I/O the registry hands out.
+fn validate_answer(shared: &Shared) -> Arc<str> {
+    let framed = |meta| format!("{}\n", proto::to_line(&Frame::Meta(meta)));
+    let Some(path) = lock(shared).config_path.clone() else {
+        return framed(Meta::Error {
+            message: "this daemon has no config to check".to_string(),
+        })
+        .into();
+    };
+    let report = crate::validate_report(&path);
+    card_answer(&crate::card::validate_card(
+        &path.display().to_string(),
+        &report,
+    ))
+}
+
+/// Frame one composed [`ValidateCard`](crate::ValidateCard) as the [`Meta::Validate`] line the
+/// asking client reads, refusing — never truncating — a card the codec cannot carry.
+///
+/// The cap bites only on a config whose faults alone run past 64 KiB, which has more urgent
+/// problems than this query; naming the size is strictly better than writing a line the client
+/// cannot decode. `pub(crate)` so the surface-parity assertion can drive the daemon's **real**
+/// framing rather than a hand-built line.
+pub(crate) fn card_answer(card: &crate::ValidateCard) -> Arc<str> {
+    let framed = |meta| format!("{}\n", proto::to_line(&Frame::Meta(meta)));
+    let json = crate::card::to_document(card);
+    let document = json.len();
+    // Measured on the **framed** line, escaping and all — that is what the client's capped
+    // `read_line` has to swallow — while the message names the document's own size, which is
+    // the number an operator can act on.
+    let line = framed(Meta::Validate { json });
+    if line.len() > MAX_LINE {
+        return framed(Meta::Error {
+            message: format!(
+                "the findings card is {document} bytes, over the wire's {MAX_LINE}-byte frame limit"
+            ),
+        })
+        .into();
+    }
+    line.into()
+}
+
 /// A stable, human-readable label for a control [`Command`], for the daemon log (ADR-0065).
 /// `Unknown` returns `None` — an unrecognised tag is ignored by the mux, so nothing was
-/// acted on to record — and so do `status`, `runs` and `doctor`: they are read-only queries,
-/// not controls, and the attach that carried them is already on the transcript. `reload` is
-/// labelled here too (it is logged as a control command even though it routes to the reload
-/// path, not a `ServiceControl`).
+/// acted on to record — and so do `status`, `runs`, `doctor` and `validate`: they are read-only
+/// queries, not controls, and the attach that carried them is already on the transcript.
+/// `reload` is labelled here too (it is logged as a control command even though it routes to
+/// the reload path, not a `ServiceControl`).
 fn command_label(command: &Command) -> Option<String> {
     Some(match command {
         Command::Start { service } => format!("start {service}"),
@@ -2904,7 +2969,11 @@ fn command_label(command: &Command) -> Option<String> {
         // the next morning is explained by the line that widened it, and by nothing else —
         // the change lives only in memory and is written nowhere.
         Command::QueueParallelism { queue, parallelism } => queue_width_label(queue, *parallelism),
-        Command::Status | Command::Runs { .. } | Command::Doctor | Command::Unknown => return None,
+        Command::Status
+        | Command::Runs { .. }
+        | Command::Doctor
+        | Command::Validate
+        | Command::Unknown => return None,
     })
 }
 
@@ -2930,14 +2999,15 @@ fn to_service_control(command: Command) -> Option<ServiceControl> {
         Command::Restart { service } => Some(ServiceControl::Restart { name: service }),
         Command::Fire { service } => Some(ServiceControl::Fire { name: service }),
         Command::Force { service } => Some(ServiceControl::Force(service)),
-        // Reload, the lane-parallelism verb and the three read-only queries are all intercepted
-        // by the mux before this maps (none is a `ServiceControl`: §2, ADR-0079 §2b/§2d/§2f,
-        // and the lane verb names no service and carries no recipe); the arms keep the match
-        // total.
+        // Reload, the lane-parallelism verb and the four read-only queries are all intercepted
+        // by the mux before this maps (none is a `ServiceControl`: §2, ADR-0079
+        // §2b/§2d/§2f/§2g, and the lane verb names no service and carries no recipe); the arms
+        // keep the match total.
         Command::Reload
         | Command::Status
         | Command::Runs { .. }
         | Command::Doctor
+        | Command::Validate
         | Command::QueueParallelism { .. } => None,
         Command::Unknown => None,
     }
@@ -7483,6 +7553,226 @@ mod tests {
         client.send(&Frame::Command(Command::Doctor));
         assert!(
             matches!(client.read::<Frame>(), Frame::Meta(Meta::Doctor { .. })),
+            "a draining daemon still answers the query"
+        );
+        // …while a mutating command on the same connection is still refused.
+        client.send(&Frame::Command(Command::Reload));
+        assert_eq!(
+            client.read::<Frame>(),
+            Frame::Meta(Meta::Error {
+                message: "The daemon is shutting down".into(),
+            })
+        );
+        drop(host);
+    }
+
+    // --- ADR-0079 §2g: the served config validation ---------------------------------------
+
+    /// A root config that `include`s a **broken** fragment, in a fresh tempdir — the shape that
+    /// makes the served card carry everything a trivial one would not: an `(included by …)`
+    /// trail, a warning beside an error, and a verdict naming a file other than the root.
+    /// Returns the tempdir (which must outlive the daemon reading it) and the root's path.
+    fn faulty_config() -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("inner.conf"),
+            "service München::部署 {\n  trigger interval { every 1h }\n  \
+             run { run_agent nonexistent-agent-name }\n}\n",
+        )
+        .unwrap();
+        let path = dir.path().join("afkd.conf");
+        std::fs::write(
+            &path,
+            "bind {\n  listen \"127.0.0.1:8799\"\n  password none\n}\n\n\
+             include \"inner.conf\"\n\n\
+             service noop {\n  trigger none {}\n  run { run_cmd \"true\" }\n}\n",
+        )
+        .unwrap();
+        (dir, path)
+    }
+
+    #[test]
+    fn a_validate_query_is_answered_from_the_daemons_own_config() {
+        // ADR-0079 §2g, two-sided over a real socket: a client attaches, asks
+        // `Command::Validate`, and gets the findings card back **on its own connection**,
+        // composed by the daemon from the config *it* was handed. A second client sees none of
+        // it — the answer is addressed, not broadcast — and can still transact afterwards, so
+        // "saw nothing" is not "was wedged".
+        let (_config_dir, config_path) = faulty_config();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sock");
+        let (sender, rx) = control_channel();
+        let host =
+            SocketHost::start(&path, sender, Arc::new(|| {}), &[], None, None, None).unwrap();
+        host.set_config_path(&config_path);
+
+        let mut client = TestClient::connect(&path);
+        client.attach();
+        let mut bystander = TestClient::connect(&path);
+        bystander.attach();
+        client.send(&Frame::Command(Command::Validate));
+
+        let Frame::Meta(Meta::Validate { json }) = client.read::<Frame>() else {
+            panic!("the query is answered with the findings card");
+        };
+        assert!(!json.contains('\n'), "the wire spelling is compact: {json}");
+        let root = config_path.display().to_string();
+        let local = crate::validate_card(&root, &crate::validate_report(&config_path));
+        assert_eq!(
+            crate::card::from_document(&json),
+            Some(local.clone()),
+            "the served card is the one a local validate of the same config produces",
+        );
+        // Non-vacuous: the fixture really is a config with faults spanning two files, so an
+        // empty or root-only card could not have passed the comparison above.
+        assert!(
+            local.n_errors > 0 && local.n_warnings > 0 && local.subject != root,
+            "the fixture must carry both severities and name the include: {local:?}"
+        );
+        assert!(
+            bystander.read_line().is_none(),
+            "the answer goes to the asking client alone"
+        );
+        // …and the bystander is not merely silent: its own query is still answered, so another
+        // client's validate left this connection untouched rather than wedged.
+        bystander.send(&Frame::Command(Command::Status));
+        assert_eq!(
+            bystander.read::<Frame>(),
+            Frame::Meta(Meta::Error {
+                message: "this daemon has no status snapshot".into(),
+            }),
+            "the bystander's own connection still transacts"
+        );
+        // A read-only query is not a control: nothing was muxed into the supervisor, and
+        // nothing was recorded in the control audit.
+        assert!(
+            rx.recv_timeout(Duration::from_millis(300)).is_err(),
+            "a validate query must not mux into a ServiceControl"
+        );
+        assert_eq!(
+            command_label(&Command::Validate),
+            None,
+            "a read-only query stays out of the control audit"
+        );
+        drop(host);
+    }
+
+    #[test]
+    fn a_daemon_with_no_config_refuses_the_validate_query() {
+        // A host nobody handed a config path to (any non-daemon host — `validate`/`doctor`'s
+        // own in-process host, and every unit-test one) answers `Meta::Error`, so the client
+        // prints a reason and exits 1 rather than waiting out its answer deadline on silence.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sock");
+        let (sender, _rx) = control_channel();
+        let host =
+            SocketHost::start(&path, sender, Arc::new(|| {}), &[], None, None, None).unwrap();
+        let mut client = TestClient::connect(&path);
+        client.attach();
+
+        client.send(&Frame::Command(Command::Validate));
+        assert_eq!(
+            client.read::<Frame>(),
+            Frame::Meta(Meta::Error {
+                message: "this daemon has no config to check".into(),
+            })
+        );
+        drop(host);
+    }
+
+    #[test]
+    fn an_unauthenticated_endpoint_still_answers_the_validate_query() {
+        // The deliberate divergence from `doctor` (ADR-0079 §2g): that gate is about *forking*,
+        // not about disclosure, and this query forks nothing — it is a bounded read of the
+        // daemon's own config, exactly the class `status`/`runs` already answer on an open
+        // endpoint. Gating it here would imply the wrong rule, so it is asserted open.
+        let (_config_dir, config_path) = faulty_config();
+        let (host, addr, _rx, _dir) = started_tcp_open(&[]);
+        host.set_config_path(&config_path);
+        let mut client = TestClient::connect_tcp(addr);
+        client.attach();
+
+        client.send(&Frame::Command(Command::Validate));
+        assert!(
+            matches!(client.read::<Frame>(), Frame::Meta(Meta::Validate { .. })),
+            "an open endpoint answers the validate query"
+        );
+        // …while the query that *does* fork is still refused on the very same connection, so
+        // this is a per-query rule rather than a gate that was simply dropped.
+        client.send(&Frame::Command(Command::Doctor));
+        assert!(
+            matches!(client.read::<Frame>(), Frame::Meta(Meta::Error { .. })),
+            "the readiness pass keeps its endpoint gate"
+        );
+        drop(host);
+    }
+
+    #[test]
+    fn a_card_over_the_frame_cap_is_refused_by_size() {
+        // The frame cap is a refusal, not a truncation: a line the client cannot decode would
+        // be read as silence, which is the one thing worse than a named refusal. A card just
+        // under the cap still frames, so the bound is exercised from both sides.
+        let row = |i: usize| crate::CardRow {
+            glyph: '✗',
+            loc: format!("/home/u/.config/afkd/services/team/fragment-{i:04}.conf:42"),
+            body: format!("Unknown step `run_agnt` in service `münchen::deploy-{i:04}`"),
+            fix: "Did you mean `run_agent`?".to_string(),
+            trail: " (included by /home/u/.config/afkd/afkd.conf)".to_string(),
+        };
+        let card = |n: usize| crate::ValidateCard {
+            config_path: "/home/u/.config/afkd/afkd.conf".to_string(),
+            rows: (0..n).map(row).collect(),
+            n_errors: n,
+            n_warnings: 0,
+            stopped_early: false,
+            subject: "/home/u/.config/afkd/afkd.conf".to_string(),
+            k_files: n,
+            files: Vec::new(),
+        };
+        assert!(
+            matches!(
+                proto::from_line::<Frame>(card_answer(&card(50)).trim_end()).unwrap(),
+                Frame::Meta(Meta::Validate { .. })
+            ),
+            "a realistically-sized card frames"
+        );
+
+        let huge = card(1_000);
+        let document = crate::card::to_document(&huge).len();
+        assert_eq!(
+            proto::from_line::<Frame>(card_answer(&huge).trim_end()).unwrap(),
+            Frame::Meta(Meta::Error {
+                message: format!(
+                    "the findings card is {document} bytes, over the wire's \
+                     {MAX_LINE}-byte frame limit"
+                ),
+            })
+        );
+    }
+
+    #[test]
+    fn a_draining_daemon_still_answers_the_validate_query() {
+        // The drain guard refuses every *mutating* command, because forwarding one into a
+        // draining loop would silently drop it. A dry run applies nothing, so it has nothing to
+        // drop — and "would this config still load?" is a fair question of a daemon that is
+        // winding down — so it is placed ahead of the guard, exactly as its three siblings are.
+        let (_config_dir, config_path) = faulty_config();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sock");
+        let (sender, _rx) = control_channel();
+        let host =
+            SocketHost::start(&path, sender, Arc::new(|| {}), &[], None, None, None).unwrap();
+        host.set_config_path(&config_path);
+        let observer = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
+        let mut client = TestClient::connect(&path);
+        client.attach();
+
+        observer.draining();
+        assert_eq!(client.read::<Frame>(), Frame::Meta(Meta::Quitting));
+
+        client.send(&Frame::Command(Command::Validate));
+        assert!(
+            matches!(client.read::<Frame>(), Frame::Meta(Meta::Validate { .. })),
             "a draining daemon still answers the query"
         );
         // …while a mutating command on the same connection is still refused.

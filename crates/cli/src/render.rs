@@ -4,9 +4,9 @@
 
 use afkd_app::afkd_config::{ConfigError, ConfigWarning, Finding};
 use afkd_app::{
-    BootstrapError, DefaultConfigPathError, ProbeFinding, ProbeOutcome, ReadinessReport,
+    BootstrapError, CardRow, DefaultConfigPathError, ProbeFinding, ProbeOutcome, ReadinessReport,
     RunsReport, ServiceDescription, StatusReport, TraceReadError, UnpackReport, UnpackSkillsError,
-    ValidationReport,
+    ValidateCard, ValidationReport,
 };
 use termcolor::{Color, ColorChoice, ColorSpec, StandardStream, WriteColor};
 use unicode_width::UnicodeWidthStr;
@@ -94,7 +94,7 @@ fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
     row(
         out,
         "validate [PATH]",
-        "Check a config loads and constructs, then report.",
+        "Check a config loads and constructs, then report (local, or the @host target).",
         ITEM_WIDTH,
     )?;
     row(
@@ -328,6 +328,17 @@ pub(crate) fn unpack_skills_success(report: &UnpackReport) {
     println!("{}", unpack_skills_success_line(report));
 }
 
+/// The plural suffix for a count: `""` for one, `"s"` otherwise. Private per module, the way
+/// `runs.rs` and `card.rs` each keep their own — a three-line pluralizer is not worth a shared
+/// public spelling.
+fn plural(n: usize) -> &'static str {
+    if n == 1 {
+        ""
+    } else {
+        "s"
+    }
+}
+
 /// The exact `afkd unpack-skills` success line.
 pub(crate) fn unpack_skills_success_line(report: &UnpackReport) -> String {
     format!(
@@ -446,6 +457,17 @@ pub(crate) fn doctor_error(message: &str) {
     eprintln!("afkd doctor: {message}");
 }
 
+/// Render an `afkd @host validate` failure to stderr (ADR-0079 §2g): a daemon that could
+/// not be reached, refused the query (a host with no config to check, a card too large to
+/// frame), never answered, or served a card this build cannot read. Prefixed `afkd validate: `,
+/// the `afkd <verb>: ` shape [`status_error`] and [`doctor_error`] use — a statement about the
+/// *invocation*, kept apart from the findings themselves. A fresh function rather than a
+/// generalization of its siblings, so their bytes cannot move. The caller exits **1** and
+/// prints no verdict at all: "could not ask" must never be readable as "invalid".
+pub(crate) fn validate_error(message: &str) {
+    eprintln!("afkd validate: {message}");
+}
+
 /// One descriptive line per configured service (name, trigger kind, working
 /// location), written to stdout on the headless run path before supervision starts.
 pub(crate) fn service_plan(services: &[ServiceDescription]) {
@@ -466,34 +488,44 @@ pub(crate) fn service_plan_line(svc: &ServiceDescription) -> String {
     )
 }
 
-/// Render the full `validate` report, on the "notices to stderr, verdict to stdout"
-/// split. **One card, both paths** (ADR-0074): the findings — errors (`✗`) and warnings
-/// (`⚠`) interleaved in source order with a shared `→ fix` column — always go to stderr
-/// (glyph coloured), each row from an included file trailing `(included by <root>)`.
-/// Only the verdict differs: with any error it is
-/// `✗ <subject>: invalid — N error(s)[ across K files][, M warning(s)]` to stdout —
-/// `subject` is the file(s) the errors live in, never the clean root (see
-/// [`verdict_subject`]) — and with none it is `✓ path: valid` plus the checked-files
-/// listing.
-///
-/// The glyphs and column alignment live **here** (the presentation layer); the *wording*
-/// is composed from the config core's own accessors, never re-phrased.
+/// Render the full `validate` report of the config at `path`, on the "notices to stderr,
+/// verdict to stdout" split — the **local** transport's entry point, a two-line wrapper that
+/// composes the card in `afkd-app` and hands it to [`validate_card`], which is where the whole
+/// surface actually lives. Its three call sites (`validate`, `doctor`'s up-front gate, the run
+/// path's) are therefore unchanged by the remote arm, and so are their bytes.
 pub(crate) fn validate_report(path: &str, report: &ValidationReport) {
+    validate_card(&afkd_app::validate_card(path, report));
+}
+
+/// Render one composed findings card — the **one** renderer both transports end at (ADR-0079
+/// §2g): a local `validate` composes the card in-process, `afkd @host validate` decodes the one
+/// the daemon composed off its own disk, and neither can word a config's faults differently
+/// because there is nowhere for a second wording to live.
+///
+/// **One card, both verdicts** (ADR-0074): the findings — errors (`✗`) and warnings (`⚠`)
+/// interleaved in source order with a shared `→ fix` column — always go to stderr (glyph
+/// coloured), each row from an included file trailing `(included by <root>)`. Only the verdict
+/// differs: with any error it is `✗ <subject>: invalid — N error(s)[ across K files][, M
+/// warning(s)]` to stdout — `subject` is the file(s) the errors live in, never the clean root —
+/// and with none it is `✓ path: valid` plus the checked-files listing.
+///
+/// The glyphs and column alignment live **here** (the presentation layer); the *wording* is
+/// composed in `afkd-app` from the config core's own accessors, never re-phrased.
+pub(crate) fn validate_card(card: &ValidateCard) {
     // Any error ⇒ the unified aligned card: the mixed error+warning findings to
     // **stderr** (the glyph coloured through a color-aware sink), the verdict to
     // **stdout** (the established "notices to stderr, verdict to stdout" split).
-    if !report.errors.is_empty() {
+    if card.n_errors > 0 {
         let mut out = stderr_stream();
-        let _ = write_findings_card(&mut out, &report.errors, &report.warnings, path);
+        let _ = write_findings_card(&mut out, &card.rows);
         // The verdict names the file(s) the errors actually live in, never the root when
         // the root is clean (an include-only break must not brand the main config).
-        let (subject, k_files) = verdict_subject(path, &report.errors);
-        let verdict = invalid_verdict(
-            &subject,
-            report.errors.len(),
-            report.warnings.len(),
-            report.stopped_early,
-            k_files,
+        let verdict = afkd_app::invalid_verdict(
+            &card.subject,
+            card.n_errors,
+            card.n_warnings,
+            card.stopped_early,
+            card.k_files,
         );
         let _ = write_severity_line(&mut stdout_stream(), &verdict);
         return;
@@ -502,91 +534,17 @@ pub(crate) fn validate_report(path: &str, report: &ValidationReport) {
     // No errors ⇒ the `✓ valid` path. Warnings (if any) render through the SAME card the
     // `✗` path renders — aligned and source-sorted, minus the `✗` rows — so a reader
     // learns one shape rather than two (ADR-0074).
-    let _ = write_findings_card(&mut stderr_stream(), &[], &report.warnings, path);
-    let verdict = valid_verdict(path);
+    let _ = write_findings_card(&mut stderr_stream(), &card.rows);
+    let verdict = afkd_app::valid_verdict(&card.config_path);
     let mut out = stdout_stream();
     let _ = write_severity_line(&mut out, &verdict);
     // The closure the verdict actually covered, under it, relative to the root config's
     // own directory: these lines carry no severity glyph, so they are written plainly
     // rather than through `write_severity_line`.
-    let root_dir = Path::new(path).parent();
-    for line in checked_files_lines(&report.files, report.stopped_early, root_dir) {
+    let root_dir = Path::new(&card.config_path).parent();
+    let files: Vec<PathBuf> = card.files.iter().map(PathBuf::from).collect();
+    for line in afkd_app::checked_files_lines(&files, card.stopped_early, root_dir) {
         let _ = writeln!(out, "{line}");
-    }
-}
-
-/// One row of the unified findings card, worded once by the config core: the severity
-/// glyph, the `file:line` location, the located-free body, and the `→ fix` (empty when
-/// the fault has no one-line fix).
-struct CardRow {
-    glyph: char,
-    /// `(file, line)` sort key — findings sort by source position, ties keep discovery
-    /// order (a stable sort).
-    sort_key: (String, usize),
-    loc: String,
-    body: String,
-    fix: String,
-    /// The ` (included by <root>)` trail appended to the very end of the row when its
-    /// file differs from the root config (empty otherwise) — trailing, so it never
-    /// disturbs the aligned `loc`/`body`/`fix` columns.
-    trail: String,
-}
-
-/// Merge errors (`✗`) and warnings (`⚠`) into one source-sorted list of [`CardRow`]s.
-/// Errors keep discovery order among themselves, then warnings; the stable sort by
-/// `(file, line)` interleaves them by source position without disturbing ties.
-fn card_rows(errors: &[Finding], warnings: &[ConfigWarning], root: &str) -> Vec<CardRow> {
-    let mut rows: Vec<CardRow> = Vec::with_capacity(errors.len() + warnings.len());
-    for e in errors {
-        let sort_key = (e.file.display().to_string(), e.error.line().unwrap_or(0));
-        let trail = trail_for(&sort_key.0, root);
-        rows.push(CardRow {
-            glyph: '✗',
-            sort_key,
-            loc: e.location(),
-            body: e.card_message(),
-            fix: e.fix_note(),
-            trail,
-        });
-    }
-    for w in warnings {
-        let sort_key = warning_sort_key(w);
-        let trail = trail_for(&sort_key.0, root);
-        rows.push(CardRow {
-            glyph: '⚠',
-            sort_key,
-            loc: w.location(),
-            body: w.card_body(),
-            fix: w.card_fix(),
-            trail,
-        });
-    }
-    rows.sort_by(|a, b| a.sort_key.cmp(&b.sort_key));
-    rows
-}
-
-/// The ` (included by <root>)` trail for a row whose source `file` differs from the
-/// `root` config, else the empty string. Compared as displayed strings — both are the
-/// concrete paths the walk used, so they match cleanly for a root fault and differ for
-/// an included one.
-fn trail_for(file: &str, root: &str) -> String {
-    if file == root {
-        String::new()
-    } else {
-        format!(" (included by {root})")
-    }
-}
-
-/// The `(file, line)` sort key of a warning, parsed from its `file:line` location
-/// (all warning variants render one). Splitting on the last `:` keeps a path that
-/// itself contains none; a missing/non-numeric line degrades to `0`.
-fn warning_sort_key(w: &ConfigWarning) -> (String, usize) {
-    let loc = w.location();
-    match loc.rsplit_once(':') {
-        Some((file, num)) if !num.is_empty() && num.chars().all(|c| c.is_ascii_digit()) => {
-            (file.to_string(), num.parse().unwrap_or(0))
-        }
-        _ => (loc, 0),
     }
 }
 
@@ -614,7 +572,7 @@ pub(crate) fn findings_rows(
     warnings: &[ConfigWarning],
     root: &str,
 ) -> Vec<String> {
-    let rows = card_rows(errors, warnings, root);
+    let rows = afkd_app::card_rows(errors, warnings, root);
     let (w1, w2) = card_widths(&rows);
     rows.iter()
         .map(|r| format!("  {}{}", r.glyph, row_tail(r, w1, w2)))
@@ -678,130 +636,15 @@ fn write_severity_line(out: &mut dyn WriteColor, line: &str) -> io::Result<()> {
 /// [`findings_rows`] returns.
 ///
 /// The **one** card the `validate` surface renders (ADR-0074 §4): the `✓` path calls it
-/// with an empty `errors` slice rather than through a second per-variant renderer, so a
+/// with a rows list carrying no `✗` rather than through a second per-variant renderer, so a
 /// warnings-only config gets the same aligned, source-sorted block minus the `✗` rows.
-fn write_findings_card(
-    out: &mut dyn WriteColor,
-    errors: &[Finding],
-    warnings: &[ConfigWarning],
-    root: &str,
-) -> io::Result<()> {
-    let rows = card_rows(errors, warnings, root);
-    let (w1, w2) = card_widths(&rows);
-    for row in &rows {
+fn write_findings_card(out: &mut dyn WriteColor, rows: &[CardRow]) -> io::Result<()> {
+    let (w1, w2) = card_widths(rows);
+    for row in rows {
         let line = format!("  {}{}", row.glyph, row_tail(row, w1, w2));
         write_severity_line(out, &line)?;
     }
     Ok(())
-}
-
-/// The verdict subject and the number of distinct error-bearing files. The `subject`
-/// is the `root` iff the root file has ≥1 error, else the first (source-order)
-/// error-bearing file — so an include-only break names the include, never the clean
-/// main config. `k` counts the distinct error-bearing files, in discovery order.
-fn verdict_subject(root: &str, errors: &[Finding]) -> (String, usize) {
-    let mut files: Vec<String> = Vec::new();
-    for e in errors {
-        let file = e.file.display().to_string();
-        if !files.iter().any(|f| f == &file) {
-            files.push(file);
-        }
-    }
-    let subject = if files.iter().any(|f| f == root) {
-        root.to_string()
-    } else {
-        files.first().cloned().unwrap_or_else(|| root.to_string())
-    };
-    (subject, files.len())
-}
-
-/// The `✗ <subject>: invalid — N error(s)[ across K files][, M warning(s)]` verdict (the
-/// fault-count mirror of `✓ path: valid`). `subject` is the file the errors live in (the
-/// root when it has any, else the first error-bearing include — [`verdict_subject`]), so
-/// a clean main config that `include`s a broken file is never branded invalid. Singular/
-/// plural per count; the ` across K files` clause appears only when `k_files > 1`. On a
-/// `stopped_early` bail the count is **not** exhaustive (a fatal bail records exactly one
-/// finding, so `k_files` is 1), so the ` (stopped early; fix and re-run)` suffix is
-/// appended and the warnings clause omitted (Target B's shape, unchanged).
-pub(crate) fn invalid_verdict(
-    subject: &str,
-    n_err: usize,
-    m_warn: usize,
-    stopped_early: bool,
-    k_files: usize,
-) -> String {
-    let errs = format!("{n_err} error{}", plural(n_err));
-    if stopped_early {
-        format!("✗ {subject}: invalid — {errs} (stopped early; fix and re-run)")
-    } else {
-        let across = if k_files > 1 {
-            format!(" across {k_files} files")
-        } else {
-            String::new()
-        };
-        let warns = format!("{m_warn} warning{}", plural(m_warn));
-        format!("✗ {subject}: invalid — {errs}{across}, {warns}")
-    }
-}
-
-/// The plural suffix for a count: `""` for one, `"s"` otherwise.
-fn plural(n: usize) -> &'static str {
-    if n == 1 {
-        ""
-    } else {
-        "s"
-    }
-}
-
-/// The `✓ <path>: valid` verdict line — the single confirmation that the named config
-/// parsed, resolved, and constructed cleanly (ADR-0010). Split out so its exact text
-/// is assertable without capturing process stdout.
-pub(crate) fn valid_verdict(path: &str) -> String {
-    format!("✓ {path}: valid")
-}
-
-/// The `Checked N files under <dir>:` header and one indented path per file — the
-/// include closure the verdict above actually covered, in walk order. Returns the strings
-/// so a unit test pins them exactly.
-///
-/// `root_dir` is the root config's own directory: it is named **once** in the header, and
-/// every file under it renders relative to it, so what varies between entries is what the
-/// reader sees. A file outside that directory keeps its absolute path — a `../..`-heavy
-/// relative path is worse than the full one — and a root with no nameable parent
-/// (`validate a.conf`) falls back to the bare `Checked N files:` header with full paths,
-/// since the under-a-dir form needs a directory to name.
-///
-/// Empty — no header, no list — in two cases, which is the listing's whole guard (it
-/// belongs to `validate`'s verdict alone; `doctor` prints no closure at all):
-///
-/// - `stopped_early`: the walk never reached EOF and stopped following includes at the
-///   bail, so `files` is a *partial* closure. Printing it as coverage would restate the
-///   very false confidence this listing exists to remove.
-/// - Fewer than two files: a single-file config's list would only repeat the verdict's
-///   own path, so it renders exactly as it did before this listing existed.
-///
-/// Entries are never basenames: telling apart two same-named copies of a fragment is the
-/// point of naming the closure at all, which is why the relative form keeps its
-/// directories.
-pub(crate) fn checked_files_lines(
-    files: &[PathBuf],
-    stopped_early: bool,
-    root_dir: Option<&Path>,
-) -> Vec<String> {
-    if stopped_early || files.len() < 2 {
-        return Vec::new();
-    }
-    let n = files.len();
-    let dir = root_dir.filter(|d| !d.as_os_str().is_empty());
-    let mut lines = match dir {
-        Some(dir) => vec![format!("  Checked {n} files under {}:", dir.display())],
-        None => vec![format!("  Checked {n} files:")],
-    };
-    lines.extend(files.iter().map(|f| {
-        let shown = dir.and_then(|dir| f.strip_prefix(dir).ok()).unwrap_or(f);
-        format!("    {}", shown.display())
-    }));
-    lines
 }
 
 /// The **wiring-seam** warnings — an unrecognized worker `model`
@@ -1074,6 +917,11 @@ fn bold_red(out: &mut StandardStream, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // The verdict/listing composers moved into `afkd-app` with the card itself (ADR-0079 §2g),
+    // so the daemon can compose what this crate writes. Imported under their own names here so
+    // the assertions below — the byte-level lock on the *local* `validate` output — are the
+    // ones that were always there, with no expectation edited.
+    use afkd_app::{card_rows, checked_files_lines, invalid_verdict, valid_verdict};
     use termcolor::{Ansi, NoColor};
 
     /// Render the usage screen to a plain (color-stripped) buffer.
@@ -2114,29 +1962,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn verdict_subject_prefers_the_root_else_the_first_include() {
-        // The root is the subject iff it has ≥1 error, else the first (source-order)
-        // error-bearing file; `k` counts the distinct error-bearing files.
-        let triggerless = |name: &str| ConfigError::ServiceWithoutTrigger {
-            name: name.into(),
-            line: 1,
-        };
-        // Root has an error ⇒ subject is the root, even with an include also broken.
-        let (subject, k) = verdict_subject(
-            "afkd.conf",
-            &[
-                err_finding("child.conf", triggerless("t")),
-                err_finding("afkd.conf", triggerless("s")),
-            ],
-        );
-        assert_eq!((subject.as_str(), k), ("afkd.conf", 2));
-        // Root clean, one include broken ⇒ subject is that include, k == 1.
-        let (subject, k) =
-            verdict_subject("afkd.conf", &[err_finding("child.conf", triggerless("t"))]);
-        assert_eq!((subject.as_str(), k), ("child.conf", 1));
-    }
-
     /// One fixture per [`ConfigWarning`] variant, in declaration order — the corpus the
     /// `✓`-path drift guard folds. A variant the card cannot render (or renders empty)
     /// makes `every_warning_variant_renders_on_the_valid_path` red: on the `✓` path the
@@ -2218,7 +2043,7 @@ mod tests {
         // emitted lines catches that the moment a variant stops being rendered.
         let warnings = one_warning_per_variant();
         let mut buf = NoColor::new(Vec::new());
-        write_findings_card(&mut buf, &[], &warnings, "afkd.conf").expect("write");
+        write_findings_card(&mut buf, &card_rows(&[], &warnings, "afkd.conf")).expect("write");
         let text = String::from_utf8(buf.into_inner()).expect("utf-8");
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(
@@ -2273,7 +2098,7 @@ mod tests {
             },
         ];
         let mut buf = NoColor::new(Vec::new());
-        write_findings_card(&mut buf, &[], &warnings, "afkd.conf").expect("write");
+        write_findings_card(&mut buf, &card_rows(&[], &warnings, "afkd.conf")).expect("write");
         let text = String::from_utf8(buf.into_inner()).expect("utf-8");
         let rows: Vec<&str> = text.lines().collect();
 
@@ -2315,7 +2140,7 @@ mod tests {
         let warnings = vec![widen("afkd.conf", 7)];
 
         let mut ansi = Ansi::new(Vec::new());
-        write_findings_card(&mut ansi, &errors, &warnings, "afkd.conf").expect("write");
+        write_findings_card(&mut ansi, &card_rows(&errors, &warnings, "afkd.conf")).expect("write");
         let coloured = String::from_utf8(ansi.into_inner()).expect("utf-8");
         assert!(
             coloured.contains('\u{1b}'),
@@ -2326,7 +2151,8 @@ mod tests {
         assert!(coloured.contains("\u{1b}[33m"), "{coloured:?}");
 
         let mut plain = NoColor::new(Vec::new());
-        write_findings_card(&mut plain, &errors, &warnings, "afkd.conf").expect("write");
+        write_findings_card(&mut plain, &card_rows(&errors, &warnings, "afkd.conf"))
+            .expect("write");
         let plain = String::from_utf8(plain.into_inner()).expect("utf-8");
         assert!(
             !plain.contains('\u{1b}'),
@@ -2374,12 +2200,12 @@ mod tests {
         let warnings = vec![widen("afkd.conf", 7)];
 
         let mut ansi = Ansi::new(Vec::new());
-        write_findings_card(&mut ansi, &[], &warnings, "afkd.conf").expect("write");
+        write_findings_card(&mut ansi, &card_rows(&[], &warnings, "afkd.conf")).expect("write");
         let coloured = String::from_utf8(ansi.into_inner()).expect("utf-8");
         assert!(coloured.contains("\u{1b}[33m"), "yellow ⚠: {coloured:?}");
 
         let mut plain = NoColor::new(Vec::new());
-        write_findings_card(&mut plain, &[], &warnings, "afkd.conf").expect("write");
+        write_findings_card(&mut plain, &card_rows(&[], &warnings, "afkd.conf")).expect("write");
         let plain = String::from_utf8(plain.into_inner()).expect("utf-8");
         let expected = findings_rows(&[], &warnings, "afkd.conf");
         assert_eq!(plain, format!("{}\n", expected.join("\n")));

@@ -37,7 +37,7 @@ afkd [PATH]            supervise the config headlessly (the server/daemon path)
 afkd [PATH] --log-format json   the same run, one JSON object per log line
 afkd [PATH] --managed  the same run, declared to be under a process manager
 afkd [@host[:port]] top   attach the dashboard, locally or to the daemon the @target names; a local attach seeds each service's tree/peek/log from its latest persisted run
-afkd validate [PATH]   parse + type-check the config offline, then exit
+afkd [@host[:port]] validate [PATH]   parse + type-check a config offline, then exit — this host's file, or the one the @target's daemon has on its disk (the target answers for the daemon's own config, so a PATH beside it is refused)
 afkd [@host[:port]] doctor [PATH]   validate, then probe whether a host can run it — this one, or the one the @target's daemon runs on (the target answers for the daemon's own config, so a PATH beside it is refused)
 afkd [@host[:port]] status   report whether a daemon is up and what each service is doing — this state dir's daemon, or the one the @target names
 afkd unpack-skills     write every bundled skill into ~/.config/afkd/skills
@@ -150,15 +150,30 @@ With no anchor at all, afkd reports which directory it could not resolve and exi
 
 ### `validate` is static; `doctor` probes the host
 
-`validate` reads the config text and nothing else. It never stats a `work_dir`,
-never opens a `prompt_file`, never looks for the `claude` binary or for
-Bubblewrap. A green `validate` means *this config is well-formed and internally
-consistent*, **not** *this config will run here*.
+`validate` reads config text and nothing else — this host's, or (with an `@host`
+target) the daemon's. It never stats a `work_dir`, never opens a `prompt_file`,
+never looks for the `claude` binary or for Bubblewrap. A green `validate` means
+*this config is well-formed and internally consistent*, **not** *this config will
+run here*.
 
 `doctor` runs the same load, then probes the host on two axes: every executable a
 construct declares (the agent runtime, a skill's tools) must resolve on `PATH` and
 run, and every sandbox policy must be enforceable by the platform backend. It
 exits 3 when a probe fails or is indeterminate.
+
+`afkd @orion validate` asks the **daemon** at that endpoint to re-read the config
+on its own disk and prints the identical card and verdict under the identical
+`0`/`1` — the dry run a reload is not, since nothing is applied and the daemon's
+running config is untouched. Three asymmetries with the local check: it answers
+for the daemon's own config (so a `PATH` beside a target is a usage refusal — a
+served command must not become a file reader for whoever can open the port), a
+configured `top { endpoint }` does **not** redirect it (the same reason it does not
+redirect `doctor`: these two are the commands that also name a local file), and
+only the composed card crosses, never the config text. A daemon that could not be
+reached or that refused exits 1 with the reason on stderr and no verdict at all,
+so "could not ask" can never read as "invalid". Each query is one bounded read of
+a small file — no spawn, no network — so unlike `doctor` it needs no cache, no gate
+and no concurrency limit.
 
 `afkd @orion doctor` asks the **daemon** at that endpoint to run the pass on its
 own machine, against the config it loaded, and prints the identical report under
@@ -166,7 +181,7 @@ the identical exit codes — so a fleet's readiness is answerable without a shel
 each box. Three asymmetries with the local pass: it answers for the daemon's own
 config (so a `PATH` beside a target is a usage refusal), a configured
 `top { endpoint }` does **not** redirect it (only an explicit `@host` goes remote,
-because this is the one target-consuming command that also names a local file),
+because it is one of the two target-consuming commands that also name a local file),
 and the endpoint must be authenticated — a readiness pass runs real programs, so a
 `bind` that opted out with `password none` refuses it while still answering the
 read-only queries (`afkd status`, `afkd runs`, `afkd queue`) on that same

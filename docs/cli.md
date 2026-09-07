@@ -20,7 +20,7 @@ run; this page is the reference.
 | Invocation | Takes | What it does |
 |---|---|---|
 | `afkd [PATH]` | an optional config path | Supervises the services, headlessly. The default action, and the only mode that seeds a missing config. |
-| `afkd validate [PATH]` | an optional config path | Loads and constructs the config offline, then reports. No network, no daemon, no agents. |
+| `afkd validate [PATH]` | an optional config path | Loads and constructs the config offline, then reports. No agents. With an `@host` target, asks that daemon whether the config on *its* disk still loads — the dry run a reload is not. |
 | `afkd doctor [PATH]` | an optional config path | `validate`, plus a host-readiness probe: can this box run what the config asks for? With an `@host` target, can *that* daemon's box still run *its* config? |
 | `afkd status` | nothing | Reports a daemon's liveness and per-service state — the local on-disk snapshot, or the daemon an `@host` target names. |
 | `afkd runs [SERVICE]` | an optional service | Lists which runs are on a daemon's disk and how each went, newest first — the pair to hand `afkd trace`. |
@@ -102,6 +102,35 @@ Findings go to stderr and the verdict to stdout, so a script can keep the two
 apart. Unknown keys are rejected with a "did you mean …?" hint rather than
 silently ignored. Exit `0` when valid, `1` when not.
 
+```sh
+afkd @orion validate
+afkd validate @orion:9000    # the target is position-free
+```
+
+Nothing is applied: this is the dry run a reload is not. The daemon re-reads its
+own file and answers; its running config is untouched whatever the card says. The
+card and the verdict are the ones above, byte for byte — one renderer, both
+transports — and the exit codes are the same `0` / `1`. A daemon that could not be
+reached, or that refused the query, exits `1` with the reason on stderr and prints
+no verdict at all, so a script can never read "could not ask" as "invalid".
+
+Three things are deliberately asymmetric with the local check:
+
+- The `[PATH]` is the local check's alone.
+- **A configured `top { endpoint }` does not redirect it.** Every other
+  daemon-facing verb takes that default; `validate` does not, because it is one of
+  the two commands that also have a local file to name, and silently reporting on
+  another machine's config when you named `./my.conf` would make the command a
+  lie. Only an explicit `@host` goes remote.
+- **Nothing crosses but the card.** The daemon composes the findings and sends
+  those, so its config file itself is never shipped anywhere.
+
+Each query is one bounded read of a small file — no programs run, nothing is
+written — so, unlike `doctor`, repeating it needs no cache, no gate and no
+concurrency limit. The answer describes the config as it stands **now**, which is
+also what a reload would load, and may differ from what the running daemon booted
+on.
+
 ### `afkd doctor [PATH]` — check the host
 
 Everything `validate` does, plus one readiness row per thing the config actually
@@ -142,10 +171,10 @@ Three things are deliberately asymmetric with the local pass:
 
 - The `[PATH]` is the local pass's alone.
 - **A configured `top { endpoint }` does not redirect it.** Every other
-  daemon-facing verb takes that default; `doctor` does not, because it is the one
-  that also has a local file to name, and silently aiming `afkd doctor ./my.conf`
-  at another machine would make the command a lie. Only an explicit `@host` goes
-  remote.
+  daemon-facing verb takes that default; `doctor` does not, because it is one of
+  the two that also have a local file to name (`validate` is the other), and
+  silently aiming `afkd doctor ./my.conf` at another machine would make the command
+  a lie. Only an explicit `@host` goes remote.
 - **The endpoint must be authenticated.** A readiness pass runs real programs, so
   a daemon whose `bind` opted out with `password none` refuses it — while still
   answering `status`, `runs` and `queue` as before. Give the endpoint a
@@ -673,7 +702,7 @@ under follow), hidden when everything fits.
 
 | Option | Where | What it does |
 |---|---|---|
-| `@host[:port]` | `afkd top`, `afkd status`, `afkd doctor` and the control verbs | Names the daemon to aim at, anywhere in the arguments — `afkd @orion top` and `afkd top @orion` are the same invocation. The port defaults to `8788`. Given to a command with no daemon to name — `validate`, `unpack-skills`, `trace`, or the bare run — it is unrecognised input. |
+| `@host[:port]` | `afkd top`, `afkd status`, `afkd doctor`, `afkd validate` and the control verbs | Names the daemon to aim at, anywhere in the arguments — `afkd @orion top` and `afkd top @orion` are the same invocation. The port defaults to `8788`. Given to a command with no daemon to name — `unpack-skills`, `trace`, or the bare run — it is unrecognised input. |
 | `--log-format console\|json` | the bare run only | Format for afkd's **own** records — the console stream and the daemon log. `console` is the default; `json` emits one object per line, for a journal. Neither format reformats child output, so a run log is unaffected — but what reaches the *terminal* is always rendered as printable cells, so an escape sequence in a log line cannot repaint your screen. |
 | `--managed` | the bare run only | Marks the daemon as running under a process manager, which lets it sweep its own control group at exit. The packaged systemd unit sets it; never type it by hand. |
 | `-h`, `--help` | anywhere | Prints the usage screen and exits `0`. |

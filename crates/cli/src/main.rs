@@ -91,7 +91,7 @@ fn run() -> Result<Outcome> {
             };
             run_mode(path, format, managed)
         }
-        Route::Validate(path) => validate_mode(path),
+        Route::Validate { path, target } => validate_mode(path, target),
         Route::Doctor { path, target } => doctor_mode(path, target),
         Route::Status { target } => status_mode(target),
         Route::Top { target } => top_mode(target),
@@ -301,7 +301,16 @@ fn status_mode(target: Option<String>) -> Result<Outcome> {
 /// `?`. A clean config prints the `✓ valid` verdict, plus any warning notices and the
 /// include-closure listing, and exits 0. The supervisor is never started, so this
 /// returns immediately (no polling/working mode).
-fn validate_mode(path: Option<String>) -> Result<Outcome> {
+///
+/// A `target` sends the whole question to that daemon instead (ADR-0079 §2g): it re-reads
+/// **its own** config off its own disk and serves the findings card, which the same
+/// `render::validate_card` prints under the same 0/1 gate. The remote arm resolves no config
+/// path and reads no local file — the local arm below is untouched, which is what keeps a bare
+/// `afkd validate`'s bytes exactly what they were.
+fn validate_mode(path: Option<String>, target: Option<String>) -> Result<Outcome> {
+    if let Some(host) = target {
+        return remote_validate_mode(host);
+    }
     // `validate PATH` validates the named file; omitted ⇒ the same default
     // `~/.config/afkd/afkd.conf` (ADR-0020 §2) `run`/`doctor` use. The validation logic
     // lives wholly in `afkd-app`; the CLI only routes and renders (no
@@ -319,6 +328,35 @@ fn validate_mode(path: Option<String>) -> Result<Outcome> {
         Ok(Outcome::Success)
     } else {
         Ok(Outcome::Failure)
+    }
+}
+
+/// The **remote** validation mode (ADR-0079 §2g): `afkd @orion validate` asks the daemon at
+/// `host` to re-read the config on its own disk and prints the findings card it composed
+/// through the same `render::validate_card` the local arm just used — so the card is
+/// byte-identical, and the endpoint is named only when there is no card to print.
+///
+/// Nothing is applied: this is the dry run a reload is not. The verdict gate is the local one,
+/// unchanged: clean ⇒ 0, any error ⇒ 1. A daemon that could not be reached, refused the query,
+/// never answered, or served a card this build cannot read is also exit **1**, with its reason
+/// on stderr and **nothing** on stdout — so a script can never read "could not ask" as
+/// "invalid". Like `status_mode` there is no HOME-unset `?`: this arm resolves no config path
+/// and reads the client's config only best-effort, inside `afkd-app`, for a gated endpoint's
+/// stored password.
+fn remote_validate_mode(host: String) -> Result<Outcome> {
+    match afkd_app::query_validate(host) {
+        afkd_app::ValidateAnswer::Card(card) => {
+            render::validate_card(&card);
+            if card.n_errors == 0 {
+                Ok(Outcome::Success)
+            } else {
+                Ok(Outcome::Failure)
+            }
+        }
+        afkd_app::ValidateAnswer::Unanswered(message) => {
+            render::validate_error(&message);
+            Ok(Outcome::Failure)
+        }
     }
 }
 

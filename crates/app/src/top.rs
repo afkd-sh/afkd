@@ -1306,14 +1306,16 @@ where
             Repaint::Now
         }
         // `View` and `Command` are inbound-only (the client pushes them, the daemon never
-        // sends them); a second `Snapshot`, the status, run-listing and readiness answers only
-        // the one-shot `afkd status` / `afkd runs` / `afkd doctor` clients ever ask for
-        // (ADR-0079 §2b/§2d/§2f), and an unknown type are ignored (§3 skew).
+        // sends them); a second `Snapshot`, the status, run-listing, readiness and findings-card
+        // answers only the one-shot `afkd status` / `afkd runs` / `afkd doctor` /
+        // `afkd validate` clients ever ask for (ADR-0079 §2b/§2d/§2f/§2g), and an unknown type
+        // are ignored (§3 skew).
         Frame::Meta(
             Meta::Snapshot { .. }
             | Meta::Status { .. }
             | Meta::Runs { .. }
             | Meta::Doctor { .. }
+            | Meta::Validate { .. }
             | Meta::Unknown,
         )
         | Frame::Command(_)
@@ -1564,6 +1566,7 @@ fn command_service(command: &proto::Command) -> Option<&str> {
         | Command::Status
         | Command::Runs { .. }
         | Command::Doctor
+        | Command::Validate
         | Command::QueueParallelism { .. }
         | Command::Unknown => None,
     }

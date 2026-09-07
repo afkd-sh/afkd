@@ -4,8 +4,9 @@
 //!
 //! The [`statusclient`](crate::statusclient) / [`runsclient`](crate::runsclient) twin, with
 //! one grammar difference that shapes this whole module: `doctor` goes remote **only** on an
-//! explicit `@host[:port]` target. It is the one target-consuming command that keeps a local
-//! `[PATH]`, so letting a configured `top { endpoint }` redirect a bare invocation would make
+//! explicit `@host[:port]` target. It is one of the two target-consuming commands that keep a
+//! local `[PATH]` ([`validateclient`](crate::validateclient) is the other, on the same terms),
+//! so letting a configured `top { endpoint }` redirect a bare invocation would make
 //! `afkd doctor ./my.conf` silently probe another machine against a file it never read. So
 //! there is no local arm here at all — `main` keeps the local pass where it always was — and
 //! [`query_doctor`] takes the host by value. The stored `top { password }` is still read, for

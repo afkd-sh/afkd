@@ -153,6 +153,20 @@ pub use runsclient::{query_runs, RunsAnswer};
 mod doctorclient;
 pub use doctorclient::{query_doctor, DoctorAnswer};
 
+/// The `validate` findings card, composed: the rows and the verdict's inputs, one step before
+/// any byte is written — which is also the form a remote `validate` puts on the wire.
+mod card;
+pub use card::{
+    card_rows, checked_files_lines, invalid_verdict, valid_verdict, validate_card, CardRow,
+    ValidateCard,
+};
+
+/// The `afkd @host validate` read (ADR-0079 §2g): the dry run a reload is not — the daemon
+/// re-reads the config on **its own** disk and serves the findings card, applying nothing.
+/// Remote-only, like `doctor`: a local `validate` never comes through here.
+mod validateclient;
+pub use validateclient::{query_validate, ValidateAnswer};
+
 /// The one-shot `afkd queue` (ADR-0079 §2e): the seventh operator verb, reading a daemon's
 /// queue lanes off its attach snapshot and setting one lane's width over the control wire —
 /// the scripted twin of the dashboard's `+`/`-`.
