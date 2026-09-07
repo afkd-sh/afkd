@@ -492,6 +492,28 @@ struct Inner {
     /// fan-out already built — one `proto::to_line` per tick, and no chance of the seeded
     /// bytes drifting from the broadcast ones.
     host_load: Option<Arc<str>>,
+    /// The config file **this daemon loaded**, the one a [`Command::Doctor`] query runs its
+    /// readiness pass against (ADR-0079 §2f). Set by `run_headless` through
+    /// [`SocketHost::set_config_path`]; `None` on every non-daemon path (unit tests,
+    /// `validate`/`doctor`), which answers the query `Meta::Error` instead.
+    ///
+    /// A path rather than the built `Config`: the pass re-loads and re-builds the file
+    /// ([`crate::doctor`]), so it answers for the config as it stands **now** — which is also
+    /// what a reload would load. A remote `doctor` can therefore report a fault the running
+    /// daemon is not yet suffering from, which is the honest reading of "can this host run its
+    /// config" and is written down in ADR-0079 §2f.
+    config_path: Option<PathBuf>,
+    /// Whether a readiness pass is in flight, the single-flight guard a [`Command::Doctor`]
+    /// query takes (ADR-0079 §2f). The one served query that **executes**: a client that asked
+    /// repeatedly would otherwise make the daemon spawn probe processes repeatedly, so at most
+    /// one pass runs at a time and a query arriving while one is in flight is refused with
+    /// `Meta::Error` rather than queued.
+    ///
+    /// An `Arc<AtomicBool>` rather than a plain `bool` in `Inner`: it is cloned out from under
+    /// the registry lock and cleared by the pass's **own** thread through an RAII guard, so a
+    /// panicking or wedged pass cannot leave the daemon refusing every later query, and no
+    /// clear ever needs to retake the lock the log/trace fan-out contends for.
+    doctor_running: Arc<AtomicBool>,
 }
 
 /// Stamp `state`'s `queue_parallelism` from the **live** lane, never from the config: a client
@@ -668,6 +690,8 @@ impl SocketHost {
             status: None,
             lanes: None,
             host_load: None,
+            config_path: None,
+            doctor_running: Arc::new(AtomicBool::new(false)),
         }));
         let stop = Arc::new(AtomicBool::new(false));
         let mut handles = Vec::new();
@@ -1061,6 +1085,16 @@ impl SocketHost {
     /// minted; a host that is never given one answers the query with a `Meta::Error`.
     pub(crate) fn set_status(&self, status: Arc<crate::status::StatusHandle>) {
         lock(&self.shared).status = Some(status);
+    }
+
+    /// Hand the registry the config file this daemon loaded (ADR-0079 §2f), so a
+    /// [`Command::Doctor`] query has a config to run its readiness pass against. Called once
+    /// by `run_headless` beside [`set_status`](Self::set_status), for the same reason it is a
+    /// setter and not a [`SocketHost::start`] parameter: it is a collaborator only the daemon
+    /// path has, and `start` already sits at clippy's argument threshold. A host that is never
+    /// given one answers the query with a `Meta::Error`.
+    pub(crate) fn set_config_path(&self, path: &Path) {
+        lock(&self.shared).config_path = Some(path.to_path_buf());
     }
 
     /// Hand the registry the daemon's live queue lanes, so a [`Command::QueueParallelism`]
@@ -2144,6 +2178,12 @@ fn handle_connection(
         // `AuthPolicy`, never from a decode — but the match must stay exhaustive.
         Auth::Unknown => "unknown",
     };
+    // …and, from the same value, whether this connection may ask for a readiness pass
+    // (ADR-0079 §2f). Every other served query is a file or a memory read; that one **forks**,
+    // so an endpoint the operator explicitly declared public (`password none` ⇒ `Auth::Open`)
+    // must not be able to make the daemon spawn processes. A UDS connection is the local trust
+    // boundary and a password-gated TCP one has proved its credential, so both may.
+    let doctor_gated = matches!(auth_used, Auth::Open);
 
     // 3. Register + seed. Spawn the writer thread, enqueue the `Welcome` (naming the auth
     //    the connection used), then under the one lock enqueue the seed `Snapshot` and
@@ -2378,6 +2418,17 @@ fn handle_connection(
                         // there?" is a fair question of a daemon that is winding down.
                         Command::Runs { service } => {
                             let _ = reply_tx.try_send(runs_answer(&shared, service));
+                        }
+                        // The readiness pass (ADR-0079 §2f), beside its two read-only siblings
+                        // and ahead of the drain guard for the same reason: it mutates no
+                        // daemon state, so there is nothing for the guard to drop, and "can
+                        // this host still run it?" is a fair question of a daemon that is
+                        // winding down. Unlike them it *executes*, which is what
+                        // `doctor_gated` and the single-flight guard inside `doctor_answer`
+                        // bound — never anything the client sent, since the query carries no
+                        // field at all.
+                        Command::Doctor => {
+                            let _ = reply_tx.try_send(doctor_answer(&shared, doctor_gated));
                         }
                         // While draining, refuse every operator command *and* `reload`
                         // rather than forward it into a loop that would silently drop it (or
@@ -2678,10 +2729,167 @@ fn runs_answer(shared: &Shared, service: Option<String>) -> Arc<str> {
     line.into()
 }
 
+/// How long the daemon gives its **own** readiness pass before it stops waiting and answers a
+/// deadline (ADR-0079 §2f). A realistic pass is a handful of `--version`-class spawns and a
+/// confine dry-run — tens of milliseconds — and each probe is already bounded one at a time by
+/// `readiness::PROBE_TIMEOUT`; this ceiling only catches a pass whose probes are *all* wedged,
+/// which on a config declaring several requirements would otherwise outlive any client's
+/// patience. It is deliberately **under** the client's own `ANSWER_WAIT`, so a slow daemon is
+/// read as a daemon that answered "I could not finish", never as a silent one.
+const DOCTOR_DEADLINE: Duration = Duration::from_secs(20);
+
+/// The pre-framed answer to one [`Command::Doctor`] query (ADR-0079 §2f): the readiness pass
+/// this daemon runs **on its own host, against its own config**, served compact.
+///
+/// The one served query that executes, and therefore the one with a refusal ladder rather than
+/// a read:
+///
+/// 1. **`gated`** — the connection authenticated as [`Auth::Open`], a TCP endpoint whose `bind`
+///    opted out with `password none` (ADR-0060 §6 amendment). Refused before any work is done:
+///    an endpoint the operator declared public must not be able to make the daemon fork.
+/// 2. **No config path** — a non-daemon host (unit tests, `validate`/`doctor`), which has no
+///    config to answer for.
+/// 3. **A pass already in flight** — the single-flight guard. At most one pass runs at a time,
+///    so a client asking repeatedly cannot multiply the daemon's spawns; the refusal is
+///    immediate rather than queued, since a queued answer would be about a host state minutes
+///    old by the time it arrived.
+/// 4. **[`DOCTOR_DEADLINE`] expired** — handled by [`pass_answer`], along with the config fault
+///    and the frame cap.
+///
+/// The config path and the guard are cloned out **under** the registry lock and every probe
+/// runs outside it, the discipline this module's docs state for every I/O the registry hands
+/// out. The pass runs on its own thread rather than inline so the guard can be cleared by an
+/// RAII drop that a panicking or over-running pass cannot skip — a wedged pass keeps refusing
+/// concurrent queries until it finishes, which is correct, and cannot wedge the daemon into
+/// refusing *forever*. Blocking this connection's reader thread for up to the deadline is safe:
+/// every connection has its own reader **and** writer thread, so broadcasts to this client and
+/// every other keep flowing, and the asking client is doing nothing but waiting for this
+/// answer.
+fn doctor_answer(shared: &Shared, gated: bool) -> Arc<str> {
+    let framed = |meta| format!("{}\n", proto::to_line(&Frame::Meta(meta)));
+    if gated {
+        return framed(Meta::Error {
+            message: "this endpoint is unauthenticated (`password none`), so it does not run \
+                      readiness passes - gate it with a `bind { password }`"
+                .to_string(),
+        })
+        .into();
+    }
+    let (config_path, running) = {
+        let inner = lock(shared);
+        (inner.config_path.clone(), Arc::clone(&inner.doctor_running))
+    };
+    let Some(path) = config_path else {
+        return framed(Meta::Error {
+            message: "this daemon has no config to check".to_string(),
+        })
+        .into();
+    };
+    if running
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return framed(Meta::Error {
+            message: "a readiness pass is already running on this daemon".to_string(),
+        })
+        .into();
+    }
+    let (tx, rx) = sync_channel(1);
+    let clear = Arc::clone(&running);
+    let spawned = std::thread::Builder::new()
+        .name("afkd-doctor-pass".into())
+        .spawn(move || {
+            let _clear = ClearOnDrop(clear);
+            // The receiver may already have given up on the deadline; the send is best-effort
+            // either way, and the slot keeps this thread from parking on it.
+            let _ = tx.send(crate::doctor(&path));
+        });
+    if spawned.is_err() {
+        // No thread means no RAII clear will ever run, so release the guard here — the one
+        // path on which a failed pass must not leave the daemon refusing every later query.
+        running.store(false, Ordering::SeqCst);
+        return framed(Meta::Error {
+            message: "this daemon could not start a readiness pass".to_string(),
+        })
+        .into();
+    }
+    pass_answer(rx.recv_timeout(DOCTOR_DEADLINE))
+}
+
+/// Clears the single-flight guard when the readiness pass's thread unwinds or returns — an
+/// RAII drop rather than a store at the end of the closure, so a probe that panics past
+/// `catch_unwind` still releases it.
+struct ClearOnDrop(Arc<AtomicBool>);
+
+impl Drop for ClearOnDrop {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+/// Turn what the readiness pass's thread reported into the pre-framed answer — the pure half
+/// of [`doctor_answer`], held apart so all three arms are drivable without a socket or a
+/// daemon.
+///
+/// - A finished pass frames its report ([`report_answer`]).
+/// - A **config fault** carries the config's own sentence: [`crate::doctor`] re-reads and
+///   re-builds the file, so a config that has gone missing or stopped building since boot
+///   surfaces here rather than as a report about a config nobody can load.
+/// - A **deadline** names itself. The orphaned pass keeps the single-flight guard until it
+///   finishes, so concurrent queries keep being refused — which is the honest state.
+fn pass_answer(
+    outcome: Result<
+        Result<crate::ReadinessReport, afkd_config::ConfigError>,
+        std::sync::mpsc::RecvTimeoutError,
+    >,
+) -> Arc<str> {
+    let framed = |meta| format!("{}\n", proto::to_line(&Frame::Meta(meta)));
+    match outcome {
+        Ok(Ok(report)) => report_answer(&report),
+        Ok(Err(err)) => framed(Meta::Error {
+            message: err.to_string(),
+        })
+        .into(),
+        Err(_) => framed(Meta::Error {
+            message: format!(
+                "the readiness pass did not finish within {}s",
+                DOCTOR_DEADLINE.as_secs()
+            ),
+        })
+        .into(),
+    }
+}
+
+/// Frame one finished [`ReadinessReport`](crate::ReadinessReport) as the [`Meta::Doctor`] line
+/// the asking client reads, refusing — never truncating — a report the codec cannot carry.
+///
+/// The cap bites only past a config declaring hundreds of requirements (a row is a label, a
+/// verdict and a sentence), and naming the size is strictly better than writing a line the
+/// client cannot decode. `pub(crate)` so the surface-parity assertion can drive the daemon's
+/// **real** framing rather than a hand-built line.
+pub(crate) fn report_answer(report: &crate::ReadinessReport) -> Arc<str> {
+    let framed = |meta| format!("{}\n", proto::to_line(&Frame::Meta(meta)));
+    let json = crate::doctorclient::to_document(report);
+    let document = json.len();
+    // Measured on the **framed** line, escaping and all — that is what the client's capped
+    // `read_line` has to swallow — while the message names the document's own size, which is
+    // the number an operator can act on.
+    let line = framed(Meta::Doctor { json });
+    if line.len() > MAX_LINE {
+        return framed(Meta::Error {
+            message: format!(
+                "the readiness report is {document} bytes, over the wire's {MAX_LINE}-byte frame limit"
+            ),
+        })
+        .into();
+    }
+    line.into()
+}
+
 /// A stable, human-readable label for a control [`Command`], for the daemon log (ADR-0065).
 /// `Unknown` returns `None` — an unrecognised tag is ignored by the mux, so nothing was
-/// acted on to record — and so do `status` and `runs`: they are read-only queries, not
-/// controls, and the attach that carried them is already on the transcript. `reload` is
+/// acted on to record — and so do `status`, `runs` and `doctor`: they are read-only queries,
+/// not controls, and the attach that carried them is already on the transcript. `reload` is
 /// labelled here too (it is logged as a control command even though it routes to the reload
 /// path, not a `ServiceControl`).
 fn command_label(command: &Command) -> Option<String> {
@@ -2696,7 +2904,7 @@ fn command_label(command: &Command) -> Option<String> {
         // the next morning is explained by the line that widened it, and by nothing else —
         // the change lives only in memory and is written nowhere.
         Command::QueueParallelism { queue, parallelism } => queue_width_label(queue, *parallelism),
-        Command::Status | Command::Runs { .. } | Command::Unknown => return None,
+        Command::Status | Command::Runs { .. } | Command::Doctor | Command::Unknown => return None,
     })
 }
 
@@ -2722,12 +2930,14 @@ fn to_service_control(command: Command) -> Option<ServiceControl> {
         Command::Restart { service } => Some(ServiceControl::Restart { name: service }),
         Command::Fire { service } => Some(ServiceControl::Fire { name: service }),
         Command::Force { service } => Some(ServiceControl::Force(service)),
-        // Reload, the lane-parallelism verb and the two read-only queries are all intercepted
-        // by the mux before this maps (none is a `ServiceControl`: §2, ADR-0079 §2b/§2d, and
-        // the lane verb names no service and carries no recipe); the arms keep the match total.
+        // Reload, the lane-parallelism verb and the three read-only queries are all intercepted
+        // by the mux before this maps (none is a `ServiceControl`: §2, ADR-0079 §2b/§2d/§2f,
+        // and the lane verb names no service and carries no recipe); the arms keep the match
+        // total.
         Command::Reload
         | Command::Status
         | Command::Runs { .. }
+        | Command::Doctor
         | Command::QueueParallelism { .. } => None,
         Command::Unknown => None,
     }
@@ -6983,6 +7193,309 @@ mod tests {
         drop(host);
     }
 
+    // --- ADR-0079 §2f: the served readiness pass -----------------------------------------
+
+    /// A config file with **no** host requirement of any kind, in a fresh tempdir — so the
+    /// pass this daemon runs against it spawns nothing, finishes in microseconds and yields
+    /// the vacuously-ready empty report. The point of these cases is the refusal ladder and
+    /// the framing, never the probes; `crates/cli/tests/e2e_doctor.rs` drives a config that
+    /// really probes.
+    fn probeless_config() -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("afkd.conf");
+        std::fs::write(
+            &path,
+            "service noop {\n  trigger none {}\n  run { run_cmd \"true\" }\n}\n",
+        )
+        .unwrap();
+        (dir, path)
+    }
+
+    #[test]
+    fn a_doctor_query_is_answered_from_the_daemons_own_config() {
+        // ADR-0079 §2f, two-sided over a real socket: a client attaches, asks
+        // `Command::Doctor`, and gets a readiness report back **on its own connection**,
+        // built by the daemon against the config *it* was handed. A second client sees none
+        // of it — the answer is addressed, not broadcast.
+        let (_config_dir, config_path) = probeless_config();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sock");
+        let (sender, rx) = control_channel();
+        let host =
+            SocketHost::start(&path, sender, Arc::new(|| {}), &[], None, None, None).unwrap();
+        host.set_config_path(&config_path);
+
+        let mut client = TestClient::connect(&path);
+        client.attach();
+        let mut bystander = TestClient::connect(&path);
+        bystander.attach();
+        client.send(&Frame::Command(Command::Doctor));
+
+        let Frame::Meta(Meta::Doctor { json }) = client.read::<Frame>() else {
+            panic!("the query is answered with the readiness report");
+        };
+        assert!(!json.contains('\n'), "the wire spelling is compact: {json}");
+        assert_eq!(
+            crate::doctorclient::from_document(&json),
+            crate::doctor(&config_path).unwrap(),
+            "the served report is the one a local pass over the same config produces",
+        );
+        assert!(
+            bystander.read_line().is_none(),
+            "the answer goes to the asking client alone"
+        );
+        // A read-only query is not a control: nothing was muxed into the supervisor, and
+        // nothing was recorded in the control audit.
+        assert!(
+            rx.recv_timeout(Duration::from_millis(300)).is_err(),
+            "a doctor query must not mux into a ServiceControl"
+        );
+        assert_eq!(
+            command_label(&Command::Doctor),
+            None,
+            "a read-only query stays out of the control audit"
+        );
+        drop(host);
+    }
+
+    #[test]
+    fn a_daemon_with_no_config_refuses_the_doctor_query() {
+        // A host nobody handed a config path to (any non-daemon host, and every unit-test
+        // one) answers `Meta::Error` — so the client prints a reason and exits 1, rather than
+        // waiting out its whole answer deadline on silence.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sock");
+        let (sender, _rx) = control_channel();
+        let host =
+            SocketHost::start(&path, sender, Arc::new(|| {}), &[], None, None, None).unwrap();
+        let mut client = TestClient::connect(&path);
+        client.attach();
+
+        client.send(&Frame::Command(Command::Doctor));
+        assert_eq!(
+            client.read::<Frame>(),
+            Frame::Meta(Meta::Error {
+                message: "this daemon has no config to check".into(),
+            })
+        );
+        drop(host);
+    }
+
+    #[test]
+    fn an_unauthenticated_endpoint_refuses_the_doctor_query_alone() {
+        // Cost 2, the endpoint gate: every other served query is a file or memory read, and
+        // this one **forks**. So a TCP endpoint whose `bind` opted out with `password none`
+        // (`Auth::Open`) refuses it outright — while the two authenticated transports, and
+        // the *other* queries on the very same open endpoint, are untouched. Both halves
+        // matter: a gate that refused everything would be a different bug.
+        let (_config_dir, config_path) = probeless_config();
+        let (host, addr, _rx, _dir) = started_tcp_open(&[]);
+        host.set_config_path(&config_path);
+        let mut client = TestClient::connect_tcp(addr);
+        client.attach();
+
+        client.send(&Frame::Command(Command::Doctor));
+        assert_eq!(
+            client.read::<Frame>(),
+            Frame::Meta(Meta::Error {
+                message: "this endpoint is unauthenticated (`password none`), so it does not \
+                          run readiness passes - gate it with a `bind { password }`"
+                    .into(),
+            })
+        );
+        // The gate is this query's alone: a status query on the same open connection is
+        // answered as it always was.
+        client.send(&Frame::Command(Command::Status));
+        assert_eq!(
+            client.read::<Frame>(),
+            Frame::Meta(Meta::Error {
+                message: "this daemon has no status snapshot".into(),
+            }),
+            "the open endpoint still answers the read-only queries"
+        );
+        drop(host);
+    }
+
+    #[test]
+    fn a_password_gated_endpoint_and_the_uds_both_run_the_doctor_query() {
+        let (_config_dir, config_path) = probeless_config();
+        let (host, addr, _rx, dir) = started_tcp("s3cret", &[]);
+        host.set_config_path(&config_path);
+
+        let mut remote = TestClient::connect_tcp(addr);
+        remote.hello_with_password(PROTO_VERSION, "s3cret");
+        let _welcome: Handshake = remote.read();
+        let snapshot: Frame = remote.read();
+        assert!(matches!(snapshot, Frame::Meta(Meta::Snapshot { .. })));
+        remote.send(&Frame::Command(Command::Doctor));
+        assert!(
+            matches!(remote.read::<Frame>(), Frame::Meta(Meta::Doctor { .. })),
+            "a password-gated endpoint runs the pass"
+        );
+
+        let mut local = TestClient::connect(&dir.path().join("sock"));
+        local.attach();
+        local.send(&Frame::Command(Command::Doctor));
+        assert!(
+            matches!(local.read::<Frame>(), Frame::Meta(Meta::Doctor { .. })),
+            "the local trust boundary runs the pass"
+        );
+        drop(host);
+    }
+
+    #[test]
+    fn a_pass_already_in_flight_refuses_a_second_query() {
+        // D1, the single-flight guard: this is the one served query that executes, so at most
+        // one pass runs at a time and a query arriving while one is in flight is refused
+        // rather than queued. Driven at the seam — the guard pre-set as an in-flight pass
+        // would leave it — and then **cleared**, so the refusal cannot pass vacuously on a
+        // daemon that simply never answers.
+        let (_config_dir, config_path) = probeless_config();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sock");
+        let (sender, _rx) = control_channel();
+        let host =
+            SocketHost::start(&path, sender, Arc::new(|| {}), &[], None, None, None).unwrap();
+        host.set_config_path(&config_path);
+        let running = Arc::clone(&lock(&host.shared).doctor_running);
+
+        running.store(true, Ordering::SeqCst);
+        let refusal = doctor_answer(&host.shared, false);
+        assert_eq!(
+            proto::from_line::<Frame>(refusal.trim_end()).unwrap(),
+            Frame::Meta(Meta::Error {
+                message: "a readiness pass is already running on this daemon".into(),
+            })
+        );
+        assert!(
+            running.load(Ordering::SeqCst),
+            "a refused query leaves the in-flight pass's guard exactly as it found it"
+        );
+
+        running.store(false, Ordering::SeqCst);
+        assert!(
+            matches!(
+                proto::from_line::<Frame>(doctor_answer(&host.shared, false).trim_end()).unwrap(),
+                Frame::Meta(Meta::Doctor { .. })
+            ),
+            "the same call proceeds once the guard is clear",
+        );
+        // …and the pass released the guard on its way out, so the daemon is not wedged into
+        // refusing forever.
+        wait_until(|| !running.load(Ordering::SeqCst));
+        drop(host);
+    }
+
+    #[test]
+    fn every_pass_outcome_has_its_own_answer() {
+        // D1's three arms at the pure seam, driven over real values: a finished pass, a
+        // config that no longer builds (the daemon re-reads the file, so this is what a
+        // config deleted or broken since boot produces), and the deadline.
+        let (_config_dir, config_path) = probeless_config();
+        let report = crate::doctor(&config_path).unwrap();
+        assert_eq!(
+            proto::from_line::<Frame>(pass_answer(Ok(Ok(report.clone()))).trim_end()).unwrap(),
+            Frame::Meta(Meta::Doctor {
+                json: crate::doctorclient::to_document(&report),
+            })
+        );
+
+        let gone = _config_dir.path().join("gone.conf");
+        let sentence = crate::doctor(&gone).unwrap_err().to_string();
+        assert_eq!(
+            proto::from_line::<Frame>(
+                pass_answer(Ok(Err(crate::doctor(&gone).unwrap_err()))).trim_end()
+            )
+            .unwrap(),
+            Frame::Meta(Meta::Error { message: sentence }),
+            "the config's own sentence crosses, not a generic failure"
+        );
+
+        assert_eq!(
+            proto::from_line::<Frame>(
+                pass_answer(Err(std::sync::mpsc::RecvTimeoutError::Timeout)).trim_end()
+            )
+            .unwrap(),
+            Frame::Meta(Meta::Error {
+                message: "the readiness pass did not finish within 20s".into(),
+            })
+        );
+    }
+
+    #[test]
+    fn a_report_over_the_frame_cap_is_refused_by_size() {
+        // The frame cap is a refusal, not a truncation: a line the client cannot decode would
+        // be read as silence, which is the one thing worse than a named refusal. A report just
+        // under the cap still frames, so the bound is exercised from both sides.
+        let row = |i: usize| crate::ProbeFinding {
+            label: format!("probe-{i:04}"),
+            target: Some("a-policy-name-of-realistic-length".to_string()),
+            outcome: crate::ProbeOutcome::NotReady,
+            reason: "no confinement backend on this host · München".to_string(),
+        };
+        let small = crate::ReadinessReport {
+            findings: (0..50).map(row).collect(),
+        };
+        assert!(
+            matches!(
+                proto::from_line::<Frame>(report_answer(&small).trim_end()).unwrap(),
+                Frame::Meta(Meta::Doctor { .. })
+            ),
+            "a realistically-sized report frames"
+        );
+
+        let huge = crate::ReadinessReport {
+            findings: (0..1_000).map(row).collect(),
+        };
+        let document = crate::doctorclient::to_document(&huge).len();
+        assert_eq!(
+            proto::from_line::<Frame>(report_answer(&huge).trim_end()).unwrap(),
+            Frame::Meta(Meta::Error {
+                message: format!(
+                    "the readiness report is {document} bytes, over the wire's \
+                     {MAX_LINE}-byte frame limit"
+                ),
+            })
+        );
+    }
+
+    #[test]
+    fn a_draining_daemon_still_answers_the_doctor_query() {
+        // The drain guard refuses every *mutating* command, because forwarding one into a
+        // draining loop would silently drop it. A readiness pass mutates no daemon state, so
+        // it has nothing to drop — and "can this host still run it?" is a fair question of a
+        // daemon that is winding down — so it is placed ahead of the guard, exactly as the
+        // status and runs queries are.
+        let (_config_dir, config_path) = probeless_config();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sock");
+        let (sender, _rx) = control_channel();
+        let host =
+            SocketHost::start(&path, sender, Arc::new(|| {}), &[], None, None, None).unwrap();
+        host.set_config_path(&config_path);
+        let observer = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
+        let mut client = TestClient::connect(&path);
+        client.attach();
+
+        observer.draining();
+        assert_eq!(client.read::<Frame>(), Frame::Meta(Meta::Quitting));
+
+        client.send(&Frame::Command(Command::Doctor));
+        assert!(
+            matches!(client.read::<Frame>(), Frame::Meta(Meta::Doctor { .. })),
+            "a draining daemon still answers the query"
+        );
+        // …while a mutating command on the same connection is still refused.
+        client.send(&Frame::Command(Command::Reload));
+        assert_eq!(
+            client.read::<Frame>(),
+            Frame::Meta(Meta::Error {
+                message: "The daemon is shutting down".into(),
+            })
+        );
+        drop(host);
+    }
+
     /// A host wired to a **real** [`QueueRegistry`] holding `lanes` at the given widths —
     /// the daemon's own arrangement (`run_headless` calls `set_lanes` with the retained
     /// registry), so these tests drive the production routing rather than a stub.
@@ -8018,6 +8531,8 @@ mod tests {
             status: None,
             lanes: None,
             host_load: None,
+            config_path: None,
+            doctor_running: Arc::new(AtomicBool::new(false)),
         }));
 
         // A log frame to the full client is dropped; the client stays registered, and
@@ -8075,6 +8590,8 @@ mod tests {
             status: None,
             lanes: None,
             host_load: None,
+            config_path: None,
+            doctor_running: Arc::new(AtomicBool::new(false)),
         }));
 
         let reporter = BroadcastReporter {
@@ -8230,6 +8747,8 @@ mod tests {
             status: None,
             lanes: None,
             host_load: None,
+            config_path: None,
+            doctor_running: Arc::new(AtomicBool::new(false)),
         }));
 
         // A trace frame to the full client is dropped; the client stays registered.

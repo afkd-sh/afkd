@@ -353,8 +353,14 @@ pub fn run_headless(
     // the lane the fires actually wait on and the attach snapshot reads each card's
     // parallelism off the live slot rather than off the config (ADR-0060 §2's relay posture:
     // the host is handed the collaborator, it does not go looking for one).
+    //
+    // …and, beside it, the config file this daemon loaded, so a remote `afkd @host doctor`
+    // has something to run its readiness pass against (ADR-0079 §2f). The path, not the built
+    // config: the pass re-reads the file, which is what makes it answer for the host and the
+    // config as they are *now* rather than as they were at boot.
     if let Some(host) = &socket_host {
         host.set_lanes(Arc::clone(&queues) as Arc<dyn crate::host::QueueLanes>);
+        host.set_config_path(config_path);
     }
     // …and the reporter the same registry, so an `afkd_queue` step applies a body-set width
     // whether or not a socket ever bound (ADR-0052 §11). Deliberately **outside** the block

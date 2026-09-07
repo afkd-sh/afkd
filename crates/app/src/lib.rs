@@ -147,6 +147,12 @@ pub use runs::{render_runs, RunRow, RunsError, RunsReport, RUNS_LIMIT};
 mod runsclient;
 pub use runsclient::{query_runs, RunsAnswer};
 
+/// The `afkd @host doctor` read (ADR-0079 §2f): the readiness pass a daemon runs on its own
+/// host, against the config it loaded, asked over the control wire. Remote-only — a local
+/// `doctor` never comes through here, which is what keeps its output byte-identical.
+mod doctorclient;
+pub use doctorclient::{query_doctor, DoctorAnswer};
+
 /// The one-shot `afkd queue` (ADR-0079 §2e): the seventh operator verb, reading a daemon's
 /// queue lanes off its attach snapshot and setting one lane's width over the control wire —
 /// the scripted twin of the dashboard's `+`/`-`.

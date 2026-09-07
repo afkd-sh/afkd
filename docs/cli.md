@@ -21,7 +21,7 @@ run; this page is the reference.
 |---|---|---|
 | `afkd [PATH]` | an optional config path | Supervises the services, headlessly. The default action, and the only mode that seeds a missing config. |
 | `afkd validate [PATH]` | an optional config path | Loads and constructs the config offline, then reports. No network, no daemon, no agents. |
-| `afkd doctor [PATH]` | an optional config path | `validate`, plus a host-readiness probe: can *this* box run what the config asks for? |
+| `afkd doctor [PATH]` | an optional config path | `validate`, plus a host-readiness probe: can this box run what the config asks for? With an `@host` target, can *that* daemon's box still run *its* config? |
 | `afkd status` | nothing | Reports a daemon's liveness and per-service state — the local on-disk snapshot, or the daemon an `@host` target names. |
 | `afkd runs [SERVICE]` | an optional service | Lists which runs are on a daemon's disk and how each went, newest first — the pair to hand `afkd trace`. |
 | `afkd top` | nothing | Attaches the live dashboard to a running daemon — the local socket, or the daemon an `@host` target names. |
@@ -127,6 +127,34 @@ An invalid config still exits `1` here — `doctor` never reports on a config it
 could not build. A *valid* config on an unready host exits `3`, deliberately
 distinct, so automation can route "fix your config" and "provision your box" to
 different people.
+
+```sh
+afkd @orion doctor
+afkd doctor @orion:9000    # the target is position-free
+```
+
+The report is the one above, byte for byte — one renderer, both transports — and
+the exit codes are the same `0` / `3`. A daemon that could not be reached, or
+that refused the pass, exits `1` with the reason on stderr and prints no report:
+"could not ask" and "not ready" are different answers.
+
+Three things are deliberately asymmetric with the local pass:
+
+- The `[PATH]` is the local pass's alone.
+- **A configured `top { endpoint }` does not redirect it.** Every other
+  daemon-facing verb takes that default; `doctor` does not, because it is the one
+  that also has a local file to name, and silently aiming `afkd doctor ./my.conf`
+  at another machine would make the command a lie. Only an explicit `@host` goes
+  remote.
+- **The endpoint must be authenticated.** A readiness pass runs real programs, so
+  a daemon whose `bind` opted out with `password none` refuses it — while still
+  answering `status`, `runs` and `queue` as before. Give the endpoint a
+  `bind { password }` and the pass runs.
+
+The daemon runs at most one pass at a time and re-reads its config file for each
+one, so a query arriving while another is in flight is refused rather than
+queued, and the answer describes the config as it stands **now** — which is also
+what a reload would load, and may differ from what the running daemon booted on.
 
 ### `afkd status` — is a daemon running?
 
@@ -645,7 +673,7 @@ under follow), hidden when everything fits.
 
 | Option | Where | What it does |
 |---|---|---|
-| `@host[:port]` | `afkd top`, `afkd status` and the control verbs | Names the daemon to aim at, anywhere in the arguments — `afkd @orion top` and `afkd top @orion` are the same invocation. The port defaults to `8788`. Given to a command with no daemon to name — `validate`, `doctor`, `unpack-skills`, `trace`, or the bare run — it is unrecognised input. |
+| `@host[:port]` | `afkd top`, `afkd status`, `afkd doctor` and the control verbs | Names the daemon to aim at, anywhere in the arguments — `afkd @orion top` and `afkd top @orion` are the same invocation. The port defaults to `8788`. Given to a command with no daemon to name — `validate`, `unpack-skills`, `trace`, or the bare run — it is unrecognised input. |
 | `--log-format console\|json` | the bare run only | Format for afkd's **own** records — the console stream and the daemon log. `console` is the default; `json` emits one object per line, for a journal. Neither format reformats child output, so a run log is unaffected — but what reaches the *terminal* is always rendered as printable cells, so an escape sequence in a log line cannot repaint your screen. |
 | `--managed` | the bare run only | Marks the daemon as running under a process manager, which lets it sweep its own control group at exit. The packaged systemd unit sets it; never type it by hand. |
 | `-h`, `--help` | anywhere | Prints the usage screen and exits `0`. |
@@ -720,9 +748,9 @@ prints that transcript where you can see it.
 | Code | Meaning |
 |---|---|
 | `0` | Success — a clean validate, a ready host, a reachable daemon, a control verb the daemon did (or had already done), a reload that went live, a queue lane read or set, or a run that drained gracefully. |
-| `1` | Failure — the config did not load or construct, a daemon could not be reached, a trace could not be read, a run corpus could not be listed, a control verb was declined or named a service the daemon does not have, a reload did not go live, a queue lane could not be read or does not exist, or an unexpected fault escaped. |
-| `2` | Usage error — an unknown switch, a surplus positional, a run-only option behind a command word, a `trace` with nothing to render, a control verb with no service, or a queue width outside the accepted range. |
-| `3` | Host not ready — `doctor` only: the config is valid, but a readiness probe failed or could not be determined. |
+| `1` | Failure — the config did not load or construct, a daemon could not be reached, a trace could not be read, a run corpus could not be listed, a readiness pass was refused, a control verb was declined or named a service the daemon does not have, a reload did not go live, a queue lane could not be read or does not exist, or an unexpected fault escaped. |
+| `2` | Usage error — an unknown switch, a surplus positional, a run-only option behind a command word, a `trace` with nothing to render, a control verb with no service, a config path beside a remote `doctor`'s target, or a queue width outside the accepted range. |
+| `3` | Host not ready — `doctor` only: the config is valid, but a readiness probe failed or could not be determined. Never for a daemon that could not be asked, which is a `1`. |
 | `130` | Forced quit — a second interrupt during the drain. |
 
 ---

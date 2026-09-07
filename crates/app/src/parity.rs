@@ -118,6 +118,16 @@
 //!     compared — the wording is deliberately not pinned, since the footer's phrasing is the
 //!     dashboard's own.
 //!
+//! 20. [`the_report_the_daemon_frames_is_the_report_the_client_renders`] — one readiness pass
+//!     is printed by two transports: a local `afkd doctor`, which hands `render::report` the
+//!     [`ReadinessReport`](crate::ReadinessReport) the probes produced, and `afkd @host
+//!     doctor`, which hands it the one that crossed the wire (ADR-0079 §2f). There is exactly
+//!     one renderer, so the two outputs are byte-identical **iff** the two reports are equal —
+//!     which is what this asserts, over one adversarial fixture ([`readiness_fixture`]) driven
+//!     through the daemon's real framing and the client's real read loop. A field the mirror
+//!     drops, an outcome it collapses, or a reason the codec mangles reddens here rather than
+//!     as a mismatched byte in an e2e.
+//!
 //! The fixture ([`parity_events`]) is deliberately realistic/adversarial (multi-line and
 //! unicode/long labels, an empty and a rich detail, a guard/zero-output node, an open and a
 //! closed-with-cost node) — the inputs that actually break things. It lives in `app` because
@@ -139,6 +149,7 @@ use crate::logfile::RUN_LOG_FILE;
 use crate::paths::RUNS_LEAF;
 use crate::proto::{Frame, Meta, ReloadOutcome, ServiceState};
 use crate::tracefile::{read_trace_events, TRACE_FILE};
+use crate::{ProbeFinding, ProbeOutcome, ReadinessReport};
 
 /// A fixed civil stamp for the fixture. Year **2026** so the `trace.jsonl` round-trip
 /// (`yy` on disk, reconstructed `2000 + yy`) restores the year exactly — the backfill
@@ -2696,4 +2707,87 @@ fn the_width_a_script_reads_equals_the_width_the_dashboard_folds() {
     // The verb's own half of that guard: a broadcast for a lane it did not ask about reports
     // no width at all, so it is never mistaken for this command's answer.
     assert_eq!(crate::queueclient::answered_width(&frame, "build"), None);
+}
+
+/// One host-readiness report as a real pass produces one — the fixture criterion 20 sends
+/// across the wire. Deliberately adversarial where the document and the renderer actually
+/// work: all three [`ProbeOutcome`]s (only `Ready` passes the gate, so a report that folded
+/// them together would read as ready), a targeted sandbox row beside an untargeted executable
+/// row (the `target` column is `skip_serializing_if`-omitted on the wire), a **multi-line**
+/// reason and a **unicode/wide** one, a very long label, and a row whose reason is empty.
+///
+/// Shared with [`crate::doctorclient`]'s round-trip tests, so the document's own field-level
+/// assertions and this cross-surface one cannot drift onto two different reports.
+pub(crate) fn readiness_fixture() -> ReadinessReport {
+    ReadinessReport {
+        findings: vec![
+            ProbeFinding {
+                label: "claude".to_string(),
+                target: None,
+                outcome: ProbeOutcome::Ready,
+                reason: "found at /usr/local/bin/claude (1.0.128 (Claude Code))".to_string(),
+            },
+            ProbeFinding {
+                label: "sandbox".to_string(),
+                target: Some("repo_only".to_string()),
+                outcome: ProbeOutcome::NotReady,
+                reason: "no confinement backend on this host:\n  bubblewrap is not on PATH"
+                    .to_string(),
+            },
+            ProbeFinding {
+                label: "skill".to_string(),
+                target: Some("trello/commenting".to_string()),
+                outcome: ProbeOutcome::Indeterminate,
+                reason: "the readiness probe panicked · München · 部署 · 🚀".to_string(),
+            },
+            ProbeFinding {
+                label: "a-very-long-worker-executable-name-that-outruns-every-column-width"
+                    .to_string(),
+                target: None,
+                outcome: ProbeOutcome::NotReady,
+                reason: String::new(),
+            },
+        ],
+    }
+}
+
+#[test]
+fn the_report_the_daemon_frames_is_the_report_the_client_renders() {
+    // Criterion 20: `afkd doctor` prints one readiness report over two transports — the pass
+    // this host ran, or the pass the daemon an `@host` target ran on its own. Both end at the
+    // one renderer (`render::report`), so the two are byte-identical exactly when the two
+    // reports are equal, and equality is what is asserted here — over the daemon's **real**
+    // framing and the client's **real** document reader, so the codec's escaping and the wire
+    // mirror are both on the path.
+    let report = readiness_fixture();
+    let line = crate::host::report_answer(&report);
+
+    let Ok(Frame::Meta(Meta::Doctor { json })) = crate::proto::from_line::<Frame>(line.trim_end())
+    else {
+        panic!("the daemon frames a report as `Meta::Doctor`: {line}");
+    };
+    assert_eq!(
+        crate::doctorclient::from_document(&json),
+        report,
+        "the remote arm renders a different report than the local one would",
+    );
+
+    // Not vacuous: the fixture really does carry the three outcomes and both target shapes, so
+    // a mirror that collapsed any of them would have to move the assertion above.
+    assert!(!report.is_ready(), "the fixture exercises the failing gate");
+    for outcome in [
+        ProbeOutcome::Ready,
+        ProbeOutcome::NotReady,
+        ProbeOutcome::Indeterminate,
+    ] {
+        assert!(
+            report.findings.iter().any(|f| f.outcome == outcome),
+            "the fixture is missing {outcome:?}",
+        );
+    }
+    assert!(
+        report.findings.iter().any(|f| f.target.is_some())
+            && report.findings.iter().any(|f| f.target.is_none()),
+        "the fixture is missing one of the two target shapes",
+    );
 }

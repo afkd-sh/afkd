@@ -100,7 +100,7 @@ fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
     row(
         out,
         "doctor [PATH]",
-        "Check this host can run the config, then report.",
+        "Check a host can run its config, then report (local, or the @host target).",
         ITEM_WIDTH,
     )?;
     row(
@@ -433,6 +433,17 @@ pub(crate) fn runs_error(message: &str) {
 /// no report.
 pub(crate) fn status_error(message: &str) {
     eprintln!("afkd status: {message}");
+}
+
+/// Render an `afkd @host doctor` failure to stderr (ADR-0079 §2f): a daemon that could not be
+/// reached, refused the readiness pass (an unauthenticated endpoint, a pass already in flight,
+/// a config that no longer builds, its own deadline), or never answered. Prefixed
+/// `afkd doctor: `, the `afkd <verb>: ` shape [`status_error`] and [`runs_error`] use — a
+/// statement about the *invocation*, kept apart from the readiness rows themselves. A fresh
+/// function rather than a generalization of its siblings, so their bytes cannot move. The
+/// caller exits **1** and prints no report: only a real verdict may be a 3.
+pub(crate) fn doctor_error(message: &str) {
+    eprintln!("afkd doctor: {message}");
 }
 
 /// One descriptive line per configured service (name, trigger kind, working

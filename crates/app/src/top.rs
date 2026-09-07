@@ -1306,11 +1306,15 @@ where
             Repaint::Now
         }
         // `View` and `Command` are inbound-only (the client pushes them, the daemon never
-        // sends them); a second `Snapshot`, the status and run-listing answers only the
-        // one-shot `afkd status` / `afkd runs` clients ever ask for (ADR-0079 §2b/§2d), and an
-        // unknown type are ignored (§3 skew).
+        // sends them); a second `Snapshot`, the status, run-listing and readiness answers only
+        // the one-shot `afkd status` / `afkd runs` / `afkd doctor` clients ever ask for
+        // (ADR-0079 §2b/§2d/§2f), and an unknown type are ignored (§3 skew).
         Frame::Meta(
-            Meta::Snapshot { .. } | Meta::Status { .. } | Meta::Runs { .. } | Meta::Unknown,
+            Meta::Snapshot { .. }
+            | Meta::Status { .. }
+            | Meta::Runs { .. }
+            | Meta::Doctor { .. }
+            | Meta::Unknown,
         )
         | Frame::Command(_)
         | Frame::View(_)
@@ -1547,8 +1551,8 @@ fn command_for_card(
     }
 }
 
-/// The service a per-service wire [`Command`] names — `Reload` and `Status`, the two global
-/// ones, name none (nor does the lane verb, which names a queue, nor an unknown tag).
+/// The service a per-service wire [`Command`] names — `Reload` and the read-only queries, the
+/// global ones, name none (nor does the lane verb, which names a queue, nor an unknown tag).
 fn command_service(command: &proto::Command) -> Option<&str> {
     match command {
         Command::Start { service }
@@ -1559,6 +1563,7 @@ fn command_service(command: &proto::Command) -> Option<&str> {
         Command::Reload
         | Command::Status
         | Command::Runs { .. }
+        | Command::Doctor
         | Command::QueueParallelism { .. }
         | Command::Unknown => None,
     }

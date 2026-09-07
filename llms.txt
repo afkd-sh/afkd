@@ -38,7 +38,7 @@ afkd [PATH] --log-format json   the same run, one JSON object per log line
 afkd [PATH] --managed  the same run, declared to be under a process manager
 afkd [@host[:port]] top   attach the dashboard, locally or to the daemon the @target names; a local attach seeds each service's tree/peek/log from its latest persisted run
 afkd validate [PATH]   parse + type-check the config offline, then exit
-afkd doctor [PATH]     validate, then probe whether this host can run it
+afkd [@host[:port]] doctor [PATH]   validate, then probe whether a host can run it — this one, or the one the @target's daemon runs on (the target answers for the daemon's own config, so a PATH beside it is refused)
 afkd [@host[:port]] status   report whether a daemon is up and what each service is doing — this state dir's daemon, or the one the @target names
 afkd unpack-skills     write every bundled skill into ~/.config/afkd/skills
 afkd [@host[:port]] runs [SERVICE]   list a daemon's run corpus, newest first; the <svc>/<run> pair feeds afkd trace
@@ -159,6 +159,18 @@ consistent*, **not** *this config will run here*.
 construct declares (the agent runtime, a skill's tools) must resolve on `PATH` and
 run, and every sandbox policy must be enforceable by the platform backend. It
 exits 3 when a probe fails or is indeterminate.
+
+`afkd @orion doctor` asks the **daemon** at that endpoint to run the pass on its
+own machine, against the config it loaded, and prints the identical report under
+the identical exit codes — so a fleet's readiness is answerable without a shell on
+each box. Three asymmetries with the local pass: it answers for the daemon's own
+config (so a `PATH` beside a target is a usage refusal), a configured
+`top { endpoint }` does **not** redirect it (only an explicit `@host` goes remote,
+because this is the one target-consuming command that also names a local file),
+and the endpoint must be authenticated — a readiness pass runs real programs, so a
+`bind` that opted out with `password none` refuses it while still answering the
+read-only queries (`afkd status`, `afkd runs`, `afkd queue`) on that same
+connection. A daemon that could not be reached or that refused exits 1, never 3.
 
 Neither command checks that a `work_dir` or a `prompt_file` actually exists — that
 surfaces at run time. So the examples below can name `/srv/...` directories that

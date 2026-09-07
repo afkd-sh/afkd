@@ -92,7 +92,7 @@ fn run() -> Result<Outcome> {
             run_mode(path, format, managed)
         }
         Route::Validate(path) => validate_mode(path),
-        Route::Doctor(path) => doctor_mode(path),
+        Route::Doctor { path, target } => doctor_mode(path, target),
         Route::Status { target } => status_mode(target),
         Route::Top { target } => top_mode(target),
         Route::UnpackSkills => unpack_skills_mode(),
@@ -333,7 +333,16 @@ fn validate_mode(path: Option<String>) -> Result<Outcome> {
 /// constructs' declarations and driving the system-side probes) lives in
 /// `afkd-app`; the CLI carries no probe logic, no vendor name, and no keyword
 /// list (ADR-0014 §7). The supervisor is never started, so this returns promptly.
-fn doctor_mode(path: Option<String>) -> Result<Outcome> {
+///
+/// A `target` sends the whole question to that daemon instead (ADR-0079 §2f): it runs the
+/// pass on **its** host against **its own** config and serves the report, which the same
+/// `render::report` prints under the same 0/3 gate. The remote arm resolves no config path,
+/// validates nothing and reads no local file — the local arm below is untouched, which is
+/// what keeps a bare `afkd doctor`'s bytes exactly what they were.
+fn doctor_mode(path: Option<String>, target: Option<String>) -> Result<Outcome> {
+    if let Some(host) = target {
+        return remote_doctor_mode(host);
+    }
     let path = resolve_config_path(path)?;
     // Same up-front gate as the run path: a load/construct fault renders through the SAME
     // aligned findings card `validate` produces (byte-for-byte, all findings source-
@@ -372,6 +381,34 @@ fn doctor_mode(path: Option<String>) -> Result<Outcome> {
     } else {
         // Config valid but host not ready (ADR-0014 §8): every gap is listed, exit 3.
         Ok(Outcome::NotReady)
+    }
+}
+
+/// The **remote** readiness mode (ADR-0079 §2f): `afkd @orion doctor` asks the daemon at
+/// `host` to run the pass on its own machine, against the config it loaded, and prints the
+/// answer through the same `render::report` the local arm just used — so the report is
+/// byte-identical in shape, and the endpoint is named only when there is no report to print.
+///
+/// The verdict gate is the local one, unchanged: ready ⇒ 0, not ready ⇒ 3. A daemon that
+/// could not be reached, refused the query, or never answered is exit **1** with its reason
+/// on stderr and nothing on stdout — "could not ask" and "not ready" are different answers,
+/// and only the second may be a 3. Like `status_mode` there is no HOME-unset `?`: this arm
+/// resolves no config path and reads the client's config only best-effort, inside
+/// `afkd-app`, for a gated endpoint's stored password.
+fn remote_doctor_mode(host: String) -> Result<Outcome> {
+    match afkd_app::query_doctor(host) {
+        afkd_app::DoctorAnswer::Report(readiness) => {
+            render::report(&readiness);
+            if readiness.is_ready() {
+                Ok(Outcome::Success)
+            } else {
+                Ok(Outcome::NotReady)
+            }
+        }
+        afkd_app::DoctorAnswer::Unanswered(message) => {
+            render::doctor_error(&message);
+            Ok(Outcome::Failure)
+        }
     }
 }
 

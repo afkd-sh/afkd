@@ -67,11 +67,22 @@ pub(crate) enum Route {
     /// without starting the supervisor. `None` ⇒ the default `afkd.conf`;
     /// `Some(path)` ⇒ validate the config at `path`.
     Validate(Option<String>),
-    /// Host-readiness diagnosis (ADR-0014): `validate` plus a readiness pass —
-    /// load + construct the config, then ask whether this host can run it. Takes
-    /// the same optional positional `PATH` as `validate`. `None` ⇒ the default
-    /// `afkd.conf`; `Some(path)` ⇒ the config at `path`.
-    Doctor(Option<String>),
+    /// Host-readiness diagnosis (ADR-0014, ADR-0079 §2f): `validate` plus a readiness
+    /// pass — load + construct a config, then ask whether a host can run it. Two
+    /// transports, and the only target-consuming command that keeps a local positional:
+    /// with **no** target it takes `validate`'s optional `PATH` and probes *this* host,
+    /// and with one it asks the named daemon to probe **its** host against **its own**
+    /// config — so a positional beside a target is a refusal, not a file that crosses.
+    Doctor {
+        /// The optional positional config path, local arm only. `None` ⇒ the default
+        /// `afkd.conf`.
+        path: Option<String>,
+        /// The `@host[:port]` target with its sigil stripped; `None` ⇒ the local pass. A
+        /// configured `top { endpoint }` deliberately does **not** fill this (see
+        /// `afkd_app::query_doctor`): silently aiming `afkd doctor ./my.conf` at another
+        /// machine would make the command a lie.
+        target: Option<String>,
+    },
     /// Query a daemon's status (ADR-0059, ADR-0079 §2b): the local per-home snapshot plus
     /// the run-lock, or — when the invocation names a daemon — the status document that
     /// daemon serves over its control wire. Takes no positional (the snapshot is per-home,
@@ -389,8 +400,8 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
         }
     }
     // A target names a daemon, so only the daemon-facing commands may consume it: `top`,
-    // `status`, `reload`, `runs`, `queue` and the five service control verbs
-    // (ADR-0079 §2a/§2b/§2d/§2e).
+    // `status`, `reload`, `runs`, `queue`, `doctor` and the five service control verbs
+    // (ADR-0079 §2a/§2b/§2d/§2e/§2f).
     // Anywhere
     // else — including the implicit run — the selector is unrecognized input, refused by the
     // token as typed, sigil included.
@@ -406,6 +417,7 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
                 | Command::Reload
                 | Command::Runs
                 | Command::Queue
+                | Command::Doctor
         )
     ) {
         if let Some(token) = target_token {
@@ -416,11 +428,33 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
     // per-home tree or on the daemon the target names, not on a config file): a value after
     // any of them is a surplus refusal. `reload` in particular acts on the config the
     // *daemon* holds, so naming one here would be a promise afkd cannot keep.
+    //
+    // `doctor` joins them **conditionally** (ADR-0079 §2f): it is the one target-consuming
+    // command that keeps a local `[PATH]`, and a remote pass answers for the config the
+    // *daemon* loaded — the client cannot read a file on that host, and naming one here would
+    // be the same promise afkd cannot keep. So the positional is `doctor`'s only while the
+    // invocation names no daemon.
     if matches!(
         command,
         Some(Command::Status | Command::Top | Command::UnpackSkills | Command::Reload)
-    ) {
+    ) || (matches!(command, Some(Command::Doctor)) && target.is_some())
+    {
         if let Some(surplus) = positional.take() {
+            // `doctor`'s surplus is the second refusal with a spelling to point at: a path
+            // that works locally is refused beside a target, and a bare "unrecognized input"
+            // would not say why. The hint interpolates the operator's own target, so it names
+            // the invocation they meant.
+            if matches!(command, Some(Command::Doctor)) {
+                let host = target.as_deref().unwrap_or_default();
+                let hint = format!(
+                    "a remote doctor answers for the daemon's own config: afkd @{host} doctor"
+                );
+                unrecognized.push(surplus);
+                return Ok(Route::Unrecognized {
+                    words: unrecognized,
+                    hint: Some(hint),
+                });
+            }
             // `top`'s surplus is the one refusal with a spelling to point at: its
             // `<ip:port>` positional was retired for the position-free `@host[:port]`
             // target (ADR-0079/ADR-0069), so the invocation that used to work is told what
@@ -457,8 +491,13 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
             managed,
         }),
         Some(Command::Validate) => Ok(Route::Validate(positional)),
-        // `doctor` mirrors `validate`'s optional-PATH handling exactly.
-        Some(Command::Doctor) => Ok(Route::Doctor(positional)),
+        // `doctor` mirrors `validate`'s optional-PATH handling on the **local** arm, and
+        // carries the invocation's target for the remote one (ADR-0079 §2f) — the two never
+        // arrive together, since the block above refuses a positional beside a target.
+        Some(Command::Doctor) => Ok(Route::Doctor {
+            path: positional,
+            target,
+        }),
         // `status` carries the invocation's `@host[:port]` target (ADR-0079 §2b) — `None`
         // for the local snapshot — and no positional (surplus already refused above).
         Some(Command::Status) => Ok(Route::Status { target }),
@@ -835,16 +874,12 @@ mod tests {
 
     #[test]
     fn a_target_on_a_command_that_takes_none_is_unrecognized() {
-        // `top`, `status` and the five control verbs are the commands with a daemon to name.
-        // Everywhere else — the implicit run included — the selector is unrecognized input,
-        // refused by the `@…` token itself, sigil included.
-        for command in [
-            &[][..],
-            &["validate"],
-            &["doctor"],
-            &["unpack-skills"],
-            &["trace"],
-        ] {
+        // `top`, `status`, `reload`, `runs`, `queue`, `doctor` and the five control verbs are
+        // the commands with a daemon to name. Everywhere else — the implicit run included —
+        // the selector is unrecognized input, refused by the `@…` token itself, sigil
+        // included. `doctor` left this set with ADR-0079 §2f; `validate` is deliberately
+        // still in it (it reads a config file and never dials anything).
+        for command in [&[][..], &["validate"], &["unpack-skills"], &["trace"]] {
             let mut args = vec!["@orion"];
             args.extend_from_slice(command);
             assert_eq!(
@@ -1365,14 +1400,84 @@ mod tests {
 
     #[test]
     fn doctor_word_with_no_path_defaults() {
-        assert_eq!(route(&["doctor"]), Route::Doctor(None));
+        assert_eq!(
+            route(&["doctor"]),
+            Route::Doctor {
+                path: None,
+                target: None
+            }
+        );
     }
 
     #[test]
     fn doctor_word_with_path_carries_it() {
+        // The local `[PATH]` is untouched by the target selector's arrival: with no daemon
+        // named, `doctor` is still `validate`'s optional-positional grammar.
         assert_eq!(
             route(&["doctor", "other.conf"]),
-            Route::Doctor(Some("other.conf".into()))
+            Route::Doctor {
+                path: Some("other.conf".into()),
+                target: None
+            }
+        );
+    }
+
+    #[test]
+    fn doctors_target_is_position_free() {
+        // ADR-0079 §2f. The selector belongs to the invocation, so the two orders are the
+        // SAME invocation — asserted as a parity check between the two parses rather than two
+        // hand-written expectations, over the address shapes that break a parser.
+        for host in ["orion", "orion:9000", "[::1]:9000", "münchen.example"] {
+            let token = format!("@{host}");
+            let before = route(&[&token, "doctor"]);
+            let after = route(&["doctor", &token]);
+            assert_eq!(before, after, "the two orders differ for `{token}`");
+            assert_eq!(
+                before,
+                Route::Doctor {
+                    path: None,
+                    target: Some(host.into())
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn a_targeted_doctor_refuses_a_positional() {
+        // A remote pass answers for the config the *daemon* loaded — the client cannot
+        // read a file on that host — so a path beside a target is a usage refusal, hinted so
+        // the operator learns why a path that works locally does not here. Both orders, since
+        // the selector is position-free and the refusal must not depend on where it was typed.
+        for args in [
+            vec!["@orion", "doctor", "some.conf"],
+            vec!["doctor", "some.conf", "@orion"],
+            vec!["doctor", "@orion", "some.conf"],
+        ] {
+            assert_eq!(
+                route(&args),
+                Route::Unrecognized {
+                    words: vec!["some.conf".into()],
+                    hint: Some(
+                        "a remote doctor answers for the daemon's own config: \
+                         afkd @orion doctor"
+                            .into()
+                    ),
+                },
+                "`afkd {}`",
+                args.join(" ")
+            );
+        }
+        // The hint names the operator's **own** target, not a canned one.
+        assert_eq!(
+            route(&["@münchen.example:9000", "doctor", "x.conf"]),
+            Route::Unrecognized {
+                words: vec!["x.conf".into()],
+                hint: Some(
+                    "a remote doctor answers for the daemon's own config: \
+                     afkd @münchen.example:9000 doctor"
+                        .into()
+                ),
+            }
         );
     }
 

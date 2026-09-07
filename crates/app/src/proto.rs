@@ -452,6 +452,21 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         service: Option<String>,
     },
+    /// Ask the daemon whether **its own host** can still run **its own config** — the pass a
+    /// scripted `afkd @host doctor` performs (ADR-0079 §2f). Carries nothing: the config is
+    /// the one that daemon loaded, never one the client names, so there is no field for a
+    /// client to widen the work with. Answered on the asking client's own queue as
+    /// [`Meta::Doctor`], placed ahead of the drain guard and kept out of the control audit,
+    /// exactly like [`Status`](Command::Status) and [`Runs`](Command::Runs).
+    ///
+    /// Unlike every other served query this one **executes**: the readiness pass spawns
+    /// `--version`-class probes. So the daemon bounds it three ways — refused outright on an
+    /// endpoint whose `bind` opted out of authentication (`password none`), at most one pass
+    /// in flight at a time, and the whole pass under a deadline — and answers `Meta::Error`
+    /// on each refusal. Additive unit variant, so an older daemon decodes it to
+    /// [`Unknown`](Command::Unknown) and ignores it (§3 skew) — **no [`PROTO_VERSION`]
+    /// bump**, and the asking client times out honestly.
+    Doctor,
     /// Set how many fires a **queue lane** admits at once, for as long as this daemon lives
     /// (the dashboard's `+`/`-`). Names a lane, not a service, and carries no recipe — so,
     /// like [`Reload`](Command::Reload), it is **not** a `ServiceControl`: the host routes it
@@ -658,6 +673,23 @@ pub enum Meta {
         /// clock from another host's, so this rides along and becomes `render_runs`'s `now` —
         /// the same skew-free posture [`Status`](Meta::Status) takes.
         now_ms: u64,
+    },
+    /// The daemon's own **host-readiness report**, the answer to a [`Command::Doctor`] query
+    /// (ADR-0079 §2f). Sent only to the client that asked, never broadcast. Additive variant,
+    /// so an older client decodes it to [`Unknown`](Meta::Unknown) and ignores it (§3 skew) —
+    /// no [`PROTO_VERSION`] bump.
+    ///
+    /// Carries **no** `now_ms`, unlike its two siblings above: a readiness report is entirely
+    /// present-tense — one row per probe, each a verdict about the host as it is right now —
+    /// so there is no absolute stamp for a client to render an age from and nothing for the
+    /// daemon's clock to anchor. A field nothing reads is a field that drifts.
+    Doctor {
+        /// The report, served **compact**: `{"findings":[{"label":…,"target":…,"outcome":…,
+        /// "reason":…}, …]}`, one entry per probed requirement in declaration order. An opaque
+        /// string for the same reason `Status`'s is: one producer and one consumer
+        /// (`doctorclient::to_document` / `from_document`), so a wire struct here would be a
+        /// third spelling of the row to keep in step.
+        json: String,
     },
     /// The daemon host's load, sampled once a second and broadcast to every attached
     /// client (ADR-0080) — the numbers the `afkd top` list view's load strip renders.
