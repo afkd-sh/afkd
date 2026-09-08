@@ -156,15 +156,20 @@ carry it).
 
 The **state vocabulary** is eight words, each with one glyph and one accent —
 `◌ Starting` and `■ Stopping` yellow (transitional), `● Idle` gray, `▷ Queued`
-and `◎ Checking` dim cyan, `▶ Busy` bold cyan (the one accent), `□ Stopped` dark
+and `◎ Checking` the accent's dim **pre-fire step** (spelled per depth below),
+`▶ Busy` bold in the accent itself (the one accent), `□ Stopped` dark
 gray, `✕ Crashed`
 red+bold. Shape carries meaning inside it: circles arm, squares tear down — a
 poller's beat looking at its board is still arming, so `Checking` takes the
 hollow-target circle — and hollow-vs-filled is that axis one step further: `▷` is
 `▶`'s hollow twin, so a
 fire waiting at its `queue` lane's door reads as work that exists but is not
-running. The two pre-fire states share `Busy`'s hue at DIM rather than earning a
-new one, so `Busy` stays the only thing that shouts.
+running. What the two pre-fire states are *spelled* in depends on the depth: at
+`ansi` they share `Busy`'s cyan at DIM, because sixteen colours hold no darker
+one to name, so there the DIM alone tells the tier apart; at `truecolor` they
+take a darker step of the accent (`#298ab9`) and keep the DIM over it, so the
+tier stops resting on an attribute a terminal is free to ignore. Either way
+`Busy` stays the only thing that shouts — at 24-bit by hue *and* weight.
 
 The footer's key cells carry a **third weight** below its two, on the
 grayscale/weight ladder and with no new hue: a key the selection cannot take
@@ -194,7 +199,7 @@ than hand-spelling it.
 
 ### Colour depth: two arms, one vocabulary
 
-Every hue above is a **role**, not a colour: nine of them, spelled once in
+Every hue above is a **role**, not a colour: ten of them, spelled once in
 `tui::palette` and named nowhere else in the shell. A role has two spellings,
 and which one paints is the client's own `top { color … }` key — `ansi` (the
 default) or `truecolor`, with `auto` deciding off `COLORTERM`. The contrast
@@ -203,7 +208,8 @@ and which is why it is opt-in.
 
 | Role | `ansi` | `truecolor` | Contrast | Where |
 |---|---|---|---|---|
-| accent | `Cyan` | `#2eb8f8` | 8.41 | `▶ Busy`, `▷ Queued`, `◎ Checking` |
+| accent | `Cyan` | `#2eb8f8` | 8.41 | `▶ Busy` |
+| accent-dim | `Cyan` | `#298ab9` | 4.89 | `▷ Queued`, `◎ Checking` |
 | caution | `Yellow` | `#d29922` | 7.50 | `◌ Starting`, `■ Stopping`, a recovered `↻` |
 | alarm | `Red` | `#f85149` | 5.65 | `✕ Crashed`, a failed/killed node |
 | ok | `Green` | `#3fb950` | 7.45 | the header's running dot, an `Ok` node |
@@ -217,6 +223,16 @@ The accent moves onto afkd's **own** blue at 24-bit: `#2eb8f8` is the favicon
 diamond's colour, and the 🔹/🔷 row icons are self-coloured emoji already
 carrying it — so a busy row that showed the brand blue in its icon column and a
 terminal-defined cyan two cells later now agrees with itself.
+
+`accent-dim` is the one role pair that **shares** a spelling with another inside
+the `ansi` arm, and the reason the pre-fire tier is a role at all. Its 2.49 on
+the selection bar is the weakest figure in the table, beside the alarm's 2.88,
+and is accepted: the hue's job is to separate the tier from `▶ Busy`, and the
+`▷`/`◎` shapes and the DIM both survive the bar. The DIM **stays** in both arms —
+dropping it at 24-bit would break the "two arms differ only in hue" contract
+below to buy a cue the new hue already carries. The muted tier raises no such
+question: it already owns its own spelling in both arms, so there is nothing in
+it told apart by an attribute alone.
 
 `inherit` is the same `Reset` in both arms on purpose. It means "the terminal's
 own foreground", which is exactly what the connector was peeled off to get; a

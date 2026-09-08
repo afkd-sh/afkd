@@ -458,6 +458,18 @@ impl CapturedTui {
             .collect()
     }
 
+    /// Whether the cell at `(row, col)` carries `DIM` (SGR 2) — the one badge attribute
+    /// [`row_cells`](Self::row_cells) drops, and the weight half of the state ladder. A hue
+    /// assertion alone cannot tell "a new colour was added" from "the colour was swapped in
+    /// and the weight cue traded away", so a depth test reads both. `false` off the grid.
+    pub(crate) fn cell_is_dim(&self, row: u16, col: usize) -> bool {
+        let parser = self.parser.lock().expect("parser mutex");
+        parser
+            .screen()
+            .cell(row, u16::try_from(col).expect("a screen column"))
+            .is_some_and(vt100::Cell::dim)
+    }
+
     /// The text of the `header` column on the first row naming `service`, sliced off the
     /// **grid** at the column the header label itself starts at. Both `Last Activity` and
     /// `Next Run` render a bare `format_elapsed` token, so the column is the only thing that

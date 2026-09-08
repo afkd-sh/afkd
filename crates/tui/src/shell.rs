@@ -958,9 +958,12 @@ fn session_depth(requested: Palette) -> Palette {
 /// unconditionally (`crashed` and `busy` bold; `stopped` and `queued` dim) so the no-color render
 /// still carries the signal. When `color`, the palette fg is layered on **additively**
 /// (the modifier stays): `starting`/`stopping` are yellow (transitional/caution), `busy` is
-/// cyan (the one accent), `queued` is that same cyan but **dim** (the work exists, nothing is
-/// running — so `busy` stays the only thing that shouts, and under `NO_COLOR` the dim alone
-/// carries it, as `stopped`'s does), `crashed` is red, and the two resting states recede in two
+/// the one accent, `queued`/`checking` are the accent's **pre-fire step** — the work exists,
+/// nothing is running — which the palette spells per depth: at `ansi` that is `busy`'s own cyan
+/// (sixteen colours hold no darker one), so the **dim** alone tells the tier apart, and at
+/// `truecolor` it is a darker blue of its own with the same dim kept over it. Either way `busy`
+/// stays the only thing that shouts, and under `NO_COLOR` the dim carries it alone, as
+/// `stopped`'s does. `crashed` is red, and the two resting states recede in two
 /// shades: `idle` is light gray (on, at rest) and `stopped` is a darker gray (off) — distinct
 /// side by side.
 /// All `Color` decisions live here, never on the neutral `Row`.
@@ -994,11 +997,15 @@ fn badge_style(badge: Badge, selected: bool, palette: Palette) -> Style {
         // The arming/draining states pop in caution — transitional against the dimmed table
         // (a wedged `Stopping {elapsed}` in yellow flags a stuck drain).
         Badge::Starting | Badge::Stopping => Hue::Caution,
-        // `busy` is the lone accent — it reads "in progress", not a health verdict. A
-        // `queued` fire and a `checking` beat are the same family (each is about to be that
-        // work, or looking for it), told apart by the DIM the baseline above already applied
-        // rather than by a second hue.
-        Badge::Busy | Badge::Queued | Badge::Checking => Hue::Accent,
+        // `busy` is the lone accent — it reads "in progress", not a health verdict.
+        Badge::Busy => Hue::Accent,
+        // A `queued` fire and a `checking` beat are the same family (each is about to be
+        // that work, or looking for it), one step back from it: their own role, which the
+        // palette spells as the accent itself at `ansi` — nothing darker exists there, so
+        // the DIM the baseline above applied is the whole separation — and as a darker step
+        // of the accent at `truecolor`, where the tier stops resting on an attribute a
+        // terminal may drop.
+        Badge::Queued | Badge::Checking => Hue::AccentDim,
         Badge::Crashed => Hue::Alarm,
         // The two resting states recede in two named shades so they read below the
         // active/transitional badges yet stay distinct on vs off. Where a theme collapses
@@ -4724,6 +4731,123 @@ mod tests {
             cell_modifier(&off, sx, sy).contains(Modifier::DIM),
             "stopped badge keeps DIM under NO_COLOR"
         );
+    }
+
+    #[test]
+    fn the_pre_fire_tier_earns_its_own_hue_at_24_bit_and_keeps_the_accent_at_sixteen() {
+        // The AC, observed through the real list render rather than through `badge_style`: a
+        // `▶ Busy` row and the two pre-fire rows beside it, over the names that move a badge's
+        // column — wide CJK, a long one, and a **decomposed** one whose `o` + U+0308 is one
+        // grapheme in two chars. At 24-bit the pre-fire cells must differ from `Busy` in
+        // **foreground colour**, not merely in a modifier a terminal is free to drop; at
+        // sixteen colours and under `NO_COLOR` the render is exactly what it painted before
+        // this role existed.
+        use crate::model::{CardModel, DashboardModel};
+        let (w, h) = (110u16, 24u16);
+        let card = |name: &str, badge: Badge| {
+            let mut c = CardModel::seed(name, "trello", false);
+            c.badge = badge;
+            c
+        };
+        let m = DashboardModel::seed(
+            "afkd.conf",
+            Instant::now(),
+            vec![
+                card("監視サービス", Badge::Busy),
+                card("groom_backlog_and_reconcile_trello", Badge::Queued),
+                card("cafe\u{301}_wo\u{308}rker", Badge::Checking),
+            ],
+        );
+
+        // The badge cell on the row carrying `name` — scoped to that service's own row so it
+        // can never latch the header's running-state `●`. The needle is a **single** grapheme
+        // of the wide-CJK name, because a wide glyph's second column reads back as a space, so
+        // the whole name never appears contiguously in a row's symbols.
+        let badge_at =
+            |t: &Terminal<ratatui::backend::TestBackend>, name: &str, sym: &str| -> (u16, u16) {
+                let buf = t.backend().buffer();
+                let y = (0..h - 1)
+                    .find(|&y| row_text(buf, y, w).contains(name))
+                    .unwrap_or_else(|| panic!("service {name:?} not rendered"));
+                let x = (0..w)
+                    .find(|&x| glyph(buf, x, y) == sym)
+                    .unwrap_or_else(|| panic!("badge glyph {sym:?} not on the {name:?} row"));
+                (x, y)
+            };
+        let cell = |t: &Terminal<ratatui::backend::TestBackend>,
+                    name: &str,
+                    sym: &str|
+         -> (Option<Color>, Modifier) {
+            let (x, y) = badge_at(t, name, sym);
+            let c = t.backend().buffer().cell((x, y)).unwrap();
+            (Some(c.fg), c.modifier)
+        };
+        let rows = |t: &Terminal<ratatui::backend::TestBackend>| {
+            (
+                cell(t, "監", "▶"),
+                cell(t, "groom_backlog_and_reconcile_trello", "▷"),
+                cell(t, "wo\u{308}rker", "◎"),
+            )
+        };
+
+        // --- 24-bit: three cells, two hues ------------------------------------------------
+        let rgb = render_list_buf(&m, w, h, Palette::Rgb);
+        let (busy, queued, checking) = rows(&rgb);
+        assert_eq!(
+            busy.0,
+            Some(Color::Rgb(0x2e, 0xb8, 0xf8)),
+            "busy keeps afkd's accent"
+        );
+        assert_eq!(
+            queued.0,
+            Some(Color::Rgb(0x29, 0x8a, 0xb9)),
+            "queued takes the accent's darker pre-fire step"
+        );
+        assert_eq!(checking.0, queued.0, "checking is the same pre-fire tier");
+        assert_ne!(
+            busy.0, queued.0,
+            "the pre-fire tier carries a different foreground colour from busy, not merely a \
+             different modifier"
+        );
+        // …and the weight cue is still there, so the hue was added rather than traded for it.
+        assert!(busy.1.contains(Modifier::BOLD), "busy keeps its bold");
+        for (what, c) in [("queued", queued), ("checking", checking)] {
+            assert!(
+                c.1.contains(Modifier::DIM),
+                "{what} keeps its dim at 24-bit"
+            );
+        }
+
+        // --- sixteen colours: unmoved, one cyan told apart by the dim ----------------------
+        let ansi = render_list_buf(&m, w, h, Palette::Ansi);
+        let (busy, queued, checking) = rows(&ansi);
+        assert_eq!(busy.0, Some(Color::Cyan));
+        assert!(busy.1.contains(Modifier::BOLD));
+        for (what, c) in [("queued", queued), ("checking", checking)] {
+            assert_eq!(c.0, Some(Color::Cyan), "{what} keeps busy's cyan at ansi");
+            assert!(c.1.contains(Modifier::DIM), "{what} keeps its dim at ansi");
+        }
+
+        // --- NO_COLOR: no hue at all, the weight split alone -------------------------------
+        let plain = render_list_buf(&m, w, h, Palette::Plain);
+        let (busy, queued, checking) = rows(&plain);
+        assert_eq!(
+            busy.0,
+            Some(Color::Reset),
+            "no hue is layered under NO_COLOR"
+        );
+        assert!(busy.1.contains(Modifier::BOLD));
+        for (what, c) in [("queued", queued), ("checking", checking)] {
+            assert_eq!(
+                c.0,
+                Some(Color::Reset),
+                "{what} paints no hue under NO_COLOR"
+            );
+            assert!(
+                c.1.contains(Modifier::DIM),
+                "{what} keeps its dim under NO_COLOR"
+            );
+        }
     }
 
     #[test]
@@ -11706,11 +11830,13 @@ mod tests {
     /// The adversarial board the depth differential paints: an **expanded** group carrying
     /// the wide-CJK `監視サービス` (`▶ Busy` — the accent), the long
     /// `groom_backlog_and_reconcile_trello` (`□ Stopped` — the mute, plus the `::`
-    /// separators' own dim), the combining-mark `café_wörker` (`✕ Crashed` — the alarm) and
-    /// a mid-transition `◌ Starting` sibling (the caution), over a plain top-level `● Idle`
-    /// service. Between them every hue role but `Inherit` reaches a cell: the header's
-    /// running dot is the `Ok` green, the footer's live keys are the bright, and the cursor
-    /// puts the selection bar on a member row.
+    /// separators' own dim), the combining-mark `café_wörker` (`✕ Crashed` — the alarm), a
+    /// mid-transition `◌ Starting` sibling (the caution) and a `▷ Queued` one (the pre-fire
+    /// step, which is the accent's own hue at `ansi` and its own triple at 24-bit — so the
+    /// differential covers the one role the two arms spell a different *number* of ways),
+    /// over a plain top-level `● Idle` service. Between them every hue role but `Inherit`
+    /// reaches a cell: the header's running dot is the `Ok` green, the footer's live keys
+    /// are the bright, and the cursor puts the selection bar on a member row.
     ///
     /// Deliberately **not** [`recede_fixture`]: the popup tests' `popup_rect` geometry and
     /// row arithmetic are keyed to that board, and this one adds a row.
@@ -11734,11 +11860,14 @@ mod tests {
                 ),
                 card("watch::café_wörker", "watch", Badge::Crashed),
                 card("watch::arming_probe", "watch", Badge::Starting),
+                card("watch::待機_worker", "watch", Badge::Queued),
                 card("reindex", "", Badge::Idle),
             ],
         );
         m.apply_intent(UiIntent::GroupExpandAll);
-        m.select_index(1);
+        // Named, not positional: the selection bar has to land on a **member** row for the
+        // `Selection` role to be painted at all, and this board is re-sorted by its rows.
+        m.select_index(row_index_of(&m, "監視サービス"));
         m
     }
 
@@ -11904,6 +12033,7 @@ mod tests {
         // buffers are equal except for colour" is trivially true of two colourless grids.
         for role in [
             Hue::Accent,
+            Hue::AccentDim,
             Hue::Caution,
             Hue::Alarm,
             Hue::Ok,

@@ -3,7 +3,7 @@
 //!
 //! Two things live here and nowhere else. [`Palette`] is the *depth* — plain (the
 //! `NO_COLOR` convention), the 16-colour ANSI default, or the 24-bit opt-in the
-//! operator asks for with `top { color truecolor }`. [`Hue`] is the *role* — the nine
+//! operator asks for with `top { color truecolor }`. [`Hue`] is the *role* — the ten
 //! meanings [`docs/tui-style.md`](../../../docs/tui-style.md) §5 states in prose, one
 //! role per meaning. [`shell`](crate::shell) picks a role; this module decides what
 //! that role looks like, so the whole crate names a `Color::` literal in exactly one
@@ -46,14 +46,20 @@ pub enum Palette {
 
 /// A hue **role**: what a coloured cell *means*, independent of which triple spells it.
 ///
-/// Nine roles is exactly the set of hues the dashboard picks between, so every
+/// Ten roles is exactly the set of hues the dashboard picks between, so every
 /// `Color::` decision in the shell is one of these words.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Hue {
-    /// afkd's accent: the `▶ Busy`/`▷ Queued`/`◎ Checking` tier. Under [`Palette::Rgb`]
-    /// this is the brand blue `#2eb8f8` — the favicon diamond's colour, and the same
-    /// blue the 🔹/🔷 row icons already carry as self-coloured emoji.
+    /// afkd's accent: `▶ Busy`, the one thing that shouts. Under [`Palette::Rgb`] this is
+    /// the brand blue `#2eb8f8` — the favicon diamond's colour, and the same blue the
+    /// 🔹/🔷 row icons already carry as self-coloured emoji.
     Accent,
+    /// The pre-fire tier: `▷ Queued`/`◎ Checking`, the work that exists but is not running
+    /// yet. Under [`Palette::Rgb`] it earns its **own** darker step of the accent; under
+    /// [`Palette::Ansi`] it is deliberately the accent itself, because a 16-colour palette
+    /// has no darker cyan to name — there the `DIM` baseline [`shell`](crate::shell)
+    /// applies is the whole separation.
+    AccentDim,
     /// A transition in flight: `◌ Starting`/`■ Stopping`, and a recovered `↻` node.
     Caution,
     /// A fault: `✕ Crashed`, and a failed/killed trace node.
@@ -97,6 +103,10 @@ pub(crate) const SELECTION_BG: Color = Color::Indexed(24);
 const fn ansi(role: Hue) -> Color {
     match role {
         Hue::Accent => Color::Cyan,
+        // The one spelling this arm hands to two roles, and the reason the pre-fire tier
+        // exists as a role at all: there is no darker cyan among sixteen colours, so the
+        // pre-fire cell keeps the accent and rides the `DIM` it was already given.
+        Hue::AccentDim => Color::Cyan,
         Hue::Caution => Color::Yellow,
         Hue::Alarm => Color::Red,
         Hue::Ok => Color::Green,
@@ -116,6 +126,11 @@ const fn ansi(role: Hue) -> Color {
 const fn rgb(role: Hue) -> Color {
     match role {
         Hue::Accent => Color::from_u32(0x002e_b8f8),
+        // A darker step of the accent, not a hue of its own: the accent's own OKLCH hue
+        // (`h 234.7`) at 0.78 of its chroma. 4.89 on the ground and 2.49 on the selection
+        // bar — the weakest figure in the table, beside the alarm's 2.88, and accepted
+        // because the `▷`/`◎` shapes and the `DIM` both survive the bar.
+        Hue::AccentDim => Color::from_u32(0x0029_8ab9),
         Hue::Caution => Color::from_u32(0x00d2_9922),
         Hue::Alarm => Color::from_u32(0x00f8_5149),
         Hue::Ok => Color::from_u32(0x003f_b950),
@@ -206,6 +221,7 @@ mod tests {
     fn every_role_resolves_in_both_coloured_arms_and_in_neither_plain_one() {
         let roles = [
             Hue::Accent,
+            Hue::AccentDim,
             Hue::Caution,
             Hue::Alarm,
             Hue::Ok,
@@ -233,6 +249,14 @@ mod tests {
     #[test]
     fn the_ansi_arm_spells_the_sixteen_colour_render_it_replaced() {
         assert_eq!(Palette::Ansi.hue(Hue::Accent), Some(Color::Cyan));
+        // The pre-fire tier is the accent itself here — stated as the alias it is, so the
+        // 16-colour render is provably unmoved by the role's arrival rather than
+        // coincidentally equal to what it painted before.
+        assert_eq!(Palette::Ansi.hue(Hue::AccentDim), Some(Color::Cyan));
+        assert_eq!(
+            Palette::Ansi.hue(Hue::AccentDim),
+            Palette::Ansi.hue(Hue::Accent)
+        );
         assert_eq!(Palette::Ansi.hue(Hue::Caution), Some(Color::Yellow));
         assert_eq!(Palette::Ansi.hue(Hue::Alarm), Some(Color::Red));
         assert_eq!(Palette::Ansi.hue(Hue::Ok), Some(Color::Green));
@@ -247,6 +271,10 @@ mod tests {
         assert_eq!(
             Palette::Rgb.hue(Hue::Accent),
             Some(Color::Rgb(0x2e, 0xb8, 0xf8))
+        );
+        assert_eq!(
+            Palette::Rgb.hue(Hue::AccentDim),
+            Some(Color::Rgb(0x29, 0x8a, 0xb9))
         );
         assert_eq!(
             Palette::Rgb.hue(Hue::Caution),
@@ -286,13 +314,18 @@ mod tests {
         assert_eq!(Palette::Rgb.hue(Hue::Inherit), Some(Color::Reset));
     }
 
-    /// No coloured arm reuses one triple for two roles: nine meanings, nine spellings
-    /// (bar `Inherit`, which is the deliberate non-choice).
+    /// No coloured arm reuses one triple for two roles: ten meanings, ten spellings — bar
+    /// `Inherit`, the deliberate non-choice, and bar the one documented alias, `AccentDim`
+    /// under `Ansi`, which has no darker cyan to name and is separated by the shell's `DIM`
+    /// baseline instead. The alias is then asserted **positively** in both directions
+    /// below, so it stays a pinned decision rather than a hole: an accidental future
+    /// collision still fails here, and a change that split the alias fails there.
     #[test]
     fn no_two_roles_share_a_spelling_within_an_arm() {
         for depth in [Palette::Ansi, Palette::Rgb] {
             let hues = [
                 Hue::Accent,
+                Hue::AccentDim,
                 Hue::Caution,
                 Hue::Alarm,
                 Hue::Ok,
@@ -301,13 +334,33 @@ mod tests {
                 Hue::Bright,
                 Hue::Selection,
             ]
-            .map(|role| depth.hue(role));
-            for (i, a) in hues.iter().enumerate() {
-                for b in &hues[i + 1..] {
-                    assert_ne!(a, b, "{depth:?} spells two roles the same");
+            .map(|role| (role, depth.hue(role)));
+            for (i, (ra, a)) in hues.iter().enumerate() {
+                for (rb, b) in &hues[i + 1..] {
+                    // The accent pair is the exemption, and only in the 16-colour arm.
+                    let aliased = matches!(
+                        (ra, rb),
+                        (Hue::Accent, Hue::AccentDim) | (Hue::AccentDim, Hue::Accent)
+                    ) && depth == Palette::Ansi;
+                    if aliased {
+                        continue;
+                    }
+                    assert_ne!(a, b, "{depth:?} spells {ra:?} and {rb:?} the same");
                 }
             }
         }
+        // The exemption, stated as the decision it is: one spelling at sixteen colours, two
+        // at 24-bit — which is the whole of what this role buys.
+        assert_eq!(
+            Palette::Ansi.hue(Hue::AccentDim),
+            Palette::Ansi.hue(Hue::Accent),
+            "the 16-colour arm has no darker cyan, so the pre-fire tier keeps the accent"
+        );
+        assert_ne!(
+            Palette::Rgb.hue(Hue::AccentDim),
+            Palette::Rgb.hue(Hue::Accent),
+            "at 24-bit the pre-fire tier owns its own step, not a modifier"
+        );
     }
 
     /// The ungated resolution keeps the 16-colour spelling under `Plain`, so the one

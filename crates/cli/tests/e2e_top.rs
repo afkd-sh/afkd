@@ -1724,6 +1724,168 @@ fn top_paints_busy_in_the_brand_blue_under_truecolor() {
     );
 }
 
+/// The pre-fire tier's own hue, end-to-end: at `top { color truecolor }` a `▷ Queued` cell and
+/// the `▶ Busy` cell beside it carry **different foreground colours** — `#298ab9`, a darker step
+/// of the accent, against the accent's own `#2eb8f8` — rather than one hue told apart by a `DIM`
+/// attribute a terminal is free to ignore.
+///
+/// Driven on the only board a real daemon puts a waiter on: two services on one `queue heavy`
+/// lane, the holder pinned inside a slow run and the waiter force-fired behind it (the same
+/// fixture `top_shows_a_queue_blocked_fire_as_queued_then_re_anchors_busy_on_acquire` uses). So
+/// the two tiers are on screen **in the same frame**, which is the comparison the contract is
+/// about — a hue read from two separate frames would prove nothing about telling them apart.
+///
+/// Both cells are read off the **vt100 grid** at their own badge glyph's column, so these are
+/// the SGR triples the client actually emitted. The `DIM` is asserted still present on the
+/// queued cell, so the new hue was *added* to the weight cue rather than traded for it — the
+/// `truecolor` arm keeps the `ansi` arm's modifier baseline exactly (`docs/tui-style.md` §5).
+#[test]
+fn top_paints_the_pre_fire_tier_a_darker_step_of_the_accent_under_truecolor() {
+    /// afkd's accent at 24-bit: `▶ Busy`, the one thing that shouts.
+    const ACCENT: vt100::Color = vt100::Color::Rgb(0x2e, 0xb8, 0xf8);
+    const ACCENT_DIM: vt100::Color = vt100::Color::Rgb(0x29, 0x8a, 0xb9);
+
+    let dir = dir_with_config(
+        r#"
+        top { color truecolor }
+
+        queue heavy
+
+        service holder {
+          queue heavy
+          trigger interval { every 1h }
+          run { run_cmd "sleep 6" }
+        }
+
+        service waiter {
+          queue heavy
+          trigger interval { every 1h }
+          run { run_cmd "sleep 4" }
+        }
+        "#,
+    );
+
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    // `NO_COLOR` is pinned empty, as the sibling depth test does: the convention counts only a
+    // *non-empty* value as "suppress", so this holds the precedence's top rung open however the
+    // suite was launched.
+    let tui = spawn_captured_with_env(dir.path(), &["top"], &[("NO_COLOR", "")]);
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("Service")),
+        "the board never painted its column header on attach; last screen:\n{}",
+        tui.screen()
+    );
+    tui.wait_for_selection(BUDGET, |rows| !rows.is_empty())
+        .unwrap_or_else(|rows| {
+            panic!(
+                "no row carried the 24-bit selection bar on attach (bar rows {rows:?}); last \
+                 screen:\n{}",
+                tui.screen()
+            )
+        });
+
+    // The holder takes the lane for six seconds; the waiter is then force-fired behind it and
+    // parks at the door. Both states hold for a catchable window, in one frame.
+    tui.send(b"t");
+    assert!(
+        tui.wait_until(BUDGET, |s| s
+            .lines()
+            .any(|l| l.contains("holder") && l.contains("▶ Busy"))),
+        "the holder row never went `▶ Busy` on the lane; last screen:\n{}",
+        tui.screen()
+    );
+    tui.send(b"j");
+    tui.send(b"t");
+    assert!(
+        tui.wait_until(BUDGET, |s| s
+            .lines()
+            .any(|l| l.contains("waiter") && l.contains("▷ Queued"))
+            && s.lines()
+                .any(|l| l.contains("holder") && l.contains("▶ Busy"))),
+        "the two tiers never shared a frame (`▷ Queued` behind `▶ Busy`); last screen:\n{}",
+        tui.screen()
+    );
+
+    // The badge glyph's cell on the row that carries it, located by **column position** on the
+    // grid — never a byte index, since `▶`/`▷` are multi-byte and a wide 🔷 sits left of them.
+    let badge_cell = |service: &str, sym: &str| -> (String, vt100::Color, bool) {
+        let parser_row = (0..40u16).find_map(|r| {
+            let cells = tui.row_cells(r);
+            let text: String = cells
+                .iter()
+                .map(|(c, _)| if c.is_empty() { " " } else { c.as_str() })
+                .collect();
+            (text.contains(service) && text.contains(sym))
+                .then(|| cells.iter().position(|(c, _)| c == sym).map(|c| (r, c)))
+                .flatten()
+        });
+        let (row, col) = parser_row.unwrap_or_else(|| {
+            panic!(
+                "the {service} row renders its {sym:?} badge glyph; last screen:\n{}",
+                tui.screen()
+            )
+        });
+        let cells = tui.row_cells(row);
+        // The label rides its glyph's hue: the accent is the whole `State` cell, not one
+        // decorated character, so the label's own colour is what is compared.
+        let label = cells[col + 2].clone();
+        (label.0, label.1, tui.cell_is_dim(row, col))
+    };
+    let (busy_label, busy_fg, busy_dim) = badge_cell("holder", "▶");
+    let (queued_label, queued_fg, queued_dim) = badge_cell("waiter", "▷");
+
+    assert_eq!(busy_label, "B", "the busy label follows its glyph");
+    assert_eq!(queued_label, "Q", "the queued label follows its glyph");
+    assert_eq!(
+        busy_fg,
+        ACCENT,
+        "`▶ Busy` paints afkd's accent under `top {{ color truecolor }}`; last screen:\n{}",
+        tui.screen()
+    );
+    assert_eq!(
+        queued_fg,
+        ACCENT_DIM,
+        "`▷ Queued` paints the accent's darker pre-fire step; last screen:\n{}",
+        tui.screen()
+    );
+    assert_ne!(
+        busy_fg,
+        queued_fg,
+        "the pre-fire tier is told apart from busy by a **colour**, not by an attribute a \
+         terminal may drop; last screen:\n{}",
+        tui.screen()
+    );
+    // …and the weight ladder survives the new hue: busy is not dimmed, the waiter still is.
+    assert!(!busy_dim, "the busy badge is not dimmed");
+    assert!(
+        queued_dim,
+        "the queued badge keeps its DIM at 24-bit — the hue is added to the weight cue, not \
+         traded for it; last screen:\n{}",
+        tui.screen()
+    );
+
+    tui.send(b"q");
+    let client = tui.wait_exit(BUDGET);
+    assert_eq!(
+        client.status.code(),
+        Some(0),
+        "the client detaches with exit 0"
+    );
+    signal_child(&daemon, libc::SIGINT);
+    let out = wait_or_kill(daemon, BUDGET);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "the daemon drains cleanly (exit 0); stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 /// The fallback half of the switch, end-to-end: a **bad** `color` value is a stamped
 /// `<config>:<line>: …` line on plain stderr — emitted *before* the alternate screen swallows
 /// it — and the session runs on at today's 16-colour depth rather than refusing to start over
