@@ -2083,6 +2083,85 @@ fn top_default_icon_grows_the_diamond_while_a_fire_executes() {
     );
 }
 
+/// Whether a captured screen line is the `Queues` section's own column-header row.
+///
+/// The section is its own five-column table now, so the retired bare `Queues` word has no
+/// successor to match on: it is found by its first column's name plus two labels no service row
+/// spells. `trim_start`-anchored rather than a column-0 equality, because the list pane's x is
+/// not the terminal's in every layout `e2e_top` drives.
+fn is_queue_header(line: &str) -> bool {
+    line.trim_start().starts_with("Queue ")
+        && line.contains("Parallelism")
+        && line.contains("Waiting")
+}
+
+/// The section's column-header line on `screen`, if the board has drawn it.
+fn queue_header_line(screen: &str) -> Option<String> {
+    screen
+        .lines()
+        .find(|l| is_queue_header(l))
+        .map(str::to_string)
+}
+
+/// The whole painted line of the lane named `name`. Since the section became its own table the
+/// line **is** the row — identity cell, bar, the three numbers and the pips — so there is
+/// nothing to slice off its front.
+fn lane_line(screen: &str, name: &str) -> Option<String> {
+    let needle = format!("⇶  {name}");
+    screen
+        .lines()
+        .find(|l| l.contains(&needle))
+        .map(|l| l.trim_end().to_string())
+}
+
+/// The `cells`-wide display slice of `line` under the section header's `label` column — the
+/// same geometry the operator's eye follows down the section. Measured, never byte-indexed:
+/// `⇶`, `▮`, `▯` and `▪` are all multi-byte, so a byte offset would lie.
+fn queue_cell(header: &str, line: &str, label: &str, cells: usize) -> String {
+    use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+    let at = header
+        .find(label)
+        .unwrap_or_else(|| panic!("{label:?} in the section header {header:?}"));
+    let x = UnicodeWidthStr::width(&header[..at]);
+    let mut out = String::new();
+    let mut col = 0usize;
+    for ch in line.chars() {
+        let w = UnicodeWidthChar::width(ch).unwrap_or(0);
+        if col >= x && col + w <= x + cells {
+            out.push(ch);
+        }
+        col += w;
+    }
+    out.trim().to_string()
+}
+
+/// Every lane's three numbers on `screen`, read at the columns the section's own header puts
+/// them at: `(lane, parallelism, held, waiting)`. Empty before the section has drawn.
+fn lane_numbers(screen: &str) -> Vec<(String, String, String, String)> {
+    let Some(header) = queue_header_line(screen) else {
+        return Vec::new();
+    };
+    screen
+        .lines()
+        .filter(|l| l.contains('⇶'))
+        .map(|line| {
+            let name = line
+                .trim_start()
+                .trim_start_matches('⇶')
+                .split_whitespace()
+                .next()
+                .unwrap_or_default()
+                .to_string();
+            (
+                name,
+                queue_cell(&header, line, "Parallelism", 2),
+                queue_cell(&header, line, "Held", 2),
+                queue_cell(&header, line, "Waiting", 2),
+            )
+        })
+        .collect()
+}
+
 /// **The `Queues` section, end to end against a real daemon.**
 ///
 /// Driven over a declared `queue heavy { parallelism 2 }` with two services on it, one of them
@@ -2128,21 +2207,31 @@ fn top_lists_the_queue_lanes_and_moves_the_one_under_the_cursor() {
     );
 
     let tui = attach_and_wait_for_board(dir.path());
-    // The section: a `Queues` header under the last service row, then one row per lane — the
-    // lane's identity cell and the band that escapes the grid beside it. Nothing is running,
-    // so both slots read free and both counts read zero.
+    // The section: its own column-header row under the last service row, then one row per lane
+    // — the whole composed line, escaping the grid from column 0. Nothing is running, so both
+    // slots read free and both counts read zero.
     assert!(
         tui.wait_until(BUDGET, |s| {
             let lines: Vec<&str> = s.lines().collect();
             lines.iter().enumerate().any(|(i, l)| {
-                l.trim() == "Queues"
-                    && lines[i + 1..].iter().any(|row| {
-                        row.contains("⇶  heavy")
-                            && row.contains("▯▯              parallelism  2 ·  0 held ·  0 waiting")
-                    })
-            })
+                is_queue_header(l)
+                    && lines[i + 1..]
+                        .iter()
+                        .any(|row| row.contains("⇶  heavy") && row.contains("▯▯"))
+            }) && lane_numbers(s).contains(&(
+                "heavy".to_string(),
+                "2".to_string(),
+                "0".to_string(),
+                "0".to_string(),
+            ))
         }),
-        "the board never drew its Queues section; last screen:\n{}",
+        "the board never drew its queue section; last screen:\n{}",
+        tui.screen()
+    );
+    // …and the retired bare word is nowhere on the screen: the header row replaced it.
+    assert!(
+        !tui.screen().contains("Queues"),
+        "the retired section word is still painted; last screen:\n{}",
         tui.screen()
     );
     // The section is below the services, not above them: every row is still on the board.
@@ -2153,14 +2242,14 @@ fn top_lists_the_queue_lanes_and_moves_the_one_under_the_cursor() {
         "the section replaced nothing; last screen:\n{}",
         tui.screen()
     );
-    // The separator: one blank body line immediately above the bold `Queues` word, with a
+    // The separator: one blank body line immediately above the section's header row, with a
     // service row above that — so the section does not read as one more tree row.
     assert!(
         tui.wait_until(BUDGET, |s| {
             let lines: Vec<&str> = s.lines().collect();
             lines
                 .iter()
-                .position(|l| l.trim() == "Queues")
+                .position(|l| is_queue_header(l))
                 .is_some_and(|i| {
                     i >= 2
                         && lines[i - 1].trim().is_empty()
@@ -2175,38 +2264,30 @@ fn top_lists_the_queue_lanes_and_moves_the_one_under_the_cursor() {
     );
     // Two lanes, sorted by canonical name — and the 32-wide one paints no bar at all (past
     // eight cells the eye counts nothing, and 32 cells would push the numbers off the board)
-    // and no waiting pip either, so its bar and pip fields are sixteen blank columns and the
-    // prose after them does not move.
+    // and no waiting pip either, so its `Slots` cell is blank and every column after it stands
+    // where the bar-drawing lane's does.
     assert!(
         tui.wait_until(BUDGET, |s| {
             let lanes: Vec<&str> = s.lines().filter(|l| l.contains("⇶")).collect();
             lanes.len() == 2
                 && lanes[0].contains("⇶  bulk")
-                && lanes[0].contains("parallelism 32 ·  0 held ·  0 waiting")
                 && !lanes[0].contains('▯')
+                && !lanes[0].contains('▪')
                 && lanes[1].contains("⇶  heavy")
         }),
         "the section never listed both lanes in name order with the wide one bar-less; last \
          screen:\n{}",
         tui.screen()
     );
-    // Measured, because `⇶`, `▮`, `▯` and `▪` are all multi-byte and a byte offset would
-    // lie.
-    let width_column = |tui: &CapturedTui| -> Vec<usize> {
-        use unicode_width::UnicodeWidthStr;
-        tui.screen()
-            .lines()
-            .filter(|l| l.contains("⇶"))
-            .filter_map(|l| {
-                l.find("parallelism")
-                    .map(|at| UnicodeWidthStr::width(&l[..at]))
-            })
-            .collect()
-    };
-    let aligned = width_column(&tui);
-    assert!(
-        aligned.len() == 2 && aligned[0] == aligned[1],
-        "the two lanes disagree on where their prose starts: {aligned:?}; last screen:\n{}",
+    // This is the geometry the operator reads, measured rather than byte-indexed.
+    let aligned = lane_numbers(&tui.screen());
+    assert_eq!(
+        aligned,
+        [
+            ("bulk".into(), "32".into(), "0".into(), "0".into()),
+            ("heavy".into(), "2".into(), "0".into(), "0".into()),
+        ],
+        "the lanes' cells do not sit under the section's headers; last screen:\n{}",
         tui.screen()
     );
 
@@ -2237,18 +2318,24 @@ fn top_lists_the_queue_lanes_and_moves_the_one_under_the_cursor() {
         tui.screen()
     );
     assert!(
-        tui.wait_until(BUDGET, |s| s.lines().any(|l| l.contains("⇶  heavy")
-            && l.contains("▯               parallelism  1 ·  0 held ·  0 waiting"))),
+        tui.wait_until(BUDGET, |s| lane_line(s, "heavy")
+            .is_some_and(|l| l.contains('▯') && !l.contains("▯▯"))
+            && lane_numbers(s).contains(&(
+                "heavy".to_string(),
+                "1".to_string(),
+                "0".to_string(),
+                "0".to_string(),
+            ))),
         "the lane row never followed the narrow; last screen:\n{}",
         tui.screen()
     );
 
-    // …and narrowing one lane moved **no** column of the other: the whole point of the fixed
-    // band fields, proved against a live daemon rather than a fixture.
+    // …and narrowing one lane moved **no** cell on the other's row: the whole point of the
+    // section's fixed columns, proved against a live daemon rather than a fixture.
     assert_eq!(
-        width_column(&tui),
-        aligned,
-        "`h` on one lane moved the other lane's prose; last screen:\n{}",
+        lane_numbers(&tui.screen())[0],
+        aligned[0],
+        "`h` on one lane moved the other lane's cells; last screen:\n{}",
         tui.screen()
     );
 
@@ -2267,9 +2354,12 @@ fn top_lists_the_queue_lanes_and_moves_the_one_under_the_cursor() {
         tui.screen()
     );
     assert!(
-        tui.screen()
-            .lines()
-            .any(|l| l.contains("⇶  heavy") && l.contains("parallelism  1 ·")),
+        lane_numbers(&tui.screen()).contains(&(
+            "heavy".to_string(),
+            "1".to_string(),
+            "0".to_string(),
+            "0".to_string(),
+        )),
         "the lane moved below its floor; last screen:\n{}",
         tui.screen()
     );
@@ -2314,19 +2404,20 @@ fn top_lists_the_queue_lanes_and_moves_the_one_under_the_cursor() {
 
     // `+`/`-` are the same verb by its other spelling: the overview's own lane keys keep
     // working on a lane row, and act on the lane under the cursor there rather than on a card.
+    let heavy_width = |s: &str, want: &str| {
+        lane_numbers(s)
+            .iter()
+            .any(|(lane, parallelism, ..)| lane == "heavy" && parallelism == want)
+    };
     tui.send(b"+");
     assert!(
-        tui.wait_until(BUDGET, |s| s
-            .lines()
-            .any(|l| l.contains("⇶  heavy") && l.contains("parallelism  2 ·"))),
+        tui.wait_until(BUDGET, |s| heavy_width(s, "2")),
         "`+` on a lane row never widened the lane under the cursor; last screen:\n{}",
         tui.screen()
     );
     tui.send(b"-");
     assert!(
-        tui.wait_until(BUDGET, |s| s
-            .lines()
-            .any(|l| l.contains("⇶  heavy") && l.contains("parallelism  1 ·"))),
+        tui.wait_until(BUDGET, |s| heavy_width(s, "1")),
         "`-` on a lane row never narrowed it back; last screen:\n{}",
         tui.screen()
     );
@@ -2352,9 +2443,9 @@ fn top_lists_the_queue_lanes_and_moves_the_one_under_the_cursor() {
         tui.screen()
     );
     assert!(
-        tui.screen()
-            .lines()
-            .any(|l| l.contains("⇶  bulk") && l.contains("parallelism 32 ·")),
+        lane_numbers(&tui.screen())
+            .iter()
+            .any(|(lane, parallelism, ..)| lane == "bulk" && parallelism == "32"),
         "the lane climbed past its ceiling; last screen:\n{}",
         tui.screen()
     );
@@ -2489,18 +2580,18 @@ fn top_shows_a_queue_blocked_fire_as_queued_then_re_anchors_busy_on_acquire() {
     // is **held** and the wait behind it is **one pip** — the picture the row's prose has
     // always spelled in words. This is the only place a real daemon puts a waiter on a lane,
     // so it is the only place the pip can be observed rather than composed.
-    let lane_band = |tui: &CapturedTui| -> Option<String> {
-        tui.screen()
-            .lines()
-            .find(|l| l.contains("⇶  heavy"))
-            .and_then(|l| l.find(['▮', '▯']).map(|at| l[at..].trim_end().to_string()))
-    };
     assert!(
-        tui.wait_until(BUDGET, |_| lane_band(&tui).as_deref()
-            == Some("▮        ▪      parallelism  1 ·  1 held ·  1 waiting")),
-        "the lane row never drew its held slot and its waiting pip; last band {:?}; \
+        tui.wait_until(BUDGET, |s| lane_line(s, "heavy")
+            .is_some_and(|l| l.contains('▮') && l.ends_with("1 ▪"))
+            && lane_numbers(s).contains(&(
+                "heavy".to_string(),
+                "1".to_string(),
+                "1".to_string(),
+                "1".to_string(),
+            ))),
+        "the lane row never drew its held slot and its waiting pip; last line {:?}; \
          screen:\n{}",
-        lane_band(&tui),
+        lane_line(&tui.screen(), "heavy"),
         tui.screen()
     );
     // The cursor is on `waiter`, so the contextual footer is its own: once the `Fired waiter`
@@ -2536,10 +2627,16 @@ fn top_shows_a_queue_blocked_fire_as_queued_then_re_anchors_busy_on_acquire() {
     // prose still says so, and every column after the fields is exactly where it was while the
     // pip was drawn.
     assert!(
-        tui.wait_until(BUDGET, |_| lane_band(&tui).as_deref()
-            == Some("▮               parallelism  1 ·  1 held ·  0 waiting")),
-        "the lane row kept its pip after the wait ended; last band {:?}; screen:\n{}",
-        lane_band(&tui),
+        tui.wait_until(BUDGET, |s| lane_line(s, "heavy")
+            .is_some_and(|l| l.contains('▮') && !l.contains('▪'))
+            && lane_numbers(s).contains(&(
+                "heavy".to_string(),
+                "1".to_string(),
+                "1".to_string(),
+                "0".to_string(),
+            ))),
+        "the lane row kept its pip after the wait ended; last line {:?}; screen:\n{}",
+        lane_line(&tui.screen(), "heavy"),
         tui.screen()
     );
     // …and once its own run finishes the same cell comes back to life, in the same place: the

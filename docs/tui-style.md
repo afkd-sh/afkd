@@ -279,24 +279,38 @@ shares the group-icon column. One helper (`layout::top_level_lead`) resolves tha
 lead from the view flag, and the row and its activity peek both read it, so the
 peek's `▏` bar always descends from the icon it hangs off.
 
-A **queue-lane row** (the `Queues` section under the last service row, ADR-0025's
-2026-09-06 amendment) reads as a top-level peer of the services above it: it spends the same
-view-keyed `top_level_lead`, then its `⇶` and **two** spaces, so its lane name starts at the
-same column-3 origin a service row's width-2 🔹 icon plus its one space gives it — one
-column of names, whatever kind of row it belongs to. Its `Queues` header is a bare bold word
-at column 0 (the `group_name_style` a group header's name takes), with no chevron and no
-icon: the section does not fold, and nothing hangs off it. Exactly one **blank body row**
-sits above that header — the section's separator, and the only blank row the list draws — so
-the bold word reads as a new section rather than as one more tree row; a board with lanes but
-no visible service row above them opens on the header instead, with no leading blank. The
-lane's **band** is the one thing on the list that does not live in a grid cell — a `Table`
-cell clips to its column, so it is overpainted from the `State` column's x to the list's
-right edge, the same escape the activity peek's rail takes. Its fields are fixed-width — an
-eight-column bar of `▮`/`▯` slots, then a five-column field of `▪` pips, one per lane-mate
-waiting, capped at four with a `+` past that — so `parallelism` and the two counts start at
-the same column on every lane row whatever the lane widths and the waits are (ADR-0025's
-amendment). A lane that draws no bar draws no pips either, and keeps both fields' columns
-blank.
+The **`Queues` section** (under the last service row, ADR-0025's 2026-09-06 amendment) is the
+one part of the list that does **not** ride this grid: it is its own small table, laid from
+column **0**, with its own five columns and its own `COLUMN_SPACING` gutters
+(`layout::QUEUE_COLUMN_ORDER` — the section's `COLUMN_ORDER`, resolving both its header line
+and its lane lines):
+
+| Column | Width | Content |
+|---|---|---|
+| `Queue` | content-fit over the section's own lanes; floor 6, capped at what the rest leaves | `⇶`, two spaces, the lane name |
+| `Slots` | 8 | the bar: `▮` per held slot then `▯`, blank above eight slots and at an unknown width |
+| `Parallelism` | 11 | the lane's width in a 2-cell right-aligned field at the column's left edge; `?` when the daemon has sent none |
+| `Held` | 4 | the count, same 2-cell field |
+| `Waiting` | 8 | the count in the same field, one space, then up to four `▪` pips and a `+` overflow cell |
+
+Every column flushes **left**, so each cell starts under its header's first letter — §6's rule
+for a non-duration column — and the counts still stack, because each is right-aligned inside
+its own fixed 2-cell field. Past the name column the section costs a constant **43** cells, so
+a lane needs `name + 43` columns for its row to paint whole; below that the name (and only the
+name) elides with `…`. The name column is folded over the lanes **alone**, so no lane name
+widens the `Service` column above and no service name moves a cell here, in either direction.
+
+Both the header line and every lane line escape the grid whole — a `Table` cell clips to its
+column — and are overpainted across the list's full content width (`shell::render_queue_rows`),
+the same escape the activity peek's rail takes, one column further left. Neither spends
+`top_level_lead`: both start at column 0 in the flat and the grouped view alike, so the section
+is byte-identical across `v`. The header row carries `Modifier::BOLD` — the weight the list's
+own column-header row takes — and no chevron and no icon: the section does not fold, and
+nothing hangs off it. Exactly one **blank body row** sits above it — the section's separator,
+and the only blank row the list draws — so the header reads as a new section rather than as one
+more tree row; a board with lanes but no visible service row above them opens on the header
+instead, with no leading blank. A lane that draws no bar draws no pips either, and keeps both
+fields' columns blank.
 
 On a **narrow** terminal the list sheds whole columns right to left —
 `Next Run`, then `Last Activity`, then `Trigger` (`shell::visible_columns`) — so

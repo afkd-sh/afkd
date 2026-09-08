@@ -1013,7 +1013,7 @@ pub enum VisibleRow<'a> {
     /// without it the bold `Queues` word butts against the last service and reads as one more
     /// tree row. It is a genuine row in the flattened sequence and one screen line, so both
     /// grid-escaping overpaint passes keep their `1 + (d - offset)` arithmetic
-    /// (`shell::render_peek_rails`, `shell::render_queue_bands`).
+    /// (`shell::render_peek_rails`, `shell::render_queue_rows`).
     ///
     /// Non-selectable — but the `is_selectable` predicate is a `matches!` over the selectable
     /// variants, not an exhaustive match, so nothing forces a new variant to be named there.
