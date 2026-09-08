@@ -537,7 +537,7 @@ pub struct LoadSpan {
 
 /// The resolved host-load strip the shell paints span-for-span (ADR-0080): the row directly
 /// under the title bar in the list view, `cpu ▃▃▃▄▃▃▃▃  38% · mem ▅▅▅▅▅▅▅▅ 9.7G/16G · net
-/// ↓▇▅▃▂▂▂▂▂ 1.2M/s ↑▂▂▂▂▂▂▂▂ 88k/s`, already sized and shed to fit the pane by
+/// ↓▇▅▃▂▂▂▂▂ 1.2M/s ↑▂▂▂▂▂▂▂▂  88k/s`, already sized and shed to fit the pane by
 /// [`plan_load_strip`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoadStrip {
@@ -704,24 +704,42 @@ pub(crate) fn plan_load_strip(window: &[HostLoad], width: usize) -> Option<LoadS
     None
 }
 
-/// The readings the trend lanes may draw, oldest → newest: the model's retained history walked
-/// back from the newest and **cut at the first gap** wider than [`STRIP_MAX_AGE`].
+/// The readings the trend lanes may draw, oldest → newest: the model's retained history **as of
+/// `now`** — the held render clock — walked back from the newest and **cut at the first gap**
+/// wider than [`STRIP_MAX_AGE`].
+///
+/// `now` is what makes the lane advance on the second rather than on the repaint. The board
+/// repaints on every badge flip (`top::event_repaint`), and without this filter each of those
+/// paints would draw a reading that landed mid-second, stepping the lane early and then leaving
+/// it still until the next one — the one cell on the board not held by the render clock. A
+/// reading stamped *at* `now` is drawn: the boundary is inclusive, so the heartbeat that rolls
+/// the clock shows the reading that arrived with it. A cell is **one arrival**, never one
+/// second: a second in which nothing arrived leaves the lane still rather than drawing a hole.
+///
+/// The filter runs **before** the walk, so a reading still in the future can neither terminate
+/// the walk early nor open a gap in it. When nothing is at or before `now` the window falls back
+/// to the newest reading alone — the attach seed (ADR-0080 §3) folds after `drive_top` sampled
+/// its first `render_now`, and quantization exists to hold a *drawn* lane still, so there is
+/// nothing to hold still before the first cell is on screen.
 ///
 /// Gaps are cut, never interpolated and never bridged: a suspended laptop, a daemon restart or
 /// a reattach leaves a hole longer than three heartbeats, and a lane that drew a slope across
 /// it would be inventing seconds nobody sampled. A dropped connection's stale entries fall to
 /// the same walk, which is why the strip needs no disconnect hook of its own.
-fn load_window(model: &DashboardModel) -> Vec<HostLoad> {
+fn load_window(model: &DashboardModel, now: Instant) -> Vec<(HostLoad, Instant)> {
     let mut window = Vec::new();
     let mut newer: Option<Instant> = None;
-    for (load, at) in model.host_load_history().rev() {
+    for (load, at) in model.host_load_history().rev().filter(|(_, at)| *at <= now) {
         if newer.is_some_and(|newer| newer.saturating_duration_since(at) > STRIP_MAX_AGE) {
             break;
         }
-        window.push(load);
+        window.push((load, at));
         newer = Some(at);
     }
     window.reverse();
+    if window.is_empty() {
+        window.extend(model.host_load_history().next_back());
+    }
     window
 }
 
@@ -739,17 +757,23 @@ fn load_window(model: &DashboardModel) -> Vec<HostLoad> {
 fn trend_row(window: &[HostLoad], load: &HostLoad, width: usize) -> Option<Vec<LoadSpan>> {
     use unicode_width::UnicodeWidthStr;
 
-    // The percent is padded to four cells (` 38%` / `100%`) so the segments right of it do not
-    // jitter as the reading moves. Memory shows used over total, not a second percentage: the
-    // lane already carries the ratio, and the absolute numbers are what an operator acts on.
+    // Every variable value is padded to four cells (` 38%` / `100%`, ` 448k` / ` 1.2M` / `  16G`)
+    // so the segments right of it do not jitter as the reading moves: `format_bytes` spells a
+    // magnitude in one to five cells, and without the pad a rate crossing an octave shifts the
+    // whole row sideways and re-slices all four lanes to a different depth of the ring. The pad
+    // is a **minimum**, never a truncation — an absurd value off the wire still overruns it, and
+    // `plan_load_strip` measures the spans it drew and sheds a rung, so nothing clips.
+    // `mem_total` is exempt: it is fixed for a host, so padding it would widen the row for
+    // nothing. Memory shows used over total, not a second percentage: the lane already carries
+    // the ratio, and the absolute numbers are what an operator acts on.
     let cpu_value = format!(" {:>3}%", load.cpu_pct);
     let mem_value = format!(
-        " {}/{}",
+        " {:>4}/{}",
         format_bytes(load.mem_used),
         format_bytes(load.mem_total)
     );
-    let rx_value = format!(" {}/s", format_bytes(load.rx_bps));
-    let tx_value = format!(" {}/s", format_bytes(load.tx_bps));
+    let rx_value = format!(" {:>4}/s", format_bytes(load.rx_bps));
+    let tx_value = format!(" {:>4}/s", format_bytes(load.tx_bps));
     // The house ` · ` connector between segments (`docs/tui-style.md` §6), never a bare gap;
     // the two net lanes are one segment under one `net ` label.
     let text: usize = [
@@ -1248,17 +1272,27 @@ pub fn list_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> ListVi
     let footer = footer(model, &rows, selected, now, keys);
 
     // The host-load strip (ADR-0080), resolved here because this is where `now` and the
-    // stamped pane width both are. It is blanked — never frozen — once its reading is older
-    // than three heartbeats at the render instant, and while the board sits behind the
-    // disconnected overlay, where the render clock itself is pinned to a single instant
-    // (`top::drive_top`) so age alone would stop growing and a reading captured a second
-    // before the drop would sit there looking live. A pane too narrow for the last rung
-    // sheds to `None` the same way, and all of them paint the identical blank row.
-    let load = model
-        .host_load()
+    // stamped pane width both are. `now` is the **held** render clock, so the lane advances on
+    // the heartbeat and a mid-second repaint (a badge flip, a keypress) redraws the same strip —
+    // the quantization every other `now`-fed cell on the board already gets ([`load_window`]).
+    // The freshness gate reads the newest *visible* reading rather than the model's newest, so
+    // the printed numbers and the lane can never disagree about which reading they show. It is
+    // blanked — never frozen — once that reading is older than three heartbeats at the render
+    // instant, and while the board sits behind the disconnected overlay, where the render clock
+    // itself is pinned to a single instant (`top::drive_top`) so age alone would stop growing
+    // and a reading captured a second before the drop would sit there looking live. A pane too
+    // narrow for the last rung sheds to `None` the same way, and all of them paint the identical
+    // blank row.
+    let window = load_window(model, now);
+    let load = window
+        .last()
+        .copied()
         .filter(|_| !model.is_disconnected())
         .filter(|(_, at)| now.saturating_duration_since(*at) <= STRIP_MAX_AGE)
-        .and_then(|_| plan_load_strip(&load_window(model), model.list_content_width()));
+        .and_then(|_| {
+            let readings: Vec<HostLoad> = window.iter().map(|(load, _)| *load).collect();
+            plan_load_strip(&readings, model.list_content_width())
+        });
 
     ListView {
         header,
@@ -9744,13 +9778,14 @@ mod tests {
     fn the_strip_draws_four_trend_lanes_over_the_house_connector() {
         // The trend rung at a roomy width: four lanes — cpu, mem, net down, net up — each its
         // own last seconds with the oldest cell left and the newest hard against the number it
-        // produced, joined by the house ` · ` (§6, never a bare gap). The cpu percent keeps
-        // its four-cell pad so nothing right of it jitters as the reading moves, and memory
-        // reads used/total rather than a second percentage.
+        // produced, joined by the house ` · ` (§6, never a bare gap). Every variable value keeps
+        // its four-cell pad so nothing right of it jitters as the reading moves — the `88k` tail
+        // reads `  88k/s` — and memory reads used/total rather than a second percentage. The
+        // fixed-width text leaves the pane an odd cell, which becomes the leading dim pad.
         let strip = plan_load_strip(&window(), 100).expect("a wide pane draws the full strip");
         assert_eq!(
             strip_text(&strip),
-            "cpu ▃▄▃▃▄▃▄▄▃▄▃▃▄  38% · mem ▅▅▅▅▅▅▅▅▅▅▅▅▅ 9.7G/16G · net ↓▆▆▆▆▆▅▅▅▅▅▅▅▅ 1.2M/s ↑▁▁▁▁▁▁▁▁▁▁▁▁▁ 88k/s"
+            " cpu ▃▄▃▃▄▃▄▄▃▄▃▃▄  38% · mem ▅▅▅▅▅▅▅▅▅▅▅▅▅ 9.7G/16G · net ↓▆▆▆▆▅▅▅▅▅▅▅▅ 1.2M/s ↑▁▁▁▁▁▁▁▁▁▁▁▁  88k/s"
         );
         // The row ends on the pane edge instead of floating 57 cells short of it: the trends
         // took every cell the text left.
@@ -9758,7 +9793,7 @@ mod tests {
         // Read off the drawn spans, not off the allocator: the two net lanes are always equal,
         // cpu and mem differ by at most one, and every share is inside the clamp.
         let lanes = lane_widths(&strip);
-        assert_eq!(lanes, vec![13, 13, 13, 13]);
+        assert_eq!(lanes, vec![13, 13, 12, 12]);
         assert_eq!(lanes[2], lanes[3], "the net lanes are equal: {lanes:?}");
         assert!(lanes[0].abs_diff(lanes[1]) <= 1, "cpu vs mem: {lanes:?}");
         assert!(
@@ -9779,7 +9814,7 @@ mod tests {
                 "▅",
                 " 1.2M/s",
                 "▁",
-                " 88k/s"
+                "  88k/s"
             ]
         );
         // Every glyph the row draws is the one eighths ladder — no bar survives.
@@ -9804,10 +9839,12 @@ mod tests {
             rx_bps: 0,
             tx_bps: 0,
         };
+        // A zero reads `   0` in every value, not `0`: the four-cell pad is what keeps this row
+        // the same shape as a busy one, so the lanes do not re-slice as the traffic starts.
         let strip = plan_load_strip(&vec![idle; TREND_MAX_CELLS], 80).unwrap();
         assert_eq!(
             strip_text(&strip),
-            "cpu ▁▁▁▁▁▁▁▁▁▁▁   0% · mem ▁▁▁▁▁▁▁▁▁▁▁ 0/0 · net ↓▁▁▁▁▁▁▁▁▁▁ 0/s ↑▁▁▁▁▁▁▁▁▁▁ 0/s"
+            "cpu ▁▁▁▁▁▁▁▁▁   0% · mem ▁▁▁▁▁▁▁▁    0/0 · net ↓▁▁▁▁▁▁▁▁    0/s ↑▁▁▁▁▁▁▁▁    0/s"
         );
         // 1% reads the floor too: the ladder's bottom rung is already a visible mark, which
         // retires the old bar's never-round-a-live-reading-down-to-empty rule.
@@ -9821,7 +9858,9 @@ mod tests {
         };
         let strip = plan_load_strip(&vec![pegged; TREND_MAX_CELLS], 100).unwrap();
         assert!(
-            strip_text(&strip).starts_with("cpu ██████████████ 100% · mem █████████████ 16G/16G"),
+            strip_text(&strip)
+                .trim_start()
+                .starts_with("cpu █████████████ 100% · mem █████████████  16G/16G"),
             "a pegged box tops both lanes: {:?}",
             strip_text(&strip)
         );
@@ -9834,7 +9873,9 @@ mod tests {
         };
         let strip = plan_load_strip(&vec![flat; TREND_MAX_CELLS], 100).unwrap();
         assert!(
-            strip_text(&strip).starts_with("cpu ▃▃▃▃▃▃▃▃▃▃▃▃▃  28% · mem ▃▃▃▃▃▃▃▃▃▃▃▃▃ 4.0G/16G"),
+            strip_text(&strip)
+                .trim_start()
+                .starts_with("cpu ▃▃▃▃▃▃▃▃▃▃▃▃▃  28% · mem ▃▃▃▃▃▃▃▃▃▃▃▃▃ 4.0G/16G"),
             "an absolute scale draws a flat box flat and low: {:?}",
             strip_text(&strip)
         );
@@ -9920,10 +9961,12 @@ mod tests {
         // The exact rung boundaries for this reading, so a future width change fails loudly
         // rather than silently shedding a segment one column earlier. Below four lanes of
         // `TREND_MIN_CELLS` the trends go **as one group**: a row where cpu has history and
-        // net does not is worse than a row with none.
+        // net does not is worse than a row with none. The boundary is `text + 4 ×
+        // TREND_MIN_CELLS`, and it sits one column higher than it once did because the values
+        // are now their widest selves always (49 + 24, never 48 + 24).
         let at = |w: usize| planned[w].as_ref().map(strip_text);
-        assert!(!lane_widths(planned[72].as_ref().unwrap()).is_empty());
-        assert!(lane_widths(planned[71].as_ref().unwrap()).is_empty());
+        assert!(!lane_widths(planned[73].as_ref().unwrap()).is_empty());
+        assert!(lane_widths(planned[72].as_ref().unwrap()).is_empty());
         assert_eq!(
             at(71).as_deref(),
             Some("cpu  38% · mem 9.7G/16G · net ↓1.2M/s ↑88k/s")
@@ -9968,7 +10011,7 @@ mod tests {
             .collect();
         let text = strip_text(&plan_load_strip(&trickle, 100).unwrap());
         assert!(
-            text.contains("↓▆▁▆▁▆▁▆▁▆▁▆▁▆ 12k/s"),
+            text.contains("↓▁▆▁▆▁▆▁▆▁▆▁▆  12k/s"),
             "a 12 kB/s link lost its shape against the floor: {text:?}"
         );
         // …while a few hundred bytes a second of keepalives cannot paint a lane that looks
@@ -10036,12 +10079,14 @@ mod tests {
         );
 
         // The scale comes off the **drawn** window, so the lane explains itself from what is
-        // on screen: at 176 columns the clone's 4 MiB/s head is still in view and the settled
-        // traffic reads low against it; at 72 the head has scrolled off, the scale falls an
+        // on screen: at 177 columns the clone's 4 MiB/s head is still in view and the settled
+        // traffic reads low against it; at 73 the head has scrolled off, the scale falls an
         // octave and the very same rate reads higher. The printed rate is the anchor either
-        // way.
+        // way. The two widths are the cap (`text + 4 × TREND_MAX_CELLS`) and the group-shed
+        // floor (`text + 4 × TREND_MIN_CELLS`), each one column up on what it was: the values
+        // are fixed-width now, so the text is 49 rather than 48.
         let window = window();
-        for (w, glyph) in [(176usize, '▃'), (72, '▅')] {
+        for (w, glyph) in [(177usize, '▃'), (73, '▅')] {
             let strip = plan_load_strip(&window, w).unwrap();
             let cells = lane_widths(&strip);
             let scale = net_scale(&window, cells[2]);
@@ -10080,14 +10125,14 @@ mod tests {
         m.set_host_load(load(), now);
         let first = view(&m, now).load.expect("one sample draws a strip");
         assert_eq!(strip_width(&first), 100);
-        assert_eq!(lane_widths(&first), vec![13, 13, 13, 13]);
+        assert_eq!(lane_widths(&first), vec![13, 13, 12, 12]);
         assert_eq!(
             lanes(&first),
             vec![
                 "            ▄".to_string(),
                 "            ▅".to_string(),
-                "            ▅".to_string(),
-                "            ▁".to_string()
+                "           ▅".to_string(),
+                "           ▁".to_string()
             ],
             "a one-sample client draws one cell and blanks"
         );
@@ -10123,9 +10168,11 @@ mod tests {
         );
 
         // The ring is bounded at `TREND_MAX_CELLS`: a 33rd sample evicts the oldest, and the
-        // deepest lane a pane can ask for still draws only what is retained.
+        // deepest lane a pane can ask for still draws only what is retained. 177 is that pane:
+        // `text + 4 × TREND_MAX_CELLS`, one column up on what it was now the values are
+        // fixed-width.
         let mut m = model();
-        m.set_list_content_width(176);
+        m.set_list_content_width(177);
         for age in (0..=32u64).rev() {
             m.set_host_load(
                 HostLoad {
@@ -10146,28 +10193,194 @@ mod tests {
     }
 
     #[test]
+    fn the_strip_advances_on_the_render_clock_not_on_the_repaint() {
+        // The board repaints on every badge flip — `top::event_repaint` returns `Repaint::Now`
+        // for eleven lifecycle events — and the strip must not step with them: it is drawn
+        // against the **held** render clock, like every other `now`-fed cell on the board. Five
+        // seconds of history in a thirteen-cell lane, deliberately shorter than the lane, which
+        // is the shape a stolen step visibly extends.
+        let now = Instant::now();
+        let mut m = model();
+        m.set_list_content_width(100);
+        for age in (1..=5u64).rev() {
+            m.set_host_load(
+                HostLoad {
+                    cpu_pct: 30,
+                    ..load()
+                },
+                now - Duration::from_secs(age),
+            );
+        }
+        let before = view(&m, now).load.expect("five readings draw a strip");
+        assert_eq!(
+            lanes(&before)[0],
+            "        ▃▃▃▃▃",
+            "five seconds of history in a thirteen-cell lane"
+        );
+
+        // A reading lands 200 ms into the bucket and a badge flip repaints the board against the
+        // *same* held instant. The repaint must redraw the identical strip.
+        m.set_host_load(
+            HostLoad {
+                cpu_pct: 100,
+                ..load()
+            },
+            now + Duration::from_millis(200),
+        );
+        let repaint = view(&m, now)
+            .load
+            .expect("the repaint still draws the strip");
+        assert_eq!(
+            lanes(&repaint),
+            lanes(&before),
+            "a mid-second repaint stepped the lanes"
+        );
+        assert_eq!(
+            strip_width(&repaint),
+            strip_width(&before),
+            "a mid-second repaint resized the row"
+        );
+        assert_eq!(
+            repaint, before,
+            "a mid-second repaint drew a different strip"
+        );
+
+        // The boundary is inclusive: the heartbeat that rolls the clock *to* an arrival draws
+        // it, so a reading is never held back a whole cadence by a sub-millisecond ordering.
+        let rolled = view(&m, now + Duration::from_millis(200))
+            .load
+            .expect("the rolled clock draws");
+        assert_eq!(
+            lanes(&rolled)[0],
+            "       ▃▃▃▃▃█",
+            "a reading stamped exactly at the render instant was not drawn"
+        );
+
+        // …and a whole cadence on, the extra cell is there: the lane advances on the clock and
+        // on nothing else. `Duration::from_secs(1)` is `shell::HEARTBEAT_CADENCE`, which is
+        // private to that module — `STRIP_MAX_AGE`'s doc states the tie in prose.
+        let stepped = view(&m, now + Duration::from_secs(1))
+            .load
+            .expect("the next heartbeat draws");
+        assert_eq!(lanes(&stepped)[0], "       ▃▃▃▃▃█");
+        assert_ne!(
+            lanes(&stepped),
+            lanes(&before),
+            "the lane never advanced at all"
+        );
+    }
+
+    #[test]
+    fn the_attach_seed_draws_even_when_it_lands_after_the_render_instant() {
+        // ADR-0080 §3's attach seed: the host replays its last reading onto a new client's
+        // queue, and `drive_top` sampled its first `render_now` *before* that frame folded — so
+        // the only reading in the ring is stamped past the render instant. Quantization exists
+        // to hold a *drawn* lane still and there is none yet, so the strip populates at attach
+        // rather than sitting blank for a cadence.
+        let now = Instant::now();
+        let mut m = model();
+        m.set_list_content_width(100);
+        m.set_host_load(load(), now + Duration::from_millis(5));
+        let strip = view(&m, now).load.expect("the attach seed draws a strip");
+        assert_eq!(strip_width(&strip), 100);
+        assert_eq!(lane_widths(&strip), vec![13, 13, 12, 12]);
+        assert_eq!(
+            lanes(&strip),
+            vec![
+                "            ▄".to_string(),
+                "            ▅".to_string(),
+                "           ▅".to_string(),
+                "           ▁".to_string()
+            ],
+            "the seed draws one lit cell behind blanks, as any one-sample client does"
+        );
+    }
+
+    #[test]
+    fn the_strips_geometry_holds_still_as_the_readings_change_magnitude() {
+        // The row's own geometry must not move under the lanes as the traffic crosses a
+        // magnitude: [`format_bytes`] spells one in anything from one cell (`0`) to five
+        // (`9.9T`), and an unpadded value shifts the whole row sideways and re-slices all four
+        // lanes to a different depth of the ring every time a rate crosses an octave. Five
+        // windows at one width, from silent to gigabit.
+        let mut geometry: Option<(Vec<usize>, Option<LoadSpan>, usize)> = None;
+        for rate in [0u64, 999, 458_752, 1_258_291, 2_147_483_648] {
+            let window = vec![
+                HostLoad {
+                    rx_bps: rate,
+                    tx_bps: rate,
+                    ..load()
+                };
+                TREND_MAX_CELLS
+            ];
+            let strip = plan_load_strip(&window, 100).expect("a wide pane draws the full strip");
+            let (widths, pad, width) = (
+                lane_widths(&strip),
+                strip.spans.first().cloned(),
+                strip_width(&strip),
+            );
+            assert_eq!(
+                widths,
+                vec![13, 13, 12, 12],
+                "the lanes re-sliced at {rate} B/s"
+            );
+            assert_eq!(width, 100, "the row left the pane edge at {rate} B/s");
+            let drawn = (widths, pad, width);
+            match &geometry {
+                None => geometry = Some(drawn),
+                Some(first) => assert_eq!(&drawn, first, "the row moved at {rate} B/s"),
+            }
+        }
+
+        // The pad is a **minimum**, never a clip: an absurd rate off the wire overruns it, and
+        // `plan_load_strip`'s measure-then-shed loop — not the pad — is what keeps "never
+        // clips" a property.
+        let absurd = vec![
+            HostLoad {
+                rx_bps: u64::MAX,
+                tx_bps: u64::MAX,
+                ..load()
+            };
+            TREND_MAX_CELLS
+        ];
+        let strip = plan_load_strip(&absurd, 100).expect("an absurd reading still draws");
+        assert!(
+            strip_width(&strip) <= 100,
+            "the strip overran the pane: {:?}",
+            strip_text(&strip)
+        );
+        assert!(
+            strip_text(&strip).contains("16777216T/s"),
+            "the value was clipped rather than the lanes shortened: {:?}",
+            strip_text(&strip)
+        );
+    }
+
+    #[test]
     fn the_strip_right_flushes_above_the_cap() {
         // Below the cap the trends spend every spare cell, so the row *fills* the pane. Above
         // it there is no more history to draw — the ring is `TREND_MAX_CELLS` deep — so the
         // row stops growing and hangs on the right edge instead of floating: the surplus is
         // one leading dim run of spaces, which keeps "concatenate the spans and you have the
-        // drawn line" true with no `Paragraph::alignment` change.
+        // drawn line" true with no `Paragraph::alignment` change. The cap is `text + 4 ×
+        // TREND_MAX_CELLS` and it moved one column, 176 → 177, because the values are now
+        // fixed-width and the text is its widest self always.
         let window = window();
-        let cap = plan_load_strip(&window, 176).unwrap();
+        let cap = plan_load_strip(&window, 177).unwrap();
         assert_eq!(lane_widths(&cap), vec![32, 32, 32, 32]);
-        assert_eq!(strip_width(&cap), 176);
+        assert_eq!(strip_width(&cap), 177);
         assert!(
             !strip_text(&cap).starts_with(' '),
             "at the cap the row is flush on both edges: {:?}",
             strip_text(&cap)
         );
-        let wide = plan_load_strip(&window, 200).unwrap();
+        let wide = plan_load_strip(&window, 201).unwrap();
         assert_eq!(
             lane_widths(&wide),
             vec![32, 32, 32, 32],
             "no lane grows past the cap"
         );
-        assert_eq!(strip_width(&wide), 200);
+        assert_eq!(strip_width(&wide), 201);
         assert_eq!(
             wide.spans.first(),
             Some(&dim_span(" ".repeat(24))),
@@ -10225,7 +10438,7 @@ mod tests {
             plan_load_strip(&vec![remote; TREND_MAX_CELLS], 100).expect("a wide pane draws it");
         assert_eq!(
             strip_text(&strip),
-            "cpu ██████████████  97% · mem ▇▇▇▇▇▇▇▇▇▇▇▇▇ 6.9T/8.0T · net ↓▆▆▆▆▆▆▆▆▆▆▆▆▆ 3.0G/s ↑▁▁▁▁▁▁▁▁▁▁▁▁▁ 0/s"
+            "cpu █████████████  97% · mem ▇▇▇▇▇▇▇▇▇▇▇▇▇ 6.9T/8.0T · net ↓▆▆▆▆▆▆▆▆▆▆▆▆ 3.0G/s ↑▁▁▁▁▁▁▁▁▁▁▁▁    0/s"
         );
     }
 

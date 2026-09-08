@@ -2227,8 +2227,10 @@ impl DashboardModel {
     }
 
     /// The daemon host's latest load reading and when it landed, or `None` before the
-    /// first frame. The layout decides whether it is fresh enough to draw — this is a plain
-    /// reader, not a freshness gate.
+    /// first frame. A plain reader, and neither a freshness gate nor what the strip draws:
+    /// the layout gates on the newest reading *visible at the render instant*
+    /// (`layout::load_window`), which is what holds the lane still between heartbeats. This
+    /// is the fold's own view of what it stored.
     pub fn host_load(&self) -> Option<(HostLoad, Instant)> {
         self.host_load
     }

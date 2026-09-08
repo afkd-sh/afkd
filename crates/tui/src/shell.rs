@@ -14718,7 +14718,7 @@ mod tests {
         assert!(row_text(buf, 0, w).contains("afkd"), "row 0 is the title");
         assert_eq!(
             row_text(buf, 1, w),
-            "cpu ▃▄▃▃▄▃▄▄▃▄▃▃▄  38% · mem ▅▅▅▅▅▅▅▅▅▅▅▅▅ 9.7G/16G · net ↓▆▆▆▆▆▅▅▅▅▅▅▅▅ 1.2M/s ↑▁▁▁▁▁▁▁▁▁▁▁▁▁ 88k/s",
+            " cpu ▃▄▃▃▄▃▄▄▃▄▃▃▄  38% · mem ▅▅▅▅▅▅▅▅▅▅▅▅▅ 9.7G/16G · net ↓▆▆▆▆▅▅▅▅▅▅▅▅ 1.2M/s ↑▁▁▁▁▁▁▁▁▁▁▁▁  88k/s",
             "row 1 is the host-load strip",
         );
         assert_eq!(
@@ -14858,7 +14858,7 @@ mod tests {
             .filter_map(|&x| colored.chars().nth(x as usize))
             .collect();
         assert_eq!(
-            lit_glyphs, "▄  38%▅ 9.7G/16G▅ 1.2M/s▁ 88k/s",
+            lit_glyphs, "▄  38%▅ 9.7G/16G▅ 1.2M/s▁  88k/s",
             "the lit cells are each lane's newest mark and the number beside it"
         );
     }

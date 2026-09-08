@@ -129,7 +129,12 @@ Pick the right formatter for the surface — **do not reinvent** one. They diver
   bare integer below 1024. **One** formatter for both halves of the host-load
   strip (ADR-0080) — the memory pair and the two rates, which append `/s` — so a
   strip can never spell one magnitude two ways. `format_tokens`' discipline, one
-  base over: tokens are counted in thousands, bytes in kibibytes.
+  base over: tokens are counted in thousands, bytes in kibibytes. The strip's
+  trend rung interpolates it at a **fixed four-cell minimum** (`{:>4}`, as the cpu
+  percent is padded), so a magnitude crossing cannot shift the row sideways and
+  re-slice the lanes under it; the pad is a minimum, never a clip — the row's shed
+  ladder measures what it drew. `mem_total` is exempt: it is fixed per host, so
+  padding it would widen the row for nothing.
 
 Number tokens format consistently: counts `15.8M tok`, cost `$25.33`.
 
