@@ -245,6 +245,17 @@ impl DaemonLog {
         }
     }
 
+    /// The health of an inbound accept loop: `endpoint` is the loop (`uds`/`tcp`), `verb` is
+    /// deferred/recovered/stopped/dropped, `detail` the OS error behind it. Edge-triggered
+    /// at the call site (one `deferred` per run of transient errors, one `recovered` when it
+    /// clears), so an fd storm cannot flood the transcript.
+    pub(crate) fn accept(&self, endpoint: &str, verb: &str, detail: Option<&str>) {
+        match detail {
+            Some(detail) => self.event(&format!("accept {endpoint}: {verb} ({detail})")),
+            None => self.event(&format!("accept {endpoint}: {verb}")),
+        }
+    }
+
     /// A control command acted on, naming the client that sent it (ADR-0065 §"which client
     /// sent them").
     pub(crate) fn control(&self, client_id: u64, command: &str) {
@@ -407,6 +418,12 @@ mod tests {
         log.client(Some(7), "attached", Some("none"));
         log.client(None, "refused", Some("expected a hello handshake"));
         log.control(7, "reload");
+        // The accept-loop health line, in all four verbs and both detail forms.
+        log.accept("uds", "deferred", Some("Too many open files (os error 24)"));
+        log.accept("uds", "recovered", Some("64 accepts deferred"));
+        log.accept("uds", "dropped", Some("cannot spawn a handler thread"));
+        log.accept("tcp", "stopped", Some("Bad file descriptor (os error 9)"));
+        log.accept("tcp", "recovered", None);
         let body = read_log(home.path());
         assert!(
             body.contains("started: version=1.2.3 pid=4242 config=/home/u/.config/afkd/afkd.conf")
@@ -423,6 +440,11 @@ mod tests {
         assert!(body.contains("client #7: attached (none)"));
         assert!(body.contains("client: refused (expected a hello handshake)"));
         assert!(body.contains("control from client #7: reload"));
+        assert!(body.contains("accept uds: deferred (Too many open files (os error 24))"));
+        assert!(body.contains("accept uds: recovered (64 accepts deferred)"));
+        assert!(body.contains("accept uds: dropped (cannot spawn a handler thread)"));
+        assert!(body.contains("accept tcp: stopped (Bad file descriptor (os error 9))"));
+        assert!(body.contains("accept tcp: recovered\n"));
     }
 
     #[test]

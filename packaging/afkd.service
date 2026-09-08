@@ -55,6 +55,10 @@ NoNewPrivileges=true
 ProtectSystem=strict
 ReadWritePaths=/var/lib/afkd
 PrivateTmp=true
+# The fd ceiling. afkd's steady state is single-digit fds, and every inbound control
+# connection adds to it. The accept loops survive hitting the ceiling (they back off and
+# keep accepting), and this is the headroom that keeps them from having to.
+LimitNOFILE=8192
 # MemoryMax=8G
 # CPUQuota=400%
 

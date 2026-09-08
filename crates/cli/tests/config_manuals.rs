@@ -3177,6 +3177,28 @@ fn the_sweep_guards_are_not_vacuous() {
 }
 
 #[test]
+fn the_packaged_unit_raises_the_fd_ceiling() {
+    // The control plane's accept loops now survive an `EMFILE`, but the
+    // shipped unit is what keeps a daemon from meeting one. A stock 1024 soft limit is
+    // reachable by an unauthenticated burst, because each pre-auth connection holds a
+    // thread and two fds until the handshake timeout evicts it.
+    assert!(
+        AFKD_SERVICE.contains("LimitNOFILE=8192"),
+        "packaging/afkd.service must raise the fd ceiling off the service manager's default"
+    );
+    // …and the number has to be justified in the file, not left as a bare magic value.
+    let commentary: String = AFKD_SERVICE
+        .lines()
+        .filter(|l| l.trim_start().starts_with('#'))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        commentary.contains("pre-auth") && commentary.contains("1024"),
+        "the comment must say what spends the fds and what the stock limit is:\n{commentary}"
+    );
+}
+
+#[test]
 fn the_packaged_unit_names_afkd_home_and_still_needs_home_for_codex() {
     // ADR-0075: the unit sets `AFKD_HOME=/var/lib/afkd`, which names afkd's OWN
     // directory — so config, state and runs sit directly in the service's `StateDirectory`

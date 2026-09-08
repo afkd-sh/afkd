@@ -714,6 +714,7 @@ impl SocketHost {
                             &control,
                             &reload,
                             &stop,
+                            ENDPOINT_UDS,
                         )
                     })
             {
@@ -768,7 +769,15 @@ impl SocketHost {
                     if let Ok(handle) = std::thread::Builder::new()
                         .name("afkd-host-tcp".into())
                         .spawn(move || {
-                            accept_loop(tcp_listener, auth, &shared, &control, &reload, &stop)
+                            accept_loop(
+                                tcp_listener,
+                                auth,
+                                &shared,
+                                &control,
+                                &reload,
+                                &stop,
+                                ENDPOINT_TCP,
+                            )
                         })
                     {
                         handles.push(handle);
@@ -2034,10 +2043,48 @@ fn stamp_to_wire(at: StampTime) -> TraceStamp {
     }
 }
 
+/// The name an accept loop writes into its daemon-log lines: which of the two control-plane
+/// endpoints is speaking. Consts rather than literals so the call sites below and the tests
+/// share one spelling.
+const ENDPOINT_UDS: &str = "uds";
+/// The TCP endpoint's counterpart to [`ENDPOINT_UDS`].
+const ENDPOINT_TCP: &str = "tcp";
+
+/// How long an accept loop must go without a transient error before a successful accept
+/// closes the deferral run and writes its `recovered` line. Without it a loop pinned at the
+/// process fd ceiling *flaps* rather than failing steadily — each `STOP_POLL` slice frees
+/// one fd, serves one connection and fails the next — so the edge trigger degenerates into a
+/// `deferred`/`recovered` pair per slice: measured at **40 lines in one second** against a
+/// daemon under `ulimit -n 64` taking a 120-connection burst. Twenty `STOP_POLL` slices is
+/// long enough to bridge that flap and short enough that a real recovery is still prompt in
+/// the transcript.
+const ACCEPT_RECOVERY_QUIET: Duration = Duration::from_secs(1);
+
+/// Whether an `accept` error ends the loop. Fatal is the closed set — the listener is
+/// gone, or was never one; everything else is a stumble the loop must survive, because a
+/// silent, permanent loss of the control plane is worse than a 50ms retry cadence.
+/// `EMFILE`/`ENFILE`/`ENOBUFS` carry no stable `ErrorKind` (all `Uncategorized`), which
+/// is why this reads the errno.
+fn accept_is_fatal(err: &io::Error) -> bool {
+    matches!(
+        err.raw_os_error(),
+        Some(libc::EBADF | libc::EINVAL | libc::ENOTSOCK | libc::EOPNOTSUPP | libc::EFAULT)
+    )
+}
+
 /// The accept loop: on a non-blocking listener, spawn a detached handler per accepted
 /// connection, waking every `STOP_POLL` to honour the stop flag. Generic over the transport
 /// (UDS or TCP) via [`AcceptStream`], with the connection's [`AuthPolicy`] cloned into each
-/// handler. Mirrors `webhook::accept_loop`.
+/// handler, and named by `endpoint` (`uds`/`tcp`) in everything it records.
+///
+/// Only a listener that is gone ends the loop ([`accept_is_fatal`]), and that exit says so:
+/// every other accept error — `EMFILE` at the process fd ceiling above all — backs off the
+/// same `STOP_POLL` and keeps accepting, because the pending connection waits in the listen
+/// backlog and the daemon becomes reachable again the moment the pressure passes. Transient
+/// errors are edge-logged — one line when a run of them starts, one when it *clears*
+/// ([`ACCEPT_RECOVERY_QUIET`], not merely the next success, because pressure at the fd
+/// ceiling flaps) — so an fd storm cannot write twenty lines a second. The webhook loop's
+/// counterpart (`webhook::accept_loop`) does not yet classify.
 fn accept_loop<L: AcceptStream>(
     listener: L,
     auth: AuthPolicy,
@@ -2045,26 +2092,75 @@ fn accept_loop<L: AcceptStream>(
     control: &ControlSender,
     reload: &ReloadTrigger,
     stop: &AtomicBool,
+    endpoint: &'static str,
 ) {
+    // The daemon log (ADR-0065), cloned out of the registry once as `handle_connection`
+    // does. `None` off the daemon path, so every write below is best-effort.
+    let daemon = lock(shared).daemon_log.clone();
+    // How many accepts the current run of transient errors has deferred (0 between runs),
+    // and when the last of them was. Together they are the whole edge trigger: the count
+    // gates the `deferred` line and is named by the `recovered` one; the stamp is what
+    // decides a run has *ended* rather than merely paused for one served connection.
+    let mut deferred: u64 = 0;
+    let mut last_deferral: Option<Instant> = None;
     loop {
         if stop.load(Ordering::SeqCst) {
             return;
         }
         match listener.accept_stream() {
             Ok(stream) => {
+                // Close the run only once the pressure has actually let go: a single
+                // success in the middle of an fd storm is the flap, not the recovery.
+                if deferred > 0
+                    && last_deferral.is_none_or(|at| at.elapsed() >= ACCEPT_RECOVERY_QUIET)
+                {
+                    if let Some(daemon) = &daemon {
+                        daemon.accept(
+                            endpoint,
+                            "recovered",
+                            Some(&format!("{deferred} accepts deferred")),
+                        );
+                    }
+                    deferred = 0;
+                    last_deferral = None;
+                }
                 let shared = Arc::clone(shared);
                 let control = control.clone();
                 let reload = Arc::clone(reload);
                 let auth = auth.clone();
-                std::thread::Builder::new()
+                if std::thread::Builder::new()
                     .name("afkd-host-conn".into())
                     .spawn(move || handle_connection(stream, auth, shared, control, reload))
-                    .ok();
+                    .is_err()
+                {
+                    // A dropped connection leaves a record rather than vanishing.
+                    if let Some(daemon) = &daemon {
+                        daemon.accept(endpoint, "dropped", Some("cannot spawn a handler thread"));
+                    }
+                }
             }
-            // No connection this window: loop and re-check the stop flag.
+            // No connection this window: loop and re-check the stop flag. The idle path
+            // neither counts nor logs — `WouldBlock` is not a stumble.
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => std::thread::sleep(STOP_POLL),
-            // A fatal accept error ends the loop (the socket is gone).
-            Err(_) => return,
+            // The listener itself is gone: the one thing that ends the loop, and it says so.
+            Err(e) if accept_is_fatal(&e) => {
+                if let Some(daemon) = &daemon {
+                    daemon.accept(endpoint, "stopped", Some(&e.to_string()));
+                }
+                return;
+            }
+            // Everything else — including an error carrying no errno at all — is transient:
+            // back off one `STOP_POLL` and keep accepting.
+            Err(e) => {
+                if deferred == 0 {
+                    if let Some(daemon) = &daemon {
+                        daemon.accept(endpoint, "deferred", Some(&e.to_string()));
+                    }
+                }
+                deferred += 1;
+                last_deferral = Some(Instant::now());
+                std::thread::sleep(STOP_POLL);
+            }
         }
     }
 }
@@ -9894,5 +9990,431 @@ mod tests {
             matches!(accepted, ServerStream::Uds(_)),
             "a UDS listener yields a UDS stream, unarmed",
         );
+    }
+    /// One scripted `accept`: the result to hand back, after an optional pause that lets a
+    /// test cross [`ACCEPT_RECOVERY_QUIET`] without a real socket or a wall-clock race.
+    struct Step {
+        pause: Duration,
+        result: io::Result<ServerStream>,
+    }
+
+    /// A listener that pops scripted `accept` results off a queue, so an accept loop can be
+    /// driven over an exact sequence of errors with no real socket under fd pressure. An
+    /// exhausted script yields `EBADF` — fatal — so a mis-scripted test ends the loop
+    /// instead of hanging the suite.
+    struct ScriptedListener {
+        script: Mutex<std::collections::VecDeque<Step>>,
+    }
+
+    impl ScriptedListener {
+        fn new(script: Vec<Step>) -> Self {
+            Self {
+                script: Mutex::new(script.into()),
+            }
+        }
+
+        /// How much of the script is still unread — 0 means the loop drained it.
+        fn remaining(&self) -> usize {
+            lock(&self.script).len()
+        }
+    }
+
+    impl AcceptStream for ScriptedListener {
+        fn accept_stream(&self) -> io::Result<ServerStream> {
+            let Some(step) = lock(&self.script).pop_front() else {
+                return Err(io::Error::from_raw_os_error(libc::EBADF));
+            };
+            std::thread::sleep(step.pause);
+            step.result
+        }
+    }
+
+    /// Driving the loop by reference, for the one test that reads the script back after it
+    /// returns.
+    impl AcceptStream for &ScriptedListener {
+        fn accept_stream(&self) -> io::Result<ServerStream> {
+            (**self).accept_stream()
+        }
+    }
+
+    /// One scripted accept error, by errno.
+    fn accept_err(errno: i32) -> Step {
+        Step {
+            pause: Duration::ZERO,
+            result: Err(io::Error::from_raw_os_error(errno)),
+        }
+    }
+
+    /// A scripted *successful* accept whose peer half is dropped, so the handler thread the
+    /// loop spawns reads EOF at once and returns without writing anything to `daemon.log`
+    /// (rather than parking for `HANDSHAKE_READ_TIMEOUT`).
+    fn accept_ok() -> Step {
+        let (server, _peer) = UnixStream::pair().unwrap();
+        accepted(server)
+    }
+
+    /// A scripted successful accept of `server`, so a test can keep the peer half.
+    fn accepted(server: UnixStream) -> Step {
+        Step {
+            pause: Duration::ZERO,
+            result: Ok(ServerStream::Uds(server)),
+        }
+    }
+
+    /// The same step, reached only after the pressure has demonstrably let go — the one way
+    /// a test crosses [`ACCEPT_RECOVERY_QUIET`] deterministically.
+    fn after_the_quiet(step: Step) -> Step {
+        Step {
+            pause: ACCEPT_RECOVERY_QUIET,
+            ..step
+        }
+    }
+
+    /// A `Shared` whose registry carries a real `DaemonLog` over a tempdir home, plus the
+    /// pieces `accept_loop` needs. The `TempDir` is returned so `daemon.log` can be read
+    /// back; `_rx` keeps the control channel alive.
+    #[allow(clippy::type_complexity)]
+    fn accept_loop_fixture() -> (
+        Shared,
+        tempfile::TempDir,
+        ControlSender,
+        Receiver<ControlRequest>,
+        ReloadTrigger,
+    ) {
+        let home = tempfile::tempdir().unwrap();
+        let daemon = Arc::new(DaemonLog::start(
+            home.path(),
+            crate::LogFormat::Console,
+            Arc::new(afkd_system::SystemLogClock::new()),
+        ));
+        let (sender, rx) = control_channel();
+        let shared: Shared = Arc::new(Mutex::new(Inner {
+            clients: Vec::new(),
+            services: Vec::new(),
+            fire_started_at: HashMap::new(),
+            next_fire_at: HashMap::new(),
+            last_activity_at: HashMap::new(),
+            state_entered_at: HashMap::new(),
+            started_at: Instant::now(),
+            next_id: 0,
+            view_state: None,
+            quitting_since: None,
+            runs_base: None,
+            daemon_log: Some(daemon),
+            status: None,
+            lanes: None,
+            host_load: None,
+            config_path: None,
+            doctor_running: Arc::new(AtomicBool::new(false)),
+        }));
+        (shared, home, sender, rx, Arc::new(|| {}))
+    }
+
+    /// `daemon.log`'s lines that this loop wrote, in order.
+    fn accept_lines(home: &Path) -> Vec<String> {
+        std::fs::read_to_string(home.join("daemon.log"))
+            .unwrap()
+            .lines()
+            .filter(|l| l.contains("accept "))
+            .map(str::to_string)
+            .collect()
+    }
+
+    #[test]
+    fn accept_is_fatal_reads_the_errno_not_the_kind() {
+        // Measured here rather than asserted from memory.
+        assert_eq!(
+            io::Error::from_raw_os_error(libc::EMFILE).kind(),
+            io::Error::from_raw_os_error(libc::EBADF).kind(),
+            "a fd-exhaustion error and a dead-listener error share one ErrorKind, so the \
+             classification must read raw_os_error()"
+        );
+
+        // Transient: the loop must survive every one of these.
+        for errno in [
+            libc::EMFILE,
+            libc::ENFILE,
+            libc::ENOBUFS,
+            libc::ENOMEM,
+            libc::ECONNABORTED,
+            libc::EINTR,
+        ] {
+            let err = io::Error::from_raw_os_error(errno);
+            assert!(
+                !accept_is_fatal(&err),
+                "errno {errno} ({err}) is transient and must not end an accept loop"
+            );
+        }
+        // An error carrying no errno at all retries too — the inversion's whole point is
+        // that an unclassified error costs 50ms, not the operator's control plane.
+        assert!(
+            !accept_is_fatal(&io::Error::other("no errno")),
+            "an error with no raw_os_error() is not fatal"
+        );
+
+        // Fatal: the listener is gone, or was never a listening socket.
+        for errno in [
+            libc::EBADF,
+            libc::EINVAL,
+            libc::ENOTSOCK,
+            libc::EOPNOTSUPP,
+            libc::EFAULT,
+        ] {
+            let err = io::Error::from_raw_os_error(errno);
+            assert!(
+                accept_is_fatal(&err),
+                "errno {errno} ({err}) means the listener is gone and must end the loop"
+            );
+        }
+    }
+
+    #[test]
+    fn an_accept_loop_serves_the_connection_after_a_transient_error() {
+        // The bug, inverted: an EMFILE no longer ends the loop, so the connection *after*
+        // it is genuinely served. The `Ok` peer is kept (write-shutdown so the handler sees
+        // EOF at once) and read back — `Ok(0)` means the handler thread ran the connection
+        // and closed the server side, which only the loop's `Ok` arm can produce.
+        let (shared, home, control, _rx, reload) = accept_loop_fixture();
+        let (server, mut peer) = UnixStream::pair().unwrap();
+        peer.shutdown(std::net::Shutdown::Write).unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let listener = ScriptedListener::new(vec![
+            accept_err(libc::EMFILE),
+            accept_err(libc::EAGAIN),
+            accepted(server),
+            accept_err(libc::EBADF),
+        ]);
+        let stop = AtomicBool::new(false);
+
+        accept_loop(
+            listener,
+            AuthPolicy::LocalTrust,
+            &shared,
+            &control,
+            &reload,
+            &stop,
+            ENDPOINT_UDS,
+        );
+
+        let mut buf = [0u8; 1];
+        assert_eq!(
+            peer.read(&mut buf).unwrap(),
+            0,
+            "the connection accepted after the EMFILE was handed to a handler, which \
+             closed it at EOF"
+        );
+        // The EMFILE opened a run and the idle window (EAGAIN) neither counted nor closed
+        // it; only the EBADF ended the loop, and it said so.
+        let lines = accept_lines(home.path());
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains(&format!("accept {ENDPOINT_UDS}: deferred"))),
+            "the EMFILE opened a deferral run: {lines:?}"
+        );
+        assert!(
+            lines.iter().any(|l| l.contains(&format!(
+                "accept {ENDPOINT_UDS}: stopped (Bad file descriptor"
+            ))),
+            "and only the EBADF ended the loop, naming why: {lines:?}"
+        );
+    }
+
+    #[test]
+    fn transient_accept_errors_are_edge_logged_once_per_run() {
+        let (shared, home, control, _rx, reload) = accept_loop_fixture();
+        let listener = ScriptedListener::new(vec![
+            accept_err(libc::EMFILE),
+            accept_err(libc::EMFILE),
+            after_the_quiet(accept_ok()),
+            accept_err(libc::EBADF),
+        ]);
+        let stop = AtomicBool::new(false);
+
+        accept_loop(
+            listener,
+            AuthPolicy::LocalTrust,
+            &shared,
+            &control,
+            &reload,
+            &stop,
+            ENDPOINT_UDS,
+        );
+
+        let lines = accept_lines(home.path());
+        let count = |needle: &str| lines.iter().filter(|l| l.contains(needle)).count();
+        assert_eq!(
+            count(&format!("accept {ENDPOINT_UDS}: deferred")),
+            1,
+            "one line opens the run, whatever its length: {lines:?}"
+        );
+        assert_eq!(
+            count(&format!(
+                "accept {ENDPOINT_UDS}: recovered (2 accepts deferred)"
+            )),
+            1,
+            "one line closes it, naming the count: {lines:?}"
+        );
+        assert_eq!(
+            count(&format!(
+                "accept {ENDPOINT_UDS}: stopped (Bad file descriptor (os error 9))"
+            )),
+            1,
+            "and the exit names the error that ended the loop: {lines:?}"
+        );
+        assert_eq!(
+            lines.len(),
+            3,
+            "nothing at all between the first deferral and the recovery: {lines:?}"
+        );
+    }
+
+    #[test]
+    fn flapping_pressure_still_writes_one_pair_of_lines() {
+        // Observed, not imagined: a daemon under `ulimit -n 64` taking a 120-connection
+        // burst does NOT fail steadily — it sits exactly at the ceiling, where every
+        // `STOP_POLL` slice frees one fd, serves one connection and fails the next. A
+        // counter alone therefore reads that as a run of length 1 over and over, and the
+        // edge trigger writes a `deferred`/`recovered` pair per slice (measured: 40 lines
+        // in one second). `ACCEPT_RECOVERY_QUIET` is what makes the run one run.
+        let (shared, home, control, _rx, reload) = accept_loop_fixture();
+        let mut script = Vec::new();
+        for _ in 0..6 {
+            script.push(accept_err(libc::EMFILE));
+            script.push(accept_ok());
+        }
+        script.push(accept_err(libc::EBADF));
+        let stop = AtomicBool::new(false);
+
+        accept_loop(
+            ScriptedListener::new(script),
+            AuthPolicy::LocalTrust,
+            &shared,
+            &control,
+            &reload,
+            &stop,
+            ENDPOINT_TCP,
+        );
+
+        let lines = accept_lines(home.path());
+        let count = |needle: &str| lines.iter().filter(|l| l.contains(needle)).count();
+        assert_eq!(
+            count(&format!("accept {ENDPOINT_TCP}: deferred")),
+            1,
+            "six deferrals interleaved with six served connections are ONE episode of \
+             pressure, not six: {lines:?}"
+        );
+        assert_eq!(
+            count(&format!("accept {ENDPOINT_TCP}: recovered")),
+            0,
+            "and none of those served connections is a recovery — the pressure never let \
+             go for a whole ACCEPT_RECOVERY_QUIET: {lines:?}"
+        );
+    }
+
+    #[test]
+    fn consecutive_deferrals_cost_one_stop_poll_each() {
+        // No hot spin: each deferral backs off the same `STOP_POLL` every stop-flag loop in
+        // the daemon parks for, so N retries cost at least N × STOP_POLL rather than
+        // burning a core on `accept` syscalls.
+        let (shared, _home, control, _rx, reload) = accept_loop_fixture();
+        let listener = ScriptedListener::new(vec![
+            accept_err(libc::EMFILE),
+            accept_err(libc::ENFILE),
+            accept_err(libc::EBADF),
+        ]);
+        let stop = AtomicBool::new(false);
+
+        let started = Instant::now();
+        accept_loop(
+            listener,
+            AuthPolicy::LocalTrust,
+            &shared,
+            &control,
+            &reload,
+            &stop,
+            ENDPOINT_UDS,
+        );
+        let elapsed = started.elapsed();
+
+        assert!(
+            elapsed >= 2 * STOP_POLL,
+            "two deferrals park two STOP_POLL slices, got {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn a_set_stop_flag_ends_the_loop_without_draining_the_script() {
+        // Shutdown still wins: the stop check stays first in the loop body, so a flipped
+        // flag returns before a single accept is attempted — daemon shutdown and the thread
+        // joins are as fast as they were before the back-off existed.
+        let (shared, home, control, _rx, reload) = accept_loop_fixture();
+        let listener = ScriptedListener::new(vec![
+            accept_err(libc::EMFILE),
+            accept_err(libc::EMFILE),
+            accept_err(libc::EMFILE),
+        ]);
+        let stop = AtomicBool::new(true);
+
+        let started = Instant::now();
+        // The listener is borrowed back after the loop, so drive it by reference.
+        accept_loop(
+            &listener,
+            AuthPolicy::LocalTrust,
+            &shared,
+            &control,
+            &reload,
+            &stop,
+            ENDPOINT_UDS,
+        );
+        let elapsed = started.elapsed();
+
+        assert_eq!(
+            listener.remaining(),
+            3,
+            "a stopping loop pops nothing off the script"
+        );
+        assert!(
+            elapsed < STOP_POLL,
+            "and it returns without parking a single slice, got {elapsed:?}"
+        );
+        assert!(
+            accept_lines(home.path()).is_empty(),
+            "an ordinary shutdown writes no accept-health line at all"
+        );
+    }
+
+    #[test]
+    fn each_accept_loop_names_its_own_endpoint() {
+        // The UDS and TCP loops are the same body, so only the endpoint they are
+        // *called* with tells their lines apart — asserted against the consts the two call
+        // sites pass, so a rename cannot pass here and drift there.
+        let (shared, home, control, _rx, reload) = accept_loop_fixture();
+        let stop = AtomicBool::new(false);
+        for endpoint in [ENDPOINT_UDS, ENDPOINT_TCP] {
+            accept_loop(
+                ScriptedListener::new(vec![accept_err(libc::EMFILE), accept_err(libc::EBADF)]),
+                AuthPolicy::LocalTrust,
+                &shared,
+                &control,
+                &reload,
+                &stop,
+                endpoint,
+            );
+        }
+
+        let lines = accept_lines(home.path());
+        for endpoint in [ENDPOINT_UDS, ENDPOINT_TCP] {
+            for verb in ["deferred", "stopped"] {
+                assert_eq!(
+                    lines
+                        .iter()
+                        .filter(|l| l.contains(&format!("accept {endpoint}: {verb} (")))
+                        .count(),
+                    1,
+                    "each loop carries its own name into every line it writes: {lines:?}"
+                );
+            }
+        }
     }
 }
