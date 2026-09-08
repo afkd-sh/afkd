@@ -282,7 +282,7 @@ const FSWATCH_DISPLAY_NAME: &str = "Filesystem";
 /// The built-in `webhook` doorbell trigger's kind (ADR-0055): a service that fires when an
 /// authenticated inbound request for its secret `id` arrives. Core, not a vendor —
 /// registered next to [`INTERVAL_KIND`]. The HTTP *server* lives only in `afkd-system`
-/// (over `tiny_http`); this name is the engine-native `webhook`.
+/// (over its own accept loop); this name is the engine-native `webhook`.
 const WEBHOOK_KIND: &str = "webhook";
 
 /// [`WEBHOOK_KIND`]'s display noun.

@@ -807,7 +807,11 @@ log** the request path for the hook location (e.g. nginx `access_log off;`), sin
 id travels in the URL. afkd itself logs no id.
 
 Services that share a `listen` address share one bound port (routed by `id`); naming
-different addresses gives each its own server.
+different addresses gives each its own server. An address that cannot be bound — or an
+endpoint that later dies under the port — parks the services behind it **crashed** with the
+reason, rather than leaving them armed behind a doorbell nobody can ring; starting such a
+service again retries the bind. A request that is never finished is dropped after a couple
+of seconds, so a client that connects and stops talking cannot tie the endpoint up.
 
 ```conf
 service deploy {

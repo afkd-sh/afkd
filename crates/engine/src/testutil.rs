@@ -964,6 +964,9 @@ enum DeliveryStep {
     /// passed token is flipped (the cascade reaches the wake child) and return
     /// `Interrupted` — a real shutdown arriving while blocked on the source.
     StopThenInterrupted,
+    /// Return [`DeliveryOutcome::Failed`] with this reason — the source has no endpoint
+    /// (it could not bind, or the one it had died), which faults the driving service.
+    Failed(String),
 }
 
 /// A scripted, OS-free [`WebhookSource`] for the `webhook` trigger tests: it replays a
@@ -1022,6 +1025,14 @@ impl DeliveryScript {
         self.steps.push(DeliveryStep::StopThenInterrupted);
         self
     }
+
+    /// The next `next_delivery` returns `Failed(reason)` — the source has no endpoint
+    /// (a bind that failed, or an endpoint lost mid-flight), which faults the driving
+    /// service.
+    pub fn failed(mut self, reason: impl Into<String>) -> Self {
+        self.steps.push(DeliveryStep::Failed(reason.into()));
+        self
+    }
 }
 
 impl FakeWebhookSource {
@@ -1066,6 +1077,9 @@ impl WebhookSource for FakeWebhookSource {
                 block_until_stopped(stop);
                 DeliveryOutcome::Interrupted
             }
+            // The source has no endpoint: report it and let the trigger fault its own
+            // service. No real socket is needed to pin the whole fault chain.
+            Some(DeliveryStep::Failed(reason)) => DeliveryOutcome::Failed(reason),
         }
     }
 }

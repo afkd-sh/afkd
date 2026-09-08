@@ -16,6 +16,12 @@
 //! the adapter), so the trigger fires `on_trigger` with nothing from outside — the
 //! smallest possible trust surface. Authentication (the capability-URL `id`) is done
 //! by the adapter before a delivery ever reaches this loop.
+//!
+//! A source that cannot **start** ([`DeliveryOutcome::Failed`] — the address cannot be
+//! bound) or that has **lost** its endpoint ends the drive with
+//! [`DriveOutcome::Faulted`], so the supervisor parks the service `Crashed` with the
+//! reason. The `Trigger::drive` contract requires it: draining instead would leave the
+//! service looking armed and healthy behind a doorbell nobody can ring.
 
 use crate::clock::Clock;
 use crate::context::RunContext;
@@ -52,16 +58,17 @@ impl WebhookTrigger {
         }
     }
 
-    /// Run the webhook loop until `stop` is flipped. Each authenticated delivery fires
-    /// once; a delivery buffered during an in-flight run coalesces into the single
-    /// [`FireSlot`] and runs exactly once more (ADR-0016 §4).
-    fn run(&self, runner: &(dyn StepsRunner + Sync), stop: &StopToken) {
+    /// Run the webhook loop until `stop` is flipped (a [`DriveOutcome::Drained`]) or the
+    /// source loses its endpoint (a [`DriveOutcome::Faulted`]). Each authenticated
+    /// delivery fires once; a delivery buffered during an in-flight run coalesces into
+    /// the single [`FireSlot`] and runs exactly once more (ADR-0016 §4).
+    fn run(&self, runner: &(dyn StepsRunner + Sync), stop: &StopToken) -> DriveOutcome {
         let mut slot = FireSlot::new();
         loop {
             if stop.is_stopped() {
                 // A real stop drains a still-pending force-fire — a shutdown is not a fire.
                 self.gate.take();
-                return;
+                return DriveOutcome::Drained;
             }
             // An operator `[t]` force-fire (set between beats or in the UI-gate race)
             // runs once at the top of the beat, whatever the network does.
@@ -89,8 +96,15 @@ impl WebhookTrigger {
                     let forced = wake.is_stopped() && !stop.is_stopped();
                     if !forced {
                         self.gate.take();
-                        return;
+                        return DriveOutcome::Drained;
                     }
+                }
+                // The source has no endpoint — it could not bind, or the one it had died
+                // under it: fault the service rather than blocking forever on a doorbell
+                // nobody can ring.
+                DeliveryOutcome::Failed(reason) => {
+                    self.gate.take();
+                    return DriveOutcome::Faulted(reason);
                 }
             }
         }
@@ -106,8 +120,7 @@ impl Trigger for WebhookTrigger {
     ) -> DriveOutcome {
         // No clock: a webhook has no debounce timer, so the supervisor's `&dyn Clock`
         // is unused (the doorbell fires on delivery, not on elapsed time).
-        self.run(runner, stop);
-        DriveOutcome::Drained
+        self.run(runner, stop)
     }
 
     fn fire(&self) {
@@ -214,6 +227,41 @@ mod tests {
             runner.runs(),
             1,
             "an idle-blocked webhook wakes on `[t]` and runs once"
+        );
+    }
+
+    #[test]
+    fn a_source_that_cannot_start_faults_the_service() {
+        // The doorbell's address cannot be bound: the drive ends `Faulted` with the
+        // adapter's reason verbatim (the supervisor parks the service `Crashed` with it),
+        // never `Drained` — a service behind a doorbell nobody can ring must not read as
+        // armed and healthy.
+        const REASON: &str = "webhook: cannot bind 127.0.0.1:8787: Address already in use";
+        let script = DeliveryScript::new().failed(REASON);
+        let (trigger, runner, stop) = trigger_with(script);
+        assert_eq!(
+            trigger.drive(&runner, &FakeClock::new([]), &stop),
+            DriveOutcome::Faulted(REASON.to_string())
+        );
+        assert_eq!(runner.runs(), 0, "a source that never started never fires");
+    }
+
+    #[test]
+    fn an_endpoint_lost_after_a_fire_faults_the_service() {
+        // The other half: a doorbell that worked, rang once, and then lost its endpoint.
+        // The drive must still fault rather than drain as if it had been stopped — a
+        // drain here is exactly the silence the endpoint's death used to have.
+        const REASON: &str = "webhook: the endpoint on 127.0.0.1:8787 stopped: Bad file descriptor";
+        let script = DeliveryScript::new().fired().failed(REASON);
+        let (trigger, runner, stop) = trigger_with(script);
+        assert_eq!(
+            trigger.drive(&runner, &FakeClock::new([]), &stop),
+            DriveOutcome::Faulted(REASON.to_string())
+        );
+        assert_eq!(
+            runner.runs(),
+            1,
+            "the delivery before the death still fired"
         );
     }
 

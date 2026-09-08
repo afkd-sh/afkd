@@ -653,18 +653,16 @@ fn webhook_registries() -> &'static Mutex<HashMap<SocketAddr, Arc<WebhookRegistr
 
 /// The shared [`WebhookRegistry`] for `addr`, created (socket-free) on first request and
 /// reused thereafter — so services on the same address share one server and a reload
-/// rebinds nothing. `sink` seeds a newly-created registry's arm-failure diagnostic
-/// (ADR-0027); a reuse ignores it (the first creator's sink stands).
-fn shared_webhook_registry(
-    addr: SocketAddr,
-    sink: &Arc<dyn afkd_engine::log::LogSink>,
-) -> Arc<WebhookRegistry> {
+/// rebinds nothing. An arm failure needs no sink here: a bind that fails, like an endpoint
+/// that later dies, faults the services that depend on it, so the diagnostic is the
+/// supervisor's `crashed` reason.
+fn shared_webhook_registry(addr: SocketAddr) -> Arc<WebhookRegistry> {
     let mut map = webhook_registries()
         .lock()
         .unwrap_or_else(|p| p.into_inner());
     Arc::clone(
         map.entry(addr)
-            .or_insert_with(|| WebhookRegistry::new(addr, Arc::clone(sink))),
+            .or_insert_with(|| WebhookRegistry::new(addr)),
     )
 }
 
@@ -714,7 +712,7 @@ fn webhook_trigger_factory(
     // (one per address, reused across reloads); on the hermetic build, a detached source
     // that never binds a socket and drains on stop.
     let source: Box<dyn WebhookSource + Send + Sync> = if ctx.webhook_bind {
-        shared_webhook_registry(addr, &ctx.sink).register(&cfg.id)
+        shared_webhook_registry(addr).register(&cfg.id)
     } else {
         Box::new(DetachedWebhookSource)
     };

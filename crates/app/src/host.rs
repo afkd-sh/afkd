@@ -2083,8 +2083,7 @@ fn accept_is_fatal(err: &io::Error) -> bool {
 /// backlog and the daemon becomes reachable again the moment the pressure passes. Transient
 /// errors are edge-logged — one line when a run of them starts, one when it *clears*
 /// ([`ACCEPT_RECOVERY_QUIET`], not merely the next success, because pressure at the fd
-/// ceiling flaps) — so an fd storm cannot write twenty lines a second. The webhook loop's
-/// counterpart (`webhook::accept_loop`) does not yet classify.
+/// ceiling flaps) — so an fd storm cannot write twenty lines a second.
 fn accept_loop<L: AcceptStream>(
     listener: L,
     auth: AuthPolicy,

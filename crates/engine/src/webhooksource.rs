@@ -21,12 +21,20 @@
 //! Stop is honoured **at the source**: [`WebhookSource::next_delivery`] returns
 //! [`DeliveryOutcome::Interrupted`] the moment the [`StopToken`] is flipped, so a
 //! webhook service drains promptly under shutdown (ADR-0005 / ADR-0009).
+//!
+//! A source that cannot **start**, or that has **lost** the endpoint it was listening
+//! on, says so with [`DeliveryOutcome::Failed`] — the exact counterpart of
+//! [`WatchOutcome::Failed`](crate::fswatch::WatchOutcome::Failed), and the reason a dead
+//! doorbell can never read as `armed`: the trigger turns it into a
+//! [`DriveOutcome::Faulted`](crate::trigger::DriveOutcome::Faulted) and the supervisor
+//! parks the service `Crashed` with the reason.
 
 use crate::sync::StopToken;
 
 /// How a [`WebhookSource::next_delivery`] call ended (mirrors
-/// [`WatchOutcome`](crate::fswatch::WatchOutcome) for the filesystem source): either
-/// an authenticated request rang the doorbell, or the stop was flipped while blocked.
+/// [`WatchOutcome`](crate::fswatch::WatchOutcome) for the filesystem source): an
+/// authenticated request rang the doorbell, the stop was flipped while blocked, or the
+/// source has no endpoint to listen on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DeliveryOutcome {
     /// One or more authenticated requests for this source's id arrived. Carries no
@@ -36,6 +44,12 @@ pub enum DeliveryOutcome {
     Fired,
     /// The stop token was flipped before any delivery arrived: the trigger drains.
     Interrupted,
+    /// The source has no endpoint: it could not **start** (the address cannot be bound)
+    /// or the endpoint it was listening on **died** under it. Carries the operator-facing
+    /// reason, which the trigger returns as a
+    /// [`DriveOutcome::Faulted`](crate::trigger::DriveOutcome::Faulted) — a doorbell
+    /// nobody can ring must not leave its service looking armed.
+    Failed(String),
 }
 
 /// A fakeable inbound-request source bound to **one** registered webhook id — the
@@ -48,8 +62,10 @@ pub enum DeliveryOutcome {
 /// only asks "did an authenticated request for my id arrive next?" and the adapter
 /// answers, having already authenticated (a non-match never reaches here).
 pub trait WebhookSource {
-    /// Block for the next authenticated delivery to this source's id, or return
-    /// [`DeliveryOutcome::Interrupted`] when `stop` is flipped. Deliveries that arrive
+    /// Block for the next authenticated delivery to this source's id, return
+    /// [`DeliveryOutcome::Interrupted`] when `stop` is flipped, or
+    /// [`DeliveryOutcome::Failed`] when there is no endpoint left to wait on — the
+    /// source could not start, or the one it had died. Deliveries that arrive
     /// while the engine is busy running a fire are **buffered by the adapter** and
     /// delivered as one `Fired` on the next call, so the synchronous drive loop never
     /// loses a delivery it did not get to read (the single-slot rule, ADR-0016 §4).
