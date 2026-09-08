@@ -1580,6 +1580,245 @@ fn top_default_icon_becomes_the_off_square_when_a_service_is_stopped() {
     );
 }
 
+/// The palette depth switch end-to-end (ADR-0060 §7): `top { color truecolor }` in
+/// the **client's own** `afkd.conf` makes a live `afkd top` paint the `▶ Busy` state cell in
+/// afkd's brand blue `#2eb8f8` — the favicon diamond's colour, and the same blue the 🔹/🔷 row
+/// icons already carry as self-coloured emoji — instead of the terminal-defined ANSI cyan.
+///
+/// Driven the way `top_default_icon_grows_the_diamond_while_a_fire_executes` drives a catchable
+/// Busy window: a `none`-trigger service with a slow `run` (`sleep 4`), force-fired with `t`.
+/// The hue is read off the **vt100 grid** at the badge glyph's own column (never a byte index —
+/// the `▶` is multi-byte), so this is the real SGR the client emitted, not a `TestBackend`
+/// value. The absence sweep on the other side is what makes it a *move*: no cell on the frame
+/// carries ANSI cyan any more, so the accent left the 16-colour palette rather than gaining a
+/// second spelling.
+///
+/// The same run proves two more halves of the switch at no extra cost. The **daemon** loaded
+/// the identical file and ignored the key — `top { }` bodies are opaque to the core, exactly as
+/// `keys { }` is — so it drains cleanly at exit 0. And the client's selection bar is found by
+/// `selection_bar_rows` before any key is sent, which at this depth is the 24-bit `#0d4a63`
+/// bar: the helper really is palette-independent, not quietly pinned to `Indexed(24)`.
+#[test]
+fn top_paints_busy_in_the_brand_blue_under_truecolor() {
+    /// afkd's accent at 24-bit depth: `#2eb8f8`, the favicon diamond's blue.
+    const BRAND_BLUE: vt100::Color = vt100::Color::Rgb(0x2e, 0xb8, 0xf8);
+    /// The ANSI cyan the accent used to be (SGR 36), which must now appear nowhere.
+    const ANSI_CYAN: vt100::Color = vt100::Color::Idx(6);
+
+    let dir = dir_with_config(
+        r#"
+        top { color truecolor }
+        service grp::svc {
+          trigger none
+          run { run_cmd "sleep 4" }
+        }
+        "#,
+    );
+
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    // `NO_COLOR` is set empty rather than left to the ambient environment: the convention
+    // counts a *non-empty* value as "suppress", so this pins the precedence's top rung open
+    // without depending on how the suite was launched.
+    let tui = spawn_captured_with_env(dir.path(), &["top"], &[("NO_COLOR", "")]);
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("Service")),
+        "the board never painted its column header on attach; last screen:\n{}",
+        tui.screen()
+    );
+    tui.wait_for_selection(BUDGET, |rows| !rows.is_empty())
+        .unwrap_or_else(|rows| {
+            panic!(
+                "no row carried the 24-bit selection bar on attach (bar rows {rows:?}); last \
+                 screen:\n{}",
+                tui.screen()
+            )
+        });
+
+    // Force-fire the parked service: the `sleep 4` holds it `▶ Busy` for a catchable window.
+    tui.send(b"t");
+    assert!(
+        tui.wait_until(BUDGET, |s| s
+            .lines()
+            .any(|l| l.contains("svc") && l.contains("▶ Busy"))),
+        "the svc row never rendered its `▶ Busy` badge after the force-fire; last screen:\n{}",
+        tui.screen()
+    );
+
+    // The badge glyph's cell, located by **column position** on the row that carries the
+    // badge — the same grid-first read the drain-header parity test takes.
+    let (row, col) = (0..40u16)
+        .find_map(|r| {
+            let cells = tui.row_cells(r);
+            let text: String = cells
+                .iter()
+                .map(|(c, _)| if c.is_empty() { " " } else { c.as_str() })
+                .collect();
+            (text.contains("svc") && text.contains("▶ Busy"))
+                .then(|| cells.iter().position(|(c, _)| c == "▶").map(|c| (r, c)))
+                .flatten()
+        })
+        .unwrap_or_else(|| {
+            panic!(
+                "the busy svc row renders its badge glyph; last screen:\n{}",
+                tui.screen()
+            )
+        });
+    let cells = tui.row_cells(row);
+    assert_eq!(
+        cells[col].1,
+        BRAND_BLUE,
+        "the `▶ Busy` state cell paints afkd's brand blue under `top {{ color truecolor }}`; \
+         last screen:\n{}",
+        tui.screen()
+    );
+    // The label rides the same hue as its glyph — the accent is the whole `State` cell, not
+    // one decorated character.
+    assert_eq!(
+        cells[col + 2].0,
+        "B",
+        "the badge label follows its glyph one space later"
+    );
+    assert_eq!(
+        cells[col + 2].1,
+        BRAND_BLUE,
+        "the badge label carries the accent too"
+    );
+
+    // The move, not an addition: the 16-colour cyan is gone from the whole frame.
+    for r in 0..40u16 {
+        for (x, (cell, fg)) in tui.row_cells(r).into_iter().enumerate() {
+            assert_ne!(
+                fg, ANSI_CYAN,
+                "cell ({x},{r}) {cell:?} still paints the ANSI cyan the accent moved off"
+            );
+        }
+    }
+
+    tui.send(b"q");
+    let client = tui.wait_exit(BUDGET);
+    assert_eq!(
+        client.status.code(),
+        Some(0),
+        "the client detaches with exit 0"
+    );
+    assert!(
+        client.stderr.is_empty(),
+        "a well-formed `color` value prints nothing on stderr: {}",
+        String::from_utf8_lossy(&client.stderr)
+    );
+
+    // The daemon parsed the very same file and ignored the client-only key.
+    signal_child(&daemon, libc::SIGINT);
+    let out = wait_or_kill(daemon, BUDGET);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "the daemon ignores the client's `top {{ color }}` and drains cleanly (exit 0); \
+         stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// The fallback half of the switch, end-to-end: a **bad** `color` value is a stamped
+/// `<config>:<line>: …` line on plain stderr — emitted *before* the alternate screen swallows
+/// it — and the session runs on at today's 16-colour depth rather than refusing to start over
+/// a colour. `top`'s config read is best-effort by design, and this is what that means in
+/// practice.
+#[test]
+fn top_reports_a_bad_color_value_and_runs_on_in_ansi() {
+    let dir = dir_with_config(
+        r#"
+        top { color truecolour }
+        service grp::svc {
+          trigger none
+          run { run_cmd "sleep 4" }
+        }
+        "#,
+    );
+
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    let tui = spawn_captured_with_env(dir.path(), &["top"], &[("NO_COLOR", "")]);
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("Service")),
+        "the board never painted despite the bad colour value; last screen:\n{}",
+        tui.screen()
+    );
+
+    // The session is alive and painting at the fallback depth: the busy accent is the ANSI
+    // cyan, exactly as it was before the key existed.
+    tui.send(b"t");
+    assert!(
+        tui.wait_until(BUDGET, |s| s
+            .lines()
+            .any(|l| l.contains("svc") && l.contains("▶ Busy"))),
+        "the svc row never went busy on the fallback depth; last screen:\n{}",
+        tui.screen()
+    );
+    let busy = (0..40u16)
+        .find_map(|r| {
+            let cells = tui.row_cells(r);
+            let text: String = cells
+                .iter()
+                .map(|(c, _)| if c.is_empty() { " " } else { c.as_str() })
+                .collect();
+            (text.contains("svc") && text.contains("▶ Busy"))
+                .then(|| cells.iter().position(|(c, _)| c == "▶").map(|c| cells[c].1))
+                .flatten()
+        })
+        .expect("the busy svc row renders its badge glyph");
+    assert_eq!(
+        busy,
+        vt100::Color::Idx(6),
+        "a rejected value falls back to the 16-colour accent, not to no colour at all"
+    );
+
+    tui.send(b"q");
+    let client = tui.wait_exit(BUDGET);
+    assert_eq!(client.status.code(), Some(0), "the session still exits 0");
+
+    // Exactly one stamped line, naming the file, the `color` line, the offending word and the
+    // three legal values — on stderr, which never entered the alternate screen.
+    let stderr = String::from_utf8_lossy(&client.stderr);
+    let faults: Vec<&str> = stderr
+        .lines()
+        .filter(|l| l.contains("is not a color depth"))
+        .collect();
+    assert_eq!(
+        faults.len(),
+        1,
+        "exactly one colour fault is reported; stderr=\n{stderr}"
+    );
+    let fault = faults[0];
+    assert!(
+        fault.contains("afkd.conf:2:"),
+        "the fault is stamped with the config path and the `color` line: {fault}"
+    );
+    assert!(
+        fault.contains("`truecolour`")
+            && fault.contains("`ansi`")
+            && fault.contains("`truecolor`")
+            && fault.contains("`auto`"),
+        "the fault quotes the bad word and names the three legal values: {fault}"
+    );
+
+    signal_child(&daemon, libc::SIGINT);
+    assert_eq!(
+        wait_or_kill(daemon, BUDGET).status.code(),
+        Some(0),
+        "the daemon is untouched by the client's bad colour value"
+    );
+}
+
 /// The default-icon **size** flip end-to-end: a
 /// default-icon service *grows* its diamond to the large 🔷 while it is executing service code,
 /// and shrinks back once parked — so the leftmost icon strip alone shows what is running. A

@@ -625,9 +625,14 @@ const NON_KEY_TOKENS: &[&str] = &[
     "console",
     // `top`/`bind` block keys read by the daemon/client wiring, not config-core
     // parser keys (`crates/app/src/host.rs`, ADR-0060); `listen` is a real webhook
-    // key and lives in the inventory instead.
+    // key and lives in the inventory instead. `color` is the client-side palette
+    // depth (`crates/app/src/top.rs::parse_palette`), and `ansi`/`truecolor` are two
+    // of its three **values** — `auto` is already above, as a `permission_mode` one.
     "endpoint",
     "password",
+    "color",
+    "ansi",
+    "truecolor",
     // Binding **values**, not keys: the named-key vocabulary a `keys { … }` chord may
     // use (`crates/config/src/keymap.rs` `NamedKey::from_token`) plus the stock chord
     // letters the keybinding tables print. `up`/`down` are absent — they are also

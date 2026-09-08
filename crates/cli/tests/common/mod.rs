@@ -500,10 +500,12 @@ impl CapturedTui {
     /// Selection is style-only (no cursor glyph), so it is invisible to
     /// [`screen`](Self::screen); this reads the vt100 cell attributes instead, the same
     /// "assert against the grid, not the text" idea as [`glyph_columns`](Self::glyph_columns).
-    /// A row counts as selected on **either** cue the TUI uses — the steel-blue
-    /// `SELECTION_BG` (`Color::Indexed(24)`) under color, or `REVERSED` under `NO_COLOR` —
-    /// so the assertion is palette-independent. `REVERSED` appears nowhere else in the TUI,
-    /// so neither cue can be confused with another surface.
+    /// A row counts as selected on **any** cue the TUI uses — the steel-blue `SELECTION_BG`
+    /// (`Color::Indexed(24)`) at the 16-colour depth, its 24-bit spelling `#0d4a63` under
+    /// `top { color truecolor }`, or `REVERSED` under `NO_COLOR` — so the assertion is
+    /// palette-independent, as a client that picks its own depth from config requires.
+    /// `REVERSED` appears nowhere else in the TUI, so no cue can be confused with another
+    /// surface.
     pub(crate) fn selection_bar_rows(&self) -> Vec<String> {
         let parser = self.parser.lock().expect("parser mutex");
         let screen = parser.screen();
@@ -511,9 +513,11 @@ impl CapturedTui {
         let mut out = Vec::new();
         for r in 0..rows {
             let selected = (0..cols).any(|c| {
-                screen
-                    .cell(r, c)
-                    .is_some_and(|cell| cell.bgcolor() == vt100::Color::Idx(24) || cell.inverse())
+                screen.cell(r, c).is_some_and(|cell| {
+                    cell.bgcolor() == vt100::Color::Idx(24)
+                        || cell.bgcolor() == vt100::Color::Rgb(0x0d, 0x4a, 0x63)
+                        || cell.inverse()
+                })
             });
             if selected {
                 let text: String = (0..cols)

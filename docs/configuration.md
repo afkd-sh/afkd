@@ -2430,6 +2430,7 @@ client and says where to attach.
 | `password "…"`       | `bind` | the shared secret an attaching client must present |
 | `endpoint "host[:port]"` | `top` | the daemon to attach to; omit for the local socket |
 | `password "…"`       | `top`  | the secret to present, instead of being prompted   |
+| `color ansi \| truecolor \| auto` | `top` | how deep a palette the dashboard paints in |
 
 **The `:port` is optional on both ends and defaults to 8788.** One number backs the
 daemon and the client, so a portless address means the same thing on each side:
@@ -2456,6 +2457,36 @@ A local `afkd top` attaches over the per-home socket and needs neither block.
 The daemon binds its endpoint **once, at startup**. A reload notices a changed `bind`
 block and says so — a line on the operator's stderr and in the daemon log — but only
 restarting afkd binds the new address or password.
+
+### The dashboard's colour depth
+
+By default `afkd top` paints from the 16-colour ANSI palette, so every hue it shows is
+one your terminal theme defines. `color truecolor` switches it to a 24-bit palette that
+spells afkd's own colours instead — the `▶ Busy` accent becomes afkd's brand blue
+`#2eb8f8`, the same blue the 🔹/🔷 row icons already carry:
+
+```conf
+top { endpoint "198.51.100.39"; color truecolor }
+```
+
+Three values. `ansi` is the default and today's render. `truecolor` is the 24-bit
+palette. `auto` picks `truecolor` when `COLORTERM` says `truecolor` or `24bit`, and
+`ansi` otherwise. Nothing changes but the hues: the same glyphs, the same bold/dim
+weights, the same widths — so the switch cannot move your layout.
+
+The 24-bit palette is tuned for a **dark** terminal background, which is why it is
+opt-in: a light theme remaps a named ANSI colour to something legible, but it cannot
+remap an explicit RGB triple.
+
+The switch is **client-local**. `afkd top` reads it from the config on the machine you
+are sitting at, so a session attached over TCP takes its colours from there and not from
+the daemon's file — and the daemon ignores the key entirely, the way it ignores
+`keys { }`. Precedence runs `NO_COLOR` → `top { color }` → `ansi`: a present, non-empty
+`NO_COLOR` still means no colour at all, whatever the config asks for.
+
+A value that is not one of the three is **not** fatal. `afkd top` prints one
+`<config>:<line>: …` line on stderr — before the dashboard takes the screen — and runs
+on at `ansi`, because a colour is not worth refusing to start over.
 
 ---
 

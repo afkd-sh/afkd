@@ -192,6 +192,49 @@ icon, the blank `Next Run`).
 The glyph *maps* are single functions, so a surface reads the vocabulary rather
 than hand-spelling it.
 
+### Colour depth: two arms, one vocabulary
+
+Every hue above is a **role**, not a colour: nine of them, spelled once in
+`tui::palette` and named nowhere else in the shell. A role has two spellings,
+and which one paints is the client's own `top { color … }` key — `ansi` (the
+default) or `truecolor`, with `auto` deciding off `COLORTERM`. The contrast
+figures are measured on a dark `#0d1117` ground, which the 24-bit arm assumes
+and which is why it is opt-in.
+
+| Role | `ansi` | `truecolor` | Contrast | Where |
+|---|---|---|---|---|
+| accent | `Cyan` | `#2eb8f8` | 8.41 | `▶ Busy`, `▷ Queued`, `◎ Checking` |
+| caution | `Yellow` | `#d29922` | 7.50 | `◌ Starting`, `■ Stopping`, a recovered `↻` |
+| alarm | `Red` | `#f85149` | 5.65 | `✕ Crashed`, a failed/killed node |
+| ok | `Green` | `#3fb950` | 7.45 | the header's running dot, an `Ok` node |
+| idle | `Gray` | `#b1bac4` | 9.63 | `● Idle` |
+| muted | `DarkGray` | `#8b949e` | 6.15 | `□ Stopped`, a receded row/cell, an unavailable key hint, the quiet node statuses |
+| bright | `White` | `#f0f6fc` | 17.39 | a live key cell, the selected tree label |
+| selection | `Indexed(24)` | `#0d4a63` | 1.96 (as a bg) | the selected row's bar |
+| inherit | `Reset` | `Reset` | — | the tree connector |
+
+The accent moves onto afkd's **own** blue at 24-bit: `#2eb8f8` is the favicon
+diamond's colour, and the 🔹/🔷 row icons are self-coloured emoji already
+carrying it — so a busy row that showed the brand blue in its icon column and a
+terminal-defined cyan two cells later now agrees with itself.
+
+`inherit` is the same `Reset` in both arms on purpose. It means "the terminal's
+own foreground", which is exactly what the connector was peeled off to get; a
+triple there would reintroduce the tint.
+
+The 24-bit selection bar is a deliberate small darkening of `Indexed(24)`
+(`#005f87` → `#0d4a63`): every status fg it carries gains contrast on it — alarm
+2.10 → 2.88, accent 3.12 → 4.29, idle 3.58 → 4.91 — while the bar still reads as
+a band against the ground.
+
+**The two arms differ only in hue.** Same glyphs, same widths, same `BOLD`/`DIM`
+baseline — a depth switch is not a restyling, and a colocated differential guard
+(`shell::the_two_coloured_arms_differ_only_in_hue`) renders every surface at both
+depths and fails if anything but a cell's `fg`/`bg` moves. `NO_COLOR` outranks
+both and is unchanged. This supersedes the old tuning note about falling back to
+an `Rgb(…)` pair where a theme collapses ANSI 7/8: that is now the `truecolor`
+arm, which spells idle and muted as explicit triples.
+
 ## 6. Layout / separators
 
 The ` · ` connector, the tree gutters/guides, and right-flushed rails are used

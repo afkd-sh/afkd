@@ -516,6 +516,14 @@ daemon says so at startup. Only that exact bare spelling opts out: a quoted
 expands to `none`, so an interpolation can never open an endpoint by accident. This is
 a config manual, not an operations guide — for the transport, see ADR-0060.
 
+The `top` block also takes `color`, which picks the dashboard's palette depth: `ansi`
+(the default, the 16-colour render), `truecolor` (a 24-bit palette spelling afkd's own
+hues, tuned for a dark background), or `auto` (`truecolor` when `COLORTERM` advertises
+`truecolor`/`24bit`, else `ansi`). It is client-local — read on the machine the operator
+sits at, ignored by the daemon — nothing but the hues moves, `NO_COLOR` still outranks
+it, and a value that is not one of the three prints one stamped line on stderr and falls
+back rather than refusing to start.
+
 ### `keys`
 
 A `keys { … }` block rebinds the `afkd top` dashboard's keyboard. It is always a

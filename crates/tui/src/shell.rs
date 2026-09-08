@@ -30,7 +30,7 @@ use ratatui::crossterm::terminal::{
 };
 use ratatui::crossterm::{cursor, execute};
 use ratatui::layout::{Alignment, Constraint, Flex, Layout, Margin, Rect};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{
     Block, Borders, Cell, Clear, Padding, Paragraph, Row as TableRow, Table, TableState,
@@ -50,6 +50,7 @@ use crate::layout::{
 use crate::legend::{self, Hint};
 use crate::logview::{log_view, LogView, Scrollbar};
 use crate::model::{Badge, ConfirmVerb, DashboardModel, Pane, RunState, UiIntent, SEP};
+use crate::palette::{Hue, Palette};
 use crate::tracetree::NodeStatus;
 use crate::treeview::{
     self, body_gutter, gutter, more_text, status_glyph, BodyKind, BodyRow, TreeRow, TreeView,
@@ -282,10 +283,13 @@ pub struct Shell {
     /// the order is immaterial here because both restore idempotently (the panic hook
     /// only swaps the hook table; `restore_terminal` is safe to run any number of times).
     _panic_guard: PanicGuard,
-    /// Whether to emit ANSI color (the `NO_COLOR` convention, resolved once at
-    /// [`enter`](Shell::enter)). Color is strictly **additive** over the bold/dim
-    /// baseline — with `color == false` every render is byte-for-byte the no-color look.
-    color: bool,
+    /// The palette depth every render paints from, resolved once at
+    /// [`enter`](Shell::enter): the depth the client's config asked for, flattened to
+    /// [`Palette::Plain`] when the `NO_COLOR` convention suppresses colour. Colour is
+    /// strictly **additive** over the bold/dim baseline — under [`Palette::Plain`] every
+    /// render is byte-for-byte the no-color look, and the two coloured arms differ only
+    /// in which hue the same cells carry.
+    palette: Palette,
     /// The table's scroll/selection state. Synced each frame from the pure model's
     /// selection (via the layout's `selected`) — the model is the source of truth;
     /// this is ratatui's mirror so the `> ` cursor highlight and scrolling follow it.
@@ -324,7 +328,7 @@ pub struct Shell {
     /// disagree. Set once at [`enter`](Shell::enter) from the loaded
     /// [`Config`](afkd_config::Config); a config with no `keys { }` block yields
     /// [`Keymap::default`], so both stay byte-identical to the hardcoded tables. Held on
-    /// `Shell` (like `color`/`clock`) so every [`poll_control`](Shell::poll_control) call
+    /// `Shell` (like `palette`/`clock`) so every [`poll_control`](Shell::poll_control) call
     /// site stays unchanged.
     keymap: Keymap,
 }
@@ -338,35 +342,20 @@ pub struct Shell {
 #[cfg(test)]
 const HEADER_PREFIX: &str = concat!("afkd ", env!("CARGO_PKG_VERSION"), " · ");
 
-/// The selected list row's background bar (ADR-look experiment): a steel selection-blue
-/// ([`Color::Indexed`] 24, `#005f87`-class — the fzf/lazygit idiom) painted under the whole
-/// selected row so the eye lands on a filled block rather than hunting for "the brightest
-/// row". A *hue* (not a gray) so the bar reads as "selection" against both pure black and a
-/// themed-dark background (`#1e1e1e`/`#282828`) where the old `Indexed(237)` gray vanished.
-/// Still chosen **darker in luminance than every status fg** (White/Green/Red/default) so each
-/// per-cell **status** hue — the `✕ Crashed` red, the `▶ Busy` cyan, a transitional yellow —
-/// stays legible on top; the bar carries selection, the fg keeps carrying status. The one tint
-/// that does *not* ride the bar is the `Stopped` de-emphasis: `DarkGray` sinks into the blue, so
-/// a selected stopped row lifts its recede entirely instead ([`stopped_recede`]). [`row_style`]
-/// also lays [`Modifier::BOLD`] over the selected line as a **theme-independent** second cue, so
-/// selection survives even where a terminal renders the bar faintly. Under `NO_COLOR` there is
-/// no palette, so [`row_style`] falls back to [`Modifier::REVERSED`] instead (theme-adaptive).
-/// A single const: trivially retunable, and the whole scheme is reversible by design.
-const SELECTION_BG: Color = Color::Indexed(24);
-
 /// The recede [`render_popup`] lays over the **whole frame** before it paints a popup, so a
 /// modal reads as modal: the dashboard behind it drops a weight step and the popup — painted
 /// after, over a `Clear`ed rect — is the only thing left at full weight.
 ///
 /// It is the `DIM` half of [`recede_style`], and deliberately **not** `recede_style` itself.
 /// That helper is *per-cell and selection-aware*: its `DarkGray` fg is exactly the leg it
-/// disables on the selection bar, where `DarkGray` sinks into [`SELECTION_BG`] and reads as a
-/// bold+dim muddle. A whole-frame `set_style` is one rect and one style — it cannot pick a leg
-/// per cell, so reusing the helper would apply that very leg to the bar, and would flatten the
-/// status hues (Green/Red/DarkGray) the operator is reading *while* answering a confirm
-/// ("stop **which** services?" is answered by the board behind). So the backdrop takes the
-/// shared `DIM` and none of the fg — the same recede notion at frame granularity, not a
-/// second one. If it ever reads too weak, `.fg(Color::DarkGray)` here is the one knob.
+/// disables on the selection bar, where the muted fg sinks into
+/// [`SELECTION_BG`](crate::palette::SELECTION_BG) and reads as a bold+dim muddle. A whole-frame
+/// `set_style` is one rect and one style — it cannot pick a leg per cell, so reusing the helper
+/// would apply that very leg to the bar, and would flatten the status hues (Green/Red/DarkGray) the
+/// operator is reading *while* answering a confirm ("stop **which** services?" is answered by the
+/// board behind). So the backdrop takes the shared `DIM` and none of the fg — the same recede
+/// notion at frame granularity, not a second one. If it ever reads too weak, a `.fg()` off
+/// [`Hue::Muted`] here is the one knob.
 ///
 /// **Not gated on `color`.** `DIM` is an SGR attribute, not a colour, and `NO_COLOR` is where
 /// the popup has the *fewest* other cues — gating it off there removes the only recede channel
@@ -662,7 +651,11 @@ impl Shell {
     /// clock the run-tree's ticking TOOK is measured against (production passes the real
     /// `SystemLogClock`). `keymap` is the lowered keymap dispatch reads (keybindings slice
     /// 2); production passes the loaded config's, or the default when no config loaded.
-    pub fn enter(clock: Arc<dyn LogClock>, keymap: Keymap) -> io::Result<Self> {
+    /// `requested` is the palette depth the client's own config asked for
+    /// (`top { color … }`, already resolved to a decided depth by the caller); the
+    /// `NO_COLOR` convention still overrides it here, so the precedence `NO_COLOR` →
+    /// `top { color }` → [`Palette::Ansi`] is enforced in this one place.
+    pub fn enter(clock: Arc<dyn LogClock>, keymap: Keymap, requested: Palette) -> io::Result<Self> {
         // Install the panic hook before raw mode, so even a panic during `Terminal`
         // construction below restores the terminal and prints visibly.
         let panic_guard = PanicGuard::install();
@@ -672,7 +665,7 @@ impl Shell {
             terminal,
             _guard: guard,
             _panic_guard: panic_guard,
-            color: color_enabled(),
+            palette: session_depth(requested),
             table_state: TableState::default(),
             anchor: Instant::now(),
             heartbeat_bucket: 0,
@@ -772,15 +765,15 @@ impl Shell {
         let view = list_view(model, now, keys);
         // The run state drives the header dot accent (color path only).
         let run_state = model.run_state;
-        let color = self.color;
+        let palette = self.palette;
         // Sync ratatui's TableState selection from the model's selection (the layout
         // already clamped it to the visible set) — model stays the source of truth.
         self.table_state.select(view.selected);
         let table_state = &mut self.table_state;
         let overlay: &DashboardModel = model;
         self.terminal.draw(|frame| {
-            render_list(frame, &view, table_state, run_state, color);
-            finish_frame(frame, overlay, color, keys);
+            render_list(frame, &view, table_state, run_state, palette);
+            finish_frame(frame, overlay, palette, keys);
         })?;
         Ok(())
     }
@@ -850,7 +843,7 @@ impl Shell {
         // the columns the list sheds at that width.
         let cols: Vec<Column> = visible_columns(size.width).collect();
 
-        let color = self.color;
+        let palette = self.palette;
         let overlay: &DashboardModel = model;
         self.terminal.draw(|frame| {
             render_split(
@@ -861,9 +854,9 @@ impl Shell {
                 &log,
                 &footer,
                 focus,
-                color,
+                palette,
             );
-            finish_frame(frame, overlay, color, keys);
+            finish_frame(frame, overlay, palette, keys);
         })?;
         Ok(())
     }
@@ -882,11 +875,11 @@ impl Shell {
         let Some(view) = info_view(model, now, keys) else {
             return self.draw_list(model, now, civil);
         };
-        let color = self.color;
+        let palette = self.palette;
         let overlay: &DashboardModel = model;
         self.terminal.draw(|frame| {
-            render_info(frame, &view, color);
-            finish_frame(frame, overlay, color, keys);
+            render_info(frame, &view, palette);
+            finish_frame(frame, overlay, palette, keys);
         })?;
         Ok(())
     }
@@ -939,11 +932,26 @@ fn no_color_disables(var: Option<&OsStr>) -> bool {
     matches!(var, Some(v) if !v.is_empty())
 }
 
-/// Whether to emit color this session. `run -i` already owns an interactive
+/// The depth a session actually paints at: the `requested` one, unless `NO_COLOR`
+/// suppresses colour — in which case **every** requested depth flattens to
+/// [`Palette::Plain`]. **Pure** (the env value arrives as data), so the precedence
+/// `NO_COLOR` → `top { color }` → [`Palette::Ansi`] is unit-testable without a terminal.
+fn resolve_depth(requested: Palette, no_color: bool) -> Palette {
+    if no_color {
+        Palette::Plain
+    } else {
+        requested
+    }
+}
+
+/// The depth to paint this session at. `run -i` already owns an interactive
 /// alternate-screen terminal, so the only gate is [`no_color_disables`]; resolved once
 /// at [`Shell::enter`]. `var_os` keeps a non-UTF8 `NO_COLOR` counting as "present".
-fn color_enabled() -> bool {
-    !no_color_disables(std::env::var_os("NO_COLOR").as_deref())
+fn session_depth(requested: Palette) -> Palette {
+    resolve_depth(
+        requested,
+        no_color_disables(std::env::var_os("NO_COLOR").as_deref()),
+    )
 }
 
 /// The accent style for a badge's `state` cell. The bold/dim **baseline** is applied
@@ -962,7 +970,7 @@ fn color_enabled() -> bool {
 /// has left): under the cursor the whole stopped row lifts to full weight, so this cell adds
 /// nothing. Every other arm ignores the flag — `crashed`'s red and `busy`'s cyan are status
 /// hues, and selection changes weight, never a hue (the rule [`status_style`] already states).
-fn badge_style(badge: Badge, selected: bool, color: bool) -> Style {
+fn badge_style(badge: Badge, selected: bool, palette: Palette) -> Style {
     // The one cell that patches over the row's line style, so it reads the same predicate: a
     // selected stopped row is not receded, here or on its line.
     if matches!(badge, Badge::Stopped) && !stopped_recede(badge, selected) {
@@ -979,26 +987,27 @@ fn badge_style(badge: Badge, selected: bool, color: bool) -> Style {
         }
         _ => Style::default(),
     };
-    if !color {
+    if !palette.on() {
         return base;
     }
-    match badge {
-        // The arming/draining states pop in yellow — transitional/caution against the dimmed
-        // table (a wedged `Stopping {elapsed}` in yellow flags a stuck drain).
-        Badge::Starting | Badge::Stopping => base.fg(Color::Yellow),
-        // `busy` is the lone accent — cyan reads "in progress", not a health verdict. A
+    let role = match badge {
+        // The arming/draining states pop in caution — transitional against the dimmed table
+        // (a wedged `Stopping {elapsed}` in yellow flags a stuck drain).
+        Badge::Starting | Badge::Stopping => Hue::Caution,
+        // `busy` is the lone accent — it reads "in progress", not a health verdict. A
         // `queued` fire and a `checking` beat are the same family (each is about to be that
         // work, or looking for it), told apart by the DIM the baseline above already applied
         // rather than by a second hue.
-        Badge::Busy | Badge::Queued | Badge::Checking => base.fg(Color::Cyan),
-        Badge::Crashed => base.fg(Color::Red),
+        Badge::Busy | Badge::Queued | Badge::Checking => Hue::Accent,
+        Badge::Crashed => Hue::Alarm,
         // The two resting states recede in two named shades so they read below the
-        // active/transitional badges yet stay distinct on vs off. Tuning point: if a theme
-        // collapses ANSI 7/8, fall back to `Rgb(150, 150, 150)` (idle) / `Rgb(90, 90, 90)`
-        // (stopped).
-        Badge::Idle => base.fg(Color::Gray),
-        Badge::Stopped => base.fg(Color::DarkGray),
-    }
+        // active/transitional badges yet stay distinct on vs off. Where a theme collapses
+        // ANSI 7/8 into one gray, `top { color truecolor }` spells both as explicit
+        // triples instead ([`crate::palette`]'s RGB arm).
+        Badge::Idle => Hue::Idle,
+        Badge::Stopped => Hue::Muted,
+    };
+    palette.hue(role).map_or(base, |c| base.fg(c))
 }
 
 /// The `State`-cell for a `badge`: its glyph + label, styled by [`badge_style`]. Shared by a
@@ -1013,12 +1022,17 @@ fn badge_style(badge: Badge, selected: bool, color: bool) -> Style {
 /// selection lift alone. The caller passes a `Some` for a live `▶ Busy` fire (its run age) and a
 /// transitional `Starting`/`Stopping` (its dwell time); every other state is passed `None` and
 /// grows no composite label.
-fn badge_cell(badge: Badge, elapsed: Option<&str>, selected: bool, color: bool) -> Cell<'static> {
+fn badge_cell(
+    badge: Badge,
+    elapsed: Option<&str>,
+    selected: bool,
+    palette: Palette,
+) -> Cell<'static> {
     // Definitionally the `State` cell (ADR-0064 single-sources it across a service row and a
     // crashed group header), so it names its own column rather than taking an edge parameter
     // with one possible value: the glyph stays flush at the column's left edge.
     aligned_cell(Line::from(badge_state_text(badge, elapsed)), Column::State)
-        .style(badge_style(badge, selected, color))
+        .style(badge_style(badge, selected, palette))
 }
 
 /// The exact text a `State` cell renders — `"{glyph} {label}"`, with the elapsed appended
@@ -1040,14 +1054,15 @@ fn badge_state_text(badge: Badge, elapsed: Option<&str>) -> String {
 /// rather than hand-copied, so re-hueing the badge moves the header with it (the
 /// single-source discipline [`recede_style`] and [`status_cell`] follow). The header's quit
 /// glyph is sourced from the same badge in `list_view`.
-fn header_accent_style(run_state: RunState, color: bool) -> Style {
+fn header_accent_style(run_state: RunState, palette: Palette) -> Style {
     match run_state {
         // Plain under `NO_COLOR` on both arms: `badge_style` already degrades to a bare
         // `Style::default()` for `Stopping`, matching the running arm's contract. `selected`
         // is `false`: the header never sits on a selection bar (and `Stopping` ignores it).
-        RunState::Quitting { .. } => badge_style(Badge::Stopping, false, color),
-        RunState::Running if color => Style::default().fg(Color::Green),
-        RunState::Running => Style::default(),
+        RunState::Quitting { .. } => badge_style(Badge::Stopping, false, palette),
+        RunState::Running => palette
+            .hue(Hue::Ok)
+            .map_or_else(Style::default, |c| Style::default().fg(c)),
     }
 }
 
@@ -1062,9 +1077,9 @@ fn header_accent_style(run_state: RunState, color: bool) -> Style {
 ///
 /// Style only — the drawn strings are untouched, so `plan_header`'s pad math still describes
 /// the row the shell paints.
-fn header_rest_style(run_state: RunState, color: bool) -> Style {
+fn header_rest_style(run_state: RunState, palette: Palette) -> Style {
     match run_state {
-        RunState::Quitting { .. } => header_accent_style(run_state, color),
+        RunState::Quitting { .. } => header_accent_style(run_state, palette),
         RunState::Running => Style::default(),
     }
 }
@@ -1073,8 +1088,8 @@ fn header_rest_style(run_state: RunState, color: bool) -> Style {
 /// plain when off. afkd patch-bumps on every commit, so a skewed client is the normal
 /// steady state, not an alarm — the segment stays dim (never a status fg), and degrades
 /// under `NO_COLOR` to plain legible text like the rest of the header.
-fn skew_style(color: bool) -> Style {
-    if !color {
+fn skew_style(palette: Palette) -> Style {
+    if !palette.on() {
         return Style::default();
     }
     Style::default().add_modifier(Modifier::DIM)
@@ -1086,7 +1101,7 @@ fn skew_style(color: bool) -> Style {
 /// the brackets**. Shared by all four footers — the list, log, info, and tree — with `base`
 /// the calm DIM legend baseline.
 ///
-/// The `Key`'s `keys` span is **whitened structurally** — bright `Color::White` (DIM
+/// The `Key`'s `keys` span is **whitened structurally** — [`Hue::Bright`] (DIM
 /// dropped, so the key pops over the dim label) under `color`, `base + BOLD` under
 /// `NO_COLOR` (the degraded distinction; brackets were the sole `NO_COLOR` marker before).
 /// A `Note`/`Bare` renders in `base` (never whitened), so the key-vs-legend distinction
@@ -1104,18 +1119,13 @@ fn skew_style(color: bool) -> Style {
 /// Reversibility (this is a *look experiment*): because the key whitens by *being* the
 /// `keys` field, re-bracketing later is a one-line change here — wrap the key span in
 /// `Span::styled("[", base)` / `"]"`. No re-parse, no re-plumbing.
-fn hint_line(row: &[Hint], base: Style, color: bool) -> Line<'static> {
-    let key_style = if color {
-        Style::default().fg(Color::White)
-    } else {
-        base.add_modifier(Modifier::BOLD)
-    };
+fn hint_line(row: &[Hint], base: Style, palette: Palette) -> Line<'static> {
+    let key_style = palette.hue(Hue::Bright).map_or_else(
+        || base.add_modifier(Modifier::BOLD),
+        |c| Style::default().fg(c),
+    );
     // Both spans of an unavailable cell, so a half-receded cell is unrepresentable.
-    let dim_style = if color {
-        base.fg(Color::DarkGray)
-    } else {
-        base
-    };
+    let dim_style = palette.hue(Hue::Muted).map_or(base, |c| base.fg(c));
     let mut spans: Vec<Span<'static>> = Vec::new();
     for (i, h) in row.iter().enumerate() {
         // The two-space hint separator between adjacent `Key`/`Note`; a glued `Bare`
@@ -1159,7 +1169,7 @@ fn render_list(
     view: &ListView,
     table_state: &mut TableState,
     run_state: RunState,
-    color: bool,
+    palette: Palette,
 ) {
     // The split title bar, pinned as the top row (no outer box): identity/health left,
     // telemetry right-flushed. `plan_header` (pure) sheds whole telemetry segments and
@@ -1174,15 +1184,15 @@ fn render_list(
     let plan = plan_header(&view.header, area.width as usize);
     let mut spans = vec![Span::raw(plan.prefix)];
     if let Some(skew) = plan.skew {
-        spans.push(Span::styled(skew, skew_style(color)));
+        spans.push(Span::styled(skew, skew_style(palette)));
     }
     spans.push(Span::styled(
         plan.dot.to_string(),
-        header_accent_style(run_state, color),
+        header_accent_style(run_state, palette),
     ));
     spans.push(Span::styled(
         plan.left_rest,
-        header_rest_style(run_state, color),
+        header_rest_style(run_state, palette),
     ));
     spans.push(Span::raw(" ".repeat(plan.pad)));
     spans.push(Span::raw(plan.right));
@@ -1267,7 +1277,7 @@ fn render_list(
         .rows
         .iter()
         .enumerate()
-        .map(|(i, r)| render_row(r, &cols, Some(i) == view.selected, color))
+        .map(|(i, r)| render_row(r, &cols, Some(i) == view.selected, palette))
         .collect();
 
     // Selection is carried entirely by the per-row background bar (`row_style`, applied in
@@ -1304,7 +1314,7 @@ fn render_list(
     // so the OUT/TOOK/ST rail right-flushes to the list's right edge (a `Table` cell clips to
     // its column, so the peek must escape the grid). Read the table's scroll offset *after* the
     // render, when ratatui has clamped the selected row visible, so the geometry is authoritative.
-    render_peek_rails(frame, view, chunks[1], table_state.offset(), color);
+    render_peek_rails(frame, view, chunks[1], table_state.offset(), palette);
 
     // Overpaint each queue-lane row's band past the `Service` column boundary, from the
     // `State` column's own x — the same escape the peek rail takes, and off the same offset.
@@ -1314,7 +1324,7 @@ fn render_list(
         chunks[1],
         service_w,
         table_state.offset(),
-        color,
+        palette,
     );
 
     // Each wrapped row is styled independently via `hint_line`: the trailing
@@ -1323,7 +1333,7 @@ fn render_list(
     let dim = Style::default().add_modifier(Modifier::DIM);
     let footer: Vec<Line> = footer_rows
         .iter()
-        .map(|row| hint_line(row, dim, color))
+        .map(|row| hint_line(row, dim, palette))
         .collect();
     frame.render_widget(Paragraph::new(footer), chunks[2]);
 }
@@ -1346,7 +1356,7 @@ fn render_peek_rails(
     view: &ListView,
     table: Rect,
     offset: usize,
-    color: bool,
+    palette: Palette,
 ) {
     for (d, row) in view.rows.iter().enumerate() {
         // A real peek row (`Some(status)`); the `None` placeholder has no rail and is left to
@@ -1373,7 +1383,7 @@ fn render_peek_rails(
             height: 1,
         };
         frame.render_widget(
-            Paragraph::new(peek_row_spans(row.service.as_str(), status, color)),
+            Paragraph::new(peek_row_spans(row.service.as_str(), status, palette)),
             rect,
         );
     }
@@ -1402,7 +1412,7 @@ fn render_queue_bands(
     table: Rect,
     service_w: u16,
     offset: usize,
-    color: bool,
+    palette: Palette,
 ) {
     for (d, row) in view.rows.iter().enumerate() {
         let RowKind::Queue { band, .. } = &row.kind else {
@@ -1428,7 +1438,7 @@ fn render_queue_bands(
         };
         let text = treeview::truncate_width(band, width as usize);
         frame.render_widget(
-            Paragraph::new(Line::from(text)).style(row_style(Some(d) == view.selected, color)),
+            Paragraph::new(Line::from(text)).style(row_style(Some(d) == view.selected, palette)),
             rect,
         );
     }
@@ -1601,7 +1611,7 @@ fn render_log_pane(frame: &mut ratatui::Frame, view: &LogView, area: Rect) {
 /// content-aware collapse gate — each section is an independently-sized panel, so a long value
 /// ellipsizes *inside* its panel ([`section_body_lines`]) rather than forcing the whole page to
 /// one column. The `State` row carries the badge's accent glyph + hue ([`badge_style`]).
-fn render_info(frame: &mut ratatui::Frame, view: &InfoView, color: bool) {
+fn render_info(frame: &mut ratatui::Frame, view: &InfoView, palette: Palette) {
     let area = frame.area();
     let footer = footer_rows(&view.footer, area.width, area.height);
 
@@ -1625,7 +1635,7 @@ fn render_info(frame: &mut ratatui::Frame, view: &InfoView, color: bool) {
     let dim = Style::default().add_modifier(Modifier::DIM);
     let bold = Style::default().add_modifier(Modifier::BOLD);
     // `selected: false` — the info view's `State` row is a detail line, never a selection bar.
-    let state_style = badge_style(view.state_badge, false, color);
+    let state_style = badge_style(view.state_badge, false, palette);
     let state_glyph = view.state_badge.glyph();
 
     // Inset the body by one column each side so the panel borders never touch the terminal
@@ -1721,7 +1731,7 @@ fn render_info(frame: &mut ratatui::Frame, view: &InfoView, color: bool) {
 
     let footer: Vec<Line> = footer
         .iter()
-        .map(|row| hint_line(row, dim, color))
+        .map(|row| hint_line(row, dim, palette))
         .collect();
     frame.render_widget(Paragraph::new(footer), chunks[2]);
 }
@@ -1836,7 +1846,7 @@ fn section_body_lines(
 /// split renders the one footer, not the pane. Each row is one full-width `Line` so the rail
 /// sits flush-right *after* the budget-truncated label the pure layer produced; per-cell hues
 /// (`ST` the only colour) come from [`status_style`] (ST) and [`rail_cell_style`] (OUT/TOOK).
-fn render_tree_pane(frame: &mut ratatui::Frame, view: &TreeView, area: Rect, color: bool) {
+fn render_tree_pane(frame: &mut ratatui::Frame, view: &TreeView, area: Rect, palette: Palette) {
     let chunks =
         Layout::vertical([Constraint::Length(PANE_TITLE_ROWS), Constraint::Min(0)]).split(area);
     frame.render_widget(pane_title("Tree"), chunks[0]);
@@ -1856,8 +1866,8 @@ fn render_tree_pane(frame: &mut ratatui::Frame, view: &TreeView, area: Rect, col
         .rows
         .iter()
         .map(|row| match row {
-            TreeVisibleRow::Node(node) => tree_row_line(node, pane_w, color),
-            TreeVisibleRow::Body(body) => tree_body_line(body, color),
+            TreeVisibleRow::Node(node) => tree_row_line(node, pane_w, palette),
+            TreeVisibleRow::Body(body) => tree_body_line(body, palette),
         })
         .collect();
     frame.render_widget(Paragraph::new(rows), text_area);
@@ -1881,14 +1891,14 @@ fn render_split_header(
     header_row: &Row,
     cols: &[Column],
     area: Rect,
-    color: bool,
+    palette: Palette,
 ) {
     let service_w = service_col_width(service_cell_content_width(header_row), area.width);
     let widths: Vec<Constraint> = cols
         .iter()
         .map(|c| column_constraint(*c, service_w))
         .collect();
-    let table = Table::new(vec![render_row(header_row, cols, false, color)], widths)
+    let table = Table::new(vec![render_row(header_row, cols, false, palette)], widths)
         .column_spacing(COLUMN_SPACING)
         .flex(Flex::Start);
     frame.render_widget(table, area);
@@ -1908,24 +1918,24 @@ fn render_split(
     log: &LogView,
     footer: &[Hint],
     focus: Pane,
-    color: bool,
+    palette: Palette,
 ) {
     let area = frame.area();
     let footer_lines = footer_rows(footer, area.width, area.height);
     let geom = split_geometry(area, footer_lines.len() as u16, focus);
 
-    render_split_header(frame, header_row, cols, geom.header, color);
+    render_split_header(frame, header_row, cols, geom.header, palette);
     // Exactly one pane is drawn; the other's rect is zero-height and would render nothing
     // anyway, but matching on `focus` keeps the intent explicit.
     match focus {
-        Pane::Tree => render_tree_pane(frame, tree, geom.tree, color),
+        Pane::Tree => render_tree_pane(frame, tree, geom.tree, palette),
         Pane::Log => render_log_pane(frame, log, geom.log),
     }
 
     let dim = Style::default().add_modifier(Modifier::DIM);
     let footer: Vec<Line> = footer_lines
         .iter()
-        .map(|row| hint_line(row, dim, color))
+        .map(|row| hint_line(row, dim, palette))
         .collect();
     frame.render_widget(Paragraph::new(footer), geom.footer);
 }
@@ -1939,20 +1949,20 @@ fn render_split(
 /// rail is measured from the very spans that draw it and the pad
 /// fills `pane_w − gutter − label − rail`, so `ST` lands on the fixed right column and the
 /// label can never overwrite the rail (the budget floored it short).
-fn tree_row_line(row: &TreeRow, pane_w: usize, color: bool) -> Line<'static> {
+fn tree_row_line(row: &TreeRow, pane_w: usize, palette: Palette) -> Line<'static> {
     let gutter = gutter(row);
     let gutter_w = UnicodeWidthStr::width(gutter.as_str());
     let label_w = UnicodeWidthStr::width(row.label.as_str());
-    let rail = tree_rail_spans(row, color);
+    let rail = tree_rail_spans(row, palette);
     let rail_w: usize = rail
         .iter()
         .map(|s| UnicodeWidthStr::width(s.content.as_ref()))
         .sum();
     let pad = pane_w.saturating_sub(gutter_w + label_w + rail_w);
     let mut spans = vec![
-        Span::styled(gutter, gutter_style(color)),
-        Span::styled(row.label.clone(), tree_label_style(row.selected, color)),
-        Span::styled(" ".repeat(pad), tree_label_style(row.selected, color)),
+        Span::styled(gutter, gutter_style(palette)),
+        Span::styled(row.label.clone(), tree_label_style(row.selected, palette)),
+        Span::styled(" ".repeat(pad), tree_label_style(row.selected, palette)),
     ];
     spans.extend(rail);
     Line::from(spans)
@@ -1963,14 +1973,14 @@ fn tree_row_line(row: &TreeRow, pane_w: usize, color: bool) -> Line<'static> {
 /// the pure budget measured), then the dim body text — a [`BodyKind::Line`] verbatim
 /// (already `…`-truncated by the pure layer) or the [`BodyKind::More`] elision `… N more`.
 /// The whole row is dim (bar + text): a body is subordinate detail, and no OUT/TOOK/ST rail.
-fn tree_body_line(body: &BodyRow, color: bool) -> Line<'static> {
+fn tree_body_line(body: &BodyRow, palette: Palette) -> Line<'static> {
     let text = match &body.kind {
         BodyKind::Line(text) => text.clone(),
         BodyKind::More(n) => more_text(*n),
     };
     Line::from(vec![
-        Span::styled(body_gutter(&body.guides), gutter_style(color)),
-        Span::styled(text, gutter_style(color)),
+        Span::styled(body_gutter(&body.guides), gutter_style(palette)),
+        Span::styled(text, gutter_style(palette)),
     ])
 }
 
@@ -1980,21 +1990,26 @@ fn tree_body_line(body: &BodyRow, color: bool) -> Line<'static> {
 /// dim **unless the row is selected**, when they brighten to the label's band via
 /// [`rail_cell_style`]; `ST` carries the one row hue via [`status_cell`] (bolding, but
 /// keeping its hue, when selected). So the selected row reads as one bright band.
-fn tree_rail_spans(row: &TreeRow, color: bool) -> Vec<Span<'static>> {
+fn tree_rail_spans(row: &TreeRow, palette: Palette) -> Vec<Span<'static>> {
     let mut cells: Vec<Span<'static>> = Vec::new();
     if !row.out_cell.is_empty() {
         cells.push(Span::styled(
             row.out_cell.clone(),
-            rail_cell_style(row.selected, color),
+            rail_cell_style(row.selected, palette),
         ));
     }
     if !row.took_cell.is_empty() {
         cells.push(Span::styled(
             row.took_cell.clone(),
-            rail_cell_style(row.selected, color),
+            rail_cell_style(row.selected, palette),
         ));
     }
-    cells.push(status_cell(row.status, row.recovered, row.selected, color));
+    cells.push(status_cell(
+        row.status,
+        row.recovered,
+        row.selected,
+        palette,
+    ));
     // Join the present cells with the two-space rail gap.
     let mut spans = Vec::with_capacity(cells.len() * 2);
     for (i, cell) in cells.into_iter().enumerate() {
@@ -2010,10 +2025,15 @@ fn tree_rail_spans(row: &TreeRow, color: bool) -> Vec<Span<'static>> {
 /// yellow, degrading to bold/dim under `NO_COLOR`) — the only coloured cell on the row, so
 /// the failing `✗` is the thing the eye lands on (ADR-0068). A `selected` row bolds it
 /// (band moves as one) while keeping its hue.
-fn status_cell(status: NodeStatus, recovered: bool, selected: bool, color: bool) -> Span<'static> {
+fn status_cell(
+    status: NodeStatus,
+    recovered: bool,
+    selected: bool,
+    palette: Palette,
+) -> Span<'static> {
     Span::styled(
         status_glyph(status, recovered).to_string(),
-        status_style(status, recovered, selected, color),
+        status_style(status, recovered, selected, palette),
     )
 }
 
@@ -2046,8 +2066,13 @@ fn confirm_target_line<'a>(model: &DashboardModel, name: &str) -> Line<'a> {
 /// The single tail every draw closure ends with: layer the capturing overlay, then pin the
 /// frame's wide VS16 glyphs. One seam, so a fourth view cannot silently skip the pin — and the
 /// order matters, because an overlay repaints cells and the pin must see the finished frame.
-fn finish_frame(frame: &mut ratatui::Frame, model: &DashboardModel, color: bool, keys: Keys<'_>) {
-    render_overlays(frame, model, color, keys);
+fn finish_frame(
+    frame: &mut ratatui::Frame,
+    model: &DashboardModel,
+    palette: Palette,
+    keys: Keys<'_>,
+) {
+    render_overlays(frame, model, palette, keys);
     pin_wide_glyph_widths(frame.buffer_mut());
 }
 
@@ -2110,7 +2135,7 @@ fn pin_wide_glyph_widths(buf: &mut ratatui::buffer::Buffer) {
 fn render_overlays(
     frame: &mut ratatui::Frame,
     model: &DashboardModel,
-    color: bool,
+    palette: Palette,
     keys: Keys<'_>,
 ) {
     // The disconnected overlay outranks help: while detached help cannot be toggled (keys
@@ -2118,7 +2143,7 @@ fn render_overlays(
     // notice is what the operator must see.
     if model.is_disconnected() {
         let lines = vec![Line::from(DISCONNECTED_LINE), Line::from(RECONNECTING_LINE)];
-        render_popup(frame, "Disconnected", lines, color);
+        render_popup(frame, "Disconnected", lines, palette);
     } else if let Some(pending) = model.pending_confirm() {
         // The verb-carrying confirm modal (ADR-0026): the same popup + capturing-key surface
         // serves the force-stop `x`-twice gate and every group fan-out gate. The verb
@@ -2158,7 +2183,7 @@ fn render_overlays(
                 lines.push(hint_line(
                     &confirm_hints(keys, "force"),
                     Style::default(),
-                    color,
+                    palette,
                 ));
                 ("Force-stop".into(), lines)
             }
@@ -2168,7 +2193,7 @@ fn render_overlays(
             ConfirmVerb::Fire { skipped } => fanout_confirm_modal(
                 model,
                 keys,
-                color,
+                palette,
                 &pending.targets,
                 *skipped,
                 "Fire",
@@ -2177,7 +2202,7 @@ fn render_overlays(
             ConfirmVerb::Start { skipped } => fanout_confirm_modal(
                 model,
                 keys,
-                color,
+                palette,
                 &pending.targets,
                 *skipped,
                 "Start",
@@ -2186,7 +2211,7 @@ fn render_overlays(
             ConfirmVerb::Stop { skipped } => fanout_confirm_modal(
                 model,
                 keys,
-                color,
+                palette,
                 &pending.targets,
                 *skipped,
                 "Stop",
@@ -2195,14 +2220,14 @@ fn render_overlays(
             ConfirmVerb::Restart { skipped } => fanout_confirm_modal(
                 model,
                 keys,
-                color,
+                palette,
                 &pending.targets,
                 *skipped,
                 "Restart",
                 "restart",
             ),
         };
-        render_popup(frame, &title, lines, color);
+        render_popup(frame, &title, lines, palette);
     } else if model.is_help_open() {
         // Like the footer, the `?` legend drops the rows a drain refuses — derived from the
         // model here, so the overlay and `list_view`'s footer agree without the caller
@@ -2212,8 +2237,8 @@ fn render_overlays(
             model.is_flat(),
             keys.quitting(model.is_quitting()),
         );
-        let lines = help_overlay_lines(&hints, color);
-        render_popup(frame, "Help", lines, color);
+        let lines = help_overlay_lines(&hints, palette);
+        render_popup(frame, "Help", lines, palette);
     }
 }
 
@@ -2253,7 +2278,7 @@ fn confirm_hints(keys: Keys<'_>, accept_label: &str) -> Vec<Hint> {
 fn fanout_confirm_modal<'a>(
     model: &DashboardModel,
     keys: Keys<'_>,
-    color: bool,
+    palette: Palette,
     targets: &'a [String],
     skipped: usize,
     verb: &str,
@@ -2277,24 +2302,22 @@ fn fanout_confirm_modal<'a>(
     lines.push(hint_line(
         &confirm_hints(keys, accept),
         Style::default(),
-        color,
+        palette,
     ));
     (format!("{verb} {count} {noun}?").into(), lines)
 }
 
 /// Render the `?` help overlay legend: each [`Hint`] is one aligned row — the `Key`/`Note`
-/// cell padded to the widest across the rows + a two-space gap, then the label. The `Key`
-/// cell whitens **structurally** (bright `Color::White` under `color`, bold under
-/// `NO_COLOR`); the `Note` (🪦 marker) cell stays plain, so the key-vs-legend distinction
-/// holds on colour alone. Alignment moves out of the string literals and into this
-/// renderer, so no bracket columns are reserved.
-fn help_overlay_lines(hints: &[Hint], color: bool) -> Vec<Line<'static>> {
+/// cell padded to the widest across the rows + a two-space gap, then the label. The `Key` cell
+/// whitens **structurally** ([`Hue::Bright`] under colour, bold under `NO_COLOR`); the `Note` (🪦
+/// marker) cell stays plain, so the key-vs-legend distinction holds on colour alone. Alignment
+/// moves out of the string literals and into this renderer, so no bracket columns are reserved.
+fn help_overlay_lines(hints: &[Hint], palette: Palette) -> Vec<Line<'static>> {
     let base = Style::default();
-    let key_style = if color {
-        Style::default().fg(Color::White)
-    } else {
-        base.add_modifier(Modifier::BOLD)
-    };
+    let key_style = palette.hue(Hue::Bright).map_or_else(
+        || base.add_modifier(Modifier::BOLD),
+        |c| Style::default().fg(c),
+    );
     // The key column width: the widest `keys`/`glyph` across the rows (a `Bare`, if any,
     // measured whole so it never under-reserves).
     let cell_w = hints
@@ -2356,7 +2379,7 @@ fn help_overlay_lines(hints: &[Hint], color: bool) -> Vec<Line<'static>> {
 ///
 /// `title` is **Sentence case** (`Disconnected` / `Help` / `Force-stop` / `Start 5
 /// services?`), guarded by `legend::assert_sentence_case_titles`.
-fn render_popup(frame: &mut ratatui::Frame, title: &str, lines: Vec<Line<'_>>, color: bool) {
+fn render_popup(frame: &mut ratatui::Frame, title: &str, lines: Vec<Line<'_>>, palette: Palette) {
     let content_w = lines
         .iter()
         .map(Line::width)
@@ -2369,7 +2392,7 @@ fn render_popup(frame: &mut ratatui::Frame, title: &str, lines: Vec<Line<'_>>, c
     let height = (lines.len() as u16).saturating_add(4);
     let full = frame.area();
     let area = centered_rect(width, height, full);
-    let title_style = if color {
+    let title_style = if palette.on() {
         Style::default().add_modifier(Modifier::BOLD)
     } else {
         Style::default()
@@ -2400,7 +2423,8 @@ fn centered_rect(width: u16, height: u16, area: Rect) -> Rect {
 }
 
 /// The row-level style by selection (point 1): the selected row carries a filled
-/// **background bar** ([`SELECTION_BG`]) **plus** [`Modifier::BOLD`] under color, and
+/// **background bar** ([`Hue::Selection`], the [`SELECTION_BG`](crate::palette::SELECTION_BG)
+/// steel-blue at the 16-colour depth) **plus** [`Modifier::BOLD`] under colour, and
 /// [`Modifier::REVERSED`] under `NO_COLOR` (no palette to fill) — the fzf/ranger/lazygit idiom.
 /// The BOLD is a **theme-independent** second cue: weight is palette-agnostic, so selection
 /// still reads even where a terminal renders the bar faintly, and it unions cleanly over the
@@ -2411,24 +2435,22 @@ fn centered_rect(width: u16, height: u16, area: Rect) -> Rect {
 /// legibly). Crucially the selected row keeps its foreground: no forced White, so the per-cell
 /// `badge_style` and the whole-row status tint survive on top of the bar. **Pure** — unit-tested
 /// without a terminal.
-fn row_style(selected: bool, color: bool) -> Style {
+fn row_style(selected: bool, palette: Palette) -> Style {
     if !selected {
         return Style::default();
     }
-    if color {
-        Style::default()
-            .bg(SELECTION_BG)
-            .add_modifier(Modifier::BOLD)
-    } else {
-        Style::default().add_modifier(Modifier::REVERSED)
-    }
+    palette.hue(Hue::Selection).map_or_else(
+        || Style::default().add_modifier(Modifier::REVERSED),
+        |c| Style::default().bg(c).add_modifier(Modifier::BOLD),
+    )
 }
 
 /// The per-cell style for a **group/config-file header**'s name: **bold**, so the grouping
 /// structure reads as a section header distinct from the services beneath it (ADR-0066). It is
 /// a modifier only — no fg/bg — so it is `NO_COLOR`-safe (the weight survives without a palette)
-/// and it *cascades over* the row's own line style: on a selected group the [`SELECTION_BG`] bar
-/// (or `REVERSED` under `NO_COLOR`) still fills the row, and this bold unions on top — so a
+/// and it *cascades over* the row's own line style: on a selected group the
+/// [`SELECTION_BG`](crate::palette::SELECTION_BG) bar (or `REVERSED` under `NO_COLOR`) still
+/// fills the row, and this bold unions on top — so a
 /// selected group reads both the bar (selected) and the bold (a group), no ambiguity. Cell-scoped
 /// (only the Service cell) so it leaves the group's `Liveness`/`Next` cells on their own
 /// `recede_style` dim path instead of colliding into a bold+dim combo. **Pure** — unit-tested
@@ -2438,21 +2460,21 @@ fn group_name_style() -> Style {
 }
 
 /// The whole-line style for an activity-peek row: the same **recede** the `Liveness`/`Next`
-/// columns use off the bar — [`recede_style`]'s `DIM` + `DarkGray` fg under color, `DIM` alone
-/// under `NO_COLOR` — plus [`Modifier::ITALIC`] when it is the `empty` placeholder. A peek is
+/// columns use off the bar — [`recede_style`]'s `DIM` + [`Hue::Muted`] fg under colour, `DIM`
+/// alone under `NO_COLOR` — plus [`Modifier::ITALIC`] when it is the `empty` placeholder. A peek is
 /// subordinate detail hanging off its service, so it has to recede on *both* rungs of the
 /// grayscale/weight ladder (tui-style.md §5): on a terminal that renders `DIM` weakly (or not at
 /// all) the fg still carries it. The shade is **not** re-literalised here — it comes from
 /// `recede_style`, so there stays exactly one knob for it; `selected` is `false` because a peek
-/// is never selected, and the `true` for `color` asks for that helper's coloured off-bar leg on
-/// the branch where color applies. The hue is strictly additive, so the `NO_COLOR` render is
-/// byte-for-byte today's (as in [`row_line_style`]). The italic is orthogonal to the dim and
-/// survives either leg: it makes an expanded service with no captured activity read as a
-/// deliberate absence rather than a status word (a real activity line stays dim only).
+/// is never selected, and the palette is handed straight through so the branch where colour applies
+/// gets that helper's coloured off-bar leg. The hue is strictly additive, so the `NO_COLOR` render
+/// is byte-for-byte today's (as in [`row_line_style`]). The italic is orthogonal to the dim and
+/// survives either leg: it makes an expanded service with no captured activity read as a deliberate
+/// absence rather than a status word (a real activity line stays dim only).
 /// **Pure** — unit-tested without a terminal.
-fn peek_line_style(empty: bool, color: bool) -> Style {
-    let base = if color {
-        recede_style(true, false, true)
+fn peek_line_style(empty: bool, palette: Palette) -> Style {
+    let base = if palette.on() {
+        recede_style(true, false, palette)
     } else {
         Style::default().add_modifier(Modifier::DIM)
     };
@@ -2483,18 +2505,18 @@ fn peek_line_style(empty: bool, color: bool) -> Style {
 ///
 /// `split_once` takes the **first** `▏ ` — always the gutter's body bar, ahead of any connector
 /// or label — so a label that itself embeds a `▏ ` can't move the seam. **Pure**.
-fn peek_prefix_spans(prefix: &str, empty: bool, color: bool) -> Vec<Span<'static>> {
+fn peek_prefix_spans(prefix: &str, empty: bool, palette: Palette) -> Vec<Span<'static>> {
     match prefix.split_once(TREE_BODY_BAR) {
         Some((guide, body)) if !guide.is_empty() => vec![
-            Span::styled(guide.to_string(), connector_style(color)),
+            Span::styled(guide.to_string(), connector_style(palette)),
             Span::styled(
                 format!("{TREE_BODY_BAR}{body}"),
-                peek_line_style(empty, color),
+                peek_line_style(empty, palette),
             ),
         ],
         _ => vec![Span::styled(
             prefix.to_string(),
-            peek_line_style(empty, color),
+            peek_line_style(empty, palette),
         )],
     }
 }
@@ -2529,7 +2551,7 @@ fn dim_separator_spans(
     cell: &str,
     name: Range<usize>,
     selected: bool,
-    color: bool,
+    palette: Palette,
 ) -> Vec<Span<'static>> {
     let flat = || vec![Span::raw(cell.to_string())];
     // `get` rather than indexing: a stale range degrades to today's flat cell, never a panic.
@@ -2539,7 +2561,7 @@ fn dim_separator_spans(
     if !displayed.contains(SEP) {
         return flat();
     }
-    let sep_style = recede_style(true, selected, color);
+    let sep_style = recede_style(true, selected, palette);
     // Everything outside the name (connector, chevron, icon, marker) stays raw: only the name's
     // own separators are structure this knows about.
     let mut spans = Vec::new();
@@ -2569,7 +2591,7 @@ fn dim_separator_spans(
 /// and the group's guide fades out under a stack of stopped members. Peeling the connector onto
 /// its own span is what makes that possible: a no-fg guide span would pick up the row's tint
 /// through ratatui's line→cell→span cascade, so the column's weight would wobble with each
-/// member's badge, where [`connector_style`]'s explicit [`Color::Reset`] resolves a `Stopped`
+/// member's badge, where [`connector_style`]'s explicit [`Hue::Inherit`] resolves a `Stopped`
 /// member's connector identically to an `Idle` sibling's — constant weight down the group. It
 /// sets no bg and no modifier, so the row's selection bar (and its BOLD) are inherited unchanged
 /// and the connector reads on the bar with the rest of the line. The content span is raw, so it
@@ -2594,9 +2616,9 @@ fn service_prefix_spans(
     service: &str,
     name: Range<usize>,
     selected: bool,
-    color: bool,
+    palette: Palette,
 ) -> Vec<Span<'static>> {
-    let guide_style = connector_style(color);
+    let guide_style = connector_style(palette);
     match service
         .strip_prefix(TREE_CONNECTOR_MID)
         .map(|body| (TREE_CONNECTOR_MID, body))
@@ -2612,11 +2634,11 @@ fn service_prefix_spans(
                 body,
                 name.start.saturating_sub(peeled)..name.end.saturating_sub(peeled),
                 selected,
-                color,
+                palette,
             ));
             spans
         }
-        None => dim_separator_spans(service, name, selected, color),
+        None => dim_separator_spans(service, name, selected, palette),
     }
 }
 
@@ -2632,11 +2654,11 @@ fn service_prefix_spans(
 /// `recovered`/`selected` are `false` — matching `peek_row_line` and the tree's rule (selection
 /// changes weight, never hue). Two spans for a top-level/guideless peek, three for a grouped one
 /// (guide, body, ST). **Pure**.
-fn peek_row_spans(service: &str, status: NodeStatus, color: bool) -> Line<'static> {
+fn peek_row_spans(service: &str, status: NodeStatus, palette: Palette) -> Line<'static> {
     let glyph = status_glyph(status, false);
     let prefix = service.strip_suffix(glyph).unwrap_or(service);
-    let mut spans = peek_prefix_spans(prefix, false, color);
-    spans.push(status_cell(status, false, false, color));
+    let mut spans = peek_prefix_spans(prefix, false, palette);
+    spans.push(status_cell(status, false, false, palette));
     Line::from(spans)
 }
 
@@ -2647,10 +2669,10 @@ fn peek_row_spans(service: &str, status: NodeStatus, color: bool) -> Line<'stati
 ///
 /// A stopped row recedes only while the cursor is elsewhere: the recede is an at-a-glance cue
 /// for the rows the operator is *not* looking at, and the one they are looking at gets
-/// legibility instead (`DarkGray` on the [`SELECTION_BG`] steel-blue, and `DIM` under
-/// `REVERSED`, are the two hardest things on the board to read). Nothing is lost by lifting —
-/// the row still says it is off by *shape*: the `□ Stopped` word in its `State` cell, the ▪️
-/// icon beside its name, and its blank `Next Run`.
+/// legibility instead (the muted fg on the [`SELECTION_BG`](crate::palette::SELECTION_BG)
+/// steel-blue, and `DIM` under `REVERSED`, are the two hardest things on the board to read).
+/// Nothing is lost by lifting — the row still says it is off by *shape*: the `□ Stopped` word in
+/// its `State` cell, the ▪️ icon beside its name, and its blank `Next Run`.
 fn stopped_recede(badge: Badge, selected: bool) -> bool {
     matches!(badge, Badge::Stopped) && !selected
 }
@@ -2662,7 +2684,7 @@ fn stopped_recede(badge: Badge, selected: bool) -> bool {
 /// cadence and the age cell together; the `State` cell patches [`badge_style`] over it and reads
 /// the same [`stopped_recede`] predicate.
 ///
-/// The recede is [`Color::DarkGray`] + [`Modifier::DIM`] (drained/quiet — a de-emphasis, not an
+/// The recede is [`Hue::Muted`] + [`Modifier::DIM`] (drained/quiet — a de-emphasis, not an
 /// alarm), and applies to `stopped` alone: `crashed` is an alarm, so it stays out of the
 /// whole-row fg — the red lives in the `state` cell's `badge_style` (red+bold `✕ Crashed`)
 /// alone, not flooded across the line — and idle plus the live/transitional states stay neutral
@@ -2674,17 +2696,13 @@ fn stopped_recede(badge: Badge, selected: bool) -> bool {
 /// records for its ungated dim). So the `stopped` arm alone is *not* byte-identical to
 /// [`row_style`] under `NO_COLOR`; every other badge still is, and the tree connector escapes
 /// the dim explicitly ([`connector_style`]). **Pure** — unit-tested without a terminal.
-fn row_line_style(badge: Badge, selected: bool, color: bool) -> Style {
-    let base = row_style(selected, color);
+fn row_line_style(badge: Badge, selected: bool, palette: Palette) -> Style {
+    let base = row_style(selected, palette);
     if !stopped_recede(badge, selected) {
         return base;
     }
     let receded = base.add_modifier(Modifier::DIM);
-    if color {
-        receded.fg(Color::DarkGray)
-    } else {
-        receded
-    }
+    palette.hue(Hue::Muted).map_or(receded, |c| receded.fg(c))
 }
 
 /// One cell of a rendered [`Row`], keyed by its [`Column`] — the projection of the column
@@ -2698,7 +2716,7 @@ fn row_line_style(badge: Badge, selected: bool, color: bool) -> Style {
 /// **Every** arm mints its cell through [`aligned_cell`], so which edge a cell flushes to is
 /// the column's own property ([`Column::align`]) and not something an arm decides: a column
 /// that joins the right-flushing set later moves on its own.
-fn row_cell<'a>(row: &'a Row, col: Column, selected: bool, color: bool) -> Cell<'a> {
+fn row_cell<'a>(row: &'a Row, col: Column, selected: bool, palette: Palette) -> Cell<'a> {
     match col {
         // A service row's state cell is its badge glyph + label. A group header surfaces
         // **only** a crash (ADR-0064): the `✕ Crashed` badge when any member is crashed — the
@@ -2706,10 +2724,10 @@ fn row_cell<'a>(row: &'a Row, col: Column, selected: bool, color: bool) -> Cell<
         // (no busy/idle/stopped aggregate).
         Column::State => match &row.kind {
             RowKind::Service { badge, elapsed, .. } => {
-                badge_cell(*badge, elapsed.as_deref(), selected, color)
+                badge_cell(*badge, elapsed.as_deref(), selected, palette)
             }
             RowKind::Group { crashed: true, .. } => {
-                badge_cell(Badge::Crashed, None, selected, color)
+                badge_cell(Badge::Crashed, None, selected, palette)
             }
             // A group with no crash, every peek row, and the whole `Queues` section carry no
             // state badge — a lane's state is its band, which is overpainted past this column.
@@ -2740,7 +2758,7 @@ fn row_cell<'a>(row: &'a Row, col: Column, selected: bool, color: bool) -> Cell<
                     row.service.as_str(),
                     row.name_range.clone(),
                     selected,
-                    color,
+                    palette,
                 )),
                 col,
             ),
@@ -2755,7 +2773,7 @@ fn row_cell<'a>(row: &'a Row, col: Column, selected: bool, color: bool) -> Cell<
                     row.service.as_str(),
                     row.name_range.clone(),
                     selected,
-                    color,
+                    palette,
                 )),
                 col,
             )
@@ -2769,7 +2787,7 @@ fn row_cell<'a>(row: &'a Row, col: Column, selected: bool, color: bool) -> Cell<
             // `Table` cell clips to its column), so `render_peek_rails` overpaints the pre-rendered
             // `service` line into the row's full-content-width rect.
             RowKind::Peek { status: None } => aligned_cell(
-                Line::from(peek_prefix_spans(row.service.as_str(), true, color)),
+                Line::from(peek_prefix_spans(row.service.as_str(), true, palette)),
                 col,
             ),
             // A real peek's Service cell is emptied (overpainted); the section's blank
@@ -2793,7 +2811,7 @@ fn row_cell<'a>(row: &'a Row, col: Column, selected: bool, color: bool) -> Cell<
                     row.service.as_str(),
                     row.name_range.clone(),
                     selected,
-                    color,
+                    palette,
                 )),
                 col,
             ),
@@ -2817,14 +2835,14 @@ fn row_cell<'a>(row: &'a Row, col: Column, selected: bool, color: bool) -> Cell<
         // `badge_style`, so it dims this cell alone — over the plain base as a `DarkGray` mute, on
         // the selection bar as a bar-legible `DIM` — disturbing no other cell and adding no hue.
         Column::Liveness => aligned_cell(Line::from(row.liveness.as_str()), col)
-            .style(recede_style(row.liveness_stale, selected, color)),
+            .style(recede_style(row.liveness_stale, selected, palette)),
         // The `Next` cell dims through the same shared recede style: a far-future countdown
         // (past `NEXT_SOON_WINDOW`) recedes while an imminent one keeps full weight. The per-cell
         // style cascades over the row line/selection bar, dimming this cell alone.
         Column::Next => aligned_cell(Line::from(row.next.as_str()), col).style(recede_style(
             row.next_far,
             selected,
-            color,
+            palette,
         )),
     }
 }
@@ -2839,7 +2857,7 @@ fn row_cell<'a>(row: &'a Row, col: Column, selected: bool, color: bool) -> Cell<
 /// `state` cell (its `badge_style` fg patches over the row tint); every
 /// other cell inherits the row tint. The `Row` stays fully populated at every width: `cols`
 /// alone decides which cells are emitted.
-fn render_row<'a>(row: &'a Row, cols: &[Column], selected: bool, color: bool) -> TableRow<'a> {
+fn render_row<'a>(row: &'a Row, cols: &[Column], selected: bool, palette: Palette) -> TableRow<'a> {
     // A peek row, the section's blank separator and the `Queues` section header are never the
     // cursor's row (the cursor skips all three) — one binding so the line style and the cells
     // cannot disagree about it.
@@ -2851,24 +2869,24 @@ fn render_row<'a>(row: &'a Row, cols: &[Column], selected: bool, color: bool) ->
     // A service row takes its badge-tinted whole-line style; a group header has no badge, so
     // it takes the neutral selection style (no state tint), ADR-0066.
     let line_style = match row.kind {
-        RowKind::Service { badge, .. } => row_line_style(badge, selected, color),
-        RowKind::Group { .. } => row_style(selected, color),
+        RowKind::Service { badge, .. } => row_line_style(badge, selected, palette),
+        RowKind::Group { .. } => row_style(selected, palette),
         // A peek row is never the selected row (`selected` is forced false above), so it takes the
         // neutral unselected base — the dim/italic lives on the peek **body** span
         // ([`peek_prefix_spans`]), not on the whole line, so the leading group guide can read at
         // the connector's own full weight ([`connector_style`]) and never the placeholder's
         // italic. A real peek's cells are overpainted (Service emptied), so this base is invisible for it;
         // the `None` placeholder carries its dim+italic in the Service cell span.
-        RowKind::Peek { .. } => row_style(selected, color),
+        RowKind::Peek { .. } => row_style(selected, palette),
         // A lane row, the section header and its blank separator carry no badge, so like a
         // group header they take the neutral selection style — which is what makes a selected
         // lane row's bar read exactly as a selected service row's, band included
         // ([`render_queue_bands`] paints the same style past the column boundary).
         RowKind::Queue { .. } | RowKind::QueuesHeader | RowKind::Spacer => {
-            row_style(selected, color)
+            row_style(selected, palette)
         }
     };
-    TableRow::new(cols.iter().map(|c| row_cell(row, *c, selected, color))).style(line_style)
+    TableRow::new(cols.iter().map(|c| row_cell(row, *c, selected, palette))).style(line_style)
 }
 
 /// The body-row floor for the pathological narrow-and-short terminal: the wrapped footer
@@ -3015,19 +3033,20 @@ fn tree_content_width(term_w: u16) -> usize {
 /// the fg is dropped (`NO_COLOR`, or the bar) the `DIM` still carries the signal, so the cue
 /// rides the grayscale/weight ladder and survives (tui-style.md §5). **Pure** — unit-tested
 /// without a terminal.
-fn recede_style(recede: bool, selected: bool, color: bool) -> Style {
+fn recede_style(recede: bool, selected: bool, palette: Palette) -> Style {
     if !recede {
         return Style::default();
     }
     let base = Style::default().add_modifier(Modifier::DIM);
-    if selected && color {
+    if selected && palette.on() {
         // On the bar: no fg of our own (inherit the row's, which reads on the blue) and cancel
         // the row's BOLD for this cell alone, so it reads quieter than its full-weight neighbours.
         base.remove_modifier(Modifier::BOLD)
     } else {
-        // `DarkGray` (ANSI bright-black) is the chosen shade; if it ever reads too light, swap in
-        // a custom `Color::Rgb(...)` here — this `fg` is the single knob.
-        base.fg(Color::DarkGray)
+        // The muted role is the chosen shade; `crate::palette`'s `Hue::Muted` entry is the
+        // single knob, for both depths at once. Resolved **ungated** — this is the one fg afkd
+        // paints under `NO_COLOR` too, per the paragraph above.
+        base.fg(palette.always_hue(Hue::Muted))
     }
 }
 
@@ -3036,10 +3055,11 @@ fn recede_style(recede: bool, selected: bool, color: bool) -> Style {
 /// ([`peek_prefix_spans`]). One function, so the two surfaces that draw the same column cannot
 /// drift into two weights.
 ///
-/// The connector draws at **full weight**: [`Color::Reset`] — the terminal-default fg — under
-/// color, plain under `NO_COLOR`, and an explicit removal of [`Modifier::DIM`] on both legs.
-/// `Reset` rather than *no* fg because a bare unstyled span would inherit a `Stopped` row's
-/// whole-line [`row_line_style`] `DarkGray` tint through ratatui's line→cell→span cascade;
+/// The connector draws at **full weight**: [`Hue::Inherit`] — `Color::Reset`, the
+/// terminal-default fg — under colour, plain under `NO_COLOR`, and an explicit removal of
+/// [`Modifier::DIM`] on both legs. `Reset` rather than *no* fg because a bare unstyled span
+/// would inherit a `Stopped` row's whole-line [`row_line_style`] mute through ratatui's
+/// line→cell→span cascade;
 /// naming the default explicitly is what escapes that tint. The `DIM` removal is that same
 /// argument for the attribute half of the recede, which rides both `color` legs:
 /// [`Style::patch`] applies `sub_modifier` before `add_modifier`, so a span-level removal really
@@ -3047,16 +3067,12 @@ fn recede_style(recede: bool, selected: bool, color: bool) -> Style {
 /// [`Badge`]: a `Stopped` member's connector resolves exactly like an `Idle` sibling's and the
 /// column keeps constant weight down the group — the property the connector span was peeled off
 /// for in the first place. It sets no bg and adds no modifier, so a selected row's
-/// [`SELECTION_BG`] bar (and its BOLD) are inherited unchanged and the connector stays legible
-/// on the bar. This `fg` is the single knob for both surfaces. **Pure** — unit-tested without a
-/// terminal.
-fn connector_style(color: bool) -> Style {
+/// [`SELECTION_BG`](crate::palette::SELECTION_BG) bar (and its BOLD) are inherited unchanged and
+/// the connector stays legible on the bar. [`Hue::Inherit`] is the single knob for both
+/// surfaces. **Pure** — unit-tested without a terminal.
+fn connector_style(palette: Palette) -> Style {
     let base = Style::default().remove_modifier(Modifier::DIM);
-    if color {
-        base.fg(Color::Reset)
-    } else {
-        base
-    }
+    palette.hue(Hue::Inherit).map_or(base, |c| base.fg(c))
 }
 
 /// The accent style for a run-tree row's status glyph (ADR-0068), beside [`badge_style`].
@@ -3064,10 +3080,10 @@ fn connector_style(color: bool) -> Style {
 /// failure (`✗`) or a recovered marker (`↻`) **bolds**, every quieter status **dims** — so
 /// the `NO_COLOR` render still reads. When `color`, the hue layers on additively: `Ok`
 /// green, `Failed`/`Killed` red, recovered yellow, and `Skipped`/`Running`/`Unknown` a
-/// dim gray. All `Color` decisions live here, never on the neutral [`TreeRow`]. A `selected`
+/// dim gray. All hue decisions live here, never on the neutral [`TreeRow`]. A `selected`
 /// row also bolds (so the highlighted band moves as one), but keeps its hue. **Pure** —
 /// unit-tested without a terminal.
-fn status_style(status: NodeStatus, recovered: bool, selected: bool, color: bool) -> Style {
+fn status_style(status: NodeStatus, recovered: bool, selected: bool, palette: Palette) -> Style {
     let loud = recovered || matches!(status, NodeStatus::Failed | NodeStatus::Killed);
     // A selected row bolds `ST` too — so the highlighted band moves as one — but keeps its
     // hue: selection changes weight, never the row's green/red/yellow signal.
@@ -3076,17 +3092,19 @@ fn status_style(status: NodeStatus, recovered: bool, selected: bool, color: bool
     } else {
         Style::default().add_modifier(Modifier::DIM)
     };
-    if !color {
+    if !palette.on() {
         return base;
     }
-    if recovered {
-        return base.fg(Color::Yellow);
-    }
-    match status {
-        NodeStatus::Ok => base.fg(Color::Green),
-        NodeStatus::Failed | NodeStatus::Killed => base.fg(Color::Red),
-        NodeStatus::Skipped | NodeStatus::Running | NodeStatus::Unknown => base.fg(Color::DarkGray),
-    }
+    let role = if recovered {
+        Hue::Caution
+    } else {
+        match status {
+            NodeStatus::Ok => Hue::Ok,
+            NodeStatus::Failed | NodeStatus::Killed => Hue::Alarm,
+            NodeStatus::Skipped | NodeStatus::Running | NodeStatus::Unknown => Hue::Muted,
+        }
+    };
+    palette.hue(role).map_or(base, |c| base.fg(c))
 }
 
 /// The style for a run-tree row's `OUT`/`TOOK` rail cells (ADR-0068). Unselected: **dim**,
@@ -3095,9 +3113,9 @@ fn status_style(status: NodeStatus, recovered: bool, selected: bool, color: bool
 /// brightness moves together and there is no dim gutter through the highlighted band. The
 /// `White` is a *selection* brightness (shared with the label), not a status hue: `ST`
 /// remains the only cell carrying green/red/yellow (§4).
-fn rail_cell_style(selected: bool, color: bool) -> Style {
+fn rail_cell_style(selected: bool, palette: Palette) -> Style {
     if selected {
-        tree_label_style(true, color)
+        tree_label_style(true, palette)
     } else {
         Style::default().add_modifier(Modifier::DIM)
     }
@@ -3105,7 +3123,7 @@ fn rail_cell_style(selected: bool, color: bool) -> Style {
 
 /// The style for a run-tree row's **gutter** (guides/connector/chevron/icon, ADR-0068):
 /// **dim**, no hue — the connectors are structural scaffolding, quieter than the label.
-fn gutter_style(_color: bool) -> Style {
+fn gutter_style(_palette: Palette) -> Style {
     Style::default().add_modifier(Modifier::DIM)
 }
 
@@ -3113,16 +3131,12 @@ fn gutter_style(_color: bool) -> Style {
 /// reads at full weight against the dim gutter/rail), and **bold** — plus `White` when
 /// `color` — under the cursor, so the selection stays visible without the whole-row DIM the
 /// list uses. Distinct from [`row_style`], which dims *un*selected rows.
-fn tree_label_style(selected: bool, color: bool) -> Style {
+fn tree_label_style(selected: bool, palette: Palette) -> Style {
     if !selected {
         return Style::default();
     }
     let base = Style::default().add_modifier(Modifier::BOLD);
-    if color {
-        base.fg(Color::White)
-    } else {
-        base
-    }
+    palette.hue(Hue::Bright).map_or(base, |c| base.fg(c))
 }
 
 /// The floored-second bucket `now` falls in, measured from the session `anchor`: how
@@ -3548,8 +3562,11 @@ fn translate_filter_key(key: KeyEvent) -> Control {
 
 #[cfg(test)]
 mod tests {
+    use ratatui::style::Color;
+
     use super::*;
     use crate::keys::testkit::{assert_no_literal_key_survives, keymap_of, stock, total_rebind};
+    use crate::palette::SELECTION_BG;
 
     fn key(c: char) -> KeyEvent {
         KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)
@@ -4548,24 +4565,27 @@ mod tests {
         // stopped dims, idle plain. The two resting states can't show two dim shades
         // without color, so the NO_COLOR contract is: idle = normal, stopped = DIM.
         // Unselected throughout — the selected leg is the sweep in the sibling test.
-        assert!(badge_style(Badge::Crashed, false, false)
+        assert!(badge_style(Badge::Crashed, false, Palette::Plain)
             .add_modifier
             .contains(Modifier::BOLD));
-        assert!(badge_style(Badge::Busy, false, false)
+        assert!(badge_style(Badge::Busy, false, Palette::Plain)
             .add_modifier
             .contains(Modifier::BOLD));
-        assert!(badge_style(Badge::Stopped, false, false)
+        assert!(badge_style(Badge::Stopped, false, Palette::Plain)
             .add_modifier
             .contains(Modifier::DIM));
-        assert_eq!(badge_style(Badge::Idle, false, false), Style::default());
+        assert_eq!(
+            badge_style(Badge::Idle, false, Palette::Plain),
+            Style::default()
+        );
         // No color is layered when off.
-        assert_eq!(badge_style(Badge::Busy, false, false).fg, None);
-        assert_eq!(badge_style(Badge::Crashed, false, false).fg, None);
+        assert_eq!(badge_style(Badge::Busy, false, Palette::Plain).fg, None);
+        assert_eq!(badge_style(Badge::Crashed, false, Palette::Plain).fg, None);
         // The transitional states carry their signal in the label word + elapsed, not a
         // modifier — so with color off they are the bare default: no fg, no added modifier.
         for badge in [Badge::Starting, Badge::Stopping] {
-            let style = badge_style(badge, false, false);
-            assert_eq!(style.fg, None, "{badge:?} adds no color when off");
+            let style = badge_style(badge, false, Palette::Plain);
+            assert_eq!(style.fg, None, "{badge:?} adds no palette when off");
             assert_eq!(
                 style,
                 Style::default(),
@@ -4577,36 +4597,36 @@ mod tests {
     #[test]
     fn badge_styling_layers_color_additively_when_on() {
         // With color ON the fg is added but the modifier baseline is RETAINED.
-        let crashed = badge_style(Badge::Crashed, false, true);
+        let crashed = badge_style(Badge::Crashed, false, Palette::Ansi);
         assert_eq!(crashed.fg, Some(Color::Red));
         assert!(
             crashed.add_modifier.contains(Modifier::BOLD),
-            "crashed keeps bold under color"
+            "crashed keeps bold under palette"
         );
-        let stopped = badge_style(Badge::Stopped, false, true);
+        let stopped = badge_style(Badge::Stopped, false, Palette::Ansi);
         assert_eq!(stopped.fg, Some(Color::DarkGray));
         assert!(
             stopped.add_modifier.contains(Modifier::DIM),
-            "stopped keeps dim under color"
+            "stopped keeps dim under palette"
         );
         // The arming/draining states pop yellow (transitional/caution); busy is the lone cyan
         // accent (keeping its bold); the two resting states recede in two shades — idle light
         // gray, stopped dark gray — visibly distinct side by side.
         assert_eq!(
-            badge_style(Badge::Starting, false, true).fg,
+            badge_style(Badge::Starting, false, Palette::Ansi).fg,
             Some(Color::Yellow)
         );
         assert_eq!(
-            badge_style(Badge::Stopping, false, true).fg,
+            badge_style(Badge::Stopping, false, Palette::Ansi).fg,
             Some(Color::Yellow)
         );
-        let busy = badge_style(Badge::Busy, false, true);
+        let busy = badge_style(Badge::Busy, false, Palette::Ansi);
         assert_eq!(busy.fg, Some(Color::Cyan));
         assert!(
             busy.add_modifier.contains(Modifier::BOLD),
-            "busy keeps bold under color"
+            "busy keeps bold under palette"
         );
-        let idle = badge_style(Badge::Idle, false, true);
+        let idle = badge_style(Badge::Idle, false, Palette::Ansi);
         assert_eq!(idle.fg, Some(Color::Gray));
         assert_ne!(
             idle.fg, stopped.fg,
@@ -4626,19 +4646,19 @@ mod tests {
             Badge::Stopping,
             Badge::Crashed,
         ] {
-            for color in [true, false] {
+            for palette in [Palette::Ansi, Palette::Plain] {
                 assert_eq!(
-                    badge_style(badge, true, color),
-                    badge_style(badge, false, color),
-                    "{badge:?} ignores selection (color = {color})"
+                    badge_style(badge, true, palette),
+                    badge_style(badge, false, palette),
+                    "{badge:?} ignores selection (palette = {palette:?})"
                 );
             }
         }
-        for color in [true, false] {
+        for palette in [Palette::Ansi, Palette::Plain] {
             assert_eq!(
-                badge_style(Badge::Stopped, true, color),
+                badge_style(Badge::Stopped, true, palette),
                 Style::default(),
-                "a selected stopped badge adds nothing to its row (color = {color})"
+                "a selected stopped badge adds nothing to its row (palette = {palette:?})"
             );
         }
     }
@@ -4670,18 +4690,18 @@ mod tests {
             };
 
         // Under color the two resting states recede in two distinct named shades.
-        let on = render_list_buf(&m, w, h, true);
+        let on = render_list_buf(&m, w, h, Palette::Ansi);
         let (ix, iy) = badge_at(&on, "alpha-idle", "●");
         let (sx, sy) = badge_at(&on, "bravo-stopped", "□");
         assert_eq!(
             cell_fg(on.backend().buffer(), ix, iy),
             Some(Color::Gray),
-            "idle badge renders light gray under color"
+            "idle badge renders light gray under palette"
         );
         assert_eq!(
             cell_fg(on.backend().buffer(), sx, sy),
             Some(Color::DarkGray),
-            "stopped badge renders dark gray under color"
+            "stopped badge renders dark gray under palette"
         );
         assert_ne!(
             cell_fg(on.backend().buffer(), ix, iy),
@@ -4690,7 +4710,7 @@ mod tests {
         );
 
         // Under NO_COLOR the fg drops and the split is normal (idle) vs DIM (stopped).
-        let off = render_list_buf(&m, w, h, false);
+        let off = render_list_buf(&m, w, h, Palette::Plain);
         let (ix, iy) = badge_at(&off, "alpha-idle", "●");
         let (sx, sy) = badge_at(&off, "bravo-stopped", "□");
         let cell_modifier = |t: &Terminal<ratatui::backend::TestBackend>, x, y| -> Modifier {
@@ -4709,11 +4729,11 @@ mod tests {
     #[test]
     fn header_accent_is_plain_off_and_run_state_colored_on() {
         assert_eq!(
-            header_accent_style(RunState::Running, false),
+            header_accent_style(RunState::Running, Palette::Plain),
             Style::default()
         );
         assert_eq!(
-            header_accent_style(RunState::Running, true).fg,
+            header_accent_style(RunState::Running, Palette::Ansi).fg,
             Some(Color::Green)
         );
         // The drain accent is DERIVED from the `Stopping` badge on both the colour and the
@@ -4722,27 +4742,30 @@ mod tests {
         let draining = RunState::Quitting {
             since: Instant::now(),
         };
-        for color in [true, false] {
+        for palette in [Palette::Ansi, Palette::Plain] {
             assert_eq!(
-                header_accent_style(draining, color),
-                badge_style(Badge::Stopping, false, color),
-                "the quitting accent is the Stopping badge's style (color = {color})"
+                header_accent_style(draining, palette),
+                badge_style(Badge::Stopping, false, palette),
+                "the quitting accent is the Stopping badge's style (palette = {palette:?})"
             );
         }
         assert_eq!(
-            header_accent_style(draining, false),
+            header_accent_style(draining, Palette::Plain),
             Style::default(),
             "…which is plain under NO_COLOR, like the running arm"
         );
         // The rest span is where the extent decision lives: quitting paints the whole
         // segment, running deliberately stops at the dot.
         assert_eq!(
-            header_rest_style(draining, true),
-            header_accent_style(draining, true)
+            header_rest_style(draining, Palette::Ansi),
+            header_accent_style(draining, Palette::Ansi)
         );
-        assert_eq!(header_rest_style(RunState::Running, true), Style::default());
         assert_eq!(
-            header_rest_style(RunState::Running, false),
+            header_rest_style(RunState::Running, Palette::Ansi),
+            Style::default()
+        );
+        assert_eq!(
+            header_rest_style(RunState::Running, Palette::Plain),
             Style::default()
         );
     }
@@ -4816,7 +4839,7 @@ mod tests {
         let (w, h) = (120u16, 12u16);
         let (m, now) = quitting_board();
         let view = crate::layout::list_view(&m, now, stock());
-        let list = render_list_buf_at(&m, now, w, h, true);
+        let list = render_list_buf_at(&m, now, w, h, Palette::Ansi);
         let buf = list.backend().buffer();
 
         let row0 = row_text(buf, 0, w);
@@ -4826,7 +4849,7 @@ mod tests {
         );
         // The hue is the badge's, read off `badge_style` (with a pin on what that resolves
         // to today) — no second literal to drift.
-        let hue = badge_style(Badge::Stopping, false, true).fg;
+        let hue = badge_style(Badge::Stopping, false, Palette::Ansi).fg;
         assert_eq!(hue, Some(Color::Yellow), "the drain hue today");
 
         let (start, end) = drain_segment_cols(&view, w);
@@ -4865,7 +4888,7 @@ mod tests {
         let (w, h) = (120u16, 12u16);
         let (m, now) = quitting_board();
         let view = crate::layout::list_view(&m, now, stock());
-        let list = render_list_buf_at(&m, now, w, h, true);
+        let list = render_list_buf_at(&m, now, w, h, Palette::Ansi);
         let buf = list.backend().buffer();
 
         let (dot_col, _) = drain_segment_cols(&view, w);
@@ -4896,7 +4919,7 @@ mod tests {
         let (mut m, now) = quitting_board();
         m.run_state = RunState::Running; // the same rich board, before `q`
         let view = crate::layout::list_view(&m, now, stock());
-        let list = render_list_buf_at(&m, now, w, h, true);
+        let list = render_list_buf_at(&m, now, w, h, Palette::Ansi);
         let buf = list.backend().buffer();
 
         let (start, end) = drain_segment_cols(&view, w);
@@ -4925,7 +4948,7 @@ mod tests {
         let (w, h) = (120u16, 12u16);
         let (m, now) = quitting_board();
         let view = crate::layout::list_view(&m, now, stock());
-        let list = render_list_buf_at(&m, now, w, h, false);
+        let list = render_list_buf_at(&m, now, w, h, Palette::Plain);
         let buf = list.backend().buffer();
 
         let row0 = row_text(buf, 0, w);
@@ -4978,7 +5001,7 @@ mod tests {
         let (m, _wedged) = quitting_board();
         let now = m.started; // the drain's own stamp: age zero
         let view = crate::layout::list_view(&m, now, stock());
-        let list = render_list_buf_at(&m, now, w, h, false);
+        let list = render_list_buf_at(&m, now, w, h, Palette::Plain);
         let row0 = row_text(list.backend().buffer(), 0, w);
         assert!(
             row0.contains("■ Quitting 0s (1 busy)"),
@@ -5025,7 +5048,7 @@ mod tests {
             },
         ] {
             let hints = help_lines(&view, false, stock());
-            let lines = help_overlay_lines(&hints, true);
+            let lines = help_overlay_lines(&hints, Palette::Ansi);
             for (h, line) in hints.iter().zip(&lines) {
                 // No bracket glyph renders in any cell.
                 for span in &line.spans {
@@ -5088,7 +5111,7 @@ mod tests {
         // seams, so read the flat row the shell would hand it at a fitting width.
         let row = legend::wrap_hints(&v.footer, 200).remove(0);
         let dim = Style::default().add_modifier(Modifier::DIM);
-        let line = hint_line(&row, dim, true);
+        let line = hint_line(&row, dim, Palette::Ansi);
         let white: Vec<String> = line
             .spans
             .iter()
@@ -5190,7 +5213,7 @@ mod tests {
         // nothing else asks for a colour on either path. This leg is unchanged by the third
         // weight, which is the point: the recede degrades to "the key is not bold" rather
         // than leaking `DarkGray` onto the unhued path.
-        let plain = hint_line(&row, dim, false);
+        let plain = hint_line(&row, dim, Palette::Plain);
         for span in &plain.spans {
             assert_eq!(
                 span.style.fg, None,
@@ -5215,7 +5238,7 @@ mod tests {
         // base span, no white, and a literal `[x]` in the dynamic text is left verbatim (a
         // `Bare` is never scanned for keys).
         let dim = Style::default().add_modifier(Modifier::DIM);
-        let line = hint_line(&[Hint::bare("reloaded [x] configs")], dim, true);
+        let line = hint_line(&[Hint::bare("reloaded [x] configs")], dim, Palette::Ansi);
         assert_eq!(line.spans.len(), 1, "a message is one span, unscanned");
         assert_eq!(line.spans[0].style.fg, None, "no white in a message footer");
         assert_eq!(line.spans[0].content.as_ref(), "reloaded [x] configs");
@@ -5229,7 +5252,7 @@ mod tests {
         let hints = vec![Hint::key("q", "quit")];
 
         // Color on: the `q` span is bright White (DIM dropped); the ` quit` label is base.
-        let line = hint_line(&hints, dim, true);
+        let line = hint_line(&hints, dim, Palette::Ansi);
         let joined: String = line.spans.iter().map(|s| s.content.to_string()).collect();
         assert_eq!(joined, "q quit", "no bracket is emitted");
         let key = &line.spans[0];
@@ -5237,7 +5260,7 @@ mod tests {
         assert_eq!(
             key.style.fg,
             Some(Color::White),
-            "the key whitens under color"
+            "the key whitens under palette"
         );
         let label = &line.spans[1];
         assert_eq!(label.content.as_ref(), " quit");
@@ -5248,7 +5271,7 @@ mod tests {
 
         // Color off: the key degrades to BOLD (the sole distinction now the brackets are
         // gone), the label stays base (no BOLD), and still no bracket renders.
-        let mono = hint_line(&hints, dim, false);
+        let mono = hint_line(&hints, dim, Palette::Plain);
         let joined: String = mono.spans.iter().map(|s| s.content.to_string()).collect();
         assert_eq!(joined, "q quit", "no bracket under NO_COLOR either");
         assert!(
@@ -5270,7 +5293,7 @@ mod tests {
         // while the live cell keeps `White` over an unhued label.
         let dim = Style::default().add_modifier(Modifier::DIM);
         let row = vec![Hint::key("s", "start"), Hint::dim_key("x", "stop")];
-        let line = hint_line(&row, dim, true);
+        let line = hint_line(&row, dim, Palette::Ansi);
         let styled: Vec<(String, Option<Color>, bool)> = line
             .spans
             .iter()
@@ -5295,7 +5318,7 @@ mod tests {
         // Under `NO_COLOR` the distinction degrades to "the key is not bold": the live key
         // bolds, the dim one does not, and **no** span carries `DarkGray` — the recede rides
         // the grayscale/weight ladder, so it never invents a hue on the unhued path.
-        let mono = hint_line(&row, dim, false);
+        let mono = hint_line(&row, dim, Palette::Plain);
         let bolded: Vec<(String, bool)> = mono
             .spans
             .iter()
@@ -5499,7 +5522,7 @@ mod tests {
             4,
             "the body gains the four rows the flat wrap used to take",
         );
-        let terminal = render_list_buf(&idle_service_model(), w, h, false);
+        let terminal = render_list_buf(&idle_service_model(), w, h, Palette::Plain);
         let whole = whole_buf(terminal.backend().buffer(), w, h);
         for gone in ["trigger", "quit", "reload"] {
             assert!(
@@ -5631,7 +5654,7 @@ mod tests {
         let mut frames: Vec<(Badge, Vec<String>, Vec<Option<Color>>)> = Vec::new();
         for badge in [Badge::Stopped, Badge::Starting, Badge::Idle, Badge::Busy] {
             m.cards[0].badge = badge;
-            let terminal = render_list_buf(&m, w, h, true);
+            let terminal = render_list_buf(&m, w, h, Palette::Ansi);
             let buf = terminal.backend().buffer();
             let text: Vec<String> = (h - 3..h).map(|y| row_text(buf, y, w)).collect();
             // The `s start` cell's seven painted columns — the axis that *should* move.
@@ -5860,7 +5883,7 @@ mod tests {
         // spilled one.
         let (w, h) = (80u16, 24u16);
         let m = idle_unicode_model();
-        let terminal = render_list_buf(&m, w, h, false);
+        let terminal = render_list_buf(&m, w, h, Palette::Plain);
         let buf = terminal.backend().buffer();
         let painted: Vec<String> = (h - 3..h).map(|y| row_text(buf, y, w)).collect();
         assert_eq!(
@@ -5980,7 +6003,7 @@ mod tests {
         let mut seen: Vec<(usize, usize)> = Vec::new();
         for w in [80u16, 105, 168] {
             let footer = crate::layout::list_view(&m, m.started, stock()).footer;
-            let terminal = render_list_buf(&m, w, h, false);
+            let terminal = render_list_buf(&m, w, h, Palette::Plain);
             let whole = whole_buf(terminal.backend().buffer(), w, h);
             let painted = (0..17)
                 .filter(|i| whole.contains(&format!("svc{i:02}")))
@@ -6089,7 +6112,7 @@ mod tests {
         m.select_initial(); // row 0 — the web.conf header
         m.apply_intent(crate::model::UiIntent::ToggleCollapse); // expand it
         let (w, h) = (120u16, 12u16);
-        let terminal = render_list_buf(&m, w, h, false);
+        let terminal = render_list_buf(&m, w, h, Palette::Plain);
         let whole = whole_buf(terminal.backend().buffer(), w, h);
         // The `📜` occupies two cells; `TestBackend` paints its continuation cell as a space,
         // so scan the icon and name separately rather than pinning the exact gap.
@@ -6146,18 +6169,18 @@ mod tests {
             // The layout's `name_range`: the composed prefix's length, so the name region is
             // exactly the trailing name. It holds no `::`, so the body stays one span.
             let name = service.len() - "harbour_grooming".len()..service.len();
-            for color in [false, true] {
-                let spans = service_prefix_spans(&service, name.clone(), false, color);
+            for palette in [Palette::Plain, Palette::Ansi] {
+                let spans = service_prefix_spans(&service, name.clone(), false, palette);
                 assert_eq!(spans.len(), 2, "connector row splits into guide + content");
                 assert_eq!(spans[0].content, connector, "guide span is the connector");
                 assert_eq!(
                     spans[0].style,
-                    connector_style(color),
-                    "the guide rides the shared connector style (color={color})"
+                    connector_style(palette),
+                    "the guide rides the shared connector style (palette={palette:?})"
                 );
                 assert!(
                     !spans[0].style.add_modifier.contains(Modifier::DIM),
-                    "the guide is full weight, never dimmed (color={color})"
+                    "the guide is full weight, never dimmed (palette={palette:?})"
                 );
                 assert!(
                     spans[1].content.ends_with("harbour_grooming"),
@@ -6174,24 +6197,29 @@ mod tests {
             // escape a `Stopped` row's whole-line tint; under `!color` it is plain (no fg), so
             // the two spans re-join to a flat cell byte-for-byte.
             assert_eq!(
-                service_prefix_spans(&service, name.clone(), false, true)[0]
+                service_prefix_spans(&service, name.clone(), false, Palette::Ansi)[0]
                     .style
                     .fg,
                 Some(Color::Reset),
                 "the guide reads terminal-default fg, not the badge tint"
             );
             assert_eq!(
-                service_prefix_spans(&service, name.clone(), false, false)[0]
+                service_prefix_spans(&service, name.clone(), false, Palette::Plain)[0]
                     .style
                     .fg,
                 None,
-                "the guide carries no fg under !color"
+                "the guide carries no fg under !palette"
             );
         }
 
         // A top-level (bare, un-namespaced) row has no connector — one raw span, byte-identical to
         // today's single-string cell; an emoji icon never opens a false split.
-        let flat = service_prefix_spans("🔹 harbour_dev", 3.."🔹 harbour_dev".len(), false, true);
+        let flat = service_prefix_spans(
+            "🔹 harbour_dev",
+            3.."🔹 harbour_dev".len(),
+            false,
+            Palette::Ansi,
+        );
         assert_eq!(flat.len(), 1, "a connector-less row stays one span");
         assert_eq!(flat[0].content, "🔹 harbour_dev");
         assert_eq!(
@@ -6237,14 +6265,14 @@ mod tests {
         m: &crate::model::DashboardModel,
         name: &str,
         selected: bool,
-        color: bool,
+        palette: Palette,
     ) -> Vec<Span<'static>> {
         let row = crate::layout::list_view(m, m.started, stock())
             .rows
             .into_iter()
             .find(|r| r.name == name)
             .unwrap_or_else(|| panic!("a row for {name}"));
-        service_prefix_spans(&row.service, row.name_range.clone(), selected, color)
+        service_prefix_spans(&row.service, row.name_range.clone(), selected, palette)
     }
 
     #[test]
@@ -6262,19 +6290,19 @@ mod tests {
             ("lunchbox::promo::develop", 2),
             ("harbour::夜間_backup", 1),
         ] {
-            for color in [false, true] {
-                let spans = service_spans(&flat, name, false, color);
+            for palette in [Palette::Plain, Palette::Ansi] {
+                let spans = service_spans(&flat, name, false, palette);
                 let seps: Vec<_> = spans.iter().filter(|s| s.content == SEP).collect();
                 assert_eq!(
                     seps.len(),
                     want_seps,
-                    "{name}: every separator gets its own span (color={color}): {spans:?}"
+                    "{name}: every separator gets its own span (palette={palette:?}): {spans:?}"
                 );
                 for sep in &seps {
                     assert_eq!(
                         sep.style,
-                        recede_style(true, false, color),
-                        "{name}: the separator rides the shared recede (color={color})"
+                        recede_style(true, false, palette),
+                        "{name}: the separator rides the shared recede (palette={palette:?})"
                     );
                 }
                 // The name's own segments — and the connector-less prefix around them — keep
@@ -6282,12 +6310,12 @@ mod tests {
                 for span in spans.iter().filter(|s| s.content != SEP) {
                     assert_eq!(
                         span.style.fg, None,
-                        "{name}: {:?} keeps the line's own fg (color={color})",
+                        "{name}: {:?} keeps the line's own fg (palette={palette:?})",
                         span.content
                     );
                     assert!(
                         !span.style.add_modifier.contains(Modifier::DIM),
-                        "{name}: {:?} is not dimmed (color={color})",
+                        "{name}: {:?} is not dimmed (palette={palette:?})",
                         span.content
                     );
                 }
@@ -6323,7 +6351,7 @@ mod tests {
         let mut m = namespaced_fixture();
         m.apply_intent(crate::model::UiIntent::ViewToggle);
         for name in ["lunchbox::digest", "lunchbox::promo::develop"] {
-            for color in [false, true] {
+            for palette in [Palette::Plain, Palette::Ansi] {
                 let row = crate::layout::list_view(&m, m.started, stock())
                     .rows
                     .into_iter()
@@ -6335,11 +6363,11 @@ mod tests {
                     row.service
                 );
                 let spans =
-                    service_prefix_spans(&row.service, row.name_range.clone(), false, color);
+                    service_prefix_spans(&row.service, row.name_range.clone(), false, palette);
                 assert_eq!(
                     spans,
-                    service_prefix_spans(&row.service, 0..0, false, color),
-                    "{name}: a separator-less name renders exactly today's spans (color={color})"
+                    service_prefix_spans(&row.service, 0..0, false, palette),
+                    "{name}: a separator-less name renders exactly today's spans (palette={palette:?})"
                 );
                 assert!(
                     spans.iter().all(|s| s.content != SEP),
@@ -6357,13 +6385,13 @@ mod tests {
         // The board boots flat (ADR-0066 amendment), so every row already spells its qualified
         // name — no toggle needed.
         let flat = namespaced_fixture();
-        let spans = service_spans(&flat, "lunchbox::promo::develop", false, false);
+        let spans = service_spans(&flat, "lunchbox::promo::develop", false, Palette::Plain);
         let seps: Vec<_> = spans.iter().filter(|s| s.content == SEP).collect();
         assert_eq!(seps.len(), 2, "both separators still get their own span");
         for sep in seps {
             assert_eq!(
                 sep.style,
-                recede_style(true, false, false),
+                recede_style(true, false, Palette::Plain),
                 "the separator rides the shared recede's NO_COLOR leg: {sep:?}"
             );
             assert!(
@@ -6387,11 +6415,11 @@ mod tests {
         // The board boots flat (ADR-0066 amendment), so every row already spells its qualified
         // name — no toggle needed.
         let flat = namespaced_fixture();
-        let spans = service_spans(&flat, "lunchbox::promo::develop", true, true);
+        let spans = service_spans(&flat, "lunchbox::promo::develop", true, Palette::Ansi);
         let seps: Vec<_> = spans.iter().filter(|s| s.content == SEP).collect();
         assert_eq!(seps.len(), 2, "both separators are their own span");
         for sep in seps {
-            assert_eq!(sep.style, recede_style(true, true, true));
+            assert_eq!(sep.style, recede_style(true, true, Palette::Ansi));
             assert_eq!(sep.style.fg, None, "no fg of its own on the bar");
             assert!(
                 sep.style.sub_modifier.contains(Modifier::BOLD),
@@ -6417,12 +6445,12 @@ mod tests {
         let path = "lunchbox::promo";
         let cell = format!("⊟ 📦 {path}");
         let range = "⊟ 📦 ".len()..cell.len();
-        let spans = dim_separator_spans(&cell, range, false, true);
+        let spans = dim_separator_spans(&cell, range, false, Palette::Ansi);
         let joined: String = spans.iter().map(|s| s.content.as_ref()).collect();
         assert_eq!(joined, cell, "the spans partition the label");
         let seps: Vec<_> = spans.iter().filter(|s| s.content == SEP).collect();
         assert_eq!(seps.len(), 1, "the path's separator is dimmed: {spans:?}");
-        assert_eq!(seps[0].style, recede_style(true, false, true));
+        assert_eq!(seps[0].style, recede_style(true, false, Palette::Ansi));
         assert!(
             spans.last().is_some_and(|s| s.content.as_ref() == "promo"),
             "the name's last segment ends the cell — nothing trails it: {spans:?}"
@@ -6440,13 +6468,13 @@ mod tests {
     fn render_header_buf(
         row: &Row,
         w: u16,
-        color: bool,
+        palette: Palette,
     ) -> Terminal<ratatui::backend::TestBackend> {
         use ratatui::backend::TestBackend;
         let cols: Vec<Column> = visible_columns(w).collect();
         let mut terminal = Terminal::new(TestBackend::new(w, 1)).unwrap();
         terminal
-            .draw(|frame| render_split_header(frame, row, &cols, Rect::new(0, 0, w, 1), color))
+            .draw(|frame| render_split_header(frame, row, &cols, Rect::new(0, 0, w, 1), palette))
             .unwrap();
         terminal
     }
@@ -6474,8 +6502,8 @@ mod tests {
         let (w, h) = (120u16, 12u16);
 
         // Each surface as (what it is, its buffer, the row carrying the qualified name).
-        let grouped_term = render_list_buf(&m, w, h, true);
-        let flat_term = render_list_buf(&flat, w, h, true);
+        let grouped_term = render_list_buf(&m, w, h, Palette::Ansi);
+        let flat_term = render_list_buf(&flat, w, h, Palette::Ansi);
         let header_row = crate::layout::service_row(
             &m,
             m.cards
@@ -6486,7 +6514,7 @@ mod tests {
             crate::layout::NameStyle::Qualified,
             m.started,
         );
-        let header_term = render_header_buf(&header_row, w, true);
+        let header_term = render_header_buf(&header_row, w, Palette::Ansi);
         let surfaces: [(&str, &ratatui::buffer::Buffer, &str); 3] = [
             // The grouped list: the orphan's group is gone, so it renders top-level and
             // qualified — with its 🪦 marker ahead of the name.
@@ -6545,7 +6573,7 @@ mod tests {
         // name — no toggle needed.
         let flat = namespaced_fixture();
         let (w, h) = (120u16, 12u16);
-        let term = render_list_buf(&flat, w, h, false);
+        let term = render_list_buf(&flat, w, h, Palette::Plain);
         let buf = term.backend().buffer();
         let y = (0..h)
             .find(|&y| row_text(buf, y, w).contains("lunchbox::promo::develop"))
@@ -6578,7 +6606,7 @@ mod tests {
         // the selection is where this test wants it, with no key pressed.
         let flat = namespaced_fixture();
         let (w, h) = (120u16, 12u16);
-        let term = render_list_buf(&flat, w, h, true);
+        let term = render_list_buf(&flat, w, h, Palette::Ansi);
         let buf = term.backend().buffer();
         let y = (0..h)
             .find(|&y| row_text(buf, y, w).contains("lunchbox::digest"))
@@ -6637,7 +6665,7 @@ mod tests {
         m.select_initial(); // row 0 — the harbour.conf header
         m.apply_intent(crate::model::UiIntent::ToggleCollapse); // expand it
         let (w, h) = (120u16, 12u16);
-        let terminal = render_list_buf(&m, w, h, true);
+        let terminal = render_list_buf(&m, w, h, Palette::Ansi);
         let buf = terminal.backend().buffer();
 
         // The `(x, y)` of the first cell holding `g` on the row carrying `name`.
@@ -6689,12 +6717,14 @@ mod tests {
         // explicit `Reset` is a real fact, and the buffer level, where only what survives the
         // line→cell→span cascade can be seen.
         assert_eq!(
-            connector_style(true).fg,
+            connector_style(Palette::Ansi).fg,
             Some(Color::Reset),
             "on the bar the connector keeps the terminal default, which reads on the blue"
         );
         assert!(
-            !connector_style(true).add_modifier.contains(Modifier::DIM),
+            !connector_style(Palette::Ansi)
+                .add_modifier
+                .contains(Modifier::DIM),
             "the connector carries no dim on the bar either"
         );
 
@@ -6723,7 +6753,7 @@ mod tests {
             while m.selected_card().map(|c| c.name.as_str()) != Some(name) {
                 m.apply_intent(crate::model::UiIntent::SelectDown);
             }
-            let terminal = render_list_buf(&m, w, h, true);
+            let terminal = render_list_buf(&m, w, h, Palette::Ansi);
             let buf = terminal.backend().buffer();
             let y = (0..h - 1)
                 .find(|&y| row_text(buf, y, w).contains(name))
@@ -6860,8 +6890,8 @@ mod tests {
         // 27 s after the stamped activity: the age cell holds a real, *fresh* `27s` (no
         // `recede_style` dim of its own to confuse the equality).
         let now = m.started + Duration::from_secs(27);
-        for color in [true, false] {
-            let terminal = render_list_buf_at(&m, now, w, h, color);
+        for palette in [Palette::Ansi, Palette::Plain] {
+            let terminal = render_list_buf_at(&m, now, w, h, palette);
             let buf = terminal.backend().buffer();
             let stopped = STOPPED_MEMBER_HEAD;
             let badge = look_on_row(buf, w, h, stopped, "□");
@@ -6875,7 +6905,7 @@ mod tests {
                 assert_eq!(
                     look_on_row(buf, w, h, stopped, needle),
                     badge,
-                    "color = {color}: {cell} reads at the badge's weight"
+                    "palette = {palette:?}: {cell} reads at the badge's weight"
                 );
             }
 
@@ -6884,29 +6914,29 @@ mod tests {
             let (fg, modifier) = badge;
             assert!(
                 modifier.contains(Modifier::DIM),
-                "color = {color}: the shared look is the recede's dim"
+                "palette = {palette:?}: the shared look is the recede's dim"
             );
             assert_eq!(
                 fg,
-                if color {
+                if palette.on() {
                     Some(Color::DarkGray)
                 } else {
                     Some(Color::Reset)
                 },
-                "color = {color}: the hue is layered only where there is a palette"
+                "palette = {palette:?}: the hue is layered only where there is a palette"
             );
 
             for needle in ["v", "M"] {
                 let (fg, modifier) = look_on_row(buf, w, h, "harbour_dev", needle);
                 assert!(
                     !modifier.contains(Modifier::DIM) && fg != Some(Color::DarkGray),
-                    "color = {color}: the idle sibling's {needle:?} cell keeps full weight"
+                    "palette = {palette:?}: the idle sibling's {needle:?} cell keeps full weight"
                 );
             }
             let (fg, modifier) = look_on_row(buf, w, h, stopped, "└");
             assert!(
                 !modifier.contains(Modifier::DIM) && fg != Some(Color::DarkGray),
-                "color = {color}: the stopped row's tree guide keeps full weight"
+                "palette = {palette:?}: the stopped row's tree guide keeps full weight"
             );
         }
     }
@@ -6927,8 +6957,8 @@ mod tests {
         }
         let (w, h) = (120u16, 12u16);
         let now = m.started + Duration::from_secs(27);
-        for color in [true, false] {
-            let terminal = render_list_buf_at(&m, now, w, h, color);
+        for palette in [Palette::Ansi, Palette::Plain] {
+            let terminal = render_list_buf_at(&m, now, w, h, palette);
             let buf = terminal.backend().buffer();
             // The four cells that move, first and by name, so a failure says *which* cell
             // stayed behind rather than just a column number.
@@ -6945,7 +6975,7 @@ mod tests {
                         modifier.contains(Modifier::DIM)
                     ),
                     (false, false),
-                    "color = {color}: {cell} lifts with its row"
+                    "palette = {palette:?}: {cell} lifts with its row"
                 );
             }
             let y = cell_on_row(buf, w, h, stopped, "□").1;
@@ -6953,17 +6983,17 @@ mod tests {
                 assert_ne!(
                     cell_fg(buf, x, y),
                     Some(Color::DarkGray),
-                    "color = {color}: column {x} of the selected stopped row is still gray"
+                    "palette = {palette:?}: column {x} of the selected stopped row is still gray"
                 );
                 assert!(
                     !cell_mod(buf, x, y).contains(Modifier::DIM),
-                    "color = {color}: column {x} of the selected stopped row is still dim"
+                    "palette = {palette:?}: column {x} of the selected stopped row is still dim"
                 );
             }
 
             // And it still reads as *selected*: the bar + BOLD under colour, REVERSED without.
             let (nx, ny) = cell_on_row(buf, w, h, stopped, "v");
-            if color {
+            if palette.on() {
                 assert_eq!(
                     cell_bg(buf, nx, ny),
                     Some(SELECTION_BG),
@@ -6982,19 +7012,19 @@ mod tests {
         }
 
         m.apply_intent(crate::model::UiIntent::SelectUp);
-        for color in [true, false] {
-            let terminal = render_list_buf_at(&m, now, w, h, color);
+        for palette in [Palette::Ansi, Palette::Plain] {
+            let terminal = render_list_buf_at(&m, now, w, h, palette);
             let buf = terminal.backend().buffer();
             let badge = look_on_row(buf, w, h, stopped, "□");
             assert!(
                 badge.1.contains(Modifier::DIM),
-                "color = {color}: the recede is back on the next paint"
+                "palette = {palette:?}: the recede is back on the next paint"
             );
             for needle in ["v", "E", "27s"] {
                 assert_eq!(
                     look_on_row(buf, w, h, stopped, needle),
                     badge,
-                    "color = {color}: {needle:?} recedes with the row again"
+                    "palette = {palette:?}: {needle:?} recedes with the row again"
                 );
             }
         }
@@ -7043,7 +7073,7 @@ mod tests {
         // Render far too narrow to hold the long name: the cell truncates to the column and the
         // render doesn't panic.
         let (w, h) = (24u16, 8u16);
-        let terminal = render_list_buf_at(&m, now, w, h, false);
+        let terminal = render_list_buf_at(&m, now, w, h, Palette::Plain);
         let whole = whole_buf(terminal.backend().buffer(), w, h);
         assert!(
             !whole.contains(long),
@@ -7057,7 +7087,7 @@ mod tests {
         // Row-scoped deliberately: the assertion is about what survives the *column* squeeze,
         // so a whole-buffer needle would prove nothing about the row.
         let (w, h) = (32u16, 8u16);
-        let terminal = render_list_buf_at(&m, now, w, h, false);
+        let terminal = render_list_buf_at(&m, now, w, h, Palette::Plain);
         let buf = terminal.backend().buffer();
         let header_row = (0..h)
             .map(|y| row_text(buf, y, w))
@@ -7096,7 +7126,7 @@ mod tests {
         m.cards[1].badge = Badge::Crashed;
 
         let (w, h) = (120u16, 12u16);
-        let terminal = render_list_buf(&m, w, h, true);
+        let terminal = render_list_buf(&m, w, h, Palette::Ansi);
         let buf = terminal.backend().buffer();
         let whole = whole_buf(buf, w, h);
         assert!(
@@ -7176,8 +7206,8 @@ mod tests {
         m.apply_intent(UiIntent::ToggleCollapse);
         m.apply_intent(UiIntent::SelectDown); // onto deploy_lunchbox, a member row
         let (w, h) = (120u16, 12u16);
-        for color in [false, true] {
-            let terminal = render_list_buf(&m, w, h, color);
+        for palette in [Palette::Plain, Palette::Ansi] {
+            let terminal = render_list_buf(&m, w, h, palette);
             let buf = terminal.backend().buffer();
             let gy = (0..h)
                 .find(|&y| row_text(buf, y, w).contains("lunchbox.conf"))
@@ -7185,11 +7215,11 @@ mod tests {
             let gx = text_col(buf, gy, w, "lunchbox").expect("the group name on its row");
             assert!(
                 cell_mod(buf, gx, gy).contains(Modifier::BOLD),
-                "the unselected group header name is bold (color={color})",
+                "the unselected group header name is bold (palette={palette:?})",
             );
             assert!(
                 !cell_mod(buf, gx, gy).contains(Modifier::DIM),
-                "the group header name is not dim (color={color})",
+                "the group header name is not dim (palette={palette:?})",
             );
             let my = (0..h)
                 .find(|&y| row_text(buf, y, w).contains("nightly_backup"))
@@ -7197,7 +7227,7 @@ mod tests {
             let mx = text_col(buf, my, w, "nightly").expect("the member name on its row");
             assert!(
                 !cell_mod(buf, mx, my).contains(Modifier::BOLD),
-                "an unselected service row name keeps its base weight, not bold (color={color})",
+                "an unselected service row name keeps its base weight, not bold (palette={palette:?})",
             );
         }
     }
@@ -7225,7 +7255,7 @@ mod tests {
         m.apply_intent(crate::model::UiIntent::ViewToggle);
         m.select_initial(); // row 0 — the lunchbox.conf header stays selected
         let (w, h) = (120u16, 12u16);
-        let terminal = render_list_buf(&m, w, h, true);
+        let terminal = render_list_buf(&m, w, h, Palette::Ansi);
         let buf = terminal.backend().buffer();
         let gy = (0..h)
             .find(|&y| row_text(buf, y, w).contains("lunchbox.conf"))
@@ -7269,7 +7299,7 @@ mod tests {
         m.cards[1].last_activity_at = Some(m.started + Duration::from_secs(60)); // 30s old (newer)
         let (w, h) = (120u16, 12u16);
         let now = m.started + Duration::from_secs(90);
-        let terminal = render_list_buf_at(&m, now, w, h, false);
+        let terminal = render_list_buf_at(&m, now, w, h, Palette::Plain);
         let buf = terminal.backend().buffer();
         let gy = (0..h)
             .find(|&y| row_text(buf, y, w).contains("web.conf"))
@@ -7330,7 +7360,7 @@ mod tests {
         };
 
         for w in [80u16, 120u16] {
-            let t = render_list_buf_at(&m, now, w, h, false);
+            let t = render_list_buf_at(&m, now, w, h, Palette::Plain);
             let whole = whole_buf(t.backend().buffer(), w, h);
             assert!(
                 whole.contains("Last Activity"),
@@ -7379,7 +7409,7 @@ mod tests {
             footer_rows(&view.footer, w, h).len() <= (h - TITLE_ROWS - FOOTER_BODY_FLOOR) as usize,
             "and stays inside the body floor",
         );
-        let terminal = render_list_buf(&m, w, h, false);
+        let terminal = render_list_buf(&m, w, h, Palette::Plain);
         let whole = whole_buf(terminal.backend().buffer(), w, h);
         assert!(
             whole.contains("svc"),
@@ -7435,7 +7465,7 @@ mod tests {
         );
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
         terminal
-            .draw(|frame| render_info(frame, &view, false))
+            .draw(|frame| render_info(frame, &view, Palette::Plain))
             .unwrap();
         let whole = whole_buf(terminal.backend().buffer(), w, h);
         assert!(
@@ -7452,14 +7482,14 @@ mod tests {
     fn row_style_bars_selected_and_leaves_unselected_plain() {
         // Unselected → plain `Style::default()` (both color values): no DIM, no BOLD, no fg,
         // no bg — the board returns to full brightness now that the bar carries selection.
-        for color in [false, true] {
-            let unsel = row_style(false, color);
+        for palette in [Palette::Plain, Palette::Ansi] {
+            let unsel = row_style(false, palette);
             assert_eq!(unsel, Style::default(), "unselected is plain");
         }
 
         // Selected + color → a background bar (`SELECTION_BG`) + BOLD (the theme-independent
         // second cue), no forced fg, no DIM — the status tint survives on top.
-        let sel = row_style(true, true);
+        let sel = row_style(true, Palette::Ansi);
         assert_eq!(sel.bg, Some(SELECTION_BG), "selected carries the bar bg");
         assert_eq!(sel.fg, None, "selected forces no fg (status tint survives)");
         assert!(
@@ -7469,7 +7499,7 @@ mod tests {
         assert!(!sel.add_modifier.contains(Modifier::DIM));
 
         // Selected + NO_COLOR → REVERSED (no palette to fill), still no bg, no fg.
-        let sel_plain = row_style(true, false);
+        let sel_plain = row_style(true, Palette::Plain);
         assert!(
             sel_plain.add_modifier.contains(Modifier::REVERSED),
             "NO_COLOR selection reverses"
@@ -7488,7 +7518,7 @@ mod tests {
         let off_bar = Style::default()
             .fg(Color::DarkGray)
             .add_modifier(Modifier::DIM);
-        let receded = recede_style(true, false, true);
+        let receded = recede_style(true, false, Palette::Ansi);
         assert_eq!(
             receded, off_bar,
             "an unselected receded cell is exactly DarkGray + DIM"
@@ -7496,7 +7526,7 @@ mod tests {
         // Selection-aware leg: on the color selection bar the `DarkGray` would sink into
         // `SELECTION_BG` and the row's BOLD would union over the DIM, so the cell drops its own
         // fg (inherits the row's) and removes the BOLD — DIM alone carries the mute.
-        let on_bar = recede_style(true, true, true);
+        let on_bar = recede_style(true, true, Palette::Ansi);
         assert_eq!(
             on_bar.fg, None,
             "a receded cell on the bar sets no fg of its own (nothing sinks into the blue)"
@@ -7511,24 +7541,24 @@ mod tests {
         );
         // NO_COLOR is selection-blind: the selection is `REVERSED` (no bar, no BOLD), so both
         // selection states keep today's DarkGray + DIM byte-for-byte.
-        assert_eq!(recede_style(true, true, false), off_bar);
-        assert_eq!(recede_style(true, false, false), off_bar);
+        assert_eq!(recede_style(true, true, Palette::Plain), off_bar);
+        assert_eq!(recede_style(true, false, Palette::Plain), off_bar);
         // A full-weight cell is untouched everywhere — no selection/color combination styles it.
         for selected in [false, true] {
-            for color in [false, true] {
+            for palette in [Palette::Plain, Palette::Ansi] {
                 assert_eq!(
-                    recede_style(false, selected, color),
+                    recede_style(false, selected, palette),
                     Style::default(),
                     "a full-weight cell keeps the base"
                 );
                 assert!(
-                    recede_style(true, selected, color) != recede_style(false, selected, color),
+                    recede_style(true, selected, palette) != recede_style(false, selected, palette),
                     "the two states render differently"
                 );
                 // NO_COLOR leg: with the fg ignored, the DIM modifier alone still separates the
                 // two — full-weight carries no DIM, so the recede survives a gone palette.
                 assert!(
-                    recede_style(true, selected, color)
+                    recede_style(true, selected, palette)
                         .add_modifier
                         .contains(Modifier::DIM),
                     "receded still differs from full-weight via DIM when the fg is dropped"
@@ -7548,8 +7578,8 @@ mod tests {
         // it holds with color on or off. Under color the recede also takes the fg rung — the
         // *same* one `recede_style` gives the `Liveness`/`Next` columns off the bar, asserted
         // against that helper's own output (one knob for the shade, not a second literal).
-        for color in [false, true] {
-            let empty = peek_line_style(true, color);
+        for palette in [Palette::Plain, Palette::Ansi] {
+            let empty = peek_line_style(true, palette);
             assert!(
                 empty.add_modifier.contains(Modifier::DIM),
                 "the empty peek stays dim"
@@ -7559,7 +7589,7 @@ mod tests {
                 "the empty placeholder italicizes as an absence"
             );
 
-            let line = peek_line_style(false, color);
+            let line = peek_line_style(false, palette);
             assert!(
                 line.add_modifier.contains(Modifier::DIM),
                 "a real activity line stays dim"
@@ -7572,24 +7602,24 @@ mod tests {
             // The fg leg, mirroring `recede_style_dims_both_columns`: under color the body
             // recedes exactly like an off-bar receded cell; under `NO_COLOR` it is bare DIM,
             // byte-for-byte today's style (no fg at all).
-            let expected = if color {
-                recede_style(true, false, true)
+            let expected = if palette.on() {
+                recede_style(true, false, Palette::Ansi)
             } else {
                 Style::default().add_modifier(Modifier::DIM)
             };
             assert_eq!(
                 line, expected,
-                "a peek body recedes on the shared ladder (color={color})"
+                "a peek body recedes on the shared ladder (palette={palette:?})"
             );
             assert_eq!(
                 empty,
                 expected.add_modifier(Modifier::ITALIC),
-                "the placeholder is that recede plus ITALIC (color={color})"
+                "the placeholder is that recede plus ITALIC (palette={palette:?})"
             );
             assert_eq!(
                 line.fg,
-                color.then_some(Color::DarkGray),
-                "the peek body takes the recede's fg under color and none under NO_COLOR"
+                palette.hue(Hue::Muted),
+                "the peek body takes the recede's fg under palette and none under NO_COLOR"
             );
         }
     }
@@ -7601,7 +7631,7 @@ mod tests {
         // badge's weight. `crashed` is an alarm and stays neutral — its red lives in the badge
         // cell, not the whole line — as do idle and the live/transitional states: the "don't
         // paint everything" assumption.
-        let unsel_stopped = row_line_style(Badge::Stopped, false, true);
+        let unsel_stopped = row_line_style(Badge::Stopped, false, Palette::Ansi);
         assert_eq!(unsel_stopped.fg, Some(Color::DarkGray));
         assert!(
             unsel_stopped.add_modifier.contains(Modifier::DIM),
@@ -7614,7 +7644,7 @@ mod tests {
             Badge::Stopping,
         ] {
             assert_eq!(
-                row_line_style(neutral, false, true).fg,
+                row_line_style(neutral, false, Palette::Ansi).fg,
                 None,
                 "crashed and the live/transitional states carry no whole-row tint"
             );
@@ -7622,7 +7652,7 @@ mod tests {
 
         // The crash alarm did not vanish — it moved to the `state` badge cell, which stays
         // red+bold (`badge_style`), so a crashed service still stands out where the eye lands.
-        let crash_badge = badge_style(Badge::Crashed, false, true);
+        let crash_badge = badge_style(Badge::Crashed, false, Palette::Ansi);
         assert_eq!(crash_badge.fg, Some(Color::Red));
         assert!(crash_badge.add_modifier.contains(Modifier::BOLD));
 
@@ -7630,7 +7660,7 @@ mod tests {
         // BOLD carry it, independent of the fg — and crucially the fg stays unmasked. A selected
         // crashed row takes the `SELECTION_BG` bar + BOLD with **no** forced fg (the old scheme
         // flattened it to White); an unselected one is plain (no DIM) with no fg.
-        let sel_crashed = row_line_style(Badge::Crashed, true, true);
+        let sel_crashed = row_line_style(Badge::Crashed, true, Palette::Ansi);
         assert_eq!(sel_crashed.bg, Some(SELECTION_BG));
         assert_eq!(
             sel_crashed.fg, None,
@@ -7640,7 +7670,7 @@ mod tests {
             sel_crashed.add_modifier.contains(Modifier::BOLD),
             "the selected crashed row bolds as the second cue"
         );
-        let unsel_crashed = row_line_style(Badge::Crashed, false, true);
+        let unsel_crashed = row_line_style(Badge::Crashed, false, Palette::Ansi);
         assert_eq!(
             unsel_crashed,
             Style::default(),
@@ -7652,7 +7682,7 @@ mod tests {
         // of it is worse still, so the row the operator is *on* trades the cue for legibility —
         // it is styled exactly like a selected idle one, and still says "off" by shape (the
         // `□ Stopped` word, the ▪️ icon, the blank `Next Run`).
-        let sel_stopped = row_line_style(Badge::Stopped, true, true);
+        let sel_stopped = row_line_style(Badge::Stopped, true, Palette::Ansi);
         assert_eq!(sel_stopped.bg, Some(SELECTION_BG));
         assert_eq!(
             sel_stopped.fg, None,
@@ -7668,7 +7698,7 @@ mod tests {
         );
         assert_eq!(
             sel_stopped,
-            row_line_style(Badge::Idle, true, true),
+            row_line_style(Badge::Idle, true, Palette::Ansi),
             "a selected stopped row is styled exactly like a selected idle one"
         );
 
@@ -7676,8 +7706,8 @@ mod tests {
         // it keeps the bar but sets **no** fg — a `DarkGray` would sink into the blue — and the
         // row's BOLD is cancelled, so `DIM` alone mutes it and it reads quieter than its
         // full-weight (bold) neighbours on the same bar.
-        let receded_selected =
-            row_line_style(Badge::Idle, true, true).patch(recede_style(true, true, true));
+        let receded_selected = row_line_style(Badge::Idle, true, Palette::Ansi)
+            .patch(recede_style(true, true, Palette::Ansi));
         assert_eq!(receded_selected.bg, Some(SELECTION_BG));
         assert_eq!(
             receded_selected.fg, None,
@@ -7694,19 +7724,19 @@ mod tests {
 
         // Its unselected twin, side by side: no bar, and the recede is carried the old way —
         // `DarkGray` fg + DIM, unchanged by this scheme.
-        let receded_unselected =
-            row_line_style(Badge::Idle, false, true).patch(recede_style(true, false, true));
+        let receded_unselected = row_line_style(Badge::Idle, false, Palette::Ansi)
+            .patch(recede_style(true, false, Palette::Ansi));
         assert_eq!(receded_unselected.bg, None);
         assert_eq!(receded_unselected.fg, Some(Color::DarkGray));
         assert!(receded_unselected.add_modifier.contains(Modifier::DIM));
 
         // An idle row: selected takes the bar with no fg, unselected adds no fg.
         assert_eq!(
-            row_line_style(Badge::Idle, true, true).bg,
+            row_line_style(Badge::Idle, true, Palette::Ansi).bg,
             Some(SELECTION_BG)
         );
-        assert_eq!(row_line_style(Badge::Idle, true, true).fg, None);
-        assert_eq!(row_line_style(Badge::Idle, false, true).fg, None);
+        assert_eq!(row_line_style(Badge::Idle, true, Palette::Ansi).fg, None);
+        assert_eq!(row_line_style(Badge::Idle, false, Palette::Ansi).fg, None);
 
         // NO_COLOR equivalence: for every badge but `Stopped`, and either selection, the row
         // line style is exactly `row_style` — the hue is color-only, so the no-color render is
@@ -7722,8 +7752,8 @@ mod tests {
         ] {
             for selected in [false, true] {
                 assert_eq!(
-                    row_line_style(badge, selected, false),
-                    row_style(selected, false),
+                    row_line_style(badge, selected, Palette::Plain),
+                    row_style(selected, Palette::Plain),
                     "NO_COLOR carries no whole-row tint"
                 );
             }
@@ -7733,18 +7763,18 @@ mod tests {
         // palette (a stopped row is otherwise byte-identical to an idle one but for its badge
         // cell and its ▪️ icon). Selected, it lifts here exactly as it does under colour.
         assert_eq!(
-            row_line_style(Badge::Stopped, false, false),
-            row_style(false, false).add_modifier(Modifier::DIM),
+            row_line_style(Badge::Stopped, false, Palette::Plain),
+            row_style(false, Palette::Plain).add_modifier(Modifier::DIM),
             "NO_COLOR still carries the stopped recede, as a dim with no fg"
         );
         assert_eq!(
-            row_line_style(Badge::Stopped, false, false).fg,
+            row_line_style(Badge::Stopped, false, Palette::Plain).fg,
             None,
             "and no fg sneaks in with the palette off"
         );
         assert_eq!(
-            row_line_style(Badge::Stopped, true, false),
-            row_style(true, false),
+            row_line_style(Badge::Stopped, true, Palette::Plain),
+            row_style(true, Palette::Plain),
             "a selected stopped row lifts under NO_COLOR too — REVERSED + DIM is as unreadable \
              as gray on the bar"
         );
@@ -7909,7 +7939,7 @@ mod tests {
         m.cards[0].in_flight_since = Some(m.started); // fire started at t0
         m.cards[0].last_activity_at = Some(m.started + Duration::from_secs(100)); // last output 100s in
         let now = m.started + Duration::from_secs(325); // 5m 25s elapsed, 3m 45s since output
-        let terminal = render_list_buf_at(&m, now, w, h, false);
+        let terminal = render_list_buf_at(&m, now, w, h, Palette::Plain);
         let buf = terminal.backend().buffer();
         let text = whole_buf(buf, w, h);
         assert!(
@@ -7953,7 +7983,7 @@ mod tests {
         m.cards[0].state_entered_at = Some(now - Duration::from_secs(62)); // 1m 2s arming
         m.cards[1].badge = Badge::Stopping;
         m.cards[1].state_entered_at = Some(now - Duration::from_secs(3 * 60 + 5)); // 3m 5s draining
-        let terminal = render_list_buf_at(&m, now, w, h, true);
+        let terminal = render_list_buf_at(&m, now, w, h, Palette::Ansi);
         let buf = terminal.backend().buffer();
 
         for (name, want, glyph) in [
@@ -8003,7 +8033,7 @@ mod tests {
         let now = m.started + Duration::from_secs(37 * 60);
         m.cards[0].last_activity_at = Some(now - Duration::from_secs(27)); // 27s ago — fresh
         m.cards[1].last_activity_at = Some(m.started); // 37m ago — stale
-        let terminal = render_list_buf_at(&m, now, w, h, true);
+        let terminal = render_list_buf_at(&m, now, w, h, Palette::Ansi);
         let buf = terminal.backend().buffer();
 
         let fresh_y = (0..h)
@@ -8061,7 +8091,7 @@ mod tests {
         let now = m.started;
         m.cards[0].next_fire_at = Some(now + Duration::from_secs(45)); // 45s out — soon
         m.cards[1].next_fire_at = Some(now + Duration::from_secs(59 * 60)); // 59m out — far
-        let terminal = render_list_buf_at(&m, now, w, h, true);
+        let terminal = render_list_buf_at(&m, now, w, h, Palette::Ansi);
         let buf = terminal.backend().buffer();
 
         let soon_y = (0..h)
@@ -8118,7 +8148,7 @@ mod tests {
         let now = m.started + Duration::from_secs(37 * 60);
         m.cards[1].last_activity_at = Some(m.started); // 37m ago — stale Last Activity
         m.cards[1].next_fire_at = Some(now + Duration::from_secs(59 * 60)); // 59m out — far Next
-        let terminal = render_list_buf_at(&m, now, w, h, true);
+        let terminal = render_list_buf_at(&m, now, w, h, Palette::Ansi);
         let buf = terminal.backend().buffer();
 
         let y = (0..h)
@@ -8177,7 +8207,7 @@ mod tests {
         m.cards[1].last_activity_at = Some(now - Duration::from_secs(65 * 60)); // 1h 5m ago
         m.cards[1].next_fire_at = Some(now + Duration::from_secs(2 * 3600)); // 2h out — far
 
-        let terminal = render_list_buf_at(&m, now, w, h, true);
+        let terminal = render_list_buf_at(&m, now, w, h, Palette::Ansi);
         let buf = terminal.backend().buffer();
         let sel_y = (0..h)
             .find(|&y| row_text(buf, y, w).contains("stäubchen"))
@@ -8263,7 +8293,7 @@ mod tests {
 
         // Under NO_COLOR the selection is REVERSED (no bar, no BOLD), so the recede is
         // selection-blind — the selected row's cells keep today's DarkGray + DIM.
-        let plain = render_list_buf_at(&m, now, w, h, false);
+        let plain = render_list_buf_at(&m, now, w, h, Palette::Plain);
         let buf = plain.backend().buffer();
         let sel_y = (0..h)
             .find(|&y| row_text(buf, y, w).contains("stäubchen"))
@@ -8381,7 +8411,7 @@ mod tests {
         );
         // Wide enough that `Trigger` is visible (it is the first column shed, `SHED_ORDER`).
         let (w, h) = (100u16, 12u16);
-        let term = render_list_buf_at(&m, now, w, h, false);
+        let term = render_list_buf_at(&m, now, w, h, Palette::Plain);
         let buf = term.backend().buffer();
         let x = header_x(buf, w, Column::Trigger.label()).expect("the Trigger header");
 
@@ -8504,15 +8534,18 @@ mod tests {
     fn no_color_rule_follows_the_no_color_org_convention() {
         // Unset or empty → color stays on; any non-empty value → color off. Tested as a
         // pure mapping, without touching the process environment.
-        assert!(!no_color_disables(None), "unset → color on");
-        assert!(!no_color_disables(Some(OsStr::new(""))), "empty → color on");
+        assert!(!no_color_disables(None), "unset → palette on");
+        assert!(
+            !no_color_disables(Some(OsStr::new(""))),
+            "empty → palette on"
+        );
         assert!(
             no_color_disables(Some(OsStr::new("1"))),
-            "non-empty → color off"
+            "non-empty → palette off"
         );
         assert!(
             no_color_disables(Some(OsStr::new("anything"))),
-            "non-empty → color off"
+            "non-empty → palette off"
         );
     }
 
@@ -8543,7 +8576,7 @@ mod tests {
     fn body_rows(m: &crate::model::DashboardModel, now: Instant, w: u16, h: u16) -> Vec<String> {
         let view = crate::layout::list_view(m, now, stock());
         let footer_h = footer_rows(&view.footer, w, h).len() as u16;
-        let terminal = render_list_buf_at(m, now, w, h, false);
+        let terminal = render_list_buf_at(m, now, w, h, Palette::Plain);
         let buf = terminal.backend().buffer();
         (LIST_TITLE_ROWS + 1..h.saturating_sub(footer_h))
             .map(|y| row_text(buf, y, w))
@@ -8597,7 +8630,7 @@ mod tests {
     }
 
     fn header_row(m: &crate::model::DashboardModel, w: u16) -> String {
-        let terminal = render_list_buf(m, w, 24, false);
+        let terminal = render_list_buf(m, w, 24, Palette::Plain);
         header_line(terminal.backend().buffer(), w)
     }
 
@@ -8763,8 +8796,8 @@ mod tests {
         // Both `color` legs run the same assertions over the same geometry: alignment is
         // geometry, so `NO_COLOR` renders the identical cells.
         for w in [90u16, 89] {
-            for color in [false, true] {
-                let terminal = render_list_buf_at(&m, now, w, h, color);
+            for palette in [Palette::Plain, Palette::Ansi] {
+                let terminal = render_list_buf_at(&m, now, w, h, palette);
                 let buf = terminal.backend().buffer();
                 let liveness = column_span(buf, w, Column::Liveness)
                     .unwrap_or_else(|| panic!("`Last Activity` renders at {w} cols"));
@@ -8772,7 +8805,7 @@ mod tests {
                 assert_eq!(
                     next.is_some(),
                     w >= 90,
-                    "`Next Run` renders only at the top rung ({w} cols, color {color})",
+                    "`Next Run` renders only at the top rung ({w} cols, palette {palette:?})",
                 );
 
                 for (name, age, countdown) in DURATION_BANDS {
@@ -8787,7 +8820,7 @@ mod tests {
                             // A blank cell right-flushes to the same spaces it painted before.
                             assert!(
                                 slice.chars().all(|c| c == ' '),
-                                "the {name} row's {} cell is blank at {w} cols (color {color}): \
+                                "the {name} row's {} cell is blank at {w} cols (palette {palette:?}): \
                                  {slice:?}",
                                 col.label(),
                             );
@@ -8798,14 +8831,14 @@ mod tests {
                         assert_eq!(
                             slice.trim(),
                             want,
-                            "the {name} row's {} cell at {w} cols (color {color}): {slice:?}",
+                            "the {name} row's {} cell at {w} cols (palette {palette:?}): {slice:?}",
                             col.label(),
                         );
                         assert_eq!(
                             slice.trim_end(),
                             slice.as_str(),
                             "the {name} row's {} cell flushes to its column's right edge \
-                             (x {x}..{}) at {w} cols (color {color}): {slice:?}",
+                             (x {x}..{}) at {w} cols (palette {palette:?}): {slice:?}",
                             col.label(),
                             x + width,
                         );
@@ -8823,7 +8856,7 @@ mod tests {
                 let state = column_slice(buf, w, sx, sw, y);
                 assert!(
                     state.starts_with("▶ Busy 1m 30s"),
-                    "the busy badge composite stays flush left at {w} cols (color {color}): \
+                    "the busy badge composite stays flush left at {w} cols (palette {palette:?}): \
                      {state:?}",
                 );
                 let (tx, tw) = column_span(buf, w, Column::Trigger)
@@ -8832,7 +8865,7 @@ mod tests {
                 assert!(
                     trigger.starts_with("Every 100ms") && trigger.ends_with('…'),
                     "the over-long Trigger stays flush left and elides at {w} cols \
-                     (color {color}): {trigger:?}",
+                     (palette {palette:?}): {trigger:?}",
                 );
                 // `Service` is content-fit, so it has no reserved span at all. Its cell starts
                 // at x 0 and — the board being flat, which draws no group header and so reserves
@@ -8866,7 +8899,7 @@ mod tests {
         let ninety = "Service     State                 Trigger            Last Activity   Next Run             ";
         let one_twenty = "Service     State                 Trigger            Last Activity   Next Run                                           ";
         for (w, want) in [(90u16, ninety), (120u16, one_twenty)] {
-            let terminal = render_list_buf_at(&m, now, w, 24, false);
+            let terminal = render_list_buf_at(&m, now, w, 24, Palette::Plain);
             let buf = terminal.backend().buffer();
             assert_eq!(
                 header_line(buf, w),
@@ -8925,9 +8958,9 @@ mod tests {
              the two out of phase",
         );
 
-        let list = render_list_buf_at(&m, now, w, h, false);
+        let list = render_list_buf_at(&m, now, w, h, Palette::Plain);
         let list_buf = list.backend().buffer();
-        let run = render_header_buf(&header_row, w, false);
+        let run = render_header_buf(&header_row, w, Palette::Plain);
         let run_buf = run.backend().buffer();
         let y = (0..h)
             .find(|&y| row_text(list_buf, y, w).contains("svc"))
@@ -9015,7 +9048,7 @@ mod tests {
             avail, 18,
             "the two-column rung leaves {avail} cells for the name"
         );
-        let terminal = render_list_buf_at(&m, now, w, h, false);
+        let terminal = render_list_buf_at(&m, now, w, h, Palette::Plain);
         assert_eq!(
             header_x(terminal.backend().buffer(), w, "State"),
             Some(avail as usize + COLUMN_SPACING as usize),
@@ -9079,7 +9112,7 @@ mod tests {
 
         let h = 24u16;
         for w in 30..=200u16 {
-            let terminal = render_list_buf_at(&m, now, w, h, false);
+            let terminal = render_list_buf_at(&m, now, w, h, Palette::Plain);
             let header = header_line(terminal.backend().buffer(), w);
             for col in visible_columns(w) {
                 assert!(
@@ -9154,7 +9187,9 @@ mod tests {
         for w in [90u16, 89, 79, 78, 63, 62, 40] {
             let list = body_rows(&m, now, w, 24).join("\n");
             let run = row_text(
-                render_header_buf(&header_row, w, false).backend().buffer(),
+                render_header_buf(&header_row, w, Palette::Plain)
+                    .backend()
+                    .buffer(),
                 0,
                 w,
             );
@@ -9194,7 +9229,7 @@ mod tests {
         assert_eq!(COLUMN_SPACING, 3, "the gutter is widened to 3 cells");
         let m = one_service_model();
         let (w, h) = (120u16, 24u16);
-        let terminal = render_list_buf(&m, w, h, false);
+        let terminal = render_list_buf(&m, w, h, Palette::Plain);
         let buf = terminal.backend().buffer();
 
         let la_x = header_x(buf, w, "Last Activity").expect("Last Activity header");
@@ -9218,11 +9253,11 @@ mod tests {
         let (h, narrow, default, wide) = (24u16, 90u16, 120u16, 180u16);
 
         let service_x = |w: u16| {
-            let terminal = render_list_buf(&m, w, h, false);
+            let terminal = render_list_buf(&m, w, h, Palette::Plain);
             header_x(terminal.backend().buffer(), w, "Service").expect("Service header")
         };
         let state_x = |w: u16| {
-            let terminal = render_list_buf(&m, w, h, false);
+            let terminal = render_list_buf(&m, w, h, Palette::Plain);
             header_x(terminal.backend().buffer(), w, "State").expect("State header")
         };
 
@@ -9277,7 +9312,7 @@ mod tests {
         let (w, h) = (200u16, 24u16);
 
         let state_x = |m: &DashboardModel| {
-            let terminal = render_list_buf(m, w, h, false);
+            let terminal = render_list_buf(m, w, h, Palette::Plain);
             header_x(terminal.backend().buffer(), w, "State").expect("State header")
         };
 
@@ -9310,7 +9345,7 @@ mod tests {
             Instant::now(),
             vec![CardModel::seed(LONG, "manual", false)],
         );
-        let terminal = render_list_buf(&m, 200, 24, false);
+        let terminal = render_list_buf(&m, 200, 24, Palette::Plain);
         let buf = terminal.backend().buffer();
         let whole: String = (0..24).map(|y| row_text(buf, y, 200)).collect();
         assert!(
@@ -9347,7 +9382,7 @@ mod tests {
                 CardModel::seed("web", "daily·09:00", false),
             ],
         );
-        let terminal = render_list_buf(&m, w, h, false);
+        let terminal = render_list_buf(&m, w, h, Palette::Plain);
         let buf = terminal.backend().buffer();
 
         let state_x = header_x(buf, w, "State").expect("State header");
@@ -9395,7 +9430,7 @@ mod tests {
         // Groups default to collapsed (ADR-0066); expand so the indented members render.
         m.select_initial();
         m.apply_intent(crate::model::UiIntent::ToggleCollapse);
-        let terminal = render_list_buf(&m, w, h, false);
+        let terminal = render_list_buf(&m, w, h, Palette::Plain);
         let buf = terminal.backend().buffer();
 
         let member_y = (0..h)
@@ -9448,7 +9483,7 @@ mod tests {
             }
             let now = m.started;
             let xs = |m: &DashboardModel| -> Vec<usize> {
-                let terminal = render_list_buf_at(m, now, w, h, false);
+                let terminal = render_list_buf_at(m, now, w, h, Palette::Plain);
                 let buf = terminal.backend().buffer();
                 COLUMNS
                     .iter()
@@ -9605,7 +9640,7 @@ mod tests {
         // pressed; the gate now reads off the *weight*, which is a stronger claim than the
         // key's absence was. Rendered with colour on, so the recede is observable.
         let (w, h) = (120u16, 24u16);
-        let list = render_list_buf(&m, w, h, true);
+        let list = render_list_buf(&m, w, h, Palette::Ansi);
         let buf = list.backend().buffer();
         let whole = whole_buf(buf, w, h);
         assert!(
@@ -9637,7 +9672,7 @@ mod tests {
         let view = info_view(&mi, mi.started, stock()).expect("the info view is open");
         let mut terminal = Terminal::new(TestBackend::new(iw, ih)).unwrap();
         terminal
-            .draw(|frame| render_info(frame, &view, false))
+            .draw(|frame| render_info(frame, &view, Palette::Plain))
             .unwrap();
         let info_whole = whole_buf(terminal.backend().buffer(), iw, ih);
         assert!(
@@ -9666,7 +9701,7 @@ mod tests {
         let view = info_view(&m, m.started, stock()).expect("the info view is open");
         let mut terminal = Terminal::new(TestBackend::new(NARROW, 24)).unwrap();
         terminal
-            .draw(|frame| render_info(frame, &view, false))
+            .draw(|frame| render_info(frame, &view, Palette::Plain))
             .unwrap();
         let buf = terminal.backend().buffer();
         let whole: String = (0..24).map(|y| row_text(buf, y, NARROW)).collect();
@@ -9702,27 +9737,27 @@ mod tests {
                 .expect("the Overview header renders in a top-border line")
         };
 
-        for color in [false, true] {
+        for palette in [Palette::Plain, Palette::Ansi] {
             let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
             terminal
-                .draw(|frame| render_info(frame, &view, color))
+                .draw(|frame| render_info(frame, &view, palette))
                 .unwrap();
             let buf = terminal.backend().buffer();
             let (ox, dash, y) = header_at(buf);
             let cell = buf.cell((ox, y)).unwrap();
             assert!(
                 cell.modifier.contains(Modifier::BOLD),
-                "the section header is bold (color={color})"
+                "the section header is bold (palette={palette:?})"
             );
             assert_eq!(
                 cell.fg,
                 Color::Reset,
-                "the section header carries no fg — the accent is color-independent (color={color})"
+                "the section header carries no fg — the accent is palette-independent (palette={palette:?})"
             );
             assert_eq!(
                 cell_fg(buf, dash, y),
                 Some(Color::Reset),
-                "the panel border is plain — no color needed to read the group (color={color})"
+                "the panel border is plain — no palette needed to read the group (palette={palette:?})"
             );
         }
     }
@@ -9756,7 +9791,7 @@ mod tests {
         // Under color: the `Busy` value cell is cyan.
         let mut colored = Terminal::new(TestBackend::new(w, h)).unwrap();
         colored
-            .draw(|frame| render_info(frame, &view, true))
+            .draw(|frame| render_info(frame, &view, Palette::Ansi))
             .unwrap();
         let buf = colored.backend().buffer();
         let (bx, by) = busy_cell(buf);
@@ -9770,13 +9805,13 @@ mod tests {
                 .unwrap()
                 .modifier
                 .contains(Modifier::BOLD),
-            "the Busy State value stays bold under color"
+            "the Busy State value stays bold under palette"
         );
 
         // Under NO_COLOR: bold, no fg (the busy baseline — the accent degrades to the modifier).
         let mut plain = Terminal::new(TestBackend::new(w, h)).unwrap();
         plain
-            .draw(|frame| render_info(frame, &view, false))
+            .draw(|frame| render_info(frame, &view, Palette::Plain))
             .unwrap();
         let buf = plain.backend().buffer();
         let (bx, by) = busy_cell(buf);
@@ -9852,7 +9887,7 @@ mod tests {
         let view = info_view(&m, at, stock()).expect("the info view is open");
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
         terminal
-            .draw(|frame| render_info(frame, &view, false))
+            .draw(|frame| render_info(frame, &view, Palette::Plain))
             .unwrap();
         let buf = terminal.backend().buffer();
         (0..h).map(|y| row_text(buf, y, w)).collect()
@@ -9959,7 +9994,7 @@ mod tests {
         let view = info_view(&m, m.started, stock()).expect("the info view is open");
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
         terminal
-            .draw(|frame| render_info(frame, &view, false))
+            .draw(|frame| render_info(frame, &view, Palette::Plain))
             .unwrap();
         let buf = terminal.backend().buffer();
         (0..h).map(|y| row_text(buf, y, w)).collect()
@@ -10009,7 +10044,7 @@ mod tests {
         let view = info_view(&bare, bare.started, stock()).expect("the info view is open");
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
         terminal
-            .draw(|frame| render_info(frame, &view, false))
+            .draw(|frame| render_info(frame, &view, Palette::Plain))
             .unwrap();
         let buf = terminal.backend().buffer();
         let without: Vec<String> = (0..h).map(|y| row_text(buf, y, w)).collect();
@@ -10107,7 +10142,7 @@ mod tests {
         let view = info_view(&m, m.started, stock()).expect("the info view is open");
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
         terminal
-            .draw(|frame| render_info(frame, &view, false))
+            .draw(|frame| render_info(frame, &view, Palette::Plain))
             .unwrap();
         let buf = terminal.backend().buffer();
         let lines: Vec<String> = (0..h).map(|y| row_text(buf, y, w)).collect();
@@ -10177,10 +10212,10 @@ mod tests {
                 .expect("the State row renders the busy glyph before its phrase")
         };
 
-        for (color, want_fg) in [(true, Color::Cyan), (false, Color::Reset)] {
+        for (palette, want_fg) in [(Palette::Ansi, Color::Cyan), (Palette::Plain, Color::Reset)] {
             let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
             terminal
-                .draw(|frame| render_info(frame, &view, color))
+                .draw(|frame| render_info(frame, &view, palette))
                 .unwrap();
             let buf = terminal.backend().buffer();
             let (gx, gy) = dot_at(buf);
@@ -10189,14 +10224,14 @@ mod tests {
             assert_eq!(
                 cell_fg(buf, gx, gy),
                 Some(want_fg),
-                "the State dot carries the badge accent (color={color})"
+                "the State dot carries the badge accent (palette={palette:?})"
             );
             assert!(
                 buf.cell((gx, gy))
                     .unwrap()
                     .modifier
                     .contains(Modifier::BOLD),
-                "the State dot stays bold (color={color})"
+                "the State dot stays bold (palette={palette:?})"
             );
         }
     }
@@ -10375,7 +10410,7 @@ mod tests {
         // alarm is confined to the badge cell, not flooded across the line — while the
         // stopped row's name cell still carries the dark-gray whole-row de-emphasis, proving
         // the whole-row-tint mechanism is intact (only `crashed` was neutralized).
-        let colored = render_list_buf(&m, w, h, true);
+        let colored = render_list_buf(&m, w, h, Palette::Ansi);
         let buf = colored.backend().buffer();
         let (cx, cy) = name_cell(buf, w, h, "crashy");
         assert_eq!(
@@ -10401,7 +10436,7 @@ mod tests {
 
         // Under NO_COLOR: the crashed row's name cell carries no row hue (unchanged; the
         // state signal stays in the badge cell's bold/dim + glyph).
-        let plain = render_list_buf(&m, w, h, false);
+        let plain = render_list_buf(&m, w, h, Palette::Plain);
         let buf = plain.backend().buffer();
         let (cx, cy) = name_cell(buf, w, h, "crashy");
         assert_eq!(
@@ -10451,7 +10486,7 @@ mod tests {
         // the `SELECTION_BG` bar; the unselected `crashy` row's same cell keeps the default bg
         // and is not dimmed (the board is back at full brightness).
         let m = model();
-        let colored = render_list_buf(&m, w, h, true);
+        let colored = render_list_buf(&m, w, h, Palette::Ansi);
         let buf = colored.backend().buffer();
         let (sx, sy) = name_cell(buf, w, h, "calm");
         assert_eq!(
@@ -10476,7 +10511,7 @@ mod tests {
 
         // Under NO_COLOR the selected row reverses (no palette to fill); the unselected does
         // not — the affordance still reads with no color.
-        let plain = render_list_buf(&m, w, h, false);
+        let plain = render_list_buf(&m, w, h, Palette::Plain);
         let buf = plain.backend().buffer();
         let (sx, sy) = name_cell(buf, w, h, "calm");
         assert!(
@@ -10495,7 +10530,7 @@ mod tests {
         let mut m = model();
         m.apply_intent(UiIntent::SelectDown);
         m.apply_intent(UiIntent::SelectDown); // row 2 — `parked`
-        let colored = render_list_buf(&m, w, h, true);
+        let colored = render_list_buf(&m, w, h, Palette::Ansi);
         let buf = colored.backend().buffer();
         let (px, py) = name_cell(buf, w, h, "parked");
         assert_eq!(
@@ -10521,7 +10556,7 @@ mod tests {
         // bar — the alarm stays legible under selection.
         let mut m = model();
         m.apply_intent(UiIntent::SelectDown); // row 1 — `crashy`
-        let colored = render_list_buf(&m, w, h, true);
+        let colored = render_list_buf(&m, w, h, Palette::Ansi);
         let buf = colored.backend().buffer();
         let (gx, gy) = (0..h)
             .find_map(|y| (0..w).find(|&x| glyph(buf, x, y) == "✕").map(|x| (x, y)))
@@ -10650,7 +10685,7 @@ mod tests {
         assert!(m.is_confirming());
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
         terminal
-            .draw(|frame| render_overlays(frame, &m, false, stock()))
+            .draw(|frame| render_overlays(frame, &m, Palette::Plain, stock()))
             .unwrap();
         let buf = terminal.backend().buffer();
         let screen = whole_buf(buf, w, h);
@@ -10717,7 +10752,7 @@ mod tests {
             m.request_confirm(verb, vec!["noodles_dev".into()]);
             let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
             terminal
-                .draw(|frame| render_overlays(frame, &m, false, Keys::from(&keymap)))
+                .draw(|frame| render_overlays(frame, &m, Palette::Plain, Keys::from(&keymap)))
                 .unwrap();
             whole_buf(terminal.backend().buffer(), w, h)
         };
@@ -10766,7 +10801,7 @@ mod tests {
         let m = seed();
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
         terminal
-            .draw(|frame| render_overlays(frame, &m, true, stock()))
+            .draw(|frame| render_overlays(frame, &m, Palette::Ansi, stock()))
             .unwrap();
         let buf = terminal.backend().buffer();
         let mut y_cell: Option<(u16, u16)> = None;
@@ -10794,7 +10829,7 @@ mod tests {
         let m = seed();
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
         terminal
-            .draw(|frame| render_overlays(frame, &m, false, stock()))
+            .draw(|frame| render_overlays(frame, &m, Palette::Plain, stock()))
             .unwrap();
         let buf = terminal.backend().buffer();
         let (yx, yy) = (0..h)
@@ -10830,7 +10865,7 @@ mod tests {
         assert!(m.is_confirming());
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
         terminal
-            .draw(|frame| render_overlays(frame, &m, false, stock()))
+            .draw(|frame| render_overlays(frame, &m, Palette::Plain, stock()))
             .unwrap();
         let buf = terminal.backend().buffer();
         let screen = whole_buf(buf, w, h);
@@ -10935,7 +10970,7 @@ mod tests {
             m.request_confirm(verb.clone(), targets.clone());
             let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
             terminal
-                .draw(|frame| render_overlays(frame, &m, false, stock()))
+                .draw(|frame| render_overlays(frame, &m, Palette::Plain, stock()))
                 .unwrap();
             let buf = terminal.backend().buffer();
             let screen = whole_buf(buf, w, h);
@@ -11001,7 +11036,7 @@ mod tests {
         m.request_confirm(ConfirmVerb::Fire { skipped: 0 }, names);
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
         terminal
-            .draw(|frame| render_overlays(frame, &m, false, stock()))
+            .draw(|frame| render_overlays(frame, &m, Palette::Plain, stock()))
             .unwrap();
         let screen = whole_buf(terminal.backend().buffer(), w, h);
         assert!(
@@ -11143,7 +11178,7 @@ mod tests {
         let probe = |m: &DashboardModel| {
             let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
             terminal
-                .draw(|frame| render_overlays(frame, m, false, stock()))
+                .draw(|frame| render_overlays(frame, m, Palette::Plain, stock()))
                 .unwrap();
             popup_probe(terminal.backend().buffer(), w, h)
         };
@@ -11237,7 +11272,7 @@ mod tests {
         m.request_confirm(ConfirmVerb::Start { skipped: 0 }, names.clone());
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
         terminal
-            .draw(|frame| render_overlays(frame, &m, false, stock()))
+            .draw(|frame| render_overlays(frame, &m, Palette::Plain, stock()))
             .unwrap();
         let buf = terminal.backend().buffer();
         let rows: Vec<String> = (0..h).map(|y| row_text(buf, y, w)).collect();
@@ -11277,7 +11312,7 @@ mod tests {
         m.request_confirm(ConfirmVerb::Fire { skipped: 3 }, names.clone());
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
         terminal
-            .draw(|frame| render_overlays(frame, &m, false, stock()))
+            .draw(|frame| render_overlays(frame, &m, Palette::Plain, stock()))
             .unwrap();
         let probe = popup_probe(terminal.backend().buffer(), w, h);
         let first = probe.indent_of("svc_00");
@@ -11339,7 +11374,7 @@ mod tests {
         m.request_confirm(ConfirmVerb::Force, vec!["groom_backlog".into()]);
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
         terminal
-            .draw(|frame| render_overlays(frame, &m, false, stock()))
+            .draw(|frame| render_overlays(frame, &m, Palette::Plain, stock()))
             .unwrap();
         let screen = whole_buf(terminal.backend().buffer(), w, h);
         assert!(
@@ -11377,7 +11412,7 @@ mod tests {
             m.request_confirm(verb.clone(), targets.clone());
             let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
             terminal
-                .draw(|frame| render_overlays(frame, &m, false, stock()))
+                .draw(|frame| render_overlays(frame, &m, Palette::Plain, stock()))
                 .unwrap();
             let buf = terminal.backend().buffer();
             let screen = whole_buf(buf, w, h);
@@ -11418,7 +11453,7 @@ mod tests {
             m.request_confirm(verb, targets);
             let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
             terminal
-                .draw(|frame| render_overlays(frame, &m, false, stock()))
+                .draw(|frame| render_overlays(frame, &m, Palette::Plain, stock()))
                 .unwrap();
             whole_buf(terminal.backend().buffer(), w, h)
         };
@@ -11553,8 +11588,8 @@ mod tests {
         };
 
         for (what, m) in &cases {
-            for color in [true, false] {
-                let case = format!("{what}/color={color}");
+            for palette in [Palette::Ansi, Palette::Plain] {
+                let case = format!("{what}/palette={palette:?}");
 
                 // One `list_view` value, rendered twice: draw A is the base alone, draw B is
                 // the same base with the overlay over it. Identical inputs, so every
@@ -11570,10 +11605,10 @@ mod tests {
                     let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
                     t.draw(|frame| {
                         if base {
-                            render_list(frame, &view, &mut state, m.run_state, color);
+                            render_list(frame, &view, &mut state, m.run_state, palette);
                         }
                         if overlay {
-                            render_overlays(frame, m, color, stock());
+                            render_overlays(frame, m, palette, stock());
                         }
                     })
                     .unwrap()
@@ -11618,7 +11653,7 @@ mod tests {
                     already_dim > 0,
                     "{case}: the backdrop already carries DIM cells, so the union is exercised"
                 );
-                if color {
+                if palette.on() {
                     assert!(hued > 0, "{case}: the backdrop carries status hues");
                     assert!(on_bar > 0, "{case}: the selection bar is behind the popup");
                 }
@@ -11666,6 +11701,344 @@ mod tests {
         }
     }
 
+    // ---- the two coloured arms differ only in hue ----------------------------------
+
+    /// The adversarial board the depth differential paints: an **expanded** group carrying
+    /// the wide-CJK `監視サービス` (`▶ Busy` — the accent), the long
+    /// `groom_backlog_and_reconcile_trello` (`□ Stopped` — the mute, plus the `::`
+    /// separators' own dim), the combining-mark `café_wörker` (`✕ Crashed` — the alarm) and
+    /// a mid-transition `◌ Starting` sibling (the caution), over a plain top-level `● Idle`
+    /// service. Between them every hue role but `Inherit` reaches a cell: the header's
+    /// running dot is the `Ok` green, the footer's live keys are the bright, and the cursor
+    /// puts the selection bar on a member row.
+    ///
+    /// Deliberately **not** [`recede_fixture`]: the popup tests' `popup_rect` geometry and
+    /// row arithmetic are keyed to that board, and this one adds a row.
+    fn depth_fixture() -> DashboardModel {
+        use crate::model::CardModel;
+        let card = |name: &str, group: &str, badge: Badge| {
+            let mut c = CardModel::seed(name, "trello", false);
+            c.group = group.to_string();
+            c.badge = badge;
+            c
+        };
+        let mut m = DashboardModel::seed(
+            "afkd.conf",
+            Instant::now(),
+            vec![
+                card("watch::監視サービス", "watch", Badge::Busy),
+                card(
+                    "watch::groom_backlog_and_reconcile_trello",
+                    "watch",
+                    Badge::Stopped,
+                ),
+                card("watch::café_wörker", "watch", Badge::Crashed),
+                card("watch::arming_probe", "watch", Badge::Starting),
+                card("reindex", "", Badge::Idle),
+            ],
+        );
+        m.apply_intent(UiIntent::GroupExpandAll);
+        m.select_index(1);
+        m
+    }
+
+    /// The visible-row index of the first row whose service cell contains `needle` — how the
+    /// cursor is parked on a *named* row rather than on a positional guess.
+    fn row_index_of(m: &DashboardModel, needle: &str) -> usize {
+        list_view(m, m.started, stock())
+            .rows
+            .iter()
+            .position(|r| r.service.contains(needle))
+            .unwrap_or_else(|| panic!("a row for {needle} renders"))
+    }
+
+    /// Every distinct `Color::Rgb` a buffer paints, on either axis. The vacuity guard reads
+    /// the union of these across the surfaces: a differential over cells that carry no 24-bit
+    /// colour at all would pass trivially.
+    fn rgb_hues(buf: &ratatui::buffer::Buffer) -> std::collections::BTreeSet<(u8, u8, u8)> {
+        let mut seen = std::collections::BTreeSet::new();
+        for cell in buf.content() {
+            for c in [cell.fg, cell.bg] {
+                if let Color::Rgb(r, g, b) = c {
+                    seen.insert((r, g, b));
+                }
+            }
+        }
+        seen
+    }
+
+    /// Assert one surface rendered at two depths is the **same render** bar its hues: same
+    /// dimensions, and cell-for-cell the same symbol, the same cell width and the same
+    /// modifiers. Only `fg`/`bg` may move — which is exactly the contract a depth switch
+    /// signs, and what makes "`ansi` is byte-identical to yesterday" checkable rather than
+    /// merely claimed. Also asserts the two really *did* differ somewhere, so a colourless
+    /// surface cannot pass this as a no-op.
+    fn assert_only_the_hue_moved(
+        case: &str,
+        ansi: &ratatui::buffer::Buffer,
+        rgb: &ratatui::buffer::Buffer,
+    ) {
+        assert_eq!(
+            ansi.area, rgb.area,
+            "{case}: the two depths size the same grid"
+        );
+        let mut moved = 0usize;
+        for (i, (a, r)) in ansi.content().iter().zip(rgb.content().iter()).enumerate() {
+            let at = format!("{case}: cell #{i}");
+            assert_eq!(r.symbol(), a.symbol(), "{at}: the symbol moved");
+            assert_eq!(r.cell_width(), a.cell_width(), "{at}: the cell width moved");
+            assert_eq!(r.modifier, a.modifier, "{at}: the modifiers moved");
+            moved += usize::from((r.fg, r.bg) != (a.fg, a.bg));
+        }
+        assert!(
+            moved > 0,
+            "{case}: the RGB arm repainted nothing — the differential would be vacuous"
+        );
+    }
+
+    #[test]
+    fn the_two_coloured_arms_differ_only_in_hue() {
+        use ratatui::backend::TestBackend;
+        // Wide and tall enough for the long name to render unclipped and for the tallest
+        // overlay (the help legend) to centre.
+        let (w, h) = (110u16, 32u16);
+        let mut seen: std::collections::BTreeSet<(u8, u8, u8)> = std::collections::BTreeSet::new();
+
+        // --- list + footer, help overlay, confirm modal --------------------------------
+        // Each model's `list_view` is computed **once** and drawn at both depths, so nothing
+        // clock-derived (an elapsed, a countdown) can drift between the two renders and be
+        // mistaken for a hue difference.
+        let list_cases: Vec<(&str, DashboardModel)> = {
+            let plain = depth_fixture();
+            let mut help = depth_fixture();
+            help.apply_intent(UiIntent::HelpToggle);
+            let mut confirm = depth_fixture();
+            confirm.request_confirm(
+                ConfirmVerb::Force,
+                vec!["watch::監視サービス".into(), "watch::café_wörker".into()],
+            );
+            vec![
+                ("list+footer", plain),
+                ("help overlay", help),
+                ("confirm modal", confirm),
+            ]
+        };
+        for (what, m) in &list_cases {
+            let view = list_view(m, m.started, stock());
+            let draw = |palette: Palette| {
+                let mut state = TableState::default();
+                state.select(view.selected);
+                Terminal::new(TestBackend::new(w, h))
+                    .unwrap()
+                    .draw(|frame| {
+                        render_list(frame, &view, &mut state, m.run_state, palette);
+                        finish_frame(frame, m, palette, stock());
+                    })
+                    .unwrap()
+                    .buffer
+                    .clone()
+            };
+            let (ansi, rgb) = (draw(Palette::Ansi), draw(Palette::Rgb));
+            assert_only_the_hue_moved(what, &ansi, &rgb);
+            seen.extend(rgb_hues(&rgb));
+        }
+
+        // --- info page ------------------------------------------------------------------
+        {
+            let mut m = depth_fixture();
+            m.select_index(row_index_of(&m, "監視サービス"));
+            m.apply_intent(UiIntent::InfoToggle);
+            let view = info_view(&m, m.started + Duration::from_secs(8), stock())
+                .expect("the info view is open");
+            let draw = |palette: Palette| {
+                Terminal::new(TestBackend::new(w, h))
+                    .unwrap()
+                    .draw(|frame| {
+                        render_info(frame, &view, palette);
+                        finish_frame(frame, &m, palette, stock());
+                    })
+                    .unwrap()
+                    .buffer
+                    .clone()
+            };
+            let (ansi, rgb) = (draw(Palette::Ansi), draw(Palette::Rgb));
+            assert_only_the_hue_moved("info", &ansi, &rgb);
+            seen.extend(rgb_hues(&rgb));
+        }
+
+        // --- the run view: the tree pane and the log pane, each under its own header ------
+        for focus in [Pane::Tree, Pane::Log] {
+            let mut m = split_fixture(focus);
+            let footer = run_footer_of(&m);
+            let geom = split_geom(&m, w, h);
+            m.set_tree_viewport(geom.tree_body_h);
+            m.set_log_viewport(geom.log_body_h);
+            m.set_log_content_width(geom.log_content_w);
+            let now = Instant::now();
+            let tree = treeview::tree_view(&m, geom.tree_body_h, tree_stamp(), geom.tree_content_w)
+                .expect("a tree view");
+            let log = log_view(&m, now, geom.log_body_h, geom.log_content_w).expect("a log view");
+            let card = m.tree_card().expect("the run service");
+            let header = layout::service_row(&m, card, "", layout::NameStyle::Qualified, now);
+            let cols: Vec<Column> = visible_columns(w).collect();
+            let draw = |palette: Palette| {
+                Terminal::new(TestBackend::new(w, h))
+                    .unwrap()
+                    .draw(|frame| {
+                        render_split(frame, &header, &cols, &tree, &log, &footer, focus, palette);
+                        finish_frame(frame, &m, palette, stock());
+                    })
+                    .unwrap()
+                    .buffer
+                    .clone()
+            };
+            let (ansi, rgb) = (draw(Palette::Ansi), draw(Palette::Rgb));
+            let what = format!("run view ({focus:?} pane)");
+            assert_only_the_hue_moved(&what, &ansi, &rgb);
+            seen.extend(rgb_hues(&rgb));
+        }
+
+        // --- the vacuity guard -----------------------------------------------------------
+        // Every hue role but `Inherit` (which is the terminal's own fg in both arms, by
+        // design) reached a cell somewhere across the six renders above. Without this, "the
+        // buffers are equal except for colour" is trivially true of two colourless grids.
+        for role in [
+            Hue::Accent,
+            Hue::Caution,
+            Hue::Alarm,
+            Hue::Ok,
+            Hue::Idle,
+            Hue::Muted,
+            Hue::Bright,
+            Hue::Selection,
+        ] {
+            let Some(Color::Rgb(r, g, b)) = Palette::Rgb.hue(role) else {
+                panic!("{role:?} has a 24-bit spelling");
+            };
+            assert!(
+                seen.contains(&(r, g, b)),
+                "{role:?} (#{r:02x}{g:02x}{b:02x}) is painted by no surface — the differential \
+                 would not cover it; painted: {seen:?}"
+            );
+        }
+        // And `Inherit` really is the untinted `Reset` in the RGB arm, not a triple.
+        assert_eq!(Palette::Rgb.hue(Hue::Inherit), Some(Color::Reset));
+    }
+
+    #[test]
+    fn no_color_flattens_every_requested_palette() {
+        use ratatui::backend::TestBackend;
+        let (w, h) = (110u16, 32u16);
+
+        // The pure leg: `NO_COLOR` outranks the config, whatever the config asked for. This
+        // is the precedence `NO_COLOR` → `top { color }` → `ansi`, asserted at the one place
+        // that enforces it.
+        let no_color = no_color_disables(Some(OsStr::new("1")));
+        assert!(no_color, "a present, non-empty NO_COLOR suppresses colour");
+        for requested in [Palette::Plain, Palette::Ansi, Palette::Rgb] {
+            assert_eq!(
+                resolve_depth(requested, no_color),
+                Palette::Plain,
+                "NO_COLOR flattens a requested {requested:?}"
+            );
+            assert_eq!(
+                resolve_depth(requested, false),
+                requested,
+                "without NO_COLOR the requested {requested:?} is what paints"
+            );
+        }
+
+        // The buffer leg, over the adversarial board: a session that asked for `truecolor`
+        // and a session that asked for `ansi` paint the **same** grid once `NO_COLOR` has
+        // flattened both — cell for cell, hues included. So the operator's config cannot
+        // reintroduce a colour the environment refused.
+        let m = depth_fixture();
+        let view = list_view(&m, m.started, stock());
+        let draw = |requested: Palette| {
+            let palette = resolve_depth(requested, no_color);
+            let mut state = TableState::default();
+            state.select(view.selected);
+            Terminal::new(TestBackend::new(w, h))
+                .unwrap()
+                .draw(|frame| {
+                    render_list(frame, &view, &mut state, m.run_state, palette);
+                    finish_frame(frame, &m, palette, stock());
+                })
+                .unwrap()
+                .buffer
+                .clone()
+        };
+        let (from_ansi, from_rgb) = (draw(Palette::Ansi), draw(Palette::Rgb));
+        assert_eq!(from_ansi.area, from_rgb.area);
+        for (i, (a, r)) in from_ansi
+            .content()
+            .iter()
+            .zip(from_rgb.content().iter())
+            .enumerate()
+        {
+            assert_eq!(
+                (r.symbol(), r.fg, r.bg, r.modifier),
+                (a.symbol(), a.fg, a.bg, a.modifier),
+                "cell #{i}: `color truecolor` changed the NO_COLOR render"
+            );
+        }
+        // And that shared render is today's: no background anywhere, and the only foreground
+        // any cell carries is the receded-cell mute — the one hue afkd paints under
+        // `NO_COLOR` too, by the decision [`recede_style`] records. Nothing 24-bit reaches
+        // the grid, whatever was requested.
+        let mute = Palette::Plain.always_hue(Hue::Muted);
+        for (i, cell) in from_rgb.content().iter().enumerate() {
+            assert!(
+                cell.fg == Color::Reset || cell.fg == mute,
+                "cell #{i} carries {:?} under NO_COLOR — only the receded mute may",
+                cell.fg
+            );
+            assert_eq!(
+                cell.bg,
+                Color::Reset,
+                "cell #{i} sets a background under NO_COLOR"
+            );
+        }
+    }
+
+    #[test]
+    fn no_color_literal_survives_outside_the_palette() {
+        // Every hue the shell picks is spelled once, in `crate::palette` — the tree
+        // connector's `Reset` included, which comes back as `Hue::Inherit`. Scanned over the
+        // module's own source, cut at the test marker (the tests still name `Color::` freely
+        // — that is exactly how the ANSI arm is held byte-identical) and with comment lines
+        // dropped, since the prose still names the old colours where it explains them.
+        const SRC: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/shell.rs"));
+        const MARKER: &str = "#[cfg(test)]\nmod tests {";
+        let (production, _) = SRC
+            .split_once(MARKER)
+            .expect("the test module marker still starts the colocated tests");
+        // Anti-vacuity: a moved or reworded marker must not silently empty the scan.
+        let lines: Vec<&str> = production.lines().collect();
+        assert!(
+            lines.len() > 3_000,
+            "the scanned slice is the whole production half, not a stub: {} lines",
+            lines.len()
+        );
+        let offenders: Vec<(usize, &str)> = lines
+            .iter()
+            .enumerate()
+            .filter(|(_, line)| !line.trim_start().starts_with("//"))
+            .filter(|(_, line)| line.contains("Color::"))
+            .map(|(i, line)| (i + 1, line.trim()))
+            .collect();
+        assert!(
+            offenders.is_empty(),
+            "every hue is spelled in `crate::palette`, not here: {offenders:?}"
+        );
+        // The positive control: the scan *can* see a `Color::` (the tests below are full of
+        // them), so an empty result is a real absence and not a broken predicate.
+        assert!(
+            SRC.contains("Color::"),
+            "the file names `Color::` somewhere, so the scan is not vacuous"
+        );
+    }
+
     #[test]
     fn dismissing_a_popup_restores_the_backdrop_next_paint() {
         use ratatui::backend::TestBackend;
@@ -11680,8 +12053,8 @@ mod tests {
                 state.select(view.selected);
                 terminal
                     .draw(|frame| {
-                        render_list(frame, &view, state, m.run_state, true);
-                        render_overlays(frame, m, true, stock());
+                        render_list(frame, &view, state, m.run_state, Palette::Ansi);
+                        render_overlays(frame, m, Palette::Ansi, stock());
                     })
                     .unwrap();
             };
@@ -11744,7 +12117,7 @@ mod tests {
         );
         assert_eq!(
             BACKDROP_RECEDE.add_modifier,
-            recede_style(true, false, false).add_modifier,
+            recede_style(true, false, Palette::Plain).add_modifier,
             "it is literally the house recede's DIM, at frame granularity"
         );
     }
@@ -11797,10 +12170,10 @@ mod tests {
         m: &crate::model::DashboardModel,
         w: u16,
         h: u16,
-        color: bool,
+        palette: Palette,
     ) -> Terminal<ratatui::backend::TestBackend> {
         let mut state = TableState::default();
-        render_list_buf_with_state(m, w, h, color, &mut state)
+        render_list_buf_with_state(m, w, h, palette, &mut state)
     }
 
     /// Like [`render_list_buf`] but threads a caller-provided [`TableState`], mirroring the
@@ -11811,7 +12184,7 @@ mod tests {
         m: &crate::model::DashboardModel,
         w: u16,
         h: u16,
-        color: bool,
+        palette: Palette,
         state: &mut TableState,
     ) -> Terminal<ratatui::backend::TestBackend> {
         use crate::layout::list_view;
@@ -11827,7 +12200,7 @@ mod tests {
         terminal
             // The run state comes from the model, as the prod caller passes it — so a
             // quitting board renders its drain header here too.
-            .draw(|frame| render_list(frame, &view, state, m.run_state, color))
+            .draw(|frame| render_list(frame, &view, state, m.run_state, palette))
             .unwrap();
         terminal
     }
@@ -11883,7 +12256,7 @@ mod tests {
         // Stamp the full list content width exactly as `draw_list` does, so the peek renders its
         // real (untruncated-at-this-width) line rather than a bare `…`.
         m.set_list_content_width(list_content_width(w));
-        let terminal = render_list_buf(&m, w, h, false);
+        let terminal = render_list_buf(&m, w, h, Palette::Plain);
         let buf = terminal.backend().buffer();
         let py = (0..h)
             .find(|&y| row_text(buf, y, w).contains("tools/bcx"))
@@ -11955,7 +12328,7 @@ mod tests {
         m.apply_intent(crate::model::UiIntent::ToggleCollapse);
         let (w, h) = (120u16, 12u16);
         m.set_list_content_width(list_content_width(w));
-        let terminal = render_list_buf(&m, w, h, false);
+        let terminal = render_list_buf(&m, w, h, Palette::Plain);
         let buf = terminal.backend().buffer();
         // The member row paints the 2-cell 🔹 diamond, a space, then the name; the peek's body
         // bar (`▏ `) hangs off the icon's last cell. Scan for the diamond and the bar in the real
@@ -12040,7 +12413,7 @@ mod tests {
         m.apply_intent(crate::model::UiIntent::ToggleCollapse); // peek it
         let (w, h) = (120u16, 12u16);
         m.set_list_content_width(list_content_width(w));
-        let terminal = render_list_buf(&m, w, h, false);
+        let terminal = render_list_buf(&m, w, h, Palette::Plain);
         let buf = terminal.backend().buffer();
         let py = (0..h)
             .find(|&y| row_text(buf, y, w).contains("cargo test"))
@@ -12276,8 +12649,8 @@ mod tests {
             // mis-colour it, so this pins that only the trailing ST glyph is peeled.
             let prefix = format!("▏ ⚙\u{fe0e} git -C $d fetch {glyph} origin …   0 ln  1.9s  ");
             let service = format!("{prefix}{glyph}");
-            for color in [false, true] {
-                let line = peek_row_spans(&service, status, color);
+            for palette in [Palette::Plain, Palette::Ansi] {
+                let line = peek_row_spans(&service, status, palette);
                 // This prefix leads straight with `▏ ` (an empty guide — a top-level/
                 // guideless peek), so `peek_prefix_spans` skips the guide branch and returns the
                 // single dim run: exactly 2 spans (dim prefix + ST), byte-identical to before.
@@ -12288,8 +12661,8 @@ mod tests {
                 );
                 assert_eq!(
                     line.spans.last().unwrap(),
-                    &status_cell(status, false, false, color),
-                    "peek ST span == tree ST span for {status:?} (color={color})"
+                    &status_cell(status, false, false, palette),
+                    "peek ST span == tree ST span for {status:?} (palette={palette:?})"
                 );
                 // strip_suffix peeled only the trailing glyph: the in-label copy stays in the dim
                 // prefix (not re-hued), and the prefix carries the peek's dim (non-italic) style.
@@ -12301,7 +12674,7 @@ mod tests {
                 );
                 assert_eq!(
                     first.style,
-                    peek_line_style(false, color),
+                    peek_line_style(false, palette),
                     "the label/OUT/TOOK prefix rides the dim peek style"
                 );
             }
@@ -12324,12 +12697,12 @@ mod tests {
             let g = status_glyph(status, false);
             let body = format!("{TREE_BODY_BAR}└─ 🤖 selfdev_builder …   0 ln  1.9s  ");
             let service = format!("{guide}{body}{g}");
-            for color in [false, true] {
-                let line = peek_row_spans(&service, status, color);
+            for palette in [Palette::Plain, Palette::Ansi] {
+                let line = peek_row_spans(&service, status, palette);
                 assert_eq!(
                     line.spans.len(),
                     3,
-                    "a grouped peek splits into guide + dim body + ST (color={color})"
+                    "a grouped peek splits into guide + dim body + ST (palette={palette:?})"
                 );
                 // Span 0 — the group guide, at the shared connector style, so it reads the same
                 // weight as the sibling service rows' connectors above and below. Asserted
@@ -12343,18 +12716,18 @@ mod tests {
                 );
                 assert!(
                     !guide_span.style.add_modifier.contains(Modifier::DIM),
-                    "the group guide is NOT dimmed (color={color})"
+                    "the group guide is NOT dimmed (palette={palette:?})"
                 );
                 let sibling_cell = format!("{TREE_CONNECTOR_MID}🤖   selfdev_builder");
                 let sibling = service_prefix_spans(
                     &sibling_cell,
                     sibling_cell.len() - "selfdev_builder".len()..sibling_cell.len(),
                     false,
-                    color,
+                    palette,
                 );
                 assert_eq!(
                     guide_span.style, sibling[0].style,
-                    "the peek guide and a service row's connector are one style (color={color})"
+                    "the peek guide and a service row's connector are one style (palette={palette:?})"
                 );
                 // Span 1 — the peek body (from `▏ ` on), dim.
                 let body_span = &line.spans[1];
@@ -12365,10 +12738,10 @@ mod tests {
                 );
                 assert_eq!(
                     body_span.style,
-                    peek_line_style(false, color),
-                    "the peek body rides the dim peek style (color={color})"
+                    peek_line_style(false, palette),
+                    "the peek body rides the dim peek style (palette={palette:?})"
                 );
-                if color {
+                if palette.on() {
                     // The split now separates two *live* legs, not just a modifier: the body
                     // carries the recede's `DarkGray` while the guide keeps the connector's
                     // full-weight `Reset`, so the fgs must differ.
@@ -12380,8 +12753,8 @@ mod tests {
                 // Span 2 — the ST glyph, the shared status cell (unchanged hue).
                 assert_eq!(
                     line.spans.last().unwrap(),
-                    &status_cell(status, false, false, color),
-                    "the ST span is the shared status_cell for {status:?} (color={color})"
+                    &status_cell(status, false, false, palette),
+                    "the ST span is the shared status_cell for {status:?} (palette={palette:?})"
                 );
             }
         }
@@ -12444,7 +12817,7 @@ mod tests {
         m.apply_intent(crate::model::UiIntent::ToggleCollapse); // peek `deploy`
         let (w, h) = (120u16, 12u16);
         m.set_list_content_width(list_content_width(w));
-        let terminal = render_list_buf(&m, w, h, false);
+        let terminal = render_list_buf(&m, w, h, Palette::Plain);
         let buf = terminal.backend().buffer();
         // The continuation column runs straight down through the group's members: the connector's
         // first cell reads `├` on the peeked `deploy` service row, `│` on its peek rows below, and
@@ -12565,7 +12938,7 @@ mod tests {
         m.apply_intent(crate::model::UiIntent::ToggleCollapse); // peek `déploy`
         let (w, h) = (120u16, 12u16);
         m.set_list_content_width(list_content_width(w));
-        let terminal = render_list_buf(&m, w, h, true);
+        let terminal = render_list_buf(&m, w, h, Palette::Ansi);
         let buf = terminal.backend().buffer();
         let deploy_y = (0..h)
             .find(|&y| row_text(buf, y, w).contains("déploy"))
@@ -12591,7 +12964,7 @@ mod tests {
         );
         // The body — scanned at the body bar, on a double-width CJK cell, at the em dash, and on
         // the ASCII tail past the wide glyphs — carries both rungs, from the one shade knob.
-        let expected = recede_style(true, false, true);
+        let expected = recede_style(true, false, Palette::Ansi);
         for g in ["▏", "生", "—", "b"] {
             let x = first_glyph_col(buf, peek_y, w, g)
                 .unwrap_or_else(|| panic!("the peek body's {g:?} renders"));
@@ -12634,7 +13007,7 @@ mod tests {
         m.apply_intent(crate::model::UiIntent::ToggleCollapse); // peek `deploy` → empty placeholder
         let (w, h) = (120u16, 12u16);
         m.set_list_content_width(list_content_width(w));
-        let terminal = render_list_buf(&m, w, h, false);
+        let terminal = render_list_buf(&m, w, h, Palette::Plain);
         let buf = terminal.backend().buffer();
         let py = (0..h)
             .find(|&y| row_text(buf, y, w).contains("empty"))
@@ -12681,7 +13054,7 @@ mod tests {
             list.select_initial();
             list.apply_intent(crate::model::UiIntent::ToggleCollapse);
             list.set_list_content_width(list_content_width(w));
-            let lterm = render_list_buf(&list, w, h, true);
+            let lterm = render_list_buf(&list, w, h, Palette::Ansi);
             let lbuf = lterm.backend().buffer();
             let ly = (0..h)
                 .find(|&y| row_text(lbuf, y, w).contains("cargo test"))
@@ -12690,7 +13063,7 @@ mod tests {
             // Tree: the same node in the run-tree view.
             let mut tree = base.clone();
             tree.apply_intent(crate::model::UiIntent::TreeOpen);
-            let tterm = render_tree_buf(&tree, w, h, true);
+            let tterm = render_tree_buf(&tree, w, h, Palette::Ansi);
             let tbuf = tterm.backend().buffer();
             let ty = (0..h)
                 .find(|&y| row_text(tbuf, y, w).contains("cargo test"))
@@ -12699,7 +13072,7 @@ mod tests {
             let g = status_glyph(status, false);
             let lc = glyph_col(lbuf, ly, w, g).expect("the peek's ST glyph");
             let tc = glyph_col(tbuf, ty, w, g).expect("the tree's ST glyph");
-            let want_fg = status_style(status, false, false, true).fg;
+            let want_fg = status_style(status, false, false, Palette::Ansi).fg;
             assert_eq!(
                 cell_fg(lbuf, lc, ly),
                 want_fg,
@@ -12740,7 +13113,7 @@ mod tests {
         m.apply_intent(crate::model::UiIntent::ToggleCollapse); // peek it
         let (w, h) = (120u16, 12u16);
         m.set_list_content_width(list_content_width(w));
-        let terminal = render_list_buf(&m, w, h, false);
+        let terminal = render_list_buf(&m, w, h, Palette::Plain);
         let buf = terminal.backend().buffer();
         let py = (0..h)
             .find(|&y| row_text(buf, y, w).contains("empty"))
@@ -12827,7 +13200,7 @@ mod tests {
         let view = treeview::tree_view(&m, 20, stamp, 60).expect("a tree view in the tree mode");
         let mut terminal = Terminal::new(TestBackend::new(60, 24)).unwrap();
         terminal
-            .draw(|frame| render_tree_pane(frame, &view, frame.area(), true))
+            .draw(|frame| render_tree_pane(frame, &view, frame.area(), Palette::Ansi))
             .unwrap();
         let buf = terminal.backend().buffer();
         let screen = whole_buf(buf, 60, 24);
@@ -12914,7 +13287,7 @@ mod tests {
         let view = treeview::tree_view(&m, 20, stamp, 70).expect("a tree view");
         let mut terminal = Terminal::new(TestBackend::new(70, 24)).unwrap();
         terminal
-            .draw(|frame| render_tree_pane(frame, &view, frame.area(), true))
+            .draw(|frame| render_tree_pane(frame, &view, frame.area(), Palette::Ansi))
             .unwrap();
         let screen = whole_buf(terminal.backend().buffer(), 70, 24);
         assert!(
@@ -12976,7 +13349,7 @@ mod tests {
             let view = treeview::tree_view(&m, 20, stamp, 60).expect("a tree view");
             let mut terminal = Terminal::new(TestBackend::new(60, 24)).unwrap();
             terminal
-                .draw(|frame| render_tree_pane(frame, &view, frame.area(), true))
+                .draw(|frame| render_tree_pane(frame, &view, frame.area(), Palette::Ansi))
                 .unwrap();
             whole_buf(terminal.backend().buffer(), 60, 24)
         };
@@ -13043,7 +13416,11 @@ mod tests {
         // Stamp the viewport like `draw_tree` would, so a later manual move re-clamps against
         // the same height (one-frame-lag, as in production).
         m.set_tree_viewport(h as usize);
-        let screen = whole_buf(render_tree_buf(&m, w, h, true).backend().buffer(), w, h);
+        let screen = whole_buf(
+            render_tree_buf(&m, w, h, Palette::Ansi).backend().buffer(),
+            w,
+            h,
+        );
         // The follow indicator lives in the split footer now (the pane draws no footer); read
         // it from the focused tree pane's live follow state.
         let footer = |m: &DashboardModel| {
@@ -13064,7 +13441,11 @@ mod tests {
         );
         // `g` disengages follow and jumps to the top — the root is back, the footer flips.
         m.apply_intent(UiIntent::TreeFirst);
-        let screen = whole_buf(render_tree_buf(&m, w, h, true).backend().buffer(), w, h);
+        let screen = whole_buf(
+            render_tree_buf(&m, w, h, Palette::Ansi).backend().buffer(),
+            w,
+            h,
+        );
         assert!(
             footer(&m).contains("follow ○"),
             "g disengaged follow — the footer shows it: {}",
@@ -13192,7 +13573,7 @@ mod tests {
         m: &crate::model::DashboardModel,
         w: u16,
         h: u16,
-        color: bool,
+        palette: Palette,
     ) -> Terminal<ratatui::backend::TestBackend> {
         use ratatui::backend::TestBackend;
         // Mirror `draw_tree`'s per-frame viewport stamp so the follow resolver reads the
@@ -13209,7 +13590,7 @@ mod tests {
         // Render the tree **pane** full-frame, focused — the pane title band is `TITLE_ROWS`
         // tall (label + spacer), so the body still starts at y=2 like the old full-screen tree.
         terminal
-            .draw(|frame| render_tree_pane(frame, &view, frame.area(), color))
+            .draw(|frame| render_tree_pane(frame, &view, frame.area(), palette))
             .unwrap();
         terminal
     }
@@ -13235,7 +13616,7 @@ mod tests {
             (Cmd, 7, Some(1), "d1-sibling"),
         ]);
         let (w, h) = (80u16, 24u16);
-        let term = render_tree_buf(&m, w, h, true);
+        let term = render_tree_buf(&m, w, h, Palette::Ansi);
         let buf = term.backend().buffer();
         // Body rows start at y=2 (after the pinned title and its blank spacer). Pre-order:
         // 1,2,3,4,5,6,7 → node 2 (depth 1) at y=3, node 6 (depth 5) at y=7.
@@ -13280,7 +13661,7 @@ mod tests {
         // Wide enough that OUT + TOOK + ST all show (content width >= TREE_RAIL_SHOW_OUT), but
         // the long path still overruns the label budget and truncates.
         let (w, h) = (70u16, 24u16);
-        let term = render_tree_buf(&m, w, h, true);
+        let term = render_tree_buf(&m, w, h, Palette::Ansi);
         let buf = term.backend().buffer();
         // The child Cmd row: title (y0) + blank spacer (y1) + root (y2) + child (y3).
         let row = row_text(buf, 3, w);
@@ -13316,7 +13697,7 @@ mod tests {
             (Sandbox, 5, Some(1), "sandbox"),
         ]);
         let (w, h) = (80u16, 24u16);
-        let term = render_tree_buf(&m, w, h, true);
+        let term = render_tree_buf(&m, w, h, Palette::Ansi);
         let buf = term.backend().buffer();
         // Pre-order 1,2,3,4,5 → the four children on consecutive rows y=3..7.
         let ok = status_glyph(NodeStatus::Ok, false);
@@ -13345,7 +13726,7 @@ mod tests {
             (Cmd, 6, Some(5), &long),
         ]);
         let (w, h) = (80u16, 24u16);
-        let term = render_tree_buf(&m, w, h, true);
+        let term = render_tree_buf(&m, w, h, Palette::Ansi);
         let buf = term.backend().buffer();
         let row = (0..w).map(|x| glyph(buf, x, 7)).collect::<String>();
         assert!(row.contains('…'), "the long label elides: {row:?}");
@@ -13452,7 +13833,7 @@ mod tests {
         let ok = status_glyph(NodeStatus::Ok, false);
 
         // Overflow: 15 rows in a 10-row frame → the gutter shows in the last column.
-        let over = render_tree_buf(&m, w, 10, true);
+        let over = render_tree_buf(&m, w, 10, Palette::Ansi);
         let ob = over.backend().buffer();
         assert!(
             (2..10).any(|y| matches!(glyph(ob, w - 1, y).as_str(), "█" | "░")),
@@ -13460,7 +13841,7 @@ mod tests {
         );
 
         // Fits: 15 rows in a 24-row frame → no gutter glyph anywhere in the last column.
-        let fit = render_tree_buf(&m, w, 24, true);
+        let fit = render_tree_buf(&m, w, 24, Palette::Ansi);
         let fb = fit.backend().buffer();
         assert!(
             (2..24).all(|y| !matches!(glyph(fb, w - 1, y).as_str(), "█" | "░")),
@@ -13486,7 +13867,7 @@ mod tests {
         for (w, want_cost, want_took) in
             [(80u16, true, true), (54, false, true), (34, false, false)]
         {
-            let term = render_tree_buf(&m, w, 24, true);
+            let term = render_tree_buf(&m, w, 24, Palette::Ansi);
             let buf = term.backend().buffer();
             let screen = whole_buf(buf, w, 24);
             assert_eq!(
@@ -13512,25 +13893,28 @@ mod tests {
         // ST is the only cell that takes a fg, and only when color is on — under NO_COLOR
         // it degrades to bold/dim. (A selected row brightens the band — see the selection
         // tests — but the White it takes is a selection brightness, not a status hue.)
-        for color in [false, true] {
+        for palette in [Palette::Plain, Palette::Ansi] {
             assert_eq!(
-                rail_cell_style(false, color).fg,
+                rail_cell_style(false, palette).fg,
                 None,
                 "OUT/TOOK never set a fg"
             );
-            assert!(rail_cell_style(false, color)
+            assert!(rail_cell_style(false, palette)
                 .add_modifier
                 .contains(Modifier::DIM));
         }
         // ST (unselected): a fg only under color; a failure still bolds under NO_COLOR.
-        assert_eq!(status_style(NodeStatus::Ok, false, false, false).fg, None);
         assert_eq!(
-            status_style(NodeStatus::Ok, false, false, true).fg,
+            status_style(NodeStatus::Ok, false, false, Palette::Plain).fg,
+            None
+        );
+        assert_eq!(
+            status_style(NodeStatus::Ok, false, false, Palette::Ansi).fg,
             Some(Color::Green),
             "ST is the one coloured cell"
         );
         assert!(
-            status_style(NodeStatus::Failed, false, false, false)
+            status_style(NodeStatus::Failed, false, false, Palette::Plain)
                 .add_modifier
                 .contains(Modifier::BOLD),
             "a failure stays distinguishable under NO_COLOR"
@@ -13571,7 +13955,7 @@ mod tests {
         use afkd_engine::trace::NodeKind::{Cmd, Workflow};
         let m = tree_model(&[(Workflow, 1, None, "root"), (Cmd, 2, Some(1), "step")]);
         let (w, h) = (80u16, 24u16);
-        let term = render_tree_buf(&m, w, h, true);
+        let term = render_tree_buf(&m, w, h, Palette::Ansi);
         let buf = term.backend().buffer();
         // Pre-order 1,2 → the root (selected by default) at y=2, the child at y=3.
         let label_x = text_col(buf, 2, w, "root").expect("a label on the selected row");
@@ -13605,18 +13989,18 @@ mod tests {
     fn selected_st_keeps_hue_and_bolds() {
         // The selected row's ST keeps its hue and bolds; the unselected ST dims.
         assert_eq!(
-            status_style(NodeStatus::Ok, false, true, true).fg,
+            status_style(NodeStatus::Ok, false, true, Palette::Ansi).fg,
             Some(Color::Green),
             "a selected Ok ST keeps its green hue"
         );
         assert!(
-            status_style(NodeStatus::Ok, false, true, true)
+            status_style(NodeStatus::Ok, false, true, Palette::Ansi)
                 .add_modifier
                 .contains(Modifier::BOLD),
             "a selected ST bolds"
         );
         assert!(
-            status_style(NodeStatus::Ok, false, false, true)
+            status_style(NodeStatus::Ok, false, false, Palette::Ansi)
                 .add_modifier
                 .contains(Modifier::DIM),
             "an unselected quiet ST dims"
@@ -13625,7 +14009,7 @@ mod tests {
         use afkd_engine::trace::NodeKind::{Cmd, Workflow};
         let m = tree_model(&[(Workflow, 1, None, "root"), (Cmd, 2, Some(1), "step")]);
         let (w, h) = (80u16, 24u16);
-        let term = render_tree_buf(&m, w, h, true);
+        let term = render_tree_buf(&m, w, h, Palette::Ansi);
         let buf = term.backend().buffer();
         let ok = status_glyph(NodeStatus::Ok, false);
         let sel_st = glyph_col(buf, 2, w, ok).expect("the selected row's ST");
@@ -13653,7 +14037,7 @@ mod tests {
         use afkd_engine::trace::NodeKind::{Cmd, Workflow};
         let m = tree_model(&[(Workflow, 1, None, "root"), (Cmd, 2, Some(1), "step")]);
         let (w, h) = (80u16, 24u16);
-        let term = render_tree_buf(&m, w, h, false);
+        let term = render_tree_buf(&m, w, h, Palette::Plain);
         let buf = term.backend().buffer();
         let ok = status_glyph(NodeStatus::Ok, false);
         let out_x = first_glyph_col(buf, 2, w, "$").expect("an OUT `$` on the selected row");
@@ -13693,7 +14077,7 @@ mod tests {
             if frame == 1 {
                 m.apply_intent(UiIntent::TreeCursorDown);
             }
-            let term = render_tree_buf(&m, w, h, true);
+            let term = render_tree_buf(&m, w, h, Palette::Ansi);
             let buf = term.backend().buffer();
             for y in [2u16, 3u16] {
                 let label = if y == 2 { "root" } else { "step" };
@@ -13741,7 +14125,7 @@ mod tests {
         now: Instant,
         w: u16,
         h: u16,
-        color: bool,
+        palette: Palette,
     ) -> Terminal<ratatui::backend::TestBackend> {
         use crate::layout::list_view;
         use ratatui::backend::TestBackend;
@@ -13750,7 +14134,7 @@ mod tests {
         state.select(view.selected);
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
         terminal
-            .draw(|frame| render_list(frame, &view, &mut state, m.run_state, color))
+            .draw(|frame| render_list(frame, &view, &mut state, m.run_state, palette))
             .unwrap();
         terminal
     }
@@ -13796,7 +14180,7 @@ mod tests {
         let (w, h) = (100u16, 24u16);
 
         // List.
-        let list = render_list_buf(&one_service_model(), w, h, false);
+        let list = render_list_buf(&one_service_model(), w, h, Palette::Plain);
         assert!(
             !edges_have_box_glyph(list.backend().buffer(), w, h),
             "the list view draws no outer frame"
@@ -13817,7 +14201,7 @@ mod tests {
         let view = sample_info_view();
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
         terminal
-            .draw(|frame| render_info(frame, &view, false))
+            .draw(|frame| render_info(frame, &view, Palette::Plain))
             .unwrap();
         assert!(
             !edges_have_box_glyph(terminal.backend().buffer(), w, h),
@@ -13893,7 +14277,7 @@ mod tests {
             c.badge = Badge::Idle;
         }
 
-        let term = render_list_buf(&m, w, h, false);
+        let term = render_list_buf(&m, w, h, Palette::Plain);
         // Each marker sits immediately left of the name — the icon at column `c` owns its
         // measured width, then the separating space, so the marker lands at `c + width(icon) + 1`
         // (3 for the width-2 diamond, derived rather than typed). The normal row carries nothing
@@ -13994,8 +14378,8 @@ mod tests {
 
         // The emoji marker carries its own presentation,
         // so it renders identically either way (the whole point of dropping the DIM sigil).
-        for color in [true, false] {
-            let term = render_list_buf(&m, w, h, color);
+        for palette in [Palette::Ansi, Palette::Plain] {
+            let term = render_list_buf(&m, w, h, palette);
             let exec_y = name_start(&term, w, h, "afkd_grooming")
                 .expect("orphan rendered")
                 .1;
@@ -14007,12 +14391,12 @@ mod tests {
             assert_eq!(
                 col_in_row(&term, w, exec_y, ORPHAN_MARKER),
                 col_in_row(&term, w, exec_y, EXEC_ICON).map(|c| c + exec_offset),
-                "orphan+executing shows 🔷 then a space then 🪦 (color={color})"
+                "orphan+executing shows 🔷 then a space then 🪦 (palette={palette:?})"
             );
             assert_eq!(
                 col_in_row(&term, w, crash_y, STALE_MARKER),
                 col_in_row(&term, w, crash_y, WARN_ICON).map(|c| c + warn_offset),
-                "stale+crashed shows 🔸 then a space then 🕸️ (color={color})"
+                "stale+crashed shows 🔸 then a space then 🕸️ (palette={palette:?})"
             );
         }
     }
@@ -14025,7 +14409,7 @@ mod tests {
         let (w, h) = (100u16, 24u16);
         let mut m = one_service_model();
         m.set_version("9.9.9");
-        let terminal = render_list_buf(&m, w, h, false);
+        let terminal = render_list_buf(&m, w, h, Palette::Plain);
         let buf = terminal.backend().buffer();
         let row0: String = (0..w).map(|x| glyph(buf, x, 0)).collect();
         assert!(
@@ -14039,17 +14423,17 @@ mod tests {
         // The `top <ver>` skew segment is dim (never a status fg), so a few-patches-apart
         // client — the normal steady state — does not read as an alarm. Under NO_COLOR it
         // degrades to plain, legible text like the rest of the header.
-        let dim = skew_style(true);
+        let dim = skew_style(Palette::Ansi);
         assert!(
             dim.add_modifier.contains(Modifier::DIM),
-            "the skew segment is dim when color is on"
+            "the skew segment is dim when palette is on"
         );
         assert_eq!(
             dim.fg, None,
             "the skew segment carries no status foreground"
         );
         assert_eq!(
-            skew_style(false),
+            skew_style(Palette::Plain),
             Style::default(),
             "NO_COLOR degrades the skew segment to plain text"
         );
@@ -14061,7 +14445,7 @@ mod tests {
         // matched `afkd top`), so the header is byte-for-byte the plain `afkd <ver>` prefix
         // with no `top` segment.
         let (w, h) = (120u16, 24u16);
-        let terminal = render_list_buf(&one_service_model(), w, h, false);
+        let terminal = render_list_buf(&one_service_model(), w, h, Palette::Plain);
         let buf = terminal.backend().buffer();
         let row0: String = (0..w).map(|x| glyph(buf, x, 0)).collect();
         assert!(
@@ -14086,7 +14470,7 @@ mod tests {
         for daemon in ["9.9.9", "0.0.1"] {
             let mut m = one_service_model();
             m.set_version(daemon);
-            let terminal = render_list_buf(&m, w, h, false);
+            let terminal = render_list_buf(&m, w, h, Palette::Plain);
             let buf = terminal.backend().buffer();
             let row0: String = (0..w).map(|x| glyph(buf, x, 0)).collect();
             assert!(
@@ -14103,7 +14487,7 @@ mod tests {
         let (w, h) = (120u16, 24u16);
         let mut m = one_service_model();
         m.set_version("9.9.9");
-        let terminal = render_list_buf(&m, w, h, true);
+        let terminal = render_list_buf(&m, w, h, Palette::Ansi);
         let buf = terminal.backend().buffer();
         let row0: String = (0..w).map(|x| glyph(buf, x, 0)).collect();
         let top_col = row0.find("top ").expect("the skew segment is present") as u16;
@@ -14170,7 +14554,7 @@ mod tests {
         // `seed_from_snapshot_names_a_remote_endpoint_but_hides_the_local_socket`, and its
         // end-to-end witness is `e2e_top`'s split-header test against a real client target.
         let (w, h) = (100u16, 24u16);
-        let terminal = render_list_buf(&split_header_model(None), w, h, false);
+        let terminal = render_list_buf(&split_header_model(None), w, h, Palette::Plain);
         let buf = terminal.backend().buffer();
         let row0: String = (0..w).map(|x| glyph(buf, x, 0)).collect();
 
@@ -14201,8 +14585,12 @@ mod tests {
         // watches — so it renders as the last telemetry segment, landing on the pane edge.
         let (w, h) = (100u16, 24u16);
         let endpoint = "198.51.100.4:7777";
-        let terminal =
-            render_list_buf(&split_header_model(Some(endpoint.to_string())), w, h, false);
+        let terminal = render_list_buf(
+            &split_header_model(Some(endpoint.to_string())),
+            w,
+            h,
+            Palette::Plain,
+        );
         let buf = terminal.backend().buffer();
         let row0: String = (0..w).map(|x| glyph(buf, x, 0)).collect();
         assert!(
@@ -14224,7 +14612,12 @@ mod tests {
         // about the hide, not about needles that could never match.
         let (w, h) = (120u16, 24u16);
         let socket = "/home/u/.local/state/afkd/sock";
-        let terminal = render_list_buf(&split_header_model(Some(socket.into())), w, h, false);
+        let terminal = render_list_buf(
+            &split_header_model(Some(socket.into())),
+            w,
+            h,
+            Palette::Plain,
+        );
         let buf = terminal.backend().buffer();
         let row0: String = (0..w).map(|x| glyph(buf, x, 0)).collect();
         assert!(
@@ -14244,7 +14637,7 @@ mod tests {
         // *is* the grid, nothing above it, pinned to the bottom below.
         let (w, h) = (130u16, 24u16);
         let m = one_service_model();
-        let terminal = render_list_buf(&m, w, h, false);
+        let terminal = render_list_buf(&m, w, h, Palette::Plain);
         let buf = terminal.backend().buffer();
         let footer_h = footer_rows(
             &crate::layout::list_view(&m, m.started, stock()).footer,
@@ -14337,7 +14730,7 @@ mod tests {
         // first non-blank glyph — the start of the leading `Service` header, which now sits
         // flush at column 0.
         let hdr_x = |m: &crate::model::DashboardModel| -> u16 {
-            let terminal = render_list_buf(m, w, h, false);
+            let terminal = render_list_buf(m, w, h, Palette::Plain);
             let buf = terminal.backend().buffer();
             (0..w)
                 .find(|&x| glyph(buf, x, LIST_TITLE_ROWS) != " ")
@@ -14384,7 +14777,7 @@ mod tests {
         // non-blank column and assert they coincide — at column 0, where the flat board flushes
         // every row, with no *extra* per-row indent for the bar.
         let (w, h) = (100u16, 24u16);
-        let terminal = render_list_buf(&multi_service_model(), w, h, false);
+        let terminal = render_list_buf(&multi_service_model(), w, h, Palette::Plain);
         let buf = terminal.backend().buffer();
 
         let origin = |name: &str| -> u16 {
@@ -14463,7 +14856,7 @@ mod tests {
             "nothing but service rows renders flat",
         );
         for w in [40u16, 63, 79, 90, 120] {
-            let terminal = render_list_buf_at(&m, m.started, w, h, false);
+            let terminal = render_list_buf_at(&m, m.started, w, h, Palette::Plain);
             let buf = terminal.backend().buffer();
             assert_eq!(
                 header_x(buf, w, "Service"),
@@ -14496,7 +14889,7 @@ mod tests {
         // The flat frame at the top rung, held for the round-trip comparison below, and the
         // cursor's identity while flat.
         let w = 90u16;
-        let flat = render_list_buf_at(&m, m.started, w, h, false);
+        let flat = render_list_buf_at(&m, m.started, w, h, Palette::Plain);
         let before = m.selected_card().map(|c| c.name.clone());
 
         // Grouped (`v`): the same fixture, the same widths' top rung — the tree's geometry is
@@ -14504,7 +14897,7 @@ mod tests {
         // (chevron / connector), and the un-namespaced peer row steps in by the lead-in so its
         // icon shares the group-icon column.
         m.apply_intent(UiIntent::ViewToggle);
-        let terminal = render_list_buf_at(&m, m.started, w, h, false);
+        let terminal = render_list_buf_at(&m, m.started, w, h, Palette::Plain);
         let buf = terminal.backend().buffer();
         let hdr = (0..h)
             .find(|&y| {
@@ -14544,7 +14937,7 @@ mod tests {
 
         // A `v` round trip returns the flat board byte- *and* style-identical, cursor included.
         m.apply_intent(UiIntent::ViewToggle);
-        let back = render_list_buf_at(&m, m.started, w, h, false);
+        let back = render_list_buf_at(&m, m.started, w, h, Palette::Plain);
         assert_eq!(
             flat.backend().buffer(),
             back.backend().buffer(),
@@ -14571,7 +14964,7 @@ mod tests {
         // first-open list shows the full set, never an empty one.
         let mut first = multi_service_model();
         first.apply_intent(UiIntent::FilterBegin);
-        let first_buf = render_list_buf(&first, w, h, false);
+        let first_buf = render_list_buf(&first, w, h, Palette::Plain);
         let text = whole_buf(first_buf.backend().buffer(), w, h);
         for name in ["alpha", "bravo", "charlie"] {
             assert!(text.contains(name), "first open shows `{name}`: {text:?}");
@@ -14586,7 +14979,7 @@ mod tests {
         reopened.apply_intent(UiIntent::FilterBegin);
         reopened.apply_intent(UiIntent::FilterClear);
         reopened.apply_intent(UiIntent::FilterBegin);
-        let reopened_buf = render_list_buf(&reopened, w, h, false);
+        let reopened_buf = render_list_buf(&reopened, w, h, Palette::Plain);
         assert_eq!(
             first_buf.backend().buffer(),
             reopened_buf.backend().buffer(),
@@ -14608,11 +15001,11 @@ mod tests {
 
         let mut m = multi_service_model();
         m.apply_intent(UiIntent::FilterBegin);
-        let first = render_list_buf_with_state(&m, w, h, false, &mut state);
+        let first = render_list_buf_with_state(&m, w, h, Palette::Plain, &mut state);
 
         m.apply_intent(UiIntent::FilterClear);
         m.apply_intent(UiIntent::FilterBegin);
-        let reopened = render_list_buf_with_state(&m, w, h, false, &mut state);
+        let reopened = render_list_buf_with_state(&m, w, h, Palette::Plain, &mut state);
 
         assert_eq!(
             first.backend().buffer(),
@@ -14630,7 +15023,7 @@ mod tests {
         let (w, h) = (100u16, 24u16);
         let mut m = DashboardModel::seed("afkd.conf", Instant::now(), vec![]);
         m.apply_intent(UiIntent::FilterBegin);
-        let buf = render_list_buf(&m, w, h, false);
+        let buf = render_list_buf(&m, w, h, Palette::Plain);
         let backend = buf.backend();
         assert!(
             !whole_buf(backend.buffer(), w, h).contains('>'),
@@ -14660,7 +15053,7 @@ mod tests {
         }
 
         // The list header text survives the box removal.
-        let list = render_list_buf(&one_service_model(), w, h, false);
+        let list = render_list_buf(&one_service_model(), w, h, Palette::Plain);
         assert!(
             whole(list.backend().buffer(), w, h).contains(HEADER_PREFIX.trim_end()),
             "the list header survives without the box"
@@ -14681,7 +15074,7 @@ mod tests {
         let info = sample_info_view();
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
         terminal
-            .draw(|frame| render_info(frame, &info, false))
+            .draw(|frame| render_info(frame, &info, Palette::Plain))
             .unwrap();
         assert!(
             whole(terminal.backend().buffer(), w, h).contains(&info.title),
@@ -14694,7 +15087,7 @@ mod tests {
         // into the pinned title line with the dot. Every prefix glyph (digits, `·`, spaces)
         // is width-1, so `chars().count()` equals the dot's column.
         let dot_col = HEADER_PREFIX.chars().count() as u16;
-        let list = render_list_buf(&one_service_model(), w, h, true);
+        let list = render_list_buf(&one_service_model(), w, h, Palette::Ansi);
         assert_eq!(
             list.backend().buffer().cell((dot_col, 0)).unwrap().fg,
             Color::Green,
@@ -14713,7 +15106,7 @@ mod tests {
         let mut m = one_service_model();
         seed_load_history(&mut m);
         m.set_list_content_width(list_content_width(w));
-        let terminal = render_list_buf(&m, w, h, false);
+        let terminal = render_list_buf(&m, w, h, Palette::Plain);
         let buf = terminal.backend().buffer();
         assert!(row_text(buf, 0, w).contains("afkd"), "row 0 is the title");
         assert_eq!(
@@ -14742,7 +15135,7 @@ mod tests {
         let (w, h) = (100u16, 24u16);
         let mut m = one_service_model();
         m.set_list_content_width(list_content_width(w));
-        let terminal = render_list_buf(&m, w, h, false);
+        let terminal = render_list_buf(&m, w, h, Palette::Plain);
         let buf = terminal.backend().buffer();
         for y in [1u16, 2] {
             assert_eq!(
@@ -14770,7 +15163,7 @@ mod tests {
             let mut m = one_service_model();
             let window = seed_load_history(&mut m);
             m.set_list_content_width(list_content_width(w));
-            let terminal = render_list_buf(&m, w, h, false);
+            let terminal = render_list_buf(&m, w, h, Palette::Plain);
             let buf = terminal.backend().buffer();
             let want = crate::layout::plan_load_strip(&window, list_content_width(w))
                 .map(|strip| {
@@ -14805,8 +15198,8 @@ mod tests {
         let mut m = one_service_model();
         let window = seed_load_history(&mut m);
         m.set_list_content_width(list_content_width(w));
-        let read = |color: bool| -> (String, Vec<u16>) {
-            let terminal = render_list_buf(&m, w, h, color);
+        let read = |palette: Palette| -> (String, Vec<u16>) {
+            let terminal = render_list_buf(&m, w, h, palette);
             let buf = terminal.backend().buffer();
             let text = row_text(buf, 1, w);
             let painted = text.trim_end().chars().count() as u16;
@@ -14815,7 +15208,7 @@ mod tests {
                 assert_eq!(
                     cell_fg(buf, x, 1),
                     Some(Color::Reset),
-                    "the strip sets no foreground at column {x} (color = {color})"
+                    "the strip sets no foreground at column {x} (palette = {palette:?})"
                 );
                 if !cell_mod(buf, x, 1).contains(Modifier::DIM) {
                     lit.push(x);
@@ -14823,8 +15216,8 @@ mod tests {
             }
             (text, lit)
         };
-        let (colored, lit_colored) = read(true);
-        let (plain, lit_plain) = read(false);
+        let (colored, lit_colored) = read(Palette::Ansi);
+        let (plain, lit_plain) = read(Palette::Plain);
         assert_eq!(colored, plain, "the strip's text is colour-independent");
         assert_eq!(
             lit_colored, lit_plain,
@@ -14890,7 +15283,7 @@ mod tests {
         let mut m = one_service_model();
         seed_load_history(&mut m);
         m.set_list_content_width(list_content_width(w));
-        let list = render_list_buf(&m, w, h, false);
+        let list = render_list_buf(&m, w, h, Palette::Plain);
         let lbuf = list.backend().buffer();
         assert!(row_text(lbuf, 0, w).contains("afkd"), "row 0 is the title");
         let strip = row_text(lbuf, 1, w);
@@ -14935,7 +15328,7 @@ mod tests {
         let info = sample_info_view();
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
         terminal
-            .draw(|frame| render_info(frame, &info, false))
+            .draw(|frame| render_info(frame, &info, Palette::Plain))
             .unwrap();
         let buf = terminal.backend().buffer();
         assert!(row_text(buf, 0, w).contains("afkd ›"), "row 0 is the title");
@@ -14948,7 +15341,7 @@ mod tests {
 
         // Tree pane: row 0 the fixed `Tree` title, row 2 the root tree row (ADR-0071).
         let m = tree_model(&[(Workflow, 1, None, "root"), (Cmd, 2, Some(1), "step")]);
-        let term = render_tree_buf(&m, w, h, false);
+        let term = render_tree_buf(&m, w, h, Palette::Plain);
         let buf = term.backend().buffer();
         assert!(
             row_text(buf, 0, w).contains("Tree"),
@@ -15112,8 +15505,8 @@ mod tests {
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
         terminal
             .draw(|frame| {
-                render_list(frame, &view, &mut state, RunState::Running, false);
-                render_overlays(frame, &m, false, stock());
+                render_list(frame, &view, &mut state, RunState::Running, Palette::Plain);
+                render_overlays(frame, &m, Palette::Plain, stock());
             })
             .unwrap();
         let buf = terminal.backend().buffer();
@@ -15178,15 +15571,15 @@ mod tests {
         let t = m.started + Duration::from_secs(3);
         let later = m.started + Duration::from_secs(8);
 
-        let at_t = render_list_buf_at(&m, t, w, h, false);
-        let at_t_again = render_list_buf_at(&m, t, w, h, false);
+        let at_t = render_list_buf_at(&m, t, w, h, Palette::Plain);
+        let at_t_again = render_list_buf_at(&m, t, w, h, Palette::Plain);
         assert_eq!(
             whole_buf(at_t.backend().buffer(), w, h),
             whole_buf(at_t_again.backend().buffer(), w, h),
             "two draws at the same frozen instant are byte-identical (elapsed held)"
         );
 
-        let at_later = render_list_buf_at(&m, later, w, h, false);
+        let at_later = render_list_buf_at(&m, later, w, h, Palette::Plain);
         let frozen = whole_buf(at_t.backend().buffer(), w, h);
         let moved = whole_buf(at_later.backend().buffer(), w, h);
         assert_ne!(
@@ -15285,8 +15678,8 @@ mod tests {
         let now_b = m.started + Duration::from_millis(3700);
         let clk_a = quantized_render_clock(anchor, now_a, painted, held, cad);
         let clk_b = quantized_render_clock(anchor, now_b, painted, held, cad);
-        let frame_a = render_list_buf_at(&m, clk_a, w, h, false);
-        let frame_b = render_list_buf_at(&m, clk_b, w, h, false);
+        let frame_a = render_list_buf_at(&m, clk_a, w, h, Palette::Plain);
+        let frame_b = render_list_buf_at(&m, clk_b, w, h, Palette::Plain);
         let a = whole_buf(frame_a.backend().buffer(), w, h);
         let b = whole_buf(frame_b.backend().buffer(), w, h);
         assert_eq!(
@@ -15307,7 +15700,7 @@ mod tests {
 
         // Contrast: feeding the RAW instant (the pre-fix behaviour) crosses the display-second
         // and reads `Busy 3s` — so it is the quantization, not the formatter, that holds the cell.
-        let raw_b = render_list_buf_at(&m, now_b, w, h, false);
+        let raw_b = render_list_buf_at(&m, now_b, w, h, Palette::Plain);
         let raw = whole_buf(raw_b.backend().buffer(), w, h);
         assert!(
             raw.contains("Busy 3s") && raw != a,
@@ -15318,7 +15711,7 @@ mod tests {
         let now_c = m.started + Duration::from_millis(4100);
         let clk_c = quantized_render_clock(anchor, now_c, painted, held, cad);
         assert_eq!(clk_c, now_c, "the bucket-4 redraw advances the held clock");
-        let frame_c = render_list_buf_at(&m, clk_c, w, h, false);
+        let frame_c = render_list_buf_at(&m, clk_c, w, h, Palette::Plain);
         let c = whole_buf(frame_c.backend().buffer(), w, h);
         assert_ne!(
             a, c,
@@ -15447,7 +15840,7 @@ mod tests {
             let civil = quantized_civil_clock(anchor, now, painted, held_civil, fresh, cad);
             m.set_civil_now(civil);
             let clk = quantized_render_clock(anchor, now, painted, held_now, cad);
-            let t = render_list_buf_at(m, clk, w, h, false);
+            let t = render_list_buf_at(m, clk, w, h, Palette::Plain);
             whole_buf(t.backend().buffer(), w, h)
         };
         let a = frame(
@@ -15472,7 +15865,7 @@ mod tests {
         // Contrast: stamping the RAW civil read (the pre-fix behaviour) moves the TOOK mid-bucket
         // — so it is the quantization, not the formatter's rounding, that holds the cell.
         m.set_civil_now(at_civil(2, 700));
-        let raw_t = render_list_buf_at(&m, held_now, w, h, false);
+        let raw_t = render_list_buf_at(&m, held_now, w, h, Palette::Plain);
         let raw = whole_buf(raw_t.backend().buffer(), w, h);
         assert!(
             raw.contains("2.7s") && raw != a,
@@ -15505,7 +15898,7 @@ mod tests {
 
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
         terminal
-            .draw(|frame| render_overlays(frame, &m, false, stock()))
+            .draw(|frame| render_overlays(frame, &m, Palette::Plain, stock()))
             .unwrap();
         let buf = terminal.backend().buffer();
         let text = whole_buf(buf, w, h).to_lowercase();
@@ -15583,7 +15976,7 @@ mod tests {
 
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
         terminal
-            .draw(|frame| render_overlays(frame, &m, false, stock()))
+            .draw(|frame| render_overlays(frame, &m, Palette::Plain, stock()))
             .unwrap();
         let text = whole_buf(terminal.backend().buffer(), w, h).to_lowercase();
         assert!(
@@ -15661,11 +16054,11 @@ mod tests {
         // cursor moves to below.
         let (wide, long) = ("manual", "interval·1h");
 
-        let live_term = render_list_buf(&live, w, h, true);
+        let live_term = render_list_buf(&live, w, h, Palette::Ansi);
         let live_buf = live_term.backend().buffer();
         let (lx, ly) = row_cell(live_buf, wide);
 
-        let quit_term = render_list_buf(&quitting, w, h, true);
+        let quit_term = render_list_buf(&quitting, w, h, Palette::Ansi);
         let quit_buf = quit_term.backend().buffer();
         let (qx, qy) = row_cell(quit_buf, wide);
 
@@ -15694,7 +16087,7 @@ mod tests {
         // Moving the cursor mid-drain moves the bar: the long ASCII row takes it, the
         // wide-unicode row it left returns to the plain base.
         quitting.apply_intent(UiIntent::SelectDown);
-        let moved_term = render_list_buf(&quitting, w, h, true);
+        let moved_term = render_list_buf(&quitting, w, h, Palette::Ansi);
         let moved_buf = moved_term.backend().buffer();
         let (mx, my) = row_cell(moved_buf, long);
         assert_eq!(
@@ -15772,7 +16165,7 @@ mod tests {
         m: &crate::model::DashboardModel,
         w: u16,
         h: u16,
-        color: bool,
+        palette: Palette,
     ) -> Terminal<ratatui::backend::TestBackend> {
         use ratatui::backend::TestBackend;
         let mut m = m.clone();
@@ -15791,7 +16184,7 @@ mod tests {
         let cols: Vec<Column> = visible_columns(w).collect();
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
         terminal
-            .draw(|frame| render_split(frame, &header, &cols, &tree, &log, &footer, focus, color))
+            .draw(|frame| render_split(frame, &header, &cols, &tree, &log, &footer, focus, palette))
             .unwrap();
         terminal
     }
@@ -15807,11 +16200,15 @@ mod tests {
         let body_h =
             |m: &DashboardModel| h - TITLE_ROWS - footer_rows(&run_footer_of(m), w, h).len() as u16;
         let screen = |m: &DashboardModel| {
-            whole_buf(render_split_buf(m, w, h, true).backend().buffer(), w, h)
+            whole_buf(
+                render_split_buf(m, w, h, Palette::Ansi).backend().buffer(),
+                w,
+                h,
+            )
         };
 
         // --- On entry: the log fills the body, the tree is nowhere on screen. ---
-        let term = render_split_buf(&m, w, h, true);
+        let term = render_split_buf(&m, w, h, Palette::Ansi);
         let buf = term.backend().buffer();
         // The header (row 0) is the service's list row: name + the running `Busy` badge + age.
         let header = row_text(buf, 0, w);
@@ -15869,7 +16266,7 @@ mod tests {
 
         // --- Tab: the tree fills the body, the log is gone. ---
         m.apply_intent(UiIntent::RunFocusToggle);
-        let term = render_split_buf(&m, w, h, true);
+        let term = render_split_buf(&m, w, h, Palette::Ansi);
         let buf = term.backend().buffer();
         let geom = split_geom(&m, w, h);
         assert_eq!(
@@ -15933,7 +16330,11 @@ mod tests {
             node: Some(3),
         });
         let screen = |m: &DashboardModel| {
-            whole_buf(render_split_buf(m, w, h, true).backend().buffer(), w, h)
+            whole_buf(
+                render_split_buf(m, w, h, Palette::Ansi).backend().buffer(),
+                w,
+                h,
+            )
         };
 
         // The tree is the shown pane, so the log — unscoped behind it — is off screen.
@@ -16018,7 +16419,7 @@ mod tests {
         // NO_COLOR (asserted with `color=false`). Proven for each shown pane.
         let (w, h) = (120u16, 40u16);
         let title_modifier = |m: &crate::model::DashboardModel, label: &str| -> Modifier {
-            let term = render_split_buf(m, w, h, false);
+            let term = render_split_buf(m, w, h, Palette::Plain);
             let buf = term.backend().buffer();
             // Find the first cell of the pane title `label` and read its modifier.
             let (x, y) = (0..h)
@@ -16028,7 +16429,11 @@ mod tests {
             buf.cell((x, y)).unwrap().modifier
         };
         let screen = |m: &DashboardModel| {
-            whole_buf(render_split_buf(m, w, h, false).backend().buffer(), w, h)
+            whole_buf(
+                render_split_buf(m, w, h, Palette::Plain).backend().buffer(),
+                w,
+                h,
+            )
         };
         // Tree shown: the `Tree` title is bold, and no `Log ·` title exists to be dim.
         let tree_shown = split_fixture(Pane::Tree);
@@ -16104,9 +16509,9 @@ mod tests {
         use ratatui::backend::TestBackend;
         let tail = |frame: &mut ratatui::Frame, model: &DashboardModel| {
             if finish {
-                finish_frame(frame, model, false, stock());
+                finish_frame(frame, model, Palette::Plain, stock());
             } else {
-                render_overlays(frame, model, false, stock());
+                render_overlays(frame, model, Palette::Plain, stock());
             }
         };
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
@@ -16116,7 +16521,7 @@ mod tests {
         let iview = info_view(&info, info.started, stock()).expect("the info view is open");
         let prev = terminal
             .draw(|frame| {
-                render_info(frame, &iview, false);
+                render_info(frame, &iview, Palette::Plain);
                 tail(frame, &info);
             })
             .unwrap()
@@ -16128,7 +16533,7 @@ mod tests {
         state.select(lview.selected);
         let next = terminal
             .draw(|frame| {
-                render_list(frame, &lview, &mut state, m.run_state, false);
+                render_list(frame, &lview, &mut state, m.run_state, Palette::Plain);
                 tail(frame, m);
             })
             .unwrap()
@@ -16411,11 +16816,11 @@ mod tests {
             Badge::Stopping,
             Badge::Starting,
         ] {
-            for color in [true, false] {
+            for palette in [Palette::Ansi, Palette::Plain] {
                 assert_eq!(
-                    row_line_style(badge, true, color),
-                    row_style(true, color),
-                    "{badge:?} (color={color}): a selected row's bar is the neutral one"
+                    row_line_style(badge, true, palette),
+                    row_style(true, palette),
+                    "{badge:?} (palette={palette:?}): a selected row's bar is the neutral one"
                 );
             }
         }
@@ -16439,7 +16844,7 @@ mod tests {
         state.select(view.selected);
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
         terminal
-            .draw(|frame| render_list(frame, &view, &mut state, m.run_state, false))
+            .draw(|frame| render_list(frame, &view, &mut state, m.run_state, Palette::Plain))
             .unwrap();
         let buf = terminal.backend().buffer();
         let lines: Vec<String> = (0..h).map(|y| row_text(buf, y, w)).collect();
@@ -16547,7 +16952,7 @@ mod tests {
         let (w, h) = (110u16, 24u16);
         m.set_list_content_width(list_content_width(w));
         let view = list_view(&m, m.started, stock());
-        let terminal = render_list_buf(&m, w, h, false);
+        let terminal = render_list_buf(&m, w, h, Palette::Plain);
         let buf = terminal.backend().buffer();
         // Both passes index a row by its own position in `view.rows`, and the offset is 0 at
         // this height, so row `d` paints on `LIST_TITLE_ROWS + 1 + d`.
@@ -16600,7 +17005,7 @@ mod tests {
         // Every lane line at `w`, paired with the band its row carries.
         let painted = |m: &crate::model::DashboardModel, w: u16| -> Vec<(String, String)> {
             let view = list_view(m, m.started, stock());
-            let terminal = render_list_buf(m, w, 24, false);
+            let terminal = render_list_buf(m, w, 24, Palette::Plain);
             let buf = terminal.backend().buffer();
             view.rows
                 .iter()

@@ -29,17 +29,18 @@
 //! interactive no-echo prompt (§6). The UDS never uses a password (local trust).
 
 use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use afkd_config::Config;
+use afkd_config::{Config, TopSetting};
 use afkd_engine::log::{LogSink, LogStream as EngineLogStream};
 use afkd_engine::logclock::StampTime;
 use afkd_engine::trace::{
@@ -48,6 +49,7 @@ use afkd_engine::trace::{
 };
 use afkd_engine::wallclock::WallClock;
 use afkd_system::{SystemLogClock, SystemWallClock};
+use afkd_tui::palette::{self, Palette};
 use afkd_tui::{
     Badge, CardModel, ConfirmVerb, Control, DashboardModel, HostLoad, LogLine, PendingConfirm,
     ServiceEvent, Shell, ViewState,
@@ -208,6 +210,56 @@ pub(crate) fn resolve_target(arg: Option<String>, config: Option<&Config>) -> Ta
             .or(configured_endpoint)
             .map(|addr| with_default_port(&addr).into_owned()),
         stored_password,
+    }
+}
+
+/// Resolve the palette depth the client paints at from its own `top { color … }` key,
+/// with `auto` decided against the `COLORTERM` value handed in as data. Pure — the
+/// environment read and the stderr line are [`run_top`]'s.
+///
+/// The switch is **client-local**: `afkd top` reads the config on the machine the
+/// operator is sitting at, so a session attached over TCP takes its colours from there
+/// and not from the daemon's file. The daemon parses the same block and ignores the key,
+/// exactly as it already ignores `keys { }`.
+///
+/// Fail-**open**, unlike its sibling [`crate::host::parse_tcp_endpoint`]: a missing key,
+/// a valueless one, or a word that is not one of the three returns [`Palette::Ansi`] —
+/// today's render — alongside a `<config>:<line>: …` message for the caller to print. A
+/// colour is not worth refusing to start over, and this whole config read is best-effort
+/// (`top` is not a config-run mode). The stamp falls back to the `top` block's own line
+/// when the key has none, the way `parse_tcp_endpoint`'s does.
+pub(crate) fn parse_palette(
+    top: Option<&TopSetting>,
+    colorterm: Option<&OsStr>,
+    config_path: &Path,
+) -> (Palette, Option<String>) {
+    let Some(top) = top.filter(|t| t.settings.has("color")) else {
+        return (Palette::Ansi, None);
+    };
+    let settings = &top.settings;
+    let stamp = |key: &str, problem: String| {
+        let line = match settings.line_of(key) {
+            0 => top.line,
+            line => line,
+        };
+        format!("{}:{line}: {problem}", config_path.display())
+    };
+    // `scalar` already words the valueless and block-valued cases ("setting `color`
+    // expects a single value"), so the two failure kinds stay distinguishable rather
+    // than collapsing into one vague line.
+    let word = match settings.scalar("color") {
+        Ok(word) => word,
+        Err(err) => return (Palette::Ansi, Some(stamp("color", err.problem))),
+    };
+    match palette::from_setting(word, colorterm) {
+        Some(depth) => (depth, None),
+        None => (
+            Palette::Ansi,
+            Some(stamp(
+                "color",
+                format!("`{word}` is not a color depth (expected `ansi`, `truecolor`, or `auto`)"),
+            )),
+        ),
     }
 }
 
@@ -519,7 +571,8 @@ pub fn run_top(endpoint: Option<String>) -> Result<Outcome, DefaultConfigPathErr
     //
     // Read afkd.conf best-effort for the client `top { }` defaults (§7): a load failure just
     // means no configured endpoint/password, not a fatal — `top` is not a config-run mode.
-    let config = default_config_path().ok().and_then(|p| crate::load(p).ok());
+    let config_path = default_config_path().ok();
+    let config = config_path.as_deref().and_then(|p| crate::load(p).ok());
     let spec = resolve_target(endpoint, config.as_ref());
     let mut target = match spec.addr {
         // A TCP target dials **first**, with the stored `top { password }` if there is one
@@ -589,11 +642,29 @@ pub fn run_top(endpoint: Option<String>) -> Result<Outcome, DefaultConfigPathErr
             crate::paths::state_dir().as_deref(),
         );
     }
+    // The palette depth the same file asks for (`top { color … }`), read before the config
+    // moves into the keymap below. A bad value is reported and falls back to today's
+    // 16-colour render — the line lands on plain stderr *here*, ahead of the alternate
+    // screen, and the session runs on, because `top`'s config read is best-effort.
+    let colorterm = std::env::var_os("COLORTERM");
+    let (palette, palette_fault) = config_path
+        .as_deref()
+        .map_or((Palette::Ansi, None), |path| {
+            parse_palette(
+                config.as_ref().and_then(|c| c.top.as_ref()),
+                colorterm.as_deref(),
+                path,
+            )
+        });
+    if let Some(message) = palette_fault {
+        eprintln!("afkd top: {message}");
+    }
     // The keymap that drives dispatch (keybindings slice 2): the loaded config's, or the
     // stock default when no config loaded (a best-effort `top` load failure ⇒ today's keys).
-    // `resolve_target` already took its `&Config` above, so moving `config` here is clean.
+    // `resolve_target` and `parse_palette` both took their `&Config` above, so moving
+    // `config` here is clean.
     let keymap = config.map(|c| c.keymap).unwrap_or_default();
-    let mut shell = match Shell::enter(Arc::new(SystemLogClock::new()), keymap) {
+    let mut shell = match Shell::enter(Arc::new(SystemLogClock::new()), keymap, palette) {
         Ok(shell) => shell,
         Err(_) => {
             eprintln!("afkd top requires a terminal");
@@ -7823,6 +7894,157 @@ mod tests {
                 addr: Some("cfg-host:1".into()),
                 stored_password: None,
             }
+        );
+    }
+
+    /// A `top { }` block carrying `entries` as `(key, value, line)` scalars — the shape
+    /// [`parse_palette`] reads. The block's own keyword sits on line 1, so a key given
+    /// line 0 (the "no line recorded" case) exercises the stamp's fallback. Modelled on
+    /// `host::tests::bind_block`.
+    fn top_block(entries: &[(&str, &str, usize)]) -> TopSetting {
+        use afkd_config::{SettingsEntry, SettingsTree, SettingsValue};
+        let entries = entries
+            .iter()
+            .map(|(key, value, line)| SettingsEntry {
+                key: (*key).to_string(),
+                line: *line,
+                value: Some(SettingsValue::Scalar((*value).to_string())),
+                block: None,
+            })
+            .collect();
+        TopSetting {
+            settings: SettingsTree::from_entries(entries),
+            line: 1,
+        }
+    }
+
+    /// A `top { }` block whose `color` key carries **no** value — what
+    /// `top { endpoint "…"; color }` parses to, and the case `SettingsTree::scalar`
+    /// words as "expects a single value".
+    fn top_block_valueless_color() -> TopSetting {
+        use afkd_config::{SettingsEntry, SettingsTree};
+        TopSetting {
+            settings: SettingsTree::from_entries(vec![SettingsEntry {
+                key: "color".into(),
+                line: 7,
+                value: None,
+                block: None,
+            }]),
+            line: 1,
+        }
+    }
+
+    /// The config path every stamp assertion below is written against.
+    const CONF: &str = "/tmp/afkd.conf";
+
+    #[test]
+    fn parse_palette_defaults_to_ansi_without_the_key() {
+        // No block at all, an empty block, and a `top { }` that configures the endpoint but
+        // says nothing about colour: all three are today's 16-colour render, silently.
+        let empty = top_block(&[]);
+        let endpoint_only = top_block(&[("endpoint", "198.51.100.39", 2)]);
+        for (what, top) in [
+            ("no top block", None),
+            ("an empty top block", Some(&empty)),
+            ("a top block with no color key", Some(&endpoint_only)),
+        ] {
+            assert_eq!(
+                parse_palette(top, Some(OsStr::new("truecolor")), Path::new(CONF)),
+                (Palette::Ansi, None),
+                "{what} paints at today's depth, and says nothing"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_palette_reads_each_of_the_three_words() {
+        // The two explicit depths ignore `COLORTERM`; `auto` is the only word that reads it.
+        for (word, colorterm, want) in [
+            ("ansi", None, Palette::Ansi),
+            ("ansi", Some("truecolor"), Palette::Ansi),
+            ("truecolor", None, Palette::Rgb),
+            ("truecolor", Some("256color"), Palette::Rgb),
+            ("auto", Some("truecolor"), Palette::Rgb),
+            ("auto", Some("24bit"), Palette::Rgb),
+            ("auto", Some("xterm-256color"), Palette::Ansi),
+            ("auto", Some(""), Palette::Ansi),
+            ("auto", None, Palette::Ansi),
+        ] {
+            let top = top_block(&[("color", word, 4)]);
+            assert_eq!(
+                parse_palette(Some(&top), colorterm.map(OsStr::new), Path::new(CONF)),
+                (want, None),
+                "`color {word}` with COLORTERM={colorterm:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_palette_rejects_a_bad_value() {
+        // A misspelling is a stamped fault at the key's own line — and a fall back to
+        // today's render, not a refusal to start: `top`'s config read is best-effort.
+        let top = top_block(&[("endpoint", "198.51.100.39", 2), ("color", "truecolour", 4)]);
+        let (depth, message) = parse_palette(Some(&top), None, Path::new(CONF));
+        assert_eq!(
+            depth,
+            Palette::Ansi,
+            "a bad value falls back to today's depth"
+        );
+        let message = message.expect("a bad value is reported");
+        assert!(
+            message.starts_with("/tmp/afkd.conf:4: "),
+            "the fault is stamped with path:line: {message}"
+        );
+        assert!(
+            message.contains("`truecolour`"),
+            "the fault quotes the offending word: {message}"
+        );
+        for legal in ["`ansi`", "`truecolor`", "`auto`"] {
+            assert!(
+                message.contains(legal),
+                "the fault names {legal} as a legal value: {message}"
+            );
+        }
+        assert_eq!(message.lines().count(), 1, "exactly one line: {message}");
+
+        // The near-misses the exact-match grammar refuses on purpose (afkd's own value
+        // words are never case-folded, and the lexer hands over a bare token).
+        for word in ["Truecolor", "TRUECOLOR", "rgb", "yes", "256color"] {
+            let top = top_block(&[("color", word, 4)]);
+            let (depth, message) =
+                parse_palette(Some(&top), Some(OsStr::new("truecolor")), Path::new(CONF));
+            assert_eq!(depth, Palette::Ansi, "`color {word}` is not a depth");
+            assert!(
+                message.is_some_and(|m| m.contains(&format!("`{word}`"))),
+                "`color {word}` is reported"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_palette_rejects_a_valueless_color() {
+        // A bare `color` is a *different* fault from a misspelling, and keeps the words
+        // `SettingsTree::scalar` already uses for it rather than being merged into one
+        // vague line.
+        let top = top_block_valueless_color();
+        let (depth, message) = parse_palette(Some(&top), None, Path::new(CONF));
+        assert_eq!(depth, Palette::Ansi);
+        let message = message.expect("a valueless key is reported");
+        assert_eq!(
+            message,
+            "/tmp/afkd.conf:7: setting `color` expects a single value"
+        );
+    }
+
+    #[test]
+    fn parse_palette_stamps_the_block_line_when_the_key_has_none() {
+        // `line_of` yields 0 for a key with no recorded line; the stamp then points at the
+        // `top` keyword itself, so it always names somewhere real (the `bind` rule).
+        let top = top_block(&[("color", "truecolour", 0)]);
+        let (_, message) = parse_palette(Some(&top), None, Path::new(CONF));
+        assert!(
+            message.is_some_and(|m| m.starts_with("/tmp/afkd.conf:1: ")),
+            "a lineless key stamps the top block's own line"
         );
     }
 
