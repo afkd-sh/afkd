@@ -1117,10 +1117,15 @@ fn trello_brief_names_each_commenter_from_the_board_members() {
     let brief = std::fs::read_to_string(dir.path().join("brief.txt")).expect("brief copied out");
     assert_eq!(
         brief,
-        "Fix\n\ndo it\n\n## New comments\n\
-         \n**Álvaro Pérez:** this breaks the retry path when the token expires:\
-         \n\n    GET /v1 401\n\
-         \n**bjones:** disagree — the retry path already handles that 🙂\n",
+        afkd_forge::brief::framed(
+            "trello",
+            "card",
+            SHORT_LINK,
+            "Fix\n\ndo it\n\n## New comments\n\
+             \n**Álvaro Pérez:** this breaks the retry path when the token expires:\
+             \n\n    GET /v1 401\n\
+             \n**bjones:** disagree — the retry path already handles that 🙂\n"
+        ),
         "each commenter is named: fullName where present, username otherwise"
     );
     // Neither shape this replaced survives: no flat role label, no raw member id.

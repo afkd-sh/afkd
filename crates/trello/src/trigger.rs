@@ -1679,6 +1679,7 @@ mod tests {
     use afkd_engine::step::StepsRunner;
     use afkd_engine::testutil::{FakeClock, RecordingReporter, RecordingSink, ScriptRunner, Tick};
     use afkd_engine::trigger::Trigger;
+    use afkd_forge::brief::framed;
     // The marker prefix itself is only named by the brief tests (it must never leak
     // into a brief); the production path reaches it through `is_claim`/`claim_text`.
     use afkd_forge::claim::CLAIM_MARKER;
@@ -5657,20 +5658,22 @@ mod tests {
             created_at: Some(UNIX_EPOCH),
             comments: None,
         };
+        let unit = unit_of(card, vec![], SELF_ID);
         let (_, facts, _) = h.trigger.run_one_attempt(
             &runner,
             &StopToken::new(),
-            &unit_of(card, vec![], SELF_ID),
+            &unit,
             1,
             &ClaimMemory::default(),
         );
         assert_eq!(facts.outcome, Signal::Proceed);
 
         let base = &runner.seen()[0];
-        // Scratch dir holds the task text; the card id now travels only via env.
+        // Scratch dir holds the task text under the untrusted-text frame, named for
+        // this card's own thread; the card id now travels only via env.
         assert_eq!(
             std::fs::read_to_string(base.scratch_dir.join(TASK_FILE)).unwrap(),
-            "Fix\n\ndo x"
+            framed("trello", "card", &unit.card.short_link, "Fix\n\ndo x")
         );
         // The two halves of the split: the run environment carries the canonical card
         // id (the one the API and the agent skills key on), while the run's name — and
@@ -5849,10 +5852,11 @@ mod tests {
             comments: None,
         };
         let comments = vec![comment("h1", "also handle empty input", 100)];
+        let unit = unit_of(card, comments, SELF_ID);
         h.trigger.run_one_attempt(
             &runner,
             &StopToken::new(),
-            &unit_of(card, comments, SELF_ID),
+            &unit,
             1,
             &ClaimMemory::default(),
         );
@@ -5860,7 +5864,12 @@ mod tests {
         let base = &runner.seen()[0];
         assert_eq!(
             std::fs::read_to_string(base.scratch_dir.join(TASK_FILE)).unwrap(),
-            "Fix\n\ndo x\n\n## New comments\n\n**Dana Rivera:** also handle empty input\n"
+            framed(
+                "trello",
+                "card",
+                &unit.card.short_link,
+                "Fix\n\ndo x\n\n## New comments\n\n**Dana Rivera:** also handle empty input\n"
+            )
         );
     }
 
@@ -5920,13 +5929,18 @@ mod tests {
         let brief = std::fs::read_to_string(runner.seen()[0].scratch_dir.join(TASK_FILE)).unwrap();
         assert_eq!(
             brief,
-            "Title\n\nBody\n\n## Earlier conversation\n\
-             \n**Alice Smith:** this breaks the retry path when the token expires:\
-             \n\n```\nGET /v1 401\n```\n\
-             \n**afkd:** q2 restated, plainly: which of the two boundaries wins?\
-             \n\n- the watermark\n- the last reply\n\
-             \n\n## New comments\n\
-             \n**Bob Jones:** disagree — 陳's patch already handles that 🙂\n"
+            framed(
+                "trello",
+                "card",
+                &unit.card.short_link,
+                "Title\n\nBody\n\n## Earlier conversation\n\
+                 \n**Alice Smith:** this breaks the retry path when the token expires:\
+                 \n\n```\nGET /v1 401\n```\n\
+                 \n**afkd:** q2 restated, plainly: which of the two boundaries wins?\
+                 \n\n- the watermark\n- the last reply\n\
+                 \n\n## New comments\n\
+                 \n**Bob Jones:** disagree — 陳's patch already handles that 🙂\n"
+            )
         );
         // Neither of the two shapes this replaced survives anywhere in the brief.
         assert!(!brief.contains("**human:**"), "{brief}");

@@ -1871,6 +1871,12 @@ a deny rule wins over an allow rule. **They scope what a tool may do; they are n
 the security boundary.** They are enforced by the Claude runtime on itself, and
 afkd only sets the flags — so never present an allowlist as a guarantee.
 
+Unset means afkd emits **nothing**: with none of the three keys and no
+`permission_mode`, no permission flag is passed at all and the vendor CLI's own
+default stands. afkd sets no tool-permission floor of its own, deliberately — the
+agent's authority is the operator's to set, and the OS sandbox below is what holds
+against it.
+
 OS confinement is the boundary, and it is independent of all of this: a step inside
 `in_sandbox` is confined by the kernel whatever its `permission_mode` says, so
 `permission_mode bypassPermissions` relaxes Claude's own prompting and widens

@@ -36,9 +36,10 @@ use afkd_engine::step::{RunFacts, StepsRunner};
 use afkd_engine::sync::StopToken;
 use afkd_engine::trigger::{drive_poll_loop, DriveOutcome, PollBeat, Trigger};
 
+use crate::brief;
 use crate::claim::CLAIM_RENEW;
 use crate::watch::{ClaimMemory, Unheard};
-use crate::{panic_message, unit_run_name, RunFileLog};
+use crate::{panic_message, unit_run_name, RunFileLog, TASK_FILE};
 
 /// How many **follow-up rounds** one fire may run beyond its first: a round is earned
 /// only by text the run-end sweep found unheard (`crate::watch`), so each one needs a
@@ -313,6 +314,8 @@ pub trait ForgeUnits: Send + Sync {
     /// The files one attempt's scratch directory is minted with, as
     /// `(dir-relative path, contents)` — the brief and the bare number, typically.
     /// Written in order, each entry's parent created first.
+    ///
+    /// Every other entry is written verbatim.
     fn scratch_layout(&self, unit: &Self::Unit) -> Vec<(PathBuf, String)>;
 
     /// Open a **watch** on one claimed unit for the extent of its run: a live view
@@ -969,13 +972,24 @@ impl<U: ForgeUnits> UnitTrigger<U> {
 
     /// The layout write itself: the run dir, then each entry's parent and contents, in
     /// the order the vendor listed them, stopping at the first error.
+    ///
+    /// The one chokepoint every vendor crosses, which is why the untrusted-text frame is
+    /// applied here rather than in seven `brief_text` renderers: the [`TASK_FILE`] entry
+    /// goes to disk under [`brief::framed`], carrying this vendor's own source line, and
+    /// no vendor can forget to be framed (ADR-0081 §2).
     fn write_layout(&self, dir: &Path, unit: &U::Unit) -> std::io::Result<()> {
         std::fs::create_dir_all(dir)?;
+        let thread = self.units.unit_thread(unit);
         for (rel, contents) in self.units.scratch_layout(unit) {
-            let path = dir.join(rel);
+            let path = dir.join(&rel);
             if let Some(parent) = path.parent() {
                 std::fs::create_dir_all(parent)?;
             }
+            let contents = if rel == Path::new(TASK_FILE) {
+                brief::framed(U::VENDOR, U::RUN_KIND, &thread, &contents)
+            } else {
+                contents
+            };
             std::fs::write(path, contents)?;
         }
         Ok(())
@@ -1838,11 +1852,16 @@ mod tests {
             Some(2),
             "…carrying the last round's facts"
         );
-        // The comment nobody heard is in round 2's brief before round 2's agent reads it.
+        // The comment nobody heard is in round 2's brief before round 2's agent reads it,
+        // and the frame is written once and first: the delivery's own `---` rule lands
+        // *under* the header rather than escaping it (ADR-0081 §2).
         let brief = std::fs::read_to_string(runner.attempts()[1].join(TASK_FILE)).unwrap();
         assert!(
-            brief.starts_with("修复 #7") && brief.contains("max_backoff"),
-            "round 2's brief carries the swept comment under the claim-time task:\n{brief}"
+            brief.starts_with(&brief::header("scriptforge", "issue", "acme/widgets#7"))
+                && brief.contains("修复 #7")
+                && brief.contains("max_backoff")
+                && brief.contains(LATE.trim_end()),
+            "round 2's brief carries the swept comment under the framed claim-time task:\n{brief}"
         );
     }
 
@@ -2253,11 +2272,17 @@ mod tests {
         let dir = h.scratch_root.join("260708-094000-issue-7-1");
         assert!(dir.is_dir(), "the grammar-named scratch dir exists");
         assert_eq!(runner.seen()[0].scratch_dir, dir);
-        // The brief lands verbatim — multi-line, wide CJK and emoji intact.
+        // The brief lands under the untrusted-text frame, carrying this vendor's own
+        // source line, and its body verbatim — multi-line, wide CJK and emoji intact.
         assert_eq!(
             std::fs::read_to_string(dir.join(TASK_FILE)).unwrap(),
-            "修复 #7: the retry storm 🚨\n\n\
-             The client retries forever once the token expires.\n\n    max_backoff = 30\n"
+            brief::framed(
+                "scriptforge",
+                "issue",
+                "acme/widgets#7",
+                "修复 #7: the retry storm 🚨\n\n\
+                 The client retries forever once the token expires.\n\n    max_backoff = 30\n"
+            )
         );
         // The nested entry minted its own sub-location.
         assert_eq!(

@@ -23,6 +23,7 @@ unicode-width = "0.2"
 
 [dev-dependencies]
 afkd-engine.workspace = true
+afkd-forge.workspace = true
 afkd-tui.workspace = true
 assert_cmd = "2"
 libc = "0.2"

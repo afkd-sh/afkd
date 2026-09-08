@@ -668,6 +668,7 @@ mod tests {
     use afkd_engine::sync::StopToken;
     use afkd_engine::testutil::{FakeClock, RecordingReporter, RecordingSink, ScriptRunner, Tick};
     use afkd_engine::trigger::{DriveOutcome, Trigger};
+    use afkd_forge::brief::framed;
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
     use tempfile::TempDir;
@@ -2099,10 +2100,15 @@ mod tests {
         let brief = std::fs::read_to_string(runner.seen()[0].scratch_dir.join(TASK_FILE)).unwrap();
         assert_eq!(
             brief,
-            "Retry storm on token expiry\n\n\
-             The client retries forever once the token expires.\n\n## New comments\n\
-             \n**álvaro:** Exponential, please — see §4 of the RFC 🙏\n\
-             \n**bob:** …and cap it at 30s.\n\n    max_backoff = 30\n"
+            framed(
+                "gitea",
+                "issue",
+                &unit_key(&unit.repo, unit.number),
+                "Retry storm on token expiry\n\n\
+                 The client retries forever once the token expires.\n\n## New comments\n\
+                 \n**álvaro:** Exponential, please — see §4 of the RFC 🙏\n\
+                 \n**bob:** …and cap it at 30s.\n\n    max_backoff = 30\n"
+            )
         );
         // The bot's own parking question is not fed back to it as new input.
         assert!(!brief.contains("Which backoff should I use?"), "{brief}");
@@ -2143,7 +2149,15 @@ mod tests {
         );
 
         let brief = std::fs::read_to_string(runner.seen()[0].scratch_dir.join(TASK_FILE)).unwrap();
-        assert_eq!(brief, "Fix the flag\n\nIt is spelled wrong.");
+        assert_eq!(
+            brief,
+            framed(
+                "gitea",
+                "issue",
+                &unit_key(&unit.repo, unit.number),
+                "Fix the flag\n\nIt is spelled wrong."
+            )
+        );
     }
 
     #[test]
@@ -2698,10 +2712,11 @@ mod tests {
         assert_eq!(outcome, UnitOutcome::Clean);
 
         let base = &runner.seen()[0];
-        // task.md + the issue number sub-location.
+        // task.md, framed for this issue's own thread, + the issue number
+        // sub-location, which is written verbatim.
         assert_eq!(
             std::fs::read_to_string(base.scratch_dir.join(TASK_FILE)).unwrap(),
-            "T\n\nB"
+            framed("gitea", "issue", &unit_key(&repo(), 4), "T\n\nB")
         );
         assert_eq!(
             std::fs::read_to_string(base.scratch_dir.join(ISSUE_DIR).join(NUMBER_FILE)).unwrap(),
@@ -2854,7 +2869,12 @@ mod tests {
         let base = &runner.seen()[0];
         assert_eq!(
             std::fs::read_to_string(base.scratch_dir.join(TASK_FILE)).unwrap(),
-            "Just a title"
+            framed(
+                "gitea",
+                "issue",
+                &unit_key(&bare.repo, bare.number),
+                "Just a title"
+            )
         );
     }
 }

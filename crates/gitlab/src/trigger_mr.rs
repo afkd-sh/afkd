@@ -410,6 +410,7 @@ mod tests {
     use afkd_engine::sync::StopToken;
     use afkd_engine::testutil::{FakeClock, RecordingSink, ScriptRunner, Tick};
     use afkd_engine::trigger::Trigger;
+    use afkd_forge::brief::framed;
     use afkd_forge::claim::claim_text;
     use std::sync::Arc;
     use std::time::{Duration, UNIX_EPOCH};
@@ -694,9 +695,14 @@ mod tests {
         let brief = std::fs::read_to_string(runner.seen()[0].scratch_dir.join(TASK_FILE)).unwrap();
         assert_eq!(
             brief,
-            "Address review feedback on MR !7.\n\n## New feedback\n\
-             \n**alice:** this breaks the retry path when the token expires\n\n    let x = 1;\n\
-             \n**bob-döner:** disagree — the retry path already handles that, see !412\n"
+            framed(
+                "gitlab",
+                "mr",
+                &unit_key(&Project::new("group/widgets"), unit.iid),
+                "Address review feedback on MR !7.\n\n## New feedback\n\
+                 \n**alice:** this breaks the retry path when the token expires\n\n    let x = 1;\n\
+                 \n**bob-döner:** disagree — the retry path already handles that, see !412\n"
+            )
         );
     }
 

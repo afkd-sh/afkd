@@ -362,6 +362,7 @@ mod tests {
     use afkd_engine::sync::StopToken;
     use afkd_engine::testutil::{FakeClock, RecordingSink, ScriptRunner, Tick};
     use afkd_engine::trigger::Trigger;
+    use afkd_forge::brief::framed;
     use std::sync::Arc;
     use std::time::Duration;
     use tempfile::TempDir;
@@ -489,7 +490,15 @@ mod tests {
         );
 
         let brief = std::fs::read_to_string(runner.seen()[0].scratch_dir.join(TASK_FILE)).unwrap();
-        assert_eq!(brief, feedback::pr_brief(7, &unit.feedback));
+        assert_eq!(
+            brief,
+            framed(
+                "gitea",
+                "pr",
+                &unit_key(&unit.repo, unit.number),
+                &feedback::pr_brief(7, &unit.feedback)
+            )
+        );
         // Not vacuous: the thread really did reach the file, attributed by speaker.
         assert!(brief.contains("**bob-döner:**"), "{brief}");
     }

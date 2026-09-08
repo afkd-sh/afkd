@@ -310,6 +310,12 @@ mod tests {
         // bare `json` output format, `--plugin-dir`, `--tools`/`--allowed-tools`/
         // `--disallowed-tools` and any session flag simultaneously, and it also
         // catches a flag nobody thought to write a negative assertion for.
+        //
+        // That absence is afkd's **stated** position, not an oversight: afkd emits no
+        // tool-permission flag and no `--permission-mode` the operator did not write,
+        // so the vendor CLI's own default stands and the agent's authority is entirely
+        // the operator's to set (ADR-0081 §3). This equality is that position's drift
+        // guard — a default floor added here goes red on the vector, not on a `grep`.
         let args = build_args(
             &cfg(None, None, None),
             "do the thing",

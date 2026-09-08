@@ -512,6 +512,24 @@ registry) is what maps a kind to a provider, so the **supported** set is exactly
 the registered kinds listed here — naming an unregistered kind is a config error
 (answered with a "did you mean …?" hint).
 
+**A provider trigger's text is untrusted input.** A core trigger carries no
+content — a clock fires, a file changes, a webhook rings a doorbell and its body is
+never read. A provider trigger fetches an item somebody else wrote and writes it
+into the run's scratch directory as `task.md`, which a `run_agent` step's
+`prompt_file` override normally hands to an agent as its prompt. Anyone who can
+file or comment on a work item afkd polls is therefore writing into that prompt.
+
+afkd writes `task.md` under a header naming the item's source and marking
+everything below the `---` rule as data rather than instruction, so the boundary is
+visible to the agent and to you reading the file. **That is legibility, not a
+defence** — a model can still be talked around it, and afkd neither filters nor
+refuses hostile text. What actually bounds the blast radius is what you scope the
+run with: wrap the body in `in_sandbox` for OS confinement
+([Sandboxes](#sandboxes)), and give the agent the `disallowed_tools` /
+`allowed_tools` / `tools` rules its job needs
+([Agents and workers](#agents-and-workers)). afkd sets no floor of its own under
+either ([ADR-0081](adr/0081-untrusted-work-item-text.md)).
+
 ### Durations
 
 On the repeating-wait keys `every` and `poll_interval`, a `<dur>..<dur>` range
@@ -1682,6 +1700,15 @@ as `"Bash(git *)"`. afkd forwards them verbatim and never parses the rule
 grammar — they **scope** what a tool may do, but they are **not** the security
 boundary. OS confinement (`in_sandbox`) is the security boundary; keep the two
 distinct.
+
+**Unset means afkd emits nothing, and that is deliberate.** With none of the three
+keys — and no `permission_mode` — afkd passes no permission flag at all, so the
+vendor CLI's own default stands. afkd states **no floor of its own** and will not
+invent one: the other worker has no tool-permission keys to set a floor with, a
+silent default could not be turned off without new grammar, and a rule afkd
+authored would look like a boundary while not being one. The agent's authority is
+yours to set, and the sandbox is what holds against it
+([ADR-0081](adr/0081-untrusted-work-item-text.md) §3).
 
 `session "<key>"` names a conversation the agent **resumes** instead of starting
 cold: the same key always resolves to the same conversation. **Absent** ⇒ a fresh

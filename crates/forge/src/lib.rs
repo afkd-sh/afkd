@@ -15,8 +15,9 @@
 //! - the **drive scaffold** off `common.rs`: the per-attempt [`RunFileLog`], the
 //!   run-name mint ([`unit_run_name`]), the poison-recovering [`lock`], the
 //!   panic-payload renderer ([`panic_message`]), the feedback-section renderer
-//!   ([`render_feedback_section`]), and the fixed scratch/run filenames
-//!   ([`RUN_LOG_FILE`], [`TRACE_FILE`], [`TASK_FILE`], [`ISSUE_DIR`], [`NUMBER_FILE`]);
+//!   ([`render_feedback_section`]), the fixed scratch/run filenames
+//!   ([`RUN_LOG_FILE`], [`TRACE_FILE`], [`TASK_FILE`], [`ISSUE_DIR`], [`NUMBER_FILE`]),
+//!   and the untrusted-text frame the spine writes [`TASK_FILE`] under ([`brief`]);
 //! - the **HTTP spine** off `client.rs` ([`http`]): the shared pooled agent (one
 //!   per timeout config, process-wide, with its own idle/age expiry),
 //!   absolute-URL construction off an already-resolved API root, auth-header
@@ -72,6 +73,7 @@ use afkd_engine::log::{JsonlTraceSink, RunFileTee};
 use afkd_engine::logclock::LogClock;
 use afkd_engine::runname::{run_name, RunKind};
 
+pub mod brief;
 pub mod claim;
 pub mod drive;
 pub mod feedback;
@@ -85,7 +87,12 @@ pub use drive::{ClaimFault, Diagnostics, ForgeUnits, SpineSettings, UnitOutcome,
 pub use feedback::{render_feedback_section, FeedbackItem};
 
 /// The Markdown brief written at the scratch directory's root (becomes the agent's
-/// prompt via a `prompt file` step referencing it by its literal path).
+/// prompt via a `run_agent` step's `prompt_file` override referencing it by its
+/// literal path).
+///
+/// The spine writes this one entry under [`brief::framed`] — a header naming the item's
+/// source and marking everything below it as data, since its contents are a third
+/// party's text (ADR-0081).
 pub const TASK_FILE: &str = "task.md";
 
 /// The per-run transcript afkd writes inside each attempt's run directory

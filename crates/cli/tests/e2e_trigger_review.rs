@@ -637,12 +637,19 @@ fn pr_review_brief_attributes_each_comment_to_its_author() {
     assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
 
     let brief = std::fs::read_to_string(dir.path().join("brief.txt")).expect("brief copied out");
+    // The whole daemon → trigger → scratch → agent path: the brief the agent was handed
+    // carries the untrusted-text frame, named for this PR's own thread.
     assert_eq!(
         brief,
-        "Address review feedback on PR #1.\n\n## New feedback\n\
-         \n**alice:** this breaks the retry path when the token expires:\
-         \n\n    GET /v1 401\n\
-         \n**álvaro:** disagree — the retry path already handles that 🙂\n",
+        afkd_forge::brief::framed(
+            "gitea",
+            "pr",
+            "acme/widgets#1",
+            "Address review feedback on PR #1.\n\n## New feedback\n\
+             \n**alice:** this breaks the retry path when the token expires:\
+             \n\n    GET /v1 401\n\
+             \n**álvaro:** disagree — the retry path already handles that 🙂\n"
+        ),
         "each new comment is attributed to its author, oldest-first, bot excluded"
     );
 }

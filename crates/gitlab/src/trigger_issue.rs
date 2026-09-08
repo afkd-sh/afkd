@@ -353,6 +353,7 @@ mod tests {
     use afkd_engine::sync::StopToken;
     use afkd_engine::testutil::{FakeClock, RecordingReporter, RecordingSink, ScriptRunner, Tick};
     use afkd_engine::trigger::Trigger;
+    use afkd_forge::brief::framed;
     use std::sync::Arc;
     use std::time::Duration;
     use tempfile::TempDir;
@@ -878,10 +879,16 @@ mod tests {
         assert_eq!(facts.outcome, Signal::Proceed);
 
         let base = &runner.seen()[0];
-        // task.md + the issue number sub-location.
+        // task.md, framed for this issue's own thread, + the issue number
+        // sub-location, which is written verbatim.
         assert_eq!(
             std::fs::read_to_string(base.scratch_dir.join(TASK_FILE)).unwrap(),
-            "T\n\nB"
+            framed(
+                "gitlab",
+                "issue",
+                &unit_key(&Project::new("group/widgets"), 4),
+                "T\n\nB"
+            )
         );
         assert_eq!(
             std::fs::read_to_string(base.scratch_dir.join(ISSUE_DIR).join(NUMBER_FILE)).unwrap(),
@@ -1020,7 +1027,12 @@ mod tests {
         let base = &runner.seen()[0];
         assert_eq!(
             std::fs::read_to_string(base.scratch_dir.join(TASK_FILE)).unwrap(),
-            "Just a title"
+            framed(
+                "gitlab",
+                "issue",
+                &unit_key(&Project::new("group/widgets"), bare.iid),
+                "Just a title"
+            )
         );
     }
 
