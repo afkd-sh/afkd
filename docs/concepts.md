@@ -186,5 +186,24 @@ service's workflow. The run executes **steps** in a tree, some of which invoke a
 **agent** through a **worker**, possibly inside a **sandbox**. The **daemon**
 supervises all of it and narrates every step; a **client** watches.
 
+Here is all of that in one config — a **service**, the **trigger** that fires it, the
+**run** of **steps** that follows, and the **agent** one of those steps calls:
+
+```conf
+agent reviewer {
+  worker claude { model sonnet }
+}
+
+service standup_digest {
+  work_dir "/path/to/repo"
+  trigger daily { at "09:00" }
+  run {
+    run_agent reviewer {
+      prompt "Summarize yesterday."
+    }
+  }
+}
+```
+
 Next: the [CLI reference](cli.md) for the commands, or the
 [configuration reference](configuration.md) for the grammar.

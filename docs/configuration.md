@@ -506,6 +506,24 @@ There are fourteen trigger kinds. `interval`, `daily`, `hourly`, `monthly`,
 `gitea_pr_review`, `gitlab`, `gitlab_mr_review`, `github`, and `github_pr_review`
 are **provider** triggers. Exactly one trigger per service.
 
+Each kind and the gallery lesson to copy from. The three review variants —
+`gitea_pr_review`, `gitlab_mr_review`, `github_pr_review` — have no lesson of their own
+and are documented in their own sections below.
+
+| Trigger        | Fires when…                                   | Copy from |
+|----------------|-----------------------------------------------|-----------|
+| `interval`     | a fixed period elapses (`every 1h`)           | [`02-interval-job.conf`](../examples/gallery/02-interval-job.conf) |
+| `hourly`       | a chosen minute of each hour arrives          | [`04-hourly-window.conf`](../examples/gallery/04-hourly-window.conf) |
+| `daily`        | a wall-clock time each day arrives            | [`03-daily-schedule.conf`](../examples/gallery/03-daily-schedule.conf) |
+| `monthly`      | a day-of-month + time arrives                 | [`19-monthly-report.conf`](../examples/gallery/19-monthly-report.conf) |
+| `fswatch`      | watched paths change (debounced)              | [`05-watch-rebuild.conf`](../examples/gallery/05-watch-rebuild.conf) |
+| `webhook`      | an inbound HTTP request rings the doorbell    | [`21-webhook-doorbell.conf`](../examples/gallery/21-webhook-doorbell.conf) |
+| `none`         | you force it by hand (on-demand only)         | [`22-on-demand.conf`](../examples/gallery/22-on-demand.conf) |
+| `trello`       | a card lands in a watched list                | [`01-trello-workflow.conf`](../examples/gallery/01-trello-workflow.conf) |
+| `gitea`        | a Gitea issue / PR needs work                 | [`11-gitea-workflow.conf`](../examples/gallery/11-gitea-workflow.conf) |
+| `gitlab`       | a GitLab issue / MR needs work                | [`18-gitlab-workflow.conf`](../examples/gallery/18-gitlab-workflow.conf) |
+| `github`       | a GitHub issue / PR needs work                | [`17-github-workflow.conf`](../examples/gallery/17-github-workflow.conf) |
+
 The grammar is vendor-blind: it accepts any `trigger <kind>` word and hands the
 block's body on as a generic settings tree. The wiring layer (the provider
 registry) is what maps a kind to a provider, so the **supported** set is exactly
