@@ -226,7 +226,11 @@ const MIN_CONF_SNIPPETS: usize = 12;
 const SNIPPET_PAGES: &[(&str, &str, usize)] = &[
     ("llms.txt", LLMS_TXT, MIN_CONF_SNIPPETS),
     ("docs/configuration.md", CONFIGURATION_MD, 40),
-    ("README.md", README, 4),
+    // The front door keeps exactly two: the config example a stranger reads first, and the
+    // `welcome` service the first run seeds. The worked examples it used to hold belong to
+    // `docs/configuration.md` and `examples/gallery/`, which is where the README sends a
+    // reader who wants more than a shape.
+    ("README.md", README, 2),
     ("docs/concepts.md", CONCEPTS_MD, 3),
 ];
 
@@ -2042,18 +2046,16 @@ fn readme_points_at_llms_txt() {
 
 #[test]
 fn readme_names_the_official_site() {
-    // afkd.sh is afkd's one canonical public address, and the front door has to say
-    // so — today in the centered header block and as the first `## Where next`
-    // bullet. A lower bound rather than a count: the two homes are prose placement,
-    // and a third mention later is not drift. The site is afkd.sh, so no
-    // reader-facing file may point at afkd.ai.
+    // A lower bound rather than a count: the placement is prose, and a second
+    // mention later is not drift. The site is afkd.sh, so no reader-facing file may
+    // point at afkd.ai.
     let hits = README
         .lines()
         .filter(|l| l.contains("https://afkd.sh"))
         .count();
     assert!(
         hits >= 1,
-        "README.md must name https://afkd.sh — the header block and `## Where next`"
+        "README.md must name https://afkd.sh — the `## The site` section"
     );
     assert!(
         !README.contains("afkd.ai"),
@@ -2204,9 +2206,9 @@ fn the_readme_and_the_manual_count_the_gallery_lessons_the_checkout_holds() {
     let word = number_word(n);
     let lines: Vec<&str> = README.lines().collect();
 
-    // Two bands say this, and they have to say the same thing: the trigger table's lede and
-    // the `## Where next` bullet. A count, not a floor — a band dropped or a third added is
-    // drift, not a pass.
+    // One band says this: the `## What afkd is` paragraph that points a reader at the
+    // gallery. A count, not a floor — the band dropped or a second one added is drift, not
+    // a pass.
     let bands: Vec<usize> = lines
         .iter()
         .enumerate()
@@ -2215,9 +2217,9 @@ fn the_readme_and_the_manual_count_the_gallery_lessons_the_checkout_holds() {
         .collect();
     assert_eq!(
         bands.len(),
-        2,
-        "README.md counts the gallery in two bands — the trigger table's lede and the \
-         `## Where next` bullet — but {} line(s) say \"focused, single-feature\"",
+        1,
+        "README.md counts the gallery in one band — the `## What afkd is` paragraph that \
+         points at `examples/gallery/` — but {} line(s) say \"focused, single-feature\"",
         bands.len()
     );
 
@@ -2291,8 +2293,8 @@ fn the_readme_counts_the_product_crates_the_workspace_members_list_holds() {
     assert_eq!(
         claims.len(),
         2,
-        "README.md claims the crate count twice — the `## 🏗️` heading and the paragraph \
-         under it — but {} line(s) say \"product crates\"",
+        "README.md claims the crate count twice — the `## The workspace` heading and the \
+         paragraph under it — but {} line(s) say \"product crates\"",
         claims.len()
     );
     let heading = claims
