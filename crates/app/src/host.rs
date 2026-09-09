@@ -8073,10 +8073,11 @@ mod tests {
         // The client owns no bound — it sends `current ± 1` raw and may be showing a
         // stale number — so the daemon clamps into `0..=MAX_QUEUE_PARALLELISM` and answers
         // with what the lane *holds*, read back off the slot, never with what was asked for.
-        // A press at either end is therefore a no-op that still flashes.
+        // A press at the **cap** is therefore a no-op that still flashes.
         //
-        // `0` is a width the host passes straight through (ADR-0079 §2h); the slot's own
-        // floor is the engine's, which is why asking for `0` still answers `1` here.
+        // `0` is a width the host passes straight through (ADR-0079 §2h), and the slot
+        // has no floor of its own any more, so asking for `0` answers `0` — the lane is
+        // paused, which is the one press that is *not* a no-op at either end.
         let lane = "ops::媒体-gpu";
         let (host, path, queues, _dir) = started_with_lanes(&[(lane, 1)]);
         let slot = queues.slot(lane);
@@ -8084,7 +8085,7 @@ mod tests {
         client.attach();
 
         let max = afkd_config::MAX_QUEUE_PARALLELISM as u32;
-        for (asked, want) in [(0, 1), (max + 1, max), (u32::MAX, max), (max, max), (1, 1)] {
+        for (asked, want) in [(0, 0), (max + 1, max), (u32::MAX, max), (max, max), (1, 1)] {
             client.send(&Frame::Command(Command::QueueParallelism {
                 queue: lane.into(),
                 parallelism: asked,

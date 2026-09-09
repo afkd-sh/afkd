@@ -542,12 +542,12 @@ fn a_bad_width_refuses_before_anything_dials() {
 
     // …and the width that left that list is a real invocation: `afkd queue LANE 0` parses,
     // dials, and prints the width the lane **ended up at** — read back off the lane, which is
-    // the daemon's own answer rather than the request echoed back (`docs/cli.md`). The engine
-    // still floors a slot at 1 today, so that answer is `1`; the assertion is on the verb
-    // being honest about what the lane holds, not on the number being the one asked for.
+    // the daemon's own answer rather than the request echoed back (`docs/cli.md`). Nothing
+    // floors a slot any more, so that answer is `0`: the lane is **paused**, and the verb is
+    // honest about what it holds rather than about what was asked for.
     let (code, out, err) = afkd(dir.path(), &["queue", LANE, "0"]);
     assert_eq!(code, Some(0), "`afkd queue {LANE} 0` dials; stderr=\n{err}");
-    assert_eq!(out.trim_end(), format!("{LANE}: parallelism 1"));
+    assert_eq!(out.trim_end(), format!("{LANE}: parallelism 0"));
     assert!(
         attaches(dir.path()) > baseline,
         "`afkd queue {LANE} 0` never dialled at all; log=\n{}",
@@ -992,5 +992,147 @@ fn queue_refuses_the_run_only_flags_and_keeps_the_escape_hatch() {
     assert!(
         !err.contains("afkd queue: "),
         "`./queue` reached the verb instead of the loader; stderr=\n{err}"
+    );
+}
+
+// --- The pause: `parallelism 0` holds a lane ---------------------------------------------
+
+/// A daemon **booted** on a lane declared `parallelism 0` never grants the first fire.
+///
+/// The ordering it pins is `QueueRegistry::slot`'s mint-at-1 versus `apply_parallelism`'s
+/// write of the declared width — both inside `build_first`, which returns `Ready` only after
+/// the apply, and no service thread exists in that window.
+///
+/// **The negative assertion is guarded, and by the sharpest guard available:** after the
+/// absence window the *same live daemon* is unpaused with `afkd queue ops::heavy 1`, and the
+/// marker must then appear. Same process, same config, same trigger — the only thing that
+/// changed is the lane — so the earlier absence is attributable to the pause and to nothing
+/// else. A second daemon booted at width 1 would prove less.
+///
+/// It also shows the pause's honest depth: the member's trigger came due many times over the
+/// window, but a service is one thread with a single coalescing pending slot, so the release
+/// admits **one** fire per member rather than one per missed beat.
+#[test]
+fn a_daemon_booted_on_a_paused_lane_never_grants_the_first_fire() {
+    let (dir, daemon) = daemon_with(
+        r#"
+        queue ops::heavy { parallelism 0 }
+
+        service 媒体::ingest {
+          queue ops::heavy
+          trigger interval { every "1s" }
+          run { run_cmd "touch fired.marker" }
+        }
+        "#,
+    );
+    assert!(
+        wait_for_log(dir.path(), "loaded:"),
+        "the daemon never finished loading; log=\n{}",
+        log(dir.path())
+    );
+    // The lane really is paused in the running daemon, read back off the slot rather than off
+    // the file — so what follows is about the runtime lane, not about the declaration.
+    let (code, out, err) = afkd(dir.path(), &["queue", LANE]);
+    assert_eq!(code, Some(0), "the read exits 0; stderr=\n{err}");
+    assert_eq!(out, "0", "the booted lane reports the declared pause");
+
+    // The first fire comes due within a second and parks. Its wait is the daemon's own word,
+    // and until it is on the transcript an absent marker would prove nothing.
+    assert!(
+        wait_for_log(
+            dir.path(),
+            &format!("service 媒体::ingest: queued ({LANE})")
+        ),
+        "the member never came due at all; log=\n{}",
+        log(dir.path())
+    );
+    // Several more trigger periods pass with the lane paused.
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(
+        !dir.path().join("fired.marker").exists(),
+        "the paused lane granted a fire; log=\n{}",
+        log(dir.path())
+    );
+
+    // The guard: unpause the SAME daemon and the fire lands.
+    let (code, out, err) = afkd(dir.path(), &["queue", LANE, "1"]);
+    assert_eq!(code, Some(0), "the release exits 0; stderr=\n{err}");
+    assert_eq!(out, format!("{LANE}: parallelism 1"));
+    assert!(
+        wait_for(&dir.path().join("fired.marker"), BUDGET),
+        "the released lane never granted the fire it was holding; log=\n{}",
+        log(dir.path())
+    );
+
+    drain(daemon);
+}
+
+/// Quitting while a lane is paused **drains** — every waiter abandons on the stop token,
+/// and no fire is logged for a wait that never ran.
+///
+/// The shape that would hang if a paused lane's waiters could not be cut: two members parked
+/// at the door of a lane that can never open, and a `SIGINT` that has to get past both. The
+/// daemon's own clean exit is the "drains" claim (`drain` asserts it), and the absent markers
+/// plus the absent `run_cmd` lines are the "no fire ran" claim.
+///
+/// Guarded like its sibling: both members are proved to be **in the line** first, so a fixture
+/// whose fires never came due could not pass as a working pause.
+#[test]
+fn a_paused_lane_drains_on_quit_and_logs_no_fire_for_the_wait() {
+    let (dir, daemon) = daemon_with(
+        r#"
+        queue ops::heavy { parallelism 0 }
+
+        service 媒体::ingest {
+          queue ops::heavy
+          trigger none {}
+          run { run_cmd "touch ingest.marker" }
+        }
+
+        service lun::sidecar {
+          queue ops::heavy
+          trigger none {}
+          run { run_cmd "touch sidecar.marker" }
+        }
+        "#,
+    );
+    assert!(
+        wait_for_log(dir.path(), "loaded:"),
+        "the daemon never finished loading; log=\n{}",
+        log(dir.path())
+    );
+
+    for service in ["媒体::ingest", "lun::sidecar"] {
+        let (code, _, err) = afkd(dir.path(), &["fire", service]);
+        assert_eq!(
+            code,
+            Some(0),
+            "`{service}`'s fire was accepted; stderr=\n{err}"
+        );
+        assert!(
+            wait_for_log(dir.path(), &format!("service {service}: queued ({LANE})")),
+            "`{service}` never parked at the paused lane; log=\n{}",
+            log(dir.path())
+        );
+    }
+
+    // The drain: `SIGINT`, and the daemon exits 0 rather than hanging on two cut waits.
+    drain(daemon);
+
+    for marker in ["ingest.marker", "sidecar.marker"] {
+        assert!(
+            !dir.path().join(marker).exists(),
+            "a wait that never ran left `{marker}` behind; log=\n{}",
+            log(dir.path())
+        );
+    }
+    let transcript = log(dir.path());
+    assert!(
+        !transcript.contains("run_cmd: touch"),
+        "a fire body ran for a wait the pause never granted; log=\n{transcript}"
+    );
+    assert!(
+        !transcript.contains("crashed"),
+        "a cut wait faulted its service; log=\n{transcript}"
     );
 }

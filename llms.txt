@@ -476,7 +476,7 @@ foreach name dir host in sites {
 | `agent NAME { … }`        | a named, pre-tuned coding agent that steps invoke       |
 | `workflow NAME { … }`     | a reusable, named sequence of steps                     |
 | `sandbox NAME { … }`      | a named OS confinement policy                           |
-| `queue NAME`              | a named lane services take turns on; optional `{ parallelism N }` |
+| `queue NAME`              | a named lane services take turns on; optional `{ parallelism N }`, where `0` pauses the lane |
 | `include "file"`          | splice another config file, or a `conf.d/*.conf` folder of them (relative to the includer) |
 | `const NAME value…`       | name a value once, reference it with `@NAME`            |
 | `map NAME { … }`          | a keyed table `foreach` stamps a family of blocks from  |
@@ -711,8 +711,8 @@ fixed count, `hash % AFKD_INSTANCE_COUNT` sharding cannot be sound. A pool only 
 extra copy claims the next unit off the shared queue; on `interval`/`daily`/`hourly`/
 `monthly`/`fswatch`/`webhook`/`none` a copy runs its own schedule, so it adds firing
 rather than capacity — a non-fatal load warning, as is `instances auto` beside a
-`queue` of parallelism 1 (the lane serializes the copies, so they claim work and then
-wait).
+`queue` of parallelism 1 or 0 (the lane serializes the copies, so they claim work and
+then wait — and at 0 they do not fire at all).
 
 A service with `N >= 2`, or with `auto`, reserves every `name+<digits>` name in its
 namespace: another definition with such a name is a hard config error.
@@ -843,13 +843,34 @@ queue heavy { parallelism 2 }
 queue light
 ```
 
-A whole number from 1 to 32. `queue heavy` and an empty `queue heavy { }` are both
+A whole number from 0 to 32. `queue heavy` and an empty `queue heavy { }` are both
 `parallelism 1`, so a config written before this existed behaves exactly as it did.
 Editing the number and reloading moves the live lane: a **widen** admits a waiting fire
 at once, and a **narrow** never cuts a running one — the in-flight fires finish and the
 lane admits nobody new until it has drained to the new width. The declared number is only
 the starting width: `afkd queue heavy 3` sets it from a script (and `+`/`-` from the
 dashboard) for as long as the daemon lives, and any reload puts the declared one back.
+
+`parallelism 0` is that narrow taken to its limit: the lane grants nothing, so it is
+**paused**.
+
+```conf
+queue heavy { parallelism 0 }
+```
+
+Every member's fire that comes due waits, announced exactly as a wait on a full lane is
+(the `▷ Queued` badge, `queued (heavy)` in the daemon log); fires already holding the lane
+run to their own end; and putting the width back to 1 or more releases the waiters at once,
+in priority-then-arrival order. `afkd validate` prints a non-fatal warning naming a paused
+lane; it does not change the exit code.
+
+A pause does **not** bank a fire per missed beat. A service is one thread with a single
+coalescing pending slot, so it can have at most one fire waiting on a lane: pausing for six
+hours with an hourly member queues one fire, not six, and each member runs **once** when the
+lane reopens. Two consequences, both of which are what a pause wants: a claim-bearing (forge)
+trigger takes the lane *above* its poll, so a paused lane takes **no claims** at all rather
+than claiming work it then stalls; and `init`/`cleanup` never take the lane, so members still
+arm, reload and restart normally — only their fires wait.
 
 A service names **at most one** queue, and the name must be declared — an undeclared
 name is a load error with a "did you mean …?", exactly like an unknown `sandbox`. That
@@ -1699,10 +1720,10 @@ service self_update {
 `afkd_queue` is the third daemon-wide verb, and the first whose subject is neither afkd
 itself nor one service: `afkd_queue NAME { parallelism <n> }` sets a **lane's** width from
 a body, in the same syntax the lane declares it with. `NAME` must name a declared `queue` — an unknown lane
-is a load error, never a fresh lane — and `parallelism` is required and ranges 1–32;
-there is no read form, because a step has nowhere to print a number to. It is daemon
-control like `afkd_reload`, not a per-service verb: the lane is shared by every service
-on it.
+is a load error, never a fresh lane — and `parallelism` is required and ranges 0–32, where
+`0` pauses the lane for the rest of the daemon's life; there is no read form, because a
+step has nowhere to print a number to. It is daemon control like `afkd_reload`, not a
+per-service verb: the lane is shared by every service on it.
 
 The change is **immediate and in memory only** — exactly the change `afkd top`'s `+`/`-`
 makes. Nothing is written back to the config, so a restart or any reload puts the declared

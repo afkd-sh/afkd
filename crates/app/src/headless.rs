@@ -3883,6 +3883,43 @@ mod tests {
             "an unmoved lane is not narrated either: {:?}",
             &after[before..]
         );
+
+        // …and the move that matters most is the one back **out of a pause**: the operator
+        // held the lane at `parallelism 0` (from `afkd top`'s `-`, or the run body's
+        // `afkd_queue`), and the reload releases it. A pause is a width like any other on
+        // this path — same single frame, same sentence, no special case — which is why
+        // unpausing needed no code of its own.
+        let before = daemon_log_lines(home.path()).len();
+        queues.slot("heavy").set_parallelism(0);
+        reload(&queues, &mut cor);
+        assert_eq!(
+            queues.slot("heavy").parallelism(),
+            2,
+            "the reload released it"
+        );
+        assert_eq!(
+            next(),
+            crate::proto::to_line(&crate::proto::Frame::Meta(
+                crate::proto::Meta::QueueParallelism {
+                    queue: "heavy".into(),
+                    parallelism: 2,
+                }
+            )),
+            "the released lane reaches the attached client"
+        );
+        let verdict = next();
+        assert!(
+            verdict.contains(&reload_summary(0, 0, 0, 0, 0, false)),
+            "releasing a lane is not a service verdict either: {verdict}"
+        );
+        let after = daemon_log_lines(home.path());
+        assert!(
+            after[before..]
+                .iter()
+                .any(|l| l.contains("queue `heavy` parallelism back to the declared 2 (was 0)")),
+            "the operator is told the lane was released and from what: {:?}",
+            &after[before..]
+        );
         drop(host);
     }
 

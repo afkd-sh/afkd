@@ -34,7 +34,8 @@ key. Two service keys change how many run at once, in opposite directions:
 `instances N` materializes several independent copies of one service
 (`name`, `name+1`, …) so it can work several items in parallel, while a `queue` is
 a named lane *shared between* services, so at most the lane's declared `parallelism`
-fires — one, unless the declaration says otherwise — run on it at a time.
+fires — one, unless the declaration says otherwise — run on it at a time, and none at all
+at `parallelism 0`, which holds the lane.
 
 → [Service block](configuration.md#service-block)
 

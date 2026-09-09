@@ -547,7 +547,7 @@ pub enum ConfigError {
 
     /// A top-level `queue NAME { parallelism … }` — or an `afkd_queue NAME { … }` step
     /// (ADR-0052 §11) — named a width outside the accepted range
-    /// (`1..=MAX_QUEUE_PARALLELISM`), or an operand that is not a whole number at
+    /// (`0..=MAX_QUEUE_PARALLELISM`), or an operand that is not a whole number at
     /// all — including an absent one. The [`ConfigError::InvalidInstances`] shape for the
     /// lane's own count, and split the same way: the grammar raises it for a bad *shape*
     /// at the `parallelism` key's line, and [`crate::validate`] for an out-of-range
@@ -558,7 +558,7 @@ pub enum ConfigError {
     /// absent-value spelling (`value: ""`) covers a bagless `afkd_queue build` and an
     /// empty `{ }` alike.
     #[error(
-        "invalid parallelism on queue `{name}`: `{value}` must be a whole number from 1 to {} (line {line})",
+        "invalid parallelism on queue `{name}`: `{value}` must be a whole number from 0 to {}, where 0 pauses the lane (line {line})",
         crate::validate::MAX_QUEUE_PARALLELISM
     )]
     InvalidQueueParallelism {
@@ -1543,7 +1543,7 @@ impl ConfigError {
             }
             ConfigError::InvalidQueueParallelism { name, value, .. } => {
                 format!(
-                    "Queue `{name}` parallelism `{value}` must be a whole number from 1 to {}",
+                    "Queue `{name}` parallelism `{value}` must be a whole number from 0 to {}, where 0 pauses the lane",
                     crate::validate::MAX_QUEUE_PARALLELISM
                 )
             }
@@ -1800,7 +1800,7 @@ impl ConfigError {
             ConfigError::InvalidQueuePriority { .. } => "Use high, normal or low".to_string(),
             ConfigError::InvalidQueueParallelism { .. } => {
                 format!(
-                    "Use a whole number of runs at once, 1–{}",
+                    "Use a whole number of runs at once, 0–{} (0 pauses the lane)",
                     crate::validate::MAX_QUEUE_PARALLELISM
                 )
             }

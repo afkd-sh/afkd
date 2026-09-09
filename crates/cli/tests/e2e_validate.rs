@@ -505,6 +505,54 @@ service ops::bosse { instances auto
 }
 
 #[test]
+fn a_paused_queue_is_a_warning_and_stays_valid() {
+    // `parallelism 0` is a **pause**, not a fault. The config
+    // loads, `afkd validate` exits 0 and prints `: valid`, and one aligned `⚠` line names
+    // the lane and says its fires will wait — a deliberate hold reported, never refused.
+    //
+    // The member on the lane is there so the pause has something to hold; the lane crosses
+    // **resolved** (`ops::heavy`), which is what the operator sees everywhere else.
+    let dir = dir_with_config(
+        "queue ops::heavy { parallelism 0 }
+service ops::媒体-ingest {
+  queue heavy
+  trigger interval { every \"1s\" }
+  run { run_cmd \"true\" }
+}
+",
+    );
+    let (stdout, stderr, code) = validate(dir.path());
+    assert_eq!(code, Some(0), "a pause warning never changes the exit code");
+    assert!(
+        stderr.contains(
+            "Queue `ops::heavy` is paused at `parallelism 0` — every fire on it waits \
+             until the lane is widened  → Set `parallelism` to 1 or more to release it"
+        ),
+        "{stderr}"
+    );
+    assert!(
+        stderr.trim_start().starts_with('⚠'),
+        "an aligned ⚠ line: {stderr}"
+    );
+    assert!(stdout.contains(": valid"), "{stdout}");
+
+    // …and a lane of one is not a pause, so it says nothing at all.
+    let running = dir_with_config(
+        "queue ops::heavy { parallelism 1 }
+service ops::媒体-ingest {
+  queue heavy
+  trigger interval { every \"1s\" }
+  run { run_cmd \"true\" }
+}
+",
+    );
+    let (stdout, stderr, code) = validate(running.path());
+    assert_eq!(code, Some(0));
+    assert!(!stderr.contains("is paused at"), "{stderr}");
+    assert!(stdout.contains(": valid"), "{stdout}");
+}
+
+#[test]
 fn monthly_fifth_ordinal_is_a_warning_and_stays_valid() {
     // ADR-0054: a `fifth-mon` overshoot is a NUDGE, not a fault — one
     // aligned `⚠` line naming the token and the month-independent skip, and the config

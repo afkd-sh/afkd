@@ -1654,7 +1654,7 @@ impl<'t> Productions<'t> {
     /// **Shape here, range at validate**, mirroring `instances`: the value is read
     /// bare-or-quoted through [`read_opt_value`] and parsed as a `usize`, so an absent or
     /// non-numeric operand is an [`ConfigError::InvalidQueueParallelism`] carrying the raw
-    /// text and the key's own line, while `1..=MAX_QUEUE_PARALLELISM` is
+    /// text and the key's own line, while `0..=MAX_QUEUE_PARALLELISM` is
     /// [`crate::validate`]'s job — where the fault can cite the declaration the operator
     /// edits rather than the prop.
     ///
@@ -1707,7 +1707,7 @@ impl<'t> Productions<'t> {
     ///
     /// Parse stays purely structural (§8) — the operand is a name and the width is a
     /// number here; that the lane is *declared*, and that the width is in
-    /// `1..=MAX_QUEUE_PARALLELISM`, are registry-aware rules [`crate::validate`] owns.
+    /// `0..=MAX_QUEUE_PARALLELISM`, are registry-aware rules [`crate::validate`] owns.
     ///
     /// The bag is **required** and **same-line**, the `run_agent`/`run_cmd` rule
     /// verbatim: a step has nowhere to print a number to, so a bare `afkd_queue build`
@@ -5877,7 +5877,8 @@ mod tests {
         // un-substituted `@CONST` and a bare `parallelism` with no value at all are each
         // the same fault, carrying the raw text and the KEY's own line — which the
         // fixture writes two lines below the declaration header, so the assertion cannot
-        // pass by accident. The range (`0`, `33`) is `validate`'s half.
+        // pass by accident. The range (`33` and up — `0` is a pause, not a fault) is
+        // `validate`'s half.
         for (value, expected) in [("-1", "-1"), ("abc", "abc"), ("@N", "@N"), ("", "")] {
             let err = load(&format!(
                 "service s {{

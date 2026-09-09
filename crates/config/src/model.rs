@@ -318,8 +318,9 @@ pub enum Step {
     AfkdQueue {
         /// The lane whose width is set — the canonical qualified name after validate.
         queue: String,
-        /// The width the lane is set to, range-checked (`1..=MAX_QUEUE_PARALLELISM`)
-        /// at validate exactly as a declaration's is.
+        /// The width the lane is set to, range-checked (`0..=MAX_QUEUE_PARALLELISM`)
+        /// at validate exactly as a declaration's is — `0` included, which pauses the
+        /// lane for the rest of the daemon's life.
         parallelism: usize,
         /// Source line of the `afkd_queue` keyword (for the validate-time diagnostics).
         line: usize,
@@ -1031,8 +1032,8 @@ pub struct Queue {
     pub namespace: String,
     /// How many fires may hold this lane at once (`queue NAME { parallelism N }`), `1`
     /// when the declaration is bodyless or names no width. Range-checked at validate
-    /// against [`crate::MAX_QUEUE_PARALLELISM`]; the engine's slot clamps it to at least
-    /// 1 as well, so no front-end can wedge a lane shut.
+    /// against [`crate::MAX_QUEUE_PARALLELISM`]; `0` is a declared **pause** — the lane
+    /// grants nothing until it is widened — and the engine's slot writes it verbatim.
     ///
     /// **Kept, not a span**, deliberately: `behaves_the_same` judges a reload span-blind,
     /// so stripping the width would make "widen the lane and reload" a silent no-op

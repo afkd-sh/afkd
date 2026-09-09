@@ -544,7 +544,9 @@ trap 'afkd queue build 3' EXIT           # and put the lane back, whatever happe
 
 Widening admits a waiting fire at once; narrowing never interrupts one already
 running — the fires holding the lane finish, and nothing new is admitted until the
-lane is back under the new width.
+lane is back under the new width. A width of `0` is that narrow taken to its limit: the
+lane is **paused**, admitting nothing new at all while the fires already holding it still
+finish, and a later width releases every waiter at once.
 
 The lane is spelled the way the *daemon* spells it — the same string the listing
 prints, and the same rule the five service verbs state for a service name. The

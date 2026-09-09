@@ -39,7 +39,10 @@
 //! Nothing is ever dropped and no waiter limit is needed, because the depth is
 //! structural: a service is one thread with a synchronous drive loop and a single
 //! coalescing pending slot ([`crate::fire`]), so it can have at most **one** thing
-//! waiting on the lane and the line never grows past *(services naming it) − 1*. The
+//! waiting on the lane and the line never grows past *(services naming it) − 1*. That
+//! bound is also what a **paused** lane (`parallelism 0`, which grants to nobody) banks:
+//! one fire per member, not one per beat the pause covered, so an hourly member held for
+//! six hours runs **once** when the lane reopens. The
 //! ticket exists only to make the order fair, not to bound it — which is also why the
 //! grant scans the line rather than indexing it: at that length a scan is the honest
 //! implementation, and it is the same reason a fourth priority level would not pay.
@@ -80,9 +83,11 @@ struct SlotState {
     /// How many guards are currently out. Never decremented below zero; may briefly
     /// **exceed** `capacity` after a narrowing, which admits nobody until it drains.
     held: usize,
-    /// How many guards may be out at once — the lane's declared parallelism, at least 1.
-    /// Not a `Default`: a `usize` default of 0 would wedge the lane shut, so every
-    /// construction path writes it ([`QueueSlot::with_parallelism`]).
+    /// How many guards may be out at once — the lane's declared parallelism. Not a
+    /// `Default`: a `usize` default of 0 would wedge the lane shut *by omission*, so
+    /// every construction path writes it ([`QueueSlot::with_parallelism`]). A
+    /// **declared** 0 is the opposite — a pause the operator asked for, granting nothing
+    /// until the lane is widened.
     capacity: usize,
     /// The threads the live guards belong to, empty when the lane is free. A second
     /// acquire from a thread **already in this set** is a re-entry, not a waiter: it is
@@ -126,15 +131,16 @@ impl QueueSlot {
     }
 
     /// A free lane named `name`, `parallelism` fires wide — what the registry mints a
-    /// declared lane through. Clamped to at least 1: a lane of 0 would be shut forever,
-    /// and `validate` already rejects it, so this is defence in depth rather than a
-    /// spelling anyone can reach.
+    /// declared lane through. The width is written **verbatim**, `0` included: a declared
+    /// `0` is a **paused** lane, which grants nothing until it is widened, and that is the
+    /// point of it. [`QueueSlot::new`] still mints **1**, since a bare `queue NAME` names
+    /// no width and a default of 0 would be a pause nobody asked for.
     pub fn with_parallelism(name: impl Into<String>, parallelism: usize) -> Arc<Self> {
         Arc::new(Self {
             name: name.into(),
             state: Mutex::new(SlotState {
                 held: 0,
-                capacity: parallelism.max(1),
+                capacity: parallelism,
                 holders: HashSet::new(),
                 next_ticket: 0,
                 waiting: VecDeque::new(),
@@ -245,13 +251,17 @@ impl QueueSlot {
     ///
     /// # Panics
     ///
-    /// If the lane is already **full** — every slot held by other threads.
+    /// If the lane admits nothing — every slot held by other threads, or the lane
+    /// **paused** at `parallelism 0`, which grants to nobody at all.
     pub fn hold(&self) -> QueueGuard<'_> {
         let stop = StopToken::new();
         stop.stop();
         match self.acquire(QueuePriority::Normal, &stop) {
             Some(guard) => guard,
-            None => panic!("`{}` was already full; `hold` takes a free slot", self.name),
+            None => panic!(
+                "`{}` admits nothing (full, or paused at 0); `hold` takes a free slot",
+                self.name
+            ),
         }
     }
 
@@ -278,16 +288,20 @@ impl QueueSlot {
         lock(&self.state).held
     }
 
-    /// Set how many fires may hold this lane at once (at least 1) and wake the line, so a
-    /// **widen** frees its waiters at once rather than one `STOP_POLL` slice later.
+    /// Set how many fires may hold this lane at once and wake the line, so a **widen**
+    /// frees its waiters at once rather than one `STOP_POLL` slice later.
     ///
     /// **Narrowing never touches a live guard.** `held` may exceed the new `capacity`
     /// until those guards drop, and [`is_next`]'s `held < capacity` admits nobody
     /// meanwhile — so a narrowed lane runs its in-flight fires to their own end and simply
     /// stops granting. That rule lives here, in the slot, so no front-end can re-implement
     /// it wrongly.
+    ///
+    /// `0` is that narrowing taken to its limit — a **pause**. It is written verbatim,
+    /// not clamped: the live guards run to their own end, nothing new is admitted after
+    /// they drop, and a later widen releases the whole line at once.
     pub fn set_parallelism(&self, parallelism: usize) {
-        lock(&self.state).capacity = parallelism.max(1);
+        lock(&self.state).capacity = parallelism;
         self.woken.notify_all();
     }
 
@@ -486,6 +500,11 @@ impl QueueRegistry {
     /// The lane named `name`, minting it on first use at parallelism 1. The per-service
     /// build path knows the name, not the number — [`apply_parallelism`](Self::apply_parallelism)
     /// is what writes the declared width.
+    ///
+    /// Minting at 1 cannot leak a fire past a lane declared **paused**, because the apply
+    /// lands before any service thread exists: the first build calls the per-service build
+    /// and then `apply_parallelism` inside one function, and the daemon only constructs
+    /// and starts the supervisor from that function's `Ready`.
     pub fn slot(&self, name: &str) -> Arc<QueueSlot> {
         Arc::clone(
             lock(&self.slots)
@@ -1040,6 +1059,47 @@ mod tests {
     }
 
     #[test]
+    fn a_paused_lanes_waiters_all_abandon_on_the_stop_and_leave_it_usable() {
+        // Quitting with a lane **paused** drains. Two waiters park on a lane that
+        // holds nobody and can never grant, so nothing but the stop can free them: both
+        // return `None` when it flips, the line is empty afterwards, and a later widen
+        // still grants — so an abandoned waiter left no ticket wedging the head. Without
+        // this, a daemon told to quit with a paused lane full of parked members would
+        // hang on its own drain.
+        let slot = QueueSlot::with_parallelism("ops::媒体-heavy", 0);
+        let stop = StopToken::new();
+        thread::scope(|scope| {
+            let waiters: Vec<_> = [QueuePriority::High, QueuePriority::Normal]
+                .into_iter()
+                .enumerate()
+                .map(|(index, priority)| {
+                    let handle = {
+                        let slot = Arc::clone(&slot);
+                        let stop = stop.clone();
+                        scope.spawn(move || slot.acquire(priority, &stop).is_none())
+                    };
+                    wait_until(|| queued(&slot) == index + 1);
+                    handle
+                })
+                .collect();
+            stop.stop();
+            for waiter in waiters {
+                assert!(waiter.join().unwrap(), "a stop-cut wait took a paused lane");
+            }
+        });
+        assert_eq!(queued(&slot), 0, "an abandoned ticket was left in the line");
+        assert_eq!(slot.held(), 0, "the paused lane granted after all");
+        // The line is usable again: widening grants to a fresh caller with nothing in
+        // its way.
+        slot.set_parallelism(1);
+        assert!(
+            slot.acquire(QueuePriority::Normal, &StopToken::new())
+                .is_some(),
+            "the abandoned waits left the line wedged"
+        );
+    }
+
+    #[test]
     fn a_free_lane_is_taken_even_under_a_flipped_stop() {
         // It is the *wait* the stop cuts, not the acquire: an uncontended fire on a
         // queued service behaves exactly like an unqueued one, so the decorator never
@@ -1131,6 +1191,103 @@ mod tests {
             assert!(waiter.join().unwrap(), "the waiter never got the lane");
         });
         assert_eq!(notices.load(Ordering::SeqCst), 1, "one notice per wait");
+    }
+
+    #[test]
+    fn a_paused_lane_grants_nothing_and_announces_the_wait_once() {
+        // A lane at `parallelism 0` grants to nobody even when it is
+        // otherwise **free** — `held == 0`, no holder anywhere — because `is_next`'s
+        // `held < capacity` is the whole of the counting. That is what separates a pause
+        // from a full lane, and it is why no new mechanism was needed for one.
+        let slot = QueueSlot::with_parallelism("ops::媒体-heavy", 0);
+        let stop = StopToken::new();
+        let notices = Arc::new(AtomicUsize::new(0));
+        let notice = {
+            let notices = Arc::clone(&notices);
+            move || {
+                notices.fetch_add(1, Ordering::SeqCst);
+            }
+        };
+        thread::scope(|scope| {
+            let waiter = {
+                let slot = Arc::clone(&slot);
+                let stop = stop.clone();
+                scope.spawn(move || {
+                    slot.acquire_notifying(QueuePriority::Normal, &stop, notice)
+                        .is_some()
+                })
+            };
+            // The waiter is observably IN the line before anything is asserted about it
+            // not getting in — otherwise a broken acquire that never parked would read
+            // exactly like a working pause.
+            wait_until(|| queued(&slot) == 1);
+            // Several `STOP_POLL` slices parked on a lane nobody holds: still nothing
+            // granted, and the notice is once per wait rather than once per wake.
+            thread::sleep(STOP_POLL * 3);
+            assert_eq!(queued(&slot), 1, "the paused lane released its waiter");
+            assert_eq!(slot.held(), 0, "the paused lane granted a slot");
+            assert_eq!(notices.load(Ordering::SeqCst), 1, "one notice per wait");
+            // Widening releases it, which is also how the scope joins.
+            slot.set_parallelism(1);
+            assert!(waiter.join().unwrap(), "the widened lane never granted");
+        });
+        assert_eq!(
+            notices.load(Ordering::SeqCst),
+            1,
+            "the release re-announced"
+        );
+    }
+
+    #[test]
+    fn a_queued_fire_on_a_paused_lane_never_runs_its_body() {
+        // A member of a paused lane still runs its lifecycle bodies (they never take the
+        // lane), announces its wait exactly once, and its FIRE does not reach the inner
+        // runner until the lane is widened.
+        let slot = QueueSlot::with_parallelism("ops::媒体-heavy", 0);
+        let inner = Arc::new(Recorder::new());
+        let runs = Arc::clone(&inner.runs);
+        let reporter = RecordingReporter::shared();
+        let runner = QueuedRunner::new(
+            inner as Arc<_>,
+            Lane::from(Arc::clone(&slot)),
+            ReportHandle::new(Arc::clone(&reporter) as Arc<dyn Reporter>, "svc"),
+        );
+        let ctx = base();
+        thread::scope(|scope| {
+            // `init`/`cleanup` never take the lane, so a paused lane still arms, reloads
+            // and restarts its members — only their fires wait.
+            let started = Instant::now();
+            for body in [Vec::new(), a_body()] {
+                assert!(matches!(runner.run_body(&ctx, &body), Signal::Proceed));
+                assert_eq!(queued(&slot), 0, "a lifecycle body queued on a paused lane");
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(1),
+                "a lifecycle body waited on the paused lane"
+            );
+
+            let fire = scope.spawn(|| runner.run_once_facts(&ctx));
+            wait_until(|| queued(&slot) == 1);
+            thread::sleep(STOP_POLL * 3);
+            assert_eq!(
+                *lock(&runs),
+                vec!["empty".to_string(), "body".to_string()],
+                "the fire's body ran on a paused lane"
+            );
+            // Widening releases it, in the usual way and with no second announcement.
+            slot.set_parallelism(1);
+            fire.join().unwrap();
+        });
+        assert_eq!(
+            *lock(&runs),
+            vec!["empty".to_string(), "body".to_string(), "fire".to_string()],
+            "the released fire never reached the inner runner"
+        );
+        assert_eq!(
+            reporter.snapshot(),
+            vec!["queued:svc:ops::媒体-heavy".to_string()],
+            "a fire held by a pause names its lane exactly once, as a full lane's wait does"
+        );
     }
 
     #[test]
@@ -1521,6 +1678,67 @@ mod tests {
             settle_or_cut(&stop, || lock(&order).len() == 3);
         });
         assert_eq!(*lock(&order), vec!["high", "low-first", "low-second"]);
+
+        // The same order out of a **paused** lane. Four waiters at mixed levels park
+        // on a lane of 0 — nothing is held, the pause alone is what holds them — and the
+        // widen that releases them grants by the same `best_ticket` scan: both `high`s
+        // first, in arrival order, then both `low`s in theirs. Widening one step at a time
+        // so each assertion observes a single grant rather than a cascade.
+        let slot = QueueSlot::with_parallelism("ops::媒体-heavy", 0);
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let stage = Arc::new(AtomicUsize::new(0));
+        let stop = StopToken::new();
+        thread::scope(|scope| {
+            for (index, (tag, priority)) in [
+                ("low-first", QueuePriority::Low),
+                ("high-first", QueuePriority::High),
+                ("low-second", QueuePriority::Low),
+                ("high-second", QueuePriority::High),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let waiter = Arc::clone(&slot);
+                let order = Arc::clone(&order);
+                let stage = Arc::clone(&stage);
+                let stop = stop.clone();
+                scope.spawn(move || {
+                    if let Some(_guard) = waiter.acquire(priority, &stop) {
+                        // A granted waiter holds its slot until its own turn to leave, so
+                        // the grants below are observed one at a time.
+                        let mine = {
+                            let mut order = lock(&order);
+                            order.push(tag);
+                            order.len() - 1
+                        };
+                        park_until(|| stage.load(Ordering::SeqCst) > mine);
+                    }
+                });
+                wait_until(|| queued(&slot) == index + 1);
+            }
+            assert!(lock(&order).is_empty(), "the paused lane granted");
+
+            // One slot opens: the earlier `high` takes it, however late it arrived.
+            slot.set_parallelism(1);
+            settle_or_cut(&stop, || lock(&order).len() == 1);
+            assert_eq!(*lock(&order), vec!["high-first"]);
+            // A second: the later `high` still outranks both waiting `low`s.
+            slot.set_parallelism(2);
+            settle_or_cut(&stop, || lock(&order).len() == 2);
+            assert_eq!(*lock(&order), vec!["high-first", "high-second"]);
+            // Now the released lane behaves as any lane of two: each departure admits the
+            // best waiter left, which is the earlier `low` and then the later one.
+            stage.store(1, Ordering::SeqCst);
+            settle_or_cut(&stop, || lock(&order).len() == 3);
+            stage.store(2, Ordering::SeqCst);
+            settle_or_cut(&stop, || lock(&order).len() == 4);
+            stage.store(4, Ordering::SeqCst);
+        });
+        assert_eq!(
+            *lock(&order),
+            vec!["high-first", "high-second", "low-first", "low-second"],
+            "unpausing grants in priority-then-ticket order, as any widen does"
+        );
     }
 
     #[test]
@@ -1591,43 +1809,125 @@ mod tests {
     }
 
     #[test]
+    fn pausing_a_live_lane_never_cuts_a_running_fire_and_admits_nothing_after() {
+        // `set_parallelism(0)` is the narrowing above taken to its limit. Its first
+        // half is the same claim — the three in-flight guards run to their own end — but
+        // its second is the one a mere narrow cannot show: after the lane has drained
+        // **all the way to `held == 0`** the waiter is STILL parked, because there is no
+        // width left for it to fit in. That is what "nothing new is admitted after it
+        // drops" means, and it is the difference between a pause and a narrow.
+        let slot = QueueSlot::with_parallelism("ops::媒体-heavy", 3);
+        let finished = Arc::new(Mutex::new(Vec::new()));
+        let granted = Arc::new(AtomicUsize::new(0));
+        let stage = Arc::new(AtomicUsize::new(0));
+        thread::scope(|scope| {
+            for id in 0..3 {
+                let slot = Arc::clone(&slot);
+                let finished = Arc::clone(&finished);
+                let stage = Arc::clone(&stage);
+                scope.spawn(move || {
+                    let _held = slot
+                        .acquire(QueuePriority::Normal, &StopToken::new())
+                        .expect("a free slot on a lane of three");
+                    park_until(|| stage.load(Ordering::SeqCst) > id);
+                    lock(&finished).push(id);
+                });
+            }
+            wait_until(|| slot.held() == 3);
+            // The waiter arrives BEFORE the pause, so it is a fire that was already in
+            // the line when the operator held the lane — the case the pause is for.
+            {
+                let slot = Arc::clone(&slot);
+                let granted = Arc::clone(&granted);
+                scope.spawn(move || {
+                    let _held = slot
+                        .acquire(QueuePriority::Normal, &StopToken::new())
+                        .expect("an un-flipped stop");
+                    granted.store(1, Ordering::SeqCst);
+                });
+            }
+            wait_until(|| queued(&slot) == 1);
+
+            slot.set_parallelism(0);
+            assert_eq!(slot.held(), 3, "pausing cut a running fire");
+            assert_eq!(slot.parallelism(), 0);
+            thread::sleep(STOP_POLL * 2);
+            assert_eq!(queued(&slot), 1, "the paused lane released its waiter");
+            assert_eq!(granted.load(Ordering::SeqCst), 0, "a paused lane admitted");
+
+            // Every holder ends of its own accord, and the lane drains to empty.
+            stage.store(3, Ordering::SeqCst);
+            wait_until(|| slot.held() == 0);
+            thread::sleep(STOP_POLL * 2);
+            assert_eq!(
+                granted.load(Ordering::SeqCst),
+                0,
+                "a drained but still-paused lane admitted"
+            );
+            assert_eq!(queued(&slot), 1, "the waiter left the line");
+
+            // Widening is the only thing that releases it — also how the scope joins.
+            slot.set_parallelism(1);
+            wait_until(|| granted.load(Ordering::SeqCst) == 1);
+        });
+        let mut ended = lock(&finished).clone();
+        ended.sort_unstable();
+        assert_eq!(
+            ended,
+            vec![0, 1, 2],
+            "a paused lane must run every in-flight fire to its own end"
+        );
+    }
+
+    #[test]
     fn widening_a_lane_wakes_its_waiter_without_a_poll_slice() {
         // AC D′: the widen's own `notify_all` is what makes the waiting fire start now.
         // Without it every sample pays a full `STOP_POLL` (50 ms) before the waiter
         // re-checks, so the gate is on the **minimum** of several samples — a mean would
         // be satisfied by a lucky wake, and a single sample by nothing at all.
-        let mut best = Duration::from_secs(60);
-        for _ in 0..5 {
-            let slot = QueueSlot::with_parallelism("heavy", 1);
-            let granted: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(None));
-            let _held = slot.hold();
-            thread::scope(|scope| {
-                {
-                    let slot = Arc::clone(&slot);
-                    let granted = Arc::clone(&granted);
-                    scope.spawn(move || {
-                        let _guard = slot
-                            .acquire(QueuePriority::Normal, &StopToken::new())
-                            .expect("an un-flipped stop");
-                        *lock(&granted) = Some(Instant::now());
-                    });
-                }
-                wait_until(|| queued(&slot) == 1);
-                // A ticket in the line is not yet a thread inside `wait_timeout`: the
-                // announcement hop re-reads the state once first. Let it settle, so an
-                // un-woken waiter would owe the whole slice from here.
-                thread::sleep(Duration::from_millis(5));
-                let widened = Instant::now();
-                slot.set_parallelism(2);
-                wait_until(|| lock(&granted).is_some());
-                let latency = lock(&granted).expect("just observed") - widened;
-                best = best.min(latency);
-            });
+        //
+        // Run from **both** starting widths: `1` with the lane held (today's narrow case)
+        // and `0` with nothing held at all (a paused lane). The second is the one an
+        // operator unpausing by reload takes, and it must be just as immediate — nothing
+        // about the wake path is capacity-aware.
+        for start in [1, 0] {
+            let mut best = Duration::from_secs(60);
+            for _ in 0..5 {
+                let slot = QueueSlot::with_parallelism("heavy", start);
+                let granted: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(None));
+                // A paused lane needs no holder to make the waiter wait — that is the
+                // point of it — so only the lane of one takes one.
+                let held = (start == 1).then(|| slot.hold());
+                thread::scope(|scope| {
+                    {
+                        let slot = Arc::clone(&slot);
+                        let granted = Arc::clone(&granted);
+                        scope.spawn(move || {
+                            let _guard = slot
+                                .acquire(QueuePriority::Normal, &StopToken::new())
+                                .expect("an un-flipped stop");
+                            *lock(&granted) = Some(Instant::now());
+                        });
+                    }
+                    wait_until(|| queued(&slot) == 1);
+                    // A ticket in the line is not yet a thread inside `wait_timeout`: the
+                    // announcement hop re-reads the state once first. Let it settle, so an
+                    // un-woken waiter would owe the whole slice from here.
+                    thread::sleep(Duration::from_millis(5));
+                    let widened = Instant::now();
+                    slot.set_parallelism(2);
+                    wait_until(|| lock(&granted).is_some());
+                    let latency = lock(&granted).expect("just observed") - widened;
+                    best = best.min(latency);
+                });
+                drop(held);
+            }
+            assert!(
+                best < STOP_POLL / 2,
+                "from {start} the fastest widen took {best:?}, i.e. the waiter sat out a \
+                 poll slice"
+            );
         }
-        assert!(
-            best < STOP_POLL / 2,
-            "the fastest widen took {best:?}, i.e. the waiter sat out a poll slice"
-        );
     }
 
     #[test]
@@ -1804,18 +2104,45 @@ mod tests {
         registry.apply_parallelism(&[declared("heavy", 1)]);
         assert_eq!(live.parallelism(), 1);
         assert_eq!(orphan.parallelism(), 1);
+
+        // A declared `0` rides the same path with no special case: the reload that pauses
+        // a lane is the reload that widens one, and so is the reload that releases it.
+        registry.apply_parallelism(&[declared("heavy", 0)]);
+        assert_eq!(live.parallelism(), 0, "a declared pause was clamped away");
+        registry.apply_parallelism(&[declared("heavy", 2)]);
+        assert_eq!(live.parallelism(), 2);
+        // …including onto a lane the registry mints for the first time already paused.
+        registry.apply_parallelism(&[declared("ops::媒体-cold", 0)]);
+        assert_eq!(registry.slot("ops::媒体-cold").parallelism(), 0);
     }
 
     #[test]
-    fn set_parallelism_never_wedges_a_lane_shut() {
-        // `validate` rejects `0`, so this is defence in depth — but a lane of zero would
-        // be shut forever, which is the one failure mode worth making unreachable in the
-        // slot itself.
-        let slot = QueueSlot::with_parallelism("heavy", 0);
-        assert_eq!(slot.parallelism(), 1);
-        slot.set_parallelism(0);
-        assert_eq!(slot.parallelism(), 1);
-        drop(slot.hold());
+    fn a_declared_zero_is_written_verbatim_and_pauses_the_lane() {
+        // The inverse of the floor this slot used to hold: `0` is a width the operator
+        // declares, and it means **paused**. Both write paths take it verbatim — the mint
+        // and the set — and a paused lane grants to nobody, which `hold` (a pre-flipped
+        // stop, so it never parks) reports by panicking rather than by hanging.
+        let slot = QueueSlot::with_parallelism("ops::媒体-heavy", 0);
+        assert_eq!(slot.parallelism(), 0);
+        let held = std::panic::catch_unwind(|| drop(slot.hold()));
+        assert!(
+            held.is_err(),
+            "a paused lane grants nothing, not even to `hold`"
+        );
+
+        // …and the set path is the same, from a lane that was wide.
+        let live = QueueSlot::with_parallelism("ops::媒体-heavy", 3);
+        live.set_parallelism(0);
+        assert_eq!(live.parallelism(), 0);
+        assert_eq!(
+            live.held(),
+            0,
+            "pausing a free lane leaves it free, not held"
+        );
+
+        // A bare `queue NAME` names no width, so its slot still mints **1**: a default of
+        // 0 would be a pause nobody asked for.
+        assert_eq!(QueueSlot::new("ops::媒体-heavy").parallelism(), 1);
     }
 
     #[test]

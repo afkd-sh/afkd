@@ -534,21 +534,23 @@ fn collect_wiring_errors(config: &Config, path: &Path) -> (Vec<Finding>, Vec<Con
             Err(e) => errors.push(e),
         }
         // A lane of **one** serializes every fire on it, so the pool's copies can never
-        // fire concurrently — they claim units and then queue behind each other. Raised
-        // outside the trigger match: it is a property of the service and its lane alone,
-        // so a service whose trigger failed to build still earns it.
+        // fire concurrently — they claim units and then queue behind each other. A
+        // **paused** lane (`parallelism 0`) is the sharper version of the same wedge: no
+        // copy fires at all, so a pool bought there is pure waste. Raised outside the
+        // trigger match: it is a property of the service and its lane alone, so a service
+        // whose trigger failed to build still earns it.
         //
-        // Only for a lane of one: at `parallelism 3` the extra copies are exactly what the
-        // operator bought, and warning would be a lie. An unresolvable lane cannot happen
-        // on a validated config — `validate` rejects an undeclared reference — so the
-        // defensive `is_none_or` reading is today's behaviour, i.e. warn.
+        // Only for a lane of one or a paused one: at `parallelism 3` the extra copies are
+        // exactly what the operator bought, and warning would be a lie. An unresolvable
+        // lane cannot happen on a validated config — `validate` rejects an undeclared
+        // reference — so the defensive `is_none_or` reading is today's behaviour, i.e. warn.
         if service.pool == Some(PoolSpec::Auto) {
             if let Some(queue) = service.queue.as_ref().filter(|lane| {
                 config
                     .queues
                     .iter()
                     .find(|q| q.name == lane.name)
-                    .is_none_or(|q| q.parallelism == 1)
+                    .is_none_or(|q| q.parallelism <= 1)
             }) {
                 warnings.push(
                     ConfigWarning::AutoInstancesOnQueue {
@@ -4964,8 +4966,10 @@ service ingest {
     fn an_auto_pool_warns_on_a_narrow_lane_but_not_a_wide_one() {
         // The warning's whole claim is "the lane serializes the copies", and at
         // `parallelism 2` that is false — two copies firing at once is what the operator
-        // bought. One config, two claim-bearing pools, one on each kind of lane: exactly
-        // one warning, and it names the narrow one.
+        // bought. A **paused** lane is the sharper version of the same wedge: no copy
+        // fires at all, so it earns the word too. One config, three claim-bearing pools,
+        // one on each kind of lane: two warnings, naming the narrow lane and the paused
+        // one, and none for the wide one.
         let pool = |name: &str, lane: &str| {
             format!(
                 "service {name} {{\n  instances auto\n  queue {lane}\n  \
@@ -4975,22 +4979,28 @@ service ingest {
             )
         };
         let src = format!(
-            "queue narrow\nqueue wide {{ parallelism 2 }}\n{}{}",
+            "queue narrow\nqueue wide {{ parallelism 2 }}\nqueue paused {{ parallelism 0 }}\n{}{}{}",
             pool("媒体::patient", "narrow"),
             pool("媒体::eager", "wide"),
+            pool("媒体::held", "paused"),
         );
-        let warnings: Vec<ConfigWarning> = pool_warnings(&src)
+        let named: Vec<(String, String)> = pool_warnings(&src)
             .into_iter()
-            .filter(|w| matches!(w, ConfigWarning::AutoInstancesOnQueue { .. }))
+            .filter_map(|w| match w {
+                ConfigWarning::AutoInstancesOnQueue { service, queue, .. } => {
+                    Some((service, queue))
+                }
+                _ => None,
+            })
             .collect();
-        assert_eq!(warnings.len(), 1, "one lane of one: {warnings:?}");
-        match &warnings[0] {
-            ConfigWarning::AutoInstancesOnQueue { service, queue, .. } => {
-                assert_eq!(service, "媒体::patient");
-                assert_eq!(queue, "narrow");
-            }
-            other => panic!("expected AutoInstancesOnQueue, got {other:?}"),
-        }
+        assert_eq!(
+            named,
+            vec![
+                ("媒体::patient".to_string(), "narrow".to_string()),
+                ("媒体::held".to_string(), "paused".to_string()),
+            ],
+            "a lane of one and a paused lane, never the wide one"
+        );
     }
 
     #[test]

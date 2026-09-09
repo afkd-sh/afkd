@@ -133,9 +133,12 @@ pub(crate) fn validate_collecting(raw: RawConfig) -> LoadOutcome {
     reject_empty_sandboxes(&raw.sandboxes, &mut matrix_findings);
     // The empty-workflow **nudge** (a warning, not a fault) is likewise validate-surface
     // only, so the run path's warning stream is unchanged. The unnamed-scratch nudge
-    // rides the same surface — a migration steer, not something to spam a daemon load.
+    // rides the same surface — a migration steer, not something to spam a daemon load —
+    // and so does the paused-lane nudge, which reports a deliberate hold rather than a
+    // mistake and would say the same thing on every daemon load and every reload.
     let mut matrix_warnings = collect_empty_workflow_warnings(&raw.workflows);
     warn_unnamed_scratch_sandbox(&raw.sandboxes, &mut matrix_warnings);
+    warn_paused_queues(&raw.queues, &mut matrix_warnings);
 
     let (cfg, mut errors, mut warnings) = collect_semantic(raw);
     // Append the matrix faults after the core semantic ones (the card sorts findings
@@ -1619,6 +1622,32 @@ fn warn_unnamed_scratch_sandbox(sandboxes: &[Sandbox], warnings: &mut Vec<Config
     }
 }
 
+/// Emit one [`ConfigWarning::PausedQueue`] per top-level `queue` declared at
+/// `parallelism 0`. A paused lane grants nothing — every member's fire that comes due
+/// waits until the lane is widened — which is exactly what the operator asked for, so it
+/// is a **nudge**, never a fault: it names the lane and says its fires will wait, and the
+/// exit code is unchanged. Without it a pause is invisible in a config otherwise, a
+/// service simply never running with nothing to read it off.
+///
+/// Static, off `raw.queues`, the same locus as [`warn_unnamed_scratch_sandbox`], and it
+/// carries the declaration's own `file`/`line` — the thing the operator edits, the
+/// address [`reject_bad_queue_parallelism`] already cites.
+///
+/// Deliberately **declaration-only**: an `afkd_queue NAME { parallelism 0 }` step may sit
+/// in an `if` branch or be one half of a hold-and-release pair, so `validate` cannot know
+/// whether it ever pauses anything, and nudging there would be a lie as often as not.
+fn warn_paused_queues(queues: &[Queue], warnings: &mut Vec<ConfigWarning>) {
+    for queue in queues {
+        if queue.parallelism == 0 {
+            warnings.push(ConfigWarning::PausedQueue {
+                queue: queue.name.clone(),
+                line: queue.line,
+                file: queue.file.clone(),
+            });
+        }
+    }
+}
+
 /// Reject the first service that **declared** a `work_dir` whose value is not
 /// absolute. A working location must be absolute: a
 /// relative path has no well-defined anchor, so it is a latent CWD-dependent footgun,
@@ -1682,15 +1711,17 @@ fn reject_bad_instances(services: &[RawService], errors: &mut Vec<Finding>) {
 }
 
 /// Reject each lane whose `parallelism N` is outside the accepted range
-/// (`1..=MAX_QUEUE_PARALLELISM`) — `0` (a lane nothing could ever hold) or a width past
-/// the cap. Static and config-only: it reads the parsed count and nothing else. The
+/// (`0..=MAX_QUEUE_PARALLELISM`) — only a width past the cap is left. A lane nothing can
+/// hold is the **point** of `0`: it is a declared pause, the lane grants nothing until it
+/// is widened, and [`warn_paused_queues`] nudges about it rather than faulting. Static and
+/// config-only: it reads the parsed count and nothing else. The
 /// grammar already rejected a non-numeric or absent operand at the `parallelism` key's own
 /// line; this half cites the **declaration** line in the file `resolve` stamped, the
 /// choice [`reject_bad_instances`] makes in citing the service's block header — the thing
 /// the operator edits.
 fn reject_bad_queue_parallelism(queues: &[Queue], errors: &mut Vec<Finding>) {
     for queue in queues {
-        if queue.parallelism == 0 || queue.parallelism > MAX_QUEUE_PARALLELISM {
+        if queue.parallelism > MAX_QUEUE_PARALLELISM {
             errors.push(Finding {
                 file: queue.file.clone(),
                 error: ConfigError::InvalidQueueParallelism {
@@ -1704,7 +1735,7 @@ fn reject_bad_queue_parallelism(queues: &[Queue], errors: &mut Vec<Finding>) {
 }
 
 /// Reject each `afkd_queue NAME { parallelism N }` step whose width is outside the
-/// accepted range (`1..=MAX_QUEUE_PARALLELISM`) — the declaration's own rule
+/// accepted range (`0..=MAX_QUEUE_PARALLELISM`) — the declaration's own rule
 /// ([`reject_bad_queue_parallelism`]), cited at the **step's** line rather than at the
 /// lane's, because that is what this operator edits.
 ///
@@ -1742,7 +1773,7 @@ fn walk_for_bad_step_queue_width(steps: &[Step], errors: &mut Vec<ConfigError>) 
                 parallelism,
                 line,
             } => {
-                if *parallelism == 0 || *parallelism > MAX_QUEUE_PARALLELISM {
+                if *parallelism > MAX_QUEUE_PARALLELISM {
                     errors.push(ConfigError::InvalidQueueParallelism {
                         name: queue.clone(),
                         value: parallelism.to_string(),
@@ -3895,11 +3926,14 @@ queue ops::heavy
         }
     }
 
-    /// The declaration's range rule (`1..=MAX_QUEUE_PARALLELISM`), cited at the
+    /// The declaration's range rule (`0..=MAX_QUEUE_PARALLELISM`), cited at the
     /// **step's** own line rather than at the lane's — the choice `resolve_queue_refs`
-    /// makes in citing the `queue` key. Both ends of the range, on two different lines,
-    /// so a "cites the declaration" bug cannot pass; and inside a nested body, so the
-    /// walk is not only a top-level one.
+    /// makes in citing the `queue` key. Two over-cap widths, on two different lines, so a
+    /// "cites the declaration" bug cannot pass; and one of them inside a nested body, so
+    /// the walk is not only a top-level one.
+    ///
+    /// `0` sits in the **accepted** loop below rather than in the fixture: a run body may
+    /// pause a lane for the rest of the daemon's life, on the declaration's own terms.
     #[test]
     fn an_afkd_queue_width_is_range_checked_at_the_step_line() {
         let errors = collect(
@@ -3908,7 +3942,7 @@ queue ops::heavy
             service s {
               trigger interval { }
               run {
-                afkd_queue build { parallelism 0 }
+                afkd_queue build { parallelism 33 }
                 if is_file "/tmp/x" {
                   afkd_queue build { parallelism 99 }
                 }
@@ -3929,19 +3963,29 @@ queue ops::heavy
         assert_eq!(
             widths,
             vec![
-                ("build".to_string(), "0".to_string(), 6),
+                ("build".to_string(), "33".to_string(), 6),
                 ("build".to_string(), "99".to_string(), 8),
             ],
             "each width faults at the step that wrote it, not at the declaration"
         );
-        // The rendered message names the range the operator has to stay inside.
-        let rendered = errors.errors[0].error.to_string();
+        // The rendered message names the range the operator has to stay inside. Read off
+        // the **width** fault rather than off `errors[0]`, which is whatever finding
+        // happens to sort first and need not be this rule's at all.
+        let rendered = errors
+            .errors
+            .iter()
+            .find_map(|f| match &f.error {
+                e @ ConfigError::InvalidQueueParallelism { .. } => Some(e.to_string()),
+                _ => None,
+            })
+            .expect("a width fault was raised");
         assert!(
-            rendered.contains(&format!("from 1 to {MAX_QUEUE_PARALLELISM}")),
+            rendered.contains(&format!("from 0 to {MAX_QUEUE_PARALLELISM}")),
             "the fault must name the accepted range, got {rendered:?}"
         );
-        // The ends of the range are accepted, at the step exactly as at the declaration.
-        for width in [1, MAX_QUEUE_PARALLELISM] {
+        // The ends of the range are accepted, at the step exactly as at the declaration —
+        // `0` (a pause) included.
+        for width in [0, 1, MAX_QUEUE_PARALLELISM] {
             load(&format!(
                 "queue build\nservice s {{\n  trigger interval {{ }}\n  \
                  run {{ afkd_queue build {{ parallelism {width} }} }}\n}}\n"
@@ -5539,6 +5583,61 @@ queue ops::heavy
     }
 
     #[test]
+    fn a_paused_lane_loads_and_earns_a_nudge() {
+        // `queue X { parallelism 0 }` is a **pause**, not a fault — the config
+        // lowers, `errors` is empty (which is what the `validate` surface keys its exit
+        // code on), and exactly one non-fatal `PausedQueue` nudge names the lane. Sited
+        // at the DECLARATION's own line and file: the fixture writes the bag two lines
+        // below the header and pushes the lane past the first service, the shape
+        // `queue_parallelism_out_of_range_is_rejected_at_the_declaration` uses, so
+        // neither address can pass by accident.
+        let paused = collect(
+            "service bosse { queue 媒体-lane; trigger interval { every 1h } \
+             run { run_cmd \"x\" } }\n\
+             queue 媒体-lane {\n  parallelism 0\n}\n",
+        );
+        assert!(paused.errors.is_empty(), "{:?}", paused.errors);
+        assert!(
+            paused.config.is_some(),
+            "a paused lane still lowers (the nudge is non-fatal)"
+        );
+        let nudges: Vec<_> = paused
+            .warnings
+            .iter()
+            .filter_map(|w| match w {
+                ConfigWarning::PausedQueue { queue, line, file } => {
+                    Some((queue.as_str(), *line, file.clone()))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            nudges,
+            vec![("媒体-lane", 2, PathBuf::from("afkd.conf"))],
+            "exactly one nudge, at the declaration: {:?}",
+            paused.warnings
+        );
+        // The lane really is paused in the lowered config — the nudge is not the whole
+        // of the change.
+        assert_eq!(paused.config.as_ref().unwrap().queues[0].parallelism, 0);
+
+        // A lane of one is not paused, so it earns nothing.
+        let running = collect(
+            "service bosse { queue 媒体-lane; trigger interval { every 1h } \
+             run { run_cmd \"x\" } }\n\
+             queue 媒体-lane {\n  parallelism 1\n}\n",
+        );
+        assert!(
+            !running
+                .warnings
+                .iter()
+                .any(|w| matches!(w, ConfigWarning::PausedQueue { .. })),
+            "a lane of one is not a pause: {:?}",
+            running.warnings
+        );
+    }
+
+    #[test]
     fn a_grant_less_sandbox_emits_no_scratch_nudge_only_an_empty_error() {
         // A sandbox with no `read_only`/`read_write` grant confines no filesystem, so it
         // cannot sensibly name scratch: the empty `{ }` block is already a fatal
@@ -5961,9 +6060,10 @@ queue ops::heavy
 
     #[test]
     fn queue_parallelism_out_of_range_is_rejected_at_the_declaration() {
-        // The range half of the split (the grammar owns the shape): `0` — a lane nothing
-        // could ever hold — and anything past the cap are hard faults naming the lane,
-        // while the boundaries `1` and the cap itself load. The fault is sited at the
+        // The range half of the split (the grammar owns the shape): only a width past
+        // the cap is a hard fault naming the lane — the cap's own neighbour and a width
+        // well past it alike — while the boundaries `0` (a paused lane), `1` and the cap
+        // itself load. The fault is sited at the
         // DECLARATION's line and file, not at the `parallelism` key: the block header is
         // what the operator edits. The fixture writes the bag two lines below the header
         // and pushes the lane past the first service, so neither address can pass by
@@ -5974,7 +6074,7 @@ queue ops::heavy
                  queue 媒体-lane {{\n  parallelism {n}\n}}\n"
             )
         };
-        for n in [0, super::MAX_QUEUE_PARALLELISM + 1] {
+        for n in [super::MAX_QUEUE_PARALLELISM + 1, 99] {
             let outcome = collect(&src(n));
             let finding = outcome
                 .errors
@@ -5991,7 +6091,7 @@ queue ops::heavy
             assert_eq!(*line, 2, "the fault cites the declaration, not the prop");
             assert_eq!(finding.file, PathBuf::from("afkd.conf"));
         }
-        for n in [1, super::MAX_QUEUE_PARALLELISM] {
+        for n in [0, 1, super::MAX_QUEUE_PARALLELISM] {
             assert!(
                 load(&src(n)).is_ok(),
                 "parallelism {n} should be accepted at the boundary"
@@ -6002,23 +6102,35 @@ queue ops::heavy
     #[test]
     fn queue_parallelism_bounds_message_names_the_lane_and_its_fix() {
         // The wording the card renders, pinned (ADR-0074 prose convention), with the cap
-        // interpolated from the constant rather than spelled twice.
+        // interpolated from the constant rather than spelled twice. All three surfaces —
+        // the `Display`, the card cell and the hint — name `0` as the **pause** rather
+        // than as a fault, since it is the one width in range that does something
+        // surprising. The specimen value is `33`, a width that really is out of range.
         let err = ConfigError::InvalidQueueParallelism {
             name: "媒体-lane".into(),
-            value: "0".into(),
+            value: "33".into(),
             line: 2,
         };
         assert_eq!(
+            err.to_string(),
+            format!(
+                "invalid parallelism on queue `媒体-lane`: `33` must be a whole number from 0 \
+                 to {}, where 0 pauses the lane (line 2)",
+                super::MAX_QUEUE_PARALLELISM
+            )
+        );
+        assert_eq!(
             err.card_message(),
             format!(
-                "Queue `媒体-lane` parallelism `0` must be a whole number from 1 to {}",
+                "Queue `媒体-lane` parallelism `33` must be a whole number from 0 to {}, \
+                 where 0 pauses the lane",
                 super::MAX_QUEUE_PARALLELISM
             )
         );
         assert_eq!(
             err.fix_note(),
             format!(
-                "Use a whole number of runs at once, 1–{}",
+                "Use a whole number of runs at once, 0–{} (0 pauses the lane)",
                 super::MAX_QUEUE_PARALLELISM
             )
         );

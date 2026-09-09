@@ -171,13 +171,15 @@ pub enum ConfigWarning {
         /// ([`Self::with_source_file`]).
         file: PathBuf,
     },
-    /// A service declares `instances auto` **and** names a `queue` **of parallelism 1**
-    /// (ADR-0047's `auto` amendment). A lane of one serializes every fire on it, so the
-    /// pool's copies can never fire concurrently: an extra copy claims a unit and then
-    /// sits waiting its turn on the lane, holding work it cannot start.
+    /// A service declares `instances auto` **and** names a `queue` **of parallelism 1 or
+    /// 0** (ADR-0047's `auto` amendment). A lane of one serializes every fire on it, so
+    /// the pool's copies can never fire concurrently: an extra copy claims a unit and
+    /// then sits waiting its turn on the lane, holding work it cannot start. A **paused**
+    /// lane (`parallelism 0`) is the sharper version of the same wedge — no copy fires at
+    /// all — so it earns the nudge too.
     ///
-    /// Raised only on a lane of one, deliberately: on a wider lane the concurrent copies
-    /// are what the operator bought, and this would be a lie.
+    /// Raised only on a lane of one or a paused lane, deliberately: on a wider lane the
+    /// concurrent copies are what the operator bought, and this would be a lie.
     ///
     /// **Non-fatal** for the same reason as
     /// [`ConfigWarning::AutoInstancesWithoutClaims`]: it wastes capacity rather than
@@ -288,6 +290,24 @@ pub enum ConfigWarning {
         line: usize,
         /// The source file the `sandbox` block was written in, stamped through
         /// `include`s (like [`ConfigWarning::UnauthenticatedBind`]'s `file`).
+        file: PathBuf,
+    },
+    /// A top-level `queue` declared at `parallelism 0` — a **paused** lane. The lane
+    /// grants nothing: every member's fire that comes due waits, announced exactly as a
+    /// full lane's wait is, until a reload widens it back to 1 or more.
+    ///
+    /// **Non-fatal, and not a mistake** — pausing is the feature (`0` is the only way to
+    /// hold a lane without touching its members), so this says what the config now does
+    /// rather than asking for it back. It exists because a pause is otherwise invisible:
+    /// nothing else in the file says why a member never runs. Emitted statically off
+    /// `raw.queues` by [`crate::validate`], reported against the declaration's own line.
+    PausedQueue {
+        /// The lane's name (the `queue NAME { … }` header), canonically as written.
+        queue: String,
+        /// Line of the `queue` keyword.
+        line: usize,
+        /// The source file the `queue` block was written in, stamped through `include`s
+        /// (like [`ConfigWarning::SandboxOmitsScratch`]'s `file`).
         file: PathBuf,
     },
     /// A `skills` name the **compiled-in bundled skills do not carry** (ADR-0017 §5,
@@ -447,6 +467,7 @@ impl ConfigWarning {
             | ConfigWarning::KeySteal { file, line, .. }
             | ConfigWarning::UnauthenticatedBind { file, line, .. }
             | ConfigWarning::SandboxOmitsScratch { file, line, .. }
+            | ConfigWarning::PausedQueue { file, line, .. }
             | ConfigWarning::UnbundledSkill { file, line, .. } => {
                 format!("{}:{line}", file.display())
             }
@@ -474,6 +495,7 @@ impl ConfigWarning {
             | ConfigWarning::KeySteal { file, .. }
             | ConfigWarning::UnauthenticatedBind { file, .. }
             | ConfigWarning::SandboxOmitsScratch { file, .. }
+            | ConfigWarning::PausedQueue { file, .. }
             | ConfigWarning::UnbundledSkill { file, .. } => *file = source,
         }
         self
@@ -565,6 +587,10 @@ impl ConfigWarning {
                 "Sandbox `{sandbox}` does not name the run scratch dir — a step that writes \
                  there will fail"
             ),
+            ConfigWarning::PausedQueue { queue, .. } => format!(
+                "Queue `{queue}` is paused at `parallelism 0` — every fire on it waits until \
+                 the lane is widened"
+            ),
             // A namespaced name is the near-miss worth spelling out, and it belongs in the
             // body: it reads like a child of the skill named by its first segment, and it
             // is not one — it is a plain relative path a skills root must hold in full
@@ -637,6 +663,9 @@ impl ConfigWarning {
             }
             ConfigWarning::SandboxOmitsScratch { .. } => {
                 "Add `read_write \"@{run:scratch_dir}\"`".to_string()
+            }
+            ConfigWarning::PausedQueue { .. } => {
+                "Set `parallelism` to 1 or more to release it".to_string()
             }
             ConfigWarning::UnbundledSkill { skill, .. } => {
                 format!("Provide `<root>/{skill}/SKILL.md`, or use a bundled name")
@@ -1477,18 +1506,19 @@ mod tests {
             ConfigWarning::KeySteal { .. } => "KeySteal",
             ConfigWarning::UnauthenticatedBind { .. } => "UnauthenticatedBind",
             ConfigWarning::SandboxOmitsScratch { .. } => "SandboxOmitsScratch",
+            ConfigWarning::PausedQueue { .. } => "PausedQueue",
             ConfigWarning::UnbundledSkill { .. } => "UnbundledSkill",
         }
     }
 
     /// The number of [`ConfigWarning`] variants [`specimens`] must witness.
-    const WARNING_VARIANT_COUNT: usize = 14;
+    const WARNING_VARIANT_COUNT: usize = 15;
 
     /// One specimen per [`ConfigWarning`] variant, plus a second (or third) wherever an
     /// arm **branches internally** and words each branch differently: the three
     /// [`WideningAxis`] shapes, both [`ReservedNamespace`]s, `UnknownModel` with and
     /// without a suggestion, both `MonthlyOrdinalOvershoot` token arities, and
-    /// `UnbundledSkill`'s origin × namespaced 2×2 — the 17 worded shapes behind the 13
+    /// `UnbundledSkill`'s origin × namespaced 2×2 — the 23 worded shapes behind the 15
     /// variants.
     ///
     /// The data is realistic rather than `foo`/`bar` — a CJK skill/agent pair, a
@@ -1614,6 +1644,11 @@ mod tests {
             ConfigWarning::SandboxOmitsScratch {
                 sandbox: "repo-only".to_string(),
                 line: 15,
+                file: conf(),
+            },
+            ConfigWarning::PausedQueue {
+                queue: "ops::媒体".to_string(),
+                line: 20,
                 file: conf(),
             },
             ConfigWarning::UnbundledSkill {
