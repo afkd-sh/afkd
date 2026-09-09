@@ -42,8 +42,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use afkd_config::{
-    name_segment, Agent, AgentOverride, Config, ConfigError, ConfigLoader, ConfigWarning, Finding,
-    LoadOutcome, PoolSpec, Sandbox, Service, SettingsTree, SettingsValue, SkillOrigin, Step,
+    instance_base, name_segment, Agent, AgentOverride, Config, ConfigError, ConfigLoader,
+    ConfigWarning, Finding, LoadOutcome, PoolSpec, Sandbox, Service, SettingsTree, SettingsValue,
+    SkillOrigin, Step,
 };
 use afkd_engine::active_runs::ActiveRuns;
 use afkd_engine::context::{RunContext, RunToken};
@@ -610,6 +611,7 @@ fn build_service_trigger(
         root: service.root.clone(),
         scratch_root: scratch_root(config, service),
         service_name: service.name.clone(),
+        service_roster: service_roster(config),
         sink: SupervisedService::stdio_sink(),
         report: afkd_engine::report::ReportHandle::noop(),
         // The hermetic `validate`/`doctor` warning-collection path constructs the
@@ -1714,6 +1716,7 @@ fn build_service(
         root: service.root.clone(),
         scratch_root: scratch_root(config, service),
         service_name: service.name.clone(),
+        service_roster: service_roster(config),
         sink: Arc::clone(&sink),
         report,
         // The naming clock + file-log tee the vendor `CallerPrepared` triggers mint
@@ -2090,6 +2093,27 @@ fn runs_base(config: &Config, state: Option<&Path>, service_root: &Path) -> Path
 fn scratch_root(config: &Config, service: &Service) -> std::path::PathBuf {
     runs_base(config, paths::state_dir().as_deref(), &service.root)
         .join(name_segment(&service.name))
+}
+
+/// Every service this daemon runs, as a claim-bearing trigger needs to see them: the
+/// **fully-qualified** names with their instance suffixes stripped
+/// ([`afkd_config::instance_base`], the repo's one read-side naming rule), de-duplicated
+/// and in config order — so a pool's base and its copies collapse to the one service they
+/// are (ADR-0047 decision #8).
+///
+/// The roster answers exactly one question, for exactly one caller: a Trello park owner
+/// marker naming a service *absent* from it is orphaned — renamed, deleted, or moved to
+/// another config — and its card falls free to whoever can take it, rather than being
+/// stranded forever waiting on a service that will never poll again.
+fn service_roster(config: &Config) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for service in &config.services {
+        let base = instance_base(&service.name).unwrap_or(&service.name);
+        if !names.iter().any(|n| n == base) {
+            names.push(base.to_string());
+        }
+    }
+    names
 }
 
 /// The **ephemeral** per-service scratch base a `persist_runs false` service's keyless
@@ -4145,6 +4169,28 @@ service ingest {
         assert_ne!(
             runs_base(&config, Some(home), &alpha.root).join(name_segment(&alpha.name)),
             runs_base(&config, Some(home), &beta.root).join(name_segment(&beta.name))
+        );
+    }
+
+    #[test]
+    fn the_service_roster_collapses_a_pool_to_its_base_and_keeps_config_order() {
+        // A pool's copies are the one service they are (ADR-0047 decision #8), so
+        // `bosse+1`/`bosse+2` collapse onto `bosse` and the list carries one entry per
+        // *authored* service, in config order — never a suffixed spelling a marker
+        // could fail to match.
+        let config = load_src(
+            "service afkd::develop {\n  trigger trello { board_url \"https://trello.com/b/AbCdEf12/x\" }\n  run { run_cmd \"true\" }\n  instances 3\n}\n\
+             service afkd::discuss {\n  trigger interval { every 1s }\n  run { run_cmd \"true\" }\n}\n",
+        );
+        assert!(
+            config.services.iter().any(|s| s.name == "afkd::develop+1"),
+            "the pool really did mint copies: {:?}",
+            config.services.iter().map(|s| &s.name).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            service_roster(&config),
+            ["afkd::develop", "afkd::discuss"],
+            "one entry per authored service, base-spelled, in config order"
         );
     }
 

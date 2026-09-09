@@ -929,14 +929,31 @@ mod mock {
 
         fn delete_comment(&self, card_id: &str, comment_id: &str) -> Result<(), BoardError> {
             self.guard("delete comment")?;
-            if let Some(card) = lock(&self.cards).get_mut(card_id) {
+            // The real route is not idempotent: Trello answers 404 on a comment that
+            // is already gone and `TrelloClient::delete_comment` maps any non-2xx to
+            // a `BoardError`, which reaches the operator as a diagnostic. Model that,
+            // so a caller that deletes the same id twice — because it worked off a
+            // stale comment snapshot — reddens here instead of passing silently.
+            let known = lock(&self.cards).get_mut(card_id).is_some_and(|card| {
+                let before = card.comments.len();
                 card.comments.retain(|c| c.id != comment_id);
-            }
+                card.comments.len() < before
+            });
+            // Recorded whether or not the id was live: the action log is what the
+            // board was *asked* to do, so a redundant delete is visible to a test
+            // counting requests as well as to one reading the diagnostic.
             lock(&self.actions).push(Action::DeleteComment {
                 card: card_id.to_string(),
                 comment: comment_id.to_string(),
             });
-            Ok(())
+            if known {
+                Ok(())
+            } else {
+                Err(BoardError::Status {
+                    stage: "delete comment",
+                    status: 404,
+                })
+            }
         }
 
         fn edit_comment(
@@ -1553,7 +1570,15 @@ mod mock {
                 "read comments" => board.card_comments("c1").err(),
                 "read card created" => board.card_created_at("c1").err(),
                 "post comment" => board.post_comment("c1", "x").err(),
-                "delete comment" => board.delete_comment("c1", "z").err(),
+                // Deleting needs a comment that exists: the mock answers an unknown id
+                // the way the real route does (404), so a bare id would fail for that
+                // reason instead of for the injection under test.
+                "delete comment" => {
+                    let c = board
+                        .post_comment("c1", "x")
+                        .expect("posting is its own stage");
+                    board.delete_comment("c1", &c.id).err()
+                }
                 "move card" => board.move_card("c1", "src", ListPosition::Top).err(),
                 "archive card" => board.archive_card("c1").err(),
                 "complete card" => board.complete_card("c1").err(),

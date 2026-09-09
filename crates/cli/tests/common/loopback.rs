@@ -331,6 +331,28 @@ impl Loopback {
             std::thread::sleep(Duration::from_millis(20));
         }
     }
+
+    /// [`wait_saw`](Self::wait_saw) for [`saw_body`](Self::saw_body): the shape a test
+    /// needs when the request it is waiting on shares a route with earlier ones and is
+    /// told apart only by what it carries.
+    pub(crate) fn wait_saw_body(
+        &self,
+        method: &str,
+        path_contains: &str,
+        body_contains: &str,
+        budget: Duration,
+    ) -> bool {
+        let deadline = Instant::now() + budget;
+        loop {
+            if self.saw_body(method, path_contains, body_contains) {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
 }
 
 impl Drop for Loopback {

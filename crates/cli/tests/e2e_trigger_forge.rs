@@ -959,6 +959,16 @@ fn trello_in_worktree_ask_parks_the_card() {
     let child = spawn_headless(dir.path(), &[]);
     // Past the ~10 s claim settle, then the run and the park.
     let parked = forge.wait_saw("POST", "/cards/CARD/idLabels", Duration::from_secs(25));
+    // The park owner marker goes up last, after the badge and the release — so it is
+    // the thing to wait for before tearing the daemon down. It shares the claim's
+    // comment route, so it is told apart by the body it carries: the **configured**
+    // service (`worker`), not the `afkd-<pid>` string the claim comment uses.
+    let owned = forge.wait_saw_body(
+        "POST",
+        "/cards/CARD/actions/comments",
+        "[afkd-park] service=worker",
+        Duration::from_secs(15),
+    );
     signal_child(&child, libc::SIGINT);
     let out = wait_or_kill(child, Duration::from_secs(15));
 
@@ -971,6 +981,20 @@ fn trello_in_worktree_ask_parks_the_card() {
     assert!(
         forge.saw("DELETE", &format!("/cards/CARD/actions/{OURS}/comments")),
         "the park released the claim comment"
+    );
+    assert!(
+        owned,
+        "the park named the service that parked it, over the wire; captured={:?}",
+        forge.captured()
+    );
+    assert!(
+        !forge.saw_body(
+            "POST",
+            "/cards/CARD/actions/comments",
+            "[afkd-park] service=afkd-"
+        ),
+        "the marker carries the configured service, never the pid owner string; captured={:?}",
+        forge.captured()
     );
     assert!(
         !forge.saw("PUT", "/cards/CARD"),

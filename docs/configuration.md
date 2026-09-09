@@ -1004,6 +1004,14 @@ arrives under **New comments** in the fresh brief. A badged card nobody has answ
 is left alone. Badge it with a `without_label` name to veto it; archive it and it
 stops being scanned at all. An idle beat costs exactly one extra board request.
 
+A parked card goes back to the **service that parked it** — any instance of it,
+so a pool copy resumes what its base asked, and no other service's sweep takes
+it. A card parked by a service you have since renamed or removed is nobody's, so
+it is picked up by whoever can take it, with one line in the log naming the
+service that let go of it. Dragging a badged card into another service's
+`pick_from` still hands it over: that is the manual handoff, and it is
+unchanged.
+
 **Stop the run at the ask, yourself.** The marker is read whatever signal the run
 ended with, but the engine does not halt the workflow for you. A single-step
 workflow needs no gate — the run ends at the ask. A **multi-step** one must gate the

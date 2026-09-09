@@ -50,7 +50,7 @@ pub use settings::{
     board_config, derive_board_id, settings_keys, BoardConfig, DiscussWith, LifecycleAction,
     ListPosition, MemberRef, DURATION_KEYS,
 };
-pub use trigger::{TrelloCardUnits, TrelloTrigger};
+pub use trigger::{TrelloCardUnits, TrelloTrigger, TriggerIdentity};
 
 /// The trigger-kind token this provider serves (ADR-0006 §3). The config root
 /// stores only an opaque `kind` string; this literal lives in the vendor crate.

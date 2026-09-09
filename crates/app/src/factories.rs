@@ -18,8 +18,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use afkd_config::{
-    daily_config, fswatch_config, hourly_config, interval_config, monthly_config, none_config,
-    webhook_config, Agent, ConfigError, ConfigWarning, DayTargetToken, DurationSpec,
+    daily_config, fswatch_config, hourly_config, instance_base, interval_config, monthly_config,
+    none_config, webhook_config, Agent, ConfigError, ConfigWarning, DayTargetToken, DurationSpec,
     EventKindToken, OrdinalDayToken, OrdinalToken, SettingsError, SettingsSchema, SettingsTree,
 };
 use afkd_engine::context::{RunContext, RunToken};
@@ -41,7 +41,7 @@ use afkd_gitea::{Gitea, GiteaIssueTrigger, GiteaPrReviewTrigger};
 use afkd_github::{Github, GithubIssueTrigger, GithubPrReviewTrigger};
 use afkd_gitlab::{Gitlab, GitlabIssueTrigger, GitlabMrReviewTrigger};
 use afkd_system::{ChildProcessGroups, LazyFsWatch, SystemClock, SystemWallClock, WebhookRegistry};
-use afkd_trello::{TrelloClient, TrelloTrigger};
+use afkd_trello::{TrelloClient, TrelloTrigger, TriggerIdentity};
 
 use crate::{
     DAILY_KIND, FSWATCH_KIND, HOURLY_KIND, INTERVAL_KIND, MONTHLY_KIND, NONE_KIND, WEBHOOK_KIND,
@@ -125,6 +125,12 @@ pub(crate) struct ServiceCtx {
     /// The service's name — carried so a trigger factory can attribute a settings
     /// warning to it (the `monthly` overshoot names its service, ADR-0048).
     pub(crate) service_name: String,
+    /// Every service this daemon runs, instance suffixes stripped and de-duplicated
+    /// ([`crate::service_roster`]). Carried for the claim-bearing trigger factories
+    /// that have to tell a sibling service from one this config no longer runs — the
+    /// Trello park owner rule reads it, and nothing else does. Empty on a build that
+    /// never polls.
+    pub(crate) service_roster: Vec<String>,
     /// The service's log sink, shared with the runner + supervisor fault path.
     pub(crate) sink: Arc<dyn afkd_engine::log::LogSink>,
     /// The service's report handle (ADR-0024): the observer-bound handle on a supervised
@@ -785,6 +791,23 @@ fn ordinal_days(ordinals: &[OrdinalDayToken]) -> Vec<OrdinalDay> {
         .collect()
 }
 
+/// Who a Trello trigger built for `ctx` is: two identities, answering two questions.
+///
+/// `service` is the **configured** service, which is what a parked card is handed
+/// back to: stable across restarts and distinct per service in one daemon, neither of
+/// which the pid string is. Its instance suffix is stripped, so a pool copy and its
+/// base are one park owner (ADR-0047 decision #8) — as is every name on the `roster`,
+/// which is the trigger's test for whether a marker's owner is still around at all.
+fn trello_identity(ctx: &ServiceCtx) -> TriggerIdentity {
+    TriggerIdentity {
+        owner: format!("afkd-{}", std::process::id()),
+        service: instance_base(&ctx.service_name)
+            .unwrap_or(&ctx.service_name)
+            .to_string(),
+        roster: ctx.service_roster.clone(),
+    }
+}
+
 fn trello_trigger_factory(
     settings: &SettingsTree,
     ctx: &ServiceCtx,
@@ -799,13 +822,12 @@ fn trello_trigger_factory(
             // slow board is not a fault. The spine hook is vendor-blind; Trello is
             // the vendor whose polls stall, so it is the one wired.
             .with_slow_log(Arc::clone(&ctx.sink), afkd_trello::SLOW_CALL_THRESHOLD);
-    let owner = format!("afkd-{}", std::process::id());
     let trigger = TrelloTrigger::new(
         Box::new(board),
         &cfg,
         &ctx.root,
         ctx.scratch_root.clone(),
-        owner,
+        trello_identity(ctx),
     )
     // Route the trigger's own diagnostics (poll/claim/lifecycle/scratch faults) to the
     // service's scrollback + a non-fire status signal (ADR-0024/ADR-0027): the same `Arc`
@@ -1219,6 +1241,39 @@ mod tests {
         assert_eq!(router.run(&task).unwrap(), RunOutcome::NoReply);
     }
 
+    #[test]
+    fn a_trello_identity_names_the_service_not_the_process() {
+        // The park owner rule turns on this seam. `owner` is the *process* string —
+        // shared by every service in one daemon and reminted on every restart, so it
+        // can name nobody — while `service` is the configured name, which is stable and
+        // distinct per service. A pool copy carries its base's name, so `afkd::develop`
+        // and `afkd::develop+1` are one park owner (ADR-0047 decision #8); the roster
+        // rides through untouched, already stripped by `service_roster`.
+        let mut base = ctx("afkd::develop");
+        base.service_roster = vec!["afkd::develop".into(), "afkd::discuss".into()];
+        let mut copy = ctx("afkd::develop+1");
+        copy.service_roster = base.service_roster.clone();
+
+        let one = trello_identity(&base);
+        let other = trello_identity(&copy);
+        assert_eq!(one.service, "afkd::develop");
+        assert_eq!(
+            other.service, one.service,
+            "a pool copy is the same park owner as its base"
+        );
+        assert_eq!(one.roster, ["afkd::develop", "afkd::discuss"]);
+        assert_eq!(other.roster, one.roster);
+        assert_eq!(
+            one.owner,
+            format!("afkd-{}", std::process::id()),
+            "the claim owner is still the per-process string"
+        );
+        assert_ne!(
+            one.owner, one.service,
+            "the two identities are not the same string"
+        );
+    }
+
     /// A minimal never-emitting [`ServiceCtx`] naming `service` — enough to drive a
     /// trigger factory's construct + warning path without a live sink/report.
     fn ctx(service: &str) -> ServiceCtx {
@@ -1226,6 +1281,8 @@ mod tests {
             root: PathBuf::from("/work"),
             scratch_root: PathBuf::from("/scratch"),
             service_name: service.to_string(),
+            // No roster: these factories never poll, so nothing reads it.
+            service_roster: Vec::new(),
             sink: afkd_engine::log::stdio_sink(),
             report: afkd_engine::report::ReportHandle::noop(),
             naming_clock: Arc::new(afkd_engine::logclock::EpochLogClock),
@@ -1671,6 +1728,8 @@ mod tests {
             root: PathBuf::from("/work"),
             scratch_root: PathBuf::from("/scratch"),
             service_name: "triage".to_string(),
+            // No roster: these factories never poll, so nothing reads it.
+            service_roster: Vec::new(),
             sink: Arc::clone(&capture) as Arc<dyn afkd_engine::log::LogSink>,
             report: recorder.handle("triage"),
             naming_clock: Arc::new(afkd_engine::logclock::EpochLogClock),
@@ -1765,6 +1824,8 @@ mod tests {
             root: PathBuf::from("."),
             scratch_root: PathBuf::from("/scratch"),
             service_name: "selfupdate".to_string(),
+            // No roster: these factories never poll, so nothing reads it.
+            service_roster: Vec::new(),
             sink: afkd_engine::log::stdio_sink(),
             report: afkd_engine::report::ReportHandle::noop(),
             naming_clock: Arc::new(afkd_engine::logclock::EpochLogClock),
@@ -1842,6 +1903,8 @@ mod tests {
             root: PathBuf::from("."),
             scratch_root: PathBuf::from("/scratch"),
             service_name: service_name.to_string(),
+            // No roster: these factories never poll, so nothing reads it.
+            service_roster: Vec::new(),
             sink: afkd_engine::log::stdio_sink(),
             report: afkd_engine::report::ReportHandle::noop(),
             naming_clock: Arc::new(afkd_engine::logclock::EpochLogClock),
