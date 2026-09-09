@@ -379,7 +379,7 @@ pub(crate) fn control_usage_line(verb: afkd_app::ControlVerb) -> String {
 }
 
 /// The usage line for `afkd queue NAME WIDTH` given a width that is not a whole number in
-/// `1..=MAX_QUEUE_PARALLELISM` (ADR-0079 §2e), written to stderr before anything dials. The
+/// `0..=MAX_QUEUE_PARALLELISM` (ADR-0079 §2h), written to stderr before anything dials. The
 /// [`control_usage`] twin: plain `afkd: <message>`; the caller exits 2 (usage).
 ///
 /// Refusing here is not a duplicated validation. The daemon *clamps* an out-of-range width
@@ -397,8 +397,8 @@ pub(crate) fn queue_usage() {
 pub(crate) fn queue_usage_line() -> String {
     let max = afkd_app::afkd_config::MAX_QUEUE_PARALLELISM;
     format!(
-        "afkd: queue parallelism must be a whole number from 1 to {max}: \
-         afkd queue NAME [1-{max}]"
+        "afkd: queue parallelism must be a whole number from 0 to {max}: \
+         afkd queue NAME [0-{max}]"
     )
 }
 
@@ -1190,12 +1190,12 @@ mod tests {
         assert_eq!(
             queue_usage_line(),
             format!(
-                "afkd: queue parallelism must be a whole number from 1 to {max}: \
-                 afkd queue NAME [1-{max}]"
+                "afkd: queue parallelism must be a whole number from 0 to {max}: \
+                 afkd queue NAME [0-{max}]"
             )
         );
         // Non-vacuous: the band really is a band, and it really is the config layer's.
-        assert!(queue_usage_line().contains("from 1 to 32"), "{max}");
+        assert!(queue_usage_line().contains("from 0 to 32"), "{max}");
     }
 
     #[test]

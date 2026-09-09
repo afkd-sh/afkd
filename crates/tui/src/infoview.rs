@@ -339,16 +339,18 @@ fn overview_rows(card: &CardModel, model: &DashboardModel, now: Instant) -> Vec<
     // suffix, because it is the operator's aim before pressing `+`/`-`: the keys send an
     // absolute target computed from this very number. It is the daemon's *live* width, not
     // the declared one, so a lane widened at runtime reads what it currently is. A card whose
-    // daemon sent none (`0`: wire skew, or a lane with no live slot) renders the bare lane
-    // with no trailing separator, exactly as a missing level renders no parenthetical.
+    // daemon sent **none** (wire skew, or a lane with no live slot) renders the bare lane with
+    // no trailing separator, exactly as a missing level renders no parenthetical. A width of
+    // `0` is not that case — it is a width the lane holds, so it reads `· parallelism 0`
+    // (ADR-0079 §2h).
     if !card.queue.is_empty() {
         let mut lane = if card.queue_priority.is_empty() {
             card.queue.clone()
         } else {
             format!("{} ({})", card.queue, card.queue_priority)
         };
-        if card.queue_parallelism > 0 {
-            lane.push_str(&format!(" · parallelism {}", card.queue_parallelism));
+        if let Some(parallelism) = card.queue_parallelism {
+            lane.push_str(&format!(" · parallelism {parallelism}"));
         }
         rows.push(Row::Field(("Queue".to_string(), lane)));
     }
@@ -1801,16 +1803,16 @@ mod tests {
 
     /// [`model_on_lane`] with the **level** named too, for the cases the level is the
     /// variable: an explicit `priority high`, or the degraded `""` a client whose daemon
-    /// sent none carries. The lane's parallelism stays `0` — "the daemon sent none" — so the
-    /// level is the only thing moving. Everything else is the card's stock metadata.
+    /// sent none carries. The lane's parallelism stays `None` — "the daemon sent none" — so
+    /// the level is the only thing moving. Everything else is the card's stock metadata.
     fn model_on_lane_at(lane: &str, priority: &str) -> DashboardModel {
-        model_on_lane_sized(lane, priority, 0)
+        model_on_lane_sized(lane, priority, None)
     }
 
     /// [`model_on_lane_at`] with the lane's **parallelism** named too — the third variable of
-    /// the `Queue` row, and the one a runtime `+`/`-` moves. `0` is the degraded "the daemon
-    /// sent none" value.
-    fn model_on_lane_sized(lane: &str, priority: &str, parallelism: u32) -> DashboardModel {
+    /// the `Queue` row, and the one a runtime `+`/`-` moves. `None` is the degraded "the
+    /// daemon sent none" value; `Some(0)` is a lane of width zero.
+    fn model_on_lane_sized(lane: &str, priority: &str, parallelism: Option<u32>) -> DashboardModel {
         let mut m = five();
         m.apply(
             ServiceEvent::Changed {
@@ -1973,7 +1975,7 @@ mod tests {
 
         // (a) The full shape — lane, level, parallelism — in that order, ` · ` between the
         // lane pair and the number (the connector `docs/tui-style.md` §6 fixes).
-        let m = model_on_lane_sized(lane, "high", 2);
+        let m = model_on_lane_sized(lane, "high", Some(2));
         let v = info_view_stock(&m, m.started).unwrap();
         assert_eq!(
             row_value(&v, "Queue"),
@@ -1982,7 +1984,7 @@ mod tests {
 
         // (b) Lane + parallelism, no level: the degraded pair still suffixes the number, and
         // the missing level leaves no empty parenthetical behind.
-        let m = model_on_lane_sized(lane, "", 4);
+        let m = model_on_lane_sized(lane, "", Some(4));
         let v = info_view_stock(&m, m.started).unwrap();
         assert_eq!(row_value(&v, "Queue"), "ops::媒体-gpu · parallelism 4");
         assert!(
@@ -1990,19 +1992,28 @@ mod tests {
             "no empty parenthetical when only the level is missing"
         );
 
-        // (c) `0` — the daemon sent none (wire skew, or a husk with no live slot behind its
-        // lane): the row is exactly what it renders without the field, with **no trailing
+        // (c) A width of **zero** is a width, not silence (ADR-0079 §2h): it suffixes like
+        // every other number rather than dropping out of the row.
+        let m = model_on_lane_sized(lane, "normal", Some(0));
+        let v = info_view_stock(&m, m.started).unwrap();
+        assert_eq!(
+            row_value(&v, "Queue"),
+            "ops::媒体-gpu (normal) · parallelism 0"
+        );
+
+        // (d) `None` — the daemon sent none (wire skew, or a husk with no live slot behind
+        // its lane): the row is exactly what it renders without the field, with **no trailing
         // separator**, which is the whole hazard of appending an optional suffix.
-        let m = model_on_lane_sized(lane, "normal", 0);
+        let m = model_on_lane_sized(lane, "normal", None);
         let v = info_view_stock(&m, m.started).unwrap();
         let bare = row_value(&v, "Queue");
         assert_eq!(bare, "ops::媒体-gpu (normal)");
         assert!(
             !bare.contains('·') && !bare.contains("parallelism") && bare == bare.trim_end(),
-            "a `0` parallelism leaves no dangling separator: {bare:?}"
+            "an absent parallelism leaves no dangling separator: {bare:?}"
         );
         // …and with neither level nor parallelism, the row is the bare lane and nothing else.
-        let m = model_on_lane_sized(lane, "", 0);
+        let m = model_on_lane_sized(lane, "", None);
         let v = info_view_stock(&m, m.started).unwrap();
         assert_eq!(row_value(&v, "Queue"), lane);
 
@@ -2014,7 +2025,7 @@ mod tests {
         );
 
         // A **lane-less** card is unmoved by a parallelism: nothing conjures the row.
-        let m = model_on_lane_sized("", "", 8);
+        let m = model_on_lane_sized("", "", Some(8));
         let v = info_view_stock(&m, m.started).unwrap();
         assert!(
             v.rows().all(|(l, _)| l != "Queue"),
@@ -2179,8 +2190,8 @@ mod tests {
         // number the lane row shows is the number **every** member's info view shows.
         //
         // Anchored on the fold deliberately: before it the two legitimately differ, since a
-        // member holding a stale `0` renders no parallelism at all while the lane row shows
-        // the `max` over its members — and the fold is the only way the number moves.
+        // member holding `None` renders no parallelism at all while the lane row shows the
+        // `max` over its members — and the fold is the only way the number moves.
         let mut m = crate::model::testkit::queue_board();
         for width in [7u32, 2] {
             m.apply(
@@ -2199,7 +2210,7 @@ mod tests {
             let crate::layout::RowKind::Queue { parallelism, .. } = row.kind else {
                 panic!("the lane row carries its width");
             };
-            assert_eq!(parallelism, width);
+            assert_eq!(parallelism, Some(width));
             // The info view's reading, once per member of the lane.
             let members: Vec<String> = m
                 .cards
@@ -2223,6 +2234,7 @@ mod tests {
                     .find(|(label, _)| label == "Queue")
                     .map(|(_, value)| value)
                     .unwrap_or_else(|| panic!("{name} shows a Queue row"));
+                let parallelism = parallelism.expect("the fold gave the lane a width");
                 assert!(
                     queue_row.ends_with(&format!(" · parallelism {parallelism}")),
                     "{name}: the info view reads the lane row's number, got {queue_row:?}"

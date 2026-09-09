@@ -219,9 +219,9 @@ pub enum ServiceEvent {
         /// with. Empty ⇒ the row shows the bare lane.
         queue_priority: String,
         /// How many fires that lane admits at once — the daemon's **live** width, which the
-        /// `Queue` row suffixes with ` · parallelism N`. `0` ⇒ the daemon sent none (wire skew,
-        /// or a lane with no live slot), and the row shows the bare lane.
-        queue_parallelism: u32,
+        /// `Queue` row suffixes with ` · parallelism N`. `None` ⇒ the daemon sent none (wire
+        /// skew, or a lane with no live slot), and the row shows the bare lane.
+        queue_parallelism: Option<u32>,
         /// Whether the new service's trigger is a poller (ADR-0070 §4b) — carried onto the
         /// card (parity with `group`/`icon`) but **render-unused**: the `~` sigil it once drew
         /// on the `Next` cell was dropped, so a poller renders the bare countdown.
@@ -261,8 +261,8 @@ pub enum ServiceEvent {
         /// already-attached client too. Empty ⇒ the row shows the bare lane.
         queue_priority: String,
         /// The lane's fresh live parallelism — re-stamps the `Queue` row's ` · parallelism N`
-        /// suffix in place. `0` ⇒ the daemon sent none, and the row shows the bare lane.
-        queue_parallelism: u32,
+        /// suffix in place. `None` ⇒ the daemon sent none, and the row shows the bare lane.
+        queue_parallelism: Option<u32>,
         /// Whether the service's trigger is now a poller (ADR-0070 §4b) — a kind change
         /// re-stamps the card's bit in place. **Render-unused**: the `~` sigil it once tracked
         /// was dropped, so the reconfigure leaves the bare `Next` countdown unchanged.

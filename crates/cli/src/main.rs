@@ -179,7 +179,7 @@ fn reload_mode(target: Option<String>) -> Result<Outcome> {
 /// lives in `afkd-app::run_queue`; the CLI only routes here and owns the one refusal below.
 ///
 /// The width arrives **as typed** (the parser is a pure classifier, ADR-0003), so this is
-/// where it becomes a number. One that is not a whole number in `1..=MAX_QUEUE_PARALLELISM` is
+/// where it becomes a number. One that is not a whole number in `0..=MAX_QUEUE_PARALLELISM` is
 /// a usage refusal (exit 2) printed *before* anything dials: the daemon would clamp it and
 /// answer with a width the operator never asked for.
 fn queue_mode(
@@ -191,7 +191,7 @@ fn queue_mode(
         Some(word) => {
             let max = afkd_app::afkd_config::MAX_QUEUE_PARALLELISM as u32;
             match word.parse::<u32>() {
-                Ok(width) if (1..=max).contains(&width) => Some(width),
+                Ok(width) if (0..=max).contains(&width) => Some(width),
                 _ => {
                     render::queue_usage();
                     return Ok(Outcome::Usage);

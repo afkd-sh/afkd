@@ -492,14 +492,16 @@ pub enum Command {
     /// second must not stack, so each sends the value it wants and the daemon answers with
     /// the value the lane ends up holding ([`Meta::QueueParallelism`], broadcast to every
     /// client). The client therefore owns no bound — it computes `current ± 1` from the
-    /// parallelism it is showing and lets the daemon clamp into `1..=MAX_QUEUE_PARALLELISM`.
+    /// parallelism it is showing and lets the daemon clamp into `0..=MAX_QUEUE_PARALLELISM`,
+    /// answering with what the lane ends up holding.
     /// Additive variant, so an older daemon decodes it to [`Unknown`](Command::Unknown) and
     /// ignores it (§3 skew) — **no [`PROTO_VERSION`] bump**, the same rule
     /// [`Force`](Command::Force) rode.
     QueueParallelism {
         /// The lane, spelled with the resolved canonical name [`ServiceState::queue`] carries.
         queue: String,
-        /// The wanted parallelism, clamped daemon-side into `1..=MAX_QUEUE_PARALLELISM`.
+        /// The wanted parallelism, clamped daemon-side into `0..=MAX_QUEUE_PARALLELISM`; the
+        /// broadcast answer names the width the lane ends up holding, not this request.
         parallelism: u32,
     },
     /// An unrecognised command tag — ignored by the receiver (§3).
@@ -991,13 +993,21 @@ pub struct ServiceState {
     /// so a client attaching after a runtime `+`/`-` reads the runtime number. The info view's
     /// `Queue` row suffixes the lane with it (`ops::heavy (high) · parallelism 2`).
     ///
-    /// `0` means the daemon sent none — either wire skew, or a husk entry that learned its
-    /// lane from a live `Queued` event and has no live slot to read — in which case the client
-    /// renders the bare lane, exactly as it already does for a missing level. `#[serde(default)]`
-    /// so an older daemon's snapshot (no field) still decodes to `0`; additive, so no
-    /// `PROTO_VERSION` bump (ADR-0060 §3).
-    #[serde(default)]
-    pub queue_parallelism: u32,
+    /// `None` means the daemon sent none — wire skew, a service on no lane at all, or a husk
+    /// entry that learned its lane from a live `Queued` event and has no live slot to read —
+    /// in which case the client renders the bare lane, exactly as it already does for a missing
+    /// level. `Some(n)` means the lane holds `n`, and every `n` is a width like any other:
+    /// `Some(0)` is a lane of width zero, printed and painted as `0` rather than as silence
+    /// (ADR-0079 §2h).
+    ///
+    /// `skip_serializing_if` is load-bearing, not tidiness: `None` has to go out as an
+    /// **absent key**, which is byte-for-byte the shape an older daemon's snapshot already
+    /// has, so a peer still decoding into the old `#[serde(default)] u32` reads `0`. A
+    /// serialized `null` would fail that peer's decode and take the whole `ServiceState` line
+    /// with it. `#[serde(default)]` is the mirror: an older daemon's snapshot (no field)
+    /// decodes to `None`. Additive, so no `PROTO_VERSION` bump (ADR-0060 §3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue_parallelism: Option<u32>,
     /// Whether this service is a removed-but-still-running **orphan** (the 🪦 marker).
     /// A reconcile verdict made durable on the snapshot entry so a late attach or a
     /// reconnect lights the sigil the live `Meta::Reloaded { orphaned }` broadcast lit,
@@ -2056,7 +2066,7 @@ mod tests {
                     description: String::new(),
                     queue: String::new(),
                     queue_priority: String::new(),
-                    queue_parallelism: 0,
+                    queue_parallelism: None,
                     orphan: false,
                     stale: false,
                     next_ms: None,
@@ -2085,7 +2095,7 @@ mod tests {
                     description: String::new(),
                     queue: String::new(),
                     queue_priority: String::new(),
-                    queue_parallelism: 0,
+                    queue_parallelism: None,
                     orphan: true,
                     stale: false,
                     next_ms: None,
@@ -2158,7 +2168,7 @@ mod tests {
                 description: String::new(),
                 queue: String::new(),
                 queue_priority: String::new(),
-                queue_parallelism: 0,
+                queue_parallelism: None,
                 orphan: false,
                 stale: false,
                 next_ms: None,
@@ -2187,7 +2197,7 @@ mod tests {
                 description: String::new(),
                 queue: String::new(),
                 queue_priority: String::new(),
-                queue_parallelism: 0,
+                queue_parallelism: None,
                 orphan: false,
                 stale: false,
                 next_ms: None,
@@ -2295,6 +2305,100 @@ mod tests {
     }
 
     #[test]
+    fn a_lanes_width_is_optional_on_the_wire() {
+        // The field's three shapes, pinned in both directions — this is where
+        // `snapshot_wire_shape_is_pinned` above stops carrying the key, because a lane-less
+        // service now omits it entirely.
+        //
+        // `None` must serialize as an **absent key**, not as `null`: an absent key is
+        // byte-for-byte what a daemon predating the field already sends, so a peer still
+        // decoding into the old `#[serde(default)] u32` reads `0` and lives, where a `null`
+        // would fail that decode and take the whole `ServiceState` line with it. The
+        // assertion is therefore *textual* — the substring must not appear at all — since
+        // that is the only shape of assertion a `null` cannot pass.
+        let state = |queue: &str, parallelism: Option<u32>| ServiceState {
+            name: "encode".into(),
+            state: "queued".into(),
+            trigger_label: "Every 30s".into(),
+            trigger_detail: "interval · every 30s".into(),
+            trigger_fields: Vec::new(),
+            confined: false,
+            busy_ms: 0,
+            group: String::new(),
+            icon: String::new(),
+            description: String::new(),
+            queue: queue.into(),
+            queue_priority: "high".into(),
+            queue_parallelism: parallelism,
+            orphan: false,
+            stale: false,
+            next_ms: None,
+            last_activity_ms: None,
+            state_ms: None,
+            is_poller: false,
+            tokens: 0,
+            cost: 0.0,
+            turns: 0,
+            poisoned: false,
+            runs_total: 0,
+            run_failures_total: 0,
+            run_time_total_ms: 0,
+            ok_run_time_total_ms: 0,
+        };
+        let lane = "ops::媒体-gpu";
+
+        let absent = to_line(&state(lane, None));
+        assert!(
+            !absent.contains("queue_parallelism"),
+            "`None` must go out as an absent key, not a `null`: {absent}"
+        );
+        // A width — including **zero**, which is a width and not silence (ADR-0079 §2h) —
+        // spells the plain number the old `u32` spelled.
+        for (parallelism, pinned) in [
+            (Some(0), r#""queue_parallelism":0"#),
+            (Some(3), r#""queue_parallelism":3"#),
+            (
+                Some(afkd_config::MAX_QUEUE_PARALLELISM as u32),
+                r#""queue_parallelism":32"#,
+            ),
+        ] {
+            let line = to_line(&state(lane, parallelism));
+            assert!(line.contains(pinned), "{parallelism:?} spelled as {line}");
+            assert_eq!(
+                from_line::<ServiceState>(&line).unwrap(),
+                state(lane, parallelism)
+            );
+        }
+
+        // And back the other way, off hand-written lines rather than a round trip, because
+        // the decode is what an *older* daemon's snapshot actually meets: a missing key is
+        // `None`, an explicit `0` is `Some(0)`, and the two are told apart.
+        let decode = |line: &str| {
+            from_line::<ServiceState>(line)
+                .unwrap_or_else(|e| panic!("{line} did not decode: {e}"))
+                .queue_parallelism
+        };
+        let keyless = r#"{"name":"encode","state":"queued","queue":"ops::媒体-gpu"}"#;
+        let zero =
+            r#"{"name":"encode","state":"queued","queue":"ops::媒体-gpu","queue_parallelism":0}"#;
+        assert_eq!(
+            decode(keyless),
+            None,
+            "an omitted key is the daemon's silence"
+        );
+        assert_eq!(decode(zero), Some(0), "an explicit `0` is a width of zero");
+        assert_ne!(
+            decode(keyless),
+            decode(zero),
+            "silence and a zero-wide lane must not collapse onto one value"
+        );
+
+        // Additive in both directions, so the wire version stands still (ADR-0060 §3) — the
+        // rule every `skip_serializing_if` field in this file already rides.
+        assert_eq!(PROTO_VERSION, 1);
+    }
+
+    #[test]
     fn snapshot_wire_shape_is_pinned() {
         // The on-wire spelling of a full `ServiceState`-bearing snapshot is locked
         // exactly, so the seed field names (`trigger_label`/`trigger_detail`/`trigger_fields`/
@@ -2308,10 +2412,12 @@ mod tests {
         // as an undescribed one still spells `"description":""` (the `group`/`icon` posture: no
         // `skip_serializing_if`), which is what the empty values below pin: spelling the key
         // rather than omitting it is what keeps `#[serde(default)]` purely additive, so
-        // `PROTO_VERSION` stands still (ADR-0060 §3). The level and the lane's parallelism sit
-        // directly after the lane they qualify, so the three read together on the wire; a
-        // lane-less service spells `"queue_parallelism":0`, the "the daemon sent none" value
-        // the info view renders as the bare lane.
+        // `PROTO_VERSION` stands still (ADR-0060 §3). The level sits directly after the lane
+        // it qualifies, so the two read together on the wire. The lane's **parallelism** takes
+        // the opposite posture — it is `skip_serializing_if`-omitted, so this lane-less service
+        // spells no `queue_parallelism` key at all, which is exactly the "the daemon sent none"
+        // shape the info view renders as the bare lane. The key's own three shapes are pinned
+        // by `a_lanes_width_is_optional_on_the_wire` below.
         let line = to_line(&Frame::Meta(Meta::Snapshot {
             services: vec![ServiceState {
                 name: "web".into(),
@@ -2326,7 +2432,7 @@ mod tests {
                 description: String::new(),
                 queue: String::new(),
                 queue_priority: String::new(),
-                queue_parallelism: 0,
+                queue_parallelism: None,
                 orphan: true,
                 stale: false,
                 next_ms: None,
@@ -2348,7 +2454,7 @@ mod tests {
         }));
         assert_eq!(
             line,
-            r#"{"type":"meta","meta":"snapshot","services":[{"name":"web","state":"busy","trigger_label":"Every 30s","trigger_detail":"interval · every 30s","trigger_fields":[["every","30s"]],"confined":true,"busy_ms":4200,"group":"web.conf","icon":"🔹","description":"","queue":"","queue_priority":"","queue_parallelism":0,"orphan":true,"stale":false,"is_poller":false,"tokens":20078,"cost":0.05,"turns":3,"poisoned":false,"runs_total":41,"run_failures_total":3,"run_time_total_ms":9512000,"ok_run_time_total_ms":8930000}],"uptime_ms":3600000}"#
+            r#"{"type":"meta","meta":"snapshot","services":[{"name":"web","state":"busy","trigger_label":"Every 30s","trigger_detail":"interval · every 30s","trigger_fields":[["every","30s"]],"confined":true,"busy_ms":4200,"group":"web.conf","icon":"🔹","description":"","queue":"","queue_priority":"","orphan":true,"stale":false,"is_poller":false,"tokens":20078,"cost":0.05,"turns":3,"poisoned":false,"runs_total":41,"run_failures_total":3,"run_time_total_ms":9512000,"ok_run_time_total_ms":8930000}],"uptime_ms":3600000}"#
         );
         // The daemon uptime crosses the wire as a **duration** (`uptime_ms`), never a
         // wall-clock start timestamp — so a client can never subtract a daemon wall-time from
@@ -2402,7 +2508,7 @@ mod tests {
                 description: String::new(),
                 queue: String::new(),
                 queue_priority: String::new(),
-                queue_parallelism: 0,
+                queue_parallelism: None,
                 orphan: false,
                 stale: false,
                 next_ms: Some(3_600_000),
@@ -2449,7 +2555,7 @@ mod tests {
                 description: String::new(),
                 queue: String::new(),
                 queue_priority: String::new(),
-                queue_parallelism: 0,
+                queue_parallelism: None,
                 orphan: false,
                 stale: false,
                 next_ms: None,
@@ -2502,7 +2608,7 @@ mod tests {
                 description: String::new(),
                 queue: String::new(),
                 queue_priority: String::new(),
-                queue_parallelism: 0,
+                queue_parallelism: None,
                 orphan: false,
                 stale: false,
                 next_ms: None,
@@ -2704,7 +2810,7 @@ mod tests {
                     description: String::new(),
                     queue: String::new(),
                     queue_priority: String::new(),
-                    queue_parallelism: 0,
+                    queue_parallelism: None,
                     orphan: false,
                     stale: false,
                     next_ms: None,
@@ -2740,9 +2846,9 @@ mod tests {
             "a lane without a level decodes to the empty level"
         );
         assert_eq!(
-            services[0].queue_parallelism, 0,
-            "a lane without a parallelism decodes to `0` — the info view's \"render the bare \
-             lane\" key, never an invented 1"
+            services[0].queue_parallelism, None,
+            "a lane without a parallelism decodes to `None` — the info view's \"render the \
+             bare lane\" key, never an invented 1 and never a `Some(0)`"
         );
 
         // …and the field is *additive*, which is the whole licence for decoding an older

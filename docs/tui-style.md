@@ -288,7 +288,7 @@ and its lane lines):
 | Column | Width | Content |
 |---|---|---|
 | `Queue` | content-fit over the section's own lanes; floor 6, capped at what the rest leaves | `⇶`, two spaces, the lane name |
-| `Slots` | 14 | the bar: `▮` per held slot then `▯`, one space, then up to four `▪` waiting pips and a `+` overflow cell; blank above eight slots and at an unknown width |
+| `Slots` | 14 | the bar: `▮` per held slot then `▯`, one space, then up to four `▪` waiting pips and a `+` overflow cell; blank above eight slots, at a width of zero, and at an unknown width |
 | `Parallelism` | 11 | the lane's width in a 2-cell right-aligned field at the column's left edge; `?` when the daemon has sent none |
 | `Held` | 4 | the count, same 2-cell field |
 | `Waiting` | 7 | the count, same 2-cell field |

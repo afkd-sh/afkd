@@ -176,7 +176,7 @@ pub(crate) enum Route {
         queue: Option<String>,
         /// The width to set, carried **as typed**: the parser stays a pure classifier
         /// (ADR-0003), so `main` is what parses it to a number and refuses one outside
-        /// `1..=MAX_QUEUE_PARALLELISM`. `None` ⇒ a read, not a set.
+        /// `0..=MAX_QUEUE_PARALLELISM`. `None` ⇒ a read, not a set.
         parallelism: Option<String>,
         /// The `@host[:port]` target with its sigil stripped; `None` ⇒ local UDS /
         /// configured default.

@@ -625,7 +625,7 @@ fn service_state_busy(service: &str, busy_ms: u64) -> ServiceState {
         description: String::new(),
         queue: String::new(),
         queue_priority: String::new(),
-        queue_parallelism: 0,
+        queue_parallelism: None,
         orphan: false,
         stale: false,
         is_poller: false,
@@ -1391,7 +1391,7 @@ pub(crate) fn orphan_group_snapshot() -> Vec<ServiceState> {
             description: String::new(),
             queue: String::new(),
             queue_priority: String::new(),
-            queue_parallelism: 0,
+            queue_parallelism: None,
             orphan,
             stale: false,
             is_poller: false,
@@ -1456,7 +1456,7 @@ fn orphan_group_model() -> DashboardModel {
                 description: svc.description,
                 queue: String::new(),
                 queue_priority: String::new(),
-                queue_parallelism: 0,
+                queue_parallelism: None,
                 is_poller: svc.is_poller,
             },
             now,
@@ -2571,14 +2571,14 @@ fn the_local_and_remote_run_listings_render_one_corpus_the_same_way() {
 /// Adversarial by construction, because every trap here is one the fold has already had to be
 /// taught: the lane is **namespaced and wide-unicode** (`ops::媒体`, 9 cells over 7 chars),
 /// **two** services sit on it — one qualified, one bare — and one of those two is a husk that
-/// learned its lane from a live `Queued` event and so reports width `0`; a third service is on
+/// learned its lane from a live `Queued` event and so reports no width at all; a third is on
 /// a *different* lane whose width the frame must not touch; and a fourth is on **no** lane, the
 /// `""` trap `model.rs:4305-4312` guards, which an unguarded match would stamp a phantom width
 /// onto.
 pub(crate) fn queue_lane_fixture() -> (Vec<ServiceState>, Frame, String, u32) {
     let lane = "ops::媒体".to_string();
     let width = 3;
-    let on = |name: &str, group: &str, queue: &str, parallelism: u32| ServiceState {
+    let on = |name: &str, group: &str, queue: &str, parallelism: Option<u32>| ServiceState {
         name: name.to_string(),
         group: group.to_string(),
         queue: queue.to_string(),
@@ -2587,11 +2587,11 @@ pub(crate) fn queue_lane_fixture() -> (Vec<ServiceState>, Frame, String, u32) {
         ..blank_state()
     };
     let services = vec![
-        on("ops::holder", "ops", &lane, 1),
+        on("ops::holder", "ops", &lane, Some(1)),
         // The husk: on the lane, and carrying no width at all.
-        on("waiter", "", &lane, 0),
-        on("ops::packer", "ops", "build", 1),
-        on("lunchbox::develop", "lunchbox", "", 0),
+        on("waiter", "", &lane, None),
+        on("ops::packer", "ops", "build", Some(1)),
+        on("lunchbox::develop", "lunchbox", "", None),
     ];
     let frame = Frame::Meta(Meta::QueueParallelism {
         queue: lane.clone(),
@@ -2616,7 +2616,7 @@ fn blank_state() -> ServiceState {
         description: String::new(),
         queue: String::new(),
         queue_priority: String::new(),
-        queue_parallelism: 0,
+        queue_parallelism: None,
         orphan: false,
         stale: false,
         is_poller: false,
@@ -2668,7 +2668,7 @@ fn the_width_a_script_reads_equals_the_width_the_dashboard_folds() {
             now,
         );
     }
-    let before: Vec<u32> = model.cards.iter().map(|c| c.queue_parallelism).collect();
+    let before: Vec<Option<u32>> = model.cards.iter().map(|c| c.queue_parallelism).collect();
 
     let mut sinks: HashMap<String, Arc<dyn LogSink>> = HashMap::new();
     crate::top::apply_frame(frame.clone(), &mut model, &sink_for, &mut sinks);
@@ -2686,7 +2686,8 @@ fn the_width_a_script_reads_equals_the_width_the_dashboard_folds() {
     );
     for card in &on_lane {
         assert_eq!(
-            card.queue_parallelism, scripted,
+            card.queue_parallelism,
+            Some(scripted),
             "`{}` shows a different width than a script reads",
             card.name
         );

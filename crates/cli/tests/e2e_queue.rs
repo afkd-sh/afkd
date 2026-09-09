@@ -11,8 +11,8 @@
 //!
 //! A daemon that reports no width at all (a build predating the wire's
 //! `ServiceState::queue_parallelism`) cannot be spawned from this tree: there is one binary,
-//! and it stamps the field unconditionally. That skew is exercised where the `0` sentinel is
-//! actually interpreted — `queueclient`'s own fold, over a snapshot carrying `0`.
+//! and it stamps the field unconditionally. That skew is exercised where absence is actually
+//! interpreted — `queueclient`'s own fold, over a snapshot omitting the key.
 
 mod common;
 
@@ -502,11 +502,14 @@ fn a_bad_width_refuses_before_anything_dials() {
     // The bound is rebuilt from the constant the config layer and the daemon share, never
     // typed here — a hard-coded `32` would pass against a CLI refusing by the old number.
     let expected = format!(
-        "afkd: queue parallelism must be a whole number from 1 to {max}: \
-         afkd queue NAME [1-{max}]",
+        "afkd: queue parallelism must be a whole number from 0 to {max}: \
+         afkd queue NAME [0-{max}]",
         max = afkd_app::afkd_config::MAX_QUEUE_PARALLELISM
     );
-    for width in ["0", "99", "three", "2.5", "1e1", ""] {
+    // `0` is **not** in this list: it is a width now (ADR-0079 §2h), and its exit-0 arm is
+    // driven below, after the attach count has been read. `33` — one past the band's top — is,
+    // because it is the edge the widened band actually moved.
+    for width in ["33", "99", "three", "2.5", "1e1", ""] {
         let (code, out, err) = afkd(dir.path(), &["queue", LANE, width]);
         assert_eq!(
             code,
@@ -516,10 +519,38 @@ fn a_bad_width_refuses_before_anything_dials() {
         assert_eq!(err, expected, "`afkd queue {LANE} {width:?}`");
         assert!(out.is_empty(), "a refusal says nothing on stdout: {out}");
     }
+    // A **negative** width never reaches that refusal: `-1` is a leading-dash token, so the
+    // parser (ADR-0003, a pure classifier) reads it as an unrecognized switch and refuses it
+    // by its own line. Still a usage error at exit 2 and still before anything dials, which is
+    // what matters here — asserted with the sentence it actually prints rather than the one
+    // the width parser owns.
+    let (code, out, err) = afkd(dir.path(), &["queue", LANE, "-1"]);
+    assert_eq!(
+        code,
+        Some(2),
+        "`afkd queue {LANE} -1` is a usage error; stdout=\n{out}\nstderr=\n{err}"
+    );
+    assert_eq!(err, "afkd: refusing unrecognized input: -1");
+    assert!(out.is_empty(), "a refusal says nothing on stdout: {out}");
+
     assert_eq!(
         attaches(dir.path()),
         baseline,
         "a refused width still dialled the daemon; log=\n{}",
+        log(dir.path())
+    );
+
+    // …and the width that left that list is a real invocation: `afkd queue LANE 0` parses,
+    // dials, and prints the width the lane **ended up at** — read back off the lane, which is
+    // the daemon's own answer rather than the request echoed back (`docs/cli.md`). The engine
+    // still floors a slot at 1 today, so that answer is `1`; the assertion is on the verb
+    // being honest about what the lane holds, not on the number being the one asked for.
+    let (code, out, err) = afkd(dir.path(), &["queue", LANE, "0"]);
+    assert_eq!(code, Some(0), "`afkd queue {LANE} 0` dials; stderr=\n{err}");
+    assert_eq!(out.trim_end(), format!("{LANE}: parallelism 1"));
+    assert!(
+        attaches(dir.path()) > baseline,
+        "`afkd queue {LANE} 0` never dialled at all; log=\n{}",
         log(dir.path())
     );
 

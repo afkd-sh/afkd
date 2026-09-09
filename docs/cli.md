@@ -554,12 +554,12 @@ is what the next read returns.
 Every other outcome is a one-line reason on stderr at exit `1`: a lane no service is
 on, a daemon whose services name no lane at all, a lane the daemon does not have
 (which is refused, never created), a daemon that is draining, and one that could not
-be reached. A width that is not a whole number from 1 to 32 is a usage error at exit
+be reached. A width that is not a whole number from 0 to 32 is a usage error at exit
 `2`, refused before anything dials — the daemon would otherwise clamp it and hand
 back a width nobody asked for:
 
 ```text
-afkd: queue parallelism must be a whole number from 1 to 32: afkd queue NAME [1-32]
+afkd: queue parallelism must be a whole number from 0 to 32: afkd queue NAME [0-32]
 ```
 
 ### `afkd unpack-skills` — copy the bundled skills out

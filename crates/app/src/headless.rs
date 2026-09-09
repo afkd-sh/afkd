@@ -1095,7 +1095,7 @@ pub(crate) fn service_state(
         // attaching after a runtime `+`/`-` reads what the lane actually admits. The host
         // stamps it off its registry on the way out (`host::stamp_parallelism`), which is why
         // the config-derived number can never leak into it.
-        queue_parallelism: 0,
+        queue_parallelism: None,
         // A boot/added service is never orphaned; the orphan bit is folded in later by
         // `broadcast_reload_result` when a running service falls out of the config.
         orphan: false,
@@ -1474,7 +1474,7 @@ pub(crate) struct HeadlessReporter {
     /// The daemon's live queue lanes, set once the boot build has minted them — what an
     /// `afkd_queue` step retunes (ADR-0052 §11). Held here rather than only on the socket
     /// host because the step must apply on a daemon whose socket never bound; the
-    /// [`crate::host::QueueLanes`] impl owns the `1..=MAX_QUEUE_PARALLELISM` clamp, so
+    /// [`crate::host::QueueLanes`] impl owns the `0..=MAX_QUEUE_PARALLELISM` clamp, so
     /// this reporter re-derives no bound of its own.
     lanes: OnceLock<Arc<dyn crate::host::QueueLanes>>,
     /// The daemon log (ADR-0065): daemon-level service lifecycle (armed/stopped/crashed/
@@ -1729,7 +1729,7 @@ impl Reporter for HeadlessReporter {
     fn queue_parallelism_requested(&self, service: &str, queue: &str, parallelism: usize) {
         // Retune the live lane, in memory and at once — the innermost reporter is where
         // the apply lives, so it happens on a socket-less daemon too (the UDS-bind failure
-        // path builds one). The `QueueLanes` impl owns the `1..=MAX_QUEUE_PARALLELISM`
+        // path builds one). The `QueueLanes` impl owns the `0..=MAX_QUEUE_PARALLELISM`
         // clamp and reads the width back off the slot, so what is logged is what the lane
         // *holds*, not what the body asked for.
         let Some(lanes) = self.lanes() else {
@@ -2283,7 +2283,7 @@ mod tests {
             description: String::new(),
             queue: String::new(),
             queue_priority: String::new(),
-            queue_parallelism: 0,
+            queue_parallelism: None,
             orphan: false,
             stale: false,
             next_ms: None,
@@ -2344,7 +2344,7 @@ mod tests {
             description: String::new(),
             queue: "ops::heavy".into(),
             queue_priority: String::new(),
-            queue_parallelism: 0,
+            queue_parallelism: None,
             orphan: false,
             stale: false,
             next_ms: None,
@@ -2420,7 +2420,7 @@ mod tests {
             description: String::new(),
             queue: "ops::heavy".into(),
             queue_priority: "normal".into(),
-            queue_parallelism: 0,
+            queue_parallelism: None,
             orphan: false,
             stale: false,
             next_ms: None,
@@ -2438,7 +2438,7 @@ mod tests {
         };
         let raised = ServiceState {
             queue_priority: "high".into(),
-            queue_parallelism: 0,
+            queue_parallelism: None,
             ..base.clone()
         };
         assert_ne!(
@@ -2450,7 +2450,7 @@ mod tests {
         // parenthetical, which is a visible change.
         let levelless = ServiceState {
             queue_priority: String::new(),
-            queue_parallelism: 0,
+            queue_parallelism: None,
             ..base.clone()
         };
         assert_ne!(

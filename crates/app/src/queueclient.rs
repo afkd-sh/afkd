@@ -12,10 +12,12 @@
 //!   So `afkd queue` folds that snapshot into one row per lane and `afkd queue heavy` reads one
 //!   number out of it — both reporting the daemon's **runtime** width, and both answerable
 //!   while the daemon is draining, since neither reaches the inbound-command drain guard.
-//! - **`0` is silence, not a width.** `queue_parallelism` is `#[serde(default)]` and a lane's
-//!   slot floors at 1, so a `0` means the daemon sent none — wire skew, or a husk entry that
-//!   learned its lane from a live `Queued` event. Printing it would hand a script a width no
-//!   lane can hold, so a read that folds to `0` is a reason at exit 1 instead.
+//! - **Absence is the silence, not `0`.** `queue_parallelism` is an `Option` on the wire
+//!   (ADR-0079 §2h): the key is missing when the daemon sent none — wire skew, or a husk entry
+//!   that learned its lane from a live `Queued` event. Printing a width for a lane nobody
+//!   reported one for would hand a script a number off nothing, so a read that folds to
+//!   absence is a reason at exit 1 instead. A reported `0` is a width like any other and is
+//!   printed as `0`.
 //! - **The set form's answer is broadcast, not addressed.** [`Meta::QueueParallelism`] goes to
 //!   every attached client, so [`classify`] matches on the **lane** and reads past a frame
 //!   naming a different one. A concurrent change to the *same* lane by another operator is
@@ -160,13 +162,15 @@ pub fn run_queue(
 }
 
 /// Every lane the snapshot's services name, deduplicated and sorted by name, each folded to
-/// the **widest** width its services report (`0` ⇒ the daemon reported none for that lane).
+/// the **widest** width its services report (`None` ⇒ no service on it reported one).
 ///
 /// Widest rather than first: a husk entry that learned its lane from a live `Queued` event
-/// carries `0` beside a real card carrying `3`, and the lane's truth is `3`. The empty name is
-/// not a lane — it is how a lane-less service spells "none" — so it never becomes a row.
-fn lanes(services: &[ServiceState]) -> Vec<(String, u32)> {
-    let mut widths: BTreeMap<&str, u32> = BTreeMap::new();
+/// reports nothing beside a real card reporting `3`, and the lane's truth is `3`. `Option`'s
+/// own `Ord` ranks `None < Some(0)`, so the same `max` folds absence away without a special
+/// case and a reported `Some(0)` still beats it. The empty name is not a lane — it is how a
+/// lane-less service spells "none" — so it never becomes a row.
+fn lanes(services: &[ServiceState]) -> Vec<(String, Option<u32>)> {
+    let mut widths: BTreeMap<&str, Option<u32>> = BTreeMap::new();
     for service in services.iter().filter(|s| !s.queue.is_empty()) {
         let width = widths.entry(service.queue.as_str()).or_default();
         *width = (*width).max(service.queue_parallelism);
@@ -191,9 +195,16 @@ fn list_report(services: &[ServiceState], endpoint: &str) -> Report {
             "afkd queue: the daemon at {endpoint} has no queues"
         ));
     }
-    if lanes.iter().any(|(_, width)| *width == 0) {
+    // Every lane's width, or nothing at all: the `collect` short-circuits on the first lane
+    // no service reported one for, so the refusal is decided before a single row is formatted
+    // and the print path never has to unwrap.
+    let Some(lanes): Option<Vec<(&str, u32)>> = lanes
+        .iter()
+        .map(|(lane, width)| width.map(|width| (lane.as_str(), width)))
+        .collect()
+    else {
         return Report::fail(unreported(endpoint));
-    }
+    };
     // Terminal cells, not bytes: a wide-unicode lane name must not shear the column.
     let column = lanes
         .iter()
@@ -222,15 +233,15 @@ fn read_report(services: &[ServiceState], queue: &str, endpoint: &str) -> Report
             "afkd queue: no service on the daemon at {endpoint} is on queue {queue}"
         ));
     };
-    if width == 0 {
+    let Some(width) = width else {
         return Report::fail(unreported(endpoint));
-    }
+    };
     Report::ok(width.to_string())
 }
 
-/// The reason a read has no number to print: the daemon stamped no width at all. `0` is not a
-/// width any lane can hold (the slot floors at 1), so it is reported as the silence it is
-/// rather than printed — a script that read `0` would narrow a lane to nothing.
+/// The reason a read has no number to print: the daemon stamped no width at all. Absence is
+/// not a width, so it is reported as the silence it is rather than printed — a script that
+/// read a number off it would be reading one off nothing.
 fn unreported(endpoint: &str) -> String {
     format!("afkd queue: the daemon at {endpoint} does not report queue widths")
 }
@@ -345,8 +356,9 @@ mod tests {
         (tx, rx)
     }
 
-    /// A snapshot entry on `queue`, at the width the daemon stamped (`0` = it stamped none).
-    fn on(name: &str, queue: &str, parallelism: u32) -> ServiceState {
+    /// A snapshot entry on `queue`, at the width the daemon stamped (`None` = it stamped
+    /// none at all).
+    fn on(name: &str, queue: &str, parallelism: Option<u32>) -> ServiceState {
         ServiceState {
             name: name.to_string(),
             queue: queue.to_string(),
@@ -362,14 +374,17 @@ mod tests {
         // nothing), a second lane whose one service is qualified, and a lane-less service
         // whose `""` must not become a row.
         let services = vec![
-            on("ops::holder", "ops::媒体", 3),
-            on("ops::waiter", "ops::媒体", 0),
-            on("packer", "build", 1),
-            on("lunchbox::develop", "", 0),
+            on("ops::holder", "ops::媒体", Some(3)),
+            on("ops::waiter", "ops::媒体", None),
+            on("packer", "build", Some(1)),
+            on("lunchbox::develop", "", None),
         ];
         assert_eq!(
             lanes(&services),
-            vec![("build".to_string(), 1), ("ops::媒体".to_string(), 3)],
+            vec![
+                ("build".to_string(), Some(1)),
+                ("ops::媒体".to_string(), Some(3))
+            ],
             "the fold is sorted, deduplicated, widest-wins, and drops the lane-less service"
         );
 
@@ -401,7 +416,10 @@ mod tests {
         // with nothing to strip. And the lane is matched **byte-exact** against the
         // daemon's own spelling — this client resolves no namespace — so the bare leaf of a
         // qualified lane is a miss that names the lane as typed.
-        let services = vec![on("ops::holder", "ops::媒体", 3), on("packer", "build", 1)];
+        let services = vec![
+            on("ops::holder", "ops::媒体", Some(3)),
+            on("packer", "build", Some(1)),
+        ];
         assert_eq!(
             read_report(&services, "ops::媒体", ENDPOINT),
             Report::ok("3")
@@ -415,12 +433,14 @@ mod tests {
     }
 
     #[test]
-    fn a_daemon_that_reports_no_width_is_a_reason_and_never_prints_zero() {
-        // The skew direction `#[serde(default)]` creates: a daemon predating the wire field
-        // stamps nothing, which decodes to `0`. That is not a width — the slot floors at 1 —
-        // so a read that printed it would hand a script a number no lane can hold, and a
-        // `afkd queue heavy $(afkd queue heavy)` would then try to narrow the lane to zero.
-        let stale = vec![on("ops::holder", "ops::媒体", 0), on("packer", "build", 0)];
+    fn a_daemon_that_reports_no_width_is_a_reason_while_a_reported_zero_is_a_width() {
+        // The skew direction the wire's `Option` creates: a daemon predating the field omits
+        // the key, which decodes to `None`. That is not a width at all, so a read that
+        // printed one would hand a script a number off nothing.
+        let stale = vec![
+            on("ops::holder", "ops::媒体", None),
+            on("packer", "build", None),
+        ];
         for report in [
             list_report(&stale, ENDPOINT),
             read_report(&stale, "build", ENDPOINT),
@@ -428,14 +448,35 @@ mod tests {
             assert_eq!(report, Report::fail(unreported(ENDPOINT)));
             assert!(!report.line.contains('0'), "no `0` reaches the operator");
         }
-        // The mixed case is **not** that: one service on a lane reporting nothing beside a
+        // A lane every member reports as **zero** is the opposite case: `0` is a width, so it
+        // lists and reads like any other — which is the whole distinction the `Option` buys
+        // (ADR-0079 §2h). It is exit 0 on both forms, and the bare `0` is what a script gets.
+        let zero = vec![
+            on("ops::holder", "ops::媒体", Some(0)),
+            on("ops::waiter", "ops::媒体", Some(0)),
+        ];
+        let listed = list_report(&zero, ENDPOINT);
+        assert!(listed.ok, "a zero-wide lane is listable: {listed:?}");
+        assert_eq!(listed.line, "ops::媒体  parallelism 0");
+        assert_eq!(read_report(&zero, "ops::媒体", ENDPOINT), Report::ok("0"));
+        // The mixed case is neither: one service on a lane reporting nothing beside a
         // lane-mate reporting 3 is a husk entry, and the lane's truth is 3.
         let mixed = vec![
-            on("ops::holder", "ops::媒体", 3),
-            on("ops::waiter", "ops::媒体", 0),
+            on("ops::holder", "ops::媒体", Some(3)),
+            on("ops::waiter", "ops::媒体", None),
         ];
         assert_eq!(read_report(&mixed, "ops::媒体", ENDPOINT), Report::ok("3"));
         assert!(list_report(&mixed, ENDPOINT).ok);
+        // …and a husk beside a **zero** still folds to the zero, since absence ranks below
+        // every width including it.
+        let husked_zero = vec![
+            on("ops::holder", "ops::媒体", Some(0)),
+            on("ops::waiter", "ops::媒体", None),
+        ];
+        assert_eq!(
+            read_report(&husked_zero, "ops::媒体", ENDPOINT),
+            Report::ok("0")
+        );
     }
 
     #[test]
@@ -443,7 +484,7 @@ mod tests {
         // `runsclient`'s rule, one layer down: there is nothing to list, and a bare header
         // (or nothing at all at exit 0) would let `afkd queue | wc -l` read a daemon with no
         // lanes as one whose lanes it merely failed to see.
-        let services = vec![on("lunchbox::develop", "", 0), on("solo", "", 0)];
+        let services = vec![on("lunchbox::develop", "", None), on("solo", "", None)];
         let report = list_report(&services, ENDPOINT);
         assert_eq!(
             report,
@@ -570,7 +611,7 @@ mod tests {
             description: String::new(),
             queue: String::new(),
             queue_priority: String::new(),
-            queue_parallelism: 0,
+            queue_parallelism: None,
             orphan: false,
             stale: false,
             next_ms: None,

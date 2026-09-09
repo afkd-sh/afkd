@@ -115,11 +115,11 @@ pub(crate) type ReloadTrigger = Arc<dyn Fn() + Send + Sync>;
 /// A trait rather than a bare `Arc<QueueRegistry>` for the same reason [`ReloadTrigger`] is a
 /// closure: the host stays a pure relay that knows no engine mechanism, and its own tests can
 /// drive the mux with a stub. The **clamp** lives in the one implementation below, so no
-/// caller — and no second front-end — re-derives `1..=MAX_QUEUE_PARALLELISM` for itself.
+/// caller — and no second front-end — re-derives `0..=MAX_QUEUE_PARALLELISM` for itself.
 pub(crate) trait QueueLanes: Send + Sync {
     /// How many fires the lane named `lane` admits at once, or `None` when there is no such lane.
     fn parallelism(&self, lane: &str) -> Option<u32>;
-    /// Set the lane's parallelism (clamped into `1..=MAX_QUEUE_PARALLELISM`) and return the
+    /// Set the lane's parallelism (clamped into `0..=MAX_QUEUE_PARALLELISM`) and return the
     /// value it now holds, or `None` when there is no such lane — which the caller answers as
     /// a refusal rather than minting a phantom lane to widen.
     fn set_parallelism(&self, lane: &str, want: u32) -> Option<u32>;
@@ -132,11 +132,13 @@ impl QueueLanes for afkd_engine::queue::QueueRegistry {
 
     fn set_parallelism(&self, lane: &str, want: u32) -> Option<u32> {
         let slot = self.existing(lane)?;
-        // The one place the bounds are applied: the client sends an absolute target with no
+        // The one place the bound is applied: the client sends an absolute target with no
         // bound of its own (it may be showing a stale number, or none at all), so a request
-        // past either end settles on the end rather than being refused. Read back off the
-        // slot afterwards — the answer is what the lane *holds*, not what was asked for.
-        let want = (want as usize).clamp(1, afkd_config::MAX_QUEUE_PARALLELISM);
+        // past the top settles on it rather than being refused. There is no floor here — `0`
+        // is a width, not silence (ADR-0079 §2h) — and what a lane does with a zero width is
+        // the slot's own business. Read back off the slot afterwards: the answer is what the
+        // lane *holds*, not what was asked for.
+        let want = (want as usize).min(afkd_config::MAX_QUEUE_PARALLELISM);
         slot.set_parallelism(want);
         Some(slot.parallelism() as u32)
     }
@@ -523,17 +525,15 @@ struct Inner {
 /// Applied on the way *out* of [`Inner`] rather than written into `Inner::services`, at each of
 /// the three points a [`ServiceState`] leaves the host — the attach snapshot, an applied
 /// reload's `added`/`changed` vectors, and a pool copy's `Meta::Spawned`. A lane-less service,
-/// a lane nothing has minted yet, and a host with no registry at all all leave the field `0`,
-/// which the client renders as the bare lane.
+/// a lane nothing has minted yet, and a host with no registry at all all leave the field
+/// `None`, which the client renders as the bare lane.
 ///
-/// **Unconditional**, deliberately: a lane-less service is not skipped but stamped `0` (a
+/// **Unconditional**, deliberately: a lane-less service is not skipped but stamped `None` (a
 /// registry never mints the empty name, so the lookup misses). Skipping it would let a card
 /// whose lane a reload *removed* — the `changed` merge writes the entry's fresh `queue` and
 /// nothing else — cross with the width its old lane happened to have.
 fn stamp_parallelism(lanes: Option<&Arc<dyn QueueLanes>>, state: &mut ServiceState) {
-    state.queue_parallelism = lanes
-        .and_then(|lanes| lanes.parallelism(&state.queue))
-        .unwrap_or(0);
+    state.queue_parallelism = lanes.and_then(|lanes| lanes.parallelism(&state.queue));
 }
 
 /// The registry behind an `Arc<Mutex<…>>`, shared by the [`SocketHost`], its accept
@@ -1336,7 +1336,7 @@ impl BroadcastReporter {
                     description: String::new(),
                     queue: String::new(),
                     queue_priority: String::new(),
-                    queue_parallelism: 0,
+                    queue_parallelism: None,
                     orphan: false,
                     stale: false,
                     next_ms: None,
@@ -3297,7 +3297,7 @@ mod tests {
             description: String::new(),
             queue: String::new(),
             queue_priority: String::new(),
-            queue_parallelism: 0,
+            queue_parallelism: None,
             orphan: false,
             stale: false,
             next_ms: None,
@@ -3668,7 +3668,7 @@ mod tests {
             description: String::new(),
             queue: String::new(),
             queue_priority: String::new(),
-            queue_parallelism: 0,
+            queue_parallelism: None,
             orphan: false,
             stale: false,
             next_ms: None,
@@ -3733,7 +3733,7 @@ mod tests {
             description: String::new(),
             queue: String::new(),
             queue_priority: String::new(),
-            queue_parallelism: 0,
+            queue_parallelism: None,
             orphan: false,
             stale: false,
             next_ms: None,
@@ -4166,7 +4166,7 @@ mod tests {
             description: String::new(),
             queue: String::new(),
             queue_priority: String::new(),
-            queue_parallelism: 0,
+            queue_parallelism: None,
             orphan: false,
             stale: false,
             next_ms: None,
@@ -4256,7 +4256,7 @@ mod tests {
                 description: String::new(),
                 queue: String::new(),
                 queue_priority: String::new(),
-                queue_parallelism: 0,
+                queue_parallelism: None,
                 orphan: false,
                 stale: false,
                 next_ms: None,
@@ -4286,7 +4286,7 @@ mod tests {
             description: String::new(),
             queue: String::new(),
             queue_priority: String::new(),
-            queue_parallelism: 0,
+            queue_parallelism: None,
             orphan: false,
             stale: false,
             next_ms: None,
@@ -4376,7 +4376,7 @@ mod tests {
             description: String::new(),
             queue: "ops::heavy".into(),
             queue_priority: "high".into(),
-            queue_parallelism: 0,
+            queue_parallelism: None,
             orphan: false,
             stale: false,
             next_ms: None,
@@ -4478,7 +4478,7 @@ mod tests {
             description: String::new(),
             queue: String::new(),
             queue_priority: String::new(),
-            queue_parallelism: 0,
+            queue_parallelism: None,
             orphan: false,
             stale: false,
             next_ms: None,
@@ -4557,7 +4557,7 @@ mod tests {
                 description: String::new(),
                 queue: String::new(),
                 queue_priority: String::new(),
-                queue_parallelism: 0,
+                queue_parallelism: None,
                 orphan: false,
                 stale: false,
                 next_ms: None,
@@ -5777,7 +5777,7 @@ mod tests {
             description: String::new(),
             queue: String::new(),
             queue_priority: String::new(),
-            queue_parallelism: 0,
+            queue_parallelism: None,
             orphan: false,
             stale: false,
             next_ms: None,
@@ -5873,7 +5873,7 @@ mod tests {
             description: String::new(),
             queue: String::new(),
             queue_priority: String::new(),
-            queue_parallelism: 0,
+            queue_parallelism: None,
             orphan: false,
             stale: false,
             next_ms: None,
@@ -6067,7 +6067,7 @@ mod tests {
                 description: String::new(),
                 queue: String::new(),
                 queue_priority: String::new(),
-                queue_parallelism: 0,
+                queue_parallelism: None,
                 orphan: false,
                 stale: false,
                 next_ms: None,
@@ -6969,7 +6969,7 @@ mod tests {
             description: String::new(),
             queue: String::new(),
             queue_priority: String::new(),
-            queue_parallelism: 0,
+            queue_parallelism: None,
             orphan: false,
             stale: false,
             next_ms: None,
@@ -8069,11 +8069,14 @@ mod tests {
     }
 
     #[test]
-    fn a_request_past_either_bound_answers_the_lane_it_already_has() {
+    fn a_request_the_lane_cannot_hold_answers_the_width_it_ends_up_with() {
         // The client owns no bound — it sends `current ± 1` raw and may be showing a
-        // stale number — so the daemon clamps into `1..=MAX_QUEUE_PARALLELISM` and answers
-        // with what the lane *holds*, never with what was asked for. A press at either end is
-        // therefore a no-op that still flashes.
+        // stale number — so the daemon clamps into `0..=MAX_QUEUE_PARALLELISM` and answers
+        // with what the lane *holds*, read back off the slot, never with what was asked for.
+        // A press at either end is therefore a no-op that still flashes.
+        //
+        // `0` is a width the host passes straight through (ADR-0079 §2h); the slot's own
+        // floor is the engine's, which is why asking for `0` still answers `1` here.
         let lane = "ops::媒体-gpu";
         let (host, path, queues, _dir) = started_with_lanes(&[(lane, 1)]);
         let slot = queues.slot(lane);
@@ -8278,7 +8281,7 @@ mod tests {
         // registry, from the live slot and never from the config — so a client attaching
         // **after** somebody's `+` seeds the runtime number and its own first press moves
         // from that. A lane-less card, and a lane with no live slot, both stay at the
-        // "the daemon sent none" `0` the info view renders as the bare lane.
+        // "the daemon sent none" `None` the info view renders as the bare lane.
         let lane = "ops::媒体-gpu";
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sock");
@@ -8293,8 +8296,8 @@ mod tests {
         .map(|(name, queue)| ServiceState {
             queue: queue.to_string(),
             // The config-derived seed never carries a parallelism (`headless::service_state`
-            // spells `0`); everything below has to come off the registry.
-            queue_parallelism: 0,
+            // spells `None`); everything below has to come off the registry.
+            queue_parallelism: None,
             ..service_state_seed(name)
         })
         .collect();
@@ -8319,12 +8322,12 @@ mod tests {
         };
         assert_eq!(
             width("encode"),
-            3,
+            Some(3),
             "the live lane's width, not the config's"
         );
-        assert_eq!(width("thumbs"), 3, "…and the same for every member");
-        assert_eq!(width("mailer"), 0, "a lane with no live slot sends none");
-        assert_eq!(width("solo"), 0, "a lane-less card sends none");
+        assert_eq!(width("thumbs"), Some(3), "…and the same for every member");
+        assert_eq!(width("mailer"), None, "a lane with no live slot sends none");
+        assert_eq!(width("solo"), None, "a lane-less card sends none");
 
         // Move the lane at runtime and attach a *second* client: it reads the new number,
         // which is the whole point of stamping on the way out rather than storing it.
@@ -8340,7 +8343,7 @@ mod tests {
                 .iter()
                 .find(|s| s.name == "encode")
                 .map(|s| s.queue_parallelism),
-            Some(1),
+            Some(Some(1)),
             "a late attach reads the runtime width"
         );
 
@@ -8356,7 +8359,7 @@ mod tests {
                 .find(|s| s.name == "encode")
                 .expect("the seed holds it");
             entry.queue = String::new();
-            entry.queue_parallelism = 9;
+            entry.queue_parallelism = Some(9);
         }
         let mut unlaned = TestClient::connect(&path);
         unlaned.hello(PROTO_VERSION);
@@ -8369,7 +8372,7 @@ mod tests {
                 .iter()
                 .find(|s| s.name == "encode")
                 .map(|s| s.queue_parallelism),
-            Some(0),
+            Some(None),
             "a card that left its lane crosses no stale width"
         );
         drop(host);

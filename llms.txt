@@ -90,7 +90,7 @@ It names a **lane**, not a service, and has three forms: bare it lists every lan
 daemon's services name with its current width, one row each and no header; with a lane it
 prints that lane's width as the bare number, for `$(…)`; with a lane and a width it sets the
 lane — **absolutely**, never a delta, so two callers in the same second cannot stack. The
-width is a whole number from 1 to 32, refused locally at exit 2 if it is not, and the lane is
+width is a whole number from 0 to 32, refused locally at exit 2 if it is not, and the lane is
 spelled the way the daemon spells it (this client resolves no namespace). The reads come off
 the daemon's live registry, not the config, so a runtime `+` is what the next read returns;
 the change is in memory only, so a restart or any reload puts the declared width back. A lane
