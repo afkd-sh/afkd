@@ -2104,8 +2104,8 @@ fn queue_header_line(screen: &str) -> Option<String> {
 }
 
 /// The whole painted line of the lane named `name`. Since the section became its own table the
-/// line **is** the row — identity cell, bar, the three numbers and the pips — so there is
-/// nothing to slice off its front.
+/// line **is** the row — identity cell, the bar and its pips, then the three numbers — so
+/// there is nothing to slice off its front.
 fn lane_line(screen: &str, name: &str) -> Option<String> {
     let needle = format!("⇶  {name}");
     screen
@@ -2577,12 +2577,16 @@ fn top_shows_a_queue_blocked_fire_as_queued_then_re_anchors_busy_on_acquire() {
         tui.screen()
     );
     // The `Queues` section, in the same frame and on the same live board: the lane's one slot
-    // is **held** and the wait behind it is **one pip** — the picture the row's prose has
-    // always spelled in words. This is the only place a real daemon puts a waiter on a lane,
-    // so it is the only place the pip can be observed rather than composed.
+    // is **held** and the wait behind it is **one pip**, both inside the same `Slots` cell —
+    // the picture the row's prose has always spelled in words. This is the only place a real
+    // daemon puts a waiter on a lane, so it is the only place the pip can be observed rather
+    // than composed. Read out of the header's own `Slots` column, so the observation is of the
+    // *cell*, not of a line's tail.
     assert!(
-        tui.wait_until(BUDGET, |s| lane_line(s, "heavy")
-            .is_some_and(|l| l.contains('▮') && l.ends_with("1 ▪"))
+        tui.wait_until(BUDGET, |s| queue_header_line(s)
+            .is_some_and(
+                |h| lane_line(s, "heavy").is_some_and(|l| queue_cell(&h, &l, "Slots", 14) == "▮ ▪")
+            )
             && lane_numbers(s).contains(&(
                 "heavy".to_string(),
                 "1".to_string(),

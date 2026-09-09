@@ -288,15 +288,15 @@ and its lane lines):
 | Column | Width | Content |
 |---|---|---|
 | `Queue` | content-fit over the section's own lanes; floor 6, capped at what the rest leaves | `⇶`, two spaces, the lane name |
-| `Slots` | 8 | the bar: `▮` per held slot then `▯`, blank above eight slots and at an unknown width |
+| `Slots` | 14 | the bar: `▮` per held slot then `▯`, one space, then up to four `▪` waiting pips and a `+` overflow cell; blank above eight slots and at an unknown width |
 | `Parallelism` | 11 | the lane's width in a 2-cell right-aligned field at the column's left edge; `?` when the daemon has sent none |
 | `Held` | 4 | the count, same 2-cell field |
-| `Waiting` | 8 | the count in the same field, one space, then up to four `▪` pips and a `+` overflow cell |
+| `Waiting` | 7 | the count, same 2-cell field |
 
 Every column flushes **left**, so each cell starts under its header's first letter — §6's rule
 for a non-duration column — and the counts still stack, because each is right-aligned inside
-its own fixed 2-cell field. Past the name column the section costs a constant **43** cells, so
-a lane needs `name + 43` columns for its row to paint whole; below that the name (and only the
+its own fixed 2-cell field. Past the name column the section costs a constant **48** cells, so
+a lane needs `name + 48` columns for its row to paint whole; below that the name (and only the
 name) elides with `…`. The name column is folded over the lanes **alone**, so no lane name
 widens the `Service` column above and no service name moves a cell here, in either direction.
 
@@ -309,8 +309,9 @@ own column-header row takes — and no chevron and no icon: the section does not
 nothing hangs off it. Exactly one **blank body row** sits above it — the section's separator,
 and the only blank row the list draws — so the header reads as a new section rather than as one
 more tree row; a board with lanes but no visible service row above them opens on the header
-instead, with no leading blank. A lane that draws no bar draws no pips either, and keeps both
-fields' columns blank.
+instead, with no leading blank. A lane that draws no bar draws no pips either — alone under a
+`Slots` header they would read as slots outright — and keeps that one field's column blank; the
+`Waiting` count still says how many wait.
 
 On a **narrow** terminal the list sheds whole columns right to left —
 `Next Run`, then `Last Activity`, then `Trigger` (`shell::visible_columns`) — so

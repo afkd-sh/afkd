@@ -1843,14 +1843,15 @@ pub(crate) const QUEUE_SLOT_HELD: char = '\u{25AE}';
 /// the same cell budget as its filled twin so a bar never reflows as slots fill.
 pub(crate) const QUEUE_SLOT_FREE: char = '\u{25AF}';
 
-/// A **waiting** lane-mate's pip in a lane's `Waiting` cell (U+25AA, black small square) — EAW
-/// *Narrow*, like the two slot glyphs, and deliberately the *small* square: a waiter stands
-/// outside the lane, not in a slot, so it must not read as one more bar cell.
+/// A **waiting** lane-mate's pip, drawn behind the bar in a lane's `Slots` cell (U+25AA,
+/// black small square) — EAW *Narrow*, like the two slot glyphs, and deliberately the *small*
+/// square: a waiter stands outside the lane, not in a slot, so it must not read as one more
+/// bar cell even standing right beside them.
 pub(crate) const QUEUE_SLOT_WAITING: char = '\u{25AA}';
 
 /// Past this many waiters the pips stop counting and the field's last cell reads
-/// [`QUEUE_WAIT_OVERFLOW`] instead — same reasoning as [`QUEUE_BAR_MAX`], and the count
-/// beside the pips still carries the exact number.
+/// [`QUEUE_WAIT_OVERFLOW`] instead — same reasoning as [`QUEUE_BAR_MAX`], and the `Waiting`
+/// count still carries the exact number.
 const QUEUE_WAIT_MAX: usize = 4;
 
 /// The "and more behind them" cell a lane past [`QUEUE_WAIT_MAX`] waiters ends its pips with.
@@ -1858,7 +1859,7 @@ const QUEUE_WAIT_OVERFLOW: char = '+';
 
 /// The pip field's width: [`QUEUE_WAIT_MAX`] pips plus the overflow cell. A **constant**, not
 /// a fit — `waiting` moves on every frame a fire queues or is admitted, and a field fitted to
-/// it would slide the `Waiting` column's right edge under the operator's eyes.
+/// it would slide the `Slots` column's right edge under the operator's eyes.
 const QUEUE_WAIT_CELLS: usize = QUEUE_WAIT_MAX + 1;
 
 /// Past this many slots a lane draws **no** bar at all: past eight cells the eye counts
@@ -1869,7 +1870,8 @@ const QUEUE_BAR_MAX: u32 = 8;
 /// How many bar cells a lane of `parallelism` draws: one per slot up to
 /// [`QUEUE_BAR_MAX`], and **none** either above it or at `0` (an unknown width has no bar to
 /// draw). How many cells the bar *paints* — the `Slots` column it paints into is a fixed
-/// [`QUEUE_BAR_MAX`] columns either way ([`QueueColumn::width`]).
+/// width either way, wide enough for the cap plus the pips behind it
+/// ([`QueueColumn::width`]).
 pub(crate) fn queue_bar_cells(parallelism: u32) -> usize {
     if (1..=QUEUE_BAR_MAX).contains(&parallelism) {
         parallelism as usize
@@ -1937,16 +1939,17 @@ impl QueueColumn {
         use unicode_width::UnicodeWidthStr;
         match self {
             QueueColumn::Queue => name_w,
-            // The bar's own cap, so a full eight-slot bar fits and a blank field keeps its
-            // columns.
-            QueueColumn::Slots => QUEUE_BAR_MAX as usize,
+            // The bar's own cap, one space, then the pip field — so a full eight-slot bar
+            // with a `+`-capped wait fits exactly, nothing right of it moves as fires queue
+            // and are admitted, and a blank field keeps its columns.
+            QueueColumn::Slots => QUEUE_BAR_MAX as usize + 1 + QUEUE_WAIT_CELLS,
             // Their labels are wider than the two-cell number fields beneath them
-            // (`MAX_QUEUE_PARALLELISM` is 32, so the width is never three digits), so the label
-            // is the width.
-            QueueColumn::Parallelism | QueueColumn::Held => UnicodeWidthStr::width(self.label()),
-            // The one column whose content outgrows its label: the count's field, one space,
-            // then the pip field.
-            QueueColumn::Waiting => QUEUE_NUM_W + 1 + QUEUE_WAIT_CELLS,
+            // (`MAX_QUEUE_PARALLELISM` is 32, so the width is never three digits, and a
+            // `Waiting` count only outgrows its label past six digits — where it is the last
+            // column anyway), so the label is the width.
+            QueueColumn::Parallelism | QueueColumn::Held | QueueColumn::Waiting => {
+                UnicodeWidthStr::width(self.label())
+            }
         }
     }
 }
@@ -1964,13 +1967,15 @@ pub(crate) const QUEUE_LANE_PREFIX_W: usize = 3;
 /// The width of every **number field** in the section: two cells, right-aligned at its
 /// column's left edge, so the counts stack down the section while each column still starts
 /// under its own header's first letter. `MAX_QUEUE_PARALLELISM` is 32, so the width itself
-/// never outgrows the field; a three-digit *count* simply widens its own row's tail and moves
-/// no other row — the deliberate exception, because folding the section's widest count back in
-/// would float every lane's cells on every admission.
+/// never outgrows the field; a *count* wider than its own column's label simply widens its own
+/// row's tail and moves no other row — the deliberate exception, because folding the section's
+/// widest count back in would float every lane's cells on every admission. Under `Waiting`
+/// that only bites past six digits, and `Waiting` is the last column, so nothing stands right
+/// of it anyway.
 const QUEUE_NUM_W: usize = 2;
 
 /// What the section costs past its name column: the four fixed columns plus the four gaps
-/// between the five — **43** cells, so a lane named `ops::gpu` needs `11 + 43` columns for its
+/// between the five — **48** cells, so a lane named `ops::gpu` needs `11 + 48` columns for its
 /// row to paint whole. Folded from [`QUEUE_COLUMN_ORDER`] rather than typed, so a sixth column
 /// cannot leave a stale constant behind.
 pub(crate) fn queue_fixed_cols() -> usize {
@@ -2046,8 +2051,8 @@ pub(crate) fn queue_header_line(name_col: usize) -> String {
 /// without re-deriving structure from rendered text.
 ///
 /// ```text
-/// Queue         Slots      Parallelism   Held   Waiting
-/// ⇶  ops::gpu   ▮▮▯         3             2      1 ▪
+/// Queue         Slots            Parallelism   Held   Waiting
+/// ⇶  ops::gpu   ▮▮▯ ▪             3             2      1
 /// ```
 ///
 /// The `Queue` cell is [`QUEUE_LANE_GLYPH`] + two spaces + the lane name, elided to the column
@@ -2060,14 +2065,23 @@ pub(crate) fn queue_header_line(name_col: usize) -> String {
 /// line **outside** the door — one [`QUEUE_SLOT_WAITING`] per waiting lane-mate up to
 /// [`QUEUE_WAIT_MAX`], then [`QUEUE_WAIT_OVERFLOW`] — because two lanes reading `▮▮▮` look
 /// identical at a glance whether one has nothing queued and the other has nine fires stacked
-/// behind it, which is exactly the moment the operator reaches for `l`. They stand beside the
-/// count they picture rather than beside the bar: `▪` is deliberately *not* a slot, and a
-/// `Slots` header over them would say it is.
+/// behind it, which is exactly the moment the operator reaches for `l`. They ride **directly
+/// behind the bar**, one space after it and inside the same fixed `Slots` field, so the lane's
+/// whole story reads left to right in one place: `▪` is still deliberately *not* a slot, and
+/// the distinct glyph plus that space gap is what says so now that the header stands over
+/// both. The exact number under `Waiting` is what disambiguates a `+`.
+///
+/// The pips' position is therefore the one place a cell's content sits where the row's own
+/// numbers put it — a one-slot lane's first pip at the field's second cell, an eight-slot
+/// lane's at its tenth. It is contained inside the fixed field ([`QueueColumn::width`] pays
+/// for the cap, the space and the pips), so no other column and no other row moves; padding
+/// the bar out to [`QUEUE_BAR_MAX`] first would reopen the gap the adjacency closes.
 ///
 /// A lane that draws no bar at all ([`queue_bar_cells`] — above [`QUEUE_BAR_MAX`], or an
 /// unknown width) paints the `Slots` field **blank** rather than losing it: the columns after
-/// it do not move. It draws no pips either, however many wait — pips alone beside `Waiting`'s
-/// count would read as slots.
+/// it do not move. It draws no pips either, however many wait — that matters more inside the
+/// merged field, not less, because pips alone under a `Slots` header would read as slots
+/// outright. The `Waiting` count still carries the exact number in every one of those cases.
 ///
 /// A resolved parallelism of `0` means the daemon has sent none for any member of the lane
 /// (wire skew, or a card that learned its lane from a live `Queued` event): the cell reads `?`
@@ -2086,7 +2100,7 @@ pub(crate) fn queue_lane_line(
     let name_range = prefix.len()..prefix.len() + name.len();
     let cells = queue_bar_cells(parallelism);
     let filled = held.min(cells);
-    // Both bar glyphs are width 1, so the field's pad out to `QUEUE_BAR_MAX` is
+    // Both bar glyphs are width 1, so the field's pad out to its column width is
     // `queue_compose`'s ordinary one — and `cells == 0` makes the whole field that pad.
     let bar: String = std::iter::repeat_n(QUEUE_SLOT_HELD, filled)
         .chain(std::iter::repeat_n(QUEUE_SLOT_FREE, cells - filled))
@@ -2103,14 +2117,21 @@ pub(crate) fn queue_lane_line(
     } else {
         format!("{parallelism:>QUEUE_NUM_W$}")
     };
+    // No pips, no separator: a bar-less lane's field must be exactly blank, and a waiter-less
+    // one must not carry a trailing space into `queue_compose`'s right-trim.
+    let slots = if pips.is_empty() {
+        bar
+    } else {
+        format!("{bar} {pips}")
+    };
     let line = queue_compose(
         name_col,
         [
             format!("{prefix}{name}"),
-            bar,
+            slots,
             width,
             format!("{held:>QUEUE_NUM_W$}"),
-            format!("{waiting:>QUEUE_NUM_W$} {pips}"),
+            format!("{waiting:>QUEUE_NUM_W$}"),
         ],
     );
     (line, name_range)
@@ -10855,15 +10876,15 @@ mod tests {
         let v = view(&m, m.started);
         assert_eq!(
             queue_header(&v),
-            "Queue         Slots      Parallelism   Held   Waiting"
+            "Queue         Slots            Parallelism   Held   Waiting"
         );
         let lines: Vec<String> = queue_cells(&v).into_iter().map(|(_, l)| l).collect();
         assert_eq!(
             lines,
             [
-                "⇶  ops::gpu   ▮▮▯         3             2      1 ▪",
-                "⇶  ops::io    ▯           1             0      0",
-                "⇶  wide                  12             0      0",
+                "⇶  ops::gpu   ▮▮▯ ▪             3             2      1",
+                "⇶  ops::io    ▯                 1             0      0",
+                "⇶  wide                        12             0      0",
             ]
         );
     }
@@ -10995,14 +11016,14 @@ mod tests {
     }
 
     #[test]
-    fn the_sections_columns_cost_the_forty_three_the_docs_quote() {
+    fn the_sections_columns_cost_the_forty_eight_the_docs_quote() {
         // The section's own geometry, pinned where the docs and the width fold both read it: a
-        // lane needs `name column + 43` cells for its row to paint whole. Folded from the
+        // lane needs `name column + 48` cells for its row to paint whole. Folded from the
         // column order rather than typed, so a sixth column moves this number instead of
         // leaving it stale — and every column, at the name column's own floor, still holds its
         // header label.
         assert_eq!(QUEUE_COLUMN_ORDER.len(), 5);
-        assert_eq!(queue_fixed_cols(), 43);
+        assert_eq!(queue_fixed_cols(), 48);
         assert_eq!(
             QUEUE_COLUMN_ORDER.map(QueueColumn::label),
             ["Queue", "Slots", "Parallelism", "Held", "Waiting"]
@@ -11048,7 +11069,8 @@ mod tests {
         //
         // Each width is swept across the **pip field's** every regime too — nobody waiting, one
         // waiter, exactly the cap, one past it, and far past it — because a fire queuing or
-        // being admitted must move no column beside it.
+        // being admitted must move no column beside it, and the pips now share the `Slots`
+        // field with the bar, so the sweep proves it over the merged field.
         let name_col = 12;
         for (parallelism, held) in [(1, 0), (8, 8), (32, 3), (0, 0)] {
             for waiting in [0, 1, QUEUE_WAIT_MAX, QUEUE_WAIT_MAX + 1, 9] {
@@ -11101,12 +11123,12 @@ mod tests {
     }
 
     #[test]
-    fn a_lane_draws_todays_bar_and_pips_in_its_new_columns() {
-        // The two pictures keep today's semantics, now in their own columns — the bar
-        // under `Slots`, the pips beside the count they picture. Over the bar's every regime
-        // crossed with the pip field's: nobody waiting draws no pip, one waiter one pip, the
-        // cap exactly four, one past it stops counting and says `+`, and the `Waiting` count
-        // beside them carries the exact number either way.
+    fn a_lane_draws_its_bar_and_its_pips_in_one_slots_field() {
+        // The two pictures keep today's semantics, now in **one** field — the bar under
+        // `Slots` and the pips one space behind it, with the bare count under `Waiting`. Over
+        // the bar's every regime crossed with the pip field's: nobody waiting draws no pip,
+        // one waiter one pip, the cap exactly four, one past it stops counting and says `+`,
+        // and the `Waiting` count carries the exact number either way.
         let name_col = 12;
         let cells = |parallelism: u32, held: usize, waiting: usize, col: QueueColumn| {
             let (line, _) = queue_lane_line(name_col, "ops::gpu", parallelism, held, waiting);
@@ -11133,14 +11155,35 @@ mod tests {
                 "the bar for ({parallelism}, {held})"
             );
         }
+        // The pips ride in the same cell, one space behind the bar — so where they start is
+        // where the row's own width put the bar's last cell, and a `+`-capped wait behind a
+        // one-slot bar still fits the field. (The lane holds its one slot throughout, so
+        // nobody waiting is the bare `▮`: no pips, and no trailing space either.)
+        for (parallelism, waiting, want) in [
+            (1u32, 0usize, "▮"),
+            (1, 1, "▮ ▪"),
+            (1, QUEUE_WAIT_MAX, "▮ ▪▪▪▪"),
+            (1, QUEUE_WAIT_MAX + 1, "▮ ▪▪▪▪+"),
+            (1, 9, "▮ ▪▪▪▪+"),
+            // A bar-less lane draws **no** pip however many wait on it — alone under a `Slots`
+            // header they would read as slots outright — but the count is still the whole truth.
+            (12, 3, ""),
+            (32, 17, ""),
+            (0, 1, ""),
+        ] {
+            assert_eq!(
+                cells(parallelism, 1, waiting, QueueColumn::Slots),
+                want,
+                "the wait for ({parallelism}, {waiting})"
+            );
+        }
+        // And `Waiting` is the count alone, in every one of those regimes — including the ones
+        // that draw no pip at all, which is where it is the only truth on the row.
         for (parallelism, waiting, want) in [
             (1u32, 0usize, " 0"),
-            (1, 1, " 1 ▪"),
-            (1, QUEUE_WAIT_MAX, " 4 ▪▪▪▪"),
-            (1, QUEUE_WAIT_MAX + 1, " 5 ▪▪▪▪+"),
-            (1, 9, " 9 ▪▪▪▪+"),
-            // A bar-less lane draws **no** pip however many wait on it — alone beside the count
-            // they would read as slots — but the count is still the whole truth.
+            (1, 1, " 1"),
+            (1, QUEUE_WAIT_MAX + 1, " 5"),
+            (1, 9, " 9"),
             (12, 3, " 3"),
             (32, 17, "17"),
             (0, 1, " 1"),
@@ -11148,29 +11191,34 @@ mod tests {
             assert_eq!(
                 cells(parallelism, 1, waiting, QueueColumn::Waiting),
                 want,
-                "the wait for ({parallelism}, {waiting})"
+                "the count for ({parallelism}, {waiting})"
             );
         }
-        // A three-digit count outgrows its own column and widens its **own** row's tail — the
-        // section's one deliberate exception, so it is read off the line's end, not its column.
+        // A count wider than the `Waiting` label outgrows its own column and widens its **own**
+        // row's tail — the section's one deliberate exception, so it is read off the line's
+        // end, not its column. `Waiting` is the last column, so nothing stands right of it.
         let (long, _) = queue_lane_line(name_col, "ops::gpu", 8, 8, 128);
-        assert!(long.ends_with("128 ▪▪▪▪+"), "{long:?}");
+        assert!(long.ends_with("128"), "{long:?}");
     }
 
     #[test]
     fn a_draining_narrow_paints_a_full_bar_and_an_unknown_width_says_so() {
         // The two edges of a lane line, whole and pure: a lane draining a narrow saturates its
-        // bar while its waiters still get their pips, and a lane whose daemon has sent no width
-        // at all paints no bar but keeps the column, reading `?` under `Parallelism` — a blank
-        // column mid-row would read as a paint fault, so it says it does not know instead.
+        // bar while its waiters still get their pips right behind it, and a lane whose daemon
+        // has sent no width at all paints no bar but keeps the column, reading `?` under
+        // `Parallelism` — a blank column mid-row would read as a paint fault, so it says it
+        // does not know instead.
         let name_col = 11;
         let (draining, _) = queue_lane_line(name_col, "ops::gpu", 2, 4, 1);
         assert_eq!(
             draining,
-            "⇶  ops::gpu   ▮▮          2             4      1 ▪"
+            "⇶  ops::gpu   ▮▮ ▪              2             4      1"
         );
         let (unknown, _) = queue_lane_line(name_col, "ops::gpu", 0, 1, 0);
-        assert_eq!(unknown, "⇶  ops::gpu               ?             1      0");
+        assert_eq!(
+            unknown,
+            "⇶  ops::gpu                     ?             1      0"
+        );
         assert_eq!(
             queue_number(&unknown, name_col, QueueColumn::Parallelism),
             " ?"
@@ -11259,15 +11307,15 @@ mod tests {
         let v = view(&m, m.started);
         assert_eq!(
             queue_header(&v),
-            "Queue    Slots      Parallelism   Held   Waiting"
+            "Queue    Slots            Parallelism   Held   Waiting"
         );
         let lines: Vec<String> = queue_cells(&v).into_iter().map(|(_, l)| l).collect();
         assert_eq!(
             lines,
             [
-                "⇶  op…   ▮▮▯         3             2      1 ▪",
-                "⇶  op…   ▯           1             0      0",
-                "⇶  wi…              12             0      0",
+                "⇶  op…   ▮▮▯ ▪             3             2      1",
+                "⇶  op…   ▯                 1             0      0",
+                "⇶  wi…                    12             0      0",
             ]
         );
     }
@@ -11324,7 +11372,7 @@ mod tests {
         assert_eq!(parallelism(&m), Some(7));
         assert_eq!(
             queue_cells(&view(&m, m.started))[0].1,
-            "⇶  ops::gpu   ▮▮▯▯▯▯▯     7             2      1 ▪",
+            "⇶  ops::gpu   ▮▮▯▯▯▯▯ ▪         7             2      1",
             "the bar grew with the width"
         );
     }

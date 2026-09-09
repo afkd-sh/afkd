@@ -2104,16 +2104,16 @@ Service       State                 Trigger
 
 🔹 render     ▶ Busy 12s            Every 1h
 
-Queue         Slots      Parallelism   Held   Waiting
-⇶  ops::gpu   ▮▮▯         3             2      1 ▪
-⇶  ops::io    ▮           1             1      9 ▪▪▪▪+
-⇶  bulk                  32             0      0
+Queue         Slots            Parallelism   Held   Waiting
+⇶  ops::gpu   ▮▮▯ ▪             3             2      1
+⇶  ops::io    ▮ ▪▪▪▪+           1             1      9
+⇶  bulk                        32             0      0
 ```
 
-Under `Slots`, a tall solid cell is a **held** slot and a tall hollow one a free slot. Under
-`Waiting`, each small `▪` after the count is one service **waiting** at the lane — the line
-outside the door, which the bar itself says nothing about. Past four waiters the pips stop
-counting and the last one becomes a `+`; the count beside them always gives the exact number.
+Under `Slots`, a tall solid cell is a **held** slot and a tall hollow one a free slot; one
+space behind the bar, each small `▪` is one service **waiting** at the lane — the line outside
+the door, which the bar itself says nothing about. Past four waiters the pips stop counting and
+the last one becomes a `+`; the count under `Waiting` always gives the exact number.
 
 The section is its own table, laid out independently of the service list above it: its `Queue`
 column is sized from the **lane names alone**, so renaming a lane never moves the `Service`

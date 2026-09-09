@@ -17111,9 +17111,9 @@ mod tests {
         }
         // The three lanes, in order, each as one whole composed line at column 0.
         for (i, want) in [
-            "⇶  ops::gpu   ▮▮▯         3             2      1 ▪",
-            "⇶  ops::io    ▯           1             0      0",
-            "⇶  wide                  12             0      0",
+            "⇶  ops::gpu   ▮▮▯ ▪             3             2      1",
+            "⇶  ops::io    ▯                 1             0      0",
+            "⇶  wide                        12             0      0",
         ]
         .into_iter()
         .enumerate()
@@ -17230,13 +17230,13 @@ mod tests {
 
     #[test]
     fn every_lane_paints_its_whole_row_from_its_own_floor_up() {
-        // The section's floor is now **its own** — the folded name column plus the 43
+        // The section's floor is now **its own** — the folded name column plus the 48
         // cells its four fixed columns and their gaps cost — not the list's shed ladder. At and
         // above that width every lane paints whole with no eliding `…`; one column below it,
         // the name column loses a cell and the names elide (the numbers never do).
         //
-        // Driven on the adversarial fixture (a 54-column floor) *and* on the long-named variant
-        // (88), whose lane name used to hold the `Service` column at its cap.
+        // Driven on the adversarial fixture (a 59-column floor) *and* on the long-named variant
+        // (93), whose lane name used to hold the `Service` column at its cap.
         let painted = |m: &crate::model::DashboardModel, w: u16| -> Vec<String> {
             let view = list_view(m, m.started, stock());
             let terminal = render_list_buf(m, w, 24, Palette::Plain);
@@ -17276,8 +17276,12 @@ mod tests {
                 floor - 1
             );
             for line in &lines {
+                // Every lane line ends with its `Waiting` count now that the pips ride in the
+                // `Slots` field, so a surviving digit at the end *is* the surviving number
+                // cell — a stronger claim than the two-glyph allowlist the split placement
+                // needed.
                 assert!(
-                    line.trim_end().ends_with('0') || line.trim_end().ends_with('▪'),
+                    line.trim_end().ends_with(|c: char| c.is_ascii_digit()),
                     "{} columns: a number cell was elided: {line:?}",
                     floor - 1
                 );
