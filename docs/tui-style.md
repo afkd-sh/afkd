@@ -325,12 +325,36 @@ service can never drop a column, and a resize back across a threshold restores
 it. The run view's pinned list-row header sheds identically (it is handed the
 same set).
 
+On a **wide** terminal the list **stretches** to fill it (ADR-0070 §6, as amended
+2026-09-09): at and above the width at which the full column set first fits —
+`shell::stretch_floor`, the ladder's top rung, derived from the column widths plus
+`SERVICE_COL_WANT` and so never written down — the visible columns and their gutters sum
+to the terminal width exactly, and the table's right edge is the screen's. The slack goes to **`Service` and `Trigger` only**: `Trigger` takes a quarter,
+capped at double its named reserve, and `Service` takes the whole remainder after it.
+`State`, `Last Activity` and `Next Run` keep their reserves at every width — each is
+format-saturated, its widest emittable value equal to its header, so a cell added to it is
+dead — and `COLUMN_SPACING` is not widened either: the gutter is shared with the `Queues`
+section below, which stays on its own ladder (ADR-0025). Both stretched widths are pure functions of the
+terminal width and **never** of the content, so no column moves as a service is added,
+renamed, filtered or collapsed; the content-fit `Service` fold therefore governs the shed
+rungs alone. Below the floor nothing changes — the un-consumed remainder still parks on
+the right edge — so the narrow end is byte-identical. The `Trigger` cell elides against
+its *stretched* width, so a config-sourced duration that ends in `…` at the floor renders
+whole once the column has grown past it.
+
 *Enforced by* `layout::tests::every_column_declares_its_edge` (the alignment map
 itself, keyed per variant so a new column must choose an edge),
 `shell::tests::the_duration_columns_flush_right_at_every_rung` (the rendered
-cells, at the top rung and at the rung where `Next Run` is shed), and
+cells, at the top rung and at the rung where `Next Run` is shed),
 `shell::tests::flat_rows_flush_to_column_zero_while_grouped_keeps_the_lead_in`
-(both halves of the `Service` left edge, over one fixture at every ladder rung).
+(both halves of the `Service` left edge, over one fixture at every ladder rung),
+and — for the stretch —
+`shell::tests::the_stretched_table_fills_the_terminal_exactly`,
+`shell::tests::the_stretch_lands_only_on_service_and_trigger`,
+`shell::tests::above_the_floor_the_columns_ignore_their_content`,
+`shell::tests::a_wide_board_holds_every_column_x_through_add_rename_filter_collapse_and_view`,
+`shell::tests::below_the_floor_no_column_stretches` and
+`shell::tests::the_trigger_cell_elides_against_its_stretched_width`.
 
 ## 7. Cross-view footer / legend parity
 

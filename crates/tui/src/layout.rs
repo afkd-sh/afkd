@@ -29,8 +29,9 @@ use crate::treeview::{Connector, Guide};
 /// are visible at a given terminal width (`visible_columns`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Column {
-    /// The service name (plus its reconcile sigil): the lone flex sink (fills the
-    /// leftover width; ADR-0070).
+    /// The service name (plus its reconcile sigil): the lone column with no named reserve —
+    /// content-fit below the shell's stretch floor, and the flex sink that takes the whole
+    /// leftover width at and above it (ADR-0070 §6, as amended).
     Service,
     /// The service's [`Badge`] glyph + state word.
     State,
