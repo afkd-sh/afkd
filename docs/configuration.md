@@ -2168,9 +2168,9 @@ Service       State                 Trigger
 🔹 render     ▶ Busy 12s            Every 1h
 
 Queue         Slots            Parallelism   Held   Waiting
-🧵 ops::gpu   ▮▮▯ ▪             3             2      1
-🧵 ops::io    ▮ ▪▪▪▪+           1             1      9
-🧵 bulk                        32             0      0
+🧵 ops::gpu   ▮▮▯ ▪            3             2      1
+🧵 ops::io    ▮ ▪▪▪▪+          1             1      9
+🧵 bulk                        32            0      0
 ```
 
 Under `Slots`, a tall solid cell is a **held** slot and a tall hollow one a free slot; one
@@ -2178,12 +2178,13 @@ space behind the bar, each small `▪` is one service **waiting** at the lane �
 the door, which the bar itself says nothing about. Past four waiters the pips stop counting and
 the last one becomes a `+`; the count under `Waiting` always gives the exact number.
 
-The section is its own table, laid out independently of the service list above it: its `Queue`
-column takes whatever the terminal's width leaves past the four fixed columns — so the section
-fills the screen rather than stopping where the longest lane name ends, and nothing in either
-table can move a cell in the other, because a lane name sizes **nothing** and a service name
-reaches nothing here. Every column starts under its
-own header on every row, so the parallelism and the two counts stack whatever the widths and
+The section is its own table, laid out independently of the service list above it: its `Slots`
+column takes whatever the terminal's width leaves past the other four — so the section fills
+the screen rather than stopping where the longest lane name ends, and the bar still opens one
+gutter right of the longest lane name. Nothing in either table can move a cell in the other,
+because a lane name sizes only the section's first column, never anything in the list, and a
+service name reaches nothing here. Every column starts under its
+own header on every row, so the parallelism and the two counts stand whatever the widths and
 the waits are — a lane past eight slots (the third row above) simply paints no bar and no pips
 and keeps its columns, and a lane whose width the daemon has not sent reads a `?` where its
 number would be.

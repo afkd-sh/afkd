@@ -304,29 +304,29 @@ and its lane lines):
 
 | Column | Width | Content |
 |---|---|---|
-| `Queue` | the width's slack: everything past the fixed 48, floor 6 | `🧵`, one space, the lane name |
-| `Slots` | 14 | the bar: `▮` per held slot then `▯`, one space, then up to four `▪` waiting pips and a `+` overflow cell; blank above eight slots, at a width of zero, and at an unknown width |
-| `Parallelism` | 11 | the lane's width in a 2-cell right-aligned field at the column's left edge; `?` when the daemon has sent none |
-| `Held` | 4 | the count, same 2-cell field |
-| `Waiting` | 7 | the count, same 2-cell field |
+| `Queue` | the section's own lane names: the widest plus the `🧵` lead, floor 6, capped by what the width leaves | `🧵`, one space, the lane name |
+| `Slots` | the width's slack, floor 14 | the bar: `▮` per held slot then `▯`, one space, then up to four `▪` waiting pips and a `+` overflow cell; blank above eight slots, at a width of zero, and at an unknown width |
+| `Parallelism` | 11 | the lane's width; `?` when the daemon has sent none |
+| `Held` | 4 | the count |
+| `Waiting` | 7 | the count |
 
 Every column flushes **left**, so each cell starts under its header's first letter — §6's rule
-for a non-duration column — and the counts still stack, because each is right-aligned inside
-its own fixed 2-cell field. Past the name column the section costs a constant **48** cells, so
-a lane needs `name + 48` columns for its row to paint whole; below that the name (and only the
-name) elides with `…`. The name column is folded over **neither** table's content, so a lane
-name sizes nothing at all and a service name reaches nothing here — ADR-0025's decoupling, in
-both directions, settled by the signature rather than by discipline.
+for a non-duration column — the three counts included, with no carve-out. Past the name column
+the section costs a constant **48** cells with `Slots` at its own floor, so a lane needs
+`name + 48` columns for its row to paint whole; below that the name (and only the name) elides
+with `…`. The name column reads the section's **own** lanes and **never** the list's services,
+and the three counts are what no lane can move — ADR-0025's decoupling, kept where it earns its
+keep.
 
 That is because the section **stretches** too, on its own ladder (ADR-0025, as amended
-2026-09-10): `Queue` is a pure function of the list's content width — everything the four fixed
-columns and their four gutters leave, floored at 6 (`layout::queue_name_col`) — so the section's
-five columns and four gutters sum to that width exactly and its last column ends on the
-terminal's right edge instead of the section stopping wherever the longest lane name did. The
-four named widths above are untouched at every width, the number fields stay 2 cells, and below
-the section's own content floor the composed lines are byte-identical to the content-fit ones
-they replaced: the stretch only ever *adds* cells. The list above spends its slack on its own
-ladder, and the two share nothing but `COLUMN_SPACING`.
+2026-09-10 and again the same day): `Slots` is the sink — everything the name column, the three
+counts and the four gutters leave, floored at 14 (`layout::queue_cols`) — so the section's five
+columns and four gutters sum to the list's content width exactly and its last column ends on
+the terminal's right edge instead of the section stopping wherever the longest lane name did.
+The three counted widths above are untouched at every width, and at and below the section's own
+content floor the composed lines are the content-fit ones they replaced: the stretch only ever
+*adds* cells, and it adds them between the lane name and its numbers. The list above spends its
+slack on its own ladder, and the two share nothing but `COLUMN_SPACING`.
 
 Both the header line and every lane line escape the grid whole — a `Table` cell clips to its
 column — and are overpainted across the list's full content width (`shell::render_queue_rows`),
