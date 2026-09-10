@@ -15965,7 +15965,7 @@ mod tests {
         assert!(row_text(buf, 0, w).contains("afkd"), "row 0 is the title");
         assert_eq!(
             row_text(buf, 1, w),
-            " cpu ▃▄▃▃▄▃▄▄▃▄▃▃▄  38% · mem ▅▅▅▅▅▅▅▅▅▅▅▅▅ 9.7G/16G · net ↓▆▆▆▆▅▅▅▅▅▅▅▅ 1.2M/s ↑▁▁▁▁▁▁▁▁▁▁▁▁  88k/s",
+            " CPU ▃▄▃▃▄▃▄▄▃▄▃▃▄  38% · Mem ▅▅▅▅▅▅▅▅▅▅▅▅▅ 9.7G/16G · Net ↓▆▆▆▆▅▅▅▅▅▅▅▅ 1.2M/s ↑▁▁▁▁▁▁▁▁▁▁▁▁  88k/s",
             "row 1 is the host-load strip",
         );
         assert_eq!(
@@ -16144,7 +16144,10 @@ mod tests {
         assert!(
             // At a hundred cells the row opens on its one-cell pad (the trend budget's
             // leftover), so the lead-in is read past it.
-            strip.trim_start().starts_with("cpu ") && strip.contains('%'),
+            strip
+                .trim_start()
+                .starts_with(crate::layout::LOAD_CPU_LABEL)
+                && strip.contains('%'),
             "row 1 is the host-load strip, not a blank: {strip:?}",
         );
         assert_eq!(

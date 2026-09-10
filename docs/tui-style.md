@@ -23,10 +23,12 @@ The authority is [ADR-0032](adr/0032-tui-status-text-casing.md) (incl. its
 overlay-dialog key-hint amendment). A **dialog title** is Sentence case — see §8.
 
 *Enforced by* `legend::assert_title_case_labels` — the one source guarding all
-three Title-case label sets: `Badge::label` (`model.rs`), `Column::label`
-(`layout.rs`), and the info-view **section headers + field labels**
-(`infoview.rs`). The info view groups its rows into bold-headed sections
-(`Overview` / `Trigger` / `Activity` / `Usage` / `Health`, `infoview::Section`),
+five Title-case label sets: `Badge::label` (`model.rs`), `Column::label` and
+`QueueColumn::label` (`layout.rs`), the info-view **section headers + field
+labels** (`infoview.rs`), and the host-load strip's segment labels
+(`layout::LOAD_CPU_LABEL`/`LOAD_MEM_LABEL`/`LOAD_NET_LABEL`, see below). The
+info view groups its rows into bold-headed sections (`Overview` / `Trigger` /
+`Activity` / `Usage` / `Health`, `infoview::Section`),
 laid out across the body as a responsive **multi-column grid** (`render_info`):
 two columns when the terminal is wide enough — sections packed greedily onto the
 shortest column — degrading to a single column when narrow, never clipping a long
@@ -44,11 +46,20 @@ lowercase-data exemption. The `Queue` row's value takes it too: the level in
 Their *labels* are not exempt: `trigger_rows` runs each config key through
 `infoview::pretty_key`, so they render `Board`, `Pick from`.
 
-The host-load strip's `cpu` / `mem` / `net` (ADR-0080) are exempt for the same
-reason the header's `tok` is: a **unit word riding a measurement**, not a column
-or a field label — `cpu 38%` reads like `15.8M tok`, and `Cpu 38%` would read like
-a column header the strip does not have. They are deliberately **not** added to
-the Title-case label sets `assert_title_case_labels` guards.
+The host-load strip's `CPU` / `Mem` / `Net` (ADR-0080) are **field labels** and
+take Title Case like every other label on the surface. Each one *precedes* the
+reading it names (`CPU ▃▃▄  38%`), which is what a label does; the header's `tok`
+is a **unit**, and a unit *follows* its number (`15.8M tok`) — so `tok` stays
+lowercase and the old exemption that grouped the strip with it is withdrawn.
+`CPU` is uppercase throughout because it is an **initialism**, not a word: an
+initialism keeps its capitals inside Title Case (`Next Run`, but `CPU Load`), the
+way `PID` or `URL` would. `Mem` and `Net` are abbreviated words, so leading
+capital only. `Net`'s `↓`/`↑` are data, not label.
+
+*Enforced by* `layout::the_strip_labels_are_title_case`, which runs the three
+consts through `assert_title_case_labels` and pins their drawn widths at 4/4/5
+cells, so a respelling that re-slices the trend lanes fails there rather than in
+the strip's goldens.
 
 The list's `Trigger` cell is likewise **not** data: it is a **described cadence**
 authored by afkd (`headless::trigger_label` — `Daily at 02:00`, `Every 10m`,

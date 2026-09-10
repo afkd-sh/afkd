@@ -133,9 +133,10 @@ pub(crate) fn assert_canonical_key_glyphs(footer: &[Hint]) {
 
 /// Test-only casing guard: assert no label in `labels` is all-lowercase — the Title-case
 /// contract (ADR-0032) that status *values* and column/field *labels* obey. The **one**
-/// source for the four Title-case label sets (`Badge::label`, `Column::label`,
-/// `QueueColumn::label`, the info-view field labels), so a new Title-case label set has an
-/// obvious guard to copy.
+/// source for the five Title-case label sets (`Badge::label`, `Column::label`,
+/// `QueueColumn::label`, the info-view field labels, and the host-load strip's
+/// `layout::LOAD_CPU_LABEL`/`LOAD_MEM_LABEL`/`LOAD_NET_LABEL`), so a new Title-case label set
+/// has an obvious guard to copy.
 /// Scoped to label sets that are Title-case *by contract* — never applied to the
 /// deliberately-lowercase key hints or the `orphan`/`stale` config-state tags (role, not
 /// word) — see `docs/tui-style.md`.

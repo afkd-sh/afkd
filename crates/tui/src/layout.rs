@@ -561,7 +561,7 @@ pub struct LoadSpan {
 }
 
 /// The resolved host-load strip the shell paints span-for-span (ADR-0080): the row directly
-/// under the title bar in the list view, `cpu ▃▃▃▄▃▃▃▃  38% · mem ▅▅▅▅▅▅▅▅ 9.7G/16G · net
+/// under the title bar in the list view, `CPU ▃▃▃▄▃▃▃▃  38% · Mem ▅▅▅▅▅▅▅▅ 9.7G/16G · Net
 /// ↓▇▅▃▂▂▂▂▂ 1.2M/s ↑▂▂▂▂▂▂▂▂  88k/s`, already sized and shed to fit the pane by
 /// [`plan_load_strip`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -575,6 +575,16 @@ pub struct LoadStrip {
 /// cadence), so two lost frames still render but a daemon that stopped sending does not
 /// leave a frozen number looking live.
 pub(crate) const STRIP_MAX_AGE: Duration = Duration::from_secs(3);
+
+/// The strip's three segment labels (ADR-0080). They are **field labels**, not unit words —
+/// each one precedes the reading it names — so they take Title Case like every other label on
+/// this surface (ADR-0032), and `CPU` keeps its capitals throughout because it is an
+/// initialism, not a word. Each const is the whole **drawn** run: the trailing space, and
+/// `Net`'s `↓` (which is data, not label), are part of what the width arithmetic measures, so
+/// [`trend_row`], [`shed_row`], the lane reader and the casing guard all agree on one string.
+pub(crate) const LOAD_CPU_LABEL: &str = "CPU ";
+pub(crate) const LOAD_MEM_LABEL: &str = "Mem ";
+pub(crate) const LOAD_NET_LABEL: &str = "Net ↓";
 
 /// Index `0` is the floor: a zero reading draws `▁`, never a blank, so a blank cell in a
 /// lane means one thing only — no history yet.
@@ -702,7 +712,7 @@ fn mem_pct(load: &HostLoad) -> u8 {
 /// so a wide terminal buys more history rather than a wider mark and the row ends on the pane
 /// edge. Below the width four lanes of [`TREND_MIN_CELLS`] need, the trends shed **as one
 /// group**; then whole segments go, in order **net → mem**, until the measured spans fit — or
-/// `None` when even the bare `cpu  38%` does not. Pure, and shaped like [`plan_header`]: each
+/// `None` when even the bare `CPU  38%` does not. Pure, and shaped like [`plan_header`]: each
 /// rung is chosen by measuring the very spans the shell draws, which is what makes "never
 /// wraps and never clips" a property rather than a hope.
 pub(crate) fn plan_load_strip(window: &[HostLoad], width: usize) -> Option<LoadStrip> {
@@ -800,15 +810,15 @@ fn trend_row(window: &[HostLoad], load: &HostLoad, width: usize) -> Option<Vec<L
     let rx_value = format!(" {:>4}/s", format_bytes(load.rx_bps));
     let tx_value = format!(" {:>4}/s", format_bytes(load.tx_bps));
     // The house ` · ` connector between segments (`docs/tui-style.md` §6), never a bare gap;
-    // the two net lanes are one segment under one `net ` label.
+    // the two net lanes are one segment under one [`LOAD_NET_LABEL`].
     let text: usize = [
-        "cpu ",
+        LOAD_CPU_LABEL,
         cpu_value.as_str(),
         " · ",
-        "mem ",
+        LOAD_MEM_LABEL,
         mem_value.as_str(),
         " · ",
-        "net ↓",
+        LOAD_NET_LABEL,
         rx_value.as_str(),
         " ↑",
         tx_value.as_str(),
@@ -843,21 +853,21 @@ fn trend_row(window: &[HostLoad], load: &HostLoad, width: usize) -> Option<Vec<L
     if pad > 0 {
         spans.push(dim_span(" ".repeat(pad)));
     }
-    spans.push(dim_span("cpu "));
+    spans.push(dim_span(LOAD_CPU_LABEL));
     spans.extend(trend_spans(
         &level(cpu, |load| pct_level(load.cpu_pct)),
         cpu,
     ));
     spans.push(lit_span(cpu_value));
     spans.push(dim_span(" · "));
-    spans.push(dim_span("mem "));
+    spans.push(dim_span(LOAD_MEM_LABEL));
     spans.extend(trend_spans(
         &level(mem, |load| pct_level(mem_pct(load))),
         mem,
     ));
     spans.push(lit_span(mem_value));
     spans.push(dim_span(" · "));
-    spans.push(dim_span("net ↓"));
+    spans.push(dim_span(LOAD_NET_LABEL));
     spans.extend(trend_spans(&rates(net, |load| load.rx_bps), net));
     spans.push(lit_span(rx_value));
     spans.push(dim_span(" ↑"));
@@ -874,12 +884,12 @@ fn shed_row(load: &HostLoad, rung: usize) -> Vec<LoadSpan> {
     // `cpu` is the last thing standing. Its value keeps the four-cell pad; what it loses with
     // the lanes is their leading space, so `mem 9.7G/16G` never reads with two.
     let mut segments: Vec<Vec<LoadSpan>> = vec![vec![
-        dim_span("cpu "),
+        dim_span(LOAD_CPU_LABEL),
         lit_span(format!("{:>3}%", load.cpu_pct)),
     ]];
     if rung < 3 {
         segments.push(vec![
-            dim_span("mem "),
+            dim_span(LOAD_MEM_LABEL),
             lit_span(format!(
                 "{}/{}",
                 format_bytes(load.mem_used),
@@ -889,7 +899,7 @@ fn shed_row(load: &HostLoad, rung: usize) -> Vec<LoadSpan> {
     }
     if rung < 2 {
         segments.push(vec![
-            dim_span("net ↓"),
+            dim_span(LOAD_NET_LABEL),
             lit_span(format!("{}/s", format_bytes(load.rx_bps))),
             dim_span(" ↑"),
             lit_span(format!("{}/s", format_bytes(load.tx_bps))),
@@ -917,7 +927,7 @@ pub struct ListView {
     /// The **daemon host's** load strip (ADR-0080), painted on row 1 of the list's title
     /// band, or `None` when there is nothing honest to draw — no sample yet, a reading older
     /// than [`STRIP_MAX_AGE`], a board frozen behind the disconnected overlay, or a pane too
-    /// narrow for even the bare `cpu  38%`. All four render the identical blank row: the band
+    /// narrow for even the bare `CPU  38%`. All four render the identical blank row: the band
     /// reserves it either way, so the board never jumps when the first sample lands.
     pub load: Option<LoadStrip>,
     /// One row per **visible** (filtered) service — plus the group headers they nest under —
@@ -6050,9 +6060,9 @@ mod tests {
     #[test]
     fn column_labels_are_title_case() {
         // Column headers are Title-case *labels* (ADR-0032), guarded by the one shared casing
-        // source `assert_title_case_labels` that also guards `Badge::label` and the info-view
-        // field labels — one source, four label sets now that the `Queues` section has its own
-        // column header row (see `docs/tui-style.md`).
+        // source `assert_title_case_labels` that also guards `Badge::label`, the info-view
+        // field labels and the host-load strip's segment labels — one source, five label sets
+        // (see `docs/tui-style.md`).
         let labels = COLUMN_ORDER.map(Column::label);
         crate::legend::assert_title_case_labels(&labels);
         let queue = QUEUE_COLUMN_ORDER.map(QueueColumn::label);
@@ -6063,6 +6073,30 @@ mod tests {
         assert!(
             std::panic::catch_unwind(|| crate::legend::assert_title_case_labels(&lowered)).is_err(),
             "an all-lowercase queue label passed the casing guard"
+        );
+    }
+
+    #[test]
+    fn the_strip_labels_are_title_case() {
+        use unicode_width::UnicodeWidthStr;
+
+        // The host-load strip's three segment labels are *labels*, not unit words riding a
+        // measurement (ADR-0032's 2026-09-10 amendment), so they answer to the same shared
+        // casing source as every column header. Trimmed to the word first: the consts carry the
+        // whole drawn run, and the guard's contract is "a label".
+        let runs = [LOAD_CPU_LABEL, LOAD_MEM_LABEL, LOAD_NET_LABEL];
+        let words: Vec<&str> = runs
+            .iter()
+            .map(|r| r.trim_end_matches(['↓', ' ']))
+            .collect();
+        crate::legend::assert_title_case_labels(&words);
+        // …and the drawn runs still measure what every rung's width arithmetic was built on, so
+        // a respelling that re-slices the four lanes fails here rather than in nine goldens.
+        let widths: Vec<usize> = runs.iter().map(|r| UnicodeWidthStr::width(*r)).collect();
+        assert_eq!(
+            widths,
+            vec![4, 4, 5],
+            "a strip label changed its drawn width"
         );
     }
 
@@ -10064,7 +10098,9 @@ mod tests {
         let mut lane = false;
         for span in &strip.spans {
             match span.text.as_str() {
-                "cpu " | "mem " | "net ↓" | " ↑" => (lane, cells) = (true, String::new()),
+                LOAD_CPU_LABEL | LOAD_MEM_LABEL | LOAD_NET_LABEL | " ↑" => {
+                    (lane, cells) = (true, String::new())
+                }
                 text if lane && is_lane(text) => cells.push_str(text),
                 // The value the label feeds closes its lane — and a shed rung, whose label is
                 // followed straight by its value, contributes none.
@@ -10120,7 +10156,7 @@ mod tests {
         let strip = plan_load_strip(&window(), 100).expect("a wide pane draws the full strip");
         assert_eq!(
             strip_text(&strip),
-            " cpu ▃▄▃▃▄▃▄▄▃▄▃▃▄  38% · mem ▅▅▅▅▅▅▅▅▅▅▅▅▅ 9.7G/16G · net ↓▆▆▆▆▅▅▅▅▅▅▅▅ 1.2M/s ↑▁▁▁▁▁▁▁▁▁▁▁▁  88k/s"
+            " CPU ▃▄▃▃▄▃▄▄▃▄▃▃▄  38% · Mem ▅▅▅▅▅▅▅▅▅▅▅▅▅ 9.7G/16G · Net ↓▆▆▆▆▅▅▅▅▅▅▅▅ 1.2M/s ↑▁▁▁▁▁▁▁▁▁▁▁▁  88k/s"
         );
         // The row ends on the pane edge instead of floating 57 cells short of it: the trends
         // took every cell the text left.
@@ -10179,7 +10215,7 @@ mod tests {
         let strip = plan_load_strip(&vec![idle; TREND_MAX_CELLS], 80).unwrap();
         assert_eq!(
             strip_text(&strip),
-            "cpu ▁▁▁▁▁▁▁▁▁   0% · mem ▁▁▁▁▁▁▁▁    0/0 · net ↓▁▁▁▁▁▁▁▁    0/s ↑▁▁▁▁▁▁▁▁    0/s"
+            "CPU ▁▁▁▁▁▁▁▁▁   0% · Mem ▁▁▁▁▁▁▁▁    0/0 · Net ↓▁▁▁▁▁▁▁▁    0/s ↑▁▁▁▁▁▁▁▁    0/s"
         );
         // 1% reads the floor too: the ladder's bottom rung is already a visible mark, which
         // retires the old bar's never-round-a-live-reading-down-to-empty rule.
@@ -10195,7 +10231,7 @@ mod tests {
         assert!(
             strip_text(&strip)
                 .trim_start()
-                .starts_with("cpu █████████████ 100% · mem █████████████  16G/16G"),
+                .starts_with("CPU █████████████ 100% · Mem █████████████  16G/16G"),
             "a pegged box tops both lanes: {:?}",
             strip_text(&strip)
         );
@@ -10210,7 +10246,7 @@ mod tests {
         assert!(
             strip_text(&strip)
                 .trim_start()
-                .starts_with("cpu ▃▃▃▃▃▃▃▃▃▃▃▃▃  28% · mem ▃▃▃▃▃▃▃▃▃▃▃▃▃ 4.0G/16G"),
+                .starts_with("CPU ▃▃▃▃▃▃▃▃▃▃▃▃▃  28% · Mem ▃▃▃▃▃▃▃▃▃▃▃▃▃ 4.0G/16G"),
             "an absolute scale draws a flat box flat and low: {:?}",
             strip_text(&strip)
         );
@@ -10244,8 +10280,8 @@ mod tests {
             let lanes = lane_widths(strip);
             let (trends, net, mem) = (
                 !lanes.is_empty(),
-                text.contains("net "),
-                text.contains("mem "),
+                text.contains(LOAD_NET_LABEL),
+                text.contains(LOAD_MEM_LABEL),
             );
             if w < 200 {
                 assert!(
@@ -10304,13 +10340,13 @@ mod tests {
         assert!(lane_widths(planned[72].as_ref().unwrap()).is_empty());
         assert_eq!(
             at(71).as_deref(),
-            Some("cpu  38% · mem 9.7G/16G · net ↓1.2M/s ↑88k/s")
+            Some("CPU  38% · Mem 9.7G/16G · Net ↓1.2M/s ↑88k/s")
         );
-        assert_eq!(at(44).as_deref().map(|t| t.contains("net ")), Some(true));
-        assert_eq!(at(43).as_deref().map(|t| t.contains("net ")), Some(false));
-        assert_eq!(at(43).as_deref().map(|t| t.contains("mem ")), Some(true));
-        assert_eq!(at(22).as_deref().map(|t| t.contains("mem ")), Some(false));
-        assert_eq!(at(8).as_deref(), Some("cpu  38%"));
+        assert_eq!(at(44).as_deref().map(|t| t.contains("Net ")), Some(true));
+        assert_eq!(at(43).as_deref().map(|t| t.contains("Net ")), Some(false));
+        assert_eq!(at(43).as_deref().map(|t| t.contains("Mem ")), Some(true));
+        assert_eq!(at(22).as_deref().map(|t| t.contains("Mem ")), Some(false));
+        assert_eq!(at(8).as_deref(), Some("CPU  38%"));
         assert_eq!(
             at(7),
             None,
@@ -10738,11 +10774,11 @@ mod tests {
         for (w, text, lit) in [
             (
                 71,
-                "cpu  38% · mem 9.7G/16G · net ↓1.2M/s ↑88k/s",
+                "CPU  38% · Mem 9.7G/16G · Net ↓1.2M/s ↑88k/s",
                 vec![" 38%", "9.7G/16G", "1.2M/s", "88k/s"],
             ),
-            (43, "cpu  38% · mem 9.7G/16G", vec![" 38%", "9.7G/16G"]),
-            (22, "cpu  38%", vec![" 38%"]),
+            (43, "CPU  38% · Mem 9.7G/16G", vec![" 38%", "9.7G/16G"]),
+            (22, "CPU  38%", vec![" 38%"]),
         ] {
             let strip = plan_load_strip(&window(), w).unwrap();
             assert_eq!(strip_text(&strip), text, "the shed rung at {w}");
@@ -10773,7 +10809,7 @@ mod tests {
             plan_load_strip(&vec![remote; TREND_MAX_CELLS], 100).expect("a wide pane draws it");
         assert_eq!(
             strip_text(&strip),
-            "cpu █████████████  97% · mem ▇▇▇▇▇▇▇▇▇▇▇▇▇ 6.9T/8.0T · net ↓▆▆▆▆▆▆▆▆▆▆▆▆ 3.0G/s ↑▁▁▁▁▁▁▁▁▁▁▁▁    0/s"
+            "CPU █████████████  97% · Mem ▇▇▇▇▇▇▇▇▇▇▇▇▇ 6.9T/8.0T · Net ↓▆▆▆▆▆▆▆▆▆▆▆▆ 3.0G/s ↑▁▁▁▁▁▁▁▁▁▁▁▁    0/s"
         );
     }
 
@@ -10855,7 +10891,7 @@ mod tests {
         let line = strip_text(&strip);
         assert_eq!(
             line,
-            " cpu ▂▂▂▂▃▃▃▄▃▃▃▄▃  34% · mem ▄▄▄▄▄▄▄▄▄▄▄▄▄ 5.9G/16G · net ↓▁▁▁▂▃▅▆▆▆▆▅▆ 1.4M/s ↑▁▁▁▁▂▃▃▃▃▃▃▃ 620k/s"
+            " CPU ▂▂▂▂▃▃▃▄▃▃▃▄▃  34% · Mem ▄▄▄▄▄▄▄▄▄▄▄▄▄ 5.9G/16G · Net ↓▁▁▁▂▃▅▆▆▆▆▅▆ 1.4M/s ↑▁▁▁▁▂▃▃▃▃▃▃▃ 620k/s"
         );
         // Exactly as wide as the frame it sits in, whose title row is a hundred cells.
         assert_eq!(strip_width(&strip), 100);
