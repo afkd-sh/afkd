@@ -534,9 +534,11 @@ fn collect_wiring_errors(config: &Config, path: &Path) -> (Vec<Finding>, Vec<Con
             Err(e) => errors.push(e),
         }
         // A lane of **one** serializes every fire on it, so the pool's copies can never
-        // fire concurrently — they claim units and then queue behind each other. A
-        // **paused** lane (`parallelism 0`) is the sharper version of the same wedge: no
-        // copy fires at all, so a pool bought there is pure waste. Raised outside the
+        // fire concurrently — and since the controller never mints against a copy parked at
+        // the lane's door, the pool stops there rather than walking to the ceiling: it grows
+        // at most the one spare that then waits with nothing to do. A **paused** lane
+        // (`parallelism 0`) is the sharper version of the same wedge: no copy fires at all,
+        // so a pool bought there is pure waste. Raised outside the
         // trigger match: it is a property of the service and its lane alone, so a service
         // whose trigger failed to build still earns it.
         //
@@ -4927,7 +4929,7 @@ service ingest {
 
     #[test]
     fn an_auto_pool_on_a_queue_warns_and_still_builds() {
-        // The lane serializes every fire on it, so extra copies claim work and then wait.
+        // The lane serializes every fire on it, so the pool buys no capacity.
         // Bad, but well-defined — a warning, and the config still loads, builds and runs.
         // The queue name crosses **resolved** (the namespace walk's canonical spelling),
         // which is what the operator sees in the info view's `Queue` row.

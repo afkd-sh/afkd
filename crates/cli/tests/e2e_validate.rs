@@ -468,8 +468,9 @@ fn instances_auto_without_claims_is_a_warning_and_stays_valid() {
 
 #[test]
 fn instances_auto_on_a_queue_is_a_warning_and_stays_valid() {
-    // The sibling nudge: the lane serializes the pool's fires, so the extra copies claim
-    // work and then wait their turn holding it. Bad, but it breaks nothing — a warning,
+    // The sibling nudge: the lane serializes the pool's fires, and the controller never
+    // mints against a copy parked at the lane's door, so the pool stops there rather than
+    // walking to the ceiling and buys no capacity. Bad, but it breaks nothing — a warning,
     // exit 0, still valid. The lane crosses **resolved** (the namespace walk's canonical
     // name), which is what the operator sees everywhere else.
     let dir = dir_with_config(
@@ -490,7 +491,7 @@ service ops::bosse { instances auto
     assert!(
         stderr.contains(
             "Service `ops::bosse` grows an `instances auto` pool on queue `ops::lane` — \
-             the lane serializes the copies, so they claim work and then wait  → Drop \
+             the lane serializes the copies, so the pool never grows past its base  → Drop \
              `queue ops::lane`, or drop `instances auto`"
         ),
         "{stderr}"

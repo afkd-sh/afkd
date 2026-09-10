@@ -726,8 +726,12 @@ fixed count, `hash % AFKD_INSTANCE_COUNT` sharding cannot be sound. A pool only 
 extra copy claims the next unit off the shared queue; on `interval`/`daily`/`hourly`/
 `monthly`/`fswatch`/`webhook`/`none` a copy runs its own schedule, so it adds firing
 rather than capacity — a non-fatal load warning, as is `instances auto` beside a
-`queue` of parallelism 1 or 0 (the lane serializes the copies, so they claim work and
-then wait — and at 0 they do not fire at all).
+`queue` of parallelism 1 or 0 (the lane serializes the copies, so the pool buys no
+capacity — and at 0 it does not fire at all). A copy waiting at a lane's door is never
+capacity and is never minted against, so the pool stops at the door instead of walking to
+the ceiling: on a lane of `N` it settles at N running copies plus one waiting, and a lane
+paused at `0` grows nothing at all. Narrowing a lane at run time therefore throttles the
+pools on it rather than growing them.
 
 A service with `N >= 2`, or with `auto`, reserves every `name+<digits>` name in its
 namespace: another definition with such a name is a hard config error.

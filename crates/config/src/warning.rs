@@ -173,10 +173,12 @@ pub enum ConfigWarning {
     },
     /// A service declares `instances auto` **and** names a `queue` **of parallelism 1 or
     /// 0** (ADR-0047's `auto` amendment). A lane of one serializes every fire on it, so
-    /// the pool's copies can never fire concurrently: an extra copy claims a unit and
-    /// then sits waiting its turn on the lane, holding work it cannot start. A **paused**
-    /// lane (`parallelism 0`) is the sharper version of the same wedge — no copy fires at
-    /// all — so it earns the nudge too.
+    /// the pool's copies can never fire concurrently — and since a copy parked at the
+    /// lane's door is not something the controller mints against, the pool stops there
+    /// rather than walking to the ceiling: it grows at most the one spare that then waits
+    /// with nothing to do, so the declaration buys no capacity. A **paused** lane
+    /// (`parallelism 0`) is the sharper version of the same wedge — no copy fires at all —
+    /// so it earns the nudge too.
     ///
     /// Raised only on a lane of one or a paused lane, deliberately: on a wider lane the
     /// concurrent copies are what the operator bought, and this would be a lie.
@@ -549,7 +551,7 @@ impl ConfigWarning {
             ),
             ConfigWarning::AutoInstancesOnQueue { service, queue, .. } => format!(
                 "Service `{service}` grows an `instances auto` pool on queue `{queue}` — \
-                 the lane serializes the copies, so they claim work and then wait"
+                 the lane serializes the copies, so the pool never grows past its base"
             ),
             ConfigWarning::WeakWebhookId {
                 service, id_len, ..
