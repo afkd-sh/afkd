@@ -171,6 +171,18 @@ take a darker step of the accent (`#298ab9`) and keep the DIM over it, so the
 tier stops resting on an attribute a terminal is free to ignore. Either way
 `Busy` stays the only thing that shouts — at 24-bit by hue *and* weight.
 
+The `Queues` section's `Slots` field **borrows** that vocabulary rather than
+owning a palette of its own: a lane's bar pictures its members, so a held `▮` is
+the accent a `▶ Busy` lane-mate wears, a waiting `▪` (its `+` overflow cap
+included) the pre-fire step a `▷ Queued` one wears, and a free `▯` is nothing, so
+it takes the muted recede. `shell::queue_lane_spans` **asks** `badge_style`/
+`recede_style` for all three, so re-hueing a badge moves the bar with it and no
+`Color` decision leaves `tui::palette`. A held cell is deliberately
+undifferentiated between `Busy` and `Checking` — the bar is a count, not a census
+(ADR-0025). Nothing else on the line moves, and `NO_COLOR` gains no new posture:
+the glyph shapes and the one-space gap between bar and pips still carry the
+distinction on their own, with `BOLD` on held and `DIM` on the pips beneath them.
+
 The footer's key cells carry a **third weight** below its two, on the
 grayscale/weight ladder and with no new hue: a key the selection cannot take
 right now paints `DarkGray` + `DIM` on its key cell **and** its label
@@ -208,13 +220,13 @@ and which is why it is opt-in.
 
 | Role | `ansi` | `truecolor` | Contrast | Where |
 |---|---|---|---|---|
-| accent | `Cyan` | `#2eb8f8` | 8.41 | `▶ Busy` |
-| accent-dim | `Cyan` | `#298ab9` | 4.89 | `▷ Queued`, `◎ Checking` |
+| accent | `Cyan` | `#2eb8f8` | 8.41 | `▶ Busy`, a held queue slot |
+| accent-dim | `Cyan` | `#298ab9` | 4.89 | `▷ Queued`, `◎ Checking`, a waiting pip |
 | caution | `Yellow` | `#d29922` | 7.50 | `◌ Starting`, `■ Stopping`, a recovered `↻` |
 | alarm | `Red` | `#f85149` | 5.65 | `✕ Crashed`, a failed/killed node |
 | ok | `Green` | `#3fb950` | 7.45 | the header's running dot, an `Ok` node |
 | idle | `Gray` | `#b1bac4` | 9.63 | `● Idle` |
-| muted | `DarkGray` | `#8b949e` | 6.15 | `□ Stopped`, a receded row/cell, an unavailable key hint, the quiet node statuses |
+| muted | `DarkGray` | `#8b949e` | 6.15 | `□ Stopped`, a receded row/cell, a free queue slot, an unavailable key hint, the quiet node statuses |
 | bright | `White` | `#f0f6fc` | 17.39 | a live key cell, the selected tree label |
 | selection | `Indexed(24)` | `#0d4a63` | 1.96 (as a bg) | the selected row's bar |
 | inherit | `Reset` | `Reset` | — | the tree connector |

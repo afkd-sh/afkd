@@ -44,8 +44,8 @@ use crate::infoview::{
 };
 use crate::keys::{self, act, Keys};
 use crate::layout::{
-    self, card_icon, list_view, plan_header, Align, Column, ListView, Row, RowKind, COLUMN_ORDER,
-    TREE_BODY_BAR, TREE_CONNECTOR_LAST, TREE_CONNECTOR_MID,
+    self, card_icon, list_view, plan_header, Align, Column, ListView, Row, RowKind, SlotRanges,
+    COLUMN_ORDER, TREE_BODY_BAR, TREE_CONNECTOR_LAST, TREE_CONNECTOR_MID,
 };
 use crate::legend::{self, Hint};
 use crate::logview::{log_view, LogView, Scrollbar};
@@ -1491,13 +1491,16 @@ fn render_peek_rails(
 /// emptied `Service` cell — the same escape the peek rail takes, one column further left. The
 /// section therefore borrows no geometry from the table above it, in either direction.
 ///
-/// A lane's line carries the name's `::` recede ([`dim_separator_spans`]) — the section's one
-/// style axis besides the selection bar — and the header's carries [`Modifier::BOLD`], the same
-/// weight [`render_list`] gives the list's own column-header row. The recede rides **here**
-/// rather than in a cell because the whole line escapes the grid: the spans are built from the
-/// composed string and only then clipped span-wise ([`elide_spans`]), never the other way
-/// around — eliding the string first would invalidate the byte offsets `name_range` addresses
-/// and silently flatten the line back to one raw span.
+/// A lane's line carries two style axes besides the selection bar, both built by
+/// [`queue_lane_spans`]: the name's `::` recede, and the `Slots` field's three runs hued from
+/// the badge roles the two rows above already state — held is `▶ Busy`'s accent, a waiting pip
+/// `▷ Queued`'s pre-fire step, a free cell the muted recede. The header's line carries
+/// [`Modifier::BOLD`] instead, the same weight [`render_list`] gives the list's own
+/// column-header row. Both ride **here** rather than in a cell because the whole line escapes
+/// the grid: the spans are built from the composed string and only then clipped span-wise
+/// ([`elide_spans`]), never the other way around — eliding the string first would invalidate
+/// the byte offsets `name_range` and [`SlotRanges`] address and silently flatten the line back
+/// to one raw span.
 ///
 /// Each row keeps `row_style(selected, palette)`, the neutral selection style its row takes
 /// ([`render_row`]), so a selected lane wears the selection bar across the **whole** table
@@ -1511,13 +1514,14 @@ fn render_queue_rows(
     palette: Palette,
 ) {
     for (d, row) in view.rows.iter().enumerate() {
-        // The section's two kinds, and which of them is the header (its weight, and the one
-        // that spells no name to recede).
-        let header = match row.kind {
-            RowKind::QueuesHeader => true,
-            RowKind::Queue { .. } => false,
+        // The section's two kinds, and which of them is the header: the one that spells no
+        // name to recede and no slots to hue, and carries its own weight instead.
+        let slots = match &row.kind {
+            RowKind::QueuesHeader => None,
+            RowKind::Queue { slots, .. } => Some(slots),
             _ => continue,
         };
+        let header = slots.is_none();
         // Only rows in the visible window (below the scroll offset, above the body floor). The
         // header eats the first body row, so a row's screen offset is `1 + (d - offset)`.
         if d < offset {
@@ -1533,15 +1537,15 @@ fn render_queue_rows(
             ..table
         };
         let selected = Some(d) == view.selected;
-        let spans = if header {
-            vec![Span::raw(row.service.clone())]
-        } else {
-            dim_separator_spans(
+        let spans = match slots {
+            None => vec![Span::raw(row.service.clone())],
+            Some(slots) => queue_lane_spans(
                 row.service.as_str(),
                 row.name_range.clone(),
+                slots,
                 selected,
                 palette,
-            )
+            ),
         };
         let mut style = row_style(selected, palette);
         if header {
@@ -2713,35 +2717,116 @@ fn dim_separator_spans(
     selected: bool,
     palette: Palette,
 ) -> Vec<Span<'static>> {
-    let flat = || vec![Span::raw(cell.to_string())];
-    // `get` rather than indexing: a stale range degrades to today's flat cell, never a panic.
-    let Some(displayed) = cell.get(name.clone()) else {
-        return flat();
-    };
-    if !displayed.contains(SEP) {
-        return flat();
-    }
     let sep_style = recede_style(true, selected, palette);
-    // Everything outside the name (connector, chevron, icon, marker) stays raw: only the name's
-    // own separators are structure this knows about.
-    let mut spans = Vec::new();
-    let raw = |s: &str| Span::raw(s.to_string());
-    if name.start > 0 {
-        spans.push(raw(&cell[..name.start]));
-    }
-    for (i, segment) in displayed.split(SEP).enumerate() {
-        if i > 0 {
-            spans.push(Span::styled(SEP, sep_style));
+    let runs: Vec<(Range<usize>, Style)> = separator_ranges(cell, name)
+        .into_iter()
+        .map(|r| (r, sep_style))
+        .collect();
+    styled_partition(cell, &runs)
+}
+
+/// Where the `::` **separators** inside `cell`'s displayed `name` sit, as `cell`-relative byte
+/// ranges in ascending order. The one rule for "which bytes of this cell are name structure",
+/// shared by [`dim_separator_spans`] and [`queue_lane_spans`] so a service row and a lane row
+/// cannot drift into two answers.
+///
+/// Empty when the range fails to address the cell (a stale range degrades to a flat cell rather
+/// than a panic — `get`, never indexing) or when the name spells no separator at all, which is
+/// every `NameStyle::Leaf` row. The scan is non-overlapping, so a name spelling `a:::b` yields
+/// the one separator its `split(SEP)` always yielded. **Pure**.
+fn separator_ranges(cell: &str, name: Range<usize>) -> Vec<Range<usize>> {
+    let Some(displayed) = cell.get(name.clone()) else {
+        return Vec::new();
+    };
+    displayed
+        .match_indices(SEP)
+        .map(|(at, sep)| name.start + at..name.start + at + sep.len())
+        .collect()
+}
+
+/// Emit `cell` as a byte **partition** of spans: each of `runs` in its own style, everything
+/// between them raw. The shape both composed-line surfaces paint through, so the invariant they
+/// share — the spans concatenate back to `cell` exactly, hence `sum(span widths) ==
+/// cell.width()` and no measured column moves — is stated once here.
+///
+/// `runs` must be **ascending and disjoint**, which every caller has by construction (the name
+/// precedes the `Slots` field, and a lane's held/free/waiting runs are laid left to right). An
+/// **empty** run is skipped, so an absent one — a saturated lane's free cells, a bar-less lane's
+/// whole field — simply contributes no span. A run that is out of order, out of bounds, or off a
+/// char boundary degrades to the single flat `Span::raw(cell)` this surface paints today rather
+/// than panicking, with a `debug_assert` so a caller bug is loud in the tests. **Pure**.
+fn styled_partition(cell: &str, runs: &[(Range<usize>, Style)]) -> Vec<Span<'static>> {
+    let flat = || vec![Span::raw(cell.to_string())];
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    let mut at = 0usize;
+    for (range, style) in runs {
+        if range.is_empty() {
+            continue;
         }
-        // A leading/trailing/doubled separator yields an empty segment — nothing to paint.
-        if !segment.is_empty() {
-            spans.push(raw(segment));
+        debug_assert!(
+            range.start >= at,
+            "the runs of a partition are ascending and disjoint: {range:?} after {at}"
+        );
+        let (Some(gap), Some(run)) = (cell.get(at..range.start), cell.get(range.clone())) else {
+            return flat();
+        };
+        if !gap.is_empty() {
+            spans.push(Span::raw(gap.to_string()));
         }
+        spans.push(Span::styled(run.to_string(), *style));
+        at = range.end;
     }
-    if name.end < cell.len() {
-        spans.push(raw(&cell[name.end..]));
+    // Nothing to style at all — the cell is the one raw span it is today, byte-identical.
+    if at == 0 {
+        return flat();
+    }
+    if at < cell.len() {
+        spans.push(Span::raw(cell[at..].to_string()));
     }
     spans
+}
+
+/// Split a **lane** row's composed line ([`layout::queue_lane_line`]) into its styled runs: the
+/// `::` inside its name recede exactly as a service row's do ([`dim_separator_spans`]), and the
+/// three runs of its `Slots` field take the roles they already mean two rows above — a held `▮`
+/// is a lane-mate badged `▶ Busy`, a waiting `▪` one badged `▷ Queued`, and a free `▯` is
+/// nothing, so it recedes.
+///
+/// The styles are **asked for**, never re-spelled: [`badge_style`] and [`recede_style`] are the
+/// single source, the way [`header_accent_style`] asks [`badge_style`] for the header's quit
+/// dot — so re-hueing a badge moves the bar with it and no `Color` decision leaves
+/// [`crate::palette`]. A held cell is deliberately **undifferentiated**: `held` counts the
+/// lane's `Busy` *and* `Checking` members and the bar is a count, not a census, so there is no
+/// cell *i* to match against member *i* (ADR-0025).
+///
+/// The [`SlotRanges`] come down from the layout that composed them — the shell never scans the
+/// rendered line for `▮`/`▯`/`▪`, because a lane name is user-supplied and could spell one. A
+/// name with **no** `::` still hues its bar: the separators simply contribute no run, where a
+/// flat-span fallback would drop the whole line's styling. **Pure**.
+fn queue_lane_spans(
+    cell: &str,
+    name: Range<usize>,
+    slots: &SlotRanges,
+    selected: bool,
+    palette: Palette,
+) -> Vec<Span<'static>> {
+    let recede = recede_style(true, selected, palette);
+    let mut runs: Vec<(Range<usize>, Style)> = separator_ranges(cell, name)
+        .into_iter()
+        .map(|r| (r, recede))
+        .collect();
+    runs.extend([
+        (
+            slots.held.clone(),
+            badge_style(Badge::Busy, selected, palette),
+        ),
+        (slots.free.clone(), recede),
+        (
+            slots.waiting.clone(),
+            badge_style(Badge::Queued, selected, palette),
+        ),
+    ]);
+    styled_partition(cell, &runs)
 }
 
 /// Split a service row's composed string so its **leading tree connector** (`├─ `/`└─ `,
@@ -12521,6 +12606,9 @@ mod tests {
                 ("list+footer", plain),
                 ("help overlay", help),
                 ("confirm modal", confirm),
+                // The `Queues` section, which `depth_fixture` sets no lane on at all: its
+                // slot bar's three hues are coloured cells the other three cases never paint.
+                ("queues section", stamped_queue_board(w)),
             ]
         };
         for (what, m) in &list_cases {
@@ -17521,6 +17609,304 @@ mod tests {
         m
     }
 
+    /// The queue fixture whose `ops::gpu` lane — the one lane that draws all three runs — is
+    /// renamed to a **separator-less** name, the way `long_lane_board` renames `ops::io`. The
+    /// leg a flat-span fallback silently drops: a name spelling no `::` contributes no
+    /// separator run, and the bar has to be hued anyway.
+    fn sepless_lane_board(w: u16) -> crate::model::DashboardModel {
+        let mut m = stamped_queue_board(w);
+        for card in m.cards.iter_mut().filter(|c| c.queue == "ops::gpu") {
+            card.queue = "bulk".to_string();
+        }
+        m
+    }
+
+    /// The queue fixture whose `ops::io` lane is **paused** — `parallelism 0` (65c087f6), a
+    /// width the lane really holds, so the number reads `0` and only the bar goes. No fixture
+    /// on the board carries one otherwise, and it is the second of the two bar-less shapes.
+    fn paused_lane_board(w: u16) -> crate::model::DashboardModel {
+        let mut m = stamped_queue_board(w);
+        for card in m.cards.iter_mut().filter(|c| c.queue == "ops::io") {
+            card.queue_parallelism = Some(0);
+        }
+        m
+    }
+
+    /// The row index and row of `lane`'s **lane** row in `view` — matched by identity **and**
+    /// kind, never `row_index_of`, whose `service.contains` would land on the `ops::gpu-render`
+    /// *service* row first.
+    fn lane_row<'v>(view: &'v ListView, lane: &str) -> (usize, &'v Row) {
+        view.rows
+            .iter()
+            .enumerate()
+            .find(|(_, r)| r.name == lane && matches!(r.kind, RowKind::Queue { .. }))
+            .unwrap_or_else(|| panic!("the `{lane}` lane row"))
+    }
+
+    /// The [`SlotRanges`] a lane row carries, for a test that has already matched its kind.
+    fn lane_slots(row: &Row) -> &SlotRanges {
+        match &row.kind {
+            RowKind::Queue { slots, .. } => slots,
+            other => panic!("not a lane row: {other:?}"),
+        }
+    }
+
+    /// Assert every cell of the `Slots` run at `range` paints what the composed `line` put
+    /// there, in exactly the style `want` asks for over a row painted `row` — and hand back the
+    /// `(fg, modifier)` pair observed, for the caller's pairwise-distinctness fold.
+    ///
+    /// The run's screen columns are folded from the **composed line's** own display width at
+    /// the range's byte start, so a range that missed its glyphs fails here rather than passing
+    /// on a neighbour's cells: this checks the layout's arithmetic as much as the paint. An
+    /// empty run panics rather than passing vacuously.
+    fn assert_slot_run(
+        buf: &ratatui::buffer::Buffer,
+        y: u16,
+        line: &str,
+        range: &Range<usize>,
+        want: Style,
+        row: Style,
+        at: &str,
+    ) -> (Color, Modifier) {
+        // The style a cell really lands on: the row's own, patched by the span's — which is how
+        // ratatui composes them, and what makes `recede_style`'s BOLD *removal* observable.
+        let merged = row.patch(want);
+        let (fg, modifier) = (merged.fg.unwrap_or(Color::Reset), merged.add_modifier);
+        let mut x = line[..range.start].width() as u16;
+        let mut painted = 0usize;
+        for ch in line[range.clone()].chars() {
+            let cell = buf.cell((x, y)).expect("a painted slot cell");
+            assert_eq!(
+                (cell.symbol().chars().next(), cell.fg, cell.modifier),
+                (Some(ch), fg, modifier),
+                "{at}: the cell at column {x} is not {ch:?} in the style asked for"
+            );
+            x += unicode_width::UnicodeWidthChar::width(ch).unwrap_or(1) as u16;
+            painted += 1;
+        }
+        assert!(
+            painted > 0,
+            "{at}: the run is empty — the assertion is vacuous"
+        );
+        (fg, modifier)
+    }
+
+    /// The three runs of a lane row's `Slots` field, each with the helper production asks for
+    /// its style. One list, so a render assertion and a selected-row assertion cannot drift
+    /// into two vocabularies — and so a re-hued badge moves both.
+    fn slot_roles(selected: bool, palette: Palette) -> [(&'static str, Style); 3] {
+        [
+            ("held", badge_style(Badge::Busy, selected, palette)),
+            ("free", recede_style(true, selected, palette)),
+            ("waiting", badge_style(Badge::Queued, selected, palette)),
+        ]
+    }
+
+    #[test]
+    fn a_painted_lane_row_hues_its_held_free_and_waiting_runs() {
+        // The three runs inside a lane's `Slots` field
+        // take the roles the badges two rows above already state — a held `▮` is a lane-mate
+        // badged `▶ Busy`, a waiting `▪` one badged `▷ Queued`, and a free `▯` is nothing, so
+        // it recedes. Every expectation is **asked** from the helper production asks, never
+        // re-typed as a colour, and the three are asserted pairwise-distinct in the same row so
+        // a whole-line tint cannot pass. Driven over a `::`-qualified lane **and** a
+        // separator-less one, because the second is the leg a flat-span fallback would drop.
+        let (w, h) = (110u16, 21u16);
+        let run = |glyph: char, n: usize| -> String { std::iter::repeat_n(glyph, n).collect() };
+        for (m, lane) in [
+            (stamped_queue_board(w), "ops::gpu"),
+            (sepless_lane_board(w), "bulk"),
+        ] {
+            let view = list_view(&m, m.started, stock());
+            let (d, row) = lane_row(&view, lane);
+            let slots = lane_slots(row);
+            // The ranges slice the glyph runs they claim — built from the constants, not typed
+            // — so the render half below cannot be reading the wrong cells, and the counts are
+            // the fixture's own (`▮▮▯ ▪`: two of three slots held, one fire waiting).
+            assert_eq!(
+                (
+                    &row.service[slots.held.clone()],
+                    &row.service[slots.free.clone()],
+                    &row.service[slots.waiting.clone()]
+                ),
+                (
+                    run(crate::layout::QUEUE_SLOT_HELD, 2).as_str(),
+                    run(crate::layout::QUEUE_SLOT_FREE, 1).as_str(),
+                    run(crate::layout::QUEUE_SLOT_WAITING, 1).as_str()
+                ),
+                "{lane}: the ranges do not address the fixture's own bar: {:?}",
+                row.service
+            );
+            for palette in [Palette::Ansi, Palette::Rgb, Palette::Plain] {
+                let terminal = render_list_buf(&m, w, h, palette);
+                let buf = terminal.backend().buffer();
+                let y = LIST_TITLE_ROWS + 1 + d as u16;
+                let ranges = [&slots.held, &slots.free, &slots.waiting];
+                let seen: Vec<(Color, Modifier)> = slot_roles(false, palette)
+                    .into_iter()
+                    .zip(ranges)
+                    .map(|((what, want), range)| {
+                        assert_slot_run(
+                            buf,
+                            y,
+                            &row.service,
+                            range,
+                            want,
+                            row_style(false, palette),
+                            &format!("{lane} ({palette:?}) {what}"),
+                        )
+                    })
+                    .collect();
+                // The whole point: three runs, three *different* looks, in one row. Under
+                // `Plain` two of them share a fg (neither has one of its own) and are told
+                // apart by weight alone, which is why the pair is the unit of comparison.
+                for (i, a) in seen.iter().enumerate() {
+                    for b in &seen[i + 1..] {
+                        assert_ne!(
+                            a, b,
+                            "{lane} ({palette:?}): two runs paint alike, so a whole-line tint would pass: {seen:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_selected_lane_row_keeps_its_slot_hues_and_quiets_its_free_cell() {
+        // On the selection bar each helper's own on-bar leg applies — held and the pips
+        // keep their hues exactly as a `▶ Busy`/`▷ Queued` badge does, while the free cell
+        // drops its fg and cancels the row's BOLD. Both legs are **asked** from the helpers
+        // with `selected = true`, so neither is re-spelled and a change to `recede_style` moves
+        // the test with production. The lane is picked by index rather than `SelectLast`,
+        // because the last lane is `wide` and draws no bar at all.
+        let (w, h) = (110u16, 21u16);
+        let mut m = stamped_queue_board(w);
+        let d = lane_row(&list_view(&m, m.started, stock()), "ops::gpu").0;
+        m.select_index(d);
+        let view = list_view(&m, m.started, stock());
+        assert_eq!(view.selected, Some(d), "the cursor sits on the lane row");
+        let row = &view.rows[d];
+        let slots = lane_slots(row).clone();
+        for palette in [Palette::Ansi, Palette::Rgb, Palette::Plain] {
+            let terminal = render_list_buf(&m, w, h, palette);
+            let buf = terminal.backend().buffer();
+            let y = LIST_TITLE_ROWS + 1 + d as u16;
+            let ranges = [&slots.held, &slots.free, &slots.waiting];
+            let seen: Vec<(Color, Modifier)> = slot_roles(true, palette)
+                .into_iter()
+                .zip(ranges)
+                .map(|((what, want), range)| {
+                    assert_slot_run(
+                        buf,
+                        y,
+                        &row.service,
+                        range,
+                        want,
+                        row_style(true, palette),
+                        &format!("selected ({palette:?}) {what}"),
+                    )
+                })
+                .collect();
+            let [held, free, waiting] = seen[..] else {
+                unreachable!("three runs")
+            };
+            assert!(
+                held.1.contains(Modifier::BOLD),
+                "{palette:?}: a held cell lost its weight on the bar"
+            );
+            assert!(
+                waiting.1.contains(Modifier::DIM),
+                "{palette:?}: a pip lost its step on the bar"
+            );
+            assert!(
+                free.1.contains(Modifier::DIM),
+                "{palette:?}: the free cell stopped receding"
+            );
+            if palette.on() {
+                // The coloured bar: the free cell inherits the row's fg (which reads on the
+                // blue) instead of sinking a `DarkGray` into it, and the row's BOLD is gone.
+                assert_eq!(
+                    free.0,
+                    row_style(true, palette).fg.unwrap_or(Color::Reset),
+                    "{palette:?}: the free cell kept an fg of its own on the bar"
+                );
+                assert!(
+                    !free.1.contains(Modifier::BOLD),
+                    "{palette:?}: the free cell kept the row's BOLD"
+                );
+            } else {
+                // `Plain` has no colour bar to drop an fg onto, so `recede_style` takes its
+                // ungated muted leg — the same fg the `::` on this very line keeps.
+                assert_eq!(
+                    free.0,
+                    palette.always_hue(Hue::Muted),
+                    "under Plain the free cell dropped the muted leg the `::` beside it keeps"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_barless_or_paused_lane_paints_no_hued_cell() {
+        // A lane above the eight-cell cap (`wide`, parallelism 12) and a **paused** one
+        // (`parallelism 0`) draw no bar — and no pip either, however many stand behind them —
+        // so all three runs are empty at the field's own offset and there is nothing to hue.
+        // The line paints byte-identically to the one the layout composed, and no cell on it
+        // wears a badge's weight. `wide` spells no `::` either, so its whole line has to come
+        // back modifier-free: a leaked hue cannot hide behind the name's recede.
+        let (w, h) = (110u16, 21u16);
+        for (m, lane) in [
+            (stamped_queue_board(w), "wide"),
+            (paused_lane_board(w), "ops::io"),
+        ] {
+            let view = list_view(&m, m.started, stock());
+            let (d, row) = lane_row(&view, lane);
+            let slots = lane_slots(row);
+            let empty = slots.held.start..slots.held.start;
+            assert_eq!(
+                (
+                    slots.held.clone(),
+                    slots.free.clone(),
+                    slots.waiting.clone()
+                ),
+                (empty.clone(), empty.clone(), empty),
+                "{lane}: a bar-less lane's runs are not all empty at the field's offset"
+            );
+            assert!(
+                row.service.get(slots.waiting.clone()).is_some(),
+                "{lane}: an absent run must still be `get`-able: {:?}",
+                row.service
+            );
+            // The displayed name's own span, in screen columns — the one place a `DIM` on this
+            // line is legitimate.
+            let name = row.service[..row.name_range.start].width()
+                ..row.service[..row.name_range.end].width();
+            for palette in [Palette::Ansi, Palette::Rgb, Palette::Plain] {
+                let terminal = render_list_buf(&m, w, h, palette);
+                let buf = terminal.backend().buffer();
+                let y = LIST_TITLE_ROWS + 1 + d as u16;
+                let line = row_text(buf, y, w);
+                assert_eq!(
+                    line.trim_end(),
+                    row.service,
+                    "{lane} ({palette:?}): the line moved"
+                );
+                for x in 0..row.service.width() {
+                    let cell = buf.cell((x as u16, y)).expect("a painted cell");
+                    assert!(
+                        !cell.modifier.contains(Modifier::BOLD),
+                        "{lane} ({palette:?}): column {x} wears a held cell's weight: {line:?}"
+                    );
+                    assert!(
+                        !cell.modifier.contains(Modifier::DIM) || name.contains(&x),
+                        "{lane} ({palette:?}): column {x} wears a pip's step: {line:?}"
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn a_selected_lane_row_wears_a_service_rows_selection_bar_band_and_all() {
         // A lane row carries no badge, so its whole line takes the neutral
@@ -17997,10 +18383,11 @@ mod tests {
     #[test]
     fn the_painted_lane_spans_partition_the_composed_line() {
         // The spans
-        // `render_queue_rows` builds — the recede split, then the width clip — concatenate back
-        // to `Row::service` byte for byte whenever the rect holds the whole line. That is what
-        // makes `row.service[row.name_range]` still exactly the lane name on screen, and what a
-        // string-first elision would silently break.
+        // `render_queue_rows` builds — the name's recede, the three slot runs, then the width
+        // clip — concatenate back to `Row::service` byte for byte whenever the rect holds the
+        // whole line. That is what makes `row.service[row.name_range]` still exactly the lane
+        // name on screen, and what a string-first elision would silently break. It holds over
+        // the whole section, so the bar-less `wide` lane (three empty runs) rides it too.
         let m = stamped_queue_board(110);
         let view = list_view(&m, m.started, stock());
         for row in view
@@ -18008,16 +18395,19 @@ mod tests {
             .iter()
             .filter(|r| matches!(r.kind, RowKind::Queue { .. }))
         {
-            for palette in [Palette::Ansi, Palette::Plain] {
-                let spans = dim_separator_spans(
-                    row.service.as_str(),
-                    row.name_range.clone(),
-                    false,
-                    palette,
-                );
-                let clipped = elide_spans(spans, 110);
-                let text: String = clipped.iter().map(|s| s.content.to_string()).collect();
-                assert_eq!(text, row.service, "{palette:?}: the spans lost a byte");
+            for palette in [Palette::Ansi, Palette::Rgb, Palette::Plain] {
+                for selected in [false, true] {
+                    let spans = queue_lane_spans(
+                        row.service.as_str(),
+                        row.name_range.clone(),
+                        lane_slots(row),
+                        selected,
+                        palette,
+                    );
+                    let clipped = elide_spans(spans, 110);
+                    let text: String = clipped.iter().map(|s| s.content.to_string()).collect();
+                    assert_eq!(text, row.service, "{palette:?}: the spans lost a byte");
+                }
             }
         }
     }

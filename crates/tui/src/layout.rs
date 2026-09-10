@@ -345,7 +345,33 @@ pub enum RowKind {
         /// from, carried so a render surface can read it without re-parsing the line.
         /// `None` ⇒ no member of the lane reported one.
         parallelism: Option<u32>,
+        /// Where the `Slots` field's three runs sit inside [`service`](Row::service), so the
+        /// shell can hue the held cells, the free cells and the waiting pips without scanning
+        /// the rendered line for `▮`/`▯`/`▪` — the same objection
+        /// [`name_range`](Row::name_range) records. Composed by [`queue_lane_line`].
+        slots: SlotRanges,
     },
+}
+
+/// The byte ranges, inside a lane row's composed line, of the three runs its `Slots` field
+/// paints: the held cells, the free cells, and the waiting pips (including the
+/// [`QUEUE_WAIT_OVERFLOW`] cap). Composed by construction ([`queue_lane_line`]), never searched
+/// for — a lane name is user-supplied and could spell `▮` itself, the objection
+/// [`Row::name_range`] already records against re-deriving structure from rendered text.
+///
+/// The three runs are contiguous but for the one space that separates the bar from the pips
+/// (the gap that says a waiter is not a slot, ADR-0025), and are always in ascending order. An
+/// **absent** run — the free cells of a saturated lane, the pips of a lane nobody waits on, all
+/// three of a lane that draws no bar at all ([`queue_bar_cells`]) — is an **empty** range at the
+/// field's own offset, so a `get` on it always lands and never panics.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlotRanges {
+    /// The `▮` run: the lane's held slots.
+    pub held: Range<usize>,
+    /// The `▯` run: the lane's free slots.
+    pub free: Range<usize>,
+    /// The `▪` run, `+` cap included: the fires standing outside the lane's door.
+    pub waiting: Range<usize>,
 }
 
 /// The typed data behind the `afkd top` title bar (ADR-0025 header), split into two
@@ -1215,7 +1241,7 @@ pub fn list_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> ListVi
                 // flat and the grouped view. Both this line and the header above it start at
                 // column 0 in either view, which is what makes the section byte-identical
                 // across `v`.
-                let (service, name_range) =
+                let (service, name_range, slots) =
                     queue_lane_line(queue_name_col, lane, parallelism, held, waiting);
                 Row {
                     // The lane's `::` recedes exactly as a service's and a group's does, so
@@ -1233,7 +1259,7 @@ pub fn list_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> ListVi
                     liveness_stale: false,
                     next: String::new(),
                     next_far: false,
-                    kind: RowKind::Queue { parallelism },
+                    kind: RowKind::Queue { parallelism, slots },
                 }
             }
         }
@@ -1920,6 +1946,22 @@ pub(crate) const QUEUE_COLUMN_ORDER: [QueueColumn; 5] = [
     QueueColumn::Waiting,
 ];
 
+/// Where the `Slots` field sits in [`QUEUE_COLUMN_ORDER`] — folded **out of the order** at
+/// compile time rather than typed, so inserting a sixth column moves the offset
+/// [`queue_lane_line`] builds its [`SlotRanges`] off with the table, and dropping the column
+/// stops the build rather than shifting a hue onto a number.
+const QUEUE_SLOTS_COL: usize = {
+    let mut i = 0;
+    while i < QUEUE_COLUMN_ORDER.len() && !matches!(QUEUE_COLUMN_ORDER[i], QueueColumn::Slots) {
+        i += 1;
+    }
+    assert!(
+        i < QUEUE_COLUMN_ORDER.len(),
+        "the section's order holds its `Slots` column"
+    );
+    i
+};
+
 impl QueueColumn {
     /// The column's header label — Title-case (ADR-0032), guarded alongside every other label
     /// set by the one shared casing source
@@ -2015,40 +2057,52 @@ pub(crate) fn queue_name_col(content_w: usize) -> usize {
 
 /// Lay `cells` over [`QUEUE_COLUMN_ORDER`] at name-column width `name_col`: each cell padded
 /// to its column's width and joined with [`COLUMN_SPACING`](crate::shell::COLUMN_SPACING)
-/// spaces, then right-trimmed.
+/// spaces, then right-trimmed. Returns the composed line and each column's **byte start**
+/// inside it, index-aligned with [`QUEUE_COLUMN_ORDER`].
 ///
 /// The pad is by **display width**, not `{:w$}`'s char count, so a CJK lane name does not
 /// smear every column after it. The trim is lossless — nothing sits right of the last column,
 /// and a trailing run of spaces would otherwise leak into the DTO, the page's `pre` cell and
 /// every string assertion. Both the header line and every lane line go through here, so a
-/// column origin the header paints is by construction the one the lanes paint. **Pure**.
-fn queue_compose(name_col: usize, cells: [String; QUEUE_COLUMN_ORDER.len()]) -> String {
+/// column origin the header paints is by construction the one the lanes paint.
+///
+/// The starts are recorded on the **untrimmed** line, which is sound because the trim can only
+/// ever reach past the last column: `Waiting` always paints its right-aligned count, so no
+/// start — and so no [`SlotRanges`] built off one — can be moved by it. An editor who lets the
+/// last column go blank has to revisit that. **Pure**.
+fn queue_compose(
+    name_col: usize,
+    cells: [String; QUEUE_COLUMN_ORDER.len()],
+) -> (String, [usize; QUEUE_COLUMN_ORDER.len()]) {
     use unicode_width::UnicodeWidthStr;
     let mut line = String::new();
+    let mut starts = [0usize; QUEUE_COLUMN_ORDER.len()];
     for (i, (col, cell)) in QUEUE_COLUMN_ORDER.iter().zip(&cells).enumerate() {
         if i > 0 {
             line.push_str(&" ".repeat(crate::shell::COLUMN_SPACING as usize));
         }
+        starts[i] = line.len();
         line.push_str(cell);
         let pad = col
             .width(name_col)
             .saturating_sub(UnicodeWidthStr::width(cell.as_str()));
         line.push_str(&" ".repeat(pad));
     }
-    line.trim_end().to_string()
+    (line.trim_end().to_string(), starts)
 }
 
 /// The section's **header** line at name-column width `name_col`: the five
 /// [`QueueColumn::label`]s in their own columns. The shell paints it bold — the same weight
 /// `render_list` gives the list's own column-header row. **Pure**.
 pub(crate) fn queue_header_line(name_col: usize) -> String {
-    queue_compose(name_col, QUEUE_COLUMN_ORDER.map(|c| c.label().to_string()))
+    queue_compose(name_col, QUEUE_COLUMN_ORDER.map(|c| c.label().to_string())).0
 }
 
-/// One **lane** line at name-column width `name_col`, and the byte range the displayed lane
-/// name occupies inside it (composed from the prefix's byte length, never searched — the shape
+/// One **lane** line at name-column width `name_col`, the byte range the displayed lane name
+/// occupies inside it, and the [`SlotRanges`] of its `Slots` field's three runs — all three
+/// composed from the byte lengths this builds, never searched for (the shape
 /// [`group_row_label`] and the service arm both use), so the shell can recede the name's `::`
-/// without re-deriving structure from rendered text.
+/// and hue the bar's cells without re-deriving structure from rendered text.
 ///
 /// ```text
 /// Queue         Slots            Parallelism   Held   Waiting
@@ -2096,7 +2150,7 @@ pub(crate) fn queue_lane_line(
     parallelism: Option<u32>,
     held: usize,
     waiting: usize,
-) -> (String, Range<usize>) {
+) -> (String, Range<usize>, SlotRanges) {
     let prefix = format!("{QUEUE_LANE_GLYPH}  ");
     let name = crate::treeview::truncate_width(lane, name_col.saturating_sub(QUEUE_LANE_PREFIX_W));
     let name_range = prefix.len()..prefix.len() + name.len();
@@ -2118,6 +2172,9 @@ pub(crate) fn queue_lane_line(
         Some(n) => format!("{n:>QUEUE_NUM_W$}"),
         None => format!("{:>QUEUE_NUM_W$}", "?"),
     };
+    // Kept before the field swallows them: the three ranges below are pure arithmetic on the
+    // byte lengths composed here, never a search through the line for a glyph.
+    let (bar_len, pips_len) = (bar.len(), pips.len());
     // No pips, no separator: a bar-less lane's field must be exactly blank, and a waiter-less
     // one must not carry a trailing space into `queue_compose`'s right-trim.
     let slots = if pips.is_empty() {
@@ -2125,7 +2182,8 @@ pub(crate) fn queue_lane_line(
     } else {
         format!("{bar} {pips}")
     };
-    let line = queue_compose(
+    let slots_len = slots.len();
+    let (line, starts) = queue_compose(
         name_col,
         [
             format!("{prefix}{name}"),
@@ -2135,7 +2193,17 @@ pub(crate) fn queue_lane_line(
             format!("{waiting:>QUEUE_NUM_W$}"),
         ],
     );
-    (line, name_range)
+    // `waiting` is written from the field's **end**, so it skips the one-space separator when
+    // there are pips and collapses onto `free.end` when there are none; a bar-less lane
+    // composes an empty field, so all three runs become `start..start`.
+    let start = starts[QUEUE_SLOTS_COL];
+    let held_end = start + filled * QUEUE_SLOT_HELD.len_utf8();
+    let slots = SlotRanges {
+        held: start..held_end,
+        free: held_end..start + bar_len,
+        waiting: start + slots_len - pips_len..start + slots_len,
+    };
+    (line, name_range, slots)
 }
 
 /// The connector a tree row at `depth` draws before its own glyph: none at the root (the
@@ -11218,7 +11286,7 @@ mod tests {
                 x += col.width(name_col) + spacing;
             }
             // …and on a real line the counts still stand in their own two-cell fields.
-            let (line, _) = queue_lane_line(name_col, "ops::gpu", Some(3), 2, 1);
+            let (line, _, _) = queue_lane_line(name_col, "ops::gpu", Some(3), 2, 1);
             for col in [
                 QueueColumn::Parallelism,
                 QueueColumn::Held,
@@ -11375,7 +11443,7 @@ mod tests {
             (None, 0),
         ] {
             for waiting in [0, 1, QUEUE_WAIT_MAX, QUEUE_WAIT_MAX + 1, 9] {
-                let (line, name) =
+                let (line, name, _) =
                     queue_lane_line(name_col, "ops::gpu", parallelism, held, waiting);
                 assert_eq!(&line[name], "ops::gpu", "{line:?}");
                 // Slicing at the column origins the order folds yields each cell's own value —
@@ -11409,7 +11477,7 @@ mod tests {
         // A count of three or more digits is the one deliberate exception: it widens its **own**
         // row's tail and nothing before it, because folding the section's widest count back in
         // would reintroduce the very float this removes.
-        let (long, _) = queue_lane_line(name_col, "ops::gpu", Some(4), 1, 128);
+        let (long, _, _) = queue_lane_line(name_col, "ops::gpu", Some(4), 1, 128);
         assert_eq!(
             cell_at(&long, "128"),
             queue_col_x(name_col, QueueColumn::Waiting),
@@ -11431,7 +11499,7 @@ mod tests {
         // and the `Waiting` count carries the exact number either way.
         let name_col = 12;
         let cells = |parallelism: Option<u32>, held: usize, waiting: usize, col: QueueColumn| {
-            let (line, _) = queue_lane_line(name_col, "ops::gpu", parallelism, held, waiting);
+            let (line, _, _) = queue_lane_line(name_col, "ops::gpu", parallelism, held, waiting);
             queue_cell(&line, name_col, col).trim_end().to_string()
         };
         // The cap: eight cells draw, nine draw none — and so do the two widths with no slots
@@ -11503,7 +11571,7 @@ mod tests {
         // A count wider than the `Waiting` label outgrows its own column and widens its **own**
         // row's tail — the section's one deliberate exception, so it is read off the line's
         // end, not its column. `Waiting` is the last column, so nothing stands right of it.
-        let (long, _) = queue_lane_line(name_col, "ops::gpu", Some(8), 8, 128);
+        let (long, _, _) = queue_lane_line(name_col, "ops::gpu", Some(8), 8, 128);
         assert!(long.ends_with("128"), "{long:?}");
     }
 
@@ -11518,12 +11586,12 @@ mod tests {
         // §2h). The three lines are pinned whole, so the two bar-less ones are told apart by
         // a byte rather than by inference.
         let name_col = 11;
-        let (draining, _) = queue_lane_line(name_col, "ops::gpu", Some(2), 4, 1);
+        let (draining, _, _) = queue_lane_line(name_col, "ops::gpu", Some(2), 4, 1);
         assert_eq!(
             draining,
             "⇶  ops::gpu   ▮▮ ▪              2             4      1"
         );
-        let (unknown, _) = queue_lane_line(name_col, "ops::gpu", None, 1, 0);
+        let (unknown, _, _) = queue_lane_line(name_col, "ops::gpu", None, 1, 0);
         assert_eq!(
             unknown,
             "⇶  ops::gpu                     ?             1      0"
@@ -11540,7 +11608,7 @@ mod tests {
         // A width of zero, with five waiting on it: the number is the width, the `Slots` field
         // is exactly blank (no bar cell, and no pip either, however long the queue behind it),
         // and `Waiting` still carries the whole count.
-        let (zero, _) = queue_lane_line(name_col, "ops::gpu", Some(0), 0, 5);
+        let (zero, _, _) = queue_lane_line(name_col, "ops::gpu", Some(0), 0, 5);
         assert_eq!(
             zero,
             "⇶  ops::gpu                     0             0      5"
@@ -11566,6 +11634,114 @@ mod tests {
     }
 
     #[test]
+    fn a_lane_lines_slot_ranges_address_its_glyph_runs() {
+        // The card's data half, pure: the three ranges `queue_lane_line` composes slice exactly
+        // the held cells, the free cells and the pips out of the line it composed them against
+        // — never a `find('▮')` on the rendered text, which a lane name spelling a bar glyph
+        // would fool. The expectations are **built** from the constants and the case's own
+        // numbers, so a re-typed literal cannot agree with a wrong composition.
+        let name_col = 3 + UnicodeWidthStr::width("監視サービス");
+        let run = |glyph: char, n: usize| -> String { std::iter::repeat_n(glyph, n).collect() };
+        // A wide-CJK lane name rides every case, so the offsets are checked past a multi-byte,
+        // double-width prefix — the exact input a byte-counted `find` gets wrong.
+        for lane in ["ops::gpu", "監視サービス"] {
+            for (parallelism, held, waiting, want_held, want_free, want_pips) in [
+                // The stock lane: two held, one free, one waiting.
+                (Some(3), 2, 1, 2, 1, run(QUEUE_SLOT_WAITING, 1)),
+                // A lane draining a narrow: the bar saturates, so the free run is **empty**.
+                (Some(2), 4, 1, 2, 0, run(QUEUE_SLOT_WAITING, 1)),
+                // Past the pip cap: the `+` is inside the waiting run, not beside it.
+                (
+                    Some(4),
+                    1,
+                    QUEUE_WAIT_MAX + 1,
+                    1,
+                    3,
+                    format!(
+                        "{}{QUEUE_WAIT_OVERFLOW}",
+                        run(QUEUE_SLOT_WAITING, QUEUE_WAIT_MAX)
+                    ),
+                ),
+                // Nobody waiting: the pips run is empty and sits at the bar's own end.
+                (Some(3), 0, 0, 0, 3, String::new()),
+                // The three bar-less lanes — an unknown width, a paused one with five stacked
+                // behind it (the "pips would still be drawn" trap), and one past the cap.
+                (None, 1, 0, 0, 0, String::new()),
+                (Some(0), 0, 5, 0, 0, String::new()),
+                (Some(QUEUE_BAR_MAX + 4), 0, 2, 0, 0, String::new()),
+            ] {
+                let (line, _, slots) = queue_lane_line(name_col, lane, parallelism, held, waiting);
+                let at = format!("{lane} ({parallelism:?}, held {held}, waiting {waiting})");
+                // Every range lands on a char boundary and inside the line, pips or none — the
+                // promise a `get` on an absent run makes.
+                for (what, range) in [
+                    ("held", &slots.held),
+                    ("free", &slots.free),
+                    ("waiting", &slots.waiting),
+                ] {
+                    assert!(
+                        line.get(range.clone()).is_some(),
+                        "{at}: the {what} range {range:?} does not address {line:?}"
+                    );
+                }
+                assert_eq!(
+                    &line[slots.held.clone()],
+                    run(QUEUE_SLOT_HELD, want_held),
+                    "{at}: the held run: {line:?}"
+                );
+                assert_eq!(
+                    &line[slots.free.clone()],
+                    run(QUEUE_SLOT_FREE, want_free),
+                    "{at}: the free run: {line:?}"
+                );
+                assert_eq!(
+                    &line[slots.waiting.clone()],
+                    want_pips,
+                    "{at}: the waiting run: {line:?}"
+                );
+                // The runs are ascending and the bar's two halves are adjacent — the shell's
+                // partition builder requires both.
+                assert!(
+                    slots.held.end == slots.free.start && slots.free.end <= slots.waiting.start,
+                    "{at}: the runs are out of order: {slots:?}"
+                );
+                // …and every one of them is inside the `Slots` **field**, so hueing them can
+                // never reach the lane name or a number beside it.
+                let field = queue_cell(&line, name_col, QueueColumn::Slots);
+                let start = line.len() - line.trim_start().len();
+                assert!(
+                    slots.held.start >= start,
+                    "{at}: a run reached left of the field"
+                );
+                assert!(
+                    line[slots.held.start..slots.waiting.end].trim_end().len()
+                        <= field.trim_end().len(),
+                    "{at}: a run outgrew the field {field:?}"
+                );
+            }
+        }
+        // The bar-less cases all collapse onto the field's own offset, which is exactly where a
+        // lane that *does* draw one starts — the empty ranges are in the right place, not at 0.
+        let (drawn, _, bar) = queue_lane_line(name_col, "ops::gpu", Some(3), 2, 1);
+        for parallelism in [None, Some(0), Some(QUEUE_BAR_MAX + 4)] {
+            let (line, _, slots) = queue_lane_line(name_col, "ops::gpu", parallelism, 0, 5);
+            assert_eq!(
+                (
+                    slots.held.clone(),
+                    slots.free.clone(),
+                    slots.waiting.clone()
+                ),
+                (
+                    bar.held.start..bar.held.start,
+                    bar.held.start..bar.held.start,
+                    bar.held.start..bar.held.start
+                ),
+                "{parallelism:?}: a bar-less lane's runs left the field's offset: {line:?} vs {drawn:?}"
+            );
+        }
+    }
+
+    #[test]
     fn a_lane_name_past_the_cap_elides_and_its_numbers_do_not() {
         // The `Queue` column is the only one the fold can squeeze, so a name too long for
         // it loses its tail to `…` through the shared width helper — and the four number cells
@@ -11575,8 +11751,8 @@ mod tests {
             "ops::an-extremely-long-lane-name-indeed-yes",
             "ops::監視サービス夜間",
         ] {
-            let (wide, _) = queue_lane_line(60, lane, Some(3), 2, 1);
-            let (tight, name) = queue_lane_line(QUEUE_NAME_COL_MIN, lane, Some(3), 2, 1);
+            let (wide, _, _) = queue_lane_line(60, lane, Some(3), 2, 1);
+            let (tight, name, _) = queue_lane_line(QUEUE_NAME_COL_MIN, lane, Some(3), 2, 1);
             let cell = queue_cell(&tight, QUEUE_NAME_COL_MIN, QueueColumn::Queue)
                 .trim_end()
                 .to_string();
@@ -11614,8 +11790,8 @@ mod tests {
         // its neighbours' columns exactly where an ASCII name does. A `{:w$}` pad would count
         // chars and smear every column after the name.
         let name_col = 3 + UnicodeWidthStr::width("監視サービス");
-        let (wide, _) = queue_lane_line(name_col, "監視サービス", Some(3), 2, 1);
-        let (ascii, _) = queue_lane_line(name_col, "abcdefghijkl", Some(3), 2, 1);
+        let (wide, _, _) = queue_lane_line(name_col, "監視サービス", Some(3), 2, 1);
+        let (ascii, _, _) = queue_lane_line(name_col, "abcdefghijkl", Some(3), 2, 1);
         assert_eq!(
             UnicodeWidthStr::width("監視サービス"),
             UnicodeWidthStr::width("abcdefghijkl"),
