@@ -287,7 +287,7 @@ and its lane lines):
 
 | Column | Width | Content |
 |---|---|---|
-| `Queue` | content-fit over the section's own lanes; floor 6, capped at what the rest leaves | `⇶`, two spaces, the lane name |
+| `Queue` | the width's slack: everything past the fixed 48, floor 6 | `⇶`, two spaces, the lane name |
 | `Slots` | 14 | the bar: `▮` per held slot then `▯`, one space, then up to four `▪` waiting pips and a `+` overflow cell; blank above eight slots, at a width of zero, and at an unknown width |
 | `Parallelism` | 11 | the lane's width in a 2-cell right-aligned field at the column's left edge; `?` when the daemon has sent none |
 | `Held` | 4 | the count, same 2-cell field |
@@ -297,8 +297,19 @@ Every column flushes **left**, so each cell starts under its header's first lett
 for a non-duration column — and the counts still stack, because each is right-aligned inside
 its own fixed 2-cell field. Past the name column the section costs a constant **48** cells, so
 a lane needs `name + 48` columns for its row to paint whole; below that the name (and only the
-name) elides with `…`. The name column is folded over the lanes **alone**, so no lane name
-widens the `Service` column above and no service name moves a cell here, in either direction.
+name) elides with `…`. The name column is folded over **neither** table's content, so a lane
+name sizes nothing at all and a service name reaches nothing here — ADR-0025's decoupling, in
+both directions, settled by the signature rather than by discipline.
+
+That is because the section **stretches** too, on its own ladder (ADR-0025, as amended
+2026-09-10): `Queue` is a pure function of the list's content width — everything the four fixed
+columns and their four gutters leave, floored at 6 (`layout::queue_name_col`) — so the section's
+five columns and four gutters sum to that width exactly and its last column ends on the
+terminal's right edge instead of the section stopping wherever the longest lane name did. The
+four named widths above are untouched at every width, the number fields stay 2 cells, and below
+the section's own content floor the composed lines are byte-identical to the content-fit ones
+they replaced: the stretch only ever *adds* cells. The list above spends its slack on its own
+ladder, and the two share nothing but `COLUMN_SPACING`.
 
 Both the header line and every lane line escape the grid whole — a `Table` cell clips to its
 column — and are overpainted across the list's full content width (`shell::render_queue_rows`),

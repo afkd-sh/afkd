@@ -997,10 +997,11 @@ pub fn list_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> ListVi
     // guide columns, reconstructed for its own row sequence by `tree_guides` (a `Copy`
     // `VisibleRow` cannot carry a `Vec`), so each set is measured with its true indent.
     //
-    // The `Queues` section's name column is folded **once**, here, and captured: the header row
-    // and every lane row resolve their column origins through the same number, in both passes,
-    // and the fold over `queue_lanes()` is not repeated per row.
-    let queue_name_col = queue_name_col(model);
+    // The `Queues` section's name column is derived **once**, here, and captured: the header
+    // row and every lane row resolve their column origins through the same number, in both
+    // passes. It is a pure function of the stamped content width — the section reads no lane
+    // and no service to size itself.
+    let queue_name_col = queue_name_col(model.list_content_width());
     let to_row = |guides: &[Guide], row: VisibleRow<'_>| -> Row {
         match row {
             VisibleRow::Group {
@@ -1897,8 +1898,8 @@ pub(crate) fn queue_bar_cells(parallelism: Option<u32>) -> usize {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum QueueColumn {
     /// The lane's identity: [`QUEUE_LANE_GLYPH`], two spaces, the lane name. The one
-    /// content-fit column of the five, folded over the section's own lanes alone
-    /// ([`queue_name_col`]).
+    /// **elastic** column of the five: it takes whatever the four fixed columns and their
+    /// gutters leave of the width ([`queue_name_col`]), and is fit to no content at all.
     Queue,
     /// The capacity picture: the lane's bar of held/free slot cells.
     Slots,
@@ -1955,9 +1956,10 @@ impl QueueColumn {
     }
 }
 
-/// The floor for the content-fit [`QueueColumn::Queue`] column: the `"Queue"` label plus one
+/// The floor for the elastic [`QueueColumn::Queue`] column: the `"Queue"` label plus one
 /// cell of breathing room — the same `+1` rule `shell::SERVICE_COL_MIN` spends on the list's
-/// own identity column.
+/// own identity column. Below `QUEUE_NAME_COL_MIN + queue_fixed_cols()` the section overruns
+/// its pane rather than giving up a number cell; the name elides and nothing else moves.
 pub(crate) const QUEUE_NAME_COL_MIN: usize = 6;
 
 /// The lane prefix's display width: [`QUEUE_LANE_GLYPH`] (one cell) plus its two spaces. The
@@ -1984,34 +1986,31 @@ pub(crate) fn queue_fixed_cols() -> usize {
     cells + crate::shell::COLUMN_SPACING as usize * (QUEUE_COLUMN_ORDER.len() - 1)
 }
 
-/// The section's `Queue` column width for `model`: content-fit over
-/// [`queue_lanes`](DashboardModel::queue_lanes) — the section's own, whole, unfiltered and
-/// already-sorted data source, so the measurement *is* what renders — clamped to
-/// `[QUEUE_NAME_COL_MIN, list_content_width − queue_fixed_cols()]`.
+/// The section's `Queue` column width at list content width `content_w`: **everything** the
+/// four fixed columns and their gutters ([`queue_fixed_cols`]) do not take, floored at
+/// [`QUEUE_NAME_COL_MIN`].
 ///
-/// Folded over the lanes and nothing else, which is what decouples the section from the table
-/// above it in both directions: no lane name reaches the `Service` column
-/// ([`service_cell_content_width`](crate::shell::service_cell_content_width) measures a lane
-/// as 0) and no service name reaches this. It reads no view state either, so the section's
-/// lines are byte-identical across the `v` toggle.
+/// So the five columns and four gutters sum to `content_w` exactly and the section reaches the
+/// terminal's right edge instead of parking the remainder there — the same stretch the list
+/// above spends its own slack on, on its own ladder (ADR-0025, 2026-09-10).
 ///
-/// The cap is `max`ed back up to the floor rather than handed to a bare `clamp`: a model whose
-/// pane width the shell has not stamped yet reads `0`, and `min > max` would panic — the same
-/// guard `shell::service_col_width` uses. At that floor the name elides and the four number
-/// cells still paint whole, which is the degenerate path
-/// `an_unstamped_model_still_composes_a_whole_line` pins.
-pub(crate) fn queue_name_col(model: &DashboardModel) -> usize {
-    use unicode_width::UnicodeWidthStr;
-    let widest = model
-        .queue_lanes()
-        .iter()
-        .map(|lane| UnicodeWidthStr::width(lane.lane))
-        .max()
-        .unwrap_or(0);
-    let cap = model
-        .list_content_width()
-        .saturating_sub(queue_fixed_cols());
-    (QUEUE_LANE_PREFIX_W + widest).clamp(QUEUE_NAME_COL_MIN, cap.max(QUEUE_NAME_COL_MIN))
+/// A pure function of the **width**, and of nothing else: the section reads neither its own
+/// lanes nor the list's services, so adding, dropping or renaming a lane moves no column here
+/// and a service name reaches nothing here either — ADR-0025's decoupling, now settled by the
+/// signature rather than by discipline. It reads no view state either, so the section's lines
+/// are byte-identical across the `v` toggle.
+///
+/// The floor is a `max` rather than a `clamp`'s low end because it is the only clamp left: a
+/// model whose pane width the shell has not stamped yet reads `0`, where the name elides and
+/// the four number cells still paint whole — the degenerate path
+/// `an_unstamped_model_still_composes_a_whole_line` pins. Because the stretch only ever *adds*
+/// cells to what the content fit used to buy, every width below the section's own content
+/// floor composes byte-identical lines
+/// (`the_stretch_is_purely_additive_below_its_floor`).
+pub(crate) fn queue_name_col(content_w: usize) -> usize {
+    content_w
+        .saturating_sub(queue_fixed_cols())
+        .max(QUEUE_NAME_COL_MIN)
 }
 
 /// Lay `cells` over [`QUEUE_COLUMN_ORDER`] at name-column width `name_col`: each cell padded
@@ -10862,13 +10861,31 @@ mod tests {
             .collect()
     }
 
-    /// The queue fixture with its pane width stamped, as the shell stamps it every draw — the
-    /// section's name column is folded against it, so an **unstamped** model floors that column
-    /// at `QUEUE_NAME_COL_MIN` and elides every lane name (pinned deliberately by
-    /// `an_unstamped_model_still_composes_a_whole_line`, and a vacuous green everywhere else).
+    /// The queue fixture stamped at the section's **own content floor** — the width at which
+    /// the widest lane name (`ops::gpu`) exactly fits past the fixed 48, the very number
+    /// ADR-0025 quotes. The name column derives from the width alone, so this is the one width
+    /// where the stretched section is byte-identical to the content-fit one it replaced: every
+    /// golden below is therefore *also* the pre-stretch golden. An **unstamped** model
+    /// reads 0 and floors the column at `QUEUE_NAME_COL_MIN`, which
+    /// `an_unstamped_model_still_composes_a_whole_line` pins.
     fn stamped_queue_board() -> DashboardModel {
         let mut m = crate::model::testkit::queue_board();
-        m.set_list_content_width(110);
+        m.set_list_content_width(
+            QUEUE_LANE_PREFIX_W + UnicodeWidthStr::width("ops::gpu") + queue_fixed_cols(),
+        );
+        m
+    }
+
+    /// The same fixture on a **wide** terminal, where the stretch has slack to spend: the name
+    /// column takes every cell past the fixed 48, so the section reaches column 110.
+    fn stretched_queue_board() -> DashboardModel {
+        stretched_at(110)
+    }
+
+    /// The queue fixture stamped at content width `w`.
+    fn stretched_at(w: usize) -> DashboardModel {
+        let mut m = crate::model::testkit::queue_board();
+        m.set_list_content_width(w);
         m
     }
 
@@ -10896,10 +10913,18 @@ mod tests {
         // The section is one table, so every lane's cell sits under the header label above
         // it — asserted by slicing each line at the origins `QUEUE_COLUMN_ORDER` folds, not
         // against a hand-written expectation — and the whole section is **byte-identical**
-        // across the `v` toggle, which is only true because the name column folds
-        // `queue_lanes()` (view-blind) *and* the lane rows spend no view-keyed lead.
-        let mut m = stamped_queue_board();
-        let name_col = queue_name_col(&m);
+        // across the `v` toggle, which is only true because the name column is derived from the
+        // width alone (view-blind) *and* the lane rows spend no view-keyed lead. Run at the
+        // section's own floor and at a width with slack to spend, so the alignment is pinned in
+        // both regimes of `queue_name_col`.
+        for build in [stamped_queue_board, stretched_queue_board] {
+            every_lane_cell_starts_under_its_header(build());
+        }
+    }
+
+    #[track_caller]
+    fn every_lane_cell_starts_under_its_header(mut m: DashboardModel) {
+        let name_col = queue_name_col(m.list_content_width());
         let mut first: Option<(String, Vec<String>)> = None;
         for view_name in ["grouped", "flat"] {
             let v = view(&m, m.started);
@@ -11044,10 +11069,7 @@ mod tests {
 
     #[test]
     fn a_long_service_name_moves_no_queue_cell() {
-        // The section folds `queue_lanes()` and nothing else, so a
-        // service name far longer than any lane name — which *does* widen the `Service`
-        // column above — leaves every painted cell of the section byte-identical.
-        let mut m = stamped_queue_board();
+        let mut m = stretched_queue_board();
         let before = view(&m, m.started);
         let before = (queue_header(&before), queue_cells(&before));
         for card in m.cards.iter_mut().filter(|c| c.name == "lonely") {
@@ -11059,6 +11081,277 @@ mod tests {
             before,
             "a service name reached the queue section"
         );
+    }
+
+    /// The widths the stretch is swept over: the section's absolute floor (54, where the name
+    /// column sits at `QUEUE_NAME_COL_MIN` and the two arms of the `max` swap), the fixture's
+    /// own content floor and one column above it, a stock terminal, the shell fixtures' 110, and
+    /// two wide ones — 200 and a 400-column ultrawide, where the slack is larger than the whole
+    /// rest of the table.
+    const STRETCH_WIDTHS: [usize; 7] = [54, 59, 60, 80, 110, 200, 400];
+
+    /// The queue fixture stamped at content width `w`, with its `ops::io` lane renamed to
+    /// `lane` — how the adversarial lane names (long, wide-CJK, one cell) are put through the
+    /// whole fold → view → row path rather than only through the composer.
+    fn queue_board_named(w: usize, lane: &str) -> DashboardModel {
+        let mut m = crate::model::testkit::queue_board();
+        for card in m.cards.iter_mut().filter(|c| c.queue == "ops::io") {
+            card.queue = lane.to_string();
+        }
+        m.set_list_content_width(w);
+        m
+    }
+
+    /// The lane names the section has to lay whatever its width: the fixture's own `::`-bearing
+    /// and short ones, a name far longer than any column, a **wide-CJK** one whose every char
+    /// is two cells, and a single-cell one.
+    const ADVERSARIAL_LANES: [&str; 4] = [
+        "ops::io",
+        "ops::an-extremely-long-lane-name-indeed-yes",
+        "ops::監視サービス夜間",
+        "q",
+    ];
+
+    #[test]
+    fn the_section_fills_the_content_width_it_is_given() {
+        // Past its floor the section spends the width it is given — the five columns and
+        // their four gutters sum to `content_w` exactly, so the header line *is* that width and
+        // the last column (`Waiting`) opens 7 cells from the right edge instead of the section
+        // stopping wherever the longest lane name happened to end.
+        for w in STRETCH_WIDTHS {
+            let name_col = queue_name_col(w);
+            let header = queue_header_line(name_col);
+            assert_eq!(
+                UnicodeWidthStr::width(header.as_str()),
+                w,
+                "{w} cols: the section stops short of the screen: {header:?}"
+            );
+            // Read off `QUEUE_COLUMN_ORDER` rather than as a literal, so a sixth column moves
+            // this with the rest of the table.
+            assert_eq!(
+                queue_col_x(name_col, QueueColumn::Waiting),
+                w - QueueColumn::Waiting.width(name_col),
+                "{w} cols: the last column does not end on the right edge"
+            );
+            assert_eq!(
+                cell_at(&header, QueueColumn::Waiting.label()),
+                w - 7,
+                "{w} cols: the header's last label is off its column: {header:?}"
+            );
+            for lane in ADVERSARIAL_LANES {
+                let m = queue_board_named(w, lane);
+                let v = view(&m, m.started);
+                assert_eq!(
+                    queue_header(&v),
+                    header,
+                    "{w} cols/{lane}: a lane name reached the header line"
+                );
+                let lanes = queue_cells(&v);
+                assert_eq!(lanes.len(), 3, "{w} cols/{lane}: the fixture's three lanes");
+                for (name, line) in &lanes {
+                    assert!(
+                        UnicodeWidthStr::width(line.as_str()) <= w,
+                        "{w} cols/{name}: the line outgrew the screen: {line:?}"
+                    );
+                    let waiting = m
+                        .queue_lanes()
+                        .iter()
+                        .find(|l| l.lane == name)
+                        .map(|l| l.waiting)
+                        .expect("the lane");
+                    assert_eq!(
+                        queue_number(line, name_col, QueueColumn::Waiting),
+                        format!("{waiting:>QUEUE_NUM_W$}"),
+                        "{w} cols/{name}: the count is off the right edge: {line:?}"
+                    );
+                }
+            }
+        }
+        // One column below the floor the section still overruns its width, exactly as it did
+        // before the stretch: the floor is a floor, not a second regime.
+        let narrow = queue_header_line(queue_name_col(53));
+        assert_eq!(queue_name_col(53), QUEUE_NAME_COL_MIN);
+        assert!(
+            UnicodeWidthStr::width(narrow.as_str()) > 53,
+            "the floor stopped being a floor: {narrow:?}"
+        );
+    }
+
+    #[test]
+    fn the_stretch_lands_only_on_the_queue_column() {
+        // `Queue` is the sole sink. Every other column keeps its named width at every
+        // width the section is given — `Slots` its bar-plus-pip field, and the three counted
+        // ones exactly their own labels — the gutters stay `COLUMN_SPACING`, and every number
+        // field is still `QUEUE_NUM_W` cells whatever the slack.
+        let spacing = crate::shell::COLUMN_SPACING as usize;
+        for w in STRETCH_WIDTHS {
+            let name_col = queue_name_col(w);
+            assert_eq!(QueueColumn::Queue.width(name_col), name_col);
+            for (col, want) in [
+                (QueueColumn::Slots, 14),
+                (QueueColumn::Parallelism, 11),
+                (QueueColumn::Held, 4),
+                (QueueColumn::Waiting, 7),
+            ] {
+                assert_eq!(col.width(name_col), want, "{w} cols: {col:?} took slack");
+            }
+            for col in [
+                QueueColumn::Parallelism,
+                QueueColumn::Held,
+                QueueColumn::Waiting,
+            ] {
+                assert_eq!(
+                    col.width(name_col),
+                    UnicodeWidthStr::width(col.label()),
+                    "{w} cols: {col:?} stopped being its own label"
+                );
+            }
+            // The ladder itself: each origin is the one before it plus that column's width plus
+            // one gutter, so no gutter widened either.
+            let mut x = 0;
+            for col in QUEUE_COLUMN_ORDER {
+                assert_eq!(
+                    queue_col_x(name_col, col),
+                    x,
+                    "{w} cols: {col:?} is off the ladder"
+                );
+                x += col.width(name_col) + spacing;
+            }
+            // …and on a real line the counts still stand in their own two-cell fields.
+            let (line, _) = queue_lane_line(name_col, "ops::gpu", Some(3), 2, 1);
+            for col in [
+                QueueColumn::Parallelism,
+                QueueColumn::Held,
+                QueueColumn::Waiting,
+            ] {
+                assert_eq!(
+                    UnicodeWidthStr::width(queue_number(&line, name_col, col).as_str()),
+                    QUEUE_NUM_W,
+                    "{w} cols: {col:?} is not a whole number field: {line:?}"
+                );
+            }
+        }
+        // The slack lands on `Queue` **cell for cell**: a wider terminal buys the name column
+        // exactly what it added and nothing else.
+        for pair in STRETCH_WIDTHS.windows(2) {
+            let (narrow, wide) = (pair[0], pair[1]);
+            assert_eq!(
+                queue_name_col(wide) - queue_name_col(narrow),
+                wide - narrow,
+                "{narrow} → {wide} cols: the slack went somewhere else"
+            );
+        }
+    }
+
+    #[test]
+    fn the_name_column_never_reads_a_lane_or_a_service() {
+        // The width is the column's only input, so nothing about the board's *content*
+        // moves a cell here. At 200 columns, four boards that differ in every way the section
+        // could plausibly read — a lane renamed far past every other lane name, a lane dropped,
+        // a lane added, and a service renamed past every lane name — paint the same header and
+        // the same lines for every lane they still share. Under the content fit the first three
+        // each moved the whole table.
+        let w = 200;
+        let lines = |m: &DashboardModel| -> (String, Vec<(String, String)>) {
+            let v = view(m, m.started);
+            (queue_header(&v), queue_cells(&v))
+        };
+        let base = stretched_at(w);
+        let (header, want) = lines(&base);
+
+        let renamed_lane = queue_board_named(w, "ops::a-lane-name-fully-forty-two-cells-wide");
+        let mut dropped = stretched_at(w);
+        dropped.cards.retain(|c| c.queue != "ops::io");
+        let mut added = stretched_at(w);
+        let mut extra = CardModel::seed("ops::new-hand", "Every 5m", false);
+        extra.group = "ops".to_string();
+        extra.queue = "ops::an-added-lane".to_string();
+        extra.queue_parallelism = Some(4);
+        added.cards.push(extra);
+        let mut renamed_service = stretched_at(w);
+        for card in renamed_service
+            .cards
+            .iter_mut()
+            .filter(|c| c.name == "lonely")
+        {
+            card.name = "a-service-name-far-longer-than-every-lane-name-on-this-board".to_string();
+        }
+
+        for (what, m) in [
+            ("a lane renamed", renamed_lane),
+            ("a lane dropped", dropped),
+            ("a lane added", added),
+            ("a service renamed", renamed_service),
+        ] {
+            let (got_header, got) = lines(&m);
+            assert_eq!(got_header, header, "{what} moved the section's header");
+            for (name, line) in &want {
+                let Some((_, after)) = got.iter().find(|(n, _)| n == name) else {
+                    continue; // the dropped lane has no row to compare
+                };
+                assert_eq!(after, line, "{what} moved {name}'s cells");
+            }
+        }
+    }
+
+    #[test]
+    fn the_stretch_is_purely_additive_below_its_floor() {
+        // The stretch only ever *adds* cells. Against a verbatim copy of the retired
+        // content-fit rule, the new width is never smaller at any width at all, and is **equal**
+        // at every width below the board's own content floor — where the composed header and
+        // every composed lane line are byte-identical too, elisions included. So the narrow end
+        // of the section is the same picture it always was, asserted as a property rather than
+        // at one width.
+        //
+        // The retired rule, spelled out here rather than referenced: the widest lane name plus
+        // the lane prefix, clamped into `[QUEUE_NAME_COL_MIN, content_w − 48]`.
+        let content_fit_name_col = |m: &DashboardModel, w: usize| -> usize {
+            let widest = m
+                .queue_lanes()
+                .iter()
+                .map(|lane| UnicodeWidthStr::width(lane.lane))
+                .max()
+                .unwrap_or(0);
+            let cap = w.saturating_sub(queue_fixed_cols());
+            (QUEUE_LANE_PREFIX_W + widest).clamp(QUEUE_NAME_COL_MIN, cap.max(QUEUE_NAME_COL_MIN))
+        };
+        for lane in ADVERSARIAL_LANES {
+            let m = queue_board_named(0, lane);
+            let widest = m
+                .queue_lanes()
+                .iter()
+                .map(|l| UnicodeWidthStr::width(l.lane))
+                .max()
+                .expect("the fixture's lanes");
+            let floor = QUEUE_LANE_PREFIX_W + widest + queue_fixed_cols();
+            for w in 0..=400 {
+                let (before, after) = (content_fit_name_col(&m, w), queue_name_col(w));
+                assert!(
+                    after >= before,
+                    "{lane} at {w} cols: the stretch took a cell away ({before} → {after})"
+                );
+                if w > floor {
+                    continue;
+                }
+                assert_eq!(
+                    after, before,
+                    "{lane} at {w} cols: the narrow end moved below the floor"
+                );
+                // …and the lines themselves, not just the number they are laid at.
+                let m = queue_board_named(w, lane);
+                let v = view(&m, m.started);
+                assert_eq!(queue_header(&v), queue_header_line(before));
+                for (name, line) in queue_cells(&v) {
+                    let want = m
+                        .queue_lanes()
+                        .iter()
+                        .find(|l| l.lane == name)
+                        .map(|l| queue_lane_line(before, l.lane, l.parallelism, l.held, l.waiting))
+                        .expect("the lane");
+                    assert_eq!(line, want.0, "{lane} at {w} cols: {name}'s line moved");
+                }
+            }
+        }
     }
 
     #[test]
@@ -11345,7 +11638,7 @@ mod tests {
         // and every number still paints, which is the whole point of the floor.
         let m = crate::model::testkit::queue_board();
         assert_eq!(m.list_content_width(), 0);
-        assert_eq!(queue_name_col(&m), QUEUE_NAME_COL_MIN);
+        assert_eq!(queue_name_col(m.list_content_width()), QUEUE_NAME_COL_MIN);
         let v = view(&m, m.started);
         assert_eq!(
             queue_header(&v),
@@ -11465,7 +11758,7 @@ mod tests {
         assert_eq!(live[2], before[2], "the untouched lane moved: {live:?}");
         // …and every lane's counts still stand in their own two-cell fields, at the columns the
         // order folds — the queue and the admission reached the pips and nothing else.
-        let name_col = queue_name_col(&m);
+        let name_col = queue_name_col(m.list_content_width());
         for (lane, line) in &live {
             for col in [
                 QueueColumn::Parallelism,

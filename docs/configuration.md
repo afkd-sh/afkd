@@ -2157,8 +2157,10 @@ the door, which the bar itself says nothing about. Past four waiters the pips st
 the last one becomes a `+`; the count under `Waiting` always gives the exact number.
 
 The section is its own table, laid out independently of the service list above it: its `Queue`
-column is sized from the **lane names alone**, so renaming a lane never moves the `Service`
-column above, and a long service name never moves a cell here. Every column starts under its
+column takes whatever the terminal's width leaves past the four fixed columns — so the section
+fills the screen rather than stopping where the longest lane name ends, and nothing in either
+table can move a cell in the other, because a lane name sizes **nothing** and a service name
+reaches nothing here. Every column starts under its
 own header on every row, so the parallelism and the two counts stack whatever the widths and
 the waits are — a lane past eight slots (the third row above) simply paints no bar and no pips
 and keeps its columns, and a lane whose width the daemon has not sent reads a `?` where its

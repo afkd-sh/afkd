@@ -663,7 +663,8 @@ const SERVICE_COL_MIN: u16 = 8;
 /// lane row count as zero for the same reason: the section is its **own** table, laid from
 /// column 0 and overpainted whole ([`render_queue_rows`]), so its `Service` cell is empty —
 /// and a lane name is not a service name, with no business sizing the column every service row
-/// shares. It sizes the section's own `Queue` column instead
+/// shares. It sizes **nothing at all**, in fact: the section's own `Queue` column is derived
+/// from the width the shell stamps
 /// ([`layout::queue_name_col`](crate::layout::queue_name_col)). The section's blank separator
 /// measures its empty cell — 0 — so the column never reflows for it.
 /// The span splits that arm
@@ -17601,7 +17602,8 @@ mod tests {
                 "the retired section word is still on screen: {painted:#?}"
             );
         }
-        let section = crate::layout::queue_header_line(crate::layout::queue_name_col(&m));
+        let section =
+            crate::layout::queue_header_line(crate::layout::queue_name_col(m.list_content_width()));
         let header = painted
             .iter()
             .position(|l| *l == section)
@@ -17628,11 +17630,21 @@ mod tests {
                 "the header row is not bold at column {x}: {section:?}"
             );
         }
-        // The three lanes, in order, each as one whole composed line at column 0.
+        // At 110 columns the section **fills** them — the header line is
+        // exactly the list's content width, its last column (`Waiting`, 7 wide and full) ending
+        // on the terminal's right edge rather than parking the remainder there.
+        assert_eq!(
+            section.width(),
+            list_content_width(w),
+            "the section stopped short of the screen: {section:?}"
+        );
+        // The three lanes, in order, each as one whole composed line at column 0 — the slack
+        // spent on the `Queue` column alone, so every cell after it stands 51 columns right of
+        // where the content fit used to park it.
         for (i, want) in [
-            "⇶  ops::gpu   ▮▮▯ ▪             3             2      1",
-            "⇶  ops::io    ▯                 1             0      0",
-            "⇶  wide                        12             0      0",
+            "⇶  ops::gpu                                                      ▮▮▯ ▪             3             2      1",
+            "⇶  ops::io                                                       ▯                 1             0      0",
+            "⇶  wide                                                                           12             0      0",
         ]
         .into_iter()
         .enumerate()
@@ -17650,14 +17662,25 @@ mod tests {
                 "{label:?} did not paint at its own column"
             );
         }
-        // …and nothing of the list's own grid reaches the section: the `State` column's header
-        // sits well right of where the section's second column starts.
-        let head = header_line(buf, w);
-        let state_x = head.find("State").expect("the State column header");
-        assert!(
-            state_x > section.find("Slots").expect("the Slots label"),
-            "the section is still pinned to the list's grid: {head:?}"
+        // …and nothing of the list's own grid reaches the section: the section's second column
+        // stands on **its own** ladder — the width's slack plus one gutter — and lands on none
+        // of the list's own column origins. Asserted in that shape rather than as "`State` sits
+        // right of `Slots`", which was only ever true of the widths the two ladders happened to
+        // hold: both tables stretch now, and either may pass the other.
+        let slots_x = section.find("Slots").expect("the Slots label");
+        assert_eq!(
+            slots_x,
+            crate::layout::queue_name_col(list_content_width(w)) + COLUMN_SPACING as usize,
+            "the section's second column is off its own ladder: {section:?}"
         );
+        let head = header_line(buf, w);
+        for label in ["Service", "State", "Trigger", "Last Activity", "Next Run"] {
+            assert_ne!(
+                head.find(label).expect("a list column header"),
+                slots_x,
+                "the section is still pinned to the list's grid at {label:?}: {head:?}"
+            );
+        }
     }
 
     #[test]
@@ -17754,8 +17777,9 @@ mod tests {
         // above that width every lane paints whole with no eliding `…`; one column below it,
         // the name column loses a cell and the names elide (the numbers never do).
         //
-        // Driven on the adversarial fixture (a 59-column floor) *and* on the long-named variant
-        // (93), whose lane name used to hold the `Service` column at its cap.
+        // Driven on the adversarial fixture *and* on the long-named variant, whose lane name
+        // used to hold the `Service` column at its cap — each at its own floor, derived below
+        // from that fixture's own lane names.
         let painted = |m: &crate::model::DashboardModel, w: u16| -> Vec<String> {
             let view = list_view(m, m.started, stock());
             let terminal = render_list_buf(m, w, 24, Palette::Plain);
@@ -17768,7 +17792,17 @@ mod tests {
                 .collect()
         };
         for build in [stamped_queue_board, long_lane_board] {
-            let floor = (crate::layout::queue_name_col(&build(200))
+            // The fixture's **own** floor, derived from its lane names rather than from
+            // `queue_name_col` — which no longer reads a lane at all (it is the width's slack
+            // sink), so deriving the floor from it would assert the tautology `w == w`.
+            let widest = build(200)
+                .queue_lanes()
+                .iter()
+                .map(|lane| lane.lane.width())
+                .max()
+                .expect("the fixture's lanes");
+            let floor = (crate::layout::QUEUE_LANE_PREFIX_W
+                + widest
                 + crate::layout::queue_fixed_cols()) as u16;
             for w in [floor, floor + 1, 200] {
                 let m = build(w);
@@ -17837,6 +17871,22 @@ mod tests {
                 .expect("the State column header")
         };
         assert_eq!(state_x(&renamed), state_x(&plain));
+        // The mirror the stretch earns: the section's own header is byte-identical too, because
+        // its `Queue` column is derived from the width and reads no lane either. Under the
+        // content fit this line moved 35 columns when the lane was renamed.
+        let section = |m: &crate::model::DashboardModel| {
+            let terminal = render_list_buf(m, w, h, Palette::Plain);
+            let buf = terminal.backend().buffer();
+            (0..h)
+                .map(|y| row_text(buf, y, w))
+                .find(|line| line.trim_end().starts_with("Queue "))
+                .expect("the section's header row")
+        };
+        assert_eq!(
+            section(&renamed),
+            section(&plain),
+            "the longest lane name moved the section's own header"
+        );
     }
 
     #[test]
