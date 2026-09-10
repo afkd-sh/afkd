@@ -2168,9 +2168,9 @@ Service       State                 Trigger
 🔹 render     ▶ Busy 12s            Every 1h
 
 Queue         Slots            Parallelism   Held   Waiting
-⇶  ops::gpu   ▮▮▯ ▪             3             2      1
-⇶  ops::io    ▮ ▪▪▪▪+           1             1      9
-⇶  bulk                        32             0      0
+🧵 ops::gpu   ▮▮▯ ▪             3             2      1
+🧵 ops::io    ▮ ▪▪▪▪+           1             1      9
+🧵 bulk                        32             0      0
 ```
 
 Under `Slots`, a tall solid cell is a **held** slot and a tall hollow one a free slot; one

@@ -10753,7 +10753,9 @@ mod tests {
     /// the same path the app takes.
     /// `s` as the test backend paints it: a 2-cell glyph occupies two buffer cells, whose
     /// continuation reads back as a space, so `row_text` renders `每日` as `"每 日 "`.
-    /// Modelling that here keeps the band assertions exact instead of ASCII-only.
+    /// Modelling that here keeps the band assertions exact instead of ASCII-only — and it is
+    /// what lets a **queue lane** line be compared to the string the layout composed, now that
+    /// its lead is the two-cell 🧵.
     fn as_painted(s: &str) -> String {
         use unicode_width::UnicodeWidthChar;
         let mut out = String::new();
@@ -17889,7 +17891,7 @@ mod tests {
                 let line = row_text(buf, y, w);
                 assert_eq!(
                     line.trim_end(),
-                    row.service,
+                    as_painted(&row.service).trim_end(),
                     "{lane} ({palette:?}): the line moved"
                 );
                 for x in 0..row.service.width() {
@@ -17947,6 +17949,14 @@ mod tests {
             let y = LIST_TITLE_ROWS + 1 + selected as u16;
             let want = row_style(true, palette);
             for x in 0..w {
+                // The column a wide glyph *covers* is exempt: `ratatui` blanks it as the line
+                // paints and its diff never emits it — "no double-width cell is followed by a
+                // non-blank cell" is the buffer's stated contract — so on screen the lane's
+                // two-cell 🧵 lead (and any CJK lane name) owns both its columns and the bar
+                // reads unbroken. Every column the terminal is actually sent is the bar's.
+                if x > 0 && buf.cell((x - 1, y)).is_some_and(|c| c.symbol().width() > 1) {
+                    continue;
+                }
                 let cell = buf.cell((x, y)).expect("a painted cell");
                 assert_eq!(
                     (cell.bg, cell.modifier.contains(Modifier::REVERSED)),
@@ -18026,11 +18036,13 @@ mod tests {
         );
         // The three lanes, in order, each as one whole composed line at column 0 — the slack
         // spent on the `Queue` column alone, so every cell after it stands 51 columns right of
-        // where the content fit used to park it.
+        // where the content fit used to park it. Read off the buffer, so the two-cell 🧵 lead
+        // shows here as the glyph plus the blank cell it covers plus its own single space —
+        // three columns, exactly as the layout composes them ([`as_painted`]).
         for (i, want) in [
-            "⇶  ops::gpu                                                      ▮▮▯ ▪             3             2      1",
-            "⇶  ops::io                                                       ▯                 1             0      0",
-            "⇶  wide                                                                           12             0      0",
+            "🧵  ops::gpu                                                      ▮▮▯ ▪             3             2      1",
+            "🧵  ops::io                                                       ▯                 1             0      0",
+            "🧵  wide                                                                           12             0      0",
         ]
         .into_iter()
         .enumerate()
@@ -18132,7 +18144,11 @@ mod tests {
                 }
                 RowKind::Queue { .. } => {
                     lanes += 1;
-                    assert_eq!(line.trim_end(), row.service, "a lane landed off row {d}");
+                    assert_eq!(
+                        line.trim_end(),
+                        as_painted(&row.service).trim_end(),
+                        "a lane landed off row {d}"
+                    );
                 }
                 RowKind::QueuesHeader => {
                     headers += 1;
@@ -18200,7 +18216,11 @@ mod tests {
                         .iter()
                         .filter(|r| matches!(r.kind, RowKind::Queue { .. })),
                 ) {
-                    assert_eq!(line.trim_end(), row.service, "{w} cols: a lane row clipped");
+                    assert_eq!(
+                        line.trim_end(),
+                        as_painted(&row.service).trim_end(),
+                        "{w} cols: a lane row clipped"
+                    );
                     assert!(!line.contains('…'), "{w} cols: a lane elided: {line:?}");
                 }
             }
@@ -18296,8 +18316,11 @@ mod tests {
             let buf = terminal.backend().buffer();
             let y = LIST_TITLE_ROWS + 1 + d as u16;
             let line = row_text(buf, y, w);
-            // `⇶` is multi-byte, so the needle's byte offset is not its screen column.
-            let sep = line[..line.find("::").expect("the lane name's separator")].width();
+            // The `::` sits where the **composed** line puts it, in cells: a byte offset is
+            // not a screen column (🧵 is 4 bytes over 2 cells), and the *dump* is not one
+            // either — it carries a filler space for the cell the wide lead covers.
+            let sep =
+                row.service[..row.service.find("::").expect("the lane name's separator")].width();
             let want = recede_style(true, false, palette);
             for x in sep..sep + 2 {
                 let cell = buf.cell((x as u16, y)).expect("a painted separator cell");
@@ -18328,7 +18351,7 @@ mod tests {
         let styled = Style::default().add_modifier(Modifier::DIM);
         let spans = || {
             vec![
-                Span::raw("⇶  ops".to_string()),
+                Span::raw("🧵 ops".to_string()),
                 Span::styled("::", styled),
                 Span::raw("gpu   ▮▮▯".to_string()),
             ]

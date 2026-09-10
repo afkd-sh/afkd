@@ -1857,13 +1857,23 @@ fn group_row_label(collapsed: bool, display: &str) -> (String, Range<usize>) {
     )
 }
 
-/// The glyph leading a **queue lane** row's identity cell (U+21F6, "three rightwards
-/// arrows") — work flowing through parallel lanes, and nothing like the `⊞`/`⊟` group
-/// chevrons a row above it. EAW *Narrow* with no emoji presentation and no VS16, so it is
-/// width 1 under ADR-0025's glyph-width discipline — followed by **two** spaces
-/// ([`QUEUE_LANE_PREFIX_W`]), so the lane names stack three cells into the section's own
-/// `Queue` column.
-pub(crate) const QUEUE_LANE_GLYPH: char = '\u{21F6}';
+/// The glyph leading a **queue lane** row's identity cell (U+1F9F5, "spool of thread") — a
+/// lane with a parallelism is a thread pool, and the spool says "work fed through at a
+/// controlled rate" with a silhouette unlike both the 📦 header directly above the section and
+/// the 🔹 diamonds in the rows above that. `Emoji_Presentation=Yes` and **no VS16**, so it is
+/// a single `char`, two cells wide, followed by **one** space
+/// ([`QUEUE_LANE_PREFIX_W`]) — the same *icon, one space, name* shape every identity cell
+/// above it spends, and it needs nothing from `shell::pin_wide_glyph_widths`.
+///
+/// ADR-0025's glyph-width discipline does not forbid it: that ban is on width the layout has
+/// **not** budgeted inside a ratatui `Table` cell, whereas this lead is a budgeted constant
+/// the section pads by display width ([`queue_compose`]) — the same budgeting that already
+/// lets a 2-cell 🔹 sit in every `Service` cell.
+///
+/// **No traffic light (🚦/🚥) and no other red-bearing glyph**, however apt a queue metaphor:
+/// `docs/tui-style.md` §5 reserves colour for one meaning and red for *broken*, so a standing
+/// red on every healthy lane row would read as an alarm that never clears.
+pub(crate) const QUEUE_LANE_GLYPH: char = '\u{1F9F5}';
 
 /// A **held** slot cell in a lane's bar (U+25AE, black vertical rectangle) — EAW *Narrow*.
 pub(crate) const QUEUE_SLOT_HELD: char = '\u{25AE}';
@@ -1923,7 +1933,7 @@ pub(crate) fn queue_bar_cells(parallelism: Option<u32>) -> usize {
 /// edge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum QueueColumn {
-    /// The lane's identity: [`QUEUE_LANE_GLYPH`], two spaces, the lane name. The one
+    /// The lane's identity: [`QUEUE_LANE_GLYPH`], one space, the lane name. The one
     /// **elastic** column of the five: it takes whatever the four fixed columns and their
     /// gutters leave of the width ([`queue_name_col`]), and is fit to no content at all.
     Queue,
@@ -2004,7 +2014,7 @@ impl QueueColumn {
 /// its pane rather than giving up a number cell; the name elides and nothing else moves.
 pub(crate) const QUEUE_NAME_COL_MIN: usize = 6;
 
-/// The lane prefix's display width: [`QUEUE_LANE_GLYPH`] (one cell) plus its two spaces. The
+/// The lane prefix's display width: [`QUEUE_LANE_GLYPH`] (two cells) plus its one space. The
 /// byte offset the lane name starts at inside its cell is the prefix's *byte* length, which is
 /// not this — [`queue_lane_line`] composes the range rather than measuring it.
 pub(crate) const QUEUE_LANE_PREFIX_W: usize = 3;
@@ -2106,10 +2116,10 @@ pub(crate) fn queue_header_line(name_col: usize) -> String {
 ///
 /// ```text
 /// Queue         Slots            Parallelism   Held   Waiting
-/// ⇶  ops::gpu   ▮▮▯ ▪             3             2      1
+/// 🧵 ops::gpu   ▮▮▯ ▪             3             2      1
 /// ```
 ///
-/// The `Queue` cell is [`QUEUE_LANE_GLYPH`] + two spaces + the lane name, elided to the column
+/// The `Queue` cell is [`QUEUE_LANE_GLYPH`] + one space + the lane name, elided to the column
 /// through the tree's shared width helper — so a name too long for the fold's cap loses its
 /// tail to `…` and the four **numbers** can never be elided.
 ///
@@ -2151,7 +2161,7 @@ pub(crate) fn queue_lane_line(
     held: usize,
     waiting: usize,
 ) -> (String, Range<usize>, SlotRanges) {
-    let prefix = format!("{QUEUE_LANE_GLYPH}  ");
+    let prefix = format!("{QUEUE_LANE_GLYPH} ");
     let name = crate::treeview::truncate_width(lane, name_col.saturating_sub(QUEUE_LANE_PREFIX_W));
     let name_range = prefix.len()..prefix.len() + name.len();
     let cells = queue_bar_cells(parallelism);
@@ -10875,7 +10885,7 @@ mod tests {
     }
 
     /// The **display column** `needle` starts at inside a composed section line — the offsets
-    /// every alignment assertion here is written in. `⇶`/`▮`/`▯`/`▪` are multi-byte, so
+    /// every alignment assertion here is written in. `🧵`/`▮`/`▯`/`▪` are multi-byte, so
     /// `str::find` returns a byte index and the prefix has to be measured, never counted.
     #[track_caller]
     fn cell_at(line: &str, needle: &str) -> usize {
@@ -10969,9 +10979,9 @@ mod tests {
         assert_eq!(
             lines,
             [
-                "⇶  ops::gpu   ▮▮▯ ▪             3             2      1",
-                "⇶  ops::io    ▯                 1             0      0",
-                "⇶  wide                        12             0      0",
+                "🧵 ops::gpu   ▮▮▯ ▪             3             2      1",
+                "🧵 ops::io    ▯                 1             0      0",
+                "🧵 wide                        12             0      0",
             ]
         );
     }
@@ -11022,7 +11032,7 @@ mod tests {
                     .unwrap_or_else(|| panic!("{view_name}: no row for {lane}"));
                 assert_eq!(
                     queue_cell(line, name_col, QueueColumn::Queue).trim_end(),
-                    format!("{QUEUE_LANE_GLYPH}  {lane}"),
+                    format!("{QUEUE_LANE_GLYPH} {lane}"),
                     "{view_name}: the identity cell is the whole `Queue` column"
                 );
                 // Each count is a two-cell right-aligned field at its column's own left edge,
@@ -11451,7 +11461,7 @@ mod tests {
                 // whatever the widths and however many wait.
                 assert_eq!(
                     queue_cell(&line, name_col, QueueColumn::Queue).trim_end(),
-                    format!("{QUEUE_LANE_GLYPH}  ops::gpu")
+                    format!("{QUEUE_LANE_GLYPH} ops::gpu")
                 );
                 let width = match parallelism {
                     Some(n) => format!("{n:>QUEUE_NUM_W$}"),
@@ -11589,12 +11599,12 @@ mod tests {
         let (draining, _, _) = queue_lane_line(name_col, "ops::gpu", Some(2), 4, 1);
         assert_eq!(
             draining,
-            "⇶  ops::gpu   ▮▮ ▪              2             4      1"
+            "🧵 ops::gpu   ▮▮ ▪              2             4      1"
         );
         let (unknown, _, _) = queue_lane_line(name_col, "ops::gpu", None, 1, 0);
         assert_eq!(
             unknown,
-            "⇶  ops::gpu                     ?             1      0"
+            "🧵 ops::gpu                     ?             1      0"
         );
         assert_eq!(
             queue_number(&unknown, name_col, QueueColumn::Parallelism),
@@ -11611,7 +11621,7 @@ mod tests {
         let (zero, _, _) = queue_lane_line(name_col, "ops::gpu", Some(0), 0, 5);
         assert_eq!(
             zero,
-            "⇶  ops::gpu                     0             0      5"
+            "🧵 ops::gpu                     0             0      5"
         );
         assert_eq!(
             queue_number(&zero, name_col, QueueColumn::Parallelism),
@@ -11824,37 +11834,114 @@ mod tests {
         assert_eq!(
             lines,
             [
-                "⇶  op…   ▮▮▯ ▪             3             2      1",
-                "⇶  op…   ▯                 1             0      0",
-                "⇶  wi…                    12             0      0",
+                "🧵 op…   ▮▮▯ ▪             3             2      1",
+                "🧵 op…   ▯                 1             0      0",
+                "🧵 wi…                    12             0      0",
             ]
         );
     }
 
     #[test]
-    fn every_queue_glyph_is_one_display_cell() {
-        // ADR-0025's glyph-width discipline: the four section glyphs are EAW *Narrow* with no
-        // emoji presentation, so a bar's length is its slot count, a pip field's is its waiter
-        // count, and the lane name's column origin is fixed. Measured, not read off a table —
-        // `▪`'s neighbours `■` (U+25A0) and `●` (U+25CF) are *Ambiguous* and would take two
-        // cells in a CJK-wide terminal, smearing the field.
-        for glyph in [
-            QUEUE_LANE_GLYPH,
-            QUEUE_SLOT_HELD,
-            QUEUE_SLOT_FREE,
-            QUEUE_SLOT_WAITING,
-        ] {
+    fn the_section_glyphs_measure_the_cells_their_columns_budget() {
+        // ADR-0025's glyph-width discipline, split by what each glyph is *counted* for. The
+        // three **slot** glyphs are EAW *Narrow* with no emoji presentation, so a bar's length
+        // is its slot count and a pip field's is its waiter count. Measured, not read off a
+        // table — `▪`'s neighbours `■` (U+25A0) and `●` (U+25CF) are *Ambiguous* and would take
+        // two cells in a CJK-wide terminal, smearing the field.
+        for glyph in [QUEUE_SLOT_HELD, QUEUE_SLOT_FREE, QUEUE_SLOT_WAITING] {
             assert_eq!(
                 UnicodeWidthStr::width(glyph.to_string().as_str()),
                 1,
                 "{glyph:?} must hold one cell"
             );
         }
-        // The prefix the lane name sits behind is that glyph plus its two spaces.
+        // The **lane lead** is counted for nothing — it is a budgeted constant the section pads
+        // by — so it is an emoji like every identity lead above it, and it measures **two**.
+        assert_eq!(
+            UnicodeWidthStr::width(QUEUE_LANE_GLYPH.to_string().as_str()),
+            2,
+            "{QUEUE_LANE_GLYPH:?} leads the identity cell at the icons' width class"
+        );
+        // Two cells *because* `Emoji_Presentation=Yes`, which the pair below pins directly: a
+        // single `char` (so every `contains`/`starts_with`/`trim_start_matches` call site keeps
+        // compiling) carrying **no VS16** — unlike `STOPPED_ICON`, whose trailing column the
+        // shell has to claim in `pin_wide_glyph_widths`; a VS16-free lead is skipped by the
+        // ratatui diff exactly as 🔹 and 📦 already are.
+        assert_eq!(QUEUE_LANE_GLYPH.to_string().chars().count(), 1);
+        assert!(
+            !QUEUE_LANE_GLYPH.to_string().contains('\u{FE0F}'),
+            "the lane lead carries no variation selector"
+        );
+        // The prefix the lane name sits behind is that glyph plus its one space.
         assert_eq!(
             QUEUE_LANE_PREFIX_W,
-            UnicodeWidthStr::width(format!("{QUEUE_LANE_GLYPH}  ").as_str())
+            UnicodeWidthStr::width(format!("{QUEUE_LANE_GLYPH} ").as_str())
         );
+    }
+
+    #[test]
+    fn the_lane_lead_measures_the_same_cells_as_a_row_icon_lead() {
+        // *Icon, one space, name* is the one shape every identity cell on this surface
+        // spends, and the `Queues` section is the last block of the same list — so its lead and
+        // the leads of the rows above it must measure the **same** number of cells, asserted
+        // here rather than left to two constants agreeing by luck. Why each icon measures 2
+        // (and `STOPPED_ICON`'s VS16) is `every_status_glyph_measures_two_cells`' business;
+        // this test's own job is binding the lane lead to that family, and both of them to
+        // `QUEUE_LANE_PREFIX_W`, which is what stops them drifting apart again.
+        //
+        // The lead is read off a **composed** lane line, not respelled from the same
+        // `format!` production uses.
+        let (line, name_range, _) = queue_lane_line(40, "ops::gpu", Some(3), 2, 1);
+        let lead = &line[..name_range.start];
+        for icon in [
+            DEFAULT_ICON,
+            WARN_ICON,
+            EXEC_ICON,
+            EXEC_WARN_ICON,
+            STOPPED_ICON,
+            group_icon("ops"),
+            group_icon("ops.conf"),
+        ] {
+            assert_eq!(
+                UnicodeWidthStr::width(format!("{icon} ").as_str()),
+                UnicodeWidthStr::width(lead),
+                "{icon:?} and the lane lead {lead:?} do not start their names at one column",
+            );
+        }
+        // …and that shared measure is the constant the section budgets and pads by, so no two
+        // of the three can drift while the third still agrees.
+        assert_eq!(UnicodeWidthStr::width(lead), QUEUE_LANE_PREFIX_W);
+    }
+
+    #[test]
+    fn a_lane_row_puts_exactly_one_space_between_its_lead_and_its_name() {
+        // Over the lane names that actually break things — a bare word, a `::`-qualified name,
+        // a CJK-wide one whose cells outrun its chars, and one long enough that
+        // `truncate_width` elides it into the narrow column.
+        for lane in [
+            "bulk",
+            "ops::gpu",
+            "週次::レポート",
+            "ops::gpu::render::preview::thumbnails",
+        ] {
+            for name_col in [12, 40] {
+                let (line, name_range, _) = queue_lane_line(name_col, lane, Some(3), 2, 1);
+                let prefix = &line[..name_range.start];
+                assert!(
+                    prefix.starts_with(QUEUE_LANE_GLYPH),
+                    "the lane lead opens the cell: {prefix:?}"
+                );
+                assert!(
+                    prefix.ends_with(' ') && !prefix.ends_with("  "),
+                    "exactly one space separates the lane glyph from the name: {prefix:?}"
+                );
+                assert_eq!(
+                    UnicodeWidthStr::width(prefix),
+                    QUEUE_LANE_PREFIX_W,
+                    "…and the name still starts at the budgeted column: {line:?}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -11883,7 +11970,7 @@ mod tests {
         assert_eq!(parallelism(&m), Some(Some(7)));
         assert_eq!(
             queue_cells(&view(&m, m.started))[0].1,
-            "⇶  ops::gpu   ▮▮▯▯▯▯▯ ▪         7             2      1",
+            "🧵 ops::gpu   ▮▮▯▯▯▯▯ ▪         7             2      1",
             "the bar grew with the width"
         );
     }
@@ -11998,7 +12085,7 @@ mod tests {
     #[test]
     fn the_queues_header_row_names_the_five_columns() {
         // The section's title is now its **column header** — five Title-case labels at
-        // column 0, no `⇶`, no chevron, and the bare word `Queues` gone from the screen
+        // column 0, no `🧵`, no chevron, and the bare word `Queues` gone from the screen
         // entirely. It still names no row: no identity, no name region, no other cell.
         let m = stamped_queue_board();
         let v = view(&m, m.started);
@@ -12066,13 +12153,19 @@ mod tests {
         );
         let ft = v.footer_text();
         for absent in [
-            "start", "stop", "trigger", "restart", "output", "info", "peek", "Queues", "ops::", "⇶",
+            "start", "stop", "trigger", "restart", "output", "info", "peek", "Queues", "ops::",
         ] {
             assert!(
                 !ft.contains(absent),
                 "the lane footer names {absent:?}: {ft:?}"
             );
         }
+        // The lane glyph by way of the const rather than a re-spelled literal, which would go
+        // stale (silently green, guarding nothing) the next time the glyph is swapped.
+        assert!(
+            !ft.contains(QUEUE_LANE_GLYPH),
+            "the lane footer draws the lane glyph: {ft:?}"
+        );
         // It keeps what it shares with every other arm: movement, the view toggle keyed to
         // the view it would switch **to** (a lane row exists in both, so the label is
         // state-keyed — the fixture parks grouped, so it offers `flat`), the lens and the find.

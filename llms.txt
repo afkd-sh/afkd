@@ -977,7 +977,7 @@ the **live** one, read off the running daemon.
 A lane's parallelism is a runtime lever too, reachable two ways. `afkd top` lists every
 lane the board knows about in its own small **queue table** one blank line under the last
 service row — a header row reading `Queue  Slots  Parallelism  Held  Waiting`, then one row
-per lane, `⇶  ops::gpu   ▮▮▯ ▪             3             2      1`, where the bar under `Slots`
+per lane, `🧵 ops::gpu   ▮▮▯ ▪             3             2      1`, where the bar under `Slots`
 is the lane's slots (solid held, hollow free) and each `▪` one space behind it is one service
 waiting, capped at four with a `+` past that — the `Waiting` count is the exact number. Every
 cell sits under its own header on every row, and the `Queue` column takes whatever the

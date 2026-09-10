@@ -2107,7 +2107,7 @@ fn queue_header_line(screen: &str) -> Option<String> {
 /// line **is** the row — identity cell, the bar and its pips, then the three numbers — so
 /// there is nothing to slice off its front.
 fn lane_line(screen: &str, name: &str) -> Option<String> {
-    let needle = format!("⇶  {name}");
+    let needle = format!("🧵 {name}");
     screen
         .lines()
         .find(|l| l.contains(&needle))
@@ -2116,7 +2116,7 @@ fn lane_line(screen: &str, name: &str) -> Option<String> {
 
 /// The `cells`-wide display slice of `line` under the section header's `label` column — the
 /// same geometry the operator's eye follows down the section. Measured, never byte-indexed:
-/// `⇶`, `▮`, `▯` and `▪` are all multi-byte, so a byte offset would lie.
+/// `🧵`, `▮`, `▯` and `▪` are all multi-byte, so a byte offset would lie.
 fn queue_cell(header: &str, line: &str, label: &str, cells: usize) -> String {
     use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
     let at = header
@@ -2143,11 +2143,11 @@ fn lane_numbers(screen: &str) -> Vec<(String, String, String, String)> {
     };
     screen
         .lines()
-        .filter(|l| l.contains('⇶'))
+        .filter(|l| l.contains('🧵'))
         .map(|line| {
             let name = line
                 .trim_start()
-                .trim_start_matches('⇶')
+                .trim_start_matches('🧵')
                 .split_whitespace()
                 .next()
                 .unwrap_or_default()
@@ -2218,7 +2218,7 @@ fn top_lists_the_queue_lanes_and_moves_the_one_under_the_cursor() {
                 is_queue_header(l)
                     && lines[i + 1..]
                         .iter()
-                        .any(|row| row.contains("⇶  heavy") && row.contains("▯▯"))
+                        .any(|row| row.contains("🧵 heavy") && row.contains("▯▯"))
             }) && lane_numbers(s).contains(&(
                 "heavy".to_string(),
                 "2".to_string(),
@@ -2269,12 +2269,12 @@ fn top_lists_the_queue_lanes_and_moves_the_one_under_the_cursor() {
     // where the bar-drawing lane's does.
     assert!(
         tui.wait_until(BUDGET, |s| {
-            let lanes: Vec<&str> = s.lines().filter(|l| l.contains("⇶")).collect();
+            let lanes: Vec<&str> = s.lines().filter(|l| l.contains("🧵")).collect();
             lanes.len() == 2
-                && lanes[0].contains("⇶  bulk")
+                && lanes[0].contains("🧵 bulk")
                 && !lanes[0].contains('▯')
                 && !lanes[0].contains('▪')
-                && lanes[1].contains("⇶  heavy")
+                && lanes[1].contains("🧵 heavy")
         }),
         "the section never listed both lanes in name order with the wide one bar-less; last \
          screen:\n{}",

@@ -145,14 +145,19 @@ Number tokens format consistently: counts `15.8M tok`, cost `$25.33`.
 
 Coherent single-sourced families: the Badge state glyphs (`Badge::glyph`), the
 kind glyphs, the status (ST) glyphs, the 🔹/🔸/🔷/🔶 diamonds and their ▪️
-switched-off sibling (`layout::card_icon`), the eighths ladder `▁▂▃▄▅▆▇█`
+switched-off sibling (`layout::card_icon`), the 📦/📜 group icons
+(`layout::group_icon`) and the queue lane's 🧵 lead
+(`layout::QUEUE_LANE_GLYPH`) — every identity cell on the list is one of them,
+an icon and **one** space before the name — the eighths ladder `▁▂▃▄▅▆▇█`
 (`layout::TREND_LADDER`) every host-load trend lane draws on, and the `!`/`*`
 sigils. The strip's weight rule is the ladder's companion: each lane's **newest**
 cell and the value it produced are the only lit runs on the row, so the eye lands
 on "now" without a second hue (ADR-0080 §2). Color means **one** thing (the badge-palette philosophy: restrained,
 earned — red = broken, one accent, a grayscale ladder); a signal is not dyed two
-ways. Every coherence claim must hold under `NO_COLOR` too (bold / dim / glyph
-carry it).
+ways. That rule reaches the icon family too: a glyph that carries **red** in it
+(🚦/🚥 for the lane lead, say) is refused however apt, because a standing red on
+a healthy row reads as an alarm that never clears. Every coherence claim must
+hold under `NO_COLOR` too (bold / dim / glyph carry it).
 
 The **state vocabulary** is eight words, each with one glyph and one accent —
 `◌ Starting` and `■ Stopping` yellow (transitional), `● Idle` gray, `▷ Queued`
@@ -299,7 +304,7 @@ and its lane lines):
 
 | Column | Width | Content |
 |---|---|---|
-| `Queue` | the width's slack: everything past the fixed 48, floor 6 | `⇶`, two spaces, the lane name |
+| `Queue` | the width's slack: everything past the fixed 48, floor 6 | `🧵`, one space, the lane name |
 | `Slots` | 14 | the bar: `▮` per held slot then `▯`, one space, then up to four `▪` waiting pips and a `+` overflow cell; blank above eight slots, at a width of zero, and at an unknown width |
 | `Parallelism` | 11 | the lane's width in a 2-cell right-aligned field at the column's left edge; `?` when the daemon has sent none |
 | `Held` | 4 | the count, same 2-cell field |
