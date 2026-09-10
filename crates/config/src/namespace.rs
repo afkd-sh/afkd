@@ -26,17 +26,42 @@
 /// a branch at all. Identity itself is untouched: `::` stays in the config, on the
 /// wire, and in the dashboard — only the encoded leaf is affected.
 ///
-/// The mapping is deliberately **not** reversible: a namespaced `a::b` and a flat
-/// service literally named `a__b` collapse onto one directory and one branch. That is
-/// accepted (two such services are already a config smell, and the per-run token keeps
-/// their runs distinct); a reversible escape would only make the segment uglier than
-/// the `::` being removed.
+/// The mapping is deliberately **not** reversible, and it collapses two ways. A
+/// namespaced `a::b` and a flat service literally named `a__b` land on one directory
+/// and one branch: accepted (two such services are already a config smell, and the
+/// per-run token keeps their runs distinct), and left standing on purpose — ADR-0072
+/// §3 keys uniqueness on `(namespace, bare)`, so the pair is a legal config. Case
+/// collapses too, via [`fold_name`], but that one **cannot** happen within a config:
+/// two names that fold alike are the same name, so `check_unique_names` rejects the
+/// pair at load and only one of them can ever reach a run dir.
 ///
 /// A pure seam, shared by the run-dir writer (`afkd-app`'s `scratch_root`) and its
 /// readers, and by the worktree adapter (`afkd-system`'s `GitWorktrees`), so no site
 /// rebuilds the segment by hand.
 pub fn name_segment(name: &str) -> String {
-    name.replace("::", "__")
+    fold_name(name).replace("::", "__")
+}
+
+/// A name's **identity key**: two DSL names that fold alike are the same name, so
+/// `Afkd::Develop` and `afkd::develop` are one service, one run corpus and one
+/// branch. Every site that uses a definition, const or map name as a key or compares
+/// two of them folds through here; [`name_segment`] is this fold plus the `::`
+/// encoding.
+///
+/// [`str::to_lowercase`] is Unicode **simple lowercasing with no locale tailoring**,
+/// so `I` maps to `i` on a Turkish host as everywhere else and the fold is identical
+/// on every machine; it is idempotent, which the run-corpus reader
+/// (`afkd-app`'s `runs.rs`) leans on when it folds a segment that is already folded.
+/// It has exactly one context-sensitive rule — Greek final sigma, `ΟΔΟΣ` → `οδος`
+/// with a final `ς` — so a name authored `οδοσ` stays a different name. Deterministic,
+/// but worth knowing before it is met.
+///
+/// Deliberately **not** full case folding: `ß` and `SS` stay two names (full folding
+/// would need a dependency, and the DSL has no need of it). Deliberately **not**
+/// normalization either: an NFC `é` and an NFD `e\u{301}` stay two names, exactly as
+/// today.
+pub fn fold_name(name: &str) -> String {
+    name.to_lowercase()
 }
 
 /// The namespaces an unqualified name is tried in, from inside a definition whose
@@ -74,10 +99,14 @@ pub(crate) fn prefixes(path: &str) -> impl Iterator<Item = &str> {
 
 /// Whether `node` is `ancestor` or lies beneath it — the "names a node" test for a
 /// registry held as exact declared paths rather than prefix-closed.
+///
+/// Both sides fold ([`fold_name`]), so a namespace declared `Afkd` names the node an
+/// `afkd::x` lives under: a namespace is a name like any other.
 pub(crate) fn is_under(node: &str, ancestor: &str) -> bool {
+    let (node, ancestor) = (fold_name(node), fold_name(ancestor));
     node == ancestor
         || node
-            .strip_prefix(ancestor)
+            .strip_prefix(&ancestor)
             .is_some_and(|rest| rest.starts_with("::"))
 }
 
@@ -100,18 +129,32 @@ pub(crate) fn first_unknown_prefix(path: &str, exists: impl Fn(&str) -> bool) ->
 /// deterministic tie-break before [`suggest::nearest`] scores them segment-wise. At
 /// depth 1 the siblings are the top-level namespaces and the scoring is the flat
 /// bare-token path — today's behaviour, unchanged.
+///
+/// The **scoring** runs folded, not just the parent test: `suggest::nearest` tolerates
+/// one differing segment, so a blamed `Afkd::typo` scored raw against a declared
+/// `afkd::coder` differs in two and earns no hint at all. The winner is mapped back to
+/// its **declared literal**, so did-you-mean offers the spelling the operator can paste.
 pub(crate) fn nearest_sibling<'a>(
     path: &str,
     declared: impl Iterator<Item = &'a str>,
 ) -> Option<String> {
-    let parent = parent_of(path);
-    let mut cands: Vec<&str> = declared
+    let parent = fold_name(parent_of(path));
+    // (folded candidate, its declared literal): the fold is what `nearest` scores, the
+    // literal is what the operator is offered. First literal wins per folded key, after
+    // a sort, so the choice is deterministic even where two spellings are allowed.
+    let mut cands: Vec<(String, &str)> = declared
         .flat_map(prefixes)
-        .filter(|node| parent_of(node) == parent)
+        .filter(|node| fold_name(parent_of(node)) == parent)
+        .map(|node| (fold_name(node), node))
         .collect();
     cands.sort_unstable();
-    cands.dedup();
-    crate::suggest::nearest(path, &cands)
+    cands.dedup_by(|a, b| a.0 == b.0);
+    let folded: Vec<&str> = cands.iter().map(|(f, _)| f.as_str()).collect();
+    let hit = crate::suggest::nearest(&fold_name(path), &folded)?;
+    cands
+        .iter()
+        .find(|(f, _)| *f == hit)
+        .map(|(_, literal)| (*literal).to_string())
 }
 
 /// The namespace `path` sits in — everything before its last `::`, or the global
@@ -147,6 +190,53 @@ mod tests {
         // The property `git check-ref-format` actually checks: no `:` survives in a
         // qualified name at any depth, so the encoded segment can name a branch.
         assert!(!name_segment("lunchbox::promo::develop").contains(':'));
+        // Case is not identity: a PascalCase rename reaches the corpus it already had.
+        assert_eq!(name_segment("Afkd::Develop"), "afkd__develop");
+        assert_eq!(name_segment("AFKD::DEVELOP"), "afkd__develop");
+        // …and the fold is Unicode, not ASCII — an ASCII-only `make_ascii_lowercase`
+        // would leave `MÜNCHEN`'s `Ü` standing and start a second corpus beside it.
+        assert_eq!(name_segment("MÜNCHEN"), "münchen");
+        assert_eq!(
+            name_segment("München::Bereitstellung"),
+            "münchen__bereitstellung"
+        );
+        // Idempotent over every shape above: the readers fold a segment that has
+        // already been folded (`runs.rs`), so `f(f(x))` must be `f(x)`.
+        for name in [
+            "prune_runs",
+            "afkd::prune_runs",
+            "a::b::c",
+            "lunchbox::digest-2_v3",
+            "grp::部署",
+            "a:b",
+            "afkd__prune_runs",
+            "Afkd::Develop",
+            "MÜNCHEN",
+            "München::Bereitstellung",
+        ] {
+            let once = name_segment(name);
+            assert_eq!(name_segment(&once), once, "idempotence: {name}");
+        }
+    }
+
+    #[test]
+    fn fold_name_is_simple_lowercase_not_case_folding_or_normalization() {
+        assert_eq!(fold_name("Afkd::Develop"), "afkd::develop");
+        assert_eq!(fold_name("MÜNCHEN"), "münchen");
+        // Not full case folding: `ß` and `SS` stay two distinct names.
+        assert_ne!(fold_name("straße"), fold_name("STRASSE"));
+        assert_eq!(fold_name("STRASSE"), "strasse");
+        // Not normalization: a composed `é` and a decomposed `e` + U+0301 stay two
+        // names, as they already do today.
+        assert_ne!(fold_name("\u{e9}tage"), fold_name("e\u{301}tage"));
+        // The one context-sensitive rule: final sigma. `ΟΔΟΣ` lowercases to a *final*
+        // sigma, so a name authored with a medial `σ` is a different name.
+        assert_eq!(fold_name("ΟΔΟΣ"), "οδος");
+        assert_ne!(fold_name("ΟΔΟΣ"), "οδοσ");
+        // Idempotent, which every keyed lookup relies on.
+        for name in ["Afkd::Develop", "MÜNCHEN", "ΟΔΟΣ", "straße", "已部署"] {
+            assert_eq!(fold_name(&fold_name(name)), fold_name(name), "{name}");
+        }
     }
 
     /// The chain walks outward: the enclosing path first, then each shorter prefix,
@@ -201,6 +291,13 @@ mod tests {
         // A shared segment *prefix* is not an ancestor: `ab` is not under `a`.
         assert!(!is_under("ab::c", "a"));
         assert!(!is_under("a", "a::b"));
+        // A namespace is a name, so it names its node in either spelling — including
+        // one whose fold is non-ASCII.
+        assert!(is_under("Afkd::Develop", "afkd"));
+        assert!(is_under("afkd::develop", "AFKD"));
+        assert!(is_under("München::部署", "münchen"));
+        // …and the fold does not make a segment prefix an ancestor.
+        assert!(!is_under("Afkdx::y", "afkd"));
     }
 
     /// ADR-0073 §3: the shortest prefix that names nothing is blamed, so the real
@@ -237,6 +334,31 @@ mod tests {
         // `a::b::name` is never offered across depths (§4's same-arity rule).
         assert_eq!(nearest_sibling("a::b::c::zzz", decl()), None);
         // Siblings exist at this depth, but none is a plausible typo.
+        assert_eq!(nearest_sibling("xyzzy", decl()), None);
+    }
+
+    /// The hint survives a differently-cased blame, and it is offered in the
+    /// **declared** spelling — folding only the parent test would leave the siblings
+    /// available but unscorable, since `Afkd::sbi` differs from `afkd::sib` in two
+    /// segments and `suggest::nearest` tolerates one.
+    #[test]
+    fn nearest_sibling_scores_folded_and_hints_the_declared_spelling() {
+        let declared = ["Afkd::Sib::name", "Afkd::other::name", "Top::x"];
+        let decl = || declared.iter().copied();
+
+        assert_eq!(
+            nearest_sibling("afkd::sbi", decl()).as_deref(),
+            Some("Afkd::Sib")
+        );
+        assert_eq!(nearest_sibling("topp", decl()).as_deref(), Some("Top"));
+        // A wide, non-ASCII declaration is hinted as declared too.
+        let wide = ["MÜNCHEN::Bereitstellung"];
+        assert_eq!(
+            nearest_sibling("münche", wide.iter().copied()).as_deref(),
+            Some("MÜNCHEN")
+        );
+        // Still no cross-depth and no wild guess.
+        assert_eq!(nearest_sibling("afkd::sib::c::zzz", decl()), None);
         assert_eq!(nearest_sibling("xyzzy", decl()), None);
     }
 

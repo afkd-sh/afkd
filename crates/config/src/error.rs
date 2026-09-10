@@ -286,13 +286,22 @@ pub enum ConfigError {
     },
 
     /// Two top-level definitions share the same name (a hard error).
+    ///
+    /// A name's identity ignores case, so the two spellings need not be equal:
+    /// `service Afkd::x` and `service afkd::x` are one name, and the fault carries
+    /// **both** authored spellings so the message can say so rather than claim a name
+    /// was written twice.
     #[error(
         "duplicate definition: {name} first defined at line {first_line}, \
-         redefined at line {second_line}"
+         redefined at line {second_line}{}",
+        also_spelled(name, first_name)
     )]
     DuplicateDefinition {
-        /// The duplicated name.
+        /// The duplicated name, as the **repeat** spelled it.
         name: String,
+        /// The name as the **first** definition spelled it — equal to `name` unless the
+        /// two differ only in case.
+        first_name: String,
         /// Line of the first definition.
         first_line: usize,
         /// Line of the redefinition.
@@ -787,11 +796,15 @@ pub enum ConfigError {
     /// first + repeat reporting. Raised by the const-substitution pass
     /// ([`crate::consts`]).
     #[error(
-        "duplicate const `{name}`: first at line {first_line}, repeated at line {second_line}"
+        "duplicate const `{name}`: first at line {first_line}, repeated at line {second_line}{}",
+        also_spelled(name, first_name)
     )]
     DuplicateConst {
-        /// The duplicated const name.
+        /// The duplicated const name, as the **repeat** spelled it.
         name: String,
+        /// The name as the **first** definition spelled it — equal to `name` unless the
+        /// two differ only in case (a const name folds like any other name).
+        first_name: String,
         /// Line of the first (kept) definition.
         first_line: usize,
         /// Line of the repeated definition.
@@ -952,14 +965,43 @@ pub enum ConfigError {
     /// an `include` (ADR-0061 §10). Map names are their own namespace, so this is
     /// map-vs-map only; a hard error mirroring [`Self::DuplicateConst`]'s first +
     /// repeat reporting. Raised post-merge by [`crate::validate`].
-    #[error("duplicate map `{name}`: first at line {first_line}, repeated at line {second_line}")]
+    #[error(
+        "duplicate map `{name}`: first at line {first_line}, repeated at line {second_line}{}",
+        also_spelled(name, first_name)
+    )]
     DuplicateMap {
-        /// The duplicated map name.
+        /// The duplicated map name, as the **repeat** spelled it.
         name: String,
+        /// The name as the **first** `map` spelled it — equal to `name` unless the two
+        /// differ only in case.
+        first_name: String,
         /// Line of the first (kept) `map`.
         first_line: usize,
         /// Line of the repeated `map`.
         second_line: usize,
+    },
+
+    /// Two definitions spell one **namespace** differently (a hard error).
+    ///
+    /// Namespaces are implicit — a namespace exists because a definition names it — so
+    /// folding the comparisons alone would let `service Afkd::a` and `service afkd::b`
+    /// resolve as one namespace while the dashboard drew two groups (a service's
+    /// namespace is its tree bucket). Rejecting the pair is the guard rail for a case
+    /// rename: half-renaming `afkd::` across files fails to load instead of silently
+    /// splitting the tree. Raised per rung, so it catches a disagreement at any depth.
+    #[error(
+        "namespace `{namespace}` is also spelled `{first}`: first at line {first_line}, \
+         again at line {line}"
+    )]
+    NamespaceCaseConflict {
+        /// The namespace rung as the **later** definition spelled it.
+        namespace: String,
+        /// The same rung as the **first** definition spelled it.
+        first: String,
+        /// Line of the definition that fixed the first spelling.
+        first_line: usize,
+        /// Line of the definition that spelled it differently.
+        line: usize,
     },
 
     /// A `foreach … in NAME` named a map that no `map NAME { … }` declares
@@ -1397,6 +1439,7 @@ impl ConfigError {
             | ConfigError::DuplicateMap {
                 second_line: line, ..
             }
+            | ConfigError::NamespaceCaseConflict { line, .. }
             | ConfigError::UndefinedForeachMap { line, .. }
             | ConfigError::UndefinedMapKey { line, .. }
             | ConfigError::ForeachArityMismatch { line, .. }
@@ -1492,8 +1535,18 @@ impl ConfigError {
             ),
             ConfigError::DuplicateDefinition {
                 name,
+                first_name,
                 first_line,
                 second_line,
+            } if first_name != name => format!(
+                "`{first_name}` and `{name}` are the same name \
+                 (lines {first_line} and {second_line})"
+            ),
+            ConfigError::DuplicateDefinition {
+                name,
+                first_line,
+                second_line,
+                ..
             } => format!("`{name}` defined twice (lines {first_line} and {second_line})"),
             ConfigError::UnknownKind { role, kind, .. } => {
                 format!("Unknown {role} kind `{kind}`")
@@ -1598,8 +1651,18 @@ impl ConfigError {
             ConfigError::EmptySandbox { name, .. } => format!("Sandbox `{name}` is empty"),
             ConfigError::DuplicateConst {
                 name,
+                first_name,
                 first_line,
                 second_line,
+            } if first_name != name => format!(
+                "Consts `{first_name}` and `{name}` are the same name \
+                 (lines {first_line} and {second_line})"
+            ),
+            ConfigError::DuplicateConst {
+                name,
+                first_line,
+                second_line,
+                ..
             } => format!("Const `{name}` defined twice (lines {first_line} and {second_line})"),
             ConfigError::UndefinedConst { name, .. } => format!("Undefined const `{name}`"),
             ConfigError::UndefinedEnv { name, .. } => {
@@ -1637,9 +1700,28 @@ impl ConfigError {
             ),
             ConfigError::DuplicateMap {
                 name,
+                first_name,
                 first_line,
                 second_line,
+            } if first_name != name => format!(
+                "Maps `{first_name}` and `{name}` are the same name \
+                 (lines {first_line} and {second_line})"
+            ),
+            ConfigError::DuplicateMap {
+                name,
+                first_line,
+                second_line,
+                ..
             } => format!("Map `{name}` defined twice (lines {first_line} and {second_line})"),
+            ConfigError::NamespaceCaseConflict {
+                namespace,
+                first,
+                first_line,
+                line,
+            } => format!(
+                "`{namespace}` and `{first}` are the same namespace: \
+                 first at line {first_line}, again at line {line}"
+            ),
             ConfigError::UndefinedForeachMap { name, .. } => {
                 format!("Undefined map `{name}` in `foreach`")
             }
@@ -1775,6 +1857,15 @@ impl ConfigError {
             ConfigError::DuplicateBlock { .. } | ConfigError::DuplicateEnvKey { .. } => {
                 "Keep one".to_string()
             }
+            ConfigError::DuplicateDefinition {
+                name, first_name, ..
+            }
+            | ConfigError::DuplicateConst {
+                name, first_name, ..
+            }
+            | ConfigError::DuplicateMap {
+                name, first_name, ..
+            } if first_name != name => PICK_ONE_SPELLING.to_string(),
             ConfigError::DuplicateDefinition { .. } => "Rename or remove one".to_string(),
             ConfigError::WorkerKindAtCallSite { .. } => {
                 "Drop the kind; the override only tunes settings".to_string()
@@ -1911,6 +2002,7 @@ impl ConfigError {
             }
             ConfigError::DuplicateMapKey { .. } => "Rename or remove one".to_string(),
             ConfigError::DuplicateMap { .. } => "Rename or remove one".to_string(),
+            ConfigError::NamespaceCaseConflict { .. } => PICK_ONE_SPELLING.to_string(),
             ConfigError::UndefinedForeachMap { .. } => did_you_mean(),
             ConfigError::UndefinedMapKey { .. } => did_you_mean(),
             ConfigError::ForeachArityMismatch { expected, .. } => {
@@ -1984,6 +2076,24 @@ impl ConfigError {
             ),
             ConfigError::KeyCollision { .. } => "Rebind one of the two actions".to_string(),
         }
+    }
+}
+
+/// The one fix note every case-collision fault offers — a duplicate definition, const
+/// or map whose two spellings differ only in case, and a namespace spelled two ways.
+/// The operator's move is the same in all four: settle on one spelling.
+const PICK_ONE_SPELLING: &str = "Pick one spelling; names ignore case";
+
+/// The trailing clause a duplicate-name [`Display`] carries when the two occurrences
+/// spelled the name differently — names fold case, so the repeat may be
+/// `Afkd::Develop` where the first was `afkd::develop`, and the one-liner has to name
+/// the spelling that was kept. Empty when the two match, so every equal-spelling
+/// message is byte-for-byte what it always was.
+fn also_spelled(name: &str, first_name: &str) -> String {
+    if name == first_name {
+        String::new()
+    } else {
+        format!(" (first spelled `{first_name}`)")
     }
 }
 
@@ -2231,6 +2341,7 @@ mod tests {
             },
             ConfigError::DuplicateDefinition {
                 name: "s".into(),
+                first_name: "s".into(),
                 first_line: 1,
                 second_line: 2,
             },
@@ -2340,6 +2451,7 @@ mod tests {
             },
             ConfigError::DuplicateConst {
                 name: "POLL".into(),
+                first_name: "POLL".into(),
                 first_line: 1,
                 second_line: 2,
             },
@@ -2423,6 +2535,7 @@ mod tests {
         assert_eq!(
             ConfigError::DuplicateDefinition {
                 name: "s".into(),
+                first_name: "s".into(),
                 first_line: 4,
                 second_line: 20
             }
@@ -2870,12 +2983,122 @@ mod tests {
         assert_eq!(boolean.fix_note(), "Use yes/no/true/false");
     }
 
+    /// The three duplicate-name faults each word **two** ways, and the fold is what
+    /// decides which: two occurrences that spelled the name alike keep today's "defined
+    /// twice" text byte-for-byte, while two spellings of one name say so and offer the
+    /// spelling fix instead. Asserted over a non-ASCII pair (`MÜNCHEN`/`münchen`), the
+    /// case an ASCII-only fold would never produce.
+    #[test]
+    fn a_duplicate_words_a_case_collision_differently_from_a_repeat() {
+        let same = [
+            ConfigError::DuplicateDefinition {
+                name: "münchen::部署".into(),
+                first_name: "münchen::部署".into(),
+                first_line: 3,
+                second_line: 40,
+            },
+            ConfigError::DuplicateConst {
+                name: "münchen::PROMPTS".into(),
+                first_name: "münchen::PROMPTS".into(),
+                first_line: 3,
+                second_line: 40,
+            },
+            ConfigError::DuplicateMap {
+                name: "münchen::repos".into(),
+                first_name: "münchen::repos".into(),
+                first_line: 3,
+                second_line: 40,
+            },
+        ];
+        let messages: Vec<String> = same.iter().map(ConfigError::card_message).collect();
+        assert_eq!(
+            messages,
+            [
+                "`münchen::部署` defined twice (lines 3 and 40)",
+                "Const `münchen::PROMPTS` defined twice (lines 3 and 40)",
+                "Map `münchen::repos` defined twice (lines 3 and 40)",
+            ]
+        );
+        for error in &same {
+            assert_eq!(error.fix_note(), "Rename or remove one", "{error}");
+            // The Display one-liner carries no parenthetical when the spellings match.
+            assert!(!error.to_string().contains("first spelled"), "{error}");
+        }
+
+        let differing = [
+            ConfigError::DuplicateDefinition {
+                name: "MÜNCHEN::部署".into(),
+                first_name: "münchen::部署".into(),
+                first_line: 3,
+                second_line: 40,
+            },
+            ConfigError::DuplicateConst {
+                name: "MÜNCHEN::PROMPTS".into(),
+                first_name: "münchen::PROMPTS".into(),
+                first_line: 3,
+                second_line: 40,
+            },
+            ConfigError::DuplicateMap {
+                name: "MÜNCHEN::repos".into(),
+                first_name: "münchen::repos".into(),
+                first_line: 3,
+                second_line: 40,
+            },
+        ];
+        let messages: Vec<String> = differing.iter().map(ConfigError::card_message).collect();
+        assert_eq!(
+            messages,
+            [
+                "`münchen::部署` and `MÜNCHEN::部署` are the same name (lines 3 and 40)",
+                "Consts `münchen::PROMPTS` and `MÜNCHEN::PROMPTS` are the same name (lines 3 and 40)",
+                "Maps `münchen::repos` and `MÜNCHEN::repos` are the same name (lines 3 and 40)",
+            ]
+        );
+        for error in &differing {
+            assert_eq!(
+                error.fix_note(),
+                "Pick one spelling; names ignore case",
+                "{error}"
+            );
+            // …and the run-path banner names the kept spelling too.
+            assert!(
+                error.to_string().contains("(first spelled `münchen::"),
+                "{error}"
+            );
+        }
+    }
+
+    /// A namespace spelled two ways renders the same way the duplicates do — both
+    /// spellings, both lines, and the one spelling fix.
+    #[test]
+    fn a_namespace_case_conflict_names_both_spellings_and_both_lines() {
+        let err = ConfigError::NamespaceCaseConflict {
+            namespace: "Afkd".into(),
+            first: "afkd".into(),
+            first_line: 3,
+            line: 40,
+        };
+        assert_eq!(
+            err.card_message(),
+            "`Afkd` and `afkd` are the same namespace: first at line 3, again at line 40"
+        );
+        assert_eq!(err.fix_note(), "Pick one spelling; names ignore case");
+        // Located at the *later* definition, the one the operator edits.
+        assert_eq!(err.line(), Some(40));
+        assert!(!err.is_fatal());
+        assert_eq!(
+            err.to_string(),
+            "namespace `Afkd` is also spelled `afkd`: first at line 3, again at line 40"
+        );
+    }
+
     /// The const faults (ADR-0051) render their card message, `→ fix`, suggestion, and
     /// line consistently with the rest of the catalogue.
     #[test]
     fn const_faults_are_pinned() {
         let dup = ConfigError::DuplicateConst {
             name: "POLL".into(),
+            first_name: "POLL".into(),
             first_line: 3,
             second_line: 7,
         };
@@ -3095,6 +3318,7 @@ mod tests {
             ConfigError::MapEntryMissingValue { .. } => "MapEntryMissingValue",
             ConfigError::DuplicateMapKey { .. } => "DuplicateMapKey",
             ConfigError::DuplicateMap { .. } => "DuplicateMap",
+            ConfigError::NamespaceCaseConflict { .. } => "NamespaceCaseConflict",
             ConfigError::UndefinedForeachMap { .. } => "UndefinedForeachMap",
             ConfigError::UndefinedMapKey { .. } => "UndefinedMapKey",
             ConfigError::ForeachArityMismatch { .. } => "ForeachArityMismatch",
@@ -3120,7 +3344,7 @@ mod tests {
     }
 
     /// The number of [`ConfigError`] variants [`specimens`] must witness.
-    const VARIANT_COUNT: usize = 81;
+    const VARIANT_COUNT: usize = 82;
 
     /// The four **path-located** variants: [`ConfigError::line`] answers `None` and a
     /// [`Finding`](crate::Finding) renders their location as the bare path.
@@ -3227,6 +3451,7 @@ mod tests {
             },
             ConfigError::DuplicateDefinition {
                 name: "媒体-ingest".into(),
+                first_name: "媒体-ingest".into(),
                 first_line: 11,
                 second_line: 19,
             },
@@ -3460,6 +3685,7 @@ mod tests {
             },
             ConfigError::DuplicateConst {
                 name: "POLL_INTERVAL".into(),
+                first_name: "POLL_INTERVAL".into(),
                 first_line: 2,
                 second_line: 30,
             },
@@ -3543,8 +3769,36 @@ mod tests {
             },
             ConfigError::DuplicateMap {
                 name: "repos".into(),
+                first_name: "repos".into(),
                 first_line: 38,
                 second_line: 44,
+            },
+            // The case-collision branch of each duplicate fault: a second spelling of
+            // one name, which words differently from "defined twice" and offers a
+            // different fix. Walked by the catalogue and prose tests like any other.
+            ConfigError::DuplicateMap {
+                name: "媒体::Repos".into(),
+                first_name: "媒体::repos".into(),
+                first_line: 38,
+                second_line: 44,
+            },
+            ConfigError::DuplicateDefinition {
+                name: "媒体::Ingest".into(),
+                first_name: "媒体::ingest".into(),
+                first_line: 11,
+                second_line: 19,
+            },
+            ConfigError::DuplicateConst {
+                name: "媒体::poll_interval".into(),
+                first_name: "媒体::POLL_INTERVAL".into(),
+                first_line: 2,
+                second_line: 30,
+            },
+            ConfigError::NamespaceCaseConflict {
+                namespace: "媒体".into(),
+                first: "媒體".into(),
+                first_line: 3,
+                line: 40,
             },
             ConfigError::UndefinedForeachMap {
                 name: "repo".into(),

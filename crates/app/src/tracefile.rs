@@ -783,6 +783,46 @@ mod tests {
         );
     }
 
+    /// The encoding **folds case** too, so every spelling of one service reaches the one
+    /// corpus it wrote: a PascalCase rename does not orphan the runs that came before it.
+    #[test]
+    fn resolve_target_reaches_one_corpus_from_every_spelling() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let run = "260910-072958-card-40NPzFzr-1";
+        let run_dir = home.path().join(RUNS_LEAF).join("afkd__develop").join(run);
+        std::fs::create_dir_all(&run_dir).expect("mkdir run");
+        let trace = run_dir.join(TRACE_FILE);
+        std::fs::write(&trace, "").expect("touch trace");
+
+        for spelling in [
+            "afkd::develop",
+            "Afkd::Develop",
+            "AFKD::DEVELOP",
+            "afkd__develop",
+            "AFKD__DEVELOP",
+        ] {
+            assert_eq!(
+                resolve_target(&format!("{spelling}/{run}"), Some(home.path())).unwrap(),
+                trace,
+                "`{spelling}` must reach the one corpus"
+            );
+        }
+
+        // A non-ASCII name folds through the same seam — an ASCII-only fold would look for
+        // `MÜNCHEN__Bereitstellung` and find nothing.
+        let wide = home
+            .path()
+            .join(RUNS_LEAF)
+            .join("münchen__bereitstellung")
+            .join(run);
+        std::fs::create_dir_all(&wide).expect("mkdir wide run");
+        std::fs::write(wide.join(TRACE_FILE), "").expect("touch trace");
+        assert_eq!(
+            resolve_target(&format!("MÜNCHEN::Bereitstellung/{run}"), Some(home.path())).unwrap(),
+            wide.join(TRACE_FILE)
+        );
+    }
+
     #[test]
     fn resolve_target_is_not_found_or_home_unset_for_a_service_run() {
         // Branch iii: a `<service>/<run>` under a home with no such run is `NotFound`; with

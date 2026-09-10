@@ -363,6 +363,64 @@ fn queue_read_prints_the_bare_number_off_the_runtime_lane() {
     drain(daemon);
 }
 
+/// A lane name is a name, so the operand's case is cosmetic: `afkd queue OPS::Heavy` reads
+/// lane `ops::heavy`'s width and `afkd queue OPS::Heavy 3` sets it — both answering under the
+/// **daemon's** spelling, since the client canonicalizes the operand onto the snapshot before
+/// it writes a frame and the daemon's own lane registry stays byte-exact.
+///
+/// Driven end to end rather than at the seam, because the whole point is that the frame the
+/// client mints lands on a registry that never folds: the daemon's own `queue … parallelism`
+/// record is asserted to name the declared spelling.
+#[test]
+fn queue_reads_and_sets_across_the_operands_case() {
+    let (dir, daemon) = daemon_with(
+        r#"
+        queue ops::heavy { parallelism 1 }
+
+        service lun::holder {
+          queue ops::heavy
+          trigger none {}
+          run { run_cmd "true" }
+        }
+        "#,
+    );
+    assert!(
+        wait_for_log(dir.path(), "loaded:"),
+        "the daemon never finished loading; log=\n{}",
+        log(dir.path())
+    );
+
+    // The read, shouted: still the bare number a script captures.
+    let (code, out, err) = afkd(dir.path(), &["queue", "OPS::HEAVY"]);
+    assert_eq!(code, Some(0), "a cased read exits 0; stderr=\n{err}");
+    assert_eq!(out, "1", "the read prints the number and nothing else");
+
+    // The set, mixed-case: the answer names the lane as the daemon spells it.
+    let (code, out, err) = afkd(dir.path(), &["queue", "Ops::Heavy", "3"]);
+    assert_eq!(code, Some(0), "a cased set exits 0; stderr=\n{err}");
+    assert_eq!(out, format!("{LANE}: parallelism 3"));
+    assert!(
+        wait_for_log(dir.path(), &format!("queue {LANE} parallelism 3")),
+        "the daemon recorded the change under its own spelling; log=\n{}",
+        log(dir.path())
+    );
+
+    // …and the lane really moved, read back through the byte-exact spelling.
+    let (code, out, _) = afkd(dir.path(), &["queue", LANE]);
+    assert_eq!(code, Some(0));
+    assert_eq!(out, "3");
+
+    // A lane that folds to nothing is still a refusal, quoting what was typed.
+    let (code, _, err) = afkd(dir.path(), &["queue", "OPS::LIGHT"]);
+    assert_eq!(code, Some(1), "an unknown lane fails; stderr=\n{err}");
+    assert!(
+        err.contains("OPS::LIGHT"),
+        "the refusal names the lane as typed; stderr=\n{err}"
+    );
+
+    drain(daemon);
+}
+
 /// The bare listing: every lane the daemon's services name, once each, sorted, with its
 /// current width — and no header, so it is as readable to `awk` as to a person. Two lanes and
 /// three services here, one lane shared by two of them, so the deduplication is exercised

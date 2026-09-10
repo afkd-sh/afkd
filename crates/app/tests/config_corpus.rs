@@ -396,6 +396,7 @@ fn error_category(err: &ConfigError) -> &'static str {
         ConfigError::MapEntryMissingValue { .. } => "MapEntryMissingValue",
         ConfigError::DuplicateMapKey { .. } => "DuplicateMapKey",
         ConfigError::DuplicateMap { .. } => "DuplicateMap",
+        ConfigError::NamespaceCaseConflict { .. } => "NamespaceCaseConflict",
         ConfigError::UndefinedForeachMap { .. } => "UndefinedForeachMap",
         ConfigError::UndefinedMapKey { .. } => "UndefinedMapKey",
         ConfigError::ForeachArityMismatch { .. } => "ForeachArityMismatch",

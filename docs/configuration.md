@@ -67,6 +67,22 @@ A config file is a flat list of definitions plus a couple of top-level directive
 | `bind { … }`        | host-side: expose this daemon's dashboard over TCP             |
 | `top { … }`         | client-side: where `afkd top` attaches, and with what password |
 
+A definition's **name is its identity, and identity ignores case.** `service Afkd::Develop`
+and `service afkd::develop` are the same name, so declaring both is a load error naming
+both spellings and both lines — and so is spelling one namespace two ways across two files
+(`service Afkd::a` beside `service afkd::b`), which would otherwise draw two dashboard
+groups for one namespace. That holds for every kind in the table above and for `const` and
+`map` names too, so a reference may be written in any case and still resolve: `run_agent
+afkd::coder` finds `agent Afkd::Coder`. What is **not** folded is data: a `map`'s keys, an
+environment variable name in `env { … }` or `@{env:NAME}` (POSIX environments are
+case-sensitive), a `@{run:key}` fact, a path, a glob, and an agent's `model`.
+
+afkd keeps showing the spelling you authored — on the wire, in `afkd top`, and in every
+diagnostic — but the places a name becomes a **path** are lowercase: a service's run
+directory is `<runs_dir>/afkd__develop/`, and its worktree branch is
+`afkd/run/afkd__develop/<token>`. So renaming a service's case is cosmetic: it keeps its
+run corpus and its branches rather than starting a second set beside them.
+
 `runs_dir` is a process-global directive naming the central root every service's run
 tree lives under:
 
@@ -243,9 +259,12 @@ splice applies to an agent's `skills @CODE_SKILLS`.
   in `foo` no matter who reads `foo::A`. The price of the shortcut: declaring
   `ns::X` **captures** every unqualified `X` inside `ns` and below it, and there is
   no way to spell "the global `X`" from in there — qualify the const, or do not
-  shadow the name.
+  shadow the name. Both the const's name and every namespace segment ignore **case**,
+  like any other name: an unqualified `@PROMPTS` inside `service Afkd::Develop` resolves
+  `const afkd::PROMPTS`, and `@{AFKD::PROMPTS}` names it too.
 - **Immutable — a duplicate name is a hard error**, in one file or across
-  includes. There is no shadowing.
+  includes. There is no shadowing. Two consts in one namespace whose names differ only
+  in case are one name, so that pair is the same error.
 - **An undefined `@NAME`/`@{NAME}` is a hard error**, with a "did you mean …?"
   hint. A `const` may reference another const; a reference **cycle** (a self- or
   mutual reference with no fixpoint) is reported, never looped on.
@@ -473,7 +492,10 @@ connector-indented under it, then the member under that — each header spelling
 its own segment, since its ancestors are the indent. Collapsing a header hides its
 whole subtree, its rollup cells summarise every service below it at any depth, and a
 group operator key (`s`/`x`/`r`) on it acts on that same set — which the footer words
-as `· N services ·` while the header is selected.
+as `· N services ·` while the header is selected. Because a namespace is a name, two
+definitions that spell one differently (`service Afkd::a` beside `service afkd::b`) would
+split one bucket into two; that is a load error instead, so a half-finished rename across
+files fails loudly rather than quietly drawing two trees.
 
 ```conf
 service rebuild_docs {

@@ -711,6 +711,83 @@ fn control_of_a_base_reaches_every_copy_and_a_copy_name_reaches_one() {
     drain(daemon);
 }
 
+// --- names fold case --------------------------------------------------
+
+/// A case rename is cosmetic to the operator verbs: `afkd stop afkd::develop` acts on a
+/// running `service Afkd::Develop` and reports it under the **daemon's** spelling, because
+/// the frame is minted from the snapshot's name rather than from what was typed — which is
+/// what keeps the supervisor's byte-exact `services.get_mut` finding it.
+///
+/// The sibling half is a negative: a name that folds to nothing live is still refused
+/// client-side with **no** frame written. Proved on the daemon's own transcript, and
+/// non-vacuously — the same log is asserted to carry this client's `attached` record, so an
+/// empty or unwritten log cannot pass it.
+#[test]
+fn control_folds_the_operands_case_and_still_refuses_a_name_that_folds_to_nothing() {
+    let (dir, daemon) = daemon_with(
+        r#"
+        service Afkd::Develop {
+          trigger interval { every 1h }
+          run { run_cmd "true" }
+        }
+        "#,
+    );
+    assert!(
+        wait_for_log(dir.path(), "service Afkd::Develop: armed"),
+        "log=\n{}",
+        log(dir.path())
+    );
+
+    // Typed lowercase, acted on and reported as the daemon spells it.
+    let (code, out, err) = control(dir.path(), &["stop", "afkd::develop"]);
+    assert_eq!(
+        code,
+        Some(0),
+        "the fold reaches the service; stderr=\n{err}"
+    );
+    assert_eq!(out, "Afkd::Develop: stopped");
+    assert_eq!(
+        controls_for(dir.path(), "stop Afkd::Develop"),
+        1,
+        "the frame must carry the daemon's spelling; log=\n{}",
+        log(dir.path())
+    );
+    assert_eq!(
+        controls_for(dir.path(), "stop afkd::develop"),
+        0,
+        "no frame may carry the typed spelling; log=\n{}",
+        log(dir.path())
+    );
+
+    // …and shouted, it comes back the same way.
+    let (code, out, err) = control(dir.path(), &["start", "AFKD::DEVELOP"]);
+    assert_eq!(code, Some(0), "the family re-arms; stderr=\n{err}");
+    assert_eq!(out, "Afkd::Develop: armed");
+
+    // The negative: a name that folds to no live service is refused client-side, and the
+    // refusal quotes what the operator typed.
+    let before = log(dir.path()).matches("control from client").count();
+    let (code, out, err) = control(dir.path(), &["stop", "Afkd::nope"]);
+    assert_eq!(code, Some(1), "an unknown service fails; stdout=\n{out}");
+    assert!(
+        err.contains("Afkd::nope"),
+        "the refusal names the service as typed; stderr=\n{err}"
+    );
+    let transcript = log(dir.path());
+    assert!(
+        transcript.contains("attached"),
+        "the client did attach, so the count below is meaningful; log=\n{transcript}"
+    );
+    assert_eq!(
+        transcript.matches("control from client").count(),
+        before,
+        "a command frame reached the daemon for a name that folds to nothing; \
+         log=\n{transcript}"
+    );
+
+    drain(daemon);
+}
+
 // --- No daemon reachable ---------------------------------------------------------
 
 /// With nothing listening, **every** verb refuses with the same line `afkd top` prints —

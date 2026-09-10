@@ -75,7 +75,7 @@ use std::path::{Path, PathBuf};
 use crate::env::EnvLookup;
 use crate::error::ConfigError;
 use crate::model::{Guard, LifecycleTarget, Prompt, Step};
-use crate::namespace::{self, scope_chain};
+use crate::namespace::{self, fold_name, scope_chain};
 use crate::raw::RawConfig;
 use crate::report::Finding;
 use crate::settings::{SettingsTree, SettingsValue};
@@ -100,7 +100,7 @@ pub(crate) fn resolve_collecting(raw: &mut RawConfig, env: &dyn EnvLookup) -> Ve
     let mut errors: Vec<Finding> = Vec::new();
 
     // Phase 1: collect + dedup.
-    let defs = collect_defs(raw, &mut errors);
+    let (defs, canon) = collect_defs(raw, &mut errors);
     // The defined names, for `did you mean …?` suggestions on an undefined ref.
     let names: Vec<&str> = defs.keys().map(String::as_str).collect();
     // The namespace *nodes* some `const` / some `map` declares (ADR-0072 §8): a
@@ -113,16 +113,22 @@ pub(crate) fn resolve_collecting(raw: &mut RawConfig, env: &dyn EnvLookup) -> Ve
     // prefixes, so the closure is the identity and one-level configs are unaffected.
     // Owned (not borrowed from `raw`) so the sets coexist with phase 3's `&mut raw`
     // walk, exactly as `collect_maps` snapshots the map namespace.
-    let const_namespaces: HashSet<String> = raw
-        .consts
-        .iter()
-        .flat_map(|c| namespace::prefixes(&c.item.namespace).map(str::to_string))
-        .collect();
-    let map_namespaces: HashSet<String> = raw
-        .maps
-        .iter()
-        .flat_map(|m| namespace::prefixes(&m.item.namespace).map(str::to_string))
-        .collect();
+    // Held as a `Canon` rather than a set: a namespace is a name, so membership is
+    // judged folded, while the *hint* a blamed prefix earns must be a declared literal.
+    // First declaration wins per folded rung — deterministic in merged order, and
+    // cosmetic: unlike a definition namespace (which `validate::check_namespace_case`
+    // rejects two spellings of), a const or map namespace draws no dashboard tree, so
+    // `const Afkd::A` beside `const afkd::B` is a legal config.
+    let const_namespaces: Canon = fold_index(
+        raw.consts
+            .iter()
+            .flat_map(|c| namespace::prefixes(&c.item.namespace)),
+    );
+    let map_namespaces: Canon = fold_index(
+        raw.maps
+            .iter()
+            .flat_map(|m| namespace::prefixes(&m.item.namespace)),
+    );
     // Each const's declaration point in merged order (first occurrence wins on a
     // duplicate name, matching `collect_defs`), so phase 3 can reject a body reference
     // that precedes it.
@@ -134,12 +140,9 @@ pub(crate) fn resolve_collecting(raw: &mut RawConfig, env: &dyn EnvLookup) -> Ve
     // are out of scope (a `@{MAP:key}` in a `const` value stays `UndefinedConst`).
     let map_data = collect_maps(raw);
 
-    // Every declared const name, phase 3's membership oracle for the local-first rule
-    // (ADR-0072 §3). Declared, not resolved: a cyclic local still captures.
-    let declared: HashSet<String> = defs.keys().cloned().collect();
-
     // Phase 2: resolve every const to its `@`-free atoms (or mark it cyclic).
-    let (resolved, cyclic) = resolve_defs(&defs, &names, &const_namespaces, env, &mut errors);
+    let (resolved, cyclic) =
+        resolve_defs(&defs, &names, &const_namespaces, &canon, env, &mut errors);
 
     // Phase 3: substitute the merged tree.
     let mut resolver = MapResolver {
@@ -150,13 +153,24 @@ pub(crate) fn resolve_collecting(raw: &mut RawConfig, env: &dyn EnvLookup) -> Ve
         decl_order: &decl_order,
         const_namespaces: &const_namespaces,
         map_namespaces: &map_namespaces,
-        declared: &declared,
+        declared: &canon,
         resolving: HashSet::new(),
     };
     substitute_tree(raw, &mut resolver, &names, &mut errors);
 
     errors
 }
+
+/// A name registry's **fold index**: every declared name's folded spelling
+/// ([`namespace::fold_name`]) mapped to the literal it was declared with.
+///
+/// Case is not part of a name's identity, but every registry here stays keyed on the
+/// **declared literal** — `defs`, `resolved`, `decl_order`, `maps`, the cycle stack —
+/// so no diagnostic can ever print a folded key: `ConstCycle` names the const as
+/// written, `BeforeDeclared` and `UndefinedMapKey` likewise. The fold lives out here
+/// instead, as the oracle a lookup asks: probe folded, get the literal back, key
+/// everything downstream on that.
+type Canon = HashMap<String, String>;
 
 /// A collected `const` definition: its raw atom run and its origin.
 struct ConstDef {
@@ -190,15 +204,21 @@ struct Site {
     order: Option<usize>,
 }
 
-/// Phase 1: collect every `const` into a name → definition map, keeping the first
-/// definition of a duplicated name and recording each repeat as a
+/// Phase 1: collect every `const` into a name → definition map plus its [`Canon`],
+/// keeping the first definition of a duplicated name and recording each repeat as a
 /// [`ConfigError::DuplicateConst`] located at the repeat's file.
-fn collect_defs(raw: &RawConfig, errors: &mut Vec<Finding>) -> HashMap<String, ConstDef> {
+///
+/// "Duplicated" is judged **folded**: a const name is a name, so `const foo::PROMPTS`
+/// and `const foo::prompts` are one const and the second is the repeat. The fault
+/// carries both authored spellings.
+fn collect_defs(raw: &RawConfig, errors: &mut Vec<Finding>) -> (HashMap<String, ConstDef>, Canon) {
     let mut defs: HashMap<String, ConstDef> = HashMap::new();
+    let mut canon: Canon = HashMap::new();
     for located in &raw.consts {
         let c = &located.item;
-        match defs.get(&c.name) {
+        match canon.get(&fold_name(&c.name)) {
             None => {
+                canon.insert(fold_name(&c.name), c.name.clone());
                 defs.insert(
                     c.name.clone(),
                     ConstDef {
@@ -209,17 +229,23 @@ fn collect_defs(raw: &RawConfig, errors: &mut Vec<Finding>) -> HashMap<String, C
                     },
                 );
             }
-            Some(first) => errors.push(Finding {
-                file: located.file.clone(),
-                error: ConfigError::DuplicateConst {
-                    name: c.name.clone(),
-                    first_line: first.line,
-                    second_line: c.line,
-                },
-            }),
+            Some(first_name) => {
+                // The first definition is keyed by its own literal, so the canon hit
+                // always finds it.
+                let first = &defs[first_name];
+                errors.push(Finding {
+                    file: located.file.clone(),
+                    error: ConfigError::DuplicateConst {
+                        name: c.name.clone(),
+                        first_name: first_name.clone(),
+                        first_line: first.line,
+                        second_line: c.line,
+                    },
+                });
+            }
         }
     }
-    defs
+    (defs, canon)
 }
 
 /// Each const's declaration point in **merged order**, first occurrence winning on a
@@ -248,7 +274,14 @@ fn collect_decl_order(raw: &RawConfig) -> HashMap<String, usize> {
 /// falling through to a global of the same name. From global scope the function is
 /// the identity, which is what makes this a provable no-op for a namespace-free
 /// config.
-fn local_first(name: &str, scope: &str, declared: impl Fn(&str) -> bool) -> String {
+///
+/// `declared` is a [`Canon`] probe: it takes the candidate key and answers the
+/// **declared literal** it names, or `None`. That is what lets an unqualified `@PROMPTS`
+/// inside `service Afkd::Develop` reach `const afkd::PROMPTS` — the walk asks folded and
+/// is answered with the spelling every downstream registry is keyed on. A miss at every
+/// rung falls through to the written name, exactly as before, so the caller's own lookup
+/// is what decides `Undefined`.
+fn local_first(name: &str, scope: &str, declared: impl Fn(&str) -> Option<String>) -> String {
     scope_chain(scope)
         .map(|p| {
             if p.is_empty() {
@@ -257,7 +290,7 @@ fn local_first(name: &str, scope: &str, declared: impl Fn(&str) -> bool) -> Stri
                 format!("{p}::{name}")
             }
         })
-        .find(|key| declared(key))
+        .find_map(|key| declared(&key))
         .unwrap_or_else(|| name.to_string())
 }
 
@@ -267,7 +300,8 @@ fn local_first(name: &str, scope: &str, declared: impl Fn(&str) -> bool) -> Stri
 fn resolve_defs(
     defs: &HashMap<String, ConstDef>,
     names: &[&str],
-    const_namespaces: &HashSet<String>,
+    const_namespaces: &Canon,
+    canon: &Canon,
     env: &dyn EnvLookup,
     errors: &mut Vec<Finding>,
 ) -> (HashMap<String, Vec<String>>, HashSet<String>) {
@@ -277,6 +311,7 @@ fn resolve_defs(
         stack: Vec::new(),
         cyclic: HashSet::new(),
         const_namespaces,
+        canon,
         env,
     };
     // Resolving is memoized and order-independent, so simply touching every name
@@ -403,9 +438,23 @@ fn run_lookup(name: &str) -> Option<Lookup> {
 /// takes `&mut raw`, so the resolver borrows this owned data (the atoms are tiny)
 /// and never `raw` — it coexists with the mutable tree walk.
 struct MapData {
-    /// Map name → its entries. First-occurrence-wins on a duplicate map name (a
-    /// duplicate `map` is [`crate::validate`]'s fault, not this pass's).
+    /// Map name → its entries, keyed by the **declared literal**. First-occurrence-wins
+    /// on a duplicate map name (a duplicate `map` is [`crate::validate`]'s fault, not
+    /// this pass's).
     maps: HashMap<String, MapEntries>,
+    /// The fold index over `maps`' keys: a map name is a name, so `@{REPOS:k}` reaches
+    /// a declared `map repos`. Map **keys** are data, not names, and never fold.
+    canon: Canon,
+}
+
+impl MapData {
+    /// The entries `written` names, folded — plus the declared literal, which is the
+    /// spelling a `MissingKey` fault and a cycle key must carry. `None` when no map
+    /// folds equal.
+    fn resolve(&self, written: &str) -> Option<(&str, &MapEntries)> {
+        let literal = self.canon.get(&fold_name(written))?;
+        self.maps.get(literal).map(|e| (literal.as_str(), e))
+    }
 }
 
 /// One map's entries: key → its raw value atoms + the entry's site, plus the key
@@ -423,11 +472,16 @@ struct MapEntries {
 /// map — each is a `validate`/parse fault this pass does not re-report.
 fn collect_maps(raw: &RawConfig) -> MapData {
     let mut maps: HashMap<String, MapEntries> = HashMap::new();
+    let mut canon: Canon = HashMap::new();
     for located in &raw.maps {
         let m = &located.item;
-        if maps.contains_key(&m.name) {
+        // First-occurrence-wins is judged **folded**, matching the `DuplicateMap` that
+        // `validate` raises for the pair — so the map this pass reads is the one the
+        // fault names as kept.
+        if canon.contains_key(&fold_name(&m.name)) {
             continue;
         }
+        canon.insert(fold_name(&m.name), m.name.clone());
         let mut entries: HashMap<String, (Vec<String>, Site)> = HashMap::new();
         let mut keys: Vec<String> = Vec::new();
         for entry in &m.entries {
@@ -452,7 +506,7 @@ fn collect_maps(raw: &RawConfig) -> MapData {
         }
         maps.insert(m.name.clone(), MapEntries { entries, keys });
     }
-    MapData { maps }
+    MapData { maps, canon }
 }
 
 /// The classification of a `@{name}` reference against the [`MapData`] namespace.
@@ -499,7 +553,7 @@ fn classify_map<'a>(maps: &'a MapData, name: &str, scope: &str) -> MapClass<'a> 
     let Some((written, key)) = name.split_once(':') else {
         return MapClass::NotAMap;
     };
-    let full = local_first(written, scope, |k| maps.maps.contains_key(k));
+    let full = local_first(written, scope, |k| maps.canon.get(&fold_name(k)).cloned());
     let Some(map) = maps.maps.get(&full) else {
         return MapClass::NotAMap;
     };
@@ -529,19 +583,22 @@ fn classify_map<'a>(maps: &'a MapData, name: &str, scope: &str) -> MapClass<'a> 
 /// full literal, matching [`collect_maps`]), `key` the surviving single-colon tail.
 /// There is no `env` fall-through — a qualified `foo::MAP` is a real map or nothing.
 fn classify_map_ns<'a>(maps: &'a MapData, map_full: &str, key: &str) -> MapClass<'a> {
-    let Some(map) = maps.maps.get(map_full) else {
+    // Folded, so `@{Afkd::REPOS:k}` reaches `map afkd::repos` — and answered with the
+    // declared literal, so the cycle key and a `MissingKey` fault name the map as
+    // declared rather than as written.
+    let Some((declared, map)) = maps.resolve(map_full) else {
         return MapClass::NotAMap;
     };
     if let Some((atoms, site)) = map.entries.get(key) {
         return MapClass::Value {
-            cycle_key: format!("{map_full}:{key}"),
+            cycle_key: format!("{declared}:{key}"),
             atoms,
             site,
         };
     }
     let candidates: Vec<&str> = map.keys.iter().map(String::as_str).collect();
     MapClass::MissingKey {
-        map: map_full.to_string(),
+        map: declared.to_string(),
         key: key.to_string(),
         suggestion: suggest::nearest(key, &candidates),
     }
@@ -655,15 +712,16 @@ struct MapResolver<'a> {
     /// check on a body reference (ADR-0051).
     decl_order: &'a HashMap<String, usize>,
     /// The namespaces some `const` declares, for the `@ns::NAME` unknown-namespace
-    /// check (ADR-0072 §8).
-    const_namespaces: &'a HashSet<String>,
+    /// check (ADR-0072 §8). A [`Canon`], so a differently-cased `@Afkd::NAME` finds the
+    /// node and a hint is offered in the declared spelling.
+    const_namespaces: &'a Canon,
     /// The namespaces some `map` declares, for the `@{ns::MAP:key}` unknown-namespace
-    /// check (ADR-0072 §8, §9).
-    map_namespaces: &'a HashSet<String>,
-    /// Every **declared** const name (phase 1's keys, cyclic ones included), the
-    /// membership oracle [`local_first`] asks whether a `scope::NAME` exists. Not
+    /// check (ADR-0072 §8, §9). A [`Canon`] for the same reason.
+    map_namespaces: &'a Canon,
+    /// Every **declared** const name (phase 1's canon, cyclic ones included), the
+    /// oracle [`local_first`] asks which `scope::NAME` exists and how it is spelled. Not
     /// `resolved`, whose cyclic names are absent — a cyclic local must still capture.
-    declared: &'a HashSet<String>,
+    declared: &'a Canon,
     /// The `@{MAP:key}` references currently being resolved — a cycle bound. A
     /// pathological self/mutual map value (`map m { a "@{m:a}" }`, out of scope §14)
     /// leaves the ref literal via [`Lookup::Cycle`] rather than recursing forever.
@@ -694,8 +752,11 @@ impl Resolver for MapResolver<'_> {
                 // Known namespace: resolve the full literal `name` through the const
                 // tail — never as a map/env/run — since `defs` keys by full literal.
                 // No local-first step: a qualified reference names exactly one const
-                // and never falls back (§3).
-                return self.resolve_const(name, site.order);
+                // and never falls back (§3). Canonicalized first, so a differently-cased
+                // `@Afkd::PROMPTS` keys on the declared `afkd::PROMPTS`; an unknown name
+                // falls through as written and is `Undefined` exactly as before.
+                let key = canonical(self.declared, name);
+                return self.resolve_const(&key, site.order);
             }
             NsForm::Map { ns, map, key } => {
                 if let Some(bad) = unknown_prefix(ns, self.map_namespaces) {
@@ -706,7 +767,8 @@ impl Resolver for MapResolver<'_> {
                         suggestion: sibling_hint(bad, self.map_namespaces),
                     };
                 }
-                // Maps are keyed by their full literal `ns::MAP` (matching `collect_maps`).
+                // Maps are keyed by their full literal `ns::MAP` (matching `collect_maps`);
+                // `resolve_map` folds the written spelling onto that literal.
                 let map_full = format!("{ns}::{map}");
                 return self.resolve_map(&map_full, key, names, errors);
             }
@@ -750,7 +812,9 @@ impl Resolver for MapResolver<'_> {
         // **before** the declare-before-use check, so declaration order can never
         // silently change *which* const a name means: the chosen const is the one
         // ADR-0051 then judges.
-        let key = local_first(name, &site.scope, |k| self.declared.contains(k));
+        let key = local_first(name, &site.scope, |k| {
+            self.declared.get(&fold_name(k)).cloned()
+        });
         self.resolve_const(&key, site.order)
     }
 }
@@ -858,8 +922,12 @@ struct DefResolver<'a> {
     /// Names found to be part of a cycle (reported once, then left literal).
     cyclic: HashSet<String>,
     /// The namespaces some `const` declares, for the `@ns::NAME` unknown-namespace
-    /// check inside a const value (ADR-0072 §8).
-    const_namespaces: &'a HashSet<String>,
+    /// check inside a const value (ADR-0072 §8). A [`Canon`], so a differently-cased
+    /// namespace resolves and its hint is the declared spelling.
+    const_namespaces: &'a Canon,
+    /// The fold index over `defs`' keys — the oracle [`local_first`] asks, and what
+    /// canonicalizes a qualified reference onto the declared literal `defs` is keyed on.
+    canon: &'a Canon,
     env: &'a dyn EnvLookup,
 }
 
@@ -914,9 +982,12 @@ impl DefResolver<'_> {
         // (§3): inside `const foo::A "@{B}"`, `B` is `foo::B` when declared, else the
         // global `B`. A qualified name is already its own key.
         let key = if is_plain {
-            local_first(name, scope, |k| self.defs.contains_key(k))
+            local_first(name, scope, |k| self.canon.get(&fold_name(k)).cloned())
         } else {
-            name.to_string()
+            // A qualified reference is already its own key, but it may be spelled in
+            // another case than the `const` that declared it — and `defs` is keyed on the
+            // declared literal, so canonicalize before the DFS.
+            canonical(self.canon, name)
         };
         self.ensure_def(&key, names, errors)
     }
@@ -1316,15 +1387,41 @@ fn unknown_namespace_finding(
 
 /// The prefix of `ns` to blame for an unknown namespace (ADR-0073 §3), judged
 /// against a **prefix-closed** per-kind registry so membership is the node oracle.
-fn unknown_prefix<'a>(ns: &'a str, namespaces: &HashSet<String>) -> Option<&'a str> {
-    namespace::first_unknown_prefix(ns, |prefix| namespaces.contains(prefix))
+fn unknown_prefix<'a>(ns: &'a str, namespaces: &Canon) -> Option<&'a str> {
+    namespace::first_unknown_prefix(ns, |prefix| namespaces.contains_key(&fold_name(prefix)))
 }
 
 /// The hint for a blamed namespace prefix, over the `kind` registry — the nearest
 /// **sibling** namespace, so it names a namespace alone and never a whole `ns::name`
 /// (ADR-0072 §8, ADR-0073 §3/§4).
-fn sibling_hint(blamed: &str, namespaces: &HashSet<String>) -> Option<String> {
-    namespace::nearest_sibling(blamed, namespaces.iter().map(String::as_str))
+fn sibling_hint(blamed: &str, namespaces: &Canon) -> Option<String> {
+    // The `values` are the declared literals, so the hint offers the spelling the
+    // operator can paste — never a folded key.
+    namespace::nearest_sibling(blamed, namespaces.values().map(String::as_str))
+}
+
+/// Index every name in `declared` by its fold, first declaration winning per folded
+/// key — the [`Canon`] constructor for a registry whose members are namespace rungs
+/// rather than whole definitions.
+fn fold_index<'a>(declared: impl Iterator<Item = &'a str>) -> Canon {
+    let mut canon = Canon::new();
+    for name in declared {
+        canon
+            .entry(fold_name(name))
+            .or_insert_with(|| name.to_string());
+    }
+    canon
+}
+
+/// The declared literal `written` names in `canon`, or `written` itself when no
+/// declaration folds equal — the one canonicalization step a **qualified** reference
+/// takes before it becomes a registry key. The fall-through preserves today's
+/// `Undefined` / `NotAMap` outcomes for a name that simply does not exist.
+fn canonical(canon: &Canon, written: &str) -> String {
+    canon
+        .get(&fold_name(written))
+        .cloned()
+        .unwrap_or_else(|| written.to_string())
 }
 
 /// A finding for a list const used where a single value is required.
@@ -2309,6 +2406,213 @@ mod tests {
             matches!(err, ConfigError::UndefinedConst { ref name, .. } if name == "run"),
             "expected UndefinedConst(run), got {err:?}"
         );
+    }
+
+    // --- names fold case --------------------------------------
+
+    /// The case that makes a PascalCase rename safe: an unqualified `@NAME` inside
+    /// `service Afkd::Develop` still resolves `const afkd::PROMPTS`. Without the fold the
+    /// outward walk misses every rung, falls out of `local_first`'s `unwrap_or_else`, and
+    /// substitutes the literal token — silently, with no fault to read.
+    #[test]
+    fn an_unqualified_const_ref_resolves_across_the_namespace_case() {
+        let cfg = load(
+            r#"
+            const afkd::PROMPTS /srv/prompts
+            service Afkd::Develop {
+              trigger interval { every 1h; note "@PROMPTS" }
+              run { run_cmd "true" }
+            }
+            "#,
+        )
+        .unwrap();
+        assert_eq!(trigger_scalar(&cfg, "note"), "/srv/prompts");
+
+        // The qualified spelling folds too, and the local-first capture still wins over a
+        // global of the same name — the const chosen is the *namespaced* one.
+        let cfg = load(
+            r#"
+            const PROMPTS /global
+            const afkd::PROMPTS /local
+            service Afkd::Develop {
+              trigger interval { every 1h; note "@{AFKD::PROMPTS} @{PROMPTS}" }
+              run { run_cmd "true" }
+            }
+            "#,
+        )
+        .unwrap();
+        assert_eq!(trigger_scalar(&cfg, "note"), "/local /local");
+    }
+
+    /// A map's *name* folds the same way, unqualified and qualified — while its **keys**
+    /// stay data and never fold.
+    #[test]
+    fn a_map_reference_resolves_across_the_case_but_its_keys_do_not() {
+        let cfg = load(
+            r#"
+            map afkd::REPOS {
+              Blog  /srv/upper
+              blog  /srv/lower
+            }
+            service Afkd::Develop {
+              trigger interval { every 1h; note "@{repos:Blog} @{AFKD::Repos:blog}" }
+              run { run_cmd "true" }
+            }
+            "#,
+        )
+        .unwrap();
+        // Two entries, not one: `Blog` and `blog` are distinct keys of one map.
+        assert_eq!(trigger_scalar(&cfg, "note"), "/srv/upper /srv/lower");
+
+        // A key that really is absent still faults, naming the map **as declared** —
+        // never as the reference spelled it, and never as a folded key.
+        let out = collect(
+            r#"
+            map afkd::REPOS { blog /srv/blog }
+            service Afkd::Develop {
+              trigger interval { every 1h; note "@{repos:api}" }
+              run { run_cmd "true" }
+            }
+            "#,
+        );
+        let finding = find(&out, |e| matches!(e, ConfigError::UndefinedMapKey { .. }));
+        assert!(
+            matches!(&finding.error, ConfigError::UndefinedMapKey { map, key, .. }
+                if map == "afkd::REPOS" && key == "api"),
+            "got {:?}",
+            finding.error
+        );
+    }
+
+    /// Environment variable names are POSIX, not DSL names: `@{env:PATH}` and
+    /// `@{env:path}` are two lookups, whatever a `map` name does.
+    #[test]
+    fn env_references_do_not_fold() {
+        let cfg = load_env(
+            r#"service s { trigger interval { every 1h; note "@{env:PATH}/@{env:path}" }
+               run { run_cmd "true" } }"#,
+            &[("PATH", "/upper"), ("path", "/lower")],
+        )
+        .unwrap();
+        assert_eq!(trigger_scalar(&cfg, "note"), "/upper//lower");
+
+        // And an unset lower-case twin is undefined rather than folded onto the set one.
+        let err = load_env(
+            r#"service s { trigger interval { every 1h; note "@{env:path}" }
+               run { run_cmd "true" } }"#,
+            &[("PATH", "/upper")],
+        )
+        .unwrap_err();
+        assert!(
+            matches!(&err, ConfigError::UndefinedEnv { name, .. } if name == "path"),
+            "got {err:?}"
+        );
+
+        // `env:` is a **form**, matched before any fold (ADR-0072 §1), so `@{ENV:PATH}` is
+        // not an environment lookup at all — it is a read of a map named `ENV`, and with
+        // none declared it is an undefined *const*, exactly as it is today.
+        let err = load_env(
+            r#"service s { trigger interval { every 1h; note "@{ENV:PATH}" }
+               run { run_cmd "true" } }"#,
+            &[("PATH", "/upper")],
+        )
+        .unwrap_err();
+        assert!(
+            matches!(&err, ConfigError::UndefinedConst { name, .. } if name == "ENV:PATH"),
+            "got {err:?}"
+        );
+    }
+
+    /// The other side of decision 11: a map's *name* folds, so `map ENV` shadows the
+    /// `@{env:…}` namespace exactly as `map env` does — map first, then the environment.
+    /// The fold reaches this case, so the shadowing warning has to reach it too (asserted
+    /// beside `a_map_named_env_warns` in `validate.rs`).
+    #[test]
+    fn a_map_named_env_in_another_case_still_shadows_the_environment() {
+        let cfg = load_env(
+            r#"
+            map ENV { AFKD_X shadowed }
+            service s {
+              trigger interval { every 1h; note "@{env:AFKD_X}/@{env:PATH}" }
+              run { run_cmd "true" }
+            }
+            "#,
+            &[("AFKD_X", "real"), ("PATH", "/upper")],
+        )
+        .unwrap();
+        // The map's key wins over the real variable; a key the map lacks still falls
+        // through to the environment.
+        assert_eq!(trigger_scalar(&cfg, "note"), "shadowed//upper");
+    }
+
+    /// Two consts in one namespace whose names fold alike are one const: the second is a
+    /// `DuplicateConst` naming both spellings and both lines, and the **first** is the
+    /// one that resolves.
+    #[test]
+    fn two_consts_differing_only_in_case_are_one_const() {
+        let out = collect(
+            "const foo::PROMPTS /first\nconst foo::prompts /second\n\
+             service s { trigger interval { every 1h } run { run_cmd \"true\" } }\n",
+        );
+        let finding = find(&out, |e| matches!(e, ConfigError::DuplicateConst { .. }));
+        assert!(
+            matches!(&finding.error, ConfigError::DuplicateConst { name, first_name, first_line, second_line }
+                if first_name == "foo::PROMPTS" && name == "foo::prompts"
+                    && (*first_line, *second_line) == (1, 2)),
+            "got {:?}",
+            finding.error
+        );
+    }
+
+    /// A `ConstCycle` must never print a folded key: the registries stay keyed on the
+    /// declared literal, so the cycle names the consts exactly as they were written even
+    /// when the references reach them in another case.
+    #[test]
+    fn a_cycle_across_the_case_names_the_declared_spellings() {
+        let out = collect(
+            r#"
+            const Afkd::A "@{afkd::B}"
+            const Afkd::B "@{AFKD::A}"
+            service s { trigger interval { every 1h } run { run_cmd "true" } }
+            "#,
+        );
+        let finding = find(&out, |e| matches!(e, ConfigError::ConstCycle { .. }));
+        match &finding.error {
+            ConfigError::ConstCycle { names, .. } => {
+                assert!(
+                    names.iter().all(|n| n.starts_with("Afkd::")),
+                    "the cycle must name the declared spellings, got {names:?}"
+                );
+                assert_eq!(names.len(), 2, "{names:?}");
+            }
+            other => panic!("expected ConstCycle, got {other:?}"),
+        }
+    }
+
+    /// An unknown const namespace still faults across the fold, and its did-you-mean is
+    /// offered in the **declared** spelling.
+    #[test]
+    fn an_unknown_const_namespace_hints_the_declared_spelling() {
+        let err = load(
+            r#"
+            const Afkd::PROMPTS /srv
+            service s { trigger interval { every 1h; note "@{afkdd::PROMPTS}" }
+              run { run_cmd "true" } }
+            "#,
+        )
+        .unwrap_err();
+        match err {
+            ConfigError::UnknownNamespace {
+                kind,
+                namespace,
+                suggestion,
+                ..
+            } => {
+                assert_eq!((kind, namespace.as_str()), ("const", "afkdd"));
+                assert_eq!(suggestion.as_deref(), Some("Afkd"));
+            }
+            other => panic!("expected UnknownNamespace, got {other:?}"),
+        }
     }
 
     // --- @{NAME} interpolation ------------------------------------------------

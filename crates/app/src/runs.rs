@@ -337,7 +337,7 @@ mod tests {
 
     use crate::parity::{
         closed, opened, run_corpus, write_corpus_run, CORPUS_NOW_MS, CORPUS_POOL_COPY,
-        CORPUS_QUALIFIED, CORPUS_SEGMENT,
+        CORPUS_QUALIFIED, CORPUS_SEGMENT, CORPUS_SHOUTED,
     };
 
     /// The clock the corpus fixture is written against, so every `WHEN` below is a fixed,
@@ -397,8 +397,9 @@ mod tests {
 
     #[test]
     fn collect_narrows_to_one_service() {
-        // Both spellings of one service are one query — the name as the operator knows it
-        // and the segment the table prints — and neither drags in another service's rows.
+        // Every spelling of one service is one query — the name as the operator knows
+        // it, the segment the table prints, and either in another case, since case is not
+        // part of a name's identity — and none drags in another service's rows.
         let home = run_corpus();
         let base = base(&home);
         let typed =
@@ -406,6 +407,21 @@ mod tests {
         let segment =
             collect(Some(&base), Some(CORPUS_SEGMENT), RUNS_LIMIT).expect("so does its dir");
         assert_eq!(typed, segment, "name_segment is not idempotent here");
+        let shouted =
+            collect(Some(&base), Some(CORPUS_SHOUTED), RUNS_LIMIT).expect("and so does its shout");
+        assert_eq!(
+            typed, shouted,
+            "a cased spelling must reach the same corpus"
+        );
+        // …including the shouted *segment*, which is where idempotence earns its keep: the
+        // reader folds a segment that has already been folded.
+        let shouted_segment = collect(
+            Some(&base),
+            Some(&CORPUS_SEGMENT.to_uppercase()),
+            RUNS_LIMIT,
+        )
+        .expect("and its shouted segment");
+        assert_eq!(typed, shouted_segment);
         assert_eq!(typed.len(), 3, "{typed:?}");
         assert!(
             typed.iter().all(|row| row.service == CORPUS_SEGMENT),

@@ -932,13 +932,19 @@ pub fn instance_base(name: &str) -> Option<&str> {
 ///
 /// Sorted by the **parsed** index rather than lexically: at `MAX_INSTANCES` the two agree,
 /// but the order must not lean on the cap.
+///
+/// `base` is matched **folded** ([`crate::fold_name`]) — case is not part of a name's
+/// identity, so `afkd::develop` addresses a running `Afkd::Develop`. Members are the
+/// spellings `names` carried, so the frames a caller mints and the `<service>: <outcome>`
+/// lines it prints keep the daemon's own spelling.
 pub fn instance_family<'a>(base: &str, names: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let base_fold = crate::fold_name(base);
     let mut members: Vec<(usize, &str)> = names
         .filter_map(|name| {
-            if name == base {
+            if crate::fold_name(name) == base_fold {
                 return Some((0, name));
             }
-            if instance_base(name) != Some(base) {
+            if instance_base(name).map(crate::fold_name) != Some(base_fold.clone()) {
                 return None;
             }
             // Shape-checked above — the tail is a non-empty run of ASCII digits — so the
@@ -1761,5 +1767,37 @@ mod tests {
         let nested = ["a", "a+1", "a+1+2"];
         assert_eq!(family("a", &nested), ["a", "a+1"]);
         assert_eq!(family("a+1", &nested), ["a+1", "a+1+2"]);
+    }
+
+    /// The base is matched **folded**, so `afkd stop afkd::develop` reaches a running
+    /// `Afkd::Develop` — and the members come back in the **snapshot's** spellings, which
+    /// is what makes the frame the caller mints land on the daemon's byte-exact lookup.
+    #[test]
+    fn instance_family_matches_its_base_across_case_and_answers_in_the_live_spelling() {
+        let family = |base, names: &[&str]| instance_family(base, names.iter().copied());
+
+        let live = [
+            "Afkd::Develop+2",
+            "Afkd::Develop",
+            "Afkd::Develop+1",
+            "deploy",
+        ];
+        for spelling in ["afkd::develop", "Afkd::Develop", "AFKD::DEVELOP"] {
+            assert_eq!(
+                family(spelling, &live),
+                ["Afkd::Develop", "Afkd::Develop+1", "Afkd::Develop+2"],
+                "addressed as `{spelling}`"
+            );
+        }
+        // A non-ASCII name folds too, and a near-miss still misses.
+        let wide = ["MÜNCHEN::Bereitstellung", "MÜNCHEN::Bereitstellung+1"];
+        assert_eq!(
+            family("münchen::bereitstellung", &wide),
+            ["MÜNCHEN::Bereitstellung", "MÜNCHEN::Bereitstellung+1"]
+        );
+        assert!(family("munchen::bereitstellung", &wide).is_empty());
+        // The suffix is ASCII digits and is not part of the fold's business: a copy with
+        // no base live is still no family.
+        assert!(family("afkd::develop", &["Afkd::Develop+1"]).is_empty());
     }
 }

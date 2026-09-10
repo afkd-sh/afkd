@@ -2384,6 +2384,11 @@ pub(crate) const CORPUS_QUALIFIED: &str = "lunchbox::develop";
 /// Its on-disk segment — the spelling the listing prints, and the one `afkd trace` resolves.
 pub(crate) const CORPUS_SEGMENT: &str = "lunchbox__develop";
 
+/// The same service shouted. A name's identity ignores case, so this is a **third**
+/// spelling of one corpus, not a fourth service — the reader that folds it wrong starts a
+/// second run dir beside the first.
+pub(crate) const CORPUS_SHOUTED: &str = "LUNCHBOX::DEVELOP";
+
 /// The corpus fixture's `instances auto` pool copy: a real service no config lists, so its
 /// segment is the *only* name anything can give it.
 pub(crate) const CORPUS_POOL_COPY: &str = "afkd__discuss+1";

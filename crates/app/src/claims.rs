@@ -19,11 +19,19 @@
 //! [`set_claim_journal`]); the vendor forge factories read it ([`current_claim_journal`])
 //! and hand it to each trigger. This mirrors the run-lock's process-singleton nature —
 //! the per-home journal, like the per-home lock, has exactly one writer.
+//!
+//! **Owner keys are folded.** The top-level key is the trigger's owner — a service name —
+//! and a name's identity ignores case, so the file side folds it
+//! ([`afkd_config::fold_name`]). Renaming `service afkd::develop` to `Afkd::Develop` then
+//! reads the same journal back rather than orphaning every in-flight unit into an entry no
+//! reaper can reach. The engine keeps handing the authored spelling; only the persisted key
+//! folds.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 
+use afkd_config::fold_name;
 use afkd_engine::claimjournal::ClaimJournal;
 
 /// The process-wide claim journal a headless run installs (ADR-0059). Unset on the
@@ -90,7 +98,7 @@ impl ClaimJournal for FileClaimJournal {
         let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         inner
             .live
-            .entry(owner.to_string())
+            .entry(fold_name(owner))
             .or_default()
             .insert(key.to_string());
         let live = inner.live.clone();
@@ -100,18 +108,19 @@ impl ClaimJournal for FileClaimJournal {
 
     fn release(&self, owner: &str, key: &str) {
         let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(keys) = inner.live.get_mut(owner) {
+        let owner = fold_name(owner);
+        if let Some(keys) = inner.live.get_mut(&owner) {
             keys.remove(key);
             if keys.is_empty() {
-                inner.live.remove(owner);
+                inner.live.remove(&owner);
             }
         }
         // Also drop it from the victim snapshot: a reaped (or normally-completed) unit
         // must not be reaped again on a later re-arm.
-        if let Some(keys) = inner.victims.get_mut(owner) {
+        if let Some(keys) = inner.victims.get_mut(&owner) {
             keys.remove(key);
             if keys.is_empty() {
-                inner.victims.remove(owner);
+                inner.victims.remove(&owner);
             }
         }
         let live = inner.live.clone();
@@ -126,12 +135,12 @@ impl ClaimJournal for FileClaimJournal {
         // next beat rather than the recovery waiting for one.
         inner
             .live
-            .entry(owner.to_string())
+            .entry(fold_name(owner))
             .or_default()
             .insert(key.to_string());
         inner
             .victims
-            .entry(owner.to_string())
+            .entry(fold_name(owner))
             .or_default()
             .insert(key.to_string());
         let live = inner.live.clone();
@@ -143,7 +152,7 @@ impl ClaimJournal for FileClaimJournal {
         let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         inner
             .victims
-            .get(owner)
+            .get(&fold_name(owner))
             .map(|keys| keys.iter().cloned().collect())
             .unwrap_or_default()
     }
@@ -256,6 +265,45 @@ mod tests {
         // A successful retry clears both sets, so the key is never reaped twice.
         journal.release("svc", "acme/r#1");
         assert!(journal.in_flight("svc").is_empty());
+    }
+
+    #[test]
+    fn a_case_rename_reads_back_its_own_in_flight_claims() {
+        // The rename this survives: `service afkd::develop` becomes `Afkd::Develop` between
+        // one process and the next, and the units it had in flight must still be reapable.
+        // The owner is a name, so the persisted key folds — otherwise the restart looks for
+        // `Afkd::Develop` in a file that says `afkd::develop` and every claim is orphaned.
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let path = dir.path().join("claims.json");
+        let journal = FileClaimJournal::load(path.clone());
+        journal.claim("Afkd::Develop", "acme/r#1");
+        journal.claim("afkd::develop", "acme/r#2");
+
+        // A restart under the third spelling reads both back as its crash victims.
+        let restarted = FileClaimJournal::load(path.clone());
+        assert_eq!(
+            restarted.in_flight("AFKD::DEVELOP"),
+            vec!["acme/r#1".to_string(), "acme/r#2".to_string()],
+        );
+        // The file itself carries one folded owner, not two — a second key would be the
+        // orphaned corpus in miniature.
+        let written = std::fs::read_to_string(&path).expect("the journal persisted");
+        assert!(written.contains("\"afkd::develop\""), "{written}");
+        assert!(!written.contains("Afkd::Develop"), "{written}");
+
+        // …and a release under yet another spelling clears them.
+        restarted.release("afkd::Develop", "acme/r#1");
+        restarted.release("AFKD::develop", "acme/r#2");
+        assert!(restarted.in_flight("Afkd::Develop").is_empty());
+
+        // A non-ASCII owner folds through the same seam.
+        let journal = FileClaimJournal::load(dir.path().join("wide.json"));
+        journal.claim("MÜNCHEN::Bereitstellung", "acme/r#3");
+        journal.abandon("münchen::bereitstellung", "acme/r#3");
+        assert_eq!(
+            journal.in_flight("München::Bereitstellung"),
+            vec!["acme/r#3".to_string()]
+        );
     }
 
     #[test]

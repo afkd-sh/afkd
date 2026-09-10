@@ -81,7 +81,7 @@ pub use model::{
     QueuePriority, QueueRef, RunsDirSetting, Sandbox, Service, Step, TopSetting, Trigger, Workflow,
     ENV_INSTANCE,
 };
-pub use namespace::name_segment;
+pub use namespace::{fold_name, name_segment};
 pub use report::{Finding, LoadOutcome};
 pub use resolve::{ConfigLoader, ConfigLoaderBuilder};
 pub use semantic::{semantically_eq, StripSpans};

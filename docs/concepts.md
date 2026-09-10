@@ -30,7 +30,10 @@ service nightly_report {
 
 Services can be namespaced with `::` (`docs::build`, `docs::deploy`), which is
 purely a naming convention the dashboard folds into groups — there is no `group`
-key. Two service keys change how many run at once, in opposite directions:
+key. A name's identity **ignores case**: `Docs::Build` and `docs::build` are the same
+service, so declaring both is a load error, and afkd shows the spelling you authored
+while the run directory and the git branch it cuts are lowercase. Two service keys
+change how many run at once, in opposite directions:
 `instances N` materializes several independent copies of one service
 (`name`, `name+1`, …) so it can work several items in parallel, while a `queue` is
 a named lane *shared between* services, so at most the lane's declared `parallelism`

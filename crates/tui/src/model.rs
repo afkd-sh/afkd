@@ -9989,6 +9989,57 @@ mod tests {
     }
 
     #[test]
+    fn a_pascal_case_service_renders_as_authored_and_still_matches_a_lowercase_needle() {
+        // The dashboard is the one surface that must keep the **authored** spelling: the run
+        // dir, the branch and every registry fold case, but a card names its service as the
+        // config wrote it, buckets under the namespace as the config wrote it, and the `/`
+        // needle keeps matching case-insensitively across both. Pinned against a PascalCase
+        // fixture so the fold cannot quietly reach the display.
+        let mut m = DashboardModel::seed(
+            "root.conf",
+            Instant::now(),
+            vec![
+                CardModel::seed("Afkd::Develop", "manual", false),
+                CardModel::seed("Afkd::Discuss", "manual", false),
+                CardModel::seed("MÜNCHEN::Bereitstellung", "manual", false),
+            ],
+        );
+        m.cards[0].group = "Afkd".to_string();
+        m.cards[1].group = "Afkd".to_string();
+        m.cards[2].group = "MÜNCHEN".to_string();
+        m.apply_intent(UiIntent::ViewToggle);
+        m.ui.set_collapsed("Afkd".to_string(), false);
+        m.ui.set_collapsed("MÜNCHEN".to_string(), false);
+        m.select_initial();
+
+        // The authored spellings, under the authored group headers.
+        assert_eq!(
+            fold_shape(&m),
+            [
+                "group Afkd d0 n2 collapsed=false last=true",
+                "service Afkd::Develop d1 last=false",
+                "service Afkd::Discuss d1 last=true",
+                "group MÜNCHEN d0 n1 collapsed=false last=true",
+                "service MÜNCHEN::Bereitstellung d1 last=true",
+            ]
+        );
+
+        // A lowercase needle matches the PascalCase service name…
+        type_needle(&mut m, "develop");
+        assert_eq!(service_names(&m), ["Afkd::Develop"]);
+
+        // …and a lowercase needle matches the group name, surfacing both its members.
+        m.apply_intent(UiIntent::FilterClear);
+        type_needle(&mut m, "afkd");
+        assert_eq!(service_names(&m), ["Afkd::Develop", "Afkd::Discuss"]);
+
+        // …including a non-ASCII one, which an ASCII-only lowercase would miss.
+        m.apply_intent(UiIntent::FilterClear);
+        type_needle(&mut m, "münchen");
+        assert_eq!(service_names(&m), ["MÜNCHEN::Bereitstellung"]);
+    }
+
+    #[test]
     fn group_folds_are_inert_in_flat_view() {
         // Decision: with no header on screen, the four group folds do nothing rather than
         // silently rewriting a collapse set nothing reflects (the `?` legend drops their rows

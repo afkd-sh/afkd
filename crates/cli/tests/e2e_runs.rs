@@ -225,6 +225,57 @@ fn runs_lists_narrows_and_refuses_an_unknown_service() {
     drain(daemon);
 }
 
+/// One corpus, every spelling: a name's identity ignores case, so `afkd runs` and
+/// `afkd trace` reach the very same run dir whether the operand is the qualified name, the
+/// on-disk segment, or either of those shouted. Driven against a real daemon's real corpus,
+/// because the point is that the *writer* and the *readers* fold identically — a reader that
+/// folded differently would list nothing and be indistinguishable from an empty corpus.
+#[test]
+fn runs_and_trace_reach_one_corpus_from_every_spelling() {
+    let port = free_loopback_port();
+    let (dir, daemon) = daemon_with(&one_fire_config(port));
+    fire_once(dir.path());
+
+    let (_, canonical, err) = afkd(dir.path(), &["runs", SVC]);
+    assert_eq!(canonical.lines().count(), 2, "stderr=\n{err}");
+    let (service, run) = scrape_pair(&canonical);
+    // The printed cell is the lowercase on-disk segment, by design (the encoding is not
+    // reversible, so the table cannot spell the authored name).
+    assert_eq!(service, SEGMENT);
+
+    for spelling in [
+        SVC.to_uppercase(),
+        SEGMENT.to_uppercase(),
+        "Lunchbox::Develop".to_string(),
+    ] {
+        let (code, out, err) = afkd(dir.path(), &["runs", &spelling]);
+        assert_eq!(code, Some(0), "`{spelling}` did not list; stderr=\n{err}");
+        assert_eq!(
+            scrape_pair(&out),
+            (service.clone(), run.clone()),
+            "`{spelling}` reached a different corpus"
+        );
+
+        // …and the same spelling is a `trace` argument for the very same run.
+        let (code, tree, err) = afkd(dir.path(), &["trace", &format!("{spelling}/{run}")]);
+        assert_eq!(code, Some(0), "`{spelling}/{run}`; stderr=\n{err}");
+        assert!(
+            tree.contains(RUN_CMD),
+            "`{spelling}` traced a different run; tree=\n{tree}"
+        );
+    }
+
+    // A name that folds to nothing is still a reason, quoting what was typed.
+    let (code, out, err) = afkd(dir.path(), &["runs", "LUNCHBOX::ABSENT"]);
+    assert_eq!(code, Some(1), "stdout=\n{out}");
+    assert!(
+        reason(&err).starts_with("afkd runs: no runs recorded for LUNCHBOX::ABSENT"),
+        "the reason names the service as typed: {err:?}"
+    );
+
+    drain(daemon);
+}
+
 // --- A service whose dirs recorded no fire lists nothing ----------------------------
 
 #[test]

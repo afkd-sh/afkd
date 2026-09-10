@@ -25,6 +25,7 @@ says so plainly, not a proposal to rename anything.
 | **invocation** | One `run_agent` step's agent call — finer grain than a run. | a **run** (a run can contain several invocations). |
 | **unit of work** | The external item a trigger turns into a run: a Trello card, a Gitea/GitHub/GitLab issue or PR/MR, or the `WorkerTask` itself. | a **run** (the input item vs. its execution). |
 | **claim** | The durable marker that a run / unit of work is owned (the headless claim + the stale-claim reaper). Also the verb: afkd *claims* a unit of work. | — |
+| **name** | A definition's identity *and* its key — a `service`/`agent`/`workflow`/`sandbox`/`queue`, a `const`, a `map`, and every `::` namespace segment of one. **Case-insensitive**: two names that differ only in case are one name, so declaring both is a load error, and the on-disk run directory and git branch segment are lowercase. | a **key** in a `map`, or an environment variable name — both data, and both case-**sensitive**. |
 | **seam** | An internal architectural boundary the core defines and vendors/front-ends plug into: the worker seam, `Reporter`, `ServiceControl`, `LogSink`, `WallClock`/`FsWatch`. | — |
 | **daemon** | The headless supervisor process (`afkd [PATH]`) — a server, or a systemd unit. | a **client**. |
 | **client** | A process that attaches to a daemon (`afkd top`). | a **daemon**. |

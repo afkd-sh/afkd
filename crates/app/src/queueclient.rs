@@ -34,6 +34,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
+use afkd_config::fold_name;
 use unicode_width::UnicodeWidthStr;
 
 use crate::control::Report;
@@ -127,6 +128,10 @@ pub fn run_queue(
     } = attached;
     let endpoint = target.label();
 
+    // Canonicalize the operand once, before anything reads or writes it — see
+    // [`canonical_lane`].
+    let queue = queue.map(|written| canonical_lane(&services, written));
+
     let report = match (queue, parallelism) {
         // The read forms are answered off the snapshot already in hand: no frame is written,
         // no reader thread is spawned, and nothing waits.
@@ -159,6 +164,23 @@ pub fn run_queue(
         eprintln!("{}", report.line);
         Ok(Outcome::Failure)
     }
+}
+
+/// The operand as the **daemon** spells it: the snapshot lane whose name folds equal to
+/// `written`, or `written` itself when the snapshot names no such lane.
+///
+/// A lane name is a name, so `afkd queue Develop` addresses lane `develop`. Done once, at the
+/// top of [`run_queue`], because one rebind fixes all three things the operand feeds — the
+/// read ([`read_report`]), the [`Command::QueueParallelism`] frame, and the answer match
+/// ([`classify`]) — and because it keeps the daemon's own lane registry byte-exact: what it is
+/// handed is already the spelling it minted, so the daemon still never folds a lane. A lane
+/// nothing on the snapshot names is left exactly as typed, so the refusal quotes the operator.
+fn canonical_lane(services: &[ServiceState], written: String) -> String {
+    lanes(services)
+        .into_iter()
+        .map(|(lane, _)| lane)
+        .find(|lane| fold_name(lane) == fold_name(&written))
+        .unwrap_or(written)
 }
 
 /// Every lane the snapshot's services name, deduplicated and sorted by name, each folded to
@@ -225,8 +247,10 @@ fn list_report(services: &[ServiceState], endpoint: &str) -> Report {
 /// there is none.
 ///
 /// The lane is matched byte-exact against the spelling the daemon uses (the resolved,
-/// canonical name the listing prints): this client resolves nothing, exactly as the five
-/// service verbs take a service name as the daemon knows it.
+/// canonical name the listing prints). The operand *becomes* that spelling before it gets
+/// here: [`run_queue`] folds it onto the snapshot's lane by case first, so the match itself
+/// resolves nothing and a lane the daemon does not name arrives — and is reported — exactly
+/// as the operator wrote it.
 fn read_report(services: &[ServiceState], queue: &str, endpoint: &str) -> Report {
     let Some((_, width)) = lanes(services).into_iter().find(|(lane, _)| lane == queue) else {
         return Report::fail(format!(
@@ -426,6 +450,67 @@ mod tests {
         );
         assert_eq!(
             read_report(&services, "媒体", ENDPOINT),
+            Report::fail(format!(
+                "afkd queue: no service on the daemon at {ENDPOINT} is on queue 媒体"
+            ))
+        );
+    }
+
+    #[test]
+    fn the_operand_is_canonicalized_onto_the_daemons_spelling() {
+        // A lane name is a name, so `afkd queue OPS::媒体` addresses the daemon's
+        // `ops::媒体`. One canonicalization has to fix all three surfaces the operand feeds
+        // — the read, the command frame, and the answer match — so all three are asserted
+        // off the same rebind rather than three hand-written cases.
+        let services = vec![
+            on("ops::holder", "ops::媒体", Some(3)),
+            on("packer", "Build", Some(1)),
+        ];
+        for (typed, canonical) in [
+            ("OPS::媒体", "ops::媒体"),
+            ("ops::媒体", "ops::媒体"),
+            ("build", "Build"),
+            ("BUILD", "Build"),
+        ] {
+            let queue = canonical_lane(&services, typed.to_string());
+            assert_eq!(queue, canonical, "`{typed}` must canonicalize");
+
+            // 1. The read answers the lane's width.
+            let expected = if canonical == "Build" { "1" } else { "3" };
+            assert_eq!(
+                read_report(&services, &queue, ENDPOINT),
+                Report::ok(expected)
+            );
+
+            // 2. The command frame carries the daemon's spelling, so its byte-exact lane
+            //    registry finds the slot.
+            let command = Command::QueueParallelism {
+                queue: queue.clone(),
+                parallelism: 4,
+            };
+            assert!(
+                matches!(&command, Command::QueueParallelism { queue, .. } if queue == canonical),
+                "the frame must name `{canonical}`"
+            );
+
+            // 3. …and the daemon's broadcast, which names that same spelling, is read as
+            //    *this* invocation's answer rather than another lane's.
+            let answer = Frame::Meta(Meta::QueueParallelism {
+                queue: canonical.to_string(),
+                parallelism: 4,
+            });
+            assert_eq!(
+                classify(&answer, &queue),
+                Some(Report::ok(format!("{canonical}: parallelism 4")))
+            );
+        }
+
+        // A lane the snapshot does not name is left exactly as typed, so the refusal quotes
+        // the operator rather than a spelling nobody wrote.
+        let queue = canonical_lane(&services, "媒体".to_string());
+        assert_eq!(queue, "媒体");
+        assert_eq!(
+            read_report(&services, &queue, ENDPOINT),
             Report::fail(format!(
                 "afkd queue: no service on the daemon at {ENDPOINT} is on queue 媒体"
             ))

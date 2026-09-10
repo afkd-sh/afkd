@@ -273,6 +273,18 @@ fine, `service "my job"` is not parseable.
 **Lists are space-separated.** `read_only "/usr" "/etc/ssl"` is a two-element list.
 A comma is not a separator and is rejected.
 
+**A name's identity ignores case.** `service Afkd::Develop` and `service afkd::develop`
+are the same name — declaring both is a load error naming both spellings and both lines,
+and so is spelling one namespace two ways (`service Afkd::a` beside `service afkd::b`,
+which would draw two dashboard groups for one namespace). It holds for every definition
+kind and for `const` / `map` names and their namespaces, so `run_agent afkd::coder`
+resolves `agent Afkd::Coder`. **Data does not fold**: a `map`'s keys, an environment
+variable name in `env { … }` or `@{env:NAME}`, a `@{run:key}` fact, a path, a glob, an
+agent's `model`. afkd keeps showing the authored spelling everywhere, but a name that
+becomes a **path** is lowercase — the run dir is `<runs_dir>/afkd__develop/` and the
+worktree branch is `afkd/run/afkd__develop/<token>` — so a case rename keeps its run
+corpus and its branches instead of starting a second set.
+
 **Line continuation.** A `\` at the end of a physical line joins it to the next.
 
 **Comments.** `#` to end of line.
@@ -326,8 +338,9 @@ A top-level `const NAME value…` names a value; there are three reference forms
   characters (a git revision like `@@{upstream}`).
 
 Consts are global and order-independent across every included file, immutable (a
-duplicate name is an error), and resolved statically — an undefined name or a
-reference cycle is a load-time error, never a runtime surprise.
+duplicate name is an error — including two names in one namespace that differ only in
+case), and resolved statically — an undefined name or a reference cycle is a load-time
+error, never a runtime surprise.
 
 A const may also be **namespaced** (`const ns::NAME`), and namespaces **nest to any
 depth** — `const a::b::c::NAME` is `NAME` in the namespace `a::b::c`, the part before
@@ -343,7 +356,9 @@ forms:
   the namespace of the definition whose text is being substituted, so a
   `const foo::A "@{B}"` resolves `B` as `foo::B` when declared, whoever reads
   `foo::A`. Declaring `ns::X` therefore **captures** every unqualified `X` written in
-  that namespace and below it, and the global `X` becomes unspellable from there.
+  that namespace and below it, and the global `X` becomes unspellable from there. The
+  name and every namespace segment ignore case, so `@PROMPTS` inside
+  `service Afkd::Develop` resolves `const afkd::PROMPTS`.
 
 The `@{…}` interpolation form has two **reserved namespaces** beside a plain const
 name — a prefix inside the braces routes the lookup elsewhere:
@@ -733,7 +748,9 @@ not namespacing. A **nested** namespace draws a **nested tree**: a
 previous and spelling only its own segment, with the member under the innermost
 one; a header's rollup, its collapse and its group operator keys all cover the whole
 subtree (the header spells no count; the footer words it while the header is
-selected). The namespace is part of the service's **qualified identity**
+selected). A namespace is a name, so two definitions spelling one differently would split
+a bucket in two: that is a load error instead. The namespace is part of the service's
+**qualified identity**
 (`ns::name`), so re-namespacing a running service is an identity change, not an
 edit: on reload the old qualified name **orphans** (🪦, keeps running detached
 from config, its `runs/old-ns::name` history abandoned) and the new one is

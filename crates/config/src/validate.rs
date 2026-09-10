@@ -17,7 +17,8 @@
 //! TODO(phase-2): the other half of ADR-0004's referential backlog — `break` outside
 //! a `times` — is still deferred; not implemented in this slice.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::hash_map::Entry;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::error::ConfigError;
@@ -28,7 +29,9 @@ use crate::model::{
     LifecycleTarget, PoolSpec, Prompt, Queue, QueueRef, RunsDirSetting, Sandbox, Service, Step,
     TopSetting, Workflow, ENV_INSTANCE,
 };
-use crate::namespace::{first_unknown_prefix, is_under, nearest_sibling, scope_chain};
+use crate::namespace::{
+    first_unknown_prefix, fold_name, is_under, nearest_sibling, prefixes, scope_chain,
+};
 use crate::raw::{Located, RawConfig};
 use crate::report::{Finding, LoadOutcome};
 use crate::settings::{SettingsTree, SettingsValue};
@@ -170,6 +173,10 @@ pub(crate) fn validate_collecting(raw: RawConfig) -> LoadOutcome {
 fn collect_semantic(mut raw: RawConfig) -> (Option<Config>, Vec<Finding>, Vec<ConfigWarning>) {
     let mut errors: Vec<Finding> = Vec::new();
     check_unique_names(&raw, &mut errors);
+    // Namespaces are implicit, so nothing but this pass would notice two files spelling
+    // one of them differently — and the fold would then merge them while the dashboard
+    // drew two groups. Runs straight after `check_unique_names` because it yields to it.
+    check_namespace_case(&raw, &mut errors);
     // Map names are their own namespace (a map is not a `DEFINITION_KIND`), so this
     // is map-vs-map only — a map may share a name with a service/const — and stays
     // separate from `check_unique_names`. `raw.maps` is only borrowed (never lowered
@@ -549,21 +556,85 @@ fn check_unique_names(raw: &RawConfig, errors: &mut Vec<Finding>) {
     // namespaced `foo::x` (`("foo","x")`) and a quoted global `"foo::x"` (`("","foo::x")`)
     // no longer collide, while two `foo::x` still do. A no-op for every existing config
     // (all namespaces are `""`, so the key is `("", full)` = the full literal).
-    let mut seen: HashMap<(&str, &str), usize> = HashMap::new();
+    //
+    // Both halves of the key **fold** ([`fold_name`]): case is not part of a name's
+    // identity, so `service Afkd::x` and `service afkd::x` are the same name and one of
+    // them has to go — which is also what keeps `name_segment`'s case collapse
+    // unreachable, since two names that would share a run dir cannot both load. The
+    // value carries the first definition's **authored literal** beside its line, so the
+    // fault can name both spellings rather than claim one name was written twice.
+    let mut seen: HashMap<(String, String), (usize, &str)> = HashMap::new();
     for (name, namespace, line, file) in definition_names(raw) {
-        let key = (namespace, bare_of(name, namespace));
-        if let Some(&first) = seen.get(&key) {
+        let key = (fold_name(namespace), fold_name(bare_of(name, namespace)));
+        if let Some(&(first_line, first_name)) = seen.get(&key) {
             errors.push(Finding {
                 file: file.clone(),
                 error: ConfigError::DuplicateDefinition {
-                    // The diagnostic still reports the full literal the user wrote.
+                    // The diagnostic still reports the full literals the user wrote.
                     name: name.to_string(),
-                    first_line: first,
+                    first_name: first_name.to_string(),
+                    first_line,
                     second_line: line,
                 },
             });
         } else {
-            seen.insert(key, line);
+            seen.insert(key, (line, name));
+        }
+    }
+}
+
+/// Reject two definitions that spell one **namespace** differently — `service Afkd::a`
+/// beside `service afkd::b`, at any depth.
+///
+/// Namespaces are implicit: a namespace exists because a definition names it, so
+/// nothing else would ever notice the disagreement. Folding the resolution comparisons
+/// alone would let the two resolve as one namespace while the dashboard drew two groups
+/// (a service's namespace is its tree bucket), so the fold needs this rejection to stay
+/// a bijection. Every **prefix** of every definition's namespace is keyed folded, first
+/// literal wins, and a later rung that folds equal but is spelled differently is the
+/// fault — located at the later definition's file, naming both spellings and both lines.
+///
+/// It **yields** to [`check_unique_names`]: a definition that is itself a fold-duplicate
+/// would otherwise raise two faults for one typo (`service Afkd::x` beside
+/// `service afkd::x` collides on the name *and* on the namespace), so such a definition
+/// is skipped here — and never recorded, so a genuinely different later definition under
+/// `afkd::` is still blamed against the first spelling. The suppression cannot swallow a
+/// fault: both passes walk [`definition_names`] in one order under one fold key, so a
+/// definition skipped here is always reported there, and `DuplicateDefinition` names
+/// both spellings and both lines too.
+fn check_namespace_case(raw: &RawConfig, errors: &mut Vec<Finding>) {
+    let mut canon: HashMap<String, (&str, usize)> = HashMap::new();
+    let mut seen: HashSet<(String, String)> = HashSet::new();
+    for (name, namespace, line, file) in definition_names(raw) {
+        if !seen.insert((fold_name(namespace), fold_name(bare_of(name, namespace)))) {
+            continue;
+        }
+        // Shortest rung first, and the walk stops at the **first** disagreement: once
+        // `a::B` and `a::b` are reported, every deeper rung differs as a string too, and
+        // naming `a::B::c` beside it would be the same fault twice. Nothing below the
+        // divergence is recorded either — those rungs hang off a namespace path this
+        // definition does not agree on.
+        for rung in prefixes(namespace) {
+            match canon.entry(fold_name(rung)) {
+                Entry::Vacant(slot) => {
+                    slot.insert((rung, line));
+                }
+                Entry::Occupied(slot) => {
+                    let &(first, first_line) = slot.get();
+                    if first != rung {
+                        errors.push(Finding {
+                            file: file.clone(),
+                            error: ConfigError::NamespaceCaseConflict {
+                                namespace: rung.to_string(),
+                                first: first.to_string(),
+                                first_line,
+                                line,
+                            },
+                        });
+                        break;
+                    }
+                }
+            }
         }
     }
 }
@@ -625,21 +696,28 @@ fn check_unique_map_names(maps: &[Located<RawMap>], errors: &mut Vec<Finding>) {
     // ADR-0072 §3: keyed on `(namespace, bare)` like `check_unique_names`, so `foo::m`
     // and a bare `m` are distinct maps. A no-op for every existing config (all map
     // namespaces are `""`).
-    let mut seen: HashMap<(&str, &str), usize> = HashMap::new();
+    // Keyed folded like `check_unique_names`, and for the same reason: a map name is a
+    // name, so `map Repos` and `map repos` are one map. The value carries the first
+    // `map`'s authored literal beside its line so the fault can name both spellings.
+    let mut seen: HashMap<(String, String), (usize, &str)> = HashMap::new();
     for located in maps {
         let map = &located.item;
-        let key = (map.namespace.as_str(), bare_of(&map.name, &map.namespace));
-        if let Some(&first_line) = seen.get(&key) {
+        let key = (
+            fold_name(&map.namespace),
+            fold_name(bare_of(&map.name, &map.namespace)),
+        );
+        if let Some(&(first_line, first_name)) = seen.get(&key) {
             errors.push(Finding {
                 file: located.file.clone(),
                 error: ConfigError::DuplicateMap {
                     name: map.name.clone(),
+                    first_name: first_name.to_string(),
                     first_line,
                     second_line: map.line,
                 },
             });
         } else {
-            seen.insert(key, map.line);
+            seen.insert(key, (map.line, map.name.as_str()));
         }
     }
 }
@@ -653,7 +731,12 @@ fn check_unique_map_names(maps: &[Located<RawMap>], errors: &mut Vec<Finding>) {
 fn collect_map_reserved_warnings(maps: &[Located<RawMap>]) -> Vec<ConfigWarning> {
     maps.iter()
         .filter_map(|located| {
-            let namespace = match located.item.name.as_str() {
+            // A map's *name* folds, so a global `map ENV` shadows `@{env:…}` exactly as
+            // `map env` does — the warning has to fold with it or it would go silent on
+            // the very spelling the fold newly lets shadow. The `env:`/`run:` *forms* in
+            // a reference are keywords and stay byte-exact (ADR-0072 §1), so `@{ENV:X}`
+            // is still not an environment lookup.
+            let namespace = match fold_name(&located.item.name).as_str() {
                 "env" => ReservedNamespace::Env,
                 "run" => ReservedNamespace::Run,
                 _ => return None,
@@ -890,13 +973,27 @@ fn bare_of<'a>(full: &'a str, ns: &str) -> &'a str {
 /// `consts::local_first` folds. It never yields `UnknownNamespace` — an unqualified
 /// name names no namespace. A quoted def carries an empty namespace, so it can only
 /// be reached by an unqualified reference (§9), never a qualified one.
+///
+/// Every comparison **folds** ([`fold_name`]): case is not part of a name's identity,
+/// so `run_agent afkd::coder` resolves a declared `agent Afkd::Coder`. `Found` still
+/// carries the **declared literal**, which is what `resolve_step_refs` stamps back onto
+/// the step — so the engine's byte-exact `find` keeps working and needs no fold of its
+/// own.
 fn resolve_name(reference: &str, enclosing_ns: &str, defs: &[(&str, &str)]) -> NameResolution {
+    // Folded once per call rather than once per comparison: `defs` is a small per-call
+    // slice, but the walk below sweeps it a rung at a time.
+    let folded: Vec<(String, String)> = defs
+        .iter()
+        .map(|(full, def_ns)| (fold_name(full), fold_name(def_ns)))
+        .collect();
+    let reference_fold = fold_name(reference);
     if let Some((ns, bare)) = reference.rsplit_once("::") {
-        if defs
+        let ns_fold = fold_name(ns);
+        if let Some(index) = folded
             .iter()
-            .any(|(full, def_ns)| *def_ns == ns && *full == reference)
+            .position(|(full, def_ns)| *def_ns == ns_fold && *full == reference_fold)
         {
-            return NameResolution::Found(reference.to_string());
+            return NameResolution::Found(defs[index].0.to_string());
         }
         // `defs` is a small per-call slice, so the node oracle is a linear `is_under`
         // scan here where `consts.rs` can afford a prefix-closed set. A def sitting
@@ -916,11 +1013,12 @@ fn resolve_name(reference: &str, enclosing_ns: &str, defs: &[(&str, &str)]) -> N
     // out to the global rung (where `bare_of(full, "")` is the full literal, so the
     // last rung *is* the old global fallback).
     for rung in scope_chain(enclosing_ns) {
-        if let Some((full, _)) = defs
+        let rung = fold_name(rung);
+        if let Some(index) = folded
             .iter()
-            .find(|(full, def_ns)| *def_ns == rung && bare_of(full, def_ns) == reference)
+            .position(|(full, def_ns)| *def_ns == rung && bare_of(full, def_ns) == reference_fold)
         {
-            return NameResolution::Found((*full).to_string());
+            return NameResolution::Found(defs[index].0.to_string());
         }
     }
     NameResolution::UnknownName
@@ -1460,14 +1558,18 @@ fn check_lifecycle_step(
 /// exactly (today's rule); a bare name matches when the owner is namespaced and
 /// `owner_full == "{owner_ns}::{name}"` (a bare ref inside `service foo::x` resolves to
 /// self). `None` (a workflow body) never targets self.
+///
+/// Folded like every other name comparison, so an `afkd_stop Afkd::Develop` inside
+/// `service afkd::develop` is still `self` rather than a stop of a stranger.
 fn targets_owner(name: &str, owner: Option<(&str, &str)>) -> bool {
     let Some((owner_full, owner_ns)) = owner else {
         return false;
     };
-    name == owner_full
+    let (name_fold, owner_fold) = (fold_name(name), fold_name(owner_full));
+    name_fold == owner_fold
         || (!owner_ns.is_empty()
             && !name.contains("::")
-            && owner_full == format!("{owner_ns}::{name}"))
+            && owner_fold == format!("{}::{name_fold}", fold_name(owner_ns)))
 }
 
 /// Walk `steps`, checking every lifecycle verb against the enclosing service `owner`
@@ -1818,15 +1920,20 @@ fn walk_for_bad_step_queue_width(steps: &[Step], errors: &mut Vec<ConfigError>) 
 /// blocks and never the N in-memory copies (decision #7). The fault is located at the
 /// digit-suffixed definition — the one the user edits — and names the base's line.
 fn reject_reserved_instance_names(raw: &RawConfig, errors: &mut Vec<Finding>) {
-    // `(namespace, bare) -> authored line`, for every service. Built first so a config
-    // with no service at all pays one pass and no allocation.
-    let bases: HashMap<(&str, &str), usize> = raw
+    // `fold(namespace, bare) -> (authored line, authored namespace, authored base)`, for
+    // every service. Built first so a config with no service at all pays one pass.
+    //
+    // Keyed folded like every other name registry, so `Afkd::Develop+1` is still
+    // reserved by `service afkd::develop`; the authored spellings ride along because
+    // `ReservedInstanceName.base` prints the base as the operator can find it.
+    let bases: HashMap<(String, String), (usize, &str, &str)> = raw
         .services
         .iter()
         .map(|s| {
+            let bare = bare_of(&s.name, &s.namespace);
             (
-                (s.namespace.as_str(), bare_of(&s.name, &s.namespace)),
-                s.line,
+                (fold_name(&s.namespace), fold_name(bare)),
+                (s.line, s.namespace.as_str(), bare),
             )
         })
         .collect();
@@ -1839,16 +1946,19 @@ fn reject_reserved_instance_names(raw: &RawConfig, errors: &mut Vec<Finding>) {
         };
         // A base can never flag itself: its own bare name is strictly longer than the
         // base any suffix strips off it.
-        if let Some(&base_line) = bases.get(&(namespace, base)) {
+        if let Some(&(base_line, base_ns, base_bare)) =
+            bases.get(&(fold_name(namespace), fold_name(base)))
+        {
             errors.push(Finding {
                 file: file.clone(),
                 error: ConfigError::ReservedInstanceName {
                     name: name.to_string(),
-                    // The base as the operator can find it: qualified when namespaced.
-                    base: if namespace.is_empty() {
-                        base.to_string()
+                    // The base as the operator can find it: the spelling the `service`
+                    // block authored, qualified when namespaced.
+                    base: if base_ns.is_empty() {
+                        base_bare.to_string()
                     } else {
-                        format!("{namespace}::{base}")
+                        format!("{base_ns}::{base_bare}")
                     },
                     base_line,
                     line,
@@ -2866,10 +2976,14 @@ mod tests {
         match err {
             ConfigError::DuplicateDefinition {
                 name,
+                first_name,
                 first_line,
                 second_line,
             } => {
                 assert_eq!(name, "dup");
+                // The two occurrences spelled it alike, so the fault carries one
+                // spelling twice — and the wording stays "defined twice".
+                assert_eq!(first_name, "dup");
                 assert_eq!(first_line, 1);
                 assert_eq!(second_line, 2);
             }
@@ -3686,10 +3800,14 @@ queue heavy
         match err {
             ConfigError::DuplicateDefinition {
                 name,
+                first_name,
                 first_line,
                 second_line,
             } => {
-                assert_eq!(name, "heavy");
+                assert_eq!(
+                    (name, first_name),
+                    ("heavy".to_string(), "heavy".to_string())
+                );
                 assert_eq!((first_line, second_line), (1, 2));
             }
             other => panic!("expected DuplicateDefinition, got {other:?}"),
@@ -3705,10 +3823,14 @@ queue heavy
         match err {
             ConfigError::DuplicateDefinition {
                 name,
+                first_name,
                 first_line,
                 second_line,
             } => {
-                assert_eq!(name, "heavy");
+                assert_eq!(
+                    (name, first_name),
+                    ("heavy".to_string(), "heavy".to_string())
+                );
                 assert_eq!((first_line, second_line), (1, 4));
             }
             other => panic!("expected DuplicateDefinition, got {other:?}"),
@@ -6007,8 +6129,9 @@ queue ops::heavy
     fn expanded_instance_names_are_git_ref_safe() {
         // The invariant the rename buys: an expanded name reaches git as a branch
         // segment (`afkd/run/<name>/<token>`, `afkd_system::worktree`) and the only
-        // projection on the way is `name_segment`, which touches `::` and nothing else.
-        // So every name expansion mints must survive `git check-ref-format` — asserted
+        // projection on the way is `name_segment`, which replaces `::` and lowercases.
+        // Lowercasing removes no character `check-ref-format` allows, so the property is
+        // the same one: every name expansion mints must survive it — asserted
         // here as a character class (the config crate is pure; the real `git` oracle is
         // `worktree.rs::an_instance_copys_name_cuts_a_real_branch`). Scoped to
         // expansion's own output: a hand-authored `service my service` is out of scope
@@ -6470,10 +6593,12 @@ service {name} {{ {quiet} }}
         match err {
             ConfigError::DuplicateMap {
                 name,
+                first_name,
                 first_line,
                 second_line,
             } => {
                 assert_eq!(name, "repos");
+                assert_eq!(first_name, "repos");
                 assert_eq!(first_line, 1);
                 assert_eq!(second_line, 4);
             }
@@ -6580,6 +6705,356 @@ service {name} {{ {quiet} }}
             }
             other => panic!("expected MapNamedReserved, got {other:?}"),
         }
+    }
+
+    // --- names fold case --------------------------------------
+
+    /// Two definitions whose `(namespace, bare)` folds equal are one name, so declaring
+    /// both fails to load — across kinds, across `include`s, and at any depth. The fault
+    /// names **both** spellings and both lines rather than claiming a name was written
+    /// twice.
+    #[test]
+    fn two_definitions_differing_only_in_case_are_one_name() {
+        // Across kinds, in one file: a `workflow` and a `queue` are one namespace.
+        let err = load("workflow Heavy {\n  run_cmd \"true\"\n}\nqueue heavy\n").unwrap_err();
+        match err {
+            ConfigError::DuplicateDefinition {
+                name,
+                first_name,
+                first_line,
+                second_line,
+            } => {
+                assert_eq!((first_name.as_str(), name.as_str()), ("Heavy", "heavy"));
+                assert_eq!((first_line, second_line), (1, 4));
+            }
+            other => panic!("expected DuplicateDefinition, got {other:?}"),
+        }
+
+        // A non-ASCII pair, which an ASCII-only fold would let through as two services.
+        let err = load(
+            "service MÜNCHEN::部署 { trigger interval { every 1h } run { run_cmd \"true\" } }\n\
+             service münchen::部署 { trigger interval { every 1h } run { run_cmd \"true\" } }\n",
+        )
+        .unwrap_err();
+        assert!(
+            matches!(&err, ConfigError::DuplicateDefinition { name, first_name, .. }
+                if first_name == "MÜNCHEN::部署" && name == "münchen::部署"),
+            "got {err:?}"
+        );
+
+        // Across an `include`, at depth 3 — the split-file half-rename this guards.
+        let loader = MemoryLoader::new()
+            .with(
+                "afkd.conf",
+                "agent a::b::Coder { worker claude { } }\ninclude \"more.conf\"\n",
+            )
+            .with("more.conf", "agent a::b::coder { worker claude { } }\n");
+        let err = ConfigLoader::builder()
+            .loader(loader)
+            .root("afkd.conf")
+            .load()
+            .unwrap_err();
+        assert!(
+            matches!(&err, ConfigError::DuplicateDefinition { name, first_name, first_line, second_line }
+                if first_name == "a::b::Coder" && name == "a::b::coder"
+                    && (*first_line, *second_line) == (1, 1)),
+            "got {err:?}"
+        );
+
+        // …and the pair that collides on the bare name *and* the namespace spelling is
+        // one fault, not two: `check_namespace_case` yields to this pass.
+        let outcome = collect(
+            "service Afkd::x { trigger interval { every 1h } run { run_cmd \"true\" } }\n\
+             service afkd::x { trigger interval { every 1h } run { run_cmd \"true\" } }\n",
+        );
+        assert_eq!(
+            outcome.errors.len(),
+            1,
+            "one typo, one fault: {:?}",
+            outcome.errors
+        );
+        assert!(has_error(&outcome, |e| matches!(
+            e,
+            ConfigError::DuplicateDefinition { .. }
+        )));
+    }
+
+    /// A `map` name is a name too, and so is a reserved instance base: both fold.
+    #[test]
+    fn maps_and_reserved_instance_bases_fold_case() {
+        let err = load("map Repos {\n  blog x\n}\nmap repos {\n  api y\n}").unwrap_err();
+        match err {
+            ConfigError::DuplicateMap {
+                name,
+                first_name,
+                first_line,
+                second_line,
+            } => {
+                assert_eq!((first_name.as_str(), name.as_str()), ("Repos", "repos"));
+                assert_eq!((first_line, second_line), (1, 4));
+            }
+            other => panic!("expected DuplicateMap, got {other:?}"),
+        }
+
+        // `service worker` reserves `Worker+1` for its copies, whatever the case — and
+        // the fault names the base as the `service` block spelled it, so the operator
+        // can find it.
+        let err = load(
+            "service worker { trigger interval { every 1h } run { run_cmd \"true\" } }\n\
+             workflow Worker+1 {\n  run_cmd \"true\"\n}\n",
+        )
+        .unwrap_err();
+        match err {
+            ConfigError::ReservedInstanceName {
+                name,
+                base,
+                base_line,
+                line,
+            } => {
+                assert_eq!((name.as_str(), base.as_str()), ("Worker+1", "worker"));
+                assert_eq!((base_line, line), (1, 2));
+            }
+            other => panic!("expected ReservedInstanceName, got {other:?}"),
+        }
+    }
+
+    /// Namespaces are implicit, so two definitions spelling one differently would
+    /// otherwise merge under the fold while the dashboard drew two groups. That is a
+    /// hard load error, at any depth, naming both spellings and both lines.
+    #[test]
+    fn one_namespace_spelled_two_ways_fails_to_load() {
+        // Depth 1: two different definitions, one namespace, two spellings.
+        let outcome = collect(
+            "service Afkd::a { trigger interval { every 1h } run { run_cmd \"true\" } }\n\
+             service afkd::b { trigger interval { every 1h } run { run_cmd \"true\" } }\n",
+        );
+        assert!(outcome.config.is_none());
+        match outcome.errors.as_slice() {
+            [finding] => match &finding.error {
+                ConfigError::NamespaceCaseConflict {
+                    namespace,
+                    first,
+                    first_line,
+                    line,
+                } => {
+                    assert_eq!((first.as_str(), namespace.as_str()), ("Afkd", "afkd"));
+                    assert_eq!((*first_line, *line), (1, 2));
+                }
+                other => panic!("expected NamespaceCaseConflict, got {other:?}"),
+            },
+            other => panic!("expected exactly one finding, got {other:?}"),
+        }
+
+        // Depth 3, blaming the **middle** rung and only it: the outer `a` agrees, so it
+        // is not named, and the deeper `a::B::c`/`a::b::c` disagreement is downstream of
+        // this one rather than a second fault.
+        let outcome = collect(
+            r#"
+            service a::B::c::x { trigger none run { run_cmd "true" } }
+            service a::b::c::y { trigger none run { run_cmd "true" } }
+            "#,
+        );
+        match outcome.errors.as_slice() {
+            [finding] => assert!(
+                matches!(&finding.error, ConfigError::NamespaceCaseConflict { namespace, first, first_line, line }
+                    if first == "a::B" && namespace == "a::b" && (*first_line, *line) == (2, 3)),
+                "got {:?}",
+                finding.error
+            ),
+            other => panic!("expected exactly one finding, got {other:?}"),
+        }
+
+        // The decision-10 suppression is a yield, not a swallow: the fold-duplicate pair
+        // raises its `DuplicateDefinition` and a *third* definition under the second
+        // spelling still raises the namespace fault against the first.
+        let outcome = collect(
+            "service Afkd::x { trigger interval { every 1h } run { run_cmd \"true\" } }\n\
+             service afkd::x { trigger interval { every 1h } run { run_cmd \"true\" } }\n\
+             service afkd::y { trigger interval { every 1h } run { run_cmd \"true\" } }\n",
+        );
+        assert_eq!(outcome.errors.len(), 2, "{:?}", outcome.errors);
+        assert!(has_error(&outcome, |e| matches!(
+            e,
+            ConfigError::DuplicateDefinition { .. }
+        )));
+        assert!(
+            has_error(&outcome, |e| matches!(e,
+                ConfigError::NamespaceCaseConflict { namespace, first, .. }
+                    if first == "Afkd" && namespace == "afkd")),
+            "{:?}",
+            outcome.errors
+        );
+
+        // A namespace spelled one way throughout is clean at any depth, however many
+        // definitions and kinds share it.
+        load(
+            "agent a::B::c::x { worker claude { } }\n\
+             service a::B::c::y { trigger interval { every 1h } run { run_cmd \"true\" } }\n\
+             queue a::B::heavy\n",
+        )
+        .unwrap();
+    }
+
+    /// A reference resolves across case **and is stamped** with the declared spelling —
+    /// which is what lets the engine keep its byte-exact `find`. All six reference
+    /// surfaces, each declared PascalCase and referenced lowercase.
+    #[test]
+    fn a_reference_resolves_across_case_and_is_stamped_as_declared() {
+        let cfg = load(
+            r#"
+            agent Afkd::Coder { worker claude { } }
+            workflow Afkd::Build { run_cmd "true" }
+            sandbox Afkd::RepoOnly { network none }
+            queue Afkd::Heavy
+            service Afkd::Develop {
+              sandbox afkd::repoonly
+              queue afkd::heavy { priority high }
+              trigger interval { every 1h }
+              run {
+                run_agent afkd::coder
+                run_workflow afkd::build
+                in_sandbox afkd::repoonly { run_cmd "true" }
+                afkd_queue afkd::heavy { parallelism 2 }
+              }
+            }
+            "#,
+        )
+        .unwrap();
+        let svc = &cfg.services[0];
+        // The authored spelling is what the wire, the dashboard and the CLI keep showing.
+        assert_eq!(svc.name, "Afkd::Develop");
+        // The two service properties carry the **declared** literals.
+        assert_eq!(svc.sandbox.as_deref(), Some("Afkd::RepoOnly"));
+        assert_eq!(
+            svc.queue,
+            Some(QueueRef {
+                name: "Afkd::Heavy".into(),
+                priority: QueuePriority::High,
+            })
+        );
+        // …and so does every step that names a definition.
+        let named: Vec<String> = svc
+            .on_trigger
+            .iter()
+            .map(|step| match step {
+                Step::RunAgent { name, .. } => format!("run_agent {name}"),
+                Step::RunWorkflow { name, .. } => format!("run_workflow {name}"),
+                Step::InSandbox { name, .. } => format!("in_sandbox {name}"),
+                Step::AfkdQueue { queue, .. } => format!("afkd_queue {queue}"),
+                other => panic!("unexpected step {other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            named,
+            [
+                "run_agent Afkd::Coder",
+                "run_workflow Afkd::Build",
+                "in_sandbox Afkd::RepoOnly",
+                "afkd_queue Afkd::Heavy",
+            ]
+        );
+    }
+
+    /// A lifecycle verb resolves across case too — and a differently-cased own name is
+    /// still `self`, so §8's vacuous-wait rejection still bites it.
+    #[test]
+    fn a_lifecycle_target_resolves_and_owns_itself_across_case() {
+        // `afkd_stop <other>` in the other spelling resolves at load.
+        load(
+            r#"
+            service afkd::develop { trigger none run { run_cmd "true" } }
+            service afkd::watcher {
+              trigger none
+              run { afkd_stop Afkd::Develop }
+            }
+            "#,
+        )
+        .unwrap();
+
+        // …and a differently-cased *own* name is still `self`, so the wait is vacuous.
+        let err = load(
+            r#"
+            service afkd::develop {
+              trigger none
+              init { afkd_stop AFKD::DEVELOP { wait true } }
+              run { run_cmd "true" }
+            }
+            "#,
+        )
+        .unwrap_err();
+        match err {
+            ConfigError::SelfWaitNotAllowed { step, .. } => assert_eq!(step, "afkd_stop"),
+            other => panic!("expected a self-wait fault, got {other:?}"),
+        }
+    }
+
+    /// The did-you-mean for an unknown namespace survives the fold: the blamed path is
+    /// scored folded (so a cased near-miss still earns a hint at all) and the hint is
+    /// offered in the **declared** spelling.
+    #[test]
+    fn an_unknown_namespace_hint_is_offered_as_declared() {
+        let err = load(
+            "agent Afkd::Coder { worker claude { } }\n\
+             service s {\n  \
+               trigger interval { every 1h }\n  \
+               run { run_agent afkdd::coder }\n\
+             }\n",
+        )
+        .unwrap_err();
+        match err {
+            ConfigError::UnknownNamespace {
+                namespace,
+                suggestion,
+                ..
+            } => {
+                assert_eq!(namespace, "afkdd");
+                assert_eq!(suggestion.as_deref(), Some("Afkd"));
+            }
+            other => panic!("expected UnknownNamespace, got {other:?}"),
+        }
+    }
+
+    /// A map's *name* folds, so a `map ENV` shadows `@{env:…}` exactly as `map env`
+    /// does — and the warning that says so has to fold with it, or it would go silent on
+    /// the very spelling the fold newly lets shadow (the same for `map RUN`).
+    #[test]
+    fn a_reserved_map_name_warns_in_any_case() {
+        for (src, expected) in [
+            ("map ENV {\n  AFKD_X secret\n}\n", ReservedNamespace::Env),
+            ("map Run {\n  duration forever\n}\n", ReservedNamespace::Run),
+        ] {
+            let (_, warnings) = load_with_warnings(&format!(
+                "{src}service s {{ trigger interval {{ every 1h }}\nrun {{ run_cmd \"true\" }} }}"
+            ))
+            .unwrap();
+            let found = warnings.iter().find_map(|w| match w {
+                ConfigWarning::MapNamedReserved {
+                    namespace, line, ..
+                } => Some((*namespace, *line)),
+                _ => None,
+            });
+            assert_eq!(found, Some((expected, 1)), "for `{src}`: {warnings:?}");
+        }
+    }
+
+    /// The things that must **not** fold: an `env { }` block's variable names are POSIX
+    /// environment names, so `PATH` and `path` are two bindings, not a `DuplicateEnvKey`.
+    #[test]
+    fn environment_variable_names_do_not_fold() {
+        let cfg = load(
+            "service s {\n  \
+               env { PATH \"/upper\"; path \"/lower\" }\n  \
+               trigger interval { every 1h }\n  \
+               run { run_cmd \"true\" }\n\
+             }\n",
+        )
+        .unwrap();
+        let bindings: Vec<(&str, &str)> = cfg.services[0]
+            .env
+            .iter()
+            .map(|b| (b.name.as_str(), b.value.as_str()))
+            .collect();
+        assert_eq!(bindings, [("PATH", "/upper"), ("path", "/lower")]);
     }
 
     // --- keys { } keymap lowering (keybindings slice 1) ----------------------
