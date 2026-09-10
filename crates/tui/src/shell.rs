@@ -457,8 +457,8 @@ const HEARTBEAT_CADENCE: Duration = Duration::from_secs(1);
 /// overview flushes to column 0) + 2 for the wide status icon + 2 for the gap after it + a
 /// 16-cell `ns::leaf`, i.e. today's widest real row (`  🔷  lunchbox::digest`, a grouped-board
 /// row). Folded through [`column_reserve`] it puts the
-/// [`visible_columns`] rungs at **90** (all five), **79** (no `Next Run`) and **63** (no
-/// `Last Activity`), below which only `Service`+`State` remain — and 90 is exactly the width
+/// [`visible_columns`] rungs at **90** (all five), **71** (no `Trigger`) and **60** (no
+/// `Next Run`), below which only `Service`+`State` remain — and 90 is exactly the width
 /// at which the five-column layout stops truncating that name today, so no terminal that
 /// renders correctly now changes.
 ///
@@ -470,14 +470,18 @@ const HEARTBEAT_CADENCE: Duration = Duration::from_secs(1);
 /// content within whatever the chosen set leaves.
 const SERVICE_COL_WANT: u16 = 22;
 
-/// The order [`visible_columns`] sheds in on a narrow terminal — the reverse of
-/// [`COLUMN_ORDER`], right to left. Shedding these is non-lossy: `Next Run` is a derived
-/// countdown the `Trigger` cell already implies, `Last Activity` is an age the `▶ Busy`
-/// badge's own elapsed partly carries, `Trigger` is static config — and all three are shown in
-/// full on the info view (`i`). `Service` and `State` are absent by construction, the same
-/// "`ST` is never shed" rule [`treeview::tree_columns`] states for the run tree's rail: the
+/// The order [`visible_columns`] sheds in on a narrow terminal — **static configuration before
+/// the live clocks**. `Trigger` goes first: it is the cadence the `.conf` already states, it
+/// does not change while afkd runs, and it is also the widest reserve of the three
+/// ([`TRIGGER_COL_WIDTH`] 16 against [`LIVENESS_COL_WIDTH`] 13 and [`NEXT_COL_WIDTH`] 8), so
+/// dropping it buys the most width per column shed. The two that outlive it are what the
+/// dashboard is *open* for: `Next Run` is the countdown to the next fire or check (ADR-0070 §3)
+/// and `Last Activity` the age since the service last emitted (ADR-0030), which goes last as
+/// the longest-lived live signal. Shedding any of them stays non-lossy — all three are shown in
+/// full on the info view (`i`, ADR-0034). `Service` and `State` are absent by construction, the
+/// same "`ST` is never shed" rule [`treeview::tree_columns`] states for the run tree's rail: the
 /// identity and what it is doing are the irreducible core.
-const SHED_ORDER: [Column; 3] = [Column::Next, Column::Liveness, Column::Trigger];
+const SHED_ORDER: [Column; 3] = [Column::Trigger, Column::Next, Column::Liveness];
 
 /// The render width a set of columns reserves: their fixed [`column_width`]s plus one
 /// [`COLUMN_SPACING`] gap between each adjacent pair (n − 1 gaps). The content-fit `Service`
@@ -496,27 +500,33 @@ fn column_reserve(cols: impl Iterator<Item = Column>) -> u16 {
 /// **The** definition of the column set: the header row, the `widths` array, and the body
 /// cells ([`row_cell`]) are all projections of this one iterator, so they cannot drift apart.
 ///
-/// On a narrow terminal it sheds whole columns right to left along [`SHED_ORDER`], so the
-/// survivors keep their full named width instead of every `Length` being crushed together (all
-/// of them carry the same solver strength, so an over-constrained table clips the badge and
-/// the headers, not just the names). A column is dropped while the set it belongs to would not
-/// leave `Service` its [`SERVICE_COL_WANT`] budget — the thresholds are *derived* from
-/// [`column_reserve`], never written down. `Service`/`State` are not in the ladder, so no rung
-/// can drop them; below ~30 cols the ladder is exhausted and the table clips as it always did
-/// ("identity last", the [`plan_header`] rule). **Pure** — unit-tested without a terminal.
+/// On a narrow terminal it sheds whole columns along [`SHED_ORDER`] — `Trigger`, then
+/// `Next Run`, then `Last Activity` — so the survivors keep their full named width instead of
+/// every `Length` being crushed together (all of them carry the same solver strength, so an
+/// over-constrained table clips the badge and the headers, not just the names). A column is
+/// dropped while the set it belongs to would not leave `Service` its [`SERVICE_COL_WANT`]
+/// budget — the thresholds are *derived* from [`column_reserve`], never written down.
+/// `Service`/`State` are not in the ladder, so no rung can drop them; below ~30 cols the
+/// ladder is exhausted and the table clips as it always did ("identity last", the
+/// [`plan_header`] rule). **Pure** — unit-tested without a terminal.
 fn visible_columns(term_w: u16) -> impl Iterator<Item = Column> {
-    // The ladder state is "how many of `SHED_ORDER` are dropped", so each rung's reserve is a
-    // pure function of that count — the `plan_header` level walk, keyed on width.
-    let kept = |shed: usize| {
-        COLUMN_ORDER
-            .into_iter()
-            .filter(move |c| !SHED_ORDER[..shed].contains(c))
-    };
     let mut shed = 0;
-    while shed < SHED_ORDER.len() && term_w < column_reserve(kept(shed)) + SERVICE_COL_WANT {
+    while shed < SHED_ORDER.len() && term_w < column_reserve(kept_columns(shed)) + SERVICE_COL_WANT
+    {
         shed += 1;
     }
-    kept(shed)
+    kept_columns(shed)
+}
+
+/// The set left in [`COLUMN_ORDER`] once the first `shed` of [`SHED_ORDER`] are dropped — the
+/// ladder's state is "how many are dropped", so every rung is a pure function of that count
+/// (the `plan_header` level walk, keyed on width). Named rather than a local closure so a test
+/// can fold the *same* set [`visible_columns`] weighs and derive a rung instead of writing the
+/// number down ([`shed_rung`]). **Pure**.
+fn kept_columns(shed: usize) -> impl Iterator<Item = Column> {
+    COLUMN_ORDER
+        .into_iter()
+        .filter(move |c| !SHED_ORDER[..shed].contains(c))
 }
 
 /// The list table's visible column count at `term_w` — a test helper pinning the shed ladder
@@ -524,6 +534,17 @@ fn visible_columns(term_w: u16) -> impl Iterator<Item = Column> {
 #[cfg(test)]
 fn column_count(term_w: u16) -> u16 {
     visible_columns(term_w).count() as u16
+}
+
+/// The ladder rung at which the set with the first `shed` of [`SHED_ORDER`] dropped **first
+/// fits**: the narrowest terminal `visible_columns` leaves that set at. Exactly the arithmetic
+/// its `while` condition tests, over the same [`kept_columns`] fold — one source, so a guard
+/// naming a rung cannot drift from the ladder that produces it, and widening any column moves
+/// every guard with it. `shed_rung(0)` is [`stretch_floor`] by construction. A test helper:
+/// production has no use for a rung by index, it walks the ladder by width.
+#[cfg(test)]
+fn shed_rung(shed: usize) -> u16 {
+    column_reserve(kept_columns(shed)) + SERVICE_COL_WANT
 }
 
 /// The reserved render width of one column, or `None` for `Service` — the content-fit column,
@@ -1337,11 +1358,11 @@ fn render_list(
     frame.render_widget(Paragraph::new(vec![title, strip]), chunks[0]);
 
     // The visible column set ([`visible_columns`]: the full [`COLUMN_ORDER`] on a terminal wide
-    // enough for it, shedding `Next Run` → `Last Activity` → `Trigger` right to left as it
-    // narrows, `Service`/`State` never). The header labels, the width `Constraint`s, and the
-    // body cells are three projections of this one set, so none can drift from what the table
-    // lays out — and `service_col_width` below folds the same set, so the reserve it subtracts
-    // is the reserve ratatui charges.
+    // enough for it, shedding `Trigger` → `Next Run` → `Last Activity` as it narrows — the
+    // static cadence label before the two live clocks — `Service`/`State` never). The header
+    // labels, the width `Constraint`s, and the body cells are three projections of this one
+    // set, so none can drift from what the table lays out — and `service_col_width` below folds
+    // the same set, so the reserve it subtracts is the reserve ratatui charges.
     let cols: Vec<Column> = visible_columns(area.width).collect();
 
     // Column widths, all through the one `column_constraint` ladder. Below `stretch_floor` every
@@ -3971,11 +3992,11 @@ mod tests {
         // `Continue` for everything they do not bind, and the resize arm sits outside all of
         // them. Every surface must ask for the repaint.
         let geometries = [
-            // The documented `visible_columns` ladder rungs (`SERVICE_COL_WANT`): all five
-            // columns, no `Next Run`, no `Last Activity`…
-            (90u16, 40u16),
-            (79, 24),
-            (63, 10),
+            // The documented `visible_columns` ladder rungs (`SERVICE_COL_WANT`), derived: all
+            // five columns, no `Trigger`, no `Next Run`…
+            (shed_rung(0), 40u16),
+            (shed_rung(1), 24),
+            (shed_rung(2), 10),
             // …and the degenerate zero area an emulator can report mid-drag. The verdict is
             // payload-independent — `draw` re-reads the real geometry — so even this redraws.
             (0, 0),
@@ -7705,10 +7726,10 @@ mod tests {
 
     #[test]
     fn a_group_activity_survives_a_narrow_terminal() {
-        // `Last Activity` is the live signal, so the narrow shed gives up
-        // `Next Run` before it — 80 cols is still inside the four-column band — and a group's
-        // Liveness cell renders at 80 cols and 120 alike, the group row staying aligned
-        // (icon/name/connectors intact, no panic).
+        // `Last Activity` is the live signal the ladder sheds **last**, so the
+        // narrow shed gives up `Trigger` and then `Next Run` before it — 80 cols is still inside
+        // the four-column band — and a group's Liveness cell renders at 80 cols and 120 alike,
+        // the group row staying aligned (icon/name/connectors intact, no panic).
         use crate::model::{CardModel, DashboardModel};
         let mut m = DashboardModel::seed(
             "root.conf",
@@ -8949,8 +8970,9 @@ mod tests {
     /// The `Table`'s column-header row: the first row of `render_list`'s flexing chunk, i.e.
     /// exactly `y == LIST_TITLE_ROWS` under the list's pinned title band (title · host-load
     /// strip · spacer, ADR-0080). Read **positionally** rather than
-    /// by sniffing a row that spells `Service` and `Trigger`: `Trigger` is shed below 63 cols
-    /// (`visible_columns`), and a whole-buffer scan can match a peek rail or a body cell that
+    /// by sniffing a row that spells `Service` and `Trigger`: `Trigger` is the **first** column
+    /// the ladder sheds, so it is absent below the top rung (90 cols today —
+    /// `visible_columns`), and a whole-buffer scan can match a peek rail or a body cell that
     /// carries the same word — the shape of false positive `narrow_render_truncates_no_cell`
     /// once rode on. If the **list's** title band ever changes height again every caller fails
     /// loudly instead of silently matching a body row — which is exactly what it did when the
@@ -9031,18 +9053,34 @@ mod tests {
 
     #[test]
     fn the_full_column_set_first_fits_at_the_derived_threshold() {
-        // The ladder's top rung is **computed** from the column widths + `SERVICE_COL_WANT`
-        // via `column_reserve`, never written down twice — widen any column and this test says
-        // the new number instead of a bare `90 != 91`. 90 is also exactly where the five-column
-        // layout stops truncating a real `ns::leaf` name today, so no terminal that renders
-        // correctly now changes.
+        // Every rung is
+        // **computed** from the column widths + `SERVICE_COL_WANT` via `column_reserve`
+        // (`shed_rung`), so widening any column makes this test say the new number instead of a
+        // bare set mismatch scattered across the six guards that drive `shed_rung(n)`. 90 is
+        // also exactly where the five-column layout stops truncating a real `ns::leaf` name
+        // today, so no terminal that renders correctly now changes.
         let reserve = column_reserve(COLUMN_ORDER.into_iter());
-        let top = reserve + SERVICE_COL_WANT;
+        let top = shed_rung(0);
         assert_eq!(
             top, 90,
             "the full set first leaves a {SERVICE_COL_WANT}-cell name its budget at {top} cols \
              (reserve {reserve} + want {SERVICE_COL_WANT})",
         );
+        assert_eq!(
+            top,
+            stretch_floor(),
+            "the ladder's top rung is the stretch floor by construction",
+        );
+        for (shed, want, dropped) in [(1usize, 71u16, "Trigger"), (2, 60, "Next Run")] {
+            let reserve = column_reserve(kept_columns(shed));
+            assert_eq!(
+                shed_rung(shed),
+                want,
+                "the set without {dropped} first fits at {} cols (reserve {reserve} + want \
+                 {SERVICE_COL_WANT})",
+                shed_rung(shed),
+            );
+        }
         assert!(
             visible_columns(top).eq(COLUMN_ORDER),
             "all five columns at the threshold",
@@ -9051,24 +9089,26 @@ mod tests {
         assert_eq!(column_count(200), 5, "and at any width above it");
         // One cell narrower sheds exactly the first rung of the ladder, nothing else.
         assert!(
-            visible_columns(top - 1).eq(COLUMN_ORDER.into_iter().filter(|c| *c != Column::Next)),
-            "one cell below the threshold drops exactly `Next Run`",
+            visible_columns(top - 1).eq(COLUMN_ORDER.into_iter().filter(|c| *c != Column::Trigger)),
+            "one cell below the threshold drops exactly `Trigger`",
         );
     }
 
     #[test]
-    fn the_list_sheds_right_to_left_across_the_ladder() {
-        // Both sides of every boundary: 90/89, 79/78, 63/62. Pure set *and* the header the
-        // table actually draws, so a rung that the arithmetic sheds but the render keeps (or
-        // vice versa) fails here.
+    fn the_list_sheds_along_the_ladder() {
+        // Both sides of every boundary, each rung *derived* through `shed_rung` rather than
+        // written down: the static `Trigger` label goes first, then the `Next Run` countdown,
+        // and the `Last Activity` age is the last column the ladder sheds. Pure set *and* the
+        // header the table actually draws, so a rung that the arithmetic sheds but the render
+        // keeps (or vice versa) fails here.
         use Column::{Liveness, Next, Service, State, Trigger};
         let ladder: [(u16, &[Column]); 7] = [
-            (90, &[Service, State, Trigger, Liveness, Next]),
-            (89, &[Service, State, Trigger, Liveness]),
-            (79, &[Service, State, Trigger, Liveness]),
-            (78, &[Service, State, Trigger]),
-            (63, &[Service, State, Trigger]),
-            (62, &[Service, State]),
+            (shed_rung(0), &[Service, State, Trigger, Liveness, Next]),
+            (shed_rung(0) - 1, &[Service, State, Liveness, Next]),
+            (shed_rung(1), &[Service, State, Liveness, Next]),
+            (shed_rung(1) - 1, &[Service, State, Liveness]),
+            (shed_rung(2), &[Service, State, Liveness]),
+            (shed_rung(2) - 1, &[Service, State]),
             (30, &[Service, State]),
         ];
         // The service is `svc`, so no body text can spell a header label by accident.
@@ -9185,12 +9225,14 @@ mod tests {
         // "each column's cells end on one screen column".
         let (m, now) = duration_band_model();
         let h = 24u16;
-        // 90 is the ladder's top rung (all five columns —
-        // `the_full_column_set_first_fits_at_the_derived_threshold`); at 89 `Next Run` is shed
-        // and `Last Activity` becomes the rightmost column, where it must still flush right.
-        // Both `color` legs run the same assertions over the same geometry: alignment is
-        // geometry, so `NO_COLOR` renders the identical cells.
-        for w in [90u16, 89] {
+        // Every band the ladder has for `Last Activity`, derived through `shed_rung`:
+        // `shed_rung(0)` is the top rung (all five columns —
+        // `the_full_column_set_first_fits_at_the_derived_threshold`); one cell below it
+        // `Trigger` is shed and `Next Run` becomes the rightmost column, where it must still
+        // flush right; one cell below `shed_rung(1)` `Next Run` goes too and `Last Activity`
+        // is rightmost. Both `color` legs run the same assertions over the same geometry:
+        // alignment is geometry, so `NO_COLOR` renders the identical cells.
+        for w in [shed_rung(0), shed_rung(0) - 1, shed_rung(1) - 1] {
             for palette in [Palette::Plain, Palette::Ansi] {
                 let terminal = render_list_buf_at(&m, now, w, h, palette);
                 let buf = terminal.backend().buffer();
@@ -9199,8 +9241,8 @@ mod tests {
                 let next = column_span(buf, w, Column::Next);
                 assert_eq!(
                     next.is_some(),
-                    w >= 90,
-                    "`Next Run` renders only at the top rung ({w} cols, palette {palette:?})",
+                    w >= shed_rung(1),
+                    "`Next Run` renders down to the second rung ({w} cols, palette {palette:?})",
                 );
 
                 for (name, age, countdown) in DURATION_BANDS {
@@ -9242,8 +9284,9 @@ mod tests {
 
                 // The columns that stay **left** are untouched. The
                 // `▶ Busy` composite still starts at the `State` column's left edge (glyph
-                // flush), and an over-long `Trigger` still starts at its own and elides with
-                // `…` through `treeview::truncate_width`.
+                // flush), and an over-long `Trigger` — where the ladder still keeps it, i.e.
+                // only at the top rung — still starts at its own and elides with `…` through
+                // `treeview::truncate_width`.
                 let y = (0..h)
                     .find(|&y| row_text(buf, y, w).contains("never"))
                     .expect("the never row renders");
@@ -9254,14 +9297,21 @@ mod tests {
                     "the busy badge composite stays flush left at {w} cols (palette {palette:?}): \
                      {state:?}",
                 );
-                let (tx, tw) = column_span(buf, w, Column::Trigger)
-                    .unwrap_or_else(|| panic!("`Trigger` survives {w} cols"));
-                let trigger = column_slice(buf, w, tx, tw, y);
-                assert!(
-                    trigger.starts_with("Every 100ms") && trigger.ends_with('…'),
-                    "the over-long Trigger stays flush left and elides at {w} cols \
-                     (palette {palette:?}): {trigger:?}",
+                let trigger_span = column_span(buf, w, Column::Trigger);
+                assert_eq!(
+                    trigger_span.is_some(),
+                    w >= shed_rung(0),
+                    "`Trigger` is the first column shed, so it renders only at the top rung \
+                     ({w} cols, palette {palette:?})",
                 );
+                if let Some((tx, tw)) = trigger_span {
+                    let trigger = column_slice(buf, w, tx, tw, y);
+                    assert!(
+                        trigger.starts_with("Every 100ms") && trigger.ends_with('…'),
+                        "the over-long Trigger stays flush left and elides at {w} cols \
+                         (palette {palette:?}): {trigger:?}",
+                    );
+                }
                 // `Service` is content-fit, so it has no reserved span at all. Its cell starts
                 // at x 0 and — the board being flat, which draws no group header and so reserves
                 // no chevron column — so does its *content*: the row opens on its status icon
@@ -9291,7 +9341,7 @@ mod tests {
         // `Trigger` — so both rows now end on `"Next Run"`'s last cell instead of on a run of
         // blanks. 90 is the ladder's top rung, i.e. the stretch floor itself, where the slack is
         // zero; 120 is a roomy terminal, where `Trigger` has taken a quarter of it. 86 is
-        // deliberately not used — `Next Run` is shed there.
+        // deliberately not used — `Trigger` is shed there.
         let (m, now) = duration_band_model();
         let ninety = "Service                  State                 Trigger            Last Activity   Next Run";
         let one_twenty = "Service                                         State                 Trigger                   Last Activity   Next Run";
@@ -9609,7 +9659,19 @@ mod tests {
         // Every ladder rung and both sides of each threshold, plus three **stretched** widths
         //: above the floor the header must track the list's widened columns too, not just
         // its shed set.
-        for w in [200u16, 160, 100, 90, 89, 79, 78, 63, 62, 40] {
+        let ladder = [
+            200u16,
+            160,
+            100,
+            shed_rung(0),
+            shed_rung(0) - 1,
+            shed_rung(1),
+            shed_rung(1) - 1,
+            shed_rung(2),
+            shed_rung(2) - 1,
+            40,
+        ];
+        for w in ladder {
             let list = body_rows(&m, now, w, 24).join("\n");
             let run = row_text(
                 render_header_buf(&header_row, w, Palette::Plain)
@@ -9618,12 +9680,12 @@ mod tests {
                 0,
                 w,
             );
-            // (needle, the ladder rung that keeps its column) — the countdown goes first, then
-            // the age, then the trigger; the name and the badge never go.
+            // (needle, the ladder rung that keeps its column) — the trigger goes first, then
+            // the countdown, then the age; the name and the badge never go.
             let want: [(&str, bool); 5] = [
-                ("45m", w >= 90),
-                ("2m 5s", w >= 79),
-                ("interval·1h", w >= 63),
+                ("interval·1h", w >= shed_rung(0)),
+                ("45m", w >= shed_rung(1)),
+                ("2m 5s", w >= shed_rung(2)),
                 ("lunchbox::", true),
                 ("● Idle", true),
             ];
@@ -9673,10 +9735,10 @@ mod tests {
         // `Service`) sits at a width-independent x once `Service` has floored to its short-name
         // width — it no longer chases the right edge as the old `Min` sink did. The freed width
         // parks as dead space on the right edge. All three widths sit under `stretch_floor`
-        // (the ladder's 3-column rung at 63/75 and its 4-column rung at 89), which is where
-        // that behaviour now lives: at and above the floor the remainder is *consumed*
-        // instead (`the_stretched_table_fills_the_terminal_exactly`), and this test would then
-        // be asserting the very thing the amendment retired.
+        // (63 in the ladder's 3-column band, 75 and 89 in its 4-column one — band *interiors*,
+        // not rungs), which is where that behaviour now lives: at and above the floor the
+        // remainder is *consumed* instead (`the_stretched_table_fills_the_terminal_exactly`),
+        // and this test would then be asserting the very thing the amendment retired.
         let m = one_service_model(); // name `svc`, so `Service` floors at `SERVICE_COL_MIN`.
         let (h, narrow, default, wide) = (24u16, 63u16, 75u16, stretch_floor() - 1);
 
@@ -9702,7 +9764,7 @@ mod tests {
 
         // On the widest of the three the header row stops where the *table* stops — the reserve
         // its rung charges plus the floored `Service` column — and the rest of the terminal is
-        // dead space on the right. `Last Activity` is the rightmost column at this rung and its
+        // dead space on the right. `Next Run` is the rightmost column at this rung and its
         // label saturates its cell, so the row's last non-blank column *is* the table's edge.
         let table_w = column_reserve(visible_columns(wide)) + service_col_width(0, wide);
         let header = header_row(&m, wide);
@@ -9923,7 +9985,7 @@ mod tests {
         use crate::model::{Badge, CardModel, DashboardModel, UiIntent};
         const BUSY: &str = "lunchbox::vakt";
         // Two leaves, same adversarial mix (emoji + Latin diacritics + wide CJK), sized for the
-        // two regimes: the short one fits the 4-column rung's 32-cell budget one below the
+        // two regimes: the short one fits the 4-column band's 40-cell budget one below the
         // stretch floor, so the column there is genuinely content-fit; the long one is the
         // stretch side's real name.
         const QUIET_LEAVES: [(u16, &str); 2] = [
@@ -9957,8 +10019,8 @@ mod tests {
                 m.apply_intent(UiIntent::GroupExpandAll);
             }
             let now = m.started;
-            // The columns the rung actually shows — 89 is one below the stretch floor, where
-            // `Next Run` is shed, so the set is read off `visible_columns` rather than listed.
+            // The columns the width actually shows — 89 is one below the stretch floor, where
+            // `Trigger` is shed, so the set is read off `visible_columns` rather than listed.
             let columns: Vec<Column> = visible_columns(w).collect();
             let xs = |m: &DashboardModel| -> Vec<usize> {
                 let terminal = render_list_buf_at(m, now, w, h, Palette::Plain);
@@ -10069,8 +10131,8 @@ mod tests {
         // the fully-expanded set). Below the stretch floor the clamp/avail math is unchanged;
         // at and above it the column is the width-derived sink instead.
         //
-        // One below the floor: the content width, unclamped (`avail` at the 4-column rung is
-        // 32, and the composed orphan cell is narrower).
+        // One below the floor: the content width, unclamped (`avail` in the 4-column band is
+        // 40, and the composed orphan cell is narrower).
         let below = stretch_floor() - 1;
         assert!(widest < below - column_reserve(visible_columns(below)));
         assert_eq!(service_col_width(widest, below), widest);
@@ -15646,7 +15708,7 @@ mod tests {
                 .all(|r| matches!(r.kind, RowKind::Service { .. })),
             "nothing but service rows renders flat",
         );
-        for w in [40u16, 63, 79, 90, 120] {
+        for w in [40u16, shed_rung(2), shed_rung(1), shed_rung(0), 120] {
             let terminal = render_list_buf_at(&m, m.started, w, h, Palette::Plain);
             let buf = terminal.backend().buffer();
             assert_eq!(

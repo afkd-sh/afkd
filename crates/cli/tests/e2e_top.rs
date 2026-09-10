@@ -7004,13 +7004,15 @@ fn top_gains_and_loses_a_pool_copys_card_live() {
     );
 }
 
-/// The `Liveness` column survives a narrow terminal over the wire, and the columns to its right
-/// do not: layout is a pure client-side render of the pinned PTY width, so the shed ladder ports
-/// directly. One daemon, three **sequential** attaches — 86 and 87 cols both sit in the
-/// four-column band, so `Last Activity` renders there while `Next Run` is shed; the client
-/// detaches each time (also exercising the re-attach path), and a final attach at 100 cols —
-/// past the 90-col threshold where the full set first fits a real name — shows all five columns.
-/// The removed `Runs`/`Errors` never appear at any width.
+/// The `Liveness` column is the **last** one a narrow terminal gives up over the wire: layout is
+/// a pure client-side render of the pinned PTY width, so the shed ladder — the static `Trigger`
+/// label first, then the `Next Run` countdown, then `Last Activity` — ports directly. One
+/// daemon, four **sequential** attaches, the client detaching each time (also exercising the
+/// re-attach path): 86 and 87 cols both sit in the four-column band, where `Trigger` is gone and
+/// both live clocks render; 65 cols is the three-column band, where `Next Run` has gone too and
+/// `Last Activity` still stands; and a final attach at 100 cols — past the 90-col threshold
+/// where the full set first fits a real name — shows all five columns. The removed
+/// `Runs`/`Errors` never appear at any width.
 ///
 /// Every assertion is scoped to the table's **header line** (the screen line spelling `Service`),
 /// never the whole screen: the footer and the title bar carry their own text, so a whole-screen
@@ -7044,10 +7046,29 @@ fn top_activity_column_survives_narrow() {
             .to_string()
     };
 
-    // 86 and 87 cols: the four-column band. `Service`/`State`/`Trigger`/`Last Activity` render,
-    // `Next Run` is shed, and the removed `Runs`/`Errors` are absent as ever. The board boots
-    // flat (ADR-0066 amendment), so the svc row is on screen with no key sent.
-    for cols in [86u16, 87u16] {
+    // The two narrow bands, each probed in its interior. 86 and 87 cols: the four-column band,
+    // where the ladder has given up the static `Trigger` and both live clocks still render. 65
+    // cols: the three-column band, where `Next Run` has gone too and `Last Activity` — the last
+    // column the ladder sheds — is still there. The removed `Runs`/`Errors` are absent as ever.
+    // The board boots flat (ADR-0066 amendment), so the svc row is on screen with no key sent.
+    let narrow: [(u16, &[&str], &[&str]); 3] = [
+        (
+            86,
+            &["Service", "State", "Last Activity", "Next Run"],
+            &["Trigger", "Runs", "Errors"],
+        ),
+        (
+            87,
+            &["Service", "State", "Last Activity", "Next Run"],
+            &["Trigger", "Runs", "Errors"],
+        ),
+        (
+            65,
+            &["Service", "State", "Last Activity"],
+            &["Trigger", "Next Run", "Runs", "Errors"],
+        ),
+    ];
+    for (cols, kept, shed) in narrow {
         let tui = spawn_captured_sized(dir.path(), &["top"], &[], cols, 24);
         assert!(
             tui.wait_until(BUDGET, painted),
@@ -7055,13 +7076,13 @@ fn top_activity_column_survives_narrow() {
             tui.screen()
         );
         let header = header_line(&tui.screen());
-        for label in ["Service", "State", "Trigger", "Last Activity"] {
+        for label in kept {
             assert!(
                 header.contains(label),
                 "{label} renders at {cols} cols; header:\n{header}"
             );
         }
-        for gone in ["Next Run", "Runs", "Errors"] {
+        for gone in shed {
             assert!(
                 !header.contains(gone),
                 "{gone} must not render at {cols} cols; header:\n{header}"
@@ -7107,13 +7128,13 @@ fn top_activity_column_survives_narrow() {
         );
     }
 
-    // All three observer clients detached; the daemon still drains cleanly on SIGINT (exit 0).
+    // All four observer clients detached; the daemon still drains cleanly on SIGINT (exit 0).
     signal_child(&daemon, libc::SIGINT);
     let out = wait_or_kill(daemon, BUDGET);
     assert_eq!(
         out.status.code(),
         Some(0),
-        "the daemon drains cleanly (exit 0) after all three clients detach; stderr=\n{}",
+        "the daemon drains cleanly (exit 0) after all four clients detach; stderr=\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
 }

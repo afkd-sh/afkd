@@ -1083,8 +1083,9 @@ pub fn list_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> ListVi
                     // blank/leaf-freeze here (a member's run elapsed now rides its own `▶ Busy`
                     // badge, and a header carries no badge). Blank when no member is in flight
                     // and none has ever been active. On a narrow terminal it sheds *with* its
-                    // column rather than clipping (`shell::visible_columns`), and `Next Run`
-                    // goes before it.
+                    // column rather than clipping (`shell::visible_columns`) — and it is the
+                    // **last** column the ladder sheds: `Trigger` and `Next Run` both go
+                    // before it.
                     liveness: liveness.text,
                     liveness_stale: liveness.stale,
                     // A group header's `Next` is blank (ADR-0070 §4): a min-of-members

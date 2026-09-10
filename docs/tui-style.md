@@ -341,10 +341,15 @@ instead, with no leading blank. A lane that draws no bar draws no pips either �
 `Slots` header they would read as slots outright — and keeps that one field's column blank; the
 `Waiting` count still says how many wait.
 
-On a **narrow** terminal the list sheds whole columns right to left —
-`Next Run`, then `Last Activity`, then `Trigger` (`shell::visible_columns`) — so
-the columns that survive keep their full named width instead of every
-`Constraint::Length` being crushed together. `Service` and `State` are **never**
+On a **narrow** terminal the list sheds whole columns **static configuration
+first, live clocks last** — `Trigger`, then `Next Run`, then `Last Activity`
+(`shell::visible_columns`) — so the columns that survive keep their full named
+width instead of every `Constraint::Length` being crushed together. `Trigger`
+goes first because it is the cadence the `.conf` already states, it does not
+change while afkd runs, and it is the widest reserve of the three, so dropping it
+buys the most width per column shed; the two that outlive it are the live signals
+the dashboard is open for. Shedding any of them stays non-lossy — all three are
+spelled in full on the info view (`i`). `Service` and `State` are **never**
 shed: the identity and what it is doing are the irreducible core, the same rule
 `treeview::tree_columns` states for the run tree rail's `ST`. The thresholds are
 pure functions of the terminal width, derived from the column widths plus the
@@ -373,7 +378,8 @@ whole once the column has grown past it.
 *Enforced by* `layout::tests::every_column_declares_its_edge` (the alignment map
 itself, keyed per variant so a new column must choose an edge),
 `shell::tests::the_duration_columns_flush_right_at_every_rung` (the rendered
-cells, at the top rung and at the rung where `Next Run` is shed),
+cells, at the top rung and one cell below each of the two rungs where `Trigger`
+and `Next Run` go),
 `shell::tests::flat_rows_flush_to_column_zero_while_grouped_keeps_the_lead_in`
 (both halves of the `Service` left edge, over one fixture at every ladder rung),
 and — for the stretch —
