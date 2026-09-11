@@ -362,9 +362,11 @@ pub enum RowKind {
 /// The four runs are **contiguous** and always in ascending order: the field is laid
 /// `bar | fence | pips` left to right with nothing between them, which is what
 /// [`crate::shell::styled_partition`] requires of them. An **absent** run — the free cells of a
-/// saturated lane, the fence and pips of a lane nobody waits on, all four of a lane that draws
-/// no bar at all ([`queue_bar_cells`]) — is an **empty** range at the field's own offset, so a
-/// `get` on it always lands and never panics.
+/// saturated lane, the fence and pips of a lane nobody waits on, the held and free cells of a
+/// lane that draws no bar at all ([`queue_bar_cells`]) — is an **empty** range at the field's
+/// own offset, so a `get` on it always lands and never panics. `fence` covers whichever door
+/// spelling was composed ([`QUEUE_FENCE`] after a bar, [`QUEUE_FENCE_LEAD`] opening the field),
+/// and a bar-less lane nobody waits on has all four empty at that offset.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SlotRanges {
     /// The `▮` run: the lane's held slots.
@@ -372,8 +374,9 @@ pub struct SlotRanges {
     /// The `▯` run, its own [`queue_overflow_mark`] included: the lane's free slots and the
     /// count of the ones the field had no room to draw.
     pub free: Range<usize>,
-    /// The [`QUEUE_FENCE`]: the lane's door, drawn only when somebody stands outside it. It
-    /// belongs to neither run, which is what stops two marks in one row reading as one.
+    /// The lane's door — [`QUEUE_FENCE`] after a bar, [`QUEUE_FENCE_LEAD`] when it opens the
+    /// field — drawn only when somebody stands outside it. It belongs to neither run, which is
+    /// what stops two marks in one row reading as one.
     pub fence: Range<usize>,
     /// The `∙` run, its own [`queue_overflow_mark`] included: the fires standing outside the
     /// lane's door.
@@ -1934,11 +1937,22 @@ const QUEUE_WAIT_CELLS: usize = QUEUE_WAIT_MAX + 1;
 /// light double dash vertical) between two spaces — three cells, drawn only when the row has
 /// pips. EAW *Neutral*, unlike the solid `│` (U+2502, *Ambiguous*), and in the same
 /// box-drawing family as the tree guides the list above already paints. It is what keeps two
-/// [`queue_overflow_mark`]s in one row from reading as one run.
+/// [`queue_overflow_mark`]s in one row from reading as one run. A field that *opens* on the
+/// door spells it [`QUEUE_FENCE_LEAD`] instead.
 pub(crate) const QUEUE_FENCE: &str = " ╎ ";
 
 /// [`QUEUE_FENCE`]'s display width, the third of the three the field's floor pays for.
 const QUEUE_FENCE_W: usize = 3;
+
+/// The door again, for the one row that **opens** its field with it: a bar-less lane
+/// ([`queue_bar_cells`]) has no bar for the door to stand after, and a field opening on a
+/// space would break [`queue_compose`]'s left flush — the same rule [`queue_run`] already
+/// keeps for a mark with no glyph before it. Two cells, so a bar-less field buys one pip cell
+/// more than a barred one at the same width.
+pub(crate) const QUEUE_FENCE_LEAD: &str = "╎ ";
+
+/// [`QUEUE_FENCE_LEAD`]'s display width, the share a bar-less field spends on its door.
+const QUEUE_FENCE_LEAD_W: usize = 2;
 
 /// The bar cells the field's floor **pays for**. Not a bound on what is drawn: a lane of any
 /// declared width draws one cell per slot for as many as the field holds ([`queue_run`]), and
@@ -1974,9 +1988,11 @@ fn queue_run(n: usize, budget: usize) -> (usize, Option<usize>) {
 
 /// How many bar cells a lane of `parallelism` draws into `budget`, and how many slots that
 /// left over. One cell per slot wherever the field has room, fitted through [`queue_run`], and
-/// **nothing** in the two cases that have no slots to picture — a width of `0` and an unknown
-/// width (`None`), ADR-0079 §2h. A skewed wire number comes in saturated, so it is bounded by
-/// the budget instead of becoming a cell count.
+/// **no bar at all** in the two cases that have no slots to picture — a width of `0` and an
+/// unknown width (`None`), ADR-0079 §2h. That is the absence of a *bar*, not of a picture:
+/// whoever stands outside the door is drawn by [`queue_lane_line`] either way. A skewed wire
+/// number comes in saturated, so it is bounded by the budget instead of becoming a cell
+/// count.
 pub(crate) fn queue_bar_cells(parallelism: Option<u32>, budget: usize) -> (usize, Option<usize>) {
     match parallelism {
         None | Some(0) => (0, None),
@@ -2235,11 +2251,19 @@ pub(crate) fn queue_header_line(cols: QueueCols) -> String {
 /// own floor ([`QUEUE_SLOTS_MIN`] pays for [`QUEUE_BAR_MAX`] cells, the fence and the pips), so
 /// no other column and no other row moves.
 ///
-/// A lane that draws no bar ([`queue_bar_cells`] — a width of `0`, or an unknown width) paints
-/// the `Slots` field **blank** rather than losing it: the columns after it do not move. It
-/// draws no fence and no pips either, however many wait — that matters more inside the merged
-/// field, not less, because pips alone under a `Slots` header would read as slots outright. The
-/// `Waiting` count still carries the exact number in both of those cases.
+/// A lane that draws no bar ([`queue_bar_cells`] — a width of `0`, or an unknown width) still
+/// draws whoever waits: it opens the field with the [`QUEUE_FENCE_LEAD`] door and stacks its
+/// pips behind it, with nothing inside. The **door** is what says those dots are not slots, so
+/// drawing it is what makes the pips safe to draw — and a paused lane's queue is its whole
+/// story, the one live fact left on the row. The field is blank in exactly one case: no bar
+/// **and** nobody waiting, which is where blankness is honest. The columns after it never
+/// move either way.
+///
+/// A bar-less field spends two cells on its door where a barred one spends three, so un-pausing
+/// a lane re-cuts a long pip run — `╎ ∙∙∙∙∙∙∙` at a width of `0` becomes `▮ ╎ ∙∙∙∙ +2` at a
+/// width of `1`. The lane changed, so the picture is allowed to; the alternative is padding a
+/// bar-less field out to [`QUEUE_BAR_MAX`] and spending eight cells to picture a lane that has
+/// none.
 ///
 /// A resolved parallelism of `None` means the daemon has sent none for any member of the lane
 /// (wire skew, or a card that learned its lane from a live `Queued` event): the cell reads `?`
@@ -2274,10 +2298,18 @@ pub(crate) fn queue_lane_line(
         bar_w += mark.len();
         bar.push_str(&mark);
     }
-    // A bar-less lane draws no door and nobody outside it; otherwise the pips take whatever the
-    // bar and the fence left, which is at least the floor the bar's budget kept back for them.
+    // A bar-less lane has no bar to move, so its pips take the whole field less the door it
+    // opens on; otherwise they take whatever the bar and the fence left, which is at least the
+    // floor the bar's budget kept back for them. The arm branches on `cells` alone: with
+    // nobody waiting `queue_run` answers `(0, None)` at any budget, so the empty-pips guard
+    // below composes the blank field without a second condition to keep in sync.
+    let door = if cells == 0 {
+        QUEUE_FENCE_LEAD
+    } else {
+        QUEUE_FENCE
+    };
     let pip_budget = if cells == 0 {
-        0
+        cols.slots.saturating_sub(QUEUE_FENCE_LEAD_W)
     } else {
         cols.slots.saturating_sub(bar_w + QUEUE_FENCE_W)
     };
@@ -2293,12 +2325,13 @@ pub(crate) fn queue_lane_line(
     // Kept before the field swallows them: the four ranges below are pure arithmetic on the
     // byte lengths composed here, never a search through the line for a glyph.
     let (bar_len, pips_len) = (bar.len(), pips.len());
-    // No pips, no fence: a bar-less lane's field must be exactly blank, and a waiter-less one
-    // must not carry a trailing space into `queue_compose`'s right-trim.
+    // No pips, no door: a bar-less lane nobody waits on must be exactly blank — no door
+    // standing on its own — and a waiter-less barred one must not carry a trailing space into
+    // `queue_compose`'s right-trim.
     let slots = if pips.is_empty() {
         bar
     } else {
-        format!("{bar}{QUEUE_FENCE}{pips}")
+        format!("{bar}{door}{pips}")
     };
     let slots_len = slots.len();
     let (line, starts) = queue_compose(
@@ -2312,13 +2345,13 @@ pub(crate) fn queue_lane_line(
         ],
     );
     // `free` closes on `bar_len`, which counts the slot glyphs **and** the bar's own mark but
-    // not the fence; `waiting` is written from the field's **end**, so it lands right whatever
-    // the bar did. A bar-less lane composes an empty field, so all four runs become
-    // `start..start`.
+    // not the door; `waiting` is written from the field's **end**, so it lands right whatever
+    // the bar did. A bar-less lane has `bar_len == 0`, so `held` and `free` are both empty at
+    // the field's own offset and the door — whichever spelling was composed — opens it.
     let start = starts[QUEUE_SLOTS_COL];
     let held_end = start + filled * QUEUE_SLOT_HELD.len_utf8();
     let fence_start = start + bar_len;
-    let fence_len = if pips_len == 0 { 0 } else { QUEUE_FENCE.len() };
+    let fence_len = if pips_len == 0 { 0 } else { door.len() };
     let slots = SlotRanges {
         held: start..held_end,
         free: held_end..fence_start,
@@ -11843,7 +11876,8 @@ mod tests {
             // its cells — accepted, the exact number stands two columns right.
             (Some(12), 0, "▯▯▯▯▯ +7"),
             (Some(32), 3, "▮▮▮▯ +28"),
-            // The two widths with no slots to picture: the column is still there, blank.
+            // The two widths with no slots to picture, and nobody waiting either: the column is
+            // still there, blank — no door standing on its own.
             (Some(0), 0, ""),
             (None, 0, ""),
         ] {
@@ -11871,11 +11905,17 @@ mod tests {
             // Both runs cut in the **same** row: the fence is what keeps the two counts from
             // reading as one run.
             (Some(12), 40, "▮▯▯▯▯ +7 ╎ ∙ +39"),
-            // A bar-less lane draws **no** fence and **no** pip however many wait on it — alone
-            // under a `Slots` header they would read as slots outright — but the count is still
-            // the whole truth.
-            (Some(0), 5, ""),
-            (None, 1, ""),
+            // A bar-less lane has no bar for the door to stand after, so it **opens** the
+            // field with it — `╎ `, no leading space — and stacks its waiters behind it. The
+            // door is what says those dots are not slots.
+            (Some(0), 5, "╎ ∙∙∙∙∙"),
+            (None, 1, "╎ ∙"),
+            // …and the run is fitted like any other: the two-cell door leaves 14 of the
+            // floor's 16, so a queue past that ends in the count it could not draw. These two
+            // are the budget's own guard — under a three-cell door they would read
+            // `╎ ∙∙∙∙∙∙∙∙ +992` and `╎ ∙∙∙∙∙∙∙∙∙ +11`.
+            (Some(0), 1_000, "╎ ∙∙∙∙∙∙∙∙∙ +991"),
+            (None, 20, "╎ ∙∙∙∙∙∙∙∙∙∙∙ +9"),
         ] {
             assert_eq!(
                 cells(parallelism, 1, waiting, QueueColumn::Slots),
@@ -11897,6 +11937,32 @@ mod tests {
                         "({parallelism:?}, waiting {waiting}) outgrew a {slots}-cell field"
                     );
                 }
+            }
+        }
+        // …and the `Slots` **cell** is still exactly its column wide at the section's floor,
+        // whatever the field drew into it — so a bar-less lane that now draws a door and a run
+        // of pips pads out like any other and moves no column right of it.
+        let floor = QueueCols {
+            name: 12,
+            slots: QUEUE_SLOTS_MIN,
+        };
+        // The column the field pads out to is the one the next column starts after, so pin that
+        // ladder once — it is a property of the widths alone, which no lane's shape can move.
+        assert_eq!(
+            queue_col_x(floor, QueueColumn::Parallelism),
+            queue_col_x(floor, QueueColumn::Slots)
+                + floor.slots
+                + crate::shell::COLUMN_SPACING as usize,
+            "the column after the field moved"
+        );
+        for parallelism in [None, Some(0), Some(1), Some(12), Some(32)] {
+            for waiting in [0, 1, 5, 20, 1_000] {
+                let (line, _, _) = queue_lane_line(floor, "ops::gpu", parallelism, 1, waiting);
+                assert_eq!(
+                    UnicodeWidthStr::width(queue_cell(&line, floor, QueueColumn::Slots).as_str()),
+                    floor.slots,
+                    "({parallelism:?}, waiting {waiting}) left a field that is not its column wide: {line:?}"
+                );
             }
         }
         // The queue behind a lane
@@ -11960,14 +12026,15 @@ mod tests {
 
     #[test]
     fn a_draining_narrow_paints_a_full_bar_and_a_zero_and_an_unknown_width_say_so() {
-        // The three edges of a lane line, whole and pure: a lane draining a narrow saturates
+        // The four edges of a lane line, whole and pure: a lane draining a narrow saturates
         // its bar while its waiters still get their pips right behind it; a lane whose daemon
         // has sent no width at all paints no bar but keeps the column, reading `?` under
         // `Parallelism` — a blank column mid-row would read as a paint fault, so it says it
-        // does not know instead; and a lane whose width really **is** zero reads `0`, because
-        // `?` is the spelling for "unknown" and a zero-wide lane is not unknown (ADR-0079
-        // §2h). The three lines are pinned whole, so the two bar-less ones are told apart by
-        // a byte rather than by inference.
+        // does not know instead; a lane whose width really **is** zero reads `0`, because `?`
+        // is the spelling for "unknown" and a zero-wide lane is not unknown (ADR-0079 §2h);
+        // and both of those bar-less lanes still open the field with the door and stack their
+        // waiters behind it. The lines are pinned whole, so the two bar-less ones are told
+        // apart by a byte rather than by inference.
         let cols = QueueCols {
             name: 11,
             slots: QUEUE_SLOTS_MIN,
@@ -11977,24 +12044,24 @@ mod tests {
             draining,
             "🧵 ops::gpu   ▮▮ ╎ ∙             2             4      1"
         );
-        let (unknown, _, _) = queue_lane_line(cols, "ops::gpu", None, 1, 0);
+        let (unknown, _, _) = queue_lane_line(cols, "ops::gpu", None, 0, 5);
         assert_eq!(
             unknown,
-            "🧵 ops::gpu                      ?             1      0"
+            "🧵 ops::gpu   ╎ ∙∙∙∙∙            ?             0      5"
         );
         assert_eq!(queue_number(&unknown, cols, QueueColumn::Parallelism), "?");
         assert_eq!(
             queue_cell(&unknown, cols, QueueColumn::Slots).trim_end(),
-            "",
-            "an unknown width draws no bar"
+            "╎ ∙∙∙∙∙",
+            "an unknown width draws no bar, but it draws whoever waits"
         );
         // A width of zero, with five waiting on it: the number is the width, the `Slots` field
-        // is exactly blank (no bar cell, and no pip either, however long the queue behind it),
-        // and `Waiting` still carries the whole count.
+        // is the door and five pips with nothing inside it, and `Waiting` still carries the
+        // whole count.
         let (zero, _, _) = queue_lane_line(cols, "ops::gpu", Some(0), 0, 5);
         assert_eq!(
             zero,
-            "🧵 ops::gpu                      0             0      5"
+            "🧵 ops::gpu   ╎ ∙∙∙∙∙            0             0      5"
         );
         assert_eq!(
             queue_number(&zero, cols, QueueColumn::Parallelism),
@@ -12003,17 +12070,38 @@ mod tests {
         );
         assert_eq!(
             queue_cell(&zero, cols, QueueColumn::Slots).trim_end(),
-            "",
-            "a zero-wide lane draws neither a bar, nor a door, nor a pip"
+            "╎ ∙∙∙∙∙",
+            "a paused lane draws the door and one pip per waiter, and no slot cell"
+        );
+        assert!(
+            !zero.contains(QUEUE_SLOT_HELD) && !zero.contains(QUEUE_SLOT_FREE),
+            "a paused lane drew a slot cell: {zero:?}"
         );
         assert_eq!(
             queue_number(&zero, cols, QueueColumn::Waiting),
             "5",
             "…and the count is still the whole truth"
         );
+        // The one case the field is still exactly blank: no bar **and** nobody waiting, so
+        // there is no door standing on its own.
+        let (idle, _, _) = queue_lane_line(cols, "ops::gpu", Some(0), 0, 0);
+        assert_eq!(
+            idle,
+            "🧵 ops::gpu                      0             0      0"
+        );
+        assert_eq!(
+            queue_cell(&idle, cols, QueueColumn::Slots).trim_end(),
+            "",
+            "a bar-less lane nobody waits on paints an exactly blank field"
+        );
         // The distinction the card is about: the two bar-less lines differ in exactly the
-        // `Parallelism` cell, so neither is inferred from the other.
+        // `Parallelism` cell — same picture beside it — so neither is inferred from the other.
         assert_ne!(unknown, zero);
+        assert_eq!(
+            unknown.replace('?', "0"),
+            zero,
+            "the two bar-less lanes differ in more than their width cell"
+        );
     }
 
     #[test]
@@ -12030,6 +12118,7 @@ mod tests {
         };
         let run = |glyph: char, n: usize| -> String { std::iter::repeat_n(glyph, n).collect() };
         let fence = QUEUE_FENCE.to_string();
+        let lead = QUEUE_FENCE_LEAD.to_string();
         let none = String::new();
         // A wide-CJK lane name rides every case, so the offsets are checked past a multi-byte,
         // double-width prefix — the exact input a byte-counted `find` gets wrong.
@@ -12096,10 +12185,40 @@ mod tests {
                     none.clone(),
                     none.clone(),
                 ),
-                // The two bar-less lanes — an unknown width, and a paused one with five stacked
-                // behind it (the "pips would still be drawn" trap).
+                // A bar-less lane nobody waits on: all four runs empty, and no door.
                 (None, 1, 0, 0, none.clone(), none.clone(), none.clone()),
-                (Some(0), 0, 5, 0, none.clone(), none.clone(), none.clone()),
+                // The two bar-less lanes **with** waiters — a paused width and an unknown one.
+                // `held` and `free` stay empty, the door opens the field with its field-leading
+                // spelling, and the pips follow it.
+                (
+                    Some(0),
+                    0,
+                    5,
+                    0,
+                    none.clone(),
+                    lead.clone(),
+                    run(QUEUE_SLOT_WAITING, 5),
+                ),
+                (
+                    None,
+                    0,
+                    5,
+                    0,
+                    none.clone(),
+                    lead.clone(),
+                    run(QUEUE_SLOT_WAITING, 5),
+                ),
+                // …and a bar-less run past the field: the `+N` rides the **waiting** run here
+                // too, off the two-cell door's 14-cell budget rather than the fence's 13.
+                (
+                    Some(0),
+                    0,
+                    20,
+                    0,
+                    none.clone(),
+                    lead.clone(),
+                    format!("{}{}", run(QUEUE_SLOT_WAITING, 11), queue_overflow_mark(9)),
+                ),
             ] {
                 let (line, _, slots) = queue_lane_line(cols, lane, parallelism, held, waiting);
                 let at = format!("{lane} ({parallelism:?}, held {held}, waiting {waiting})");
@@ -12160,11 +12279,12 @@ mod tests {
                 );
             }
         }
-        // The bar-less cases all collapse onto the field's own offset, which is exactly where a
-        // lane that *does* draw one starts — the empty ranges are in the right place, not at 0.
+        // A bar-less lane **nobody waits on** collapses all four runs onto the field's own
+        // offset, which is exactly where a lane that *does* draw a bar starts — the empty
+        // ranges are in the right place, not at 0.
         let (drawn, _, bar) = queue_lane_line(cols, "ops::gpu", Some(3), 2, 1);
         for parallelism in [None, Some(0)] {
-            let (line, _, slots) = queue_lane_line(cols, "ops::gpu", parallelism, 0, 5);
+            let (line, _, slots) = queue_lane_line(cols, "ops::gpu", parallelism, 0, 0);
             let at = bar.held.start;
             assert_eq!(
                 (
@@ -12175,6 +12295,25 @@ mod tests {
                 ),
                 (at..at, at..at, at..at, at..at),
                 "{parallelism:?}: a bar-less lane's runs left the field's offset: {line:?} vs {drawn:?}"
+            );
+        }
+        // …and with waiters only its two **slot** runs do: the door opens the field at that
+        // same offset and the pips stand behind it.
+        for parallelism in [None, Some(0)] {
+            let (line, _, slots) = queue_lane_line(cols, "ops::gpu", parallelism, 0, 5);
+            let at = bar.held.start;
+            assert_eq!(
+                (slots.held.clone(), slots.free.clone()),
+                (at..at, at..at),
+                "{parallelism:?}: a bar-less lane drew a slot run: {line:?}"
+            );
+            assert_eq!(
+                slots.fence.start, at,
+                "{parallelism:?}: the door did not open the field: {line:?}"
+            );
+            assert!(
+                !slots.fence.is_empty() && !slots.waiting.is_empty(),
+                "{parallelism:?}: the door or the pips went missing: {line:?}"
             );
         }
     }
@@ -12310,6 +12449,27 @@ mod tests {
             QUEUE_FENCE_W,
             "{QUEUE_FENCE:?} must hold the cells its floor budgets"
         );
+        // Its field-leading spelling is counted for the two a bar-less field spends on it — and
+        // is the **same door**, so the two spellings can never drift into two glyphs.
+        assert_eq!(
+            UnicodeWidthStr::width(QUEUE_FENCE_LEAD),
+            QUEUE_FENCE_LEAD_W,
+            "{QUEUE_FENCE_LEAD:?} must hold the cells a bar-less field budgets"
+        );
+        assert_eq!(
+            QUEUE_FENCE_LEAD,
+            QUEUE_FENCE.trim_start(),
+            "the door's two spellings drifted apart"
+        );
+        // A bar-less field is the wider of the two, so the floor that pays for a barred one's
+        // pips ([`QUEUE_WAIT_CELLS`]) covers it with room to spare — nothing in the floor moves.
+        const {
+            assert!(
+                QUEUE_FENCE_LEAD_W < QUEUE_FENCE_W
+                    && QUEUE_SLOTS_MIN - QUEUE_FENCE_LEAD_W >= QUEUE_WAIT_CELLS,
+                "a bar-less field no longer fits the pips the floor pays for"
+            );
+        }
         // The pip and the **stopped-service icon** are no longer the same glyph: the icon keeps
         // its small square and its VS16, so a search-and-replace that swept the pip's old
         // spelling out of this file would be caught here rather than on an operator's board.

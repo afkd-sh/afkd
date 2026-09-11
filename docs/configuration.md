@@ -2170,6 +2170,7 @@ Service       State                 Trigger
 Queue         Slots              Parallelism   Held   Waiting
 🧵 ops::gpu   ▮▮▯ ╎ ∙            3             2      1
 🧵 ops::io    ▮ ╎ ∙∙∙∙∙∙∙∙∙      1             1      9
+🧵 ops::nfs   ╎ ∙∙∙∙∙            0             0      5
 🧵 bulk       ▯▯▯▯ +28           32            0      0
 ```
 
@@ -2179,7 +2180,7 @@ service **waiting** at the lane, the line outside, which the bar itself says not
 
 Both runs are **fitted to the column**: the bar draws one cell per slot and the dots one per
 waiter for as many as the field holds, and a run the field cannot hold whole ends in ` +N`
-naming exactly how many it could not draw (the third row above, on a narrow board). Both can be
+naming exactly how many it could not draw (the last row above, on a narrow board). Both can be
 cut in the same row — the fence is what keeps the two counts from reading as one run. The three
 numbers to the right are never fitted to anything and always give the exact figure.
 
@@ -2190,13 +2191,16 @@ gutter right of the longest lane name. Nothing in either table can move a cell i
 because a lane name sizes only the section's first column, never anything in the list, and a
 service name reaches nothing here. Every column starts under its
 own header on every row, so the parallelism and the two counts stand whatever the widths and
-the waits are. Exactly two lanes paint a blank `Slots` field, because neither has slots to
-picture: a **paused** lane (`parallelism 0`), and one whose width the daemon has not sent, which
-reads a `?` where its number would be.
+the waits are. Two lanes have no slots to picture and so draw no bar: a **paused** lane
+(`parallelism 0`, the third row above), and one whose width the daemon has not sent, which
+reads a `?` where its number would be. Neither loses its picture — with nothing inside, the
+field **opens** on the door and stacks the waiters behind it, which is the whole story of a
+paused lane. The field is blank in exactly one case: no bar **and** nobody waiting.
 
-Put the cursor on a lane row and press `l` to widen it by one, `h` to narrow it (the
-arrow keys work too), bounded by 32 above and 1 below. The section ignores the `/` filter
-and the busy lens, so a lane is reachable even when nothing on it matches what you typed.
+Put the cursor on a lane row and press `l` to widen it by one, `h` to narrow it (the arrow
+keys work too), bounded by 32 above and 0 below, where a width of zero pauses the lane. The
+section ignores the `/` filter and the busy lens, so a lane is reachable even when nothing on
+it matches what you typed.
 A board with no lane at all draws no section.
 
 The second way is from a **service**: select any service that names the lane and press

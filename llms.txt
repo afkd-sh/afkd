@@ -981,7 +981,11 @@ per lane, `🧵 ops::gpu   ▮▮▯ ╎ ∙            3             2      1`,
 is the lane's slots (solid held, hollow free) and each round `∙` past the `╎` fence is one
 service waiting. Both runs are fitted to the column — one cell per slot, one dot per waiter, for
 as many as the field holds — and a run that does not fit whole ends in ` +N` naming exactly how
-many it could not draw; the three numbers to the right are always exact. Every
+many it could not draw; the three numbers to the right are always exact. A lane with no slots
+to picture — a paused `parallelism 0`, or a width the daemon has not sent (`?`) — draws no bar
+but still **opens** the field with its `╎` door and stacks its waiters behind it,
+`🧵 ops::nfs   ╎ ∙∙∙∙∙            0             0      5`; the field is blank in exactly one
+case, no bar **and** nobody waiting. Every
 cell sits under its own header on every row, and the `Slots` column takes whatever the
 terminal's width leaves past the other four — so the section fills the screen, a lane name
 sizes only the section's first column and never anything in the list, no lane can move a count
@@ -990,8 +994,8 @@ the cursor by
 one and `h` narrows it; a board with no lane draws no section, and
 the section ignores the `/` filter and the busy lens so a lane stays reachable when its
 services are hidden. From a **service** row on the lane, `+` and `-` do the same two
-things. All four are bounded by `MAX_QUEUE_PARALLELISM` (32) above and 1 below, with a
-press at either bound flashing the value already held. The
+things. All four are bounded by `MAX_QUEUE_PARALLELISM` (32) above and `0` below, which
+pauses the lane, with a press at either bound flashing the value already held. The
 change is immediate — widening admits a waiter at once, and narrowing never stops a
 running fire, it only stops admitting — and lives **only in the daemon's memory**: nothing
 is written anywhere, and a restart or **any** config reload puts the declared parallelism

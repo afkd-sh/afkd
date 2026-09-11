@@ -318,7 +318,7 @@ and its lane lines):
 | Column | Width | Content |
 |---|---|---|
 | `Queue` | the section's own lane names: the widest plus the `🧵` lead, floor 6, capped by what the width leaves | `🧵`, one space, the lane name |
-| `Slots` | the width's slack, floor 16 | the bar: `▮` per held slot then `▯`, the `╎` fence, then one `∙` per waiter — each run fitted to the field, ending in ` +N` when it does not fit whole; no fence and no pips when nobody waits; blank at a width of zero and at an unknown width |
+| `Slots` | the width's slack, floor 16 | the bar: `▮` per held slot then `▯`, the `╎` fence, then one `∙` per waiter — each run fitted to the field, ending in ` +N` when it does not fit whole; no fence and no pips when nobody waits; a lane with no bar (a paused `parallelism 0`, or a width the daemon has not sent) **opens** the field with the `╎` door and stacks its pips behind it; blank only when there is no bar **and** nobody waiting |
 | `Parallelism` | 11 | the lane's width; `?` when the daemon has sent none |
 | `Held` | 4 | the count |
 | `Waiting` | 7 | the count |
@@ -350,11 +350,12 @@ own column-header row takes — and no chevron and no icon: the section does not
 nothing hangs off it. Exactly one **blank body row** sits above it — the section's separator,
 and the only blank row the list draws — so the header reads as a new section rather than as one
 more tree row; a board with lanes but no visible service row above them opens on the header
-instead, with no leading blank. A lane that draws no bar draws no fence and no pips either —
-alone under a `Slots` header they would read as slots outright — and keeps that one field's
-column blank; the `Waiting` count still says how many wait. That is exactly two lanes: a paused
-one (`parallelism 0`) and one whose width the daemon has not sent. A lane wider than the field
-is **not** one of them — its bar is cut and marked, not dropped.
+instead, with no leading blank. A lane that draws no bar — a paused one (`parallelism 0`) or one
+whose width the daemon has not sent — **opens** its `Slots` field with the `╎` door and stacks
+its pips behind it, with nothing inside: the door is what keeps them from reading as slots under
+that header, and the `Waiting` count still says how many wait. The field is blank in exactly one
+case — no bar **and** nobody waiting. A lane wider than the field is **not** one of them — its
+bar is cut and marked, not dropped.
 
 On a **narrow** terminal the list sheds whole columns **static configuration
 first, live clocks last** — `Trigger`, then `Next Run`, then `Last Activity`
