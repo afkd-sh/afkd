@@ -2810,9 +2810,11 @@ fn styled_partition(cell: &str, runs: &[(Range<usize>, Style)]) -> Vec<Span<'sta
 
 /// Split a **lane** row's composed line ([`layout::queue_lane_line`]) into its styled runs: the
 /// `::` inside its name recede exactly as a service row's do ([`dim_separator_spans`]), and the
-/// three runs of its `Slots` field take the roles they already mean two rows above — a held `▮`
-/// is a lane-mate badged `▶ Busy`, a waiting `▪` one badged `▷ Queued`, and a free `▯` is
-/// nothing, so it recedes.
+/// four runs of its `Slots` field take the roles they already mean two rows above — a held `▮`
+/// is a lane-mate badged `▶ Busy`, a waiting `∙` one badged `▷ Queued`, and a free `▯` is
+/// nothing, so it recedes. The `╎` fence between the two runs is nothing either, so it recedes
+/// with the free cells; each run's own `+N` rides that run's style, which is what keeps two
+/// marks in one row legible as two.
 ///
 /// The styles are **asked for**, never re-spelled: [`badge_style`] and [`recede_style`] are the
 /// single source, the way [`header_accent_style`] asks [`badge_style`] for the header's quit
@@ -2822,7 +2824,7 @@ fn styled_partition(cell: &str, runs: &[(Range<usize>, Style)]) -> Vec<Span<'sta
 /// cell *i* to match against member *i* (ADR-0025).
 ///
 /// The [`SlotRanges`] come down from the layout that composed them — the shell never scans the
-/// rendered line for `▮`/`▯`/`▪`, because a lane name is user-supplied and could spell one. A
+/// rendered line for `▮`/`▯`/`╎`/`∙`, because a lane name is user-supplied and could spell one. A
 /// name with **no** `::` still hues its bar: the separators simply contribute no run, where a
 /// flat-span fallback would drop the whole line's styling. **Pure**.
 fn queue_lane_spans(
@@ -2843,6 +2845,7 @@ fn queue_lane_spans(
             badge_style(Badge::Busy, selected, palette),
         ),
         (slots.free.clone(), recede),
+        (slots.fence.clone(), recede),
         (
             slots.waiting.clone(),
             badge_style(Badge::Queued, selected, palette),
@@ -17700,6 +17703,18 @@ mod tests {
         m
     }
 
+    /// The queue fixture whose `ops::io` lane has **no width at all** — every member reports
+    /// `None` (wire skew, or a card that learned its lane from a live `Queued` event), so the
+    /// lane reads `?` under `Parallelism`. The first of the two bar-less shapes, and the one no
+    /// other fixture on the board carries.
+    fn no_width_lane_board(w: u16) -> crate::model::DashboardModel {
+        let mut m = stamped_queue_board(w);
+        for card in m.cards.iter_mut().filter(|c| c.queue == "ops::io") {
+            card.queue_parallelism = None;
+        }
+        m
+    }
+
     /// The row index and row of `lane`'s **lane** row in `view` — matched by identity **and**
     /// kind, never `row_index_of`, whose `service.contains` would land on the `ops::gpu-render`
     /// *service* row first.
@@ -17759,25 +17774,29 @@ mod tests {
         (fg, modifier)
     }
 
-    /// The three runs of a lane row's `Slots` field, each with the helper production asks for
+    /// The four runs of a lane row's `Slots` field, each with the helper production asks for
     /// its style. One list, so a render assertion and a selected-row assertion cannot drift
-    /// into two vocabularies — and so a re-hued badge moves both.
-    fn slot_roles(selected: bool, palette: Palette) -> [(&'static str, Style); 3] {
+    /// into two vocabularies — and so a re-hued badge moves both. The fence is nothing, like
+    /// the free cells it stands beside, so it takes their recede — which is why the pairwise
+    /// distinctness fold below runs over the **three** roles that must differ, not over this.
+    fn slot_roles(selected: bool, palette: Palette) -> [(&'static str, Style); 4] {
         [
             ("held", badge_style(Badge::Busy, selected, palette)),
             ("free", recede_style(true, selected, palette)),
+            ("fence", recede_style(true, selected, palette)),
             ("waiting", badge_style(Badge::Queued, selected, palette)),
         ]
     }
 
     #[test]
     fn a_painted_lane_row_hues_its_held_free_and_waiting_runs() {
-        // The three runs inside a lane's `Slots` field
+        // The four runs inside a lane's `Slots` field
         // take the roles the badges two rows above already state — a held `▮` is a lane-mate
-        // badged `▶ Busy`, a waiting `▪` one badged `▷ Queued`, and a free `▯` is nothing, so
-        // it recedes. Every expectation is **asked** from the helper production asks, never
-        // re-typed as a colour, and the three are asserted pairwise-distinct in the same row so
-        // a whole-line tint cannot pass. Driven over a `::`-qualified lane **and** a
+        // badged `▶ Busy`, a waiting `∙` one badged `▷ Queued`, and a free `▯` is nothing, so
+        // it recedes; the `╎` fence between the two runs is nothing either, so it recedes with
+        // them. Every expectation is **asked** from the helper production asks, never re-typed
+        // as a colour, and the three that must differ are asserted pairwise-distinct in the
+        // same row so a whole-line tint cannot pass. Driven over a `::`-qualified lane **and** a
         // separator-less one, because the second is the leg a flat-span fallback would drop.
         let (w, h) = (110u16, 21u16);
         let run = |glyph: char, n: usize| -> String { std::iter::repeat_n(glyph, n).collect() };
@@ -17790,16 +17809,18 @@ mod tests {
             let slots = lane_slots(row);
             // The ranges slice the glyph runs they claim — built from the constants, not typed
             // — so the render half below cannot be reading the wrong cells, and the counts are
-            // the fixture's own (`▮▮▯ ▪`: two of three slots held, one fire waiting).
+            // the fixture's own (`▮▮▯ ╎ ∙`: two of three slots held, one fire waiting).
             assert_eq!(
                 (
                     &row.service[slots.held.clone()],
                     &row.service[slots.free.clone()],
+                    &row.service[slots.fence.clone()],
                     &row.service[slots.waiting.clone()]
                 ),
                 (
                     run(crate::layout::QUEUE_SLOT_HELD, 2).as_str(),
                     run(crate::layout::QUEUE_SLOT_FREE, 1).as_str(),
+                    crate::layout::QUEUE_FENCE,
                     run(crate::layout::QUEUE_SLOT_WAITING, 1).as_str()
                 ),
                 "{lane}: the ranges do not address the fixture's own bar: {:?}",
@@ -17809,7 +17830,7 @@ mod tests {
                 let terminal = render_list_buf(&m, w, h, palette);
                 let buf = terminal.backend().buffer();
                 let y = LIST_TITLE_ROWS + 1 + d as u16;
-                let ranges = [&slots.held, &slots.free, &slots.waiting];
+                let ranges = [&slots.held, &slots.free, &slots.fence, &slots.waiting];
                 let seen: Vec<(Color, Modifier)> = slot_roles(false, palette)
                     .into_iter()
                     .zip(ranges)
@@ -17827,15 +17848,39 @@ mod tests {
                     .collect();
                 // The whole point: three runs, three *different* looks, in one row. Under
                 // `Plain` two of them share a fg (neither has one of its own) and are told
-                // apart by weight alone, which is why the pair is the unit of comparison.
-                for (i, a) in seen.iter().enumerate() {
-                    for b in &seen[i + 1..] {
+                // apart by weight alone, which is why the pair is the unit of comparison. The
+                // fence is deliberately **not** a fourth look — it recedes with the free cells
+                // — so it is held to that instead of to the distinctness.
+                let [held, free, fence, waiting] = seen[..] else {
+                    unreachable!("four runs")
+                };
+                let distinct = [held, free, waiting];
+                for (i, a) in distinct.iter().enumerate() {
+                    for b in &distinct[i + 1..] {
                         assert_ne!(
                             a, b,
                             "{lane} ({palette:?}): two runs paint alike, so a whole-line tint would pass: {seen:?}"
                         );
                     }
                 }
+                assert_eq!(
+                    fence, free,
+                    "{lane} ({palette:?}): the fence stopped receding with the free cells"
+                );
+                // …and the four-run partition still reconstructs the composed line byte for
+                // byte: a run out of order degrades the whole cell to one flat, colourless
+                // span behind a `debug_assert`, which is a silent loss of every hue above.
+                let spans =
+                    queue_lane_spans(&row.service, row.name_range.clone(), slots, false, palette);
+                let rebuilt: String = spans.iter().map(|s| s.content.as_ref()).collect();
+                assert_eq!(
+                    rebuilt, row.service,
+                    "{lane} ({palette:?}): the spans do not rebuild the line"
+                );
+                assert!(
+                    spans.len() > 1,
+                    "{lane} ({palette:?}): the partition degraded to one flat span: {spans:?}"
+                );
             }
         }
     }
@@ -17847,7 +17892,8 @@ mod tests {
         // drops its fg and cancels the row's BOLD. Both legs are **asked** from the helpers
         // with `selected = true`, so neither is re-spelled and a change to `recede_style` moves
         // the test with production. The lane is picked by index rather than `SelectLast`,
-        // because the last lane is `wide` and draws no bar at all.
+        // because `ops::gpu` is the one lane on the fixture that draws all four runs — the last
+        // lane, `wide`, has nobody waiting, so it draws neither fence nor pip.
         let (w, h) = (110u16, 21u16);
         let mut m = stamped_queue_board(w);
         let d = lane_row(&list_view(&m, m.started, stock()), "ops::gpu").0;
@@ -17860,7 +17906,7 @@ mod tests {
             let terminal = render_list_buf(&m, w, h, palette);
             let buf = terminal.backend().buffer();
             let y = LIST_TITLE_ROWS + 1 + d as u16;
-            let ranges = [&slots.held, &slots.free, &slots.waiting];
+            let ranges = [&slots.held, &slots.free, &slots.fence, &slots.waiting];
             let seen: Vec<(Color, Modifier)> = slot_roles(true, palette)
                 .into_iter()
                 .zip(ranges)
@@ -17876,9 +17922,13 @@ mod tests {
                     )
                 })
                 .collect();
-            let [held, free, waiting] = seen[..] else {
-                unreachable!("three runs")
+            let [held, free, fence, waiting] = seen[..] else {
+                unreachable!("four runs")
             };
+            assert_eq!(
+                fence, free,
+                "{palette:?}: the fence left the free cells' on-bar leg"
+            );
             assert!(
                 held.1.contains(Modifier::BOLD),
                 "{palette:?}: a held cell lost its weight on the bar"
@@ -17917,15 +17967,15 @@ mod tests {
 
     #[test]
     fn a_barless_or_paused_lane_paints_no_hued_cell() {
-        // A lane above the eight-cell cap (`wide`, parallelism 12) and a **paused** one
-        // (`parallelism 0`) draw no bar — and no pip either, however many stand behind them —
-        // so all three runs are empty at the field's own offset and there is nothing to hue.
-        // The line paints byte-identically to the one the layout composed, and no cell on it
-        // wears a badge's weight. `wide` spells no `::` either, so its whole line has to come
-        // back modifier-free: a leaked hue cannot hide behind the name's recede.
+        // The **two** shapes with no slots to picture — a lane whose width the daemon has
+        // not sent (`?`) and a **paused** one (`parallelism 0`) — draw no bar, and so no fence
+        // and no pip either, however many stand behind them. All four runs are empty at the
+        // field's own offset and there is nothing to hue. The line paints byte-identically to
+        // the one the layout composed, and no cell on it wears a badge's weight. These are the
+        // only blank cases left: a lane wider than the field now draws a cut bar, not nothing.
         let (w, h) = (110u16, 21u16);
         for (m, lane) in [
-            (stamped_queue_board(w), "wide"),
+            (no_width_lane_board(w), "ops::io"),
             (paused_lane_board(w), "ops::io"),
         ] {
             let view = list_view(&m, m.started, stock());
@@ -17936,9 +17986,10 @@ mod tests {
                 (
                     slots.held.clone(),
                     slots.free.clone(),
+                    slots.fence.clone(),
                     slots.waiting.clone()
                 ),
-                (empty.clone(), empty.clone(), empty),
+                (empty.clone(), empty.clone(), empty.clone(), empty),
                 "{lane}: a bar-less lane's runs are not all empty at the field's offset"
             );
             assert!(
@@ -18112,14 +18163,16 @@ mod tests {
         // The three lanes, in order, each as one whole composed line at column 0 — the name
         // column fit to the board's own `ops::gpu`, the slack spent on `Slots` alone, and every
         // count flush at its own header's first letter: `wide`'s two-digit `12` opens in the
-        // same screen column as `ops::gpu`'s one-digit `3` above it. Read off the buffer, so
+        // same screen column as `ops::gpu`'s one-digit `3` above it. `wide` is the task's own
+        // case — twelve slots, where the field painted **blank** before this change and now
+        // draws one cell per slot with room to spare. Read off the buffer, so
         // the two-cell 🧵 lead shows here as the glyph plus the blank cell it covers plus its
         // own single space — three columns, exactly as the layout composes them
         // ([`as_painted`]).
         for (i, want) in [
-            "🧵  ops::gpu   ▮▮▯ ▪                                                               3             2      1",
+            "🧵  ops::gpu   ▮▮▯ ╎ ∙                                                             3             2      1",
             "🧵  ops::io    ▯                                                                   1             0      0",
-            "🧵  wide                                                                           12            0      0",
+            "🧵  wide       ▯▯▯▯▯▯▯▯▯▯▯▯                                                        12            0      0",
         ]
         .into_iter()
         .enumerate()

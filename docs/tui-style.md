@@ -189,10 +189,12 @@ tier stops resting on an attribute a terminal is free to ignore. Either way
 
 The `Queues` section's `Slots` field **borrows** that vocabulary rather than
 owning a palette of its own: a lane's bar pictures its members, so a held `▮` is
-the accent a `▶ Busy` lane-mate wears, a waiting `▪` (its `+` overflow cap
-included) the pre-fire step a `▷ Queued` one wears, and a free `▯` is nothing, so
-it takes the muted recede. `shell::queue_lane_spans` **asks** `badge_style`/
-`recede_style` for all three, so re-hueing a badge moves the bar with it and no
+the accent a `▶ Busy` lane-mate wears, a waiting `∙` the pre-fire step a
+`▷ Queued` one wears, and a free `▯` is nothing, so it takes the muted recede —
+as does the `╎` fence between the two runs. Each run's own ` +N` overflow mark
+rides that run's style, which is what keeps two marks in one row legible as two.
+`shell::queue_lane_spans` **asks** `badge_style`/
+`recede_style` for all four, so re-hueing a badge moves the bar with it and no
 `Color` decision leaves `tui::palette`. A held cell is deliberately
 undifferentiated between `Busy` and `Checking` — the bar is a count, not a census
 (ADR-0025). Nothing else on the line moves, and `NO_COLOR` gains no new posture:
@@ -316,22 +318,22 @@ and its lane lines):
 | Column | Width | Content |
 |---|---|---|
 | `Queue` | the section's own lane names: the widest plus the `🧵` lead, floor 6, capped by what the width leaves | `🧵`, one space, the lane name |
-| `Slots` | the width's slack, floor 14 | the bar: `▮` per held slot then `▯`, one space, then up to four `▪` waiting pips and a `+` overflow cell; blank above eight slots, at a width of zero, and at an unknown width |
+| `Slots` | the width's slack, floor 16 | the bar: `▮` per held slot then `▯`, the `╎` fence, then one `∙` per waiter — each run fitted to the field, ending in ` +N` when it does not fit whole; no fence and no pips when nobody waits; blank at a width of zero and at an unknown width |
 | `Parallelism` | 11 | the lane's width; `?` when the daemon has sent none |
 | `Held` | 4 | the count |
 | `Waiting` | 7 | the count |
 
 Every column flushes **left**, so each cell starts under its header's first letter — §6's rule
 for a non-duration column — the three counts included, with no carve-out. Past the name column
-the section costs a constant **48** cells with `Slots` at its own floor, so a lane needs
-`name + 48` columns for its row to paint whole; below that the name (and only the name) elides
+the section costs a constant **50** cells with `Slots` at its own floor, so a lane needs
+`name + 50` columns for its row to paint whole; below that the name (and only the name) elides
 with `…`. The name column reads the section's **own** lanes and **never** the list's services,
 and the three counts are what no lane can move — ADR-0025's decoupling, kept where it earns its
 keep.
 
 That is because the section **stretches** too, on its own ladder (ADR-0025, as amended
 2026-09-10 and again the same day): `Slots` is the sink — everything the name column, the three
-counts and the four gutters leave, floored at 14 (`layout::queue_cols`) — so the section's five
+counts and the four gutters leave, floored at 16 (`layout::queue_cols`) — so the section's five
 columns and four gutters sum to the list's content width exactly and its last column ends on
 the terminal's right edge instead of the section stopping wherever the longest lane name did.
 The three counted widths above are untouched at every width, and at and below the section's own
@@ -348,9 +350,11 @@ own column-header row takes — and no chevron and no icon: the section does not
 nothing hangs off it. Exactly one **blank body row** sits above it — the section's separator,
 and the only blank row the list draws — so the header reads as a new section rather than as one
 more tree row; a board with lanes but no visible service row above them opens on the header
-instead, with no leading blank. A lane that draws no bar draws no pips either — alone under a
-`Slots` header they would read as slots outright — and keeps that one field's column blank; the
-`Waiting` count still says how many wait.
+instead, with no leading blank. A lane that draws no bar draws no fence and no pips either —
+alone under a `Slots` header they would read as slots outright — and keeps that one field's
+column blank; the `Waiting` count still says how many wait. That is exactly two lanes: a paused
+one (`parallelism 0`) and one whose width the daemon has not sent. A lane wider than the field
+is **not** one of them — its bar is cut and marked, not dropped.
 
 On a **narrow** terminal the list sheds whole columns **static configuration
 first, live clocks last** — `Trigger`, then `Next Run`, then `Last Activity`

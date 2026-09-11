@@ -4809,7 +4809,8 @@ pub(crate) mod testkit {
     ///   at parallelism 3 with one `Busy`, one `Checking` (a claim-bearing poll, which *holds*
     ///   its lane) and one `Queued` member — so a lane drawing both a bar and a waiting pip is
     ///   live; `ops::io` at 1 with an idle member, drawing a shorter bar and no pip at all;
-    ///   and `wide` at 12 — past `QUEUE_BAR_MAX`, so it draws neither, into the same columns;
+    ///   and `wide` at 12 — a bar longer than the field's own floor, so the fitted fold and its
+    ///   `+N` are live on the fixture, into the same columns;
     /// - one member of `ops::gpu` carrying **no width at all**, so the lane's `max` fold is
     ///   exercised rather than assumed;
     /// - lanes named **out of alphabetical order** in config order (`wide` first), so the

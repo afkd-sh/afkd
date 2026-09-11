@@ -2116,7 +2116,7 @@ fn lane_line(screen: &str, name: &str) -> Option<String> {
 
 /// The `cells`-wide display slice of `line` under the section header's `label` column — the
 /// same geometry the operator's eye follows down the section. Measured, never byte-indexed:
-/// `🧵`, `▮`, `▯` and `▪` are all multi-byte, so a byte offset would lie.
+/// `🧵`, `▮`, `▯`, `╎` and `∙` are all multi-byte, so a byte offset would lie.
 fn queue_cell(header: &str, line: &str, label: &str, cells: usize) -> String {
     use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
     let at = header
@@ -2133,6 +2133,31 @@ fn queue_cell(header: &str, line: &str, label: &str, cells: usize) -> String {
         col += w;
     }
     out.trim().to_string()
+}
+
+/// How many display cells the section's `label` column spans, read off the header itself: the
+/// next label's display column minus this one's, or what is left of the header for the last.
+/// Derived rather than typed, so a slice below cannot rot the next time the section's floor
+/// moves. The span includes the column's own trailing gutter — this is a `cli` integration
+/// test and has no access to `shell::COLUMN_SPACING` — which is blank pad on every row by
+/// construction, so no read changes and the last literal goes.
+fn queue_col_cells(header: &str, label: &str) -> usize {
+    use unicode_width::UnicodeWidthStr;
+    const LABELS: [&str; 5] = ["Queue", "Slots", "Parallelism", "Held", "Waiting"];
+    let x = |l: &str| {
+        let at = header
+            .find(l)
+            .unwrap_or_else(|| panic!("{l:?} in the section header {header:?}"));
+        UnicodeWidthStr::width(&header[..at])
+    };
+    let i = LABELS
+        .iter()
+        .position(|l| *l == label)
+        .unwrap_or_else(|| panic!("{label:?} is not one of the section's columns"));
+    let end = LABELS
+        .get(i + 1)
+        .map_or_else(|| UnicodeWidthStr::width(header.trim_end()), |l| x(l));
+    end - x(label)
 }
 
 /// Every lane's three numbers on `screen`, read at the columns the section's own header puts
@@ -2263,21 +2288,29 @@ fn top_lists_the_queue_lanes_and_moves_the_one_under_the_cursor() {
          screen:\n{}",
         tui.screen()
     );
-    // Two lanes, sorted by canonical name — and the 32-wide one paints no bar at all (past
-    // eight cells the eye counts nothing, and 32 cells would push the numbers off the board)
-    // and no waiting pip either, so its `Slots` cell is blank and every column after it stands
-    // where the bar-drawing lane's does.
+    // Counted inside the header's own `Slots` column, whose width is read off the header rather
+    // than typed, so nothing here rots the next time the floor moves. The lane is idle, so
+    // every cell is free and no mark is needed at this width.
     assert!(
         tui.wait_until(BUDGET, |s| {
             let lanes: Vec<&str> = s.lines().filter(|l| l.contains("🧵")).collect();
+            let bar = queue_header_line(s).and_then(|h| {
+                lane_line(s, "bulk")
+                    .map(|l| queue_cell(&h, &l, "Slots", queue_col_cells(&h, "Slots")))
+            });
             lanes.len() == 2
                 && lanes[0].contains("🧵 bulk")
-                && !lanes[0].contains('▯')
-                && !lanes[0].contains('▪')
                 && lanes[1].contains("🧵 heavy")
+                && bar.as_deref().is_some_and(|b| {
+                    b.chars().filter(|c| *c == '▯').count() == 32
+                        && !b.contains('▮')
+                        && !b.contains('+')
+                        && !b.contains('╎')
+                })
         }),
-        "the section never listed both lanes in name order with the wide one bar-less; last \
-         screen:\n{}",
+        "the wide lane never drew its whole 32-cell bar inside the `Slots` column; last line \
+         {:?}; screen:\n{}",
+        lane_line(&tui.screen(), "bulk"),
         tui.screen()
     );
     // This is the geometry the operator reads, measured rather than byte-indexed.
@@ -2366,7 +2399,8 @@ fn top_lists_the_queue_lanes_and_moves_the_one_under_the_cursor() {
         "the paused lane's width cell never reached 0; last screen:\n{}",
         tui.screen()
     );
-    // …and a paused lane's `Slots` field is bar-less: `queue_bar_cells(Some(0))` is 0, so
+    // …and a paused lane's `Slots` field is bar-less: `queue_bar_cells(Some(0), _)` draws
+    // nothing, so
     // neither an empty nor a filled cell is drawn, where the width-1 arm above asserted
     // exactly one `▯`. This is the one genuinely new dashboard observable the pause ships.
     assert!(
@@ -2608,10 +2642,15 @@ fn top_shows_a_queue_blocked_fire_as_queued_then_re_anchors_busy_on_acquire() {
     // than composed. Read out of the header's own `Slots` column, so the observation is of the
     // *cell*, not of a line's tail.
     assert!(
-        tui.wait_until(BUDGET, |s| queue_header_line(s)
-            .is_some_and(
-                |h| lane_line(s, "heavy").is_some_and(|l| queue_cell(&h, &l, "Slots", 14) == "▮ ▪")
-            )
+        tui.wait_until(BUDGET, |s| queue_header_line(s).is_some_and(|h| lane_line(
+            s, "heavy"
+        )
+        .is_some_and(|l| queue_cell(
+            &h,
+            &l,
+            "Slots",
+            queue_col_cells(&h, "Slots")
+        ) == "▮ ╎ ∙"))
             && lane_numbers(s).contains(&(
                 "heavy".to_string(),
                 "1".to_string(),
@@ -2654,10 +2693,13 @@ fn top_shows_a_queue_blocked_fire_as_queued_then_re_anchors_busy_on_acquire() {
     );
     // …and the pip goes with the wait — the slot stays held by the service that took it, the
     // prose still says so, and every column after the fields is exactly where it was while the
-    // pip was drawn.
+    // pip was drawn. The **door** goes with the pip: a fence with nobody behind it would be the
+    // fitted field's own way of leaving a waiter on screen after it left the queue.
     assert!(
         tui.wait_until(BUDGET, |s| lane_line(s, "heavy")
-            .is_some_and(|l| l.contains('▮') && !l.contains('▪'))
+            .is_some_and(|l| l.contains('▮')
+                && !l.contains('∙')
+                && !l.contains('╎'))
             && lane_numbers(s).contains(&(
                 "heavy".to_string(),
                 "1".to_string(),

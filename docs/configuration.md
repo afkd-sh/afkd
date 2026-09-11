@@ -2167,16 +2167,21 @@ Service       State                 Trigger
 
 🔹 render     ▶ Busy 12s            Every 1h
 
-Queue         Slots            Parallelism   Held   Waiting
-🧵 ops::gpu   ▮▮▯ ▪            3             2      1
-🧵 ops::io    ▮ ▪▪▪▪+          1             1      9
-🧵 bulk                        32            0      0
+Queue         Slots              Parallelism   Held   Waiting
+🧵 ops::gpu   ▮▮▯ ╎ ∙            3             2      1
+🧵 ops::io    ▮ ╎ ∙∙∙∙∙∙∙∙∙      1             1      9
+🧵 bulk       ▯▯▯▯ +28           32            0      0
 ```
 
-Under `Slots`, a tall solid cell is a **held** slot and a tall hollow one a free slot; one
-space behind the bar, each small `▪` is one service **waiting** at the lane — the line outside
-the door, which the bar itself says nothing about. Past four waiters the pips stop counting and
-the last one becomes a `+`; the count under `Waiting` always gives the exact number.
+Under `Slots`, a tall solid cell is a **held** slot and a tall hollow one a free slot; past the
+`╎` fence — the lane's door, drawn only when somebody is standing at it — each round `∙` is one
+service **waiting** at the lane, the line outside, which the bar itself says nothing about.
+
+Both runs are **fitted to the column**: the bar draws one cell per slot and the dots one per
+waiter for as many as the field holds, and a run the field cannot hold whole ends in ` +N`
+naming exactly how many it could not draw (the third row above, on a narrow board). Both can be
+cut in the same row — the fence is what keeps the two counts from reading as one run. The three
+numbers to the right are never fitted to anything and always give the exact figure.
 
 The section is its own table, laid out independently of the service list above it: its `Slots`
 column takes whatever the terminal's width leaves past the other four — so the section fills
@@ -2185,9 +2190,9 @@ gutter right of the longest lane name. Nothing in either table can move a cell i
 because a lane name sizes only the section's first column, never anything in the list, and a
 service name reaches nothing here. Every column starts under its
 own header on every row, so the parallelism and the two counts stand whatever the widths and
-the waits are — a lane past eight slots (the third row above) simply paints no bar and no pips
-and keeps its columns, and a lane whose width the daemon has not sent reads a `?` where its
-number would be.
+the waits are. Exactly two lanes paint a blank `Slots` field, because neither has slots to
+picture: a **paused** lane (`parallelism 0`), and one whose width the daemon has not sent, which
+reads a `?` where its number would be.
 
 Put the cursor on a lane row and press `l` to widen it by one, `h` to narrow it (the
 arrow keys work too), bounded by 32 above and 1 below. The section ignores the `/` filter
