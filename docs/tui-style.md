@@ -249,9 +249,9 @@ and which is why it is opt-in.
 | selection | `Indexed(24)` | `#0d4a63` | 1.96 (as a bg) | the selected row's bar |
 | inherit | `Reset` | `Reset` | — | the tree connector |
 
-The accent moves onto afkd's **own** blue at 24-bit: `#2eb8f8` is the favicon
-diamond's colour, and the 🔹/🔷 row icons are self-coloured emoji already
-carrying it — so a busy row that showed the brand blue in its icon column and a
+The accent moves onto the terminal's **own** blue at 24-bit: the 🔹/🔷 row icons
+are self-coloured emoji already carrying `#2eb8f8`, and no palette can recolour
+them — so a busy row that showed that blue in its icon column and a
 terminal-defined cyan two cells later now agrees with itself.
 
 `accent-dim` is the one role pair that **shares** a spelling with another inside

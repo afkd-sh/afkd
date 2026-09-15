@@ -1582,8 +1582,9 @@ fn top_default_icon_becomes_the_off_square_when_a_service_is_stopped() {
 
 /// The palette depth switch end-to-end (ADR-0060 §7): `top { color truecolor }` in
 /// the **client's own** `afkd.conf` makes a live `afkd top` paint the `▶ Busy` state cell in
-/// afkd's brand blue `#2eb8f8` — the favicon diamond's colour, and the same blue the 🔹/🔷 row
-/// icons already carry as self-coloured emoji — instead of the terminal-defined ANSI cyan.
+/// the terminal blue `#2eb8f8` — the same blue the 🔹/🔷 row icons already carry as
+/// self-coloured emoji, which is what the TUI's accent has to match — instead of the
+/// terminal-defined ANSI cyan.
 ///
 /// Driven the way `top_default_icon_grows_the_diamond_while_a_fire_executes` drives a catchable
 /// Busy window: a `none`-trigger service with a slow `run` (`sleep 4`), force-fired with `t`.
@@ -1600,7 +1601,7 @@ fn top_default_icon_becomes_the_off_square_when_a_service_is_stopped() {
 /// bar: the helper really is palette-independent, not quietly pinned to `Indexed(24)`.
 #[test]
 fn top_paints_busy_in_the_brand_blue_under_truecolor() {
-    /// afkd's accent at 24-bit depth: `#2eb8f8`, the favicon diamond's blue.
+    /// The TUI's accent at 24-bit depth: `#2eb8f8`, the 🔹/🔷 row icons' own blue.
     const BRAND_BLUE: vt100::Color = vt100::Color::Rgb(0x2e, 0xb8, 0xf8);
     /// The ANSI cyan the accent used to be (SGR 36), which must now appear nowhere.
     const ANSI_CYAN: vt100::Color = vt100::Color::Idx(6);
@@ -1672,7 +1673,7 @@ fn top_paints_busy_in_the_brand_blue_under_truecolor() {
     assert_eq!(
         cells[col].1,
         BRAND_BLUE,
-        "the `▶ Busy` state cell paints afkd's brand blue under `top {{ color truecolor }}`; \
+        "the `▶ Busy` state cell paints the terminal blue under `top {{ color truecolor }}`; \
          last screen:\n{}",
         tui.screen()
     );

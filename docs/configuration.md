@@ -2541,7 +2541,7 @@ restarting afkd binds the new address or password.
 
 By default `afkd top` paints from the 16-colour ANSI palette, so every hue it shows is
 one your terminal theme defines. `color truecolor` switches it to a 24-bit palette that
-spells afkd's own colours instead — the `▶ Busy` accent becomes afkd's brand blue
+spells afkd's own colours instead — the `▶ Busy` accent becomes the terminal blue
 `#2eb8f8`, the same blue the 🔹/🔷 row icons already carry:
 
 ```conf

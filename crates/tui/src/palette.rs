@@ -51,8 +51,9 @@ pub enum Palette {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Hue {
     /// afkd's accent: `▶ Busy`, the one thing that shouts. Under [`Palette::Rgb`] this is
-    /// the brand blue `#2eb8f8` — the favicon diamond's colour, and the same blue the
-    /// 🔹/🔷 row icons already carry as self-coloured emoji.
+    /// the terminal blue `#2eb8f8` — the same blue the 🔹/🔷 row icons already carry as
+    /// self-coloured emoji, which no palette can recolour and which is therefore what the
+    /// TUI has to match.
     Accent,
     /// The pre-fire tier: `▷ Queued`/`◎ Checking`, the work that exists but is not running
     /// yet. Under [`Palette::Rgb`] it earns its **own** darker step of the accent; under
@@ -120,16 +121,20 @@ const fn ansi(role: Hue) -> Color {
 
 /// Every contrast figure in `docs/tui-style.md` §5 is measured against that ground.
 ///
+/// This arm does not: a terminal's ground is the terminal's, and the 🔹/🔷 row icons are
+/// self-coloured emoji no palette can recolour — which is the constraint a stylesheet does
+/// not have.
+///
 /// The selection bar is a deliberate small darkening of `SELECTION_BG` (`#005f87` →
 /// `#0d4a63`): every status fg it has to carry gains contrast on it — alarm 2.10 →
 /// 2.88, accent 3.12 → 4.29, idle 3.58 → 4.91 — while the bar still reads as a band.
 const fn rgb(role: Hue) -> Color {
     match role {
         Hue::Accent => Color::from_u32(0x002e_b8f8),
-        // A darker step of the accent, not a hue of its own: the accent's own OKLCH hue
-        // (`h 234.7`) at 0.78 of its chroma. 4.89 on the ground and 2.49 on the selection
-        // bar — the weakest figure in the table, beside the alarm's 2.88, and accepted
-        // because the `▷`/`◎` shapes and the `DIM` both survive the bar.
+        // A darker step of the accent, not a hue of its own: the accent's own OKLCH hue (`h
+        // 234.7`) at 0.78 of its chroma. 4.89 on the ground and 2.49 on the selection bar —
+        // the weakest figure in the table, beside the alarm's 2.88, and accepted because
+        // the `▷`/`◎` shapes and the `DIM` both survive the bar.
         Hue::AccentDim => Color::from_u32(0x0029_8ab9),
         Hue::Caution => Color::from_u32(0x00d2_9922),
         Hue::Alarm => Color::from_u32(0x00f8_5149),
