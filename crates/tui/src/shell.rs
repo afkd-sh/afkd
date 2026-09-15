@@ -15958,7 +15958,7 @@ mod tests {
         // directly above the body, and the column headers sit one row lower than they used
         // to. Rendered through the real `render_list` on a model carrying a fresh, realistic
         // window and the pane width the drive loop stamps — four trend lanes filling the pane
-        // to its last cell, each one hard against the number it produced.
+        // from its first cell, each one hard against the number it produced.
         let (w, h) = (100u16, 24u16);
         let mut m = one_service_model();
         seed_load_history(&mut m);
@@ -15966,9 +15966,17 @@ mod tests {
         let terminal = render_list_buf(&m, w, h, Palette::Plain);
         let buf = terminal.backend().buffer();
         assert!(row_text(buf, 0, w).contains("afkd"), "row 0 is the title");
-        assert_eq!(
+        assert!(
+            !row_text(buf, 1, w).starts_with(' '),
+            "the strip starts where the title and the rows do, at column 0: {:?}",
             row_text(buf, 1, w),
-            " CPU ▃▄▃▃▄▃▄▄▃▄▃▃▄  38% · Mem ▅▅▅▅▅▅▅▅▅▅▅▅▅ 9.7G/16G · Net ↓▆▆▆▆▅▅▅▅▅▅▅▅ 1.2M/s ↑▁▁▁▁▁▁▁▁▁▁▁▁  88k/s",
+        );
+        // The buffer row is `w` cells wide whatever the strip draws, so the comparison is
+        // against the trimmed row: the one cell four equal lanes cannot divide goes undrawn on
+        // the right, where it is the pane's own background.
+        assert_eq!(
+            row_text(buf, 1, w).trim_end(),
+            "CPU ▃▄▃▃▄▃▄▄▃▄▃▃▄  38% · Mem ▅▅▅▅▅▅▅▅▅▅▅▅▅ 9.7G/16G · Net ↓▆▆▆▆▅▅▅▅▅▅▅▅ 1.2M/s ↑▁▁▁▁▁▁▁▁▁▁▁▁  88k/s",
             "row 1 is the host-load strip",
         );
         assert_eq!(
@@ -16082,7 +16090,7 @@ mod tests {
         );
         // The lit *columns* are the plan's lit runs, cell for cell: the four newest trend
         // cells and the four values they produced. Everything else — labels, arrows,
-        // connectors, older cells and the leading pad — stays dim.
+        // connectors and older cells — stays dim.
         let plan = crate::layout::plan_load_strip(&window, list_content_width(w))
             .expect("a hundred-cell pane draws the trend rung");
         let mut want = Vec::new();
@@ -16145,12 +16153,8 @@ mod tests {
         assert!(row_text(lbuf, 0, w).contains("afkd"), "row 0 is the title");
         let strip = row_text(lbuf, 1, w);
         assert!(
-            // At a hundred cells the row opens on its one-cell pad (the trend budget's
-            // leftover), so the lead-in is read past it.
-            strip
-                .trim_start()
-                .starts_with(crate::layout::LOAD_CPU_LABEL)
-                && strip.contains('%'),
+            // The row opens on the cpu label at column 0, whatever the pane width.
+            strip.starts_with(crate::layout::LOAD_CPU_LABEL) && strip.contains('%'),
             "row 1 is the host-load strip, not a blank: {strip:?}",
         );
         assert_eq!(

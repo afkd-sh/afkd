@@ -605,9 +605,11 @@ const TREND_MIN_CELLS: usize = 6;
 
 /// The deepest history any lane draws — and, so there is one number, the depth of the model's
 /// ring ([`DashboardModel::set_host_load`](crate::model::DashboardModel::set_host_load)). A
-/// wide terminal buys more history up to this; past it the row right-flushes rather than
-/// growing a lane no reading fills.
-pub(crate) const TREND_MAX_CELLS: usize = 32;
+/// wide terminal buys more history up to this: 256 cells is 4m16s of it, and the pane that
+/// draws four such lanes is 1073 columns wide, so in practice the row always fills its pane.
+/// Past that the lanes stop and the row simply ends short — a deeper lane is one no reading
+/// could ever fill, since a cell is one arrival into a ring exactly this deep.
+pub(crate) const TREND_MAX_CELLS: usize = 256;
 
 /// The floor of the net lanes' autoscale — btop's rule (`net_auto` "rescales down to 10
 /// Kibibytes at the lowest"), one octave up. It is a **noise** floor, never a guess at the
@@ -667,8 +669,8 @@ fn trend_tail(window: &[HostLoad], cells: usize) -> &[HostLoad] {
 /// Three runs at most — the blank head, the older cells, then the newest cell alone and lit —
 /// and never an empty one: the spans are the drawn text, so a zero-width span would be a lie
 /// in the measurement. The lane is *not* sized to the history it has: a fresh client draws one
-/// lit cell and blanks, filling in over the next half minute, rather than reflowing the whole
-/// row for 32 seconds.
+/// lit cell and blanks, filling in at one cell a second for as many seconds as the lane is
+/// wide, rather than reflowing the whole row for that long.
 fn trend_spans(levels: &[usize], cells: usize) -> Vec<LoadSpan> {
     let glyph = |level: &usize| TREND_LADDER[(*level).min(TREND_LADDER.len() - 1)];
     let drawn = &levels[levels.len().saturating_sub(cells)..];
@@ -719,11 +721,12 @@ fn mem_pct(load: &HostLoad) -> u8 {
 ///
 /// Rung 0 is the four elastic lanes, each sized to whatever the pane has left after the text,
 /// so a wide terminal buys more history rather than a wider mark and the row ends on the pane
-/// edge. Below the width four lanes of [`TREND_MIN_CELLS`] need, the trends shed **as one
-/// group**; then whole segments go, in order **net → mem**, until the measured spans fit — or
-/// `None` when even the bare `CPU  38%` does not. Pure, and shaped like [`plan_header`]: each
-/// rung is chosen by measuring the very spans the shell draws, which is what makes "never
-/// wraps and never clips" a property rather than a hope.
+/// edge, give or take the one cell four equal lanes cannot divide. Below the width four lanes
+/// of [`TREND_MIN_CELLS`] need, the trends shed **as one group**; then whole segments go, in
+/// order **net → mem**, until the measured spans fit — or `None` when even the bare
+/// `CPU  38%` does not. Pure, and shaped like [`plan_header`]: each rung is chosen by
+/// measuring the very spans the shell draws, which is what makes "never wraps and never
+/// clips" a property rather than a hope.
 pub(crate) fn plan_load_strip(window: &[HostLoad], width: usize) -> Option<LoadStrip> {
     use unicode_width::UnicodeWidthStr;
 
@@ -793,11 +796,12 @@ fn load_window(model: &DashboardModel, now: Instant) -> Vec<(HostLoad, Instant)>
 /// The budget is `width` minus the **measured** text, never an assumed constant:
 /// [`format_bytes`] spells a magnitude in anything from one cell (`0`) to five (`9.9T`). It
 /// splits four ways so the net lanes are always equal — one wider than the other looks like a
-/// bug — with the odd cells going to cpu then mem and any last one to a leading pad, which is
-/// what keeps every lane **monotone** in the pane width: no lane may narrow as the terminal
-/// widens. Past the cap (`4 × TREND_MAX_CELLS`) the pad is the whole surplus, so the row
-/// right-flushes onto the pane edge instead of floating, with no `Paragraph::alignment` change
-/// — concatenate the spans and you still have the drawn line.
+/// bug — with the odd cells going to cpu then mem and the last one, when there is one, going
+/// **undrawn**. That is what keeps every lane **monotone** in the pane width: no lane may
+/// narrow as the terminal widens, and an exact four-way split would narrow cpu or mem by a
+/// cell at every fourth column. The undrawn cell — and any surplus above the cap — falls off
+/// the *right*, so the row starts at column 0 at every width, with no `Paragraph::alignment`
+/// change: concatenate the spans and you still have the drawn line.
 fn trend_row(window: &[HostLoad], load: &HostLoad, width: usize) -> Option<Vec<LoadSpan>> {
     use unicode_width::UnicodeWidthStr;
 
@@ -844,7 +848,6 @@ fn trend_row(window: &[HostLoad], load: &HostLoad, width: usize) -> Option<Vec<L
     let net = share.min(TREND_MAX_CELLS);
     let cpu = (share + usize::from(odd >= 1)).min(TREND_MAX_CELLS);
     let mem = (share + usize::from(odd >= 2)).min(TREND_MAX_CELLS);
-    let pad = budget - (cpu + mem + 2 * net);
 
     // Both net lanes index one scale, taken over the readings the *drawn* net window holds.
     let scale = net_scale(window, net);
@@ -859,9 +862,6 @@ fn trend_row(window: &[HostLoad], load: &HostLoad, width: usize) -> Option<Vec<L
     };
 
     let mut spans = Vec::new();
-    if pad > 0 {
-        spans.push(dim_span(" ".repeat(pad)));
-    }
     spans.push(dim_span(LOAD_CPU_LABEL));
     spans.extend(trend_spans(
         &level(cpu, |load| pct_level(load.cpu_pct)),
@@ -10153,6 +10153,12 @@ mod tests {
         }
     }
 
+    /// The depth of the module's fixtures, deliberately **not** [`TREND_MAX_CELLS`]: the
+    /// goldens below are 13-cell lanes at a hundred columns, and a fixture whose values are a
+    /// function of the index rewrites every one of them when the cap moves. Pinned here so the
+    /// cap is free to grow.
+    const WINDOW_CELLS: usize = 32;
+
     /// The 32 seconds behind that reading — a box that pulled a large clone and settled.
     /// cpu wobbles through the thirties (a wobble, not a ramp: a lane that read as one slope
     /// would prove nothing about the ladder), memory drifts a few hundred MB, the receive
@@ -10160,12 +10166,32 @@ mod tests {
     /// at the ack rate throughout — the asymmetry the two net lanes exist to show. Oldest →
     /// newest, `load()` last.
     fn window() -> Vec<HostLoad> {
-        let mut window: Vec<HostLoad> = (0..TREND_MAX_CELLS - 1)
+        let mut window: Vec<HostLoad> = (0..WINDOW_CELLS - 1)
             .map(|i| HostLoad {
                 cpu_pct: 30 + (i as u8 * 7) % 11,
                 mem_used: 10_415_140_044 - (i as u64 % 5) * 41_943_040,
                 // 4 MiB/s at the head, halving every four seconds toward the settled rate.
                 rx_bps: 1_258_291 + (2_936_013 >> (i / 4)),
+                ..load()
+            })
+            .collect();
+        window.push(load());
+        window
+    }
+
+    /// The same box, [`TREND_MAX_CELLS`] seconds deep — the fixture for the widths that fill a
+    /// lane to the cap. cpu keeps [`window`]'s wobble (computed in `usize` and cast after, so
+    /// the arithmetic does not overflow a `u8` at any depth) and the receive rate walks the
+    /// same halving decay on an eight-second cycle, so a 256-cell lane carries shape across its
+    /// whole length rather than a flat tail. Its peak is [`window`]'s, which keeps the net
+    /// autoscale — and so the drawn ladder — comparable between the two. Oldest → newest,
+    /// `load()` last.
+    fn deep_window() -> Vec<HostLoad> {
+        let mut window: Vec<HostLoad> = (0..TREND_MAX_CELLS - 1)
+            .map(|i| HostLoad {
+                cpu_pct: 30 + ((i * 7) % 11) as u8,
+                mem_used: 10_415_140_044 - (i as u64 % 5) * 41_943_040,
+                rx_bps: 1_258_291 + (2_936_013 >> (i % 8)),
                 ..load()
             })
             .collect();
@@ -10257,16 +10283,18 @@ mod tests {
         // own last seconds with the oldest cell left and the newest hard against the number it
         // produced, joined by the house ` · ` (§6, never a bare gap). Every variable value keeps
         // its four-cell pad so nothing right of it jitters as the reading moves — the `88k` tail
-        // reads `  88k/s` — and memory reads used/total rather than a second percentage. The
-        // fixed-width text leaves the pane an odd cell, which becomes the leading dim pad.
+        // reads `  88k/s` — and memory reads used/total rather than a second percentage. The row
+        // opens on `CPU` at column 0, exactly where the title above it and the rows below it
+        // open.
         let strip = plan_load_strip(&window(), 100).expect("a wide pane draws the full strip");
         assert_eq!(
             strip_text(&strip),
-            " CPU ▃▄▃▃▄▃▄▄▃▄▃▃▄  38% · Mem ▅▅▅▅▅▅▅▅▅▅▅▅▅ 9.7G/16G · Net ↓▆▆▆▆▅▅▅▅▅▅▅▅ 1.2M/s ↑▁▁▁▁▁▁▁▁▁▁▁▁  88k/s"
+            "CPU ▃▄▃▃▄▃▄▄▃▄▃▃▄  38% · Mem ▅▅▅▅▅▅▅▅▅▅▅▅▅ 9.7G/16G · Net ↓▆▆▆▆▅▅▅▅▅▅▅▅ 1.2M/s ↑▁▁▁▁▁▁▁▁▁▁▁▁  88k/s"
         );
-        // The row ends on the pane edge instead of floating 57 cells short of it: the trends
-        // took every cell the text left.
-        assert_eq!(strip_width(&strip), 100);
+        // The trends took every cell the text left bar one: the fixed-width text leaves the
+        // pane an odd cell that four equal lanes cannot divide, and it goes undrawn on the
+        // right rather than parked on the left, where it would read as an indent.
+        assert_eq!(strip_width(&strip), 99);
         // Read off the drawn spans, not off the allocator: the two net lanes are always equal,
         // cpu and mem differ by at most one, and every share is inside the clamp.
         let lanes = lane_widths(&strip);
@@ -10335,9 +10363,7 @@ mod tests {
         };
         let strip = plan_load_strip(&vec![pegged; TREND_MAX_CELLS], 100).unwrap();
         assert!(
-            strip_text(&strip)
-                .trim_start()
-                .starts_with("CPU █████████████ 100% · Mem █████████████  16G/16G"),
+            strip_text(&strip).starts_with("CPU █████████████ 100% · Mem █████████████  16G/16G"),
             "a pegged box tops both lanes: {:?}",
             strip_text(&strip)
         );
@@ -10350,9 +10376,7 @@ mod tests {
         };
         let strip = plan_load_strip(&vec![flat; TREND_MAX_CELLS], 100).unwrap();
         assert!(
-            strip_text(&strip)
-                .trim_start()
-                .starts_with("CPU ▃▃▃▃▃▃▃▃▃▃▃▃▃  28% · Mem ▃▃▃▃▃▃▃▃▃▃▃▃▃ 4.0G/16G"),
+            strip_text(&strip).starts_with("CPU ▃▃▃▃▃▃▃▃▃▃▃▃▃  28% · Mem ▃▃▃▃▃▃▃▃▃▃▃▃▃ 4.0G/16G"),
             "an absolute scale draws a flat box flat and low: {:?}",
             strip_text(&strip)
         );
@@ -10360,15 +10384,19 @@ mod tests {
 
     #[test]
     fn the_strip_sheds_the_trends_as_a_group_then_net_then_mem_and_never_overruns() {
-        // The ladder, swept exhaustively rather than sampled: at **every** width from 1 to 200
-        // the drawn spans must fit the pane (never wrap, never clip), and each thing, once
-        // shed, must stay shed as the pane narrows — so a rung can never come back and
-        // re-overrun a width below the one that dropped it.
-        let window = window();
+        // The ladder, swept exhaustively rather than sampled: at **every** width from 1 to 1100
+        // — past the width that fills four lanes to the cap — the drawn spans must fit the pane
+        // (never wrap, never clip), and each thing, once shed, must stay shed as the pane
+        // narrows, so a rung can never come back and re-overrun a width below the one that
+        // dropped it. Over `deep_window`, the only fixture deep enough to fill the wide half.
+        const SWEEP: usize = 1100;
+        let window = deep_window();
+        // The widest row the lanes can draw: this fixture's text plus four capped lanes.
+        let full = 49 + 4 * TREND_MAX_CELLS;
         let planned: Vec<Option<LoadStrip>> =
-            (0..=200).map(|w| plan_load_strip(&window, w)).collect();
+            (0..=SWEEP).map(|w| plan_load_strip(&window, w)).collect();
         let (mut had_trends, mut had_net, mut had_mem) = (false, false, false);
-        for w in (1..=200usize).rev() {
+        for w in (1..=SWEEP).rev() {
             let Some(strip) = &planned[w] else {
                 // Below the last rung there is nothing to draw — and once nothing fits,
                 // nothing wider is being asserted here (the sweep runs widest-first).
@@ -10389,7 +10417,7 @@ mod tests {
                 text.contains(LOAD_NET_LABEL),
                 text.contains(LOAD_MEM_LABEL),
             );
-            if w < 200 {
+            if w < SWEEP {
                 assert!(
                     !(trends && !had_trends),
                     "a trend came back at {w}: {text:?}"
@@ -10399,12 +10427,16 @@ mod tests {
             }
             (had_trends, had_net, had_mem) = (trends, net, mem);
             if trends {
-                // At the trend rung the row is *exactly* the pane — it fills it below the cap
-                // and hangs on the right edge above — with the two net lanes equal, cpu and
-                // mem one cell apart at most, and every share inside the clamp.
-                assert_eq!(
-                    strip_width(strip),
-                    w,
+                // At the trend rung the row starts at column 0 and fills the pane to within
+                // the one cell four equal lanes cannot divide — and above the cap it is the
+                // capped row, still anchored left and simply ending short. The two net lanes
+                // are equal, cpu and mem one cell apart at most, every share inside the clamp.
+                assert!(
+                    !text.starts_with(' '),
+                    "the trend rung opens on a pad at {w}: {text:?}"
+                );
+                assert!(
+                    strip_width(strip) >= (w - 1).min(full),
                     "the trend rung floats at {w}: {text:?}"
                 );
                 assert_eq!(lanes.len(), 4, "four lanes or none at {w}: {lanes:?}");
@@ -10435,12 +10467,13 @@ mod tests {
                 }
             }
         }
-        // The exact rung boundaries for this reading, so a future width change fails loudly
-        // rather than silently shedding a segment one column earlier. Below four lanes of
-        // `TREND_MIN_CELLS` the trends go **as one group**: a row where cpu has history and
-        // net does not is worse than a row with none. The boundary is `text + 4 ×
-        // TREND_MIN_CELLS`, and it sits one column higher than it once did because the values
-        // are now their widest selves always (49 + 24, never 48 + 24).
+        // The exact rung boundaries for this reading — `deep_window`'s newest sample is
+        // `load()`, so the shed rungs read exactly as they always have — pinned so a future
+        // width change fails loudly rather than silently shedding a segment one column
+        // earlier. Below four lanes of `TREND_MIN_CELLS` the trends go **as one group**: a row
+        // where cpu has history and net does not is worse than a row with none. The boundary
+        // is `text + 4 × TREND_MIN_CELLS`, and it sits one column higher than it once did
+        // because the values are now their widest selves always (49 + 24, never 48 + 24).
         let at = |w: usize| planned[w].as_ref().map(strip_text);
         assert!(!lane_widths(planned[73].as_ref().unwrap()).is_empty());
         assert!(lane_widths(planned[72].as_ref().unwrap()).is_empty());
@@ -10559,9 +10592,10 @@ mod tests {
         // on screen: at 177 columns the clone's 4 MiB/s head is still in view and the settled
         // traffic reads low against it; at 73 the head has scrolled off, the scale falls an
         // octave and the very same rate reads higher. The printed rate is the anchor either
-        // way. The two widths are the cap (`text + 4 × TREND_MAX_CELLS`) and the group-shed
-        // floor (`text + 4 × TREND_MIN_CELLS`), each one column up on what it was: the values
-        // are fixed-width now, so the text is 49 rather than 48.
+        // way. 177 is an ordinary width that happens to give 32-cell lanes — wide enough to
+        // keep the head in the drawn window — against 73 = `text + 4 × TREND_MIN_CELLS`, the
+        // group-shed floor, where it has scrolled off. Both are one column up on what they
+        // were: the values are fixed-width now, so the text is 49 rather than 48.
         let window = window();
         for (w, glyph) in [(177usize, '▃'), (73, '▅')] {
             let strip = plan_load_strip(&window, w).unwrap();
@@ -10601,7 +10635,7 @@ mod tests {
         // first half minute of every session.
         m.set_host_load(load(), now);
         let first = view(&m, now).load.expect("one sample draws a strip");
-        assert_eq!(strip_width(&first), 100);
+        assert_eq!(strip_width(&first), 99);
         assert_eq!(lane_widths(&first), vec![13, 13, 12, 12]);
         assert_eq!(
             lanes(&first),
@@ -10644,16 +10678,18 @@ mod tests {
             strip_text(&cut)
         );
 
-        // The ring is bounded at `TREND_MAX_CELLS`: a 33rd sample evicts the oldest, and the
-        // deepest lane a pane can ask for still draws only what is retained. 177 is that pane:
-        // `text + 4 × TREND_MAX_CELLS`, one column up on what it was now the values are
-        // fixed-width.
+        // The ring is bounded at `TREND_MAX_CELLS` and evicts oldest-first: one sample past its
+        // depth drops the head, and the deepest lane a pane can ask for still draws only what
+        // is retained. That pane is `text + 4 × TREND_MAX_CELLS` — 1073 cells, the width at
+        // which four lanes reach the cap — so this is the ring's depth read off the drawn row.
         let mut m = model();
-        m.set_list_content_width(177);
-        for age in (0..=32u64).rev() {
+        let deepest = 49 + 4 * TREND_MAX_CELLS;
+        m.set_list_content_width(deepest);
+        let oldest = TREND_MAX_CELLS as u64;
+        for age in (0..=oldest).rev() {
             m.set_host_load(
                 HostLoad {
-                    cpu_pct: if age == 32 { 100 } else { 30 },
+                    cpu_pct: if age == oldest { 100 } else { 30 },
                     ..load()
                 },
                 now - Duration::from_secs(age),
@@ -10661,11 +10697,12 @@ mod tests {
         }
         assert_eq!(m.host_load_history().count(), TREND_MAX_CELLS);
         let full = view(&m, now).load.expect("a full ring draws");
-        assert_eq!(lane_widths(&full), vec![32, 32, 32, 32]);
+        assert_eq!(strip_width(&full), deepest);
+        assert_eq!(lane_widths(&full), vec![TREND_MAX_CELLS; 4]);
         assert_eq!(
             lanes(&full)[0],
             "▃".repeat(TREND_MAX_CELLS),
-            "the 33rd sample did not evict the oldest"
+            "the sample past the ring's depth did not evict the oldest"
         );
     }
 
@@ -10759,7 +10796,7 @@ mod tests {
         m.set_list_content_width(100);
         m.set_host_load(load(), now + Duration::from_millis(5));
         let strip = view(&m, now).load.expect("the attach seed draws a strip");
-        assert_eq!(strip_width(&strip), 100);
+        assert_eq!(strip_width(&strip), 99);
         assert_eq!(lane_widths(&strip), vec![13, 13, 12, 12]);
         assert_eq!(
             lanes(&strip),
@@ -10781,6 +10818,7 @@ mod tests {
         // lanes to a different depth of the ring every time a rate crosses an octave. Five
         // windows at one width, from silent to gigabit.
         let mut geometry: Option<(Vec<usize>, Option<LoadSpan>, usize)> = None;
+        // Whatever the traffic, the row still opens on the cpu label at column 0.
         for rate in [0u64, 999, 458_752, 1_258_291, 2_147_483_648] {
             let window = vec![
                 HostLoad {
@@ -10791,7 +10829,7 @@ mod tests {
                 TREND_MAX_CELLS
             ];
             let strip = plan_load_strip(&window, 100).expect("a wide pane draws the full strip");
-            let (widths, pad, width) = (
+            let (widths, head, width) = (
                 lane_widths(&strip),
                 strip.spans.first().cloned(),
                 strip_width(&strip),
@@ -10801,8 +10839,13 @@ mod tests {
                 vec![13, 13, 12, 12],
                 "the lanes re-sliced at {rate} B/s"
             );
-            assert_eq!(width, 100, "the row left the pane edge at {rate} B/s");
-            let drawn = (widths, pad, width);
+            assert_eq!(
+                head.as_ref().map(|s| s.text.as_str()),
+                Some(LOAD_CPU_LABEL),
+                "the row opened on something other than the cpu label at {rate} B/s"
+            );
+            assert_eq!(width, 99, "the row left the pane edge at {rate} B/s");
+            let drawn = (widths, head, width);
             match &geometry {
                 None => geometry = Some(drawn),
                 Some(first) => assert_eq!(&drawn, first, "the row moved at {rate} B/s"),
@@ -10834,40 +10877,74 @@ mod tests {
     }
 
     #[test]
-    fn the_strip_right_flushes_above_the_cap() {
-        // Below the cap the trends spend every spare cell, so the row *fills* the pane. Above
-        // it there is no more history to draw — the ring is `TREND_MAX_CELLS` deep — so the
-        // row stops growing and hangs on the right edge instead of floating: the surplus is
-        // one leading dim run of spaces, which keeps "concatenate the spans and you have the
-        // drawn line" true with no `Paragraph::alignment` change. The cap is `text + 4 ×
-        // TREND_MAX_CELLS` and it moved one column, 176 → 177, because the values are now
-        // fixed-width and the text is its widest self always.
-        let window = window();
-        let cap = plan_load_strip(&window, 177).unwrap();
-        assert_eq!(lane_widths(&cap), vec![32, 32, 32, 32]);
-        assert_eq!(strip_width(&cap), 177);
-        assert!(
-            !strip_text(&cap).starts_with(' '),
-            "at the cap the row is flush on both edges: {:?}",
-            strip_text(&cap)
+    fn the_strip_is_left_anchored_and_stretches_to_the_pane_at_every_width() {
+        // The guard, in three parts.
+        //
+        // **1. Left-anchored at every width, on two hosts.** The drawn row starts on `C` —
+        // never a dim space — whatever the pane and whatever the host. Swept, not sampled: the
+        // budget's leftover cell appeared at one width in four, and the text the budget is
+        // measured against is `46 + width(mem_total)` cells, so a host whose memory spells four
+        // cells (`7.7G`) shifts the whole set by one against a three-cell one (`16G`). Both are
+        // walked, out past the width that fills four lanes to the cap.
+        for (mem_total, spelling) in [(16 * 1024 * 1024 * 1024, "16G"), (8_246_337_208, "7.7G")] {
+            // The two hosts are only worth sweeping if their totals really do spell a
+            // different number of cells — that width is what moves the leftover cell.
+            assert_eq!(format_bytes(mem_total), spelling);
+            let window: Vec<HostLoad> = deep_window()
+                .into_iter()
+                .map(|load| HostLoad { mem_total, ..load })
+                .collect();
+            for w in 1..=1200usize {
+                let Some(strip) = plan_load_strip(&window, w) else {
+                    continue;
+                };
+                let text = strip_text(&strip);
+                assert!(
+                    text.starts_with('C'),
+                    "the strip opens on a pad at {w} on a {spelling} host: {text:?}"
+                );
+                assert!(
+                    strip_width(&strip) <= w,
+                    "the strip overran a {w}-column pane on a {spelling} host: {text:?}"
+                );
+            }
+        }
+
+        // **2. The lanes stretch.** 177 is an ordinary width that happens to give 32-cell
+        // lanes, not a ceiling: at 200 the lanes are wider still, and they keep growing to
+        // `TREND_MAX_CELLS` — the ring's depth, so the deepest lane is still one a reading can
+        // fill — at `text + 4 × TREND_MAX_CELLS`.
+        let window = deep_window();
+        assert_eq!(
+            lane_widths(&plan_load_strip(&window, 177).unwrap()),
+            vec![32, 32, 32, 32]
         );
-        let wide = plan_load_strip(&window, 201).unwrap();
+        assert_eq!(
+            lane_widths(&plan_load_strip(&window, 200).unwrap()),
+            vec![38, 38, 37, 37],
+            "the lanes stopped growing below the cap"
+        );
+        let deepest = 49 + 4 * TREND_MAX_CELLS;
+        let capped = plan_load_strip(&window, deepest).unwrap();
+        assert_eq!(lane_widths(&capped), vec![TREND_MAX_CELLS; 4]);
+        assert_eq!(strip_width(&capped), deepest);
+
+        // **3. Past the cap the row is the capped row, ending short.** No lane grows further,
+        // and the surplus is not spent on a pad of any kind: the drawn text at a wider pane is
+        // *identical*, character for character, to the capped row's — which is the no-pad claim
+        // stated as an equality — and it still opens on `C`.
+        let wide = plan_load_strip(&window, 1100).unwrap();
         assert_eq!(
             lane_widths(&wide),
-            vec![32, 32, 32, 32],
-            "no lane grows past the cap"
-        );
-        assert_eq!(strip_width(&wide), 201);
-        assert_eq!(
-            wide.spans.first(),
-            Some(&dim_span(" ".repeat(24))),
-            "the surplus is one leading dim pad"
+            vec![TREND_MAX_CELLS; 4],
+            "a lane grew past the cap"
         );
         assert_eq!(
-            strip_text(&wide).trim_start(),
-            strip_text(&cap),
-            "the same row, right-flushed"
+            strip_text(&wide),
+            strip_text(&capped),
+            "the surplus above the cap was drawn"
         );
+        assert!(strip_text(&wide).starts_with('C'));
     }
 
     #[test]
@@ -10997,10 +11074,13 @@ mod tests {
         let line = strip_text(&strip);
         assert_eq!(
             line,
-            " CPU ▂▂▂▂▃▃▃▄▃▃▃▄▃  34% · Mem ▄▄▄▄▄▄▄▄▄▄▄▄▄ 5.9G/16G · Net ↓▁▁▁▂▃▅▆▆▆▆▅▆ 1.4M/s ↑▁▁▁▁▂▃▃▃▃▃▃▃ 620k/s"
+            "CPU ▂▂▂▂▃▃▃▄▃▃▃▄▃  34% · Mem ▄▄▄▄▄▄▄▄▄▄▄▄▄ 5.9G/16G · Net ↓▁▁▁▂▃▅▆▆▆▆▅▆ 1.4M/s ↑▁▁▁▁▂▃▃▃▃▃▃▃ 620k/s"
         );
-        // Exactly as wide as the frame it sits in, whose title row is a hundred cells.
-        assert_eq!(strip_width(&strip), 100);
+        // One cell short of the frame it sits in, whose title row is a hundred cells: this
+        // text leaves the pane an odd cell that four equal lanes cannot divide, and it is left
+        // undrawn on the right rather than quoted into three markdown files as a trailing
+        // space. The line starts at column 0, under the `a` of `afkd` on the title above it.
+        assert_eq!(strip_width(&strip), 99);
         for (doc, text) in [
             (
                 "README.md",
@@ -11018,9 +11098,12 @@ mod tests {
                 include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/cli.md")),
             ),
         ] {
+            // Matched as a **whole line**, not a substring: the indent this change removed is a
+            // leading space, and an un-indented golden is a substring of the indented line, so
+            // a `contains` would be satisfied by the very defect the fences are here to pin.
             assert!(
-                text.contains(&line),
-                "{doc} quotes a strip line the layout does not draw"
+                text.lines().any(|l| l == line),
+                "{doc} does not quote the drawn strip line flush at column 0"
             );
         }
         // Nothing on the row is newer than Unicode 1.1: the site ships no webfont, so the

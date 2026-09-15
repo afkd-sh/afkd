@@ -427,9 +427,9 @@ fn top_paints_the_daemons_host_load_strip() {
     assert!(
         tui.wait_until(BUDGET, |s| {
             let strip = s.lines().nth(1).unwrap_or("");
-            // The row may open on the trend budget's leftover pad, so the lead-in is read
-            // past it.
-            strip.trim_start().starts_with("CPU ")
+            // Read at column 0, not past an indent: the row is left-anchored at every
+            // width, so this is also the live-app half of that guarantee.
+            strip.starts_with("CPU ")
                 && strip.contains('%')
                 && strip.chars().any(|c| ('▁'..='█').contains(&c))
                 && strip.contains('↓')
