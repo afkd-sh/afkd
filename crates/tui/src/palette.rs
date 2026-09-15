@@ -121,9 +121,9 @@ const fn ansi(role: Hue) -> Color {
 
 /// Every contrast figure in `docs/tui-style.md` §5 is measured against that ground.
 ///
-/// This arm does not: a terminal's ground is the terminal's, and the 🔹/🔷 row icons are
-/// self-coloured emoji no palette can recolour — which is the constraint a stylesheet does
-/// not have.
+/// The accent is this blue and not the terminal's cyan because the 🔹/🔷 row icons are
+/// self-coloured emoji no palette can recolour — a constraint a stylesheet does not have. A
+/// rename here has to be followed there.
 ///
 /// The selection bar is a deliberate small darkening of `SELECTION_BG` (`#005f87` →
 /// `#0d4a63`): every status fg it has to carry gains contrast on it — alarm 2.10 →
@@ -133,8 +133,8 @@ const fn rgb(role: Hue) -> Color {
         Hue::Accent => Color::from_u32(0x002e_b8f8),
         // A darker step of the accent, not a hue of its own: the accent's own OKLCH hue (`h
         // 234.7`) at 0.78 of its chroma. 4.89 on the ground and 2.49 on the selection bar —
-        // the weakest figure in the table, beside the alarm's 2.88, and accepted because
-        // the `▷`/`◎` shapes and the `DIM` both survive the bar.
+        // the weakest figure in the table, beside the alarm's 2.88, and accepted because the
+        // `▷`/`◎` shapes and the `DIM` both survive the bar.
         Hue::AccentDim => Color::from_u32(0x0029_8ab9),
         Hue::Caution => Color::from_u32(0x00d2_9922),
         Hue::Alarm => Color::from_u32(0x00f8_5149),
