@@ -75,11 +75,18 @@ pub use paths::{default_config_path, DefaultConfigPathError, Family};
 // site belongs to is visible where it is used.
 use paths::SKILLS_SUBDIR_LEAF;
 
+mod plugins;
+// The installed-plugin tier (ADR-0082). Only the registry's discovery constructors and
+// `installed_plugins` reach it; every build function takes a `&ProviderRegistry` instead,
+// so nothing on a build path ever walks the plugins root.
+pub use plugins::{installed_plugins, PluginsReport};
+
 mod factories;
 // The vendor factory-wiring concern moved to the sibling `factories` module; the
 // staying callers (`build_services`, `build_service`) and `mod tests` keep naming
 // its items by bare name. Nothing here is part of the crate's public API.
-use factories::{build_worker_router, BuiltTrigger, ProviderRegistry, ServiceCtx};
+pub use factories::ProviderRegistry;
+use factories::{build_worker_router, BuiltTrigger, ServiceCtx, TriggerProvision};
 
 mod reconcile;
 // The ADR-0028 reload reconcile model moved to the sibling `reconcile` module; the
@@ -375,13 +382,22 @@ fn emit_config_warnings(warnings: &[ConfigWarning]) {
 /// Named `validate` to mirror the `validate` command word, paired with
 /// [`run_headless`] as the two public command backends (ADR-0010).
 ///
+/// `providers` is the registry the build wires against (ADR-0082): every caller passes
+/// one explicitly — [`ProviderRegistry::installed_strict`] at a process entry point, or
+/// [`ProviderRegistry::builtin`] for a compiled-in-only build — so no build function
+/// reads the plugins root itself and a build is never steered by what happens to be
+/// installed on the machine the test runs on.
+///
 /// Returns the non-fatal [`ConfigWarning`]s the load raised (currently deprecated
 /// `service`-key spellings) **without emitting them** — the CLI's `validate` surface
 /// *cards* them (glyph, `path:line` column alignment, and a verdict/caveat summary),
 /// so emitting here too would double-print. Callers that only care whether the config
 /// is well-formed can discard the `Ok` value.
-pub fn validate(path: impl AsRef<Path>) -> Result<Vec<ConfigWarning>, ConfigError> {
-    let (_services, warnings) = load_and_build(path)?;
+pub fn validate(
+    path: impl AsRef<Path>,
+    providers: &ProviderRegistry,
+) -> Result<Vec<ConfigWarning>, ConfigError> {
+    let (_services, warnings) = load_and_build(providers, path)?;
     Ok(warnings)
 }
 
@@ -413,7 +429,12 @@ pub struct ValidationReport {
 /// structure is fixed), and a fatal/parse bail returns immediately without wiring.
 /// Unlike [`validate`], a missing main file is a *finding* here (not the run-path
 /// banner), so `validate` can render it as the same aligned card.
-pub fn validate_report(path: impl AsRef<Path>) -> ValidationReport {
+///
+/// `providers` carries the same contract [`validate`]'s does. This surface does **not**
+/// report the manifest faults discovery raised: its caller holds them already (they came
+/// back from [`ProviderRegistry::installed`]) and splices them ahead of these errors, so
+/// reporting them here too would double-card them.
+pub fn validate_report(path: impl AsRef<Path>, providers: &ProviderRegistry) -> ValidationReport {
     let path = path.as_ref();
     let outcome: LoadOutcome = ConfigLoader::builder()
         .root(path.to_path_buf())
@@ -433,7 +454,7 @@ pub fn validate_report(path: impl AsRef<Path>) -> ValidationReport {
     // The config lowered cleanly ⇒ run the wiring pass, accumulating its own faults and
     // the worker warnings (an unrecognized `model`), each already stamped with `path`.
     let config = outcome.config.unwrap_or_default();
-    let (errors, worker_warnings) = collect_wiring_errors(&config, path);
+    let (errors, worker_warnings) = collect_wiring_errors(providers, &config, path);
     let mut warnings = outcome.warnings;
     warnings.extend(worker_warnings);
     ValidationReport {
@@ -442,6 +463,45 @@ pub fn validate_report(path: impl AsRef<Path>) -> ValidationReport {
         stopped_early: false,
         files: outcome.files,
     }
+}
+
+/// The whole **local `validate` surface**, discovery included (ADR-0082): find what is
+/// installed under this host's config directory, validate the config at `path` against it,
+/// and splice the manifest faults ahead of the config's own.
+///
+/// This exists so the four surfaces that ask the question — the CLI's `validate`, its
+/// `doctor` gate, its run-path gate, and the daemon's `validate` **answer** — cannot drift
+/// into asking it differently. A local card and an `@host` card are then byte-identical by
+/// construction rather than by assertion, which is the same argument
+/// [`validate_card`](crate::validate_card) makes one layer up.
+///
+/// The registry is returned beside the report because the caller usually needs it next:
+/// `doctor` builds the graph through it, and the run path hands it to `build_first`. A
+/// caller that wants an explicitly compiled-in-only build calls [`validate_report`] with
+/// [`ProviderRegistry::builtin`] instead.
+pub fn validate_report_installed(path: impl AsRef<Path>) -> (ValidationReport, ProviderRegistry) {
+    let (providers, manifest_faults) = ProviderRegistry::installed();
+    let mut report = validate_report(path, &providers);
+    splice_manifest_faults(&mut report, manifest_faults);
+    (report, providers)
+}
+
+/// Splice the manifest faults [`ProviderRegistry::installed`] accumulated **ahead** of a
+/// [`ValidationReport`]'s own errors (ADR-0082 §9).
+///
+/// Ahead, because the ordering is the diagnosis: the plugin tier is part of the
+/// environment the config is read *in*, so "this manifest is broken" precedes "this config
+/// names a kind nobody provides" — the second is very often a consequence of the first.
+///
+/// Private to the crate: [`validate_report_installed`] is the one caller, which is what
+/// makes the ordering one decision rather than four.
+pub(crate) fn splice_manifest_faults(report: &mut ValidationReport, faults: Vec<Finding>) {
+    if faults.is_empty() {
+        return;
+    }
+    let mut errors = faults;
+    errors.append(&mut report.errors);
+    report.errors = errors;
 }
 
 /// Accumulate the **wiring-layer** faults of an otherwise-clean [`Config`]: the
@@ -459,10 +519,13 @@ pub fn validate_report(path: impl AsRef<Path>) -> ValidationReport {
 /// seam that both **produces** them and knows the root config `path`, so it stamps
 /// that path onto each here — a warning cannot leave unstamped. `validate_report`
 /// merges them into the report's warnings for every CLI surface to present.
-fn collect_wiring_errors(config: &Config, path: &Path) -> (Vec<Finding>, Vec<ConfigWarning>) {
+fn collect_wiring_errors(
+    providers: &ProviderRegistry,
+    config: &Config,
+    path: &Path,
+) -> (Vec<Finding>, Vec<ConfigWarning>) {
     let mut errors: Vec<ConfigError> = Vec::new();
     let mut warnings: Vec<ConfigWarning> = Vec::new();
-    let providers = ProviderRegistry::builtin();
     let agents = resolved_agents(config);
     // A plain, unconfined chokepoint: construction never spawns (ADR-0010).
     let process_groups = ChildProcessGroups::new();
@@ -470,7 +533,7 @@ fn collect_wiring_errors(config: &Config, path: &Path) -> (Vec<Finding>, Vec<Con
     // The shared worker router is first-`Err` (D4): its one failure is one finding. On
     // success it yields the worker warnings — stamp each with the root config `path`
     // (the vendor crate left `file` empty) so it renders a usable `path:line`.
-    match build_worker_router(&providers, &agents, &process_groups) {
+    match build_worker_router(providers, &agents, &process_groups) {
         Ok((_router, _reqs, worker_warnings)) => warnings.extend(
             worker_warnings
                 .into_iter()
@@ -493,7 +556,7 @@ fn collect_wiring_errors(config: &Config, path: &Path) -> (Vec<Finding>, Vec<Con
     // credential-less `trigger trello { }`) surfaces. Each service is independent, so
     // one bad trigger does not mask another.
     for service in &config.services {
-        match build_service_trigger(&providers, config, service, &process_groups) {
+        match build_service_trigger(providers, config, service, &process_groups) {
             Ok(built) => {
                 // Stamp each trigger warning with the root config `path` (the factory left
                 // `file` empty), exactly as the worker warnings are stamped above, so a
@@ -603,7 +666,7 @@ fn build_service_trigger(
     process_groups: &Arc<ChildProcessGroups>,
 ) -> Result<BuiltTrigger, ConfigError> {
     let kind = service.trigger.kind.clone();
-    let factory = providers
+    let provision = providers
         .trigger(&kind)
         .ok_or_else(|| ConfigError::UnknownKind {
             role: "trigger".to_string(),
@@ -631,7 +694,19 @@ fn build_service_trigger(
         // trigger has nothing to serialize against.
         queue: None,
     };
-    factory(&service.trigger.settings, &ctx, process_groups)
+    match provision {
+        TriggerProvision::Builtin(factory) => {
+            factory(&service.trigger.settings, &ctx, process_groups)
+        }
+        // A plugin-provided kind validates its block against the manifest and constructs
+        // a trigger that refuses at *drive* time (ADR-0082): `doctor` builds through the
+        // run path, so a build-time refusal would fail a well-formed config, and a
+        // run-path-only refusal is exactly the `validate`-vs-daemon drift this function
+        // was factored out to prevent.
+        TriggerProvision::Plugin(decl) => {
+            factories::plugin_trigger_factory(decl, &service.trigger.settings)
+        }
+    }
 }
 
 /// The keyless-gate join (ADR-0067): every `@{run:thread}` reference in a worker
@@ -723,6 +798,7 @@ fn collect_thread_refs(
 /// mutation, no staging) at build time, so `doctor` sees the declared host
 /// executables while the hermeticity contract is preserved.
 fn load_and_build(
+    providers: &ProviderRegistry,
     path: impl AsRef<Path>,
 ) -> Result<(Vec<SupervisedService>, Vec<ConfigWarning>), ConfigError> {
     // Load **without** emitting warnings: `validate` returns them for the CLI to card
@@ -734,6 +810,7 @@ fn load_and_build(
     let process_groups = ChildProcessGroups::new();
     // Drive both validation layers and return the built services with the warnings.
     let services = build_services(
+        providers,
         &config,
         &process_groups,
         &ActiveRuns::new(),
@@ -751,8 +828,8 @@ fn load_and_build(
 /// pass** — it answers the question `validate` deliberately cannot, *"can this
 /// host actually run this config?"* (ADR-0014 §2).
 ///
-/// `doctor(config) = load(config)? → build_services(config)? → probe(host)? → report`
-/// versus `validate(config) = load(config)? → build_services(config)? → drop`
+/// `doctor(config, &ProviderRegistry::builtin()) = load(config)? → build_services(config)? → probe(host)? → report`
+/// versus `validate(config, &ProviderRegistry::builtin()) = load(config)? → build_services(config)? → drop`
 /// (ADR-0014 §2). It reuses `validate`'s exact load + construct front-half
 /// (`load_and_build`) — a config that fails to construct **short-circuits**
 /// through the existing [`ConfigError`] path (exit 1) and the host is never
@@ -770,13 +847,20 @@ fn load_and_build(
 /// that fails to construct still short-circuits through the [`ConfigError`] path
 /// (exit 1) and the host is **never** probed (ADR-0014 §3) — the set of probes is
 /// undefined until construction succeeds.
-pub fn doctor(path: impl AsRef<Path>) -> Result<ReadinessReport, ConfigError> {
+///
+/// `providers` carries the same contract [`validate`]'s does; a plugin trigger's declared
+/// host requirements reach the probe set through it, read from the manifest as data — the
+/// plugin's own executable is never spawned to ask (ADR-0082 §8).
+pub fn doctor(
+    path: impl AsRef<Path>,
+    providers: &ProviderRegistry,
+) -> Result<ReadinessReport, ConfigError> {
     // Front-half: construct the config exactly ONCE via the shared `validate` path
     // (`load_and_build`). An invalid config short-circuits here with the structured
     // ConfigError and the host is never probed (ADR-0014 §3). Then walk the built
     // graph, reading each node's stored host-requirement DATA (gathered at build
     // time from the standalone `DeclaresHostNeeds` impls + composed sandbox stacks).
-    let (services, _warnings) = load_and_build(path)?;
+    let (services, _warnings) = load_and_build(providers, path)?;
     // `doctor` no longer emits warnings here: the CLI prints ALL validation warnings
     // (config-layer + worker) as one block ahead of the host section, sourced from the
     // up-front `validate_report` gate it already ran. Emitting here would interleave a
@@ -800,9 +884,11 @@ pub fn doctor(path: impl AsRef<Path>) -> Result<ReadinessReport, ConfigError> {
 /// [`DeclaresHostNeeds`](afkd_engine::readiness::DeclaresHostNeeds) declaration
 /// and its composed **sandbox** stack. `doctor` reads it generically, naming no
 /// construct by kind and downcasting no `dyn Worker`: a node with no host need
-/// carries an empty list (its constructs simply did not implement the trait), and
-/// triggers (interval, Trello) contribute nothing — their only dependency is the
-/// network, out of scope (ADR-0014 §4) — so `doctor` stays silent about them.
+/// carries an empty list (its constructs simply did not implement the trait). A
+/// **built-in** trigger (interval, Trello) contributes nothing — its only dependency is
+/// the network, out of scope (ADR-0014 §4) — while a **plugin** trigger contributes
+/// whatever its manifest declares (ADR-0082), read as data at build time like every
+/// other node's.
 fn gather_host_requirements(services: &[SupervisedService]) -> Vec<HostRequirement> {
     let mut requirements: Vec<HostRequirement> = Vec::new();
     for service in services {
@@ -938,6 +1024,7 @@ pub(crate) enum FirstBuild {
 /// hermetic `validate`/`doctor` build reaches with a `None` sink, factored so the
 /// reload retention and the start-up build cannot drift.
 pub(crate) fn build_first(
+    providers: &ProviderRegistry,
     config: &Config,
     sink_for: Option<SinkFor>,
     reporter: Option<Arc<dyn afkd_engine::report::Reporter>>,
@@ -958,6 +1045,7 @@ pub(crate) fn build_first(
     // name for the whole process, boot and every later reload alike.
     let queues = QueueRegistry::new();
     let services = build_services(
+        providers,
         config,
         &process_groups,
         &active_runs,
@@ -1041,7 +1129,9 @@ fn reload_needs_confiner_message() -> String {
 /// The freshly-selected confiner is inspected for presence only and dropped — every
 /// spawn still goes through the retained chokepoint (confiner-*kind* hot-swap is out of
 /// scope for Phase 1).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn build_reload(
+    providers: &ProviderRegistry,
     path: impl AsRef<Path>,
     process_groups: &Arc<ChildProcessGroups>,
     active_runs: &Arc<ActiveRuns>,
@@ -1064,6 +1154,7 @@ pub(crate) fn build_reload(
         // shared start-up path so the reload gate and the start-up gate cannot drift.
         ConfinerSelection::Unconfined | ConfinerSelection::Confiner(_) => {
             let services = build_services(
+                providers,
                 &config,
                 process_groups,
                 active_runs,
@@ -1321,7 +1412,9 @@ fn collect_call_site_skills(steps: &[Step], out: &mut Vec<(String, String)>) {
 /// settings (an unknown kind ⇒ [`ConfigError::UnknownKind`]); its
 /// [`ServiceRunner`] injects the shared worker router and the system adapters,
 /// using the scratch policy the trigger provider declares.
+#[allow(clippy::too_many_arguments)]
 fn build_services(
+    providers: &ProviderRegistry,
     config: &Config,
     process_groups: &Arc<ChildProcessGroups>,
     active_runs: &Arc<ActiveRuns>,
@@ -1330,7 +1423,6 @@ fn build_services(
     reporter: Option<Arc<dyn afkd_engine::report::Reporter>>,
     format: LogFormat,
 ) -> Result<Vec<SupervisedService>, ConfigError> {
-    let providers = ProviderRegistry::builtin();
     let agents = resolved_agents(config);
     // The router is shared by every service; its providers' host requirements are
     // therefore config-wide and stamped onto each built service node (ADR-0014 §7).
@@ -1340,7 +1432,7 @@ fn build_services(
     // would double-emit on run/doctor. The library `validate()`/`doctor()` therefore do
     // not carry the worker warning; the CLI surfaces are the contract.
     let (router, worker_requirements, _worker_warnings) =
-        build_worker_router(&providers, &agents, process_groups)?;
+        build_worker_router(providers, &agents, process_groups)?;
 
     // Load-time well-formedness of every defined sandbox policy (ADR-0011 §6),
     // HERMETICALLY (ADR-0010): `afkd_sandbox::validate` checks each policy's
@@ -1380,7 +1472,7 @@ fn build_services(
     // so the ADR-0010 hermeticity contract holds.
     let fs = afkd_system::RealFileSystem::new();
     let shared = ConfigWiring {
-        providers: &providers,
+        providers,
         config,
         agents: &agents,
         router: &router,
@@ -1529,7 +1621,7 @@ fn build_service(
         stamp_clock,
     } = shared;
     let kind = service.trigger.kind.clone();
-    let factory = providers
+    let provision = providers
         .trigger(&kind)
         .ok_or_else(|| ConfigError::UnknownKind {
             role: "trigger".to_string(),
@@ -1750,7 +1842,16 @@ fn build_service(
     // overshoot is surfaced up-front by `validate_report`, so re-emitting it on run/
     // doctor would double-print — the same documented drop `build_services` applies to
     // the worker warnings.
-    let built = factory(&service.trigger.settings, &ctx, process_groups)?;
+    let built = match provision {
+        TriggerProvision::Builtin(factory) => {
+            factory(&service.trigger.settings, &ctx, process_groups)?
+        }
+        // The same two arms `build_service_trigger` takes, so `validate`'s accumulating
+        // pass and the run path construct a plugin kind identically.
+        TriggerProvision::Plugin(decl) => {
+            factories::plugin_trigger_factory(decl, &service.trigger.settings)?
+        }
+    };
 
     // The named confinement policies the engine resolves `in_sandbox NAME` scopes
     // against (ADR-0015 §2) — the shared, prebuilt registry (one construction for
@@ -1764,6 +1865,18 @@ fn build_service(
     // naming any construct by kind. `doctor` walks the built graph reading this
     // field; the supervisor ignores it.
     let mut host_requirements: Vec<HostRequirement> = worker_requirements.to_vec();
+    // A **plugin** trigger's own declarations join them (ADR-0082): a built-in trigger
+    // needs nothing but the network, but an out-of-tree one names an executable in its
+    // manifest, and `doctor` would otherwise stay silent about the one dependency the
+    // operator cannot see in the binary. Read from the registry as declared data, exactly
+    // as the worker path reads its factory's — the wiring names no plugin and no kind.
+    if let Some(decl) = providers.plugin_trigger(&kind) {
+        for req in &decl.requires {
+            if !host_requirements.contains(req) {
+                host_requirements.push(req.clone());
+            }
+        }
+    }
     for (name, stack) in confinable_stacks(config, service, registry) {
         let req = HostRequirement::Confinable { name, stack };
         if !host_requirements.contains(&req) {
@@ -3055,7 +3168,8 @@ mod tests {
                     // names are rejected at load time.
                     let config =
                         load(&path).unwrap_or_else(|e| panic!("{} parses: {e:?}", entry.file));
-                    validate(&path).unwrap_or_else(|e| panic!("{} validates: {e:?}", entry.file));
+                    validate(&path, &ProviderRegistry::builtin())
+                        .unwrap_or_else(|e| panic!("{} validates: {e:?}", entry.file));
 
                     // (2b) Trigger kind per service, in declaration order. An
                     // `interval` silently parsed as `fswatch`, or a dropped/extra
@@ -3118,7 +3232,8 @@ mod tests {
                     // test (`shipped_keys_conf_lowers_to_the_default_keymap`).
                     let config =
                         load(&path).unwrap_or_else(|e| panic!("{} parses: {e:?}", entry.file));
-                    validate(&path).unwrap_or_else(|e| panic!("{} validates: {e:?}", entry.file));
+                    validate(&path, &ProviderRegistry::builtin())
+                        .unwrap_or_else(|e| panic!("{} validates: {e:?}", entry.file));
                     assert!(
                         config.services.is_empty(),
                         "{} is a reference dump but declares services",
@@ -3513,7 +3628,8 @@ service ingest {
             DEFINE_BEFORE_USE_FIXTURE.replace("run_agent planner", "run_agent scribe"),
         )
         .expect("write the fixture");
-        validate(&path).expect("the fixture is a config afkd validates");
+        validate(&path, &ProviderRegistry::builtin())
+            .expect("the fixture is a config afkd validates");
     }
 
     #[test]
@@ -3571,6 +3687,7 @@ service ingest {
         let config = load(path).expect("the embedded config template parses");
         let process_groups = ChildProcessGroups::new();
         build_services(
+            &ProviderRegistry::builtin(),
             &config,
             &process_groups,
             &ActiveRuns::new(),
@@ -3580,7 +3697,8 @@ service ingest {
             LogFormat::Console,
         )
         .expect("the embedded config template constructs");
-        validate(path).expect("the embedded config template validates through the public wrapper");
+        validate(path, &ProviderRegistry::builtin())
+            .expect("the embedded config template validates through the public wrapper");
     }
 
     #[test]
@@ -3601,6 +3719,7 @@ service ingest {
         );
         let process_groups = ChildProcessGroups::new();
         let services = build_services(
+            &ProviderRegistry::builtin(),
             &config,
             &process_groups,
             &ActiveRuns::new(),
@@ -3659,7 +3778,8 @@ service ingest {
         std::fs::create_dir_all(&dir).expect("scratch dir");
         let path = dir.join("bad-trigger.conf");
         std::fs::write(&path, "service s { trigger bogus { } }").expect("write config");
-        let err = validate(&path).expect_err("an unknown trigger kind must fail validation");
+        let err = validate(&path, &ProviderRegistry::builtin())
+            .expect_err("an unknown trigger kind must fail validation");
         assert!(
             matches!(err, ConfigError::UnknownKind { ref role, .. } if role == "trigger"),
             "{err:?}"
@@ -3675,7 +3795,8 @@ service ingest {
         std::fs::create_dir_all(&dir).expect("scratch dir");
         let path = dir.join("no-trigger.conf");
         std::fs::write(&path, r#"service s { run { run_cmd "true" } }"#).expect("write config");
-        let err = validate(&path).expect_err("a service with no trigger must fail validation");
+        let err = validate(&path, &ProviderRegistry::builtin())
+            .expect_err("a service with no trigger must fail validation");
         assert!(
             matches!(err, ConfigError::ServiceWithoutTrigger { ref name, .. } if name == "s"),
             "expected a load-time ServiceWithoutTrigger fault, got {err:?}"
@@ -3703,7 +3824,7 @@ service ingest {
             "#,
         )
         .expect("write config");
-        validate(&good).expect("a jittered `every` range validates");
+        validate(&good, &ProviderRegistry::builtin()).expect("a jittered `every` range validates");
 
         let bad = dir.join("jitter-bad.conf");
         std::fs::write(
@@ -3717,7 +3838,8 @@ service ingest {
             "#,
         )
         .expect("write config");
-        let err = validate(&bad).expect_err("an equal-bounds range must fail validation");
+        let err = validate(&bad, &ProviderRegistry::builtin())
+            .expect_err("an equal-bounds range must fail validation");
         assert!(
             matches!(err, ConfigError::InvalidSetting { ref key, .. } if key == "every"),
             "{err:?}"
@@ -3748,7 +3870,7 @@ service ingest {
             "#,
         )
         .expect("write config");
-        let report = validate_report(&path);
+        let report = validate_report(&path, &ProviderRegistry::builtin());
         assert!(
             report.errors.is_empty(),
             "warning-only: {:?}",
@@ -3797,7 +3919,7 @@ service ingest {
              }\n",
         )
         .expect("write config");
-        let report = validate_report(&path);
+        let report = validate_report(&path, &ProviderRegistry::builtin());
         let removed: Vec<_> = report
             .errors
             .iter()
@@ -3845,7 +3967,7 @@ service ingest {
             "#,
         )
         .expect("write config");
-        let report = validate_report(&path);
+        let report = validate_report(&path, &ProviderRegistry::builtin());
         let flagged = report.errors.iter().any(
             |f| matches!(&f.error, ConfigError::InvalidSetting { key, .. } if key == "effort"),
         );
@@ -3874,7 +3996,7 @@ service ingest {
             "#,
         )
         .expect("write config");
-        let report = validate_report(&path);
+        let report = validate_report(&path, &ProviderRegistry::builtin());
         let thread_findings: Vec<_> = report
             .errors
             .iter()
@@ -3929,7 +4051,7 @@ service ingest {
             "#,
         )
         .expect("write config");
-        let report = validate_report(&path);
+        let report = validate_report(&path, &ProviderRegistry::builtin());
         let thread_findings: Vec<_> = report
             .errors
             .iter()
@@ -3977,7 +4099,7 @@ service ingest {
             "#,
         )
         .expect("write config");
-        let report = validate_report(&path);
+        let report = validate_report(&path, &ProviderRegistry::builtin());
         let thread_findings = report.errors.iter().any(|f| match &f.error {
             ConfigError::InvalidSetting { problem, .. } => problem.contains("@{run:thread}"),
             _ => false,
@@ -4010,7 +4132,7 @@ service ingest {
             "#,
         )
         .expect("write config");
-        let report = validate_report(&path);
+        let report = validate_report(&path, &ProviderRegistry::builtin());
         assert!(report.errors.is_empty(), "{:?}", report.errors);
         assert!(
             !report
@@ -4038,7 +4160,7 @@ service ingest {
             "#,
         )
         .expect("write config");
-        let report = validate_report(&path);
+        let report = validate_report(&path, &ProviderRegistry::builtin());
         assert!(
             report.errors.is_empty(),
             "warning-only: {:?}",
@@ -4084,7 +4206,8 @@ service ingest {
             "#,
         )
         .expect("write config");
-        let err = validate(&path).expect_err("a bad sandbox key must fail validation");
+        let err = validate(&path, &ProviderRegistry::builtin())
+            .expect_err("a bad sandbox key must fail validation");
         assert!(
             matches!(err, ConfigError::InvalidSetting { ref kind, .. } if kind == "sandbox"),
             "{err:?}"
@@ -4517,6 +4640,7 @@ service ingest {
         );
         let process_groups = ChildProcessGroups::new();
         let services = build_services(
+            &ProviderRegistry::builtin(),
             &cfg,
             &process_groups,
             &ActiveRuns::new(),
@@ -4561,6 +4685,7 @@ service ingest {
         );
         let process_groups = ChildProcessGroups::new();
         let services = build_services(
+            &ProviderRegistry::builtin(),
             &cfg,
             &process_groups,
             &ActiveRuns::new(),
@@ -4626,6 +4751,7 @@ service ingest {
         );
         let process_groups = ChildProcessGroups::new();
         let services = build_services(
+            &ProviderRegistry::builtin(),
             &cfg,
             &process_groups,
             &ActiveRuns::new(),
@@ -4727,6 +4853,7 @@ service ingest {
         );
         let process_groups = ChildProcessGroups::new();
         let services = build_services(
+            &ProviderRegistry::builtin(),
             &cfg,
             &process_groups,
             &ActiveRuns::new(),
@@ -4750,6 +4877,7 @@ service ingest {
         );
         let process_groups = ChildProcessGroups::new();
         let Err(err) = build_services(
+            &ProviderRegistry::builtin(),
             &issue,
             &process_groups,
             &ActiveRuns::new(),
@@ -4770,6 +4898,7 @@ service ingest {
             r#"service s { work_dir "/r"; trigger gitea_pr_review { repo "a/b" source_label "x" } run { run_cmd "t" } }"#,
         );
         let Err(err) = build_services(
+            &ProviderRegistry::builtin(),
             &pr,
             &process_groups,
             &ActiveRuns::new(),
@@ -4840,7 +4969,11 @@ service ingest {
     /// The `instances auto` warnings a wiring pass over `src` raises, by variant name.
     fn pool_warnings(src: &str) -> Vec<ConfigWarning> {
         let config = load_src(src);
-        let (_findings, warnings) = collect_wiring_errors(&config, Path::new("/etc/afkd.conf"));
+        let (_findings, warnings) = collect_wiring_errors(
+            &ProviderRegistry::builtin(),
+            &config,
+            Path::new("/etc/afkd.conf"),
+        );
         warnings
             .into_iter()
             .filter(|w| {
@@ -4953,6 +5086,7 @@ service ingest {
         // Non-fatal: it builds, and the pool runs.
         let config = load_src(src);
         build_services(
+            &ProviderRegistry::builtin(),
             &config,
             &ChildProcessGroups::new(),
             &ActiveRuns::new(),
@@ -5024,7 +5158,8 @@ service ingest {
     fn both_gitea_kinds_are_registered_trigger_kinds() {
         // Both kinds appear in the registry's candidate set (so the "did you mean…?"
         // hint and kind resolution see them).
-        let kinds = ProviderRegistry::builtin().trigger_kinds();
+        let providers = ProviderRegistry::builtin();
+        let kinds = providers.trigger_kinds();
         assert!(kinds.contains(&"gitea"), "gitea kind registered: {kinds:?}");
         assert!(
             kinds.contains(&"gitea_pr_review"),
@@ -5036,7 +5171,8 @@ service ingest {
     fn the_four_new_kinds_are_registered_trigger_kinds() {
         // The two GitLab + two GitHub kinds all appear in the registry's candidate
         // set (ADR-0041), alongside gitea's (parallel to the gitea assertion above).
-        let kinds = ProviderRegistry::builtin().trigger_kinds();
+        let providers = ProviderRegistry::builtin();
+        let kinds = providers.trigger_kinds();
         for kind in ["gitlab", "gitlab_mr_review", "github", "github_pr_review"] {
             assert!(kinds.contains(&kind), "{kind} kind registered: {kinds:?}");
         }
@@ -5075,6 +5211,7 @@ service ingest {
         );
         let process_groups = ChildProcessGroups::new();
         let services = build_services(
+            &ProviderRegistry::builtin(),
             &cfg,
             &process_groups,
             &ActiveRuns::new(),
@@ -5120,6 +5257,7 @@ service ingest {
         );
         let process_groups = ChildProcessGroups::new();
         let services = build_services(
+            &ProviderRegistry::builtin(),
             &cfg,
             &process_groups,
             &ActiveRuns::new(),
@@ -5143,6 +5281,7 @@ service ingest {
         );
         let process_groups = ChildProcessGroups::new();
         let Err(err) = build_services(
+            &ProviderRegistry::builtin(),
             &issue,
             &process_groups,
             &ActiveRuns::new(),
@@ -5161,6 +5300,7 @@ service ingest {
             r#"service s { work_dir "/r"; trigger gitlab_mr_review { project "g/w" source_label "x" } run { run_cmd "t" } }"#,
         );
         let Err(err) = build_services(
+            &ProviderRegistry::builtin(),
             &mr,
             &process_groups,
             &ActiveRuns::new(),
@@ -5186,6 +5326,7 @@ service ingest {
         );
         let process_groups = ChildProcessGroups::new();
         let Err(err) = build_services(
+            &ProviderRegistry::builtin(),
             &issue,
             &process_groups,
             &ActiveRuns::new(),
@@ -5204,6 +5345,7 @@ service ingest {
             r#"service s { work_dir "/r"; trigger github_pr_review { repo "a/b" source_label "x" } run { run_cmd "t" } }"#,
         );
         let Err(err) = build_services(
+            &ProviderRegistry::builtin(),
             &pr,
             &process_groups,
             &ActiveRuns::new(),
@@ -5250,7 +5392,8 @@ service ingest {
             .filter_map(|l| l.split('`').next())
             .collect();
 
-        let kinds = ProviderRegistry::builtin().trigger_kinds();
+        let providers = ProviderRegistry::builtin();
+        let kinds = providers.trigger_kinds();
         for kind in &kinds {
             assert!(
                 documented.contains(kind),
@@ -5684,6 +5827,7 @@ service ingest {
         );
         let process_groups = ChildProcessGroups::new();
         let services = build_services(
+            &ProviderRegistry::builtin(),
             &cfg,
             &process_groups,
             &ActiveRuns::new(),
@@ -5705,6 +5849,7 @@ service ingest {
         let cfg = load_src(r#"service r { trigger daily { at "9:00" } run { run_cmd "true" } }"#);
         let process_groups = ChildProcessGroups::new();
         let Err(err) = build_services(
+            &ProviderRegistry::builtin(),
             &cfg,
             &process_groups,
             &ActiveRuns::new(),
@@ -5732,6 +5877,7 @@ service ingest {
         );
         let process_groups = ChildProcessGroups::new();
         let Err(err) = build_services(
+            &ProviderRegistry::builtin(),
             &cfg,
             &process_groups,
             &ActiveRuns::new(),
@@ -5762,6 +5908,7 @@ service ingest {
         );
         let process_groups = ChildProcessGroups::new();
         let services = build_services(
+            &ProviderRegistry::builtin(),
             &cfg,
             &process_groups,
             &ActiveRuns::new(),
@@ -5784,6 +5931,7 @@ service ingest {
         );
         let process_groups = ChildProcessGroups::new();
         let Err(err) = build_services(
+            &ProviderRegistry::builtin(),
             &cfg,
             &process_groups,
             &ActiveRuns::new(),
@@ -5808,6 +5956,7 @@ service ingest {
         );
         let process_groups = ChildProcessGroups::new();
         let Err(err) = build_services(
+            &ProviderRegistry::builtin(),
             &cfg,
             &process_groups,
             &ActiveRuns::new(),
@@ -5834,6 +5983,7 @@ service ingest {
         );
         let process_groups = ChildProcessGroups::new();
         let Err(err) = build_services(
+            &ProviderRegistry::builtin(),
             &cfg,
             &process_groups,
             &ActiveRuns::new(),
@@ -5857,6 +6007,7 @@ service ingest {
         let cfg = load_src(r#"service tick { trigger intervl { } }"#);
         let process_groups = ChildProcessGroups::new();
         let Err(err) = build_services(
+            &ProviderRegistry::builtin(),
             &cfg,
             &process_groups,
             &ActiveRuns::new(),
@@ -5899,6 +6050,7 @@ service ingest {
         );
         let process_groups = ChildProcessGroups::new();
         let Err(err) = build_services(
+            &ProviderRegistry::builtin(),
             &cfg,
             &process_groups,
             &ActiveRuns::new(),
@@ -5933,6 +6085,7 @@ service ingest {
         );
         let process_groups = ChildProcessGroups::new();
         build_services(
+            &ProviderRegistry::builtin(),
             &cfg,
             &process_groups,
             &ActiveRuns::new(),
@@ -6108,6 +6261,7 @@ service ingest {
         );
         let process_groups = ChildProcessGroups::new();
         match build_services(
+            &ProviderRegistry::builtin(),
             &cfg,
             &process_groups,
             &ActiveRuns::new(),
@@ -6132,9 +6286,17 @@ service ingest {
     /// EXACT `doctor` front-half (`build_services` then `gather_host_requirements`),
     /// so the gather tests exercise the real graph-walk over stored node data.
     fn gather_for(src: &str) -> Vec<HostRequirement> {
+        gather_with(&ProviderRegistry::builtin(), src)
+    }
+
+    /// [`gather_for`] against an explicit registry — the seam a plugin-provided kind's
+    /// declared requirements arrive through (ADR-0082). `gather_for` delegates here, so the
+    /// two can never describe different halves of `doctor`.
+    fn gather_with(providers: &ProviderRegistry, src: &str) -> Vec<HostRequirement> {
         let cfg = load_src(src);
         let process_groups = ChildProcessGroups::new();
         let services = build_services(
+            providers,
             &cfg,
             &process_groups,
             &ActiveRuns::new(),
@@ -6442,7 +6604,7 @@ service ingest {
         let tmp = tempfile::tempdir().expect("tempdir");
         let path = tmp.path().join("selfdev.conf");
         std::fs::write(&path, unbundled_skill_src(tmp.path())).expect("write config");
-        let report = validate_report(&path);
+        let report = validate_report(&path, &ProviderRegistry::builtin());
         assert!(
             report.errors.is_empty(),
             "a warning, never a fault: {:?}",
@@ -6516,7 +6678,7 @@ service ingest {
         let src = unbundled_skill_src(tmp.path()).replace("trello/commenting", "trello");
         let path = tmp.path().join("selfdev.conf");
         std::fs::write(&path, &src).expect("write config");
-        let report = validate_report(&path);
+        let report = validate_report(&path, &ProviderRegistry::builtin());
         assert!(report.errors.is_empty(), "{:?}", report.errors);
         assert_eq!(unbundled_warnings(&report), vec![]);
         assert_eq!(
@@ -6545,7 +6707,7 @@ service ingest {
             .expect("write SKILL.md");
         let path = tmp.path().join("selfdev.conf");
         std::fs::write(&path, unbundled_skill_src(tmp.path())).expect("write config");
-        let report = validate_report(&path);
+        let report = validate_report(&path, &ProviderRegistry::builtin());
         let warnings = unbundled_warnings(&report);
         assert_eq!(
             warnings.len(),
@@ -6576,7 +6738,7 @@ service ingest {
         std::fs::write(&path, &src).expect("write config");
 
         let prior = swap_afkd_home(Some(&home.path().display().to_string()), None);
-        let report = validate_report(&path);
+        let report = validate_report(&path, &ProviderRegistry::builtin());
         let findings = skill_findings(&gather_for(&src));
         restore_home(prior);
         let warnings = unbundled_warnings(&report);
@@ -6668,7 +6830,7 @@ service ingest {
             ),
         )
         .expect("write config");
-        let report = validate_report(&path);
+        let report = validate_report(&path, &ProviderRegistry::builtin());
         assert!(report.errors.is_empty(), "{:?}", report.errors);
         assert_eq!(
             unbundled_warnings(&report),
@@ -6777,6 +6939,7 @@ service ingest {
         let cfg = load_src(&src);
         let process_groups = ChildProcessGroups::new();
         let Err(err) = build_services(
+            &ProviderRegistry::builtin(),
             &cfg,
             &process_groups,
             &ActiveRuns::new(),
@@ -6945,7 +7108,8 @@ from . import helper
         std::fs::create_dir_all(&dir).expect("scratch dir");
         let path = dir.join("bad.conf");
         std::fs::write(&path, "service s { trigger bogus { } }").expect("write config");
-        let err = doctor(&path).expect_err("invalid config short-circuits");
+        let err =
+            doctor(&path, &ProviderRegistry::builtin()).expect_err("invalid config short-circuits");
         assert!(matches!(err, ConfigError::UnknownKind { .. }), "{err:?}");
         let _ = std::fs::remove_file(&path);
     }
@@ -6957,7 +7121,7 @@ from . import helper
         std::fs::create_dir_all(&dir).expect("scratch dir");
         let path = dir.join("ok.conf");
         std::fs::write(&path, r#"service s { trigger interval { } }"#).expect("write config");
-        let report = doctor(&path).expect("a valid config probes");
+        let report = doctor(&path, &ProviderRegistry::builtin()).expect("a valid config probes");
         assert!(report.is_ready());
         assert!(report.findings.is_empty());
         let _ = std::fs::remove_file(&path);
@@ -6979,7 +7143,7 @@ from . import helper
             "#,
         )
         .expect("write config");
-        let report = doctor(&path).expect("a valid config probes");
+        let report = doctor(&path, &ProviderRegistry::builtin()).expect("a valid config probes");
         assert_eq!(
             report
                 .findings
@@ -7009,6 +7173,7 @@ from . import helper
         );
         let process_groups = ChildProcessGroups::new();
         let Err(err) = build_services(
+            &ProviderRegistry::builtin(),
             &cfg,
             &process_groups,
             &ActiveRuns::new(),
@@ -7553,7 +7718,7 @@ from . import helper
             CONFIG_TEMPLATE,
             "the seeded config is the embedded template verbatim"
         );
-        validate(&p.config).expect("the seeded template validates");
+        validate(&p.config, &ProviderRegistry::builtin()).expect("the seeded template validates");
     }
 
     #[test]
@@ -7909,6 +8074,7 @@ from . import helper
         let path = temp_config("shared-lane", SHARED_LANE_CONFIG);
         let config = load(&path).expect("loads");
         let services = build_services(
+            &ProviderRegistry::builtin(),
             &config,
             &ChildProcessGroups::new(),
             &ActiveRuns::new(),
@@ -7948,6 +8114,7 @@ from . import helper
         let path = temp_config("levelled-lane", SHARED_LANE_CONFIG);
         let config = load(&path).expect("loads");
         let services = build_services(
+            &ProviderRegistry::builtin(),
             &config,
             &ChildProcessGroups::new(),
             &ActiveRuns::new(),
@@ -8019,6 +8186,7 @@ from . import helper
 
         let retained = QueueRegistry::new();
         build_services(
+            &ProviderRegistry::builtin(),
             &config,
             &ChildProcessGroups::new(),
             &ActiveRuns::new(),
@@ -8034,11 +8202,18 @@ from . import helper
             "a build moved a live lane"
         );
 
-        let queues =
-            match build_first(&config, None, None, LogFormat::Console).expect("first build") {
-                FirstBuild::Ready { queues, .. } => queues,
-                FirstBuild::Refused(why) => panic!("unexpected refusal: {why}"),
-            };
+        let queues = match build_first(
+            &ProviderRegistry::builtin(),
+            &config,
+            None,
+            None,
+            LogFormat::Console,
+        )
+        .expect("first build")
+        {
+            FirstBuild::Ready { queues, .. } => queues,
+            FirstBuild::Refused(why) => panic!("unexpected refusal: {why}"),
+        };
         assert_eq!(
             queues.slot("ops::heavy").parallelism(),
             3,
@@ -8054,13 +8229,20 @@ from . import helper
         // never overlap — so the property asserted is pointer identity, not a race.
         let path = temp_config("reload-lane", SHARED_LANE_CONFIG);
         let config = load(&path).expect("loads");
-        let (queues, first) =
-            match build_first(&config, None, None, LogFormat::Console).expect("first build") {
-                FirstBuild::Ready {
-                    queues, services, ..
-                } => (queues, services),
-                FirstBuild::Refused(why) => panic!("unexpected refusal: {why}"),
-            };
+        let (queues, first) = match build_first(
+            &ProviderRegistry::builtin(),
+            &config,
+            None,
+            None,
+            LogFormat::Console,
+        )
+        .expect("first build")
+        {
+            FirstBuild::Ready {
+                queues, services, ..
+            } => (queues, services),
+            FirstBuild::Refused(why) => panic!("unexpected refusal: {why}"),
+        };
         let before = first
             .iter()
             .find(|s| s.name == "ops::a")
@@ -8068,6 +8250,7 @@ from . import helper
             .expect("`ops::a` names a lane");
 
         let reloaded = match build_reload(
+            &ProviderRegistry::builtin(),
             &path,
             &ChildProcessGroups::new(),
             &ActiveRuns::new(),
@@ -8102,6 +8285,7 @@ from . import helper
         );
         let groups = ChildProcessGroups::new();
         match build_reload(
+            &ProviderRegistry::builtin(),
             &path,
             &groups,
             &ActiveRuns::new(),
@@ -8139,6 +8323,7 @@ from . import helper
         );
         let groups = ChildProcessGroups::new(); // started without a confiner
         let build = build_reload(
+            &ProviderRegistry::builtin(),
             &path,
             &groups,
             &ActiveRuns::new(),
@@ -8164,6 +8349,7 @@ from . import helper
         );
         let groups = ChildProcessGroups::with_confiner(Box::new(afkd_bwrap::BwrapConfiner));
         match build_reload(
+            &ProviderRegistry::builtin(),
             &path,
             &groups,
             &ActiveRuns::new(),
@@ -8197,6 +8383,7 @@ from . import helper
         );
         let groups = ChildProcessGroups::with_confiner(Box::new(afkd_bwrap::BwrapConfiner));
         let build = build_reload(
+            &ProviderRegistry::builtin(),
             &path,
             &groups,
             &ActiveRuns::new(),
@@ -8226,6 +8413,7 @@ from . import helper
         // `ReloadBuild` is not `Debug` (it carries built services), so match rather than
         // `expect_err`.
         match build_reload(
+            &ProviderRegistry::builtin(),
             &path,
             &groups,
             &ActiveRuns::new(),
@@ -8238,5 +8426,611 @@ from . import helper
             Err(other) => panic!("unexpected error kind: {other:?}"),
             Ok(_) => panic!("a malformed reload must surface a ConfigError, not build"),
         }
+    }
+
+    // --- ADR-0082: kinds resolved from an installed plugin manifest ---------------
+
+    /// A realistic provider manifest for the wiring tests: a forge-shaped trigger with a
+    /// required credential, a repeatable filter, a duration-typed poll interval and a host
+    /// tool, plus a worker kind with its own duration key and tool.
+    fn plugin_manifest() -> &'static str {
+        r#"
+name = "linear"
+version = "0.3.1"
+proto = 1
+shape = "provider"
+source = "https://github.com/example/afkd-linear"
+exec = "afkd-linear"
+
+[[trigger]]
+kind = "linear"
+settings = ["api_key", "team", "poll_interval", "label"]
+required = ["api_key", "team"]
+repeatable = ["label"]
+durations = ["poll_interval"]
+[[trigger.requires]]
+executable = "linear-cli"
+probe_args = ["--version"]
+
+[[worker]]
+kind = "linear-bot"
+settings = ["model", "think_time"]
+durations = ["think_time"]
+[[worker.requires]]
+executable = "linear-bot"
+probe_args = ["--version"]
+"#
+    }
+
+    /// Plant `manifest` as `<root>/<name>/afkd-plugin.toml` and return the registry that
+    /// discovers it — **passed as an argument** to every build below, never discovered
+    /// inside one. That is the whole point of the `providers` parameter: no `ENV_LOCK`, no
+    /// anchor swap, and no read of the developer's own `~/.config/afkd/plugins`.
+    fn registry_with(root: &Path, name: &str, manifest: &str) -> ProviderRegistry {
+        let dir = root.join(name);
+        std::fs::create_dir_all(&dir).expect("plugin dir");
+        std::fs::write(dir.join(plugins::MANIFEST_FILENAME), manifest).expect("manifest");
+        let builtin = ProviderRegistry::builtin();
+        let (plugins, faults) = plugins::Plugins::load_from(
+            root,
+            plugins::Builtins {
+                triggers: &builtin.trigger_kinds(),
+                workers: &builtin.worker_kinds(),
+            },
+        );
+        assert!(faults.is_empty(), "fixture manifest is broken: {faults:?}");
+        ProviderRegistry::with_plugins(plugins)
+    }
+
+    /// The fixture registry over a fresh tempdir, with the realistic `linear` manifest.
+    /// The `TempDir` is returned so the caller keeps the root alive.
+    fn linear_registry() -> (tempfile::TempDir, ProviderRegistry) {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let providers = registry_with(tmp.path(), "linear", plugin_manifest());
+        (tmp, providers)
+    }
+
+    /// A config naming the plugin trigger kind, with `body` as its settings block.
+    fn linear_config(body: &str) -> String {
+        format!(
+            r#"
+            agent coder {{ worker claude {{ }} }}
+            service cards {{
+              trigger linear {{
+            {body}
+              }}
+              run {{ run_agent coder {{ prompt "hi" }} }}
+            }}
+            "#
+        )
+    }
+
+    #[test]
+    fn a_plugin_trigger_kind_resolves_and_builds() {
+        // The same config that is `UnknownKind` against the compiled-in
+        // registry constructs against one that carries the manifest — and the negative
+        // control is asserted in the same test, so the pass cannot be vacuous.
+        let (_tmp, providers) = linear_registry();
+        let src = linear_config(
+            "    api_key \"lin_api_abc123\"\n    team \"media\"\n    poll_interval 2m",
+        );
+        let config = load_src(&src);
+        let service = &config.services[0];
+        let groups = ChildProcessGroups::new();
+
+        let built = build_service_trigger(&providers, &config, service, &groups)
+            .expect("the plugin kind resolves and constructs");
+        assert!(!built.provides_thread, "a plugin claims no unit yet");
+        assert!(!built.prepares_scratch);
+        assert!(built.warnings.is_empty());
+
+        match build_service_trigger(&ProviderRegistry::builtin(), &config, service, &groups) {
+            Err(ConfigError::UnknownKind { role, kind, .. }) => {
+                assert_eq!((role.as_str(), kind.as_str()), ("trigger", "linear"));
+            }
+            Err(other) => panic!("expected an UnknownKind, got {other:?}"),
+            Ok(_) => panic!("without the plugin the kind must still be unknown"),
+        }
+    }
+
+    #[test]
+    fn a_plugin_trigger_refuses_at_drive_time_naming_the_plugin() {
+        // The construct exists so `doctor` can build the graph; it must not look healthy
+        // while doing nothing. Driving it returns `Faulted` with a sentence that names the
+        // kind, the plugin and why — the reason that parks the service `Crashed`.
+        let (_tmp, providers) = linear_registry();
+        let src = linear_config("    api_key \"k\"\n    team \"media\"");
+        let config = load_src(&src);
+        let built = build_service_trigger(
+            &providers,
+            &config,
+            &config.services[0],
+            &ChildProcessGroups::new(),
+        )
+        .expect("constructs");
+        // A stopped token and an interrupting clock: the refusal must be immediate and
+        // owe nothing to a wait, so this cannot hang even if the construct changed shape.
+        let stop = afkd_engine::sync::StopToken::new();
+        stop.stop();
+        let outcome = built.trigger.drive(
+            &afkd_engine::testutil::ScriptRunner::proceeding(),
+            &afkd_engine::testutil::FakeClock::interrupting([]),
+            &stop,
+        );
+        match outcome {
+            afkd_engine::trigger::DriveOutcome::Faulted(reason) => {
+                assert_eq!(
+                    reason,
+                    "trigger kind `linear` is provided by plugin `linear`; \
+                     this build cannot run a plugin provider yet"
+                );
+            }
+            other => panic!("a plugin trigger must fault, not drain: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_plugin_worker_kind_routes_and_builds() {
+        // Through the real router, with the negative control beside it.
+        let (_tmp, providers) = linear_registry();
+        let src = r#"
+            agent bot { worker linear-bot { model "fast" think_time 30s } }
+            service cards {
+              trigger interval { }
+              run { run_agent bot { prompt "hi" } }
+            }
+            "#;
+        let config = load_src(src);
+        let agents = resolved_agents(&config);
+        let groups = ChildProcessGroups::new();
+
+        let (_router, reqs, warns) =
+            build_worker_router(&providers, &agents, &groups).expect("the plugin kind routes");
+        assert!(warns.is_empty(), "a manifest declares no model catalogue");
+        assert!(reqs.contains(&HostRequirement::Executable {
+            program: "linear-bot".to_string(),
+            probe_args: vec!["--version".to_string()],
+        }));
+
+        match build_worker_router(&ProviderRegistry::builtin(), &agents, &groups) {
+            Err(ConfigError::UnknownKind { role, kind, .. }) => {
+                assert_eq!((role.as_str(), kind.as_str()), ("worker", "linear-bot"));
+            }
+            Err(other) => panic!("expected an UnknownKind, got {other:?}"),
+            Ok(_) => panic!("without the plugin the kind must still be unknown"),
+        }
+    }
+
+    #[test]
+    fn a_plugin_worker_refuses_at_run_time_naming_the_plugin() {
+        // The worker twin of the drive-time refusal: the task fails with the same shape of
+        // sentence rather than silently reporting a run nobody performed.
+        let (_tmp, providers) = linear_registry();
+        let config = load_src(
+            r#"
+            agent bot { worker linear-bot { } }
+            service cards {
+              trigger interval { }
+              run { run_agent bot { prompt "hi" } }
+            }
+            "#,
+        );
+        let agents = resolved_agents(&config);
+        let (router, _reqs, _warns) =
+            build_worker_router(&providers, &agents, &ChildProcessGroups::new()).expect("routes");
+        let task = afkd_engine::worker::WorkerTask::new("bot", "linear-bot", "hi", "/tmp");
+        match router.run(&task) {
+            Err(afkd_engine::worker::WorkerError::Unavailable(reason)) => assert_eq!(
+                reason,
+                "worker kind `linear-bot` is provided by plugin `linear`; \
+                 this build cannot run a plugin provider yet"
+            ),
+            Err(other) => panic!("expected an Unavailable, got {other:?}"),
+            Ok(outcome) => panic!("a plugin worker must refuse its task, got {outcome:?}"),
+        }
+    }
+
+    #[test]
+    fn an_unknown_setting_in_a_plugin_block_is_an_invalid_setting() {
+        // The same fault a built-in kind produces — the variant, the kind, the
+        // offending key, its line, and `suggest::nearest`'s own "did you mean" tail. The
+        // typo is one character from a DECLARED key, so the hint has to come from the
+        // manifest's vocabulary rather than from anything compiled in.
+        let (_tmp, providers) = linear_registry();
+        let config = load_src(&linear_config(
+            "    api_key \"k\"\n    team \"media\"\n    poll_intervl 2m",
+        ));
+        match build_service_trigger(
+            &providers,
+            &config,
+            &config.services[0],
+            &ChildProcessGroups::new(),
+        ) {
+            Err(ConfigError::InvalidSetting {
+                kind,
+                key,
+                line,
+                problem,
+            }) => {
+                assert_eq!(kind, "linear");
+                assert_eq!(key, "poll_intervl");
+                assert_eq!(line, 7, "the offending line, not the block's");
+                assert_eq!(
+                    problem,
+                    "unknown setting `poll_intervl`; did you mean `poll_interval`?"
+                );
+            }
+            Err(other) => panic!("expected an InvalidSetting, got {other:?}"),
+            Ok(_) => panic!("an unknown setting must fault"),
+        }
+    }
+
+    #[test]
+    fn a_missing_required_setting_in_a_plugin_block_faults_at_the_block_line() {
+        // An omission points at the block's own opening brace, never the
+        // meaningless line 0 — `require_present`'s contract, inherited unchanged.
+        let (_tmp, providers) = linear_registry();
+        let config = load_src(&linear_config("    api_key \"k\""));
+        match build_service_trigger(
+            &providers,
+            &config,
+            &config.services[0],
+            &ChildProcessGroups::new(),
+        ) {
+            Err(ConfigError::InvalidSetting {
+                kind, key, line, ..
+            }) => {
+                assert_eq!((kind.as_str(), key.as_str()), ("linear", "team"));
+                assert_eq!(line, 4, "the block line, never a meaningless 0");
+            }
+            Err(other) => panic!("expected an InvalidSetting, got {other:?}"),
+            Ok(_) => panic!("a missing required setting must fault"),
+        }
+    }
+
+    #[test]
+    fn the_manifests_cardinality_reaches_reject_unknown() {
+        // Both directions over one fixture: the DECLARED repeatable key may repeat, and a
+        // single-valued neighbour may not — so a manifest's `repeatable` list really is
+        // what `reject_unknown` is handed, rather than an empty default that would let
+        // every repeat through.
+        let (_tmp, providers) = linear_registry();
+        let build = |body: &str| {
+            let config = load_src(&linear_config(body));
+            build_service_trigger(
+                &providers,
+                &config,
+                &config.services[0],
+                &ChildProcessGroups::new(),
+            )
+        };
+        assert!(
+            build("    api_key \"k\"\n    team \"media\"\n    label \"bug\"\n    label \"ops\"")
+                .is_ok(),
+            "a declared repeatable key may repeat"
+        );
+        match build("    api_key \"k\"\n    team \"media\"\n    team \"ops\"") {
+            Err(ConfigError::InvalidSetting {
+                key, line, problem, ..
+            }) => {
+                assert_eq!(key, "team");
+                assert_eq!(line, 7, "the repeat's line — the one to delete");
+                assert!(problem.contains("is set more than once"), "{problem}");
+            }
+            Err(other) => panic!("expected an InvalidSetting, got {other:?}"),
+            Ok(_) => panic!("an undeclared repeat must fault"),
+        }
+    }
+
+    #[test]
+    fn the_candidate_set_includes_plugin_kinds() {
+        // The did-you-mean candidate set is built-ins PLUS what is installed, so a
+        // typo of a plugin kind gets the hint a built-in's typo gets — through the very
+        // `nearest_keyword` call the two `UnknownKind` sites make.
+        let (_tmp, providers) = linear_registry();
+        let triggers = providers.trigger_kinds();
+        assert!(triggers.contains(&"linear"), "{triggers:?}");
+        assert!(triggers.contains(&INTERVAL_KIND), "built-ins survive");
+        assert!(
+            triggers.windows(2).all(|pair| pair[0] < pair[1]),
+            "sorted: {triggers:?}"
+        );
+        assert_eq!(
+            afkd_config::nearest_keyword("linaer", &triggers),
+            Some("linear".to_string())
+        );
+        let workers = providers.worker_kinds();
+        assert_eq!(
+            afkd_config::nearest_keyword("linear-bo", &workers),
+            Some("linear-bot".to_string())
+        );
+        // And the built-in registry does not: the candidate set widens only where a
+        // manifest was actually loaded.
+        assert!(!ProviderRegistry::builtin()
+            .trigger_kinds()
+            .contains(&"linear"));
+    }
+
+    #[test]
+    fn a_plugin_kinds_duration_keys_reach_the_schema() {
+        // A declared duration key compares by VALUE, so a reload of `2m` written
+        // `120s` is a no-op — while an undeclared key of the same block keeps its spelling
+        // as its identity. Driven through `behaves_the_same`, the reload's own predicate.
+        use afkd_config::SettingsSchema;
+        let (_tmp, providers) = linear_registry();
+        let schema = providers.schema();
+        assert_eq!(schema.trigger_duration_keys("linear"), ["poll_interval"]);
+        assert_eq!(schema.worker_duration_keys("linear-bot"), ["think_time"]);
+        // The built-in tables still answer for a built-in kind, and an unregistered kind
+        // still gets `&[]` — the fall-through, unchanged.
+        assert_eq!(
+            schema.trigger_duration_keys(INTERVAL_KIND),
+            afkd_config::INTERVAL_DURATION_KEYS
+        );
+        assert!(schema.trigger_duration_keys("nobody").is_empty());
+
+        let minutes = load_src(&linear_config(
+            "    api_key \"k\"\n    team \"media\"\n    poll_interval 2m",
+        ));
+        let seconds = load_src(&linear_config(
+            "    api_key \"k\"\n    team \"media\"\n    poll_interval 120s",
+        ));
+        let other_team = load_src(&linear_config(
+            "    api_key \"k\"\n    team \"ops\"\n    poll_interval 2m",
+        ));
+        assert!(
+            reconcile::behaves_the_same(&minutes, &seconds, &schema),
+            "a declared duration key compares by value"
+        );
+        assert!(
+            !reconcile::behaves_the_same(&minutes, &other_team, &schema),
+            "an undeclared key keeps its spelling as its identity"
+        );
+        assert!(
+            !reconcile::behaves_the_same(&minutes, &seconds, &factories::BuiltinSchema),
+            "and without the manifest the two are NOT the same — the schema is doing the work"
+        );
+    }
+
+    #[test]
+    fn a_plugin_trigger_kinds_host_requirements_reach_the_built_graph() {
+        // `doctor`'s front half, verbatim (`build_services` + `gather_host_requirements`)
+        // with the fixture registry injected. This is the plumbing that did not exist — no
+        // built-in trigger declares a requirement — so the negative control matters: the
+        // same config through the compiled-in registry does not construct at all.
+        let (_tmp, providers) = linear_registry();
+        let src = linear_config("    api_key \"k\"\n    team \"media\"");
+        let reqs = gather_with(&providers, &src);
+        assert!(
+            reqs.contains(&HostRequirement::Executable {
+                program: "linear-cli".to_string(),
+                probe_args: vec!["--version".to_string()],
+            }),
+            "the manifest's trigger requirement reaches doctor: {reqs:?}"
+        );
+        // The worker's own requirement is still there beside it — the fold adds, never
+        // replaces.
+        assert!(reqs.iter().any(|r| matches!(
+            r,
+            HostRequirement::Executable { program, .. } if program == "claude"
+        )));
+    }
+
+    #[test]
+    fn a_plugin_worker_kinds_host_requirements_reach_the_built_graph() {
+        let (_tmp, providers) = linear_registry();
+        let reqs = gather_with(
+            &providers,
+            r#"
+            agent bot { worker linear-bot { } }
+            service cards {
+              trigger interval { }
+              run { run_agent bot { prompt "hi" } }
+            }
+            "#,
+        );
+        assert!(
+            reqs.contains(&HostRequirement::Executable {
+                program: "linear-bot".to_string(),
+                probe_args: vec!["--version".to_string()],
+            }),
+            "{reqs:?}"
+        );
+    }
+
+    #[test]
+    fn gather_for_is_gather_with_a_builtin_registry() {
+        // The refactor is behaviour-preserving: `gather_for`'s fourteen existing callers are
+        // not silently re-scoped by the new parameter. One realistic fixture — a claude
+        // agent with a skill, under a sandbox — judged by both helpers.
+        let src = r#"
+            sandbox tight { network none }
+            agent coder { worker claude { skills trello } }
+            service cards {
+              trigger interval { }
+              run { in_sandbox tight { run_agent coder { prompt "hi" } } }
+            }
+            "#;
+        assert_eq!(
+            gather_for(src),
+            gather_with(&ProviderRegistry::builtin(), src)
+        );
+    }
+
+    #[test]
+    fn a_builtin_registry_never_reads_the_plugins_root() {
+        // The seam's guard. A build takes its registry as an argument and reaches no
+        // filesystem, so a plugins root planted under the process's own anchor cannot
+        // steer it — which is what keeps `ENV_LOCK`'s contents-exemption above earned
+        // rather than assumed, for every unlocked build call site in this binary.
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let home = tempfile::tempdir().expect("tempdir");
+        let root = config_dir_in(home.path()).join(paths::PLUGINS_SUBDIR_LEAF);
+        std::fs::create_dir_all(root.join("linear")).expect("plugins root");
+        std::fs::write(
+            root.join("linear").join(plugins::MANIFEST_FILENAME),
+            plugin_manifest(),
+        )
+        .expect("manifest");
+        let prior = swap_home(Some(&home.path().display().to_string()));
+
+        // The positive control first: discovery through the very anchor just planted DOES
+        // see it, so the negative below cannot pass because the fixture is inert.
+        let (discovered, faults) = ProviderRegistry::discover_plugins();
+        assert!(faults.is_empty(), "{faults:?}");
+        assert!(
+            discovered.trigger("linear").is_some(),
+            "the fixture is live"
+        );
+
+        let config = load_src(&linear_config("    api_key \"k\"\n    team \"media\""));
+        let built = build_services(
+            &ProviderRegistry::builtin(),
+            &config,
+            &ChildProcessGroups::new(),
+            &ActiveRuns::new(),
+            &QueueRegistry::new(),
+            None,
+            None,
+            LogFormat::Console,
+        );
+        restore_home(prior);
+        match built {
+            Err(ConfigError::UnknownKind { kind, .. }) => assert_eq!(kind, "linear"),
+            Err(other) => panic!("expected an UnknownKind, got {other:?}"),
+            Ok(_) => panic!("a `builtin()` build must not see the planted root"),
+        }
+    }
+
+    #[test]
+    fn a_manifest_fault_is_a_finding_against_the_manifest_path() {
+        // `installed()` locates each fault at its manifest path —
+        // the `Finding` shape the CLI splices ahead of `validate_report`'s own errors — and
+        // the plugins that DID load still resolve beside it.
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let home = tempfile::tempdir().expect("tempdir");
+        let root = config_dir_in(home.path()).join(paths::PLUGINS_SUBDIR_LEAF);
+        for (name, manifest) in [
+            ("linear", plugin_manifest().to_string()),
+            (
+                "zed",
+                plugin_manifest()
+                    .replace("name = \"linear\"", "name = \"zed\"")
+                    .replace("proto = 1", "proto = 4"),
+            ),
+        ] {
+            std::fs::create_dir_all(root.join(name)).expect("plugin dir");
+            std::fs::write(root.join(name).join(plugins::MANIFEST_FILENAME), manifest)
+                .expect("manifest");
+        }
+        let prior = swap_home(Some(&home.path().display().to_string()));
+        let (providers, findings) = ProviderRegistry::installed();
+        let strict = ProviderRegistry::installed_strict();
+        restore_home(prior);
+
+        assert_eq!(findings.len(), 1, "{findings:?}");
+        assert_eq!(
+            findings[0].file,
+            root.join("zed").join(plugins::MANIFEST_FILENAME)
+        );
+        assert!(
+            matches!(&findings[0].error, ConfigError::PluginManifest { .. }),
+            "{:?}",
+            findings[0].error
+        );
+        // A path-located variant: the card renders the bare path, never a `:0`.
+        assert_eq!(findings[0].error.line(), None);
+        assert!(
+            providers.trigger("linear").is_some(),
+            "the good plugin still loads beside the broken one"
+        );
+        // `installed_strict` is the same walk, first-fault: daemon start, `doctor` and the
+        // run path refuse where `validate` cards them all.
+        match strict {
+            Err(ConfigError::PluginManifest { path, problem }) => {
+                assert_eq!(path, root.join("zed").join(plugins::MANIFEST_FILENAME));
+                assert_eq!(problem, "declares plugin protocol 4; this afkd speaks 1");
+            }
+            Err(other) => panic!("expected a PluginManifest fault, got {other:?}"),
+            Ok(_) => panic!("installed_strict must refuse a broken manifest"),
+        }
+    }
+
+    #[test]
+    fn installed_strict_is_the_first_fault_installed_collects_every_one() {
+        // Three broken plugins, one walk, two verdicts — so the two constructors cannot
+        // drift into disagreeing about what is wrong, only about how many say so.
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let home = tempfile::tempdir().expect("tempdir");
+        let root = config_dir_in(home.path()).join(paths::PLUGINS_SUBDIR_LEAF);
+        for name in ["aa", "bb", "cc"] {
+            std::fs::create_dir_all(root.join(name)).expect("plugin dir");
+            std::fs::write(
+                root.join(name).join(plugins::MANIFEST_FILENAME),
+                plugin_manifest()
+                    .replace("name = \"linear\"", &format!("name = \"{name}\""))
+                    .replace("proto = 1", "proto = 3"),
+            )
+            .expect("manifest");
+        }
+        let prior = swap_home(Some(&home.path().display().to_string()));
+        let (_providers, findings) = ProviderRegistry::installed();
+        let strict = ProviderRegistry::installed_strict();
+        restore_home(prior);
+
+        assert_eq!(findings.len(), 3, "validate cards every one: {findings:?}");
+        assert_eq!(
+            findings[0].file,
+            root.join("aa").join(plugins::MANIFEST_FILENAME)
+        );
+        assert_eq!(
+            strict.err().map(|e| e.to_string()),
+            Some(findings[0].error.to_string()),
+            "the strict verdict is the collecting pass's FIRST fault, verbatim"
+        );
+    }
+
+    #[test]
+    fn splicing_puts_manifest_faults_ahead_of_the_configs_own() {
+        // The ordering rule, at the one place it lives: the plugin tier is part of the
+        // environment the config is read in, so "this manifest is broken" precedes "this
+        // config names a kind nobody provides" — which is very often its consequence.
+        let mut report = ValidationReport {
+            errors: vec![Finding {
+                file: PathBuf::from("/etc/afkd.conf"),
+                error: ConfigError::UnknownKind {
+                    role: "trigger".to_string(),
+                    suggestion: None,
+                    kind: "linear".to_string(),
+                    line: 3,
+                },
+            }],
+            warnings: Vec::new(),
+            stopped_early: false,
+            files: Vec::new(),
+        };
+        let manifest = PathBuf::from("/home/ops/.config/afkd/plugins/linear/afkd-plugin.toml");
+        splice_manifest_faults(
+            &mut report,
+            vec![Finding {
+                file: manifest.clone(),
+                error: ConfigError::PluginManifest {
+                    path: manifest.clone(),
+                    problem: "declares plugin protocol 2; this afkd speaks 1".to_string(),
+                },
+            }],
+        );
+        assert_eq!(
+            report
+                .errors
+                .iter()
+                .map(|f| f.file.clone())
+                .collect::<Vec<_>>(),
+            vec![manifest, PathBuf::from("/etc/afkd.conf")]
+        );
+        // And an empty splice leaves the report exactly as it was.
+        let before = report.errors.len();
+        splice_manifest_faults(&mut report, Vec::new());
+        assert_eq!(report.errors.len(), before);
     }
 }

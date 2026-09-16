@@ -103,6 +103,24 @@ pub enum ConfigError {
         line: usize,
     },
 
+    /// An installed plugin's `afkd-plugin.toml` could not be read, parsed, or believed
+    /// (ADR-0082 §9). Raised by the wiring layer's discovery walk over
+    /// `<config dir>/plugins`, **never** by the config language: the manifest is not
+    /// afkd's own DSL, so it carries no line — like the `include` faults above it
+    /// locates by path, and `problem` is the whole complaint (the parser's own, with
+    /// its line/column, or afkd's own refusal).
+    ///
+    /// A broken manifest is a *named* fault rather than a skipped directory: a config
+    /// whose meaning depends on what is installed must never quietly mean something
+    /// else because a manifest failed to load.
+    #[error("plugin manifest: {path}: {problem}")]
+    PluginManifest {
+        /// The manifest file the fault is about — the location a `Finding` renders.
+        path: PathBuf,
+        /// What is wrong with it, worded as one line by whoever refused it.
+        problem: String,
+    },
+
     /// An `include` target carries a `*`/`?` wildcard somewhere other than its final
     /// path segment. Only the file name may be patterned: expansion is one directory
     /// listing per directive, never a tree walk, so a wildcard in a directory name has
@@ -1356,7 +1374,8 @@ impl ConfigError {
     }
 
     /// The source line this fault carries, or `None` for the **path-located**
-    /// variants (`ReadMainConfig`/`ReadInclude`/`IncludeCycle`/`IncludeTooDeep`),
+    /// variants (`ReadMainConfig`/`ReadInclude`/`IncludeCycle`/`IncludeTooDeep`/
+    /// `PluginManifest`),
     /// which locate by path not line — a [`Finding`](crate::Finding) then renders
     /// their location as the bare path (their card message already carries it).
     pub fn line(&self) -> Option<usize> {
@@ -1364,7 +1383,8 @@ impl ConfigError {
             ConfigError::ReadMainConfig { .. }
             | ConfigError::ReadInclude { .. }
             | ConfigError::IncludeCycle { .. }
-            | ConfigError::IncludeTooDeep { .. } => None,
+            | ConfigError::IncludeTooDeep { .. }
+            | ConfigError::PluginManifest { .. } => None,
             ConfigError::UnclosedBlock { line }
             | ConfigError::UnexpectedBrace { line }
             // Unlike the path-located include faults above, this one locates at the
@@ -1477,6 +1497,9 @@ impl ConfigError {
             }
             ConfigError::ReadInclude { path, .. } => {
                 format!("Included file not found: {}", path.display())
+            }
+            ConfigError::PluginManifest { path, problem } => {
+                format!("Plugin manifest {}: {problem}", path.display())
             }
             ConfigError::IncludeGlobInDirectory { pattern, .. } => {
                 format!("Wildcard in a directory name: {pattern}")
@@ -1808,6 +1831,9 @@ impl ConfigError {
             ConfigError::ReadMainConfig { .. } => "Create it, or pass a path".to_string(),
             ConfigError::ReadInclude { .. } => {
                 "Path resolves relative to the including file".to_string()
+            }
+            ConfigError::PluginManifest { .. } => {
+                "Fix the manifest, or remove the plugin directory".to_string()
             }
             ConfigError::IncludeGlobInDirectory { .. } => {
                 "Only the file name may use * or ?".to_string()
@@ -2497,7 +2523,7 @@ mod tests {
         }
     }
 
-    /// The four path-located variants report `line() == None`; a line-located one
+    /// The five path-located variants report `line() == None`; a line-located one
     /// reports its carried line.
     #[test]
     fn line_is_none_for_the_path_located_variants() {
@@ -2527,6 +2553,14 @@ mod tests {
             ConfigError::IncludeTooDeep {
                 path: "a.conf".into(),
                 limit: 8
+            }
+            .line(),
+            None
+        );
+        assert_eq!(
+            ConfigError::PluginManifest {
+                path: "/home/ops/.config/afkd/plugins/linear/afkd-plugin.toml".into(),
+                problem: "missing field `exec`".into()
             }
             .line(),
             None
@@ -3260,6 +3294,7 @@ mod tests {
         match error {
             ConfigError::ReadMainConfig { .. } => "ReadMainConfig",
             ConfigError::ReadInclude { .. } => "ReadInclude",
+            ConfigError::PluginManifest { .. } => "PluginManifest",
             ConfigError::IncludeGlobInDirectory { .. } => "IncludeGlobInDirectory",
             ConfigError::UnclosedBlock { .. } => "UnclosedBlock",
             ConfigError::UnexpectedBrace { .. } => "UnexpectedBrace",
@@ -3344,15 +3379,16 @@ mod tests {
     }
 
     /// The number of [`ConfigError`] variants [`specimens`] must witness.
-    const VARIANT_COUNT: usize = 82;
+    const VARIANT_COUNT: usize = 83;
 
-    /// The four **path-located** variants: [`ConfigError::line`] answers `None` and a
+    /// The five **path-located** variants: [`ConfigError::line`] answers `None` and a
     /// [`Finding`](crate::Finding) renders their location as the bare path.
-    const PATH_LOCATED: [&str; 4] = [
+    const PATH_LOCATED: [&str; 5] = [
         "ReadMainConfig",
         "ReadInclude",
         "IncludeCycle",
         "IncludeTooDeep",
+        "PluginManifest",
     ];
 
     /// One specimen per [`ConfigError`] variant, plus a second (or third) wherever an
@@ -3371,6 +3407,10 @@ mod tests {
         vec![
             ConfigError::ReadMainConfig {
                 path: "/home/ops/.config/afkd/afkd.conf".into(),
+            },
+            ConfigError::PluginManifest {
+                path: "/home/ops/.config/afkd/plugins/媒体-linear/afkd-plugin.toml".into(),
+                problem: "declares plugin protocol 2; this afkd speaks 1".into(),
             },
             ConfigError::ReadInclude {
                 path: conf(),

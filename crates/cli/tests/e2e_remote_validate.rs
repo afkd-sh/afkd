@@ -243,6 +243,85 @@ fn a_remote_validate_matches_a_local_validate_of_the_same_config() {
     drain(daemon);
 }
 
+/// The plugin half of the parity rule (ADR-0082): a manifest fault is discovered on the
+/// **daemon's** host, crosses the wire as an ordinary card row, and renders byte-identically
+/// to the local card — including its lead position ahead of the config's own errors.
+///
+/// The client's home holds no plugins root at all, so a client that discovered its *own* tier
+/// would produce a card missing that row and fail here. The manifest is planted after boot for
+/// the same reason the broken fragment is: a broken manifest refuses daemon start, and the
+/// verb's whole point is that the daemon re-reads its host on every query.
+#[test]
+fn a_remote_validate_carries_the_daemons_own_plugin_manifest_fault() {
+    let port = free_loopback_port();
+    let (dir, daemon) = daemon_with(&daemon_config(port));
+    let client = dir_with_config(&format!("top {{\n  password \"{PASSWORD}\"\n}}\n"));
+    let target = format!("@127.0.0.1:{port}");
+
+    // A version-skewed manifest under the daemon's own config directory, and a config row
+    // below it that is its consequence — the kind the plugin would have provided.
+    let plugin = config_dir(dir.path()).join("plugins").join("zed");
+    std::fs::create_dir_all(&plugin).expect("mk the plugin dir");
+    std::fs::write(
+        plugin.join("afkd-plugin.toml"),
+        "name = \"zed\"\nversion = \"2.0.0\"\nproto = 4\nshape = \"provider\"\n\
+         source = \"/src/zed\"\nexec = \"afkd-zed\"\n\n\
+         [[trigger]]\nkind = \"zed\"\nsettings = [\"repo\"]\n",
+    )
+    .expect("write the manifest");
+    write_sibling(
+        dir.path(),
+        FRAGMENT,
+        "service München::部署 {\n  trigger zed { repo \"acme/widgets\" }\n  \
+         run { run_cmd \"true\" }\n}\n",
+    );
+
+    let (local_code, local_out, local_err) = afkd(dir.path(), &["validate"]);
+    let (remote_code, remote_out, remote_err) = afkd(client.path(), &[&target, "validate"]);
+
+    assert_eq!(
+        remote_err, local_err,
+        "the remote card is not byte-identical;\nlocal stdout=\n{local_out}\n\
+         remote stdout=\n{remote_out}"
+    );
+    assert_eq!(
+        remote_out, local_out,
+        "the remote verdict is not byte-identical"
+    );
+    assert_eq!(remote_code, local_code);
+    assert_eq!(local_code, Some(1), "stdout=\n{local_out}");
+
+    // Non-vacuity: the compared card really carries the manifest row, it really leads, and it
+    // really is followed by the unknown-kind row it explains.
+    let rows: Vec<&str> = local_err.lines().filter(|l| l.contains(" ✗ ")).collect();
+    assert!(
+        rows.len() >= 2,
+        "both the manifest fault and its consequence must be on the card; stderr=\n{local_err}"
+    );
+    assert!(
+        rows[0].contains("afkd-plugin.toml")
+            && rows[0].contains("declares plugin protocol 4; this afkd speaks 1"),
+        "the manifest row leads the card: {rows:?}"
+    );
+    assert!(
+        !rows[0].contains("(included by "),
+        "nothing included the manifest: {rows:?}"
+    );
+    assert!(
+        rows.iter()
+            .any(|r| r.contains("Unknown trigger kind `zed`")),
+        "the consequence row must be there too: {rows:?}"
+    );
+    // The client's own home was never read: it has no plugins root, so a leaked client-side
+    // discovery would have dropped the row asserted above.
+    assert!(
+        !config_dir(client.path()).join("plugins").exists(),
+        "the client home must stay plugin-free for the negative to mean anything"
+    );
+
+    drain(daemon);
+}
+
 /// The negative half, and the only case that catches the worst possible implementation: a client
 /// that validated a file **it** could see and called it remote.
 ///

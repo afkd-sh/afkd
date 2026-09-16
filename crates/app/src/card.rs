@@ -3,7 +3,9 @@
 //!
 //! `afkd validate` prints one aligned card (ADR-0074): the errors (`✗`) and warnings (`⚠`) a
 //! load raised, interleaved in source order, each row a location, a body, an optional `→ fix`
-//! and an `(included by …)` trail. Every word in it comes from the config core's **own**
+//! and an `(included by …)` trail. A broken plugin manifest (ADR-0082) leads the card: it has
+//! no position in the config's source, and it is very often the reason a row below it says a
+//! kind is unknown. Every word in it comes from the config core's **own**
 //! accessors — [`Finding::location`]/[`card_message`](Finding::card_message)/
 //! [`fix_note`](Finding::fix_note) and [`ConfigWarning::location`]/
 //! [`card_body`](ConfigWarning::card_body)/[`card_fix`](ConfigWarning::card_fix) — which
@@ -26,7 +28,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use afkd_config::{ConfigWarning, Finding};
+use afkd_config::{ConfigError, ConfigWarning, Finding};
 
 use crate::ValidationReport;
 
@@ -125,8 +127,22 @@ pub fn card_rows(errors: &[Finding], warnings: &[ConfigWarning], root: &str) -> 
     let mut rows: Vec<(CardRow, (String, usize))> =
         Vec::with_capacity(errors.len() + warnings.len());
     for e in errors {
-        let sort_key = (e.file.display().to_string(), e.error.line().unwrap_or(0));
-        let trail = trail_for(&sort_key.0, root);
+        // A plugin manifest has no position in the config's source at all — it is not the
+        // root and not in its `include` closure (ADR-0082). So it sorts **ahead** of every
+        // config row on an empty file key, which is both the diagnosis order (the
+        // environment is broken before the config is read) and the order
+        // `splice_manifest_faults` already put them in, and it carries **no**
+        // `(included by …)` trail: nothing included it.
+        let manifest = matches!(e.error, ConfigError::PluginManifest { .. });
+        let file = e.file.display().to_string();
+        let sort_key = match manifest {
+            true => (String::new(), 0),
+            false => (file.clone(), e.error.line().unwrap_or(0)),
+        };
+        let trail = match manifest {
+            true => String::new(),
+            false => trail_for(&file, root),
+        };
         rows.push((
             CardRow {
                 glyph: '✗',
@@ -322,6 +338,51 @@ mod tests {
             file: PathBuf::from(file),
             error,
         }
+    }
+
+    #[test]
+    fn a_manifest_row_leads_the_card_and_carries_no_include_trail() {
+        // ADR-0082: a broken manifest is not in the config's `include` closure, so it must
+        // not claim to be — and it leads, because "this kind is unknown" is very often its
+        // consequence. Over the realistic pair: the manifest path sorts *after* the config
+        // path alphabetically, so a plain source-order sort would put the cause second.
+        let manifest = "/home/ops/.config/afkd/plugins/zed/afkd-plugin.toml";
+        let root = "/home/ops/.config/afkd/afkd.conf";
+        assert!(root < manifest, "the fixture's whole point");
+        let rows = card_rows(
+            &[
+                err_finding(
+                    root,
+                    ConfigError::UnknownKind {
+                        role: "trigger".into(),
+                        suggestion: None,
+                        kind: "zed".into(),
+                        line: 3,
+                    },
+                ),
+                err_finding(
+                    manifest,
+                    ConfigError::PluginManifest {
+                        path: manifest.into(),
+                        problem: "declares plugin protocol 4; this afkd speaks 1".into(),
+                    },
+                ),
+                err_finding(
+                    "/home/ops/.config/afkd/conf.d/媒体.conf",
+                    ConfigError::ServiceWithoutTrigger {
+                        name: "媒体-ingest".into(),
+                        line: 9,
+                    },
+                ),
+            ],
+            &[],
+            root,
+        );
+        assert_eq!(rows[0].loc, manifest, "the manifest row leads: {rows:?}");
+        assert!(rows[0].trail.is_empty(), "nothing included it: {rows:?}");
+        // …while a genuinely included file still trails, so the trail was suppressed for
+        // the manifest alone rather than switched off.
+        assert_eq!(rows[2].trail, format!(" (included by {root})"), "{rows:?}");
     }
 
     #[test]

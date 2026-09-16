@@ -3,7 +3,7 @@
 //! We classify the raw arguments into a single [`Route`], deciding routing and
 //! exit code explicitly rather than letting a parser library impose its own
 //! help/version/error behavior. Running is the **default action** (ADR-0029):
-//! `validate`, `doctor`, `status`, `top`, `unpack-skills`, `trace`, `reload`, `runs`,
+//! `validate`, `doctor`, `status`, `top`, `unpack-skills`, `plugins`, `trace`, `reload`, `runs`,
 //! `queue` and the five service control verbs (`start`, `stop`, `restart`, `fire`, `force`)
 //! are the public command words, and the bare invocation is the only way to run. Help is
 //! the idiomatic `-h`/`--help` flag, not a command. The **first** bare value is
@@ -12,7 +12,7 @@
 //! `./srvices` and faults on load, and `./validate` names a file). The implicit run,
 //! `validate`, `doctor` and `trace` each accept one optional positional `PATH`, and `runs`
 //! one optional positional *service*;
-//! `status`, `top`, `unpack-skills` and `reload` accept none; each *service* control verb
+//! `status`, `top`, `unpack-skills`, `plugins` and `reload` accept none; each *service* control verb
 //! takes one **required** positional, the service name — `reload` is the asymmetric sixth,
 //! global like the wire command it sends, so it refuses a positional the way `status` does.
 //! Every command takes **at most one** positional but `queue`, the seventh verb and the one
@@ -119,6 +119,10 @@ pub(crate) enum Route {
     /// amendment). A flat single-word command like `status`: takes no positional and
     /// no `--log-format`; a surplus positional or unknown flag refuses.
     UnpackSkills,
+    /// List the plugins installed under this host's config directory (ADR-0082). A flat
+    /// single-word command like `unpack-skills`: it reads *this* host's `plugins` root, so
+    /// it takes no positional, no `--log-format` and no `@host` target.
+    Plugins,
     /// Render a completed run's tree from its persisted `trace.jsonl`, **offline** (no
     /// daemon, no socket; ADR-0068 decision 5). Takes **one optional** positional — a
     /// `trace.jsonl` path, a run directory, or a `<service>/<run>` under
@@ -217,6 +221,8 @@ enum Command {
     /// Bulk-unpack the bundled skills into `~/.config/afkd/skills` (`unpack-skills`, ADR-0062
     /// amendment).
     UnpackSkills,
+    /// List the installed plugins (`plugins`, ADR-0082).
+    Plugins,
     /// Render a past run's tree from its `trace.jsonl` offline (`trace`, ADR-0068).
     Trace,
     /// One of the five one-shot control verbs (`start`/`stop`/`restart`/`fire`/`force`,
@@ -339,6 +345,11 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
                         "status" => command = Some(Command::Status),
                         "top" => command = Some(Command::Top),
                         "unpack-skills" => command = Some(Command::UnpackSkills),
+                        // The installed-plugin listing (ADR-0082): reserved on the same
+                        // terms as its neighbours, so a config file named `plugins` is
+                        // spelled `./plugins`, and positional-free — it reads a per-home
+                        // tree, not a config file.
+                        "plugins" => command = Some(Command::Plugins),
                         "trace" => command = Some(Command::Trace),
                         // The five control verbs (ADR-0079 §2a) are ordinary command words:
                         // reserved here, so `./stop` is how a config file of that name is
@@ -392,6 +403,7 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
                 | Command::Status
                 | Command::Top
                 | Command::UnpackSkills
+                | Command::Plugins
                 | Command::Trace
                 | Command::Control(_)
                 | Command::Reload
@@ -438,7 +450,7 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
             unrecognized.push(token);
         }
     }
-    // `status`, `top`, `unpack-skills` and `reload` take no positional (they act on the
+    // `status`, `top`, `unpack-skills`, `plugins` and `reload` take no positional (they act on the
     // per-home tree or on the daemon the target names, not on a config file): a value after
     // any of them is a surplus refusal. `reload` in particular acts on the config the
     // *daemon* holds, so naming one here would be a promise afkd cannot keep.
@@ -450,7 +462,13 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
     // theirs only while the invocation names no daemon.
     if matches!(
         command,
-        Some(Command::Status | Command::Top | Command::UnpackSkills | Command::Reload)
+        Some(
+            Command::Status
+                | Command::Top
+                | Command::UnpackSkills
+                | Command::Plugins
+                | Command::Reload
+        )
     ) || (matches!(command, Some(Command::Doctor | Command::Validate)) && target.is_some())
     {
         if let Some(surplus) = positional.take() {
@@ -527,6 +545,7 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
         Some(Command::Top) => Ok(Route::Top { target }),
         // `unpack-skills` carries no positional (surplus already refused above).
         Some(Command::UnpackSkills) => Ok(Route::UnpackSkills),
+        Some(Command::Plugins) => Ok(Route::Plugins),
         // `trace` takes one optional positional (a `trace.jsonl` path / run dir /
         // `<service>/<run>`), like `validate`; a surplus second positional refused above.
         Some(Command::Trace) => Ok(Route::Trace(positional)),
@@ -998,7 +1017,7 @@ mod tests {
         // verbs are the commands with a daemon to name. Everywhere else — the implicit run
         // included — the selector is unrecognized input, refused by the `@…` token itself,
         // sigil included.
-        for command in [&[][..], &["unpack-skills"], &["trace"]] {
+        for command in [&[][..], &["unpack-skills"], &["plugins"], &["trace"]] {
             let mut args = vec!["@orion"];
             args.extend_from_slice(command);
             assert_eq!(
@@ -1066,6 +1085,54 @@ mod tests {
         assert_eq!(
             route(&["top", "--log-format=json"]),
             Route::unrecognized(vec!["--log-format".into()])
+        );
+    }
+
+    #[test]
+    fn plugins_word_routes_to_plugins() {
+        // ADR-0082: a flat single-word command like `unpack-skills`, and reserved on the
+        // same terms — so `./plugins` is still how a config file of that name is named.
+        assert_eq!(route(&["plugins"]), Route::Plugins);
+        assert_eq!(
+            route(&["./plugins"]),
+            Route::Run {
+                path: Some("./plugins".into()),
+                json: false,
+                managed: false,
+            }
+        );
+    }
+
+    #[test]
+    fn plugins_with_a_positional_is_unrecognized() {
+        // `plugins` reads the per-home plugins root, not a config file: a value after it
+        // is a surplus refusal, with no hint to offer (there is no other spelling).
+        assert_eq!(
+            route(&["plugins", "x.conf"]),
+            Route::unrecognized(vec!["x.conf".into()])
+        );
+    }
+
+    #[test]
+    fn plugins_rejects_the_run_only_flags_and_a_target() {
+        // `--log-format`/`--managed` are run-only, and a target names a *daemon* — while
+        // `plugins` answers for the config directory of the machine it runs on, which no
+        // daemon could serve. All three are unrecognized input, each by its own spelling.
+        assert_eq!(
+            route(&["plugins", "--log-format=json"]),
+            Route::unrecognized(vec!["--log-format".into()])
+        );
+        assert_eq!(
+            route(&["plugins", "--managed"]),
+            Route::unrecognized(vec!["--managed".into()])
+        );
+        assert_eq!(
+            route(&["@orion", "plugins"]),
+            Route::unrecognized(vec!["@orion".into()])
+        );
+        assert_eq!(
+            route(&["plugins", "--bogus"]),
+            Route::unrecognized(vec!["--bogus".into()])
         );
     }
 

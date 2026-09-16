@@ -6,7 +6,8 @@
 //! rewrites live ([`state_dir`]), which the run corpus grows under too. This module
 //! owns their resolution — the single place any of the four environment variables is
 //! read ([`family_dir`]) — plus the config filename
-//! ([`CONFIG_FILENAME`]), the user-skills leaf ([`SKILLS_SUBDIR_LEAF`]), the runs
+//! ([`CONFIG_FILENAME`]), the user-skills leaf ([`SKILLS_SUBDIR_LEAF`]), the
+//! installed-plugin leaf ([`PLUGINS_SUBDIR_LEAF`]), the runs
 //! leaf ([`RUNS_LEAF`]), the state filenames, the `<config dir>/afkd.conf` default
 //! resolver ([`default_config_path`]), and the structured
 //! [`DefaultConfigPathError::HomeUnset`] fault — the config-path concern the
@@ -33,7 +34,7 @@ const AFKD_LEAF: &str = "afkd";
 /// crosses the `anyhow` boundary must say *which* directory could not be resolved.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Family {
-    /// `~/.config/afkd` — `afkd.conf`, any `include`d fragments, `skills/`. The
+    /// `~/.config/afkd` — `afkd.conf`, any `include`d fragments, `skills/`, `plugins/`. The
     /// operator's own files: hand-edited, worth backing up, never rewritten by afkd
     /// (beyond the fill-missing config seed).
     Config,
@@ -248,6 +249,29 @@ pub(crate) const DAEMON_LOG_OLD_FILENAME: &str = "daemon.log.old";
 /// root, ADR-0062 amendment) and an override placed here always wins; `afkd
 /// unpack-skills` writes the full bundled set into this tier on demand.
 pub(crate) const SKILLS_SUBDIR_LEAF: &str = "skills";
+
+/// The bare `plugins` leaf under afkd's **config** directory (ADR-0082 §9) — the
+/// installed-plugin root, at `~/.config/afkd/plugins`, holding one directory per
+/// installed plugin (`<name>/afkd-plugin.toml` plus whatever that manifest names).
+///
+/// A leaf on the **config** family for the same reason [`SKILLS_SUBDIR_LEAF`] is
+/// (ADR-0017 root 2): an installed plugin is the operator's own machine-local content,
+/// hand-placed or fetched on demand, never something afkd rewrites live. Resolving it
+/// through [`family_dir`] rather than a new environment variable is what makes a
+/// systemd unit's `Environment=AFKD_HOME=/var/lib/afkd` carry the plugins along with
+/// everything else. Deliberately **not** on the state family: ADR-0075 retired the data
+/// family, and a root spelled under `.local/share` reddens the tree-wide sweep.
+///
+/// Like the skills tier, nothing creates it: it exists once a plugin is installed, and
+/// discovery over an absent root yields no plugins and no fault.
+pub(crate) const PLUGINS_SUBDIR_LEAF: &str = "plugins";
+
+/// afkd's installed-plugin root, `<config dir>/plugins` (ADR-0082 §9), or `None` when
+/// no anchor resolves — which [`crate::plugins::Plugins::discover`] reads as "nothing
+/// installed", the same way skill resolution skips its root while absent.
+pub(crate) fn plugins_dir() -> Option<PathBuf> {
+    Some(config_dir()?.join(PLUGINS_SUBDIR_LEAF))
+}
 
 /// Resolve one of afkd's two directories (ADR-0075) — the **single** place any of
 /// the four environment variables is read.

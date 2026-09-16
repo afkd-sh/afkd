@@ -51,6 +51,7 @@ use afkd_engine::report::Reporter;
 use afkd_engine::sync::StopToken;
 use afkd_system::ChildProcessGroups;
 
+use crate::factories::ProviderRegistry;
 use crate::headless::{service_state, HeadlessReporter};
 use crate::host::SocketHost;
 use crate::reconcile::Reconcile;
@@ -366,7 +367,12 @@ fn pool_order(config: &Config, ephemerals: &BTreeMap<String, BTreeSet<usize>>) -
 /// The build handles retained for the whole run, which a mint builds its copy against:
 /// the same chokepoint, active-run registry and queue lanes every configured service
 /// holds, so a minted copy shares the daemon's one process group table and its lanes.
+///
+/// The provider registry rides along for the same reason (ADR-0082): a mint rebuilds one
+/// service on a **live** path, so it reuses the registry the boot build already discovered
+/// rather than walking `<config dir>/plugins` again inside a scale-up.
 struct Retained {
+    providers: Arc<ProviderRegistry>,
     process_groups: Arc<ChildProcessGroups>,
     active_runs: Arc<ActiveRuns>,
     queues: Arc<QueueRegistry>,
@@ -447,12 +453,14 @@ impl Autoscale {
     /// against), which cannot happen — the tick thread starts after it.
     pub(crate) fn attach_build(
         &self,
+        providers: Arc<ProviderRegistry>,
         process_groups: Arc<ChildProcessGroups>,
         active_runs: Arc<ActiveRuns>,
         queues: Arc<QueueRegistry>,
         format: LogFormat,
     ) {
         let _ = self.build.set(Retained {
+            providers,
             process_groups,
             active_runs,
             queues,
@@ -609,6 +617,7 @@ impl Autoscale {
             return; // Teardown: abandoning the mint is correct.
         };
         let built = crate::build_services(
+            &build.providers,
             &single,
             &build.process_groups,
             &build.active_runs,
@@ -1214,6 +1223,7 @@ mod tests {
             // `build_services` rather than degrading to the "no handles" refusal — the
             // `Insert`/`Start` pair these tests read back is the production one.
             autoscale.attach_build(
+                Arc::new(ProviderRegistry::builtin()),
                 ChildProcessGroups::new(),
                 ActiveRuns::new(),
                 QueueRegistry::new(),
@@ -2840,6 +2850,7 @@ mod tests {
             );
             let observer = Arc::clone(&autoscale) as Arc<dyn Reporter>;
             let (process_groups, active_runs, queues, services) = match crate::build_first(
+                &ProviderRegistry::builtin(),
                 &config,
                 None,
                 Some(Arc::clone(&observer)),
@@ -2856,6 +2867,7 @@ mod tests {
                 crate::FirstBuild::Refused(why) => panic!("unexpected refusal: {why}"),
             };
             autoscale.attach_build(
+                Arc::new(ProviderRegistry::builtin()),
                 Arc::clone(&process_groups),
                 Arc::clone(&active_runs),
                 Arc::clone(&queues),

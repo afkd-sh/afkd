@@ -2871,7 +2871,7 @@ pub(crate) fn validation_fixture() -> crate::ValidateCard {
         ),
     )
     .expect("write the root config");
-    let report = crate::validate_report(&root);
+    let report = crate::validate_report(&root, &crate::ProviderRegistry::builtin());
     crate::validate_card(&root.display().to_string(), &report)
 }
 

@@ -620,6 +620,10 @@ const NON_KEY_TOKENS: &[&str] = &[
     "doctor",
     "status", // `afkd status` — a read-only diagnostic subcommand
     "trace",  // `afkd trace <svc>/<run>` — offline run-tree read-back (ADR-0068)
+    // `afkd plugins` — the listing verb, and the `plugins` leaf under the config
+    // directory it lists (ADR-0082). Neither is a parser key: the DSL never names the
+    // directory, and a plugin-provided kind is spelled by its own word.
+    "plugins",
     // `--log-format` values (`crates/cli/src/args.rs`); `json` never lexes as a
     // lowercase span in the prose, `console` does.
     "console",

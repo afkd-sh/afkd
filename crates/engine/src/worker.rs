@@ -346,6 +346,12 @@ pub enum WorkerError {
     /// The mock ran out of scripted outcomes.
     #[error("mock worker has no scripted outcome left for this task")]
     MockExhausted,
+    /// The provider routed for this task's `worker_kind` exists but cannot serve it on
+    /// this build. The `String` is the whole operator-facing sentence, composed by the
+    /// wiring layer that knows *which* provider and *why* — the engine names neither,
+    /// exactly as it names no vendor anywhere else.
+    #[error("{0}")]
+    Unavailable(String),
 }
 
 /// Runs a [`WorkerTask`], producing a [`RunOutcome`] or a [`WorkerError`].

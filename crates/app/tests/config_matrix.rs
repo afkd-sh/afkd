@@ -12,7 +12,7 @@
 
 use std::path::Path;
 
-use afkd_app::{load, plan_run, service_plan, validate, RunPlan};
+use afkd_app::{load, plan_run, service_plan, validate, ProviderRegistry, RunPlan};
 
 /// Write `main` (plus any `(name, body)` siblings) into a fresh tempdir and return
 /// the dir handle and the path to the main config. Siblings land beside the main
@@ -192,9 +192,9 @@ fn validate_accepts_a_realistic_vendor_plus_clock_plus_watch_mix() {
     );
 
     assert!(
-        validate(&path).is_ok(),
+        validate(&path, &ProviderRegistry::builtin()).is_ok(),
         "a realistic multi-service mix validates: {:?}",
-        validate(&path)
+        validate(&path, &ProviderRegistry::builtin())
     );
 }
 
@@ -211,7 +211,8 @@ fn validate_rejects_an_unknown_vendor_setting_tagged_with_the_kind() {
         &[],
     );
 
-    let err = validate(&path).expect_err("an unknown gitea setting fails validation");
+    let err = validate(&path, &ProviderRegistry::builtin())
+        .expect_err("an unknown gitea setting fails validation");
     let msg = format!("{err:?}");
     assert!(
         msg.contains("gitea"),
@@ -288,14 +289,17 @@ fn catch_up_takes_the_whole_boolean_vocabulary_on_every_time_kind() {
         for value in ["yes", "true", "on", "1", "no", "false", "off", "0"] {
             let (_dir, path) = config_dir(&timed_config(kind, &format!("catch_up {value}")), &[]);
             assert!(
-                validate(&path).is_ok(),
+                validate(&path, &ProviderRegistry::builtin()).is_ok(),
                 "`catch_up {value}` must load on {kind}: {:?}",
-                validate(&path),
+                validate(&path, &ProviderRegistry::builtin()),
             );
         }
         // Absent is the default (off) and must stay clean — the byte-for-byte case.
         let (_dir, path) = config_dir(&timed_config(kind, ""), &[]);
-        assert!(validate(&path).is_ok(), "{kind} without catch_up loads");
+        assert!(
+            validate(&path, &ProviderRegistry::builtin()).is_ok(),
+            "{kind} without catch_up loads"
+        );
     }
 }
 
@@ -307,7 +311,7 @@ fn a_non_boolean_catch_up_is_a_load_error_naming_the_key() {
     for kind in ["interval", "daily", "hourly", "monthly"] {
         for value in ["3", "-1", "sometimes", "yes no"] {
             let (_dir, path) = config_dir(&timed_config(kind, &format!("catch_up {value}")), &[]);
-            let err = validate(&path)
+            let err = validate(&path, &ProviderRegistry::builtin())
                 .expect_err(&format!("`catch_up {value}` must fail to load on {kind}"));
             let msg = format!("{err:?}");
             assert!(
@@ -347,7 +351,8 @@ fn catch_up_is_rejected_on_every_kind_that_cannot_catch_up() {
             ),
             &[],
         );
-        let err = validate(&path).expect_err(&format!("{kind} must reject catch_up"));
+        let err = validate(&path, &ProviderRegistry::builtin())
+            .expect_err(&format!("{kind} must reject catch_up"));
         let msg = format!("{err:?}");
         assert!(msg.contains("catch_up"), "{kind} names the key: {msg}");
         assert!(msg.contains(kind), "{kind} tags the diagnostic: {msg}");
@@ -361,7 +366,8 @@ fn a_near_miss_of_catch_up_on_a_time_kind_is_hinted() {
     // the failure mode the whole whitelist change exists to close.
     for kind in ["interval", "daily", "hourly", "monthly"] {
         let (_dir, path) = config_dir(&timed_config(kind, "catch_upp yes"), &[]);
-        let err = validate(&path).expect_err("a misspelled catch_up fails to load");
+        let err = validate(&path, &ProviderRegistry::builtin())
+            .expect_err("a misspelled catch_up fails to load");
         let msg = format!("{err:?}");
         assert!(
             msg.contains("did you mean `catch_up`"),
@@ -388,7 +394,8 @@ fn a_misspelled_key_inside_an_interval_block_is_now_a_load_error() {
             ),
             &[],
         );
-        let err = validate(&path).expect_err(&format!("`{junk}` must fail to load"));
+        let err = validate(&path, &ProviderRegistry::builtin())
+            .expect_err(&format!("`{junk}` must fail to load"));
         let msg = format!("{err:?}");
         assert!(msg.contains("interval"), "tagged with the kind: {msg}");
         assert!(

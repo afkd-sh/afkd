@@ -26,6 +26,7 @@ run; this page is the reference.
 | `afkd runs [SERVICE]` | an optional service | Lists which runs are on a daemon's disk and how each went, newest first — the pair to hand `afkd trace`. |
 | `afkd top` | nothing | Attaches the live dashboard to a running daemon — the local socket, or the daemon an `@host` target names. |
 | `afkd unpack-skills` | nothing | Writes a copy of every bundled skill into your config directory, to read or override. |
+| `afkd plugins` | nothing | Lists the plugins installed under your config directory — name, version, shape, the kinds each provides, and where it came from. |
 | `afkd trace [PATH]` | a run to render | Re-renders a completed run's tree from its persisted trace, offline. |
 | `afkd start SERVICE` | one service name | Re-arms a stopped service on a running daemon, and reports what happened. |
 | `afkd stop SERVICE` | one service name | Parks a service, draining whatever it has in flight. |
@@ -38,8 +39,8 @@ run; this page is the reference.
 Where a command takes an optional `PATH` and none is given, afkd uses the default
 config (`~/.config/afkd/afkd.conf`). At most one positional argument is accepted:
 a second one is a usage error, and so is any positional at all after `status`,
-`top`, `unpack-skills` or `reload`, which act on the whole directory or on a named
-daemon rather than on one file. `runs` takes one optional positional too, but a
+`top`, `unpack-skills`, `plugins` or `reload`, which act on the whole directory or on
+a named daemon rather than on one file. `runs` takes one optional positional too, but a
 *service* rather than a file — omit it and every service with runs is listed. The
 five *service* control verbs take one positional too, but a **required** one — the
 service to act on, spelled the way the daemon knows it (`namespace::service` for a
@@ -577,6 +578,35 @@ Unpacked 5 bundled skills into /home/you/.config/afkd/skills
 It has clone semantics, not merge semantics: it refuses rather than overwrite when
 that directory already holds skills. Takes no arguments.
 
+### `afkd plugins` — what is installed
+
+A trigger or worker kind can come from a plugin installed beside your config rather
+than from the binary. This lists what is there:
+
+```text
+afkd: 2 plugins installed
+NAME    VERSION  SHAPE      KINDS                             SOURCE
+linear  0.3.1    provider   trigger linear, worker linear-bot  https://github.com/example/afkd-linear
+web     1.0.0    front-end  —                                  /home/you/src/afkd-web
+```
+
+With nothing installed it says so and exits `0`:
+
+```text
+afkd: no plugins installed
+```
+
+It reads each plugin's `afkd-plugin.toml` and never runs anything. A directory that
+holds no manifest is not a plugin and is passed over in silence; a manifest afkd
+cannot read, parse or believe is named on stderr and exits `1`, because a config
+whose meaning depends on what is installed must never quietly mean something else:
+
+```text
+afkd plugins: /home/you/.config/afkd/plugins/zed/afkd-plugin.toml: declares plugin protocol 2; this afkd speaks 1
+```
+
+Takes no arguments, and no `@host` target — it answers for the machine it runs on.
+
 ### `afkd trace [PATH]` — re-render a past run
 
 Every fire persists a `trace.jsonl` beside its `run.log`. This reads one back and
@@ -716,7 +746,7 @@ under follow), hidden when everything fits.
 
 | Option | Where | What it does |
 |---|---|---|
-| `@host[:port]` | `afkd top`, `afkd status`, `afkd doctor`, `afkd validate` and the control verbs | Names the daemon to aim at, anywhere in the arguments — `afkd @orion top` and `afkd top @orion` are the same invocation. The port defaults to `8788`. Given to a command with no daemon to name — `unpack-skills`, `trace`, or the bare run — it is unrecognised input. |
+| `@host[:port]` | `afkd top`, `afkd status`, `afkd doctor`, `afkd validate` and the control verbs | Names the daemon to aim at, anywhere in the arguments — `afkd @orion top` and `afkd top @orion` are the same invocation. The port defaults to `8788`. Given to a command with no daemon to name — `unpack-skills`, `plugins`, `trace`, or the bare run — it is unrecognised input. |
 | `--log-format console\|json` | the bare run only | Format for afkd's **own** records — the console stream and the daemon log. `console` is the default; `json` emits one object per line, for a journal. Neither format reformats child output, so a run log is unaffected — but what reaches the *terminal* is always rendered as printable cells, so an escape sequence in a log line cannot repaint your screen. |
 | `--managed` | the bare run only | Marks the daemon as running under a process manager, which lets it sweep its own control group at exit. The packaged systemd unit sets it; never type it by hand. |
 | `-h`, `--help` | anywhere | Prints the usage screen and exits `0`. |
@@ -738,7 +768,7 @@ afkd splits its files across two XDG base directories:
 
 | Family | Directory | Holds |
 |---|---|---|
-| **config** | `$XDG_CONFIG_HOME/afkd`, else `~/.config/afkd` | `afkd.conf`, any fragments it `include`s, and your own `skills/` |
+| **config** | `$XDG_CONFIG_HOME/afkd`, else `~/.config/afkd` | `afkd.conf`, any fragments it `include`s, your own `skills/`, and any installed `plugins/` |
 | **state** | `$XDG_STATE_HOME/afkd`, else `~/.local/state/afkd` | the run lock, the control socket, `status.json`, `claims.json`, `due.json`, `codex-sessions.json`, `daemon.log`, and the run corpus under `runs/<service>/<run>/` |
 
 The run corpus is transcript history, which is what the XDG spec files under

@@ -50,7 +50,7 @@ use afkd_system::{
 };
 
 use crate::autoscale::{Autoscale, IDLE_COOL_DOWN};
-use crate::factories::BuiltinSchema;
+use crate::factories::ProviderRegistry;
 use crate::host::SocketHost;
 use crate::proto::{ReloadOutcome, ServiceState};
 use crate::reconcile::{behaves_the_same, reconcile, ConfigOfRecord};
@@ -303,29 +303,37 @@ pub fn run_headless(
     );
     let observer: Arc<dyn Reporter> = Arc::clone(&autoscale) as Arc<dyn Reporter>;
 
-    // Build the supervisor once (ADR-0028 keeps both the chokepoint and the services so
-    // a reload can reconcile against a recipe map). `None` sink → the console
-    // `StdioSink`; the broadcasting reporter is attached so trigger diagnostics and
-    // running-set tracking flow (and fan out to clients). Its `?` is defensive: `run_mode`
-    // validated + constructed this same config up front, so a construct fault is caught
-    // before this is reached.
-    let (process_groups, active_runs, queues, services) =
-        match build_first(&config, None, Some(Arc::clone(&observer)), format)? {
-            FirstBuild::Ready {
-                process_groups,
-                active_runs,
-                queues,
-                services,
-            } => (process_groups, active_runs, queues, services),
-            // A declared sandbox cannot be honored on this host: refuse to start rather
-            // than run unconfined (ADR-0011 §5 fail-closed).
-            FirstBuild::Refused(why) => {
-                eprintln!("{why}");
-                // Exit, always (ADR-0065): a fail-closed refusal names its reason + code.
-                daemon.exit("sandbox-refused", Outcome::Failure.exit_code());
-                return Ok(Outcome::Failure);
-            }
-        };
+    // Build the supervisor once (ADR-0028 keeps both the chokepoint and the services so a
+    // reload can reconcile against a recipe map). `None` sink → the console `StdioSink`;
+    // the broadcasting reporter is attached so trigger diagnostics and running-set
+    // tracking flow (and fan out to clients). Its `?` is defensive: `run_mode` validated +
+    // constructed this same config up front, so a construct fault is caught before this is
+    // reached. The daemon's one discovery point (ADR-0082): the installed-plugin tier is
+    // read **here**, at the process entry, and the resulting registry is carried into the
+    // build and into the autoscale mint path below (each reload discovers again, once).
+    let providers = ProviderRegistry::installed_strict()?;
+    let (process_groups, active_runs, queues, services) = match build_first(
+        &providers,
+        &config,
+        None,
+        Some(Arc::clone(&observer)),
+        format,
+    )? {
+        FirstBuild::Ready {
+            process_groups,
+            active_runs,
+            queues,
+            services,
+        } => (process_groups, active_runs, queues, services),
+        // A declared sandbox cannot be honored on this host: refuse to start rather
+        // than run unconfined (ADR-0011 §5 fail-closed).
+        FirstBuild::Refused(why) => {
+            eprintln!("{why}");
+            // Exit, always (ADR-0065): a fail-closed refusal names its reason + code.
+            daemon.exit("sandbox-refused", Outcome::Failure.exit_code());
+            return Ok(Outcome::Failure);
+        }
+    };
 
     // The service names, in config order, taken before the services move into the
     // supervisor: the status seed below and the count printed at boot both want them.
@@ -372,6 +380,9 @@ pub fn run_headless(
     // Hand the controller the retained build handles: a mint builds its copy against the
     // same chokepoint, active-run registry and queue lanes every configured service holds.
     autoscale.attach_build(
+        // The registry the boot build discovered, shared with the mint path so a scale-up
+        // does no filesystem work (ADR-0082).
+        Arc::new(providers),
         Arc::clone(&process_groups),
         Arc::clone(&active_runs),
         Arc::clone(&queues),
@@ -615,15 +626,6 @@ fn headless_reload(
     // its trigger reports the countdown and its own diagnostics through. Handing the bare
     // reporter would fan those out to nobody, leaving a reload-added service's `Next Run`
     // permanently blank on an attached client while its supervisor-origin events arrive.
-    let build = build_reload(
-        config_path,
-        process_groups,
-        active_runs,
-        queues,
-        None,
-        Some(Arc::clone(observer)),
-        format,
-    );
     // Narrate one outcome to stderr (the operator's log), record it in the daemon log
     // (ADR-0065 — every reload outcome lands there), and, when a client is attached, flash
     // the same finished text in its footer (ADR-0060): the `afkd: ` prefix is a stderr log
@@ -645,6 +647,31 @@ fn headless_reload(
         eprintln!("afkd: reload: {msg}");
         daemon.reload(msg);
     };
+    // The reload's own plugin discovery (ADR-0082 §9: at load and at reload only), walked
+    // **once** and shared with the two `behaves_the_same`/`reconcile` schema reads below,
+    // so a reload does not stat the plugins root three times. A manifest fault takes the
+    // exact branch a `ConfigError` from the config file takes — refused, last-good kept —
+    // so a mistyped manifest cannot tear down a healthy graph.
+    let providers = match ProviderRegistry::installed_strict() {
+        Ok(providers) => providers,
+        Err(err) => {
+            return narrate(
+                ReloadOutcome::Failed,
+                format!("Reload failed: {err} - previous config still active"),
+            );
+        }
+    };
+    let schema = providers.schema();
+    let build = build_reload(
+        &providers,
+        config_path,
+        process_groups,
+        active_runs,
+        queues,
+        None,
+        Some(Arc::clone(observer)),
+        format,
+    );
     match build {
         // A malformed reload: keep last-good, surface the structured fault.
         Err(err) => narrate(
@@ -676,7 +703,8 @@ fn headless_reload(
 
             // No-op: this reload changes nothing *for anyone*, which is two questions, not
             // one. Does the config still **behave** the same — a comment or a reflow, judged
-            // span-blind and duration-blind through the same `BuiltinSchema` — **and** does
+            // span-blind and duration-blind through the registry's own schema (built-in
+            // tables plus every installed plugin kind's duration keys) — **and** does
             // every card still **render** the same? The two come apart precisely where the
             // behavioural projection is blind: `StripSpans` zeroes `icon`, and the schema
             // canonicalizes `every 1m` written `every 60s`. Both are the same instruction to
@@ -685,7 +713,7 @@ fn headless_reload(
             // nothing is marked stale, but the config-of-record swaps and the fresh cards
             // reach the clients. `&&` short-circuits, so the second pass only runs on a
             // config that already behaves the same, on a path a human just triggered.
-            if behaves_the_same(&new, &cor.config, &BuiltinSchema)
+            if behaves_the_same(&new, &cor.config, &schema)
                 && wire_drift(&cor.config, &new, &[]).is_empty()
             {
                 // All-zero verdicts *is* the honest summary of a reload nobody can see;
@@ -702,7 +730,7 @@ fn headless_reload(
                 .map(|svc| (svc.name.clone(), svc.clone()))
                 .collect();
             let running = reporter.running_snapshot();
-            let result = reconcile(cor, &new, &running, &BuiltinSchema);
+            let result = reconcile(cor, &new, &running, &schema);
 
             // The one process-global a reload cannot apply: the socket host bound its
             // endpoint at startup and owns the accept loop plus every attached session, so
@@ -1753,6 +1781,7 @@ impl Reporter for HeadlessReporter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::factories::BuiltinSchema;
     use afkd_config::{ConfigLoader, MemoryLoader};
     use afkd_engine::sync::StopToken;
     use afkd_engine::testutil::RecordingReporter;
@@ -1807,7 +1836,15 @@ mod tests {
         let config = load_src(
             r#"service s { work_dir "/repo"; trigger interval { every "1s" } run { run_cmd "true" } }"#,
         );
-        match crate::build_first(&config, None, None, LogFormat::Console).expect("builds") {
+        match crate::build_first(
+            &ProviderRegistry::builtin(),
+            &config,
+            None,
+            None,
+            LogFormat::Console,
+        )
+        .expect("builds")
+        {
             FirstBuild::Ready { .. } => {}
             FirstBuild::Refused(why) => panic!("unexpected refusal: {why}"),
         }
@@ -2906,7 +2943,8 @@ mod tests {
 
         // Registry ⊆ table, table ⊆ registry — the same both-directions shape
         // `docs_triggers_section_covers_every_registered_kind` uses on the reference doc.
-        let kinds = ProviderRegistry::builtin().trigger_kinds();
+        let providers = ProviderRegistry::builtin();
+        let kinds = providers.trigger_kinds();
         for kind in &kinds {
             assert!(
                 table.iter().any(|(k, _)| k == kind),
@@ -3158,16 +3196,23 @@ mod tests {
     /// runners AND the supervisor, and the run spins on its own thread.
     fn spawn_supervisor(src: &str) -> RunningSupervisor {
         let config = load_src(src);
-        let (process_groups, active_runs, services) =
-            match build_first(&config, None, None, LogFormat::Console).expect("builds") {
-                FirstBuild::Ready {
-                    process_groups,
-                    active_runs,
-                    services,
-                    ..
-                } => (process_groups, active_runs, services),
-                FirstBuild::Refused(why) => panic!("unexpected refusal: {why}"),
-            };
+        let (process_groups, active_runs, services) = match build_first(
+            &ProviderRegistry::builtin(),
+            &config,
+            None,
+            None,
+            LogFormat::Console,
+        )
+        .expect("builds")
+        {
+            FirstBuild::Ready {
+                process_groups,
+                active_runs,
+                services,
+                ..
+            } => (process_groups, active_runs, services),
+            FirstBuild::Refused(why) => panic!("unexpected refusal: {why}"),
+        };
         // `service_stopping` is off by default (it would splice into the drain-spanning
         // vectors); these tests sequence on exactly that edge, so opt in here.
         let reporter = Arc::new(RecordingReporter::new().recording_stopping());
@@ -3461,6 +3506,7 @@ mod tests {
     fn boot_recipes(src: &str, observer: &Arc<dyn Reporter>) -> Vec<SupervisedService> {
         let config = load_src(src);
         match build_first(
+            &ProviderRegistry::builtin(),
             &config,
             None,
             Some(Arc::clone(observer)),

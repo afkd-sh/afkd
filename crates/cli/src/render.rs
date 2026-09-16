@@ -4,9 +4,9 @@
 
 use afkd_app::afkd_config::{ConfigError, ConfigWarning, Finding};
 use afkd_app::{
-    BootstrapError, CardRow, DefaultConfigPathError, ProbeFinding, ProbeOutcome, ReadinessReport,
-    RunsReport, ServiceDescription, StatusReport, TraceReadError, UnpackReport, UnpackSkillsError,
-    ValidateCard, ValidationReport,
+    BootstrapError, CardRow, DefaultConfigPathError, PluginsReport, ProbeFinding, ProbeOutcome,
+    ReadinessReport, RunsReport, ServiceDescription, StatusReport, TraceReadError, UnpackReport,
+    UnpackSkillsError, ValidateCard, ValidationReport,
 };
 use termcolor::{Color, ColorChoice, ColorSpec, StandardStream, WriteColor};
 use unicode_width::UnicodeWidthStr;
@@ -130,6 +130,12 @@ fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
         out,
         "unpack-skills",
         "Unpack the bundled skills into ~/.config/afkd/skills to inspect or modify them.",
+        ITEM_WIDTH,
+    )?;
+    row(
+        out,
+        "plugins",
+        "List the plugins installed under ~/.config/afkd/plugins and what each provides.",
         ITEM_WIDTH,
     )?;
     row(
@@ -355,6 +361,23 @@ pub(crate) fn unpack_skills_success_line(report: &UnpackReport) -> String {
 /// unrecognized-input refusal idiom; the caller exits 1.
 pub(crate) fn unpack_skills_error(err: &UnpackSkillsError) {
     eprintln!("afkd: {err}");
+}
+
+/// Print the `afkd plugins` listing to stdout (ADR-0082): the header line, then the table
+/// rows. The whole report is composed in `afkd-app` (discovery, column widths in terminal
+/// cells); the CLI only writes the lines, so a `plugins` piped to a file is plain.
+pub(crate) fn plugins_report(report: &PluginsReport) {
+    for line in &report.lines {
+        println!("{line}");
+    }
+}
+
+/// Render one broken manifest to stderr (ADR-0082 §9): `afkd plugins: <path>: <problem>`,
+/// the `afkd: <message>` refusal idiom with the verb named, because a listing that printed
+/// rows *and* a bare `afkd:` line would not say which of the two it is about. The caller
+/// exits 1 — an unreadable manifest is never a silently ignored directory.
+pub(crate) fn plugins_fault(fault: &str) {
+    eprintln!("afkd plugins: {fault}");
 }
 
 /// The `afkd trace` usage line (ADR-0068), written to stderr when no positional was given —

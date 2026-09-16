@@ -28,6 +28,9 @@ thiserror.workspace = true
 include_dir.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# The plugin manifest parser (ADR-0082 §8): `<config dir>/plugins/<name>/afkd-plugin.toml`
+# is read at discovery and never written, so this is the read half of `toml` only.
+toml.workspace = true
 # The `afkd runs` table pads its columns in terminal **cells**, so a CJK or emoji-bearing
 # service segment does not shear every column to its right; the trigger-label guard measures
 # its labels against the same crate the tui's own column budgets use.

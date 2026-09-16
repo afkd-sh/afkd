@@ -404,7 +404,7 @@ fn the_scratch_lint_and_the_composer_read_the_same_lines() {
 
         // Surface 1 — the static lint, through the report the CLI's `validate`
         // renders (the nudge rides the collecting surface, not the run path).
-        let report = afkd_app::validate_report(&path);
+        let report = afkd_app::validate_report(&path, &afkd_app::ProviderRegistry::builtin());
         assert!(
             report.errors.is_empty(),
             "{label} validates: {:?}",

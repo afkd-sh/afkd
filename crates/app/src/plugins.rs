@@ -1,0 +1,1125 @@
+//! The installed-plugin tier (ADR-0082): what is under `<config dir>/plugins`, read as
+//! **data**.
+//!
+//! One directory per plugin, each holding an [`MANIFEST_FILENAME`] manifest that declares
+//! who the plugin is, what shape it has, and — for a provider — which trigger/worker kinds
+//! it supplies, with the settings vocabulary, duration-typed keys and host requirements of
+//! each. [`ProviderRegistry`](crate::factories::ProviderRegistry) folds those kinds in
+//! beside its compiled-in ones, so a config naming a plugin kind resolves.
+//!
+//! **The manifest is read, never run.** The schema is static in the file, so `validate`
+//! and `doctor` answer "is this config well-formed, and can this host run it?" without
+//! ever spawning a stranger's binary (ADR-0082 §8). Spawning is the trigger/worker
+//! protocol's business, not this module's.
+//!
+//! [`load_from`](Plugins::load_from) is **pure over a path**: it takes the root to walk and
+//! the built-in vocabulary to refuse collisions against, and names no vendor and no
+//! environment variable. [`Plugins::discover`] is the one-line wrapper that resolves the
+//! real root through [`paths::plugins_dir`](crate::paths::plugins_dir), and only the
+//! registry's discovery constructors reach it.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+use unicode_width::UnicodeWidthStr;
+
+use afkd_config::ConfigError;
+use afkd_engine::readiness::HostRequirement;
+
+/// The plugin protocol version this build speaks (ADR-0082 §6). Its **own** integer,
+/// deliberately not the control wire's: the two evolve for different reasons, and a plugin
+/// author reads this one.
+pub(crate) const PLUGIN_PROTO: u32 = 1;
+
+/// The manifest file every installed plugin's directory must hold (ADR-0082 §9). A
+/// directory without one is not a plugin — an editor backup or a stray checkout — and is
+/// skipped in silence.
+pub(crate) const MANIFEST_FILENAME: &str = "afkd-plugin.toml";
+
+/// What an installed plugin *is* (ADR-0082 §8). Only a `provider` may declare kinds; the
+/// other two are listed and otherwise inert in this slice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum Shape {
+    /// Supplies trigger and/or worker kinds — the shape this slice resolves.
+    Provider,
+    /// Supplies an alternative observation surface.
+    FrontEnd,
+    /// Supplies configuration fragments.
+    ConfPack,
+}
+
+impl fmt::Display for Shape {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Shape::Provider => "provider",
+            Shape::FrontEnd => "front-end",
+            Shape::ConfPack => "conf-pack",
+        })
+    }
+}
+
+/// The manifest exactly as it is written, before any of afkd's own rules are applied.
+///
+/// Unknown fields are **tolerated** — the manifest takes the same posture ADR-0082 §6 sets
+/// for the wire ("unknown fields on a known message are ignored"), and for the same reason:
+/// `proto` is the one version gate, and denying a field would mask a skew verdict behind a
+/// field name.
+#[derive(Debug, Deserialize)]
+struct Manifest {
+    name: String,
+    version: String,
+    proto: u32,
+    shape: Shape,
+    source: String,
+    exec: String,
+    /// The command that builds the executable from source, when the plugin is installed
+    /// from a checkout. Declared in the schema — so `build = 42` is a named fault rather
+    /// than a silently-ignored unknown field — rather than left to the tolerated-unknown
+    /// rule above, which would accept any shape at all.
+    #[serde(default)]
+    // Read by the install verbs, which are their own slice (ADR-0082 §10): this one only
+    // discovers what is already placed, so the field is declared and not yet consulted.
+    #[allow(dead_code)]
+    build: Option<String>,
+    #[serde(default)]
+    trigger: Vec<KindDecl>,
+    #[serde(default)]
+    worker: Vec<KindDecl>,
+}
+
+/// One `[[trigger]]`/`[[worker]]` table: a kind and everything the four in-tree readers
+/// need to treat it exactly as they treat a compiled-in one.
+#[derive(Debug, Deserialize)]
+struct KindDecl {
+    kind: String,
+    /// Every setting the kind's block may carry — the `allowed` half of
+    /// [`SettingsTree::reject_unknown`](afkd_config::SettingsTree::reject_unknown).
+    #[serde(default)]
+    settings: Vec<String>,
+    /// The settings the block must carry.
+    #[serde(default)]
+    required: Vec<String>,
+    /// The settings that may be written more than once (read as a sequence).
+    #[serde(default)]
+    repeatable: Vec<String>,
+    /// The settings that hold a duration, so a reload compares `1m` against `60s` by
+    /// value rather than by spelling (ADR-0028 amendment).
+    #[serde(default)]
+    durations: Vec<String>,
+    /// The host tools the kind needs at run time, which `doctor` probes.
+    #[serde(default)]
+    requires: Vec<RequirementDecl>,
+}
+
+/// One `[[trigger.requires]]` table: a program that must resolve on `PATH` and run.
+#[derive(Debug, Deserialize)]
+struct RequirementDecl {
+    executable: String,
+    /// The benign, idempotent arguments the probe spawns it with. Empty runs the bare
+    /// program, exactly as [`HostRequirement::Executable`] documents.
+    #[serde(default)]
+    probe_args: Vec<String>,
+}
+
+/// A validated kind declaration: what the registry, the settings validator, the schema and
+/// `doctor` each read for a plugin-provided kind.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PluginKind {
+    /// The plugin that provides it — named in every message about this kind, so an
+    /// operator knows which directory to look in.
+    pub(crate) plugin: String,
+    /// The kind as a config writes it (`trigger linear { … }`).
+    pub(crate) kind: String,
+    settings: Vec<String>,
+    required: Vec<String>,
+    repeatable: Vec<String>,
+    /// The duration-typed keys, owned — [`RegistrySchema`](crate::factories::RegistrySchema)
+    /// precomputes its borrowed view of these.
+    pub(crate) durations: Vec<String>,
+    /// The host requirements this kind declares, already lowered to the engine's carriage
+    /// so the build folds them in without re-reading the manifest.
+    pub(crate) requires: Vec<HostRequirement>,
+}
+
+impl PluginKind {
+    /// The `allowed` argument for
+    /// [`reject_unknown`](afkd_config::SettingsTree::reject_unknown).
+    pub(crate) fn allowed(&self) -> Vec<&str> {
+        self.settings.iter().map(String::as_str).collect()
+    }
+
+    /// The `repeatable` argument for
+    /// [`reject_unknown`](afkd_config::SettingsTree::reject_unknown). A subset of
+    /// [`Self::allowed`] by construction — discovery refuses a manifest where it is not,
+    /// which is what keeps that function's `debug_assert` unreachable.
+    pub(crate) fn repeatable(&self) -> Vec<&str> {
+        self.repeatable.iter().map(String::as_str).collect()
+    }
+
+    /// The settings a block of this kind must carry.
+    pub(crate) fn required(&self) -> impl Iterator<Item = &str> {
+        self.required.iter().map(String::as_str)
+    }
+}
+
+/// One installed plugin as `afkd plugins` lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct InstalledPlugin {
+    pub(crate) name: String,
+    pub(crate) version: String,
+    pub(crate) shape: Shape,
+    /// Where it was installed from — a git URL, or a local path.
+    pub(crate) source: String,
+    /// The kinds it provides, already worded (`trigger linear`, `worker linear`), in
+    /// declaration order; empty for a shape that provides none.
+    pub(crate) kinds: Vec<String>,
+}
+
+/// Every plugin installed under one root, indexed by the kinds they provide.
+///
+/// The empty value ([`Default`]) is what a registry built from the compiled-in providers
+/// alone carries, so `builtin()` can never be steered by what happens to be on the
+/// developer's disk.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct Plugins {
+    installed: Vec<InstalledPlugin>,
+    triggers: BTreeMap<String, PluginKind>,
+    workers: BTreeMap<String, PluginKind>,
+}
+
+/// The compiled-in kind vocabulary a manifest may not shadow, passed **in** so this module
+/// names no vendor and the registry stays the one place that does.
+pub(crate) struct Builtins<'a> {
+    pub(crate) triggers: &'a [&'a str],
+    pub(crate) workers: &'a [&'a str],
+}
+
+impl Plugins {
+    /// Walk `root` and load every plugin under it, collecting **every** fault rather than
+    /// stopping at the first: three broken plugins report three problems, and a good
+    /// plugin beside them still loads.
+    ///
+    /// Pure over the path — no environment, no anchor — so a test drives it over a
+    /// tempdir with no process-global state to lock.
+    ///
+    /// A directory entry is **skipped in silence** when it is not a directory, or when it
+    /// holds no [`MANIFEST_FILENAME`] (ADR-0082 §9: an editor backup is not a fault).
+    /// Everything past that point is a named
+    /// [`ConfigError::PluginManifest`] against the manifest path, and the offending plugin
+    /// contributes nothing.
+    pub(crate) fn load_from(root: &Path, builtins: Builtins<'_>) -> (Self, Vec<ConfigError>) {
+        let mut plugins = Plugins::default();
+        let mut faults: Vec<ConfigError> = Vec::new();
+
+        // Sorted, so two hosts with the same plugins installed report the same faults in
+        // the same order and the listing is stable.
+        let Ok(dir) = std::fs::read_dir(root) else {
+            // An absent (or unreadable) root is "nothing installed": the tier is opt-in and
+            // nothing creates it, exactly as the user skills tier is skipped while absent.
+            return (plugins, faults);
+        };
+        let mut entries: Vec<PathBuf> = dir
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .collect();
+        entries.sort();
+
+        for dir in entries {
+            if !dir.is_dir() {
+                continue;
+            }
+            let manifest_path = dir.join(MANIFEST_FILENAME);
+            if !manifest_path.is_file() {
+                continue;
+            }
+            match plugins.load_one(&dir, &manifest_path, &builtins) {
+                Ok(()) => {}
+                Err(problem) => faults.push(ConfigError::PluginManifest {
+                    path: manifest_path,
+                    problem,
+                }),
+            }
+        }
+        (plugins, faults)
+    }
+
+    /// Load the one manifest at `manifest_path`, whose directory is `dir`, into `self` —
+    /// or return the one-line problem that refuses it.
+    fn load_one(
+        &mut self,
+        dir: &Path,
+        manifest_path: &Path,
+        builtins: &Builtins<'_>,
+    ) -> Result<(), String> {
+        let text = std::fs::read_to_string(manifest_path)
+            .map_err(|err| format!("could not be read: {err}"))?;
+        // `toml`'s own complaint carries the line and column of the offending span, and
+        // serde's carries the missing/ill-typed field — both are the whole problem, so
+        // neither is re-worded here. Its multi-line "TOML parse error" rendering is folded
+        // to one line: a card message is one column of an aligned card.
+        let manifest: Manifest = toml::from_str(&text).map_err(|err| one_line(&err.to_string()))?;
+
+        if manifest.proto != PLUGIN_PROTO {
+            return Err(format!(
+                "declares plugin protocol {}; this afkd speaks {PLUGIN_PROTO}",
+                manifest.proto
+            ));
+        }
+        // The name **is** the directory name (ADR-0082 §9) — it is what `uninstall` and
+        // `update` take — so a mismatch would make the listing and every later verb
+        // incoherent about which directory it means.
+        let directory = dir
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        if manifest.name != directory {
+            return Err(format!(
+                "declares name `{}`, but its directory is named `{directory}`",
+                manifest.name
+            ));
+        }
+        if manifest.name.trim().is_empty() {
+            return Err("declares an empty `name`".to_string());
+        }
+        if manifest.exec.trim().is_empty() {
+            return Err("declares an empty `exec`".to_string());
+        }
+
+        let declares_kinds = !manifest.trigger.is_empty() || !manifest.worker.is_empty();
+        if declares_kinds && manifest.shape != Shape::Provider {
+            return Err(format!(
+                "declares kinds, but its shape is `{}`; only a `provider` provides kinds",
+                manifest.shape
+            ));
+        }
+
+        // Validate both kind lists **before** inserting either, so a manifest whose second
+        // declaration is bad contributes nothing at all rather than half of itself.
+        let triggers = self.check_kinds(&manifest, &manifest.trigger, "trigger", builtins)?;
+        let workers = self.check_kinds(&manifest, &manifest.worker, "worker", builtins)?;
+
+        let kinds = triggers
+            .iter()
+            .map(|decl| format!("trigger {}", decl.kind))
+            .chain(workers.iter().map(|decl| format!("worker {}", decl.kind)))
+            .collect();
+        self.installed.push(InstalledPlugin {
+            name: manifest.name,
+            version: manifest.version,
+            shape: manifest.shape,
+            source: manifest.source,
+            kinds,
+        });
+        for decl in triggers {
+            self.triggers.insert(decl.kind.clone(), decl);
+        }
+        for decl in workers {
+            self.workers.insert(decl.kind.clone(), decl);
+        }
+        Ok(())
+    }
+
+    /// Validate one manifest's `role` declarations against the built-in vocabulary, what
+    /// is already loaded, and the manifest's own self-coherence — returning the lowered
+    /// [`PluginKind`]s, or the one-line problem that refuses the whole manifest.
+    fn check_kinds(
+        &self,
+        manifest: &Manifest,
+        decls: &[KindDecl],
+        role: &str,
+        builtins: &Builtins<'_>,
+    ) -> Result<Vec<PluginKind>, String> {
+        let (builtin_kinds, loaded) = match role {
+            "trigger" => (builtins.triggers, &self.triggers),
+            _ => (builtins.workers, &self.workers),
+        };
+        let mut out: Vec<PluginKind> = Vec::with_capacity(decls.len());
+        for decl in decls {
+            if decl.kind.trim().is_empty() {
+                return Err(format!("declares a {role} with an empty `kind`"));
+            }
+            // A plugin may never shadow a built-in: a config that means `trigger interval`
+            // must always get afkd's own, whatever is installed.
+            if builtin_kinds.contains(&decl.kind.as_str()) {
+                return Err(format!(
+                    "declares {role} kind `{}`, which is built in",
+                    decl.kind
+                ));
+            }
+            if let Some(other) = loaded.get(&decl.kind) {
+                return Err(format!(
+                    "declares {role} kind `{}`, which plugin `{}` already provides",
+                    decl.kind, other.plugin
+                ));
+            }
+            if let Some(twin) = out.iter().find(|held| held.kind == decl.kind) {
+                return Err(format!("declares {role} kind `{}` twice", twin.kind));
+            }
+            // `required`/`repeatable`/`durations` name keys the block may carry, so a name
+            // outside `settings` is either a typo or a key nobody allows — and a
+            // `repeatable` outside `settings` would trip `reject_unknown`'s own
+            // subset `debug_assert` at the first config that used the kind.
+            for (label, keys) in [
+                ("required", &decl.required),
+                ("repeatable", &decl.repeatable),
+                ("durations", &decl.durations),
+            ] {
+                if let Some(stray) = keys.iter().find(|key| !decl.settings.contains(key)) {
+                    return Err(format!(
+                        "declares {role} kind `{}` with `{label}` key `{stray}`, \
+                         which is not one of its `settings`",
+                        decl.kind
+                    ));
+                }
+            }
+            out.push(PluginKind {
+                plugin: manifest.name.clone(),
+                kind: decl.kind.clone(),
+                settings: decl.settings.clone(),
+                required: decl.required.clone(),
+                repeatable: decl.repeatable.clone(),
+                durations: decl.durations.clone(),
+                requires: decl
+                    .requires
+                    .iter()
+                    .map(|req| HostRequirement::Executable {
+                        program: req.executable.clone(),
+                        probe_args: req.probe_args.clone(),
+                    })
+                    .collect(),
+            });
+        }
+        Ok(out)
+    }
+
+    /// The plugin-provided trigger kind `kind`, if one provides it.
+    pub(crate) fn trigger(&self, kind: &str) -> Option<&PluginKind> {
+        self.triggers.get(kind)
+    }
+
+    /// The plugin-provided worker kind `kind`, if one provides it.
+    pub(crate) fn worker(&self, kind: &str) -> Option<&PluginKind> {
+        self.workers.get(kind)
+    }
+
+    /// Every plugin-provided trigger kind, sorted (the map is a `BTreeMap`).
+    pub(crate) fn trigger_kinds(&self) -> impl Iterator<Item = &str> {
+        self.triggers.keys().map(String::as_str)
+    }
+
+    /// Every plugin-provided worker kind, sorted.
+    pub(crate) fn worker_kinds(&self) -> impl Iterator<Item = &str> {
+        self.workers.keys().map(String::as_str)
+    }
+
+    /// Every plugin-provided **trigger** declaration — the walk
+    /// [`RegistrySchema`](crate::factories::RegistrySchema) precomputes its borrowed
+    /// duration view from.
+    pub(crate) fn trigger_declarations(&self) -> impl Iterator<Item = (&str, &PluginKind)> {
+        self.triggers
+            .iter()
+            .map(|(kind, decl)| (kind.as_str(), decl))
+    }
+
+    /// Every plugin-provided **worker** declaration, [`Self::trigger_declarations`]'s twin.
+    pub(crate) fn worker_declarations(&self) -> impl Iterator<Item = (&str, &PluginKind)> {
+        self.workers
+            .iter()
+            .map(|(kind, decl)| (kind.as_str(), decl))
+    }
+
+    /// The installed plugins, in discovery (sorted-directory) order.
+    pub(crate) fn installed(&self) -> &[InstalledPlugin] {
+        &self.installed
+    }
+
+    /// Whether nothing is installed — true for the empty value every `builtin()` registry
+    /// carries.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.installed.is_empty()
+    }
+
+    /// Load the plugins installed under **this host's** config directory. The one place
+    /// this module reads an anchor, reached only from the registry's discovery
+    /// constructors; an unresolvable anchor is "nothing installed", like an absent root.
+    pub(crate) fn discover(builtins: Builtins<'_>) -> (Self, Vec<ConfigError>) {
+        match crate::paths::plugins_dir() {
+            Some(root) => Plugins::load_from(&root, builtins),
+            None => (Plugins::default(), Vec::new()),
+        }
+    }
+}
+
+/// Fold a multi-line complaint onto one line, so it fits the single-line column contract
+/// every `card_message` honours. `toml`'s parse errors are three lines (the message, the
+/// offending span, and a caret rule); the span rule is dropped and the rest joined.
+fn one_line(problem: &str) -> String {
+    problem
+        .lines()
+        .map(str::trim)
+        .filter(|line| {
+            !line.is_empty() && !line.starts_with('|') && !line.chars().all(|c| c == '^')
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// What `afkd plugins` prints: the listing lines for stdout, and one named fault per
+/// broken manifest for stderr.
+///
+/// Rendering-agnostic, like [`RunsReport`](crate::RunsReport): the app composes the lines
+/// and the CLI owns the terminal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginsReport {
+    /// The lines to print, header first.
+    pub lines: Vec<String>,
+    /// One `<manifest path>: <problem>` per fault, in discovery order. A non-empty list is
+    /// exit 1: a broken manifest is never a silent skip.
+    pub faults: Vec<String>,
+}
+
+/// The column headers of the listing, in order.
+const HEADERS: [&str; 5] = ["NAME", "VERSION", "SHAPE", "KINDS", "SOURCE"];
+
+/// The blank columns between two cells, matching `afkd runs`'s table.
+const GUTTER: usize = 2;
+
+/// What a shape that provides no kinds prints in the `KINDS` column.
+const NO_KINDS: &str = "—";
+
+/// Compose the `afkd plugins` listing from what is installed under one root. Split from
+/// [`crate::installed_plugins`] so a test renders realistic rows without an anchor.
+///
+/// Column widths are measured from the rows in terminal **cells** (`unicode-width`), the
+/// same rule `afkd runs` follows, so a CJK or emoji-bearing plugin name does not shear
+/// every column to its right.
+pub(crate) fn render_plugins(plugins: &Plugins, faults: &[ConfigError]) -> PluginsReport {
+    let mut lines = Vec::with_capacity(plugins.installed().len() + 2);
+    lines.push(match plugins.is_empty() {
+        true => "afkd: no plugins installed".to_string(),
+        false => format!(
+            "afkd: {} plugin{} installed",
+            plugins.installed().len(),
+            match plugins.installed().len() {
+                1 => "",
+                _ => "s",
+            }
+        ),
+    });
+
+    let table: Vec<[String; 5]> = plugins
+        .installed()
+        .iter()
+        .map(|row| {
+            [
+                row.name.clone(),
+                row.version.clone(),
+                row.shape.to_string(),
+                match row.kinds.is_empty() {
+                    true => NO_KINDS.to_string(),
+                    false => row.kinds.join(", "),
+                },
+                row.source.clone(),
+            ]
+        })
+        .collect();
+    if !table.is_empty() {
+        let mut widths = HEADERS.map(UnicodeWidthStr::width);
+        for row in &table {
+            for (width, cell) in widths.iter_mut().zip(row) {
+                *width = (*width).max(cell.width());
+            }
+        }
+        lines.push(padded(&HEADERS.map(String::from), &widths));
+        lines.extend(table.iter().map(|row| padded(row, &widths)));
+    }
+
+    PluginsReport {
+        lines,
+        faults: faults.iter().map(fault_line).collect(),
+    }
+}
+
+/// One fault as `afkd plugins` reports it: the manifest path, then the problem. The CLI
+/// prefixes its own `afkd plugins: `, so this is the part that names *what* is wrong.
+///
+/// Every fault discovery raises is a [`ConfigError::PluginManifest`]; the `_` arm exists
+/// only because the type is open, and falls back to the fault's own one-liner.
+fn fault_line(error: &ConfigError) -> String {
+    match error {
+        ConfigError::PluginManifest { path, problem } => {
+            format!("{}: {problem}", path.display())
+        }
+        other => other.to_string(),
+    }
+}
+
+/// The `afkd plugins` backend: discover what is installed under this host's config
+/// directory and compose its listing (ADR-0082).
+///
+/// Purely local — it contacts no daemon and spawns nothing, so it is named like
+/// [`unpack_skills`](crate::unpack_skills) rather than the `query_*` family (a `query_*`
+/// in this crate means "speak to a daemon over the control socket"). An absent root is
+/// zero rows and zero faults, which the CLI reports as exit 0.
+pub fn installed_plugins() -> PluginsReport {
+    let (plugins, faults) = crate::factories::ProviderRegistry::discover_plugins();
+    render_plugins(&plugins, &faults)
+}
+
+/// Join `cells` into one line, each padded to its column's width plus the gutter. The last
+/// column is written bare, so no line carries trailing blanks.
+fn padded(cells: &[String; 5], widths: &[usize; 5]) -> String {
+    let mut line = String::new();
+    for (index, cell) in cells.iter().enumerate() {
+        line.push_str(cell);
+        if index + 1 < cells.len() {
+            line.push_str(&" ".repeat(widths[index].saturating_sub(cell.width()) + GUTTER));
+        }
+    }
+    line
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The built-in vocabulary the real registry carries, spelled out here so this
+    /// module's tests stay pure over a path: `load_from` takes the collision set as an
+    /// argument precisely so nothing here has to build a `ProviderRegistry`.
+    const BUILTIN_TRIGGERS: &[&str] = &["interval", "trello", "webhook"];
+    const BUILTIN_WORKERS: &[&str] = &["claude", "codex"];
+
+    fn builtins() -> Builtins<'static> {
+        Builtins {
+            triggers: BUILTIN_TRIGGERS,
+            workers: BUILTIN_WORKERS,
+        }
+    }
+
+    /// Plant `<root>/<dir>/afkd-plugin.toml` with `body`. `dir` is the directory name, so a
+    /// test can deliberately make it disagree with the manifest's `name`.
+    fn plant(root: &Path, dir: &str, body: &str) {
+        let home = root.join(dir);
+        std::fs::create_dir_all(&home).expect("plugin dir");
+        std::fs::write(home.join(MANIFEST_FILENAME), body).expect("manifest");
+    }
+
+    /// A realistic provider manifest: a forge-shaped trigger with a required credential, a
+    /// repeatable filter, a duration-typed poll interval and a host tool, plus a worker
+    /// kind — the shape a real out-of-tree provider would ship, not a one-key placeholder.
+    fn linear_manifest() -> String {
+        r#"
+name = "linear"
+version = "0.3.1"
+proto = 1
+shape = "provider"
+source = "https://github.com/example/afkd-linear"
+exec = "afkd-linear"
+build = "cargo build --release"
+
+[[trigger]]
+kind = "linear"
+settings = ["api_key", "team", "poll_interval", "label"]
+required = ["api_key", "team"]
+repeatable = ["label"]
+durations = ["poll_interval"]
+[[trigger.requires]]
+executable = "linear-cli"
+probe_args = ["--version"]
+
+[[worker]]
+kind = "linear-bot"
+settings = ["model", "think_time"]
+durations = ["think_time"]
+[[worker.requires]]
+executable = "linear-bot"
+probe_args = ["--version"]
+"#
+        .to_string()
+    }
+
+    fn load(root: &Path) -> (Plugins, Vec<ConfigError>) {
+        Plugins::load_from(root, builtins())
+    }
+
+    /// The problem sentence of the single fault `load` raised, or a panic naming what it
+    /// raised instead — every fault assertion below reads through this, so a test that
+    /// meant one fault cannot pass on three.
+    fn one_problem(faults: &[ConfigError]) -> String {
+        match faults {
+            [ConfigError::PluginManifest { problem, .. }] => problem.clone(),
+            other => panic!("expected exactly one manifest fault, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_valid_provider_manifest_is_discovered() {
+        // Every field the four in-tree readers consume lands: the vocabulary, the
+        // cardinality, the duration keys and the host requirement — for BOTH roles.
+        let tmp = tempfile::tempdir().expect("tempdir");
+        plant(tmp.path(), "linear", &linear_manifest());
+        let (plugins, faults) = load(tmp.path());
+        assert!(faults.is_empty(), "{faults:?}");
+
+        let trigger = plugins
+            .trigger("linear")
+            .expect("the trigger kind resolves");
+        assert_eq!(trigger.plugin, "linear");
+        assert_eq!(
+            trigger.allowed(),
+            ["api_key", "team", "poll_interval", "label"]
+        );
+        assert_eq!(trigger.repeatable(), ["label"]);
+        assert_eq!(trigger.required().collect::<Vec<_>>(), ["api_key", "team"]);
+        assert_eq!(trigger.durations, ["poll_interval"]);
+        assert_eq!(
+            trigger.requires,
+            vec![HostRequirement::Executable {
+                program: "linear-cli".to_string(),
+                probe_args: vec!["--version".to_string()],
+            }]
+        );
+
+        let worker = plugins
+            .worker("linear-bot")
+            .expect("the worker kind resolves");
+        assert_eq!(worker.durations, ["think_time"]);
+        assert_eq!(worker.allowed(), ["model", "think_time"]);
+
+        assert_eq!(plugins.trigger_kinds().collect::<Vec<_>>(), ["linear"]);
+        assert_eq!(plugins.worker_kinds().collect::<Vec<_>>(), ["linear-bot"]);
+        assert_eq!(
+            plugins.installed()[0].kinds,
+            ["trigger linear", "worker linear-bot"]
+        );
+    }
+
+    #[test]
+    fn a_directory_with_no_manifest_is_skipped_silently() {
+        // An editor backup, a stray checkout, a plain file: none is a plugin, and none is
+        // a fault (ADR-0082 §9).
+        let tmp = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(tmp.path().join("linear.bak")).expect("dir");
+        std::fs::write(tmp.path().join("README.md"), "not a plugin").expect("file");
+        plant(tmp.path(), "linear", &linear_manifest());
+        let (plugins, faults) = load(tmp.path());
+        assert!(faults.is_empty(), "{faults:?}");
+        assert_eq!(plugins.installed().len(), 1);
+    }
+
+    #[test]
+    fn an_absent_plugins_root_is_no_plugins_and_no_faults() {
+        // The tier is opt-in and nothing creates it, so its absence is silence.
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let (plugins, faults) = load(&tmp.path().join("never-created"));
+        assert!(plugins.is_empty());
+        assert!(faults.is_empty(), "{faults:?}");
+    }
+
+    #[test]
+    fn an_unparseable_manifest_is_a_named_fault() {
+        // The parser's own complaint is the problem — it carries the offending line and
+        // column, which afkd could not word better — folded onto one line for the card.
+        let tmp = tempfile::tempdir().expect("tempdir");
+        plant(
+            tmp.path(),
+            "linear",
+            "name = \"linear\"\nversion = 0.3.1 broken\n",
+        );
+        let (plugins, faults) = load(tmp.path());
+        assert!(plugins.is_empty(), "a broken manifest contributes nothing");
+        let problem = one_problem(&faults);
+        assert!(
+            !problem.contains('\n'),
+            "the card body is one line, got: {problem}"
+        );
+        assert!(
+            problem.to_lowercase().contains("parse"),
+            "the parser's own complaint reaches the operator, got: {problem}"
+        );
+        let ConfigError::PluginManifest { path, .. } = &faults[0] else {
+            unreachable!()
+        };
+        assert_eq!(path, &tmp.path().join("linear").join(MANIFEST_FILENAME));
+    }
+
+    #[test]
+    fn a_manifest_missing_a_field_is_a_named_fault() {
+        // serde's own message names the field; nothing is guessed or defaulted.
+        let tmp = tempfile::tempdir().expect("tempdir");
+        plant(
+            tmp.path(),
+            "linear",
+            "name = \"linear\"\nversion = \"1\"\nproto = 1\nshape = \"provider\"\nsource = \"/src\"\n",
+        );
+        let (_plugins, faults) = load(tmp.path());
+        assert!(
+            one_problem(&faults).contains("exec"),
+            "the missing field is named: {:?}",
+            faults[0]
+        );
+    }
+
+    #[test]
+    fn a_proto_skew_is_a_named_fault() {
+        // Both integers, so an operator can tell "upgrade afkd" from "upgrade the plugin".
+        let tmp = tempfile::tempdir().expect("tempdir");
+        plant(
+            tmp.path(),
+            "linear",
+            &linear_manifest().replace("proto = 1", "proto = 2"),
+        );
+        let (plugins, faults) = load(tmp.path());
+        assert!(plugins.is_empty());
+        assert_eq!(
+            one_problem(&faults),
+            "declares plugin protocol 2; this afkd speaks 1"
+        );
+    }
+
+    #[test]
+    fn a_manifest_naming_a_builtin_trigger_kind_is_refused() {
+        // A config that means `trigger interval` must never silently get someone else's.
+        let tmp = tempfile::tempdir().expect("tempdir");
+        plant(
+            tmp.path(),
+            "linear",
+            &linear_manifest().replace("kind = \"linear\"", "kind = \"interval\""),
+        );
+        let (plugins, faults) = load(tmp.path());
+        assert!(plugins.trigger("interval").is_none());
+        assert_eq!(
+            one_problem(&faults),
+            "declares trigger kind `interval`, which is built in"
+        );
+    }
+
+    #[test]
+    fn a_manifest_naming_a_builtin_worker_kind_is_refused() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        plant(
+            tmp.path(),
+            "linear",
+            &linear_manifest().replace("kind = \"linear-bot\"", "kind = \"claude\""),
+        );
+        let (plugins, faults) = load(tmp.path());
+        assert!(plugins.worker("claude").is_none());
+        assert_eq!(
+            one_problem(&faults),
+            "declares worker kind `claude`, which is built in"
+        );
+        assert!(
+            plugins.trigger("linear").is_none(),
+            "a manifest is all-or-nothing: its good half must not land either"
+        );
+    }
+
+    #[test]
+    fn two_plugins_declaring_one_kind_are_refused() {
+        // Same hazard as a built-in collision — a config whose meaning depends on what is
+        // installed — so the same answer, and the message names the plugin that won.
+        let tmp = tempfile::tempdir().expect("tempdir");
+        plant(tmp.path(), "linear", &linear_manifest());
+        plant(
+            tmp.path(),
+            "zed",
+            &linear_manifest()
+                .replace("name = \"linear\"", "name = \"zed\"")
+                .replace("kind = \"linear-bot\"", "kind = \"zed-bot\""),
+        );
+        let (plugins, faults) = load(tmp.path());
+        assert_eq!(
+            one_problem(&faults),
+            "declares trigger kind `linear`, which plugin `linear` already provides"
+        );
+        assert_eq!(
+            plugins.trigger("linear").map(|d| d.plugin.as_str()),
+            Some("linear"),
+            "the first loaded keeps the kind — discovery walks in sorted order"
+        );
+    }
+
+    #[test]
+    fn a_required_or_duration_key_outside_settings_is_refused() {
+        // Three keys, one rule. `repeatable` is the sharp one: a repeatable key outside
+        // `allowed` trips `reject_unknown`'s own subset `debug_assert` at the first config
+        // that used the kind, so refusing here is what keeps that assert unreachable.
+        for (label, line) in [
+            ("required", "required = [\"api_key\", \"team\", \"secret\"]"),
+            ("repeatable", "repeatable = [\"secret\"]"),
+            ("durations", "durations = [\"secret\"]"),
+        ] {
+            let tmp = tempfile::tempdir().expect("tempdir");
+            let body = match label {
+                "required" => linear_manifest().replace("required = [\"api_key\", \"team\"]", line),
+                "repeatable" => linear_manifest().replace("repeatable = [\"label\"]", line),
+                _ => linear_manifest().replace("durations = [\"poll_interval\"]", line),
+            };
+            plant(tmp.path(), "linear", &body);
+            let (plugins, faults) = load(tmp.path());
+            assert!(plugins.is_empty(), "{label}: the manifest must not load");
+            assert_eq!(
+                one_problem(&faults),
+                format!(
+                    "declares trigger kind `linear` with `{label}` key `secret`, \
+                     which is not one of its `settings`"
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn a_name_that_is_not_the_directory_name_is_refused() {
+        // The name IS the directory name — it is what `uninstall`/`update` take — so a
+        // mismatch would make the listing and every later verb incoherent.
+        let tmp = tempfile::tempdir().expect("tempdir");
+        plant(tmp.path(), "linear-trigger", &linear_manifest());
+        let (plugins, faults) = load(tmp.path());
+        assert!(plugins.is_empty());
+        assert_eq!(
+            one_problem(&faults),
+            "declares name `linear`, but its directory is named `linear-trigger`"
+        );
+    }
+
+    #[test]
+    fn three_broken_plugins_report_three_faults_and_the_good_one_still_loads() {
+        // Collect-all, not first-fault: an operator fixes three manifests in one pass, and
+        // a good plugin beside three broken ones still resolves its kind.
+        let tmp = tempfile::tempdir().expect("tempdir");
+        plant(tmp.path(), "aa-broken", "this is not toml at all {{{");
+        plant(
+            tmp.path(),
+            "bb-skewed",
+            &linear_manifest()
+                .replace("name = \"linear\"", "name = \"bb-skewed\"")
+                .replace("proto = 1", "proto = 9"),
+        );
+        plant(
+            tmp.path(),
+            "cc-shadow",
+            &linear_manifest()
+                .replace("name = \"linear\"", "name = \"cc-shadow\"")
+                .replace("kind = \"linear\"", "kind = \"webhook\""),
+        );
+        plant(tmp.path(), "linear", &linear_manifest());
+        let (plugins, faults) = load(tmp.path());
+        assert_eq!(faults.len(), 3, "{faults:?}");
+        assert!(plugins.trigger("linear").is_some());
+        assert_eq!(plugins.installed().len(), 1);
+        // Sorted-directory order, so two hosts report the same faults in the same order.
+        let paths: Vec<String> = faults
+            .iter()
+            .map(|f| match f {
+                ConfigError::PluginManifest { path, .. } => path
+                    .parent()
+                    .and_then(|p| p.file_name())
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+                other => panic!("unexpected fault: {other:?}"),
+            })
+            .collect();
+        assert_eq!(paths, ["aa-broken", "bb-skewed", "cc-shadow"]);
+    }
+
+    #[test]
+    fn a_manifest_with_unknown_fields_still_loads() {
+        // ADR-0082 §6: unknown fields on a known message are ignored, so `proto` stays the
+        // one version gate and a newer plugin's extra key is not read as a skew.
+        let tmp = tempfile::tempdir().expect("tempdir");
+        plant(
+            tmp.path(),
+            "linear",
+            &format!(
+                "{}\nhomepage = \"https://example.invalid\"\n[[trigger]]\nkind = \"linear-pr\"\n\
+                 settings = [\"repo\"]\nfuture_knob = true\n",
+                linear_manifest()
+            ),
+        );
+        let (plugins, faults) = load(tmp.path());
+        assert!(faults.is_empty(), "{faults:?}");
+        assert!(plugins.trigger("linear-pr").is_some());
+    }
+
+    #[test]
+    fn a_front_end_manifest_contributes_no_kinds_but_is_listed() {
+        // The other two shapes are inert in this slice: listed, and providing nothing.
+        let tmp = tempfile::tempdir().expect("tempdir");
+        plant(
+            tmp.path(),
+            "web",
+            "name = \"web\"\nversion = \"1.0.0\"\nproto = 1\nshape = \"front-end\"\n\
+             source = \"/home/u/src/afkd-web\"\nexec = \"afkd-web\"\n",
+        );
+        let (plugins, faults) = load(tmp.path());
+        assert!(faults.is_empty(), "{faults:?}");
+        assert_eq!(plugins.installed()[0].shape, Shape::FrontEnd);
+        assert!(plugins.installed()[0].kinds.is_empty());
+        assert_eq!(plugins.trigger_kinds().count(), 0);
+    }
+
+    #[test]
+    fn a_non_provider_shape_may_not_declare_kinds() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        plant(
+            tmp.path(),
+            "web",
+            &linear_manifest()
+                .replace("name = \"linear\"", "name = \"web\"")
+                .replace("shape = \"provider\"", "shape = \"front-end\""),
+        );
+        let (plugins, faults) = load(tmp.path());
+        assert!(plugins.is_empty());
+        assert_eq!(
+            one_problem(&faults),
+            "declares kinds, but its shape is `front-end`; only a `provider` provides kinds"
+        );
+    }
+
+    #[test]
+    fn the_listing_renders_realistic_rows() {
+        // The adversarial fixture: a CJK name (two terminal cells per glyph), a 40-column
+        // name, a shape with no kinds, and a multi-kind row. Padding by `len()` rather
+        // than by terminal cells shears every column right of the CJK row — which a
+        // `foo`/`bar` fixture would never catch.
+        let tmp = tempfile::tempdir().expect("tempdir");
+        plant(
+            tmp.path(),
+            "媒体",
+            &linear_manifest()
+                .replace("name = \"linear\"", "name = \"媒体\"")
+                .replace("kind = \"linear\"", "kind = \"媒体-cards\"")
+                .replace("kind = \"linear-bot\"", "kind = \"媒体-bot\""),
+        );
+        let long = "afkd-plugin-with-a-very-long-name-here-x";
+        assert_eq!(long.len(), 40);
+        plant(
+            tmp.path(),
+            long,
+            &linear_manifest()
+                .replace("name = \"linear\"", &format!("name = \"{long}\""))
+                .replace("kind = \"linear\"", "kind = \"long-cards\"")
+                .replace("kind = \"linear-bot\"", "kind = \"long-bot\""),
+        );
+        plant(
+            tmp.path(),
+            "web",
+            "name = \"web\"\nversion = \"1.0.0\"\nproto = 1\nshape = \"front-end\"\n\
+             source = \"/home/u/src/afkd-web\"\nexec = \"afkd-web\"\n",
+        );
+        let (plugins, faults) = load(tmp.path());
+        assert!(faults.is_empty(), "{faults:?}");
+
+        let report = render_plugins(&plugins, &faults);
+        assert_eq!(report.lines[0], "afkd: 3 plugins installed");
+        assert!(report.faults.is_empty());
+
+        // Every cell begins in the same terminal **column** on every line. Measured by
+        // locating each cell's own text and taking the display width of what precedes it —
+        // padding by `len()` instead of by cells shifts the CJK row's later cells by two
+        // columns per wide glyph, which is exactly what this catches.
+        let offsets = |row: &str, cells: &[&str]| -> Vec<usize> {
+            let mut from = 0usize;
+            cells
+                .iter()
+                .map(|cell| {
+                    let at = from
+                        + row[from..]
+                            .find(cell)
+                            .unwrap_or_else(|| panic!("cell {cell:?} missing from row {row:?}"));
+                    from = at + cell.len();
+                    row[..at].width()
+                })
+                .collect()
+        };
+        let want = offsets(&report.lines[1], &HEADERS);
+        assert!(
+            want.windows(2).all(|pair| pair[0] < pair[1]),
+            "the header's columns ascend: {want:?}"
+        );
+        let rows: [[&str; 5]; 3] = [
+            [
+                long,
+                "0.3.1",
+                "provider",
+                "trigger long-cards, worker long-bot",
+                "https://github.com/example/afkd-linear",
+            ],
+            [
+                "web",
+                "1.0.0",
+                "front-end",
+                NO_KINDS,
+                "/home/u/src/afkd-web",
+            ],
+            [
+                "媒体",
+                "0.3.1",
+                "provider",
+                "trigger 媒体-cards, worker 媒体-bot",
+                "https://github.com/example/afkd-linear",
+            ],
+        ];
+        for (row, cells) in report.lines[2..].iter().zip(rows) {
+            assert_eq!(offsets(row, &cells), want, "sheared columns on row {row:?}");
+        }
+        // The no-kinds row says so rather than leaving a hole.
+        assert!(
+            report.lines.iter().any(|l| l.contains(NO_KINDS)),
+            "a shape with no kinds prints {NO_KINDS}: {:?}",
+            report.lines
+        );
+        // A multi-kind row lists both, joined.
+        assert!(
+            report
+                .lines
+                .iter()
+                .any(|l| l.contains("trigger 媒体-cards, worker 媒体-bot")),
+            "{:?}",
+            report.lines
+        );
+        // No line carries a trailing blank (the last column is written bare).
+        for line in &report.lines {
+            assert_eq!(line.trim_end(), line, "trailing blank on: {line:?}");
+        }
+    }
+
+    #[test]
+    fn nothing_installed_renders_one_line() {
+        // A header and no table at all — never an empty
+        // header row an operator would read as a broken listing.
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let (plugins, faults) = load(tmp.path());
+        let report = render_plugins(&plugins, &faults);
+        assert_eq!(report.lines, vec!["afkd: no plugins installed".to_string()]);
+        assert!(report.faults.is_empty());
+    }
+
+    #[test]
+    fn a_broken_manifest_reaches_the_listings_faults() {
+        // "Never a silent skip", at the verb: the fault names the manifest path and the
+        // problem, which is what the CLI prints to stderr before exiting 1.
+        let tmp = tempfile::tempdir().expect("tempdir");
+        plant(tmp.path(), "linear", &linear_manifest());
+        plant(
+            tmp.path(),
+            "zed",
+            &linear_manifest()
+                .replace("name = \"linear\"", "name = \"zed\"")
+                .replace("proto = 1", "proto = 7"),
+        );
+        let (plugins, faults) = load(tmp.path());
+        let report = render_plugins(&plugins, &faults);
+        assert_eq!(report.lines[0], "afkd: 1 plugin installed");
+        assert_eq!(
+            report.faults,
+            vec![format!(
+                "{}: declares plugin protocol 7; this afkd speaks 1",
+                tmp.path().join("zed").join(MANIFEST_FILENAME).display()
+            )]
+        );
+    }
+}

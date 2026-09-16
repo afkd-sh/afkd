@@ -548,9 +548,39 @@ and are documented in their own sections below.
 
 The grammar is vendor-blind: it accepts any `trigger <kind>` word and hands the
 block's body on as a generic settings tree. The wiring layer (the provider
-registry) is what maps a kind to a provider, so the **supported** set is exactly
-the registered kinds listed here — naming an unregistered kind is a config error
-(answered with a "did you mean …?" hint).
+registry) is what maps a kind to a provider, so the **supported** set is the
+registered kinds listed here plus any an installed plugin provides (below) —
+naming a kind nothing provides is a config error (answered with a "did you mean …?"
+hint).
+
+#### A kind can come from a plugin
+
+The fourteen trigger kinds above and the two worker kinds
+([Agents and workers](#agents-and-workers)) are compiled into the binary. A kind can
+also come from a **plugin** you install beside your config, one directory per
+plugin, each holding a manifest:
+
+```text
+~/.config/afkd/plugins/
+└── linear/
+    ├── afkd-plugin.toml     the manifest: who it is, and which kinds it provides
+    └── afkd-linear          the executable the manifest names
+```
+
+The manifest declares each kind's settings vocabulary, which of those are required,
+which may repeat, which hold a duration, and what the kind needs on the host. afkd
+reads all of that as data, so a plugin kind's block is checked exactly as a built-in
+one is — a misspelled setting gets the same "did you mean …?", a missing required
+one points at the block, and `afkd doctor` probes the tools the manifest names.
+
+afkd **reads** the manifest and never runs the plugin to ask, so `afkd validate` and
+`afkd doctor` stay offline and spawn nothing. A plugin may not take a kind afkd
+already has, and a manifest afkd cannot read, parse or believe is a named load fault
+rather than a directory quietly passed over. `afkd plugins` lists what is installed
+([CLI](cli.md#afkd-plugins--what-is-installed)).
+
+If the whole `plugins` directory is absent, nothing is installed and nothing is
+reported — it is opt-in, and afkd never creates it.
 
 **A provider trigger's text is untrusted input.** A core trigger carries no
 content — a clock fires, a file changes, a webhook rings a doorbell and its body is

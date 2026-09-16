@@ -96,6 +96,7 @@ fn run() -> Result<Outcome> {
         Route::Status { target } => status_mode(target),
         Route::Top { target } => top_mode(target),
         Route::UnpackSkills => unpack_skills_mode(),
+        Route::Plugins => plugins_mode(),
         Route::Trace(arg) => trace_mode(arg),
         Route::Control {
             verb,
@@ -250,6 +251,27 @@ fn unpack_skills_mode() -> Result<Outcome> {
     }
 }
 
+/// The `afkd plugins` mode (ADR-0082): list the plugins installed under this host's config
+/// directory — name, version, shape, the kinds each provides, and where it came from.
+///
+/// Discovery and composition live in `afkd-app::installed_plugins`; the CLI only routes
+/// here and prints. Nothing is fetched and nothing is spawned: the manifests are read.
+///
+/// Rows go to stdout and each broken manifest to stderr, and **any** fault is exit 1 — a
+/// manifest afkd could not believe is never a silently ignored directory. With nothing
+/// installed (including no `plugins` root at all) it prints one line and exits 0.
+fn plugins_mode() -> Result<Outcome> {
+    let report = afkd_app::installed_plugins();
+    render::plugins_report(&report);
+    for fault in &report.faults {
+        render::plugins_fault(fault);
+    }
+    match report.faults.is_empty() {
+        true => Ok(Outcome::Success),
+        false => Ok(Outcome::Failure),
+    }
+}
+
 /// The `afkd top` client mode (ADR-0060 §1/§7): attach the live dashboard to a running
 /// daemon — the local control socket by default, or the TCP endpoint the invocation's
 /// `@host[:port]` target names (ADR-0079; else the client `top { endpoint }` default) —
@@ -322,7 +344,12 @@ fn validate_mode(path: Option<String>, target: Option<String>) -> Result<Outcome
     // still surfaces through `resolve_config_path`'s `?` (the banner, exit 1). Exit 1
     // on any error, 0 otherwise (AC A/B/I).
     let path = resolve_config_path(path)?;
-    let report = afkd_app::validate_report(&path);
+    // Discover the installed-plugin tier (ADR-0082), accumulating: a broken manifest is a
+    // located finding on this very card, spliced **ahead** of the config's own errors,
+    // because the environment is broken before the config is read. The registry it hands
+    // back is what the wiring pass resolves kinds through, so a config naming an installed
+    // plugin's kind validates.
+    let (report, _providers) = afkd_app::validate_report_installed(&path);
     render::validate_report(&path.display().to_string(), &report);
     if report.errors.is_empty() {
         Ok(Outcome::Success)
@@ -385,7 +412,7 @@ fn doctor_mode(path: Option<String>, target: Option<String>) -> Result<Outcome> 
     // Same up-front gate as the run path: a load/construct fault renders through the SAME
     // aligned findings card `validate` produces (byte-for-byte, all findings source-
     // ordered, exit 1), never the old single-error banner.
-    let report = afkd_app::validate_report(&path);
+    let (report, providers) = afkd_app::validate_report_installed(&path);
     if !report.errors.is_empty() {
         render::validate_report(&path.display().to_string(), &report);
         return Ok(Outcome::Failure);
@@ -403,7 +430,7 @@ fn doctor_mode(path: Option<String>, target: Option<String>) -> Result<Outcome> 
     // same rare collecting-vs-strict gap the run path guards — a fault the collecting
     // pass recovered from that the strict load raises: render it through the same card,
     // never the generic unexpected-error banner.
-    let readiness = match afkd_app::doctor(&path) {
+    let readiness = match afkd_app::doctor(&path, &providers) {
         Ok(readiness) => readiness,
         Err(err) => {
             render::config_fault(&path, err);
@@ -499,7 +526,7 @@ fn run_mode(path: Option<String>, format: afkd_app::LogFormat, managed: bool) ->
     // vendor/trigger setting here (surfaced up front) rather than after the run has
     // begun. A missing/unreadable main file is a *finding* on this same card, not the
     // pre-config banner (only the two pre-config faults above keep that banner).
-    let report = afkd_app::validate_report(&path);
+    let (report, _providers) = afkd_app::validate_report_installed(&path);
     if !report.errors.is_empty() {
         render::validate_report(&path.display().to_string(), &report);
         return Ok(Outcome::Failure);

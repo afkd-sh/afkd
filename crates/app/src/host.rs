@@ -2908,7 +2908,13 @@ fn doctor_answer(shared: &Shared, gated: bool) -> Arc<str> {
             let _clear = ClearOnDrop(clear);
             // The receiver may already have given up on the deadline; the send is best-effort
             // either way, and the slot keeps this thread from parking on it.
-            let _ = tx.send(crate::doctor(&path));
+            // Discover the installed-plugin tier here, on the daemon's own answering
+            // thread (ADR-0082), so a remote `doctor` and a local one see the same
+            // registry and cannot drift. First-fault, exactly as the local arm: a broken
+            // manifest is the answer, not a silently narrower probe set.
+            let answer = crate::ProviderRegistry::installed_strict()
+                .and_then(|providers| crate::doctor(&path, &providers));
+            let _ = tx.send(answer);
         });
     if spawned.is_err() {
         // No thread means no RAII clear will ever run, so release the guard here — the one
@@ -3013,7 +3019,11 @@ fn validate_answer(shared: &Shared) -> Arc<str> {
         })
         .into();
     };
-    let report = crate::validate_report(&path);
+    // The daemon answers through the **same** surface the CLI's local arm calls
+    // (ADR-0082): discovery, validation and the manifest-fault splice all live in
+    // `validate_report_installed`, so a remote card and a local one cannot carry different
+    // rows — the same structural-parity argument `validate_card` itself makes.
+    let (report, _providers) = crate::validate_report_installed(&path);
     card_answer(&crate::card::validate_card(
         &path.display().to_string(),
         &report,
@@ -7402,7 +7412,7 @@ mod tests {
         assert!(!json.contains('\n'), "the wire spelling is compact: {json}");
         assert_eq!(
             crate::doctorclient::from_document(&json),
-            crate::doctor(&config_path).unwrap(),
+            crate::doctor(&config_path, &crate::ProviderRegistry::builtin()).unwrap(),
             "the served report is the one a local pass over the same config produces",
         );
         assert!(
@@ -7557,7 +7567,7 @@ mod tests {
         // config that no longer builds (the daemon re-reads the file, so this is what a
         // config deleted or broken since boot produces), and the deadline.
         let (_config_dir, config_path) = probeless_config();
-        let report = crate::doctor(&config_path).unwrap();
+        let report = crate::doctor(&config_path, &crate::ProviderRegistry::builtin()).unwrap();
         assert_eq!(
             proto::from_line::<Frame>(pass_answer(Ok(Ok(report.clone()))).trim_end()).unwrap(),
             Frame::Meta(Meta::Doctor {
@@ -7566,10 +7576,17 @@ mod tests {
         );
 
         let gone = _config_dir.path().join("gone.conf");
-        let sentence = crate::doctor(&gone).unwrap_err().to_string();
+        let sentence = crate::doctor(&gone, &crate::ProviderRegistry::builtin())
+            .unwrap_err()
+            .to_string();
         assert_eq!(
             proto::from_line::<Frame>(
-                pass_answer(Ok(Err(crate::doctor(&gone).unwrap_err()))).trim_end()
+                pass_answer(Ok(Err(crate::doctor(
+                    &gone,
+                    &crate::ProviderRegistry::builtin()
+                )
+                .unwrap_err())))
+                .trim_end()
             )
             .unwrap(),
             Frame::Meta(Meta::Error { message: sentence }),
@@ -7712,7 +7729,11 @@ mod tests {
         };
         assert!(!json.contains('\n'), "the wire spelling is compact: {json}");
         let root = config_path.display().to_string();
-        let local = crate::validate_card(&root, &crate::validate_report(&config_path));
+        // Through the **same** surface `validate_answer` calls, discovery included: a card
+        // built with a hand-picked registry could agree with the daemon's only by luck,
+        // and would go red the day the developer running the suite installs a plugin.
+        let (report, _providers) = crate::validate_report_installed(&config_path);
+        let local = crate::validate_card(&root, &report);
         assert_eq!(
             crate::card::from_document(&json),
             Some(local.clone()),

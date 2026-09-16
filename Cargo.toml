@@ -36,7 +36,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.87"
+version = "0.2.91"
 edition = "2021"
 license = "MIT"
 homepage = "https://afkd.sh"
@@ -88,3 +88,7 @@ include_dir = "0.7"
 # Name-based (v5) uuids for the claude `session` derivation (ADR-0067 §3): a
 # deterministic namespace+name → uuid, so no key→id map has to be persisted.
 uuid = { version = "1", features = ["v5"] }
+# The plugin manifest's format (ADR-0082 §8): afkd **reads** `afkd-plugin.toml` and never
+# writes one, so the writer half is left out — `parse` + `serde` only. The first format in
+# this workspace afkd does not own, and the one place a third-party parser is trusted.
+toml = { version = "1", default-features = false, features = ["std", "parse", "serde"] }

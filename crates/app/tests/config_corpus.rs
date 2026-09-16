@@ -24,7 +24,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use afkd_app::afkd_config::{Config, ConfigError, Sandbox, SettingsValue, Step};
-use afkd_app::{load, service_plan, validate};
+use afkd_app::{load, service_plan, validate, ProviderRegistry};
 
 const FAMILIES: [&str; 4] = ["clock", "structural", "vendor", "watch"];
 
@@ -338,6 +338,7 @@ fn error_category(err: &ConfigError) -> &'static str {
     match err {
         ConfigError::ReadMainConfig { .. } => "ReadMainConfig",
         ConfigError::ReadInclude { .. } => "ReadInclude",
+        ConfigError::PluginManifest { .. } => "PluginManifest",
         ConfigError::IncludeGlobInDirectory { .. } => "IncludeGlobInDirectory",
         ConfigError::UnclosedBlock { .. } => "UnclosedBlock",
         ConfigError::UnexpectedBrace { .. } => "UnexpectedBrace",
@@ -445,7 +446,8 @@ fn sandbox_paths<'a>(sandbox: &'a Sandbox, key: &str) -> BTreeSet<&'a str> {
 /// holds.
 fn run_valid_fixture(path: &Path, header: &Header, name: &str) {
     let config = load(path).unwrap_or_else(|e| panic!("{name}: expected to load, got {e:?}"));
-    validate(path).unwrap_or_else(|e| panic!("{name}: expected to validate, got {e:?}"));
+    validate(path, &ProviderRegistry::builtin())
+        .unwrap_or_else(|e| panic!("{name}: expected to validate, got {e:?}"));
 
     assert!(
         matches!(header.expect, Expect::Ok),
@@ -566,7 +568,7 @@ fn run_invalid_fixture(path: &Path, header: &Header, name: &str) -> &'static str
     };
     let err = match load(path) {
         Err(e) => e,
-        Ok(_) => validate(path).expect_err(&format!(
+        Ok(_) => validate(path, &ProviderRegistry::builtin()).expect_err(&format!(
             "{name}: expected load or validate to fail, both succeeded"
         )),
     };

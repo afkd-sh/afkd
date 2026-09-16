@@ -20,7 +20,8 @@ use std::time::Duration;
 use afkd_config::{
     daily_config, fswatch_config, hourly_config, instance_base, interval_config, monthly_config,
     none_config, webhook_config, Agent, ConfigError, ConfigWarning, DayTargetToken, DurationSpec,
-    EventKindToken, OrdinalDayToken, OrdinalToken, SettingsError, SettingsSchema, SettingsTree,
+    EventKindToken, Finding, OrdinalDayToken, OrdinalToken, SettingsError, SettingsSchema,
+    SettingsTree,
 };
 use afkd_engine::context::{RunContext, RunToken};
 use afkd_engine::fswatch::EventKind;
@@ -30,7 +31,8 @@ use afkd_engine::schedule::{
 };
 use afkd_engine::sync::StopToken;
 use afkd_engine::trigger::{
-    DailyTrigger, HourlyTrigger, IntervalTrigger, MonthlyTrigger, NoneTrigger, Trigger,
+    DailyTrigger, DriveOutcome, HourlyTrigger, IntervalTrigger, MonthlyTrigger, NoneTrigger,
+    Trigger,
 };
 use afkd_engine::wallclock::Weekday;
 use afkd_engine::watch::{WatchFilter, WatchTrigger};
@@ -43,6 +45,7 @@ use afkd_gitlab::{Gitlab, GitlabIssueTrigger, GitlabMrReviewTrigger};
 use afkd_system::{ChildProcessGroups, LazyFsWatch, SystemClock, SystemWallClock, WebhookRegistry};
 use afkd_trello::{TrelloClient, TrelloTrigger, TriggerIdentity};
 
+use crate::plugins::{Builtins, PluginKind, Plugins};
 use crate::{
     DAILY_KIND, FSWATCH_KIND, HOURLY_KIND, INTERVAL_KIND, MONTHLY_KIND, NONE_KIND, WEBHOOK_KIND,
 };
@@ -199,17 +202,46 @@ fn due_tracker(
         .map(|journal| afkd_engine::duejournal::DueTracker::new(journal, ctx.service_name.clone())))
 }
 
+/// How a kind is provided: by a compiled-in factory, or by an installed plugin's manifest
+/// (ADR-0082). One enum per role, because the two carry different factory types.
+///
+/// The built-in arm always wins the lookup — discovery already refuses a manifest that
+/// names a built-in kind, so the precedence here is belt-and-braces: a config that means
+/// `trigger interval` can never silently get someone else's.
+pub(crate) enum TriggerProvision<'a> {
+    /// A compiled-in provider: its factory.
+    Builtin(TriggerFactory),
+    /// An installed plugin: the manifest's declaration for this kind.
+    Plugin(&'a PluginKind),
+}
+
+/// [`TriggerProvision`]'s worker twin.
+pub(crate) enum WorkerProvision<'a> {
+    /// A compiled-in provider: its factory.
+    Builtin(WorkerFactory),
+    /// An installed plugin: the manifest's declaration for this kind.
+    Plugin(&'a PluginKind),
+}
+
 /// The `kind → provider` map. The only vendor-aware place in the system;
 /// `config` and `engine` never learn a vendor exists.
-pub(crate) struct ProviderRegistry {
+///
+/// It carries **two** tiers since ADR-0082: the compiled-in factories, and whatever is
+/// installed under `<config dir>/plugins`. The plugin tier is an owned [`Plugins`] value
+/// — a registry is *carried* by a build rather than rediscovered, so no build function
+/// ever reads the filesystem and the live `autoscale` mint path does no directory walk.
+/// [`Self::builtin`] carries the empty tier, so every test that takes it is plugin-free by
+/// construction and can never be steered by the developer's own config directory.
+pub struct ProviderRegistry {
     workers: HashMap<&'static str, WorkerFactory>,
     triggers: HashMap<&'static str, TriggerFactory>,
+    plugins: Plugins,
 }
 
 impl ProviderRegistry {
-    /// The registry the binary builds once: the built-in interval trigger plus
-    /// every vendor provider. Adding a vendor is one more `insert` here.
-    pub(crate) fn builtin() -> Self {
+    /// The compiled-in registry: the built-in interval trigger plus every vendor
+    /// provider, and **no** plugins. Adding a vendor is one more `insert` here.
+    pub fn builtin() -> Self {
         let mut workers: HashMap<&'static str, WorkerFactory> = HashMap::new();
         workers.insert(afkd_claude::WORKER_KIND, claude_worker_factory);
         workers.insert(afkd_codex::WORKER_KIND, codex_worker_factory);
@@ -245,31 +277,146 @@ impl ProviderRegistry {
             github_pr_review_trigger_factory,
         );
 
-        Self { workers, triggers }
+        Self {
+            workers,
+            triggers,
+            plugins: Plugins::default(),
+        }
     }
 
-    fn worker(&self, kind: &str) -> Option<WorkerFactory> {
-        self.workers.get(kind).copied()
+    /// The compiled-in registry plus an already-loaded plugin tier — the constructor the
+    /// two discovery constructors and the plugin tests share.
+    pub(crate) fn with_plugins(plugins: Plugins) -> Self {
+        Self {
+            plugins,
+            ..Self::builtin()
+        }
     }
 
-    pub(crate) fn trigger(&self, kind: &str) -> Option<TriggerFactory> {
-        self.triggers.get(kind).copied()
+    /// Discover what is installed under this host's config directory, **accumulating**
+    /// every manifest fault as a located [`Finding`] (ADR-0082 §9).
+    ///
+    /// The registry it returns holds every plugin that *did* load, so a config naming a
+    /// good plugin's kind still validates beside a broken neighbour.
+    pub fn installed() -> (Self, Vec<Finding>) {
+        let (plugins, faults) = Self::discover_plugins();
+        let findings = faults
+            .into_iter()
+            .map(|error| Finding {
+                file: manifest_path_of(&error),
+                error,
+            })
+            .collect();
+        (Self::with_plugins(plugins), findings)
+    }
+
+    /// [`Self::installed`]'s first-fault twin: the constructor `doctor`, the run path and
+    /// the daemon take, so all three refuse a broken manifest identically while
+    /// `validate` cards them all.
+    ///
+    /// Mirrors the config loader's own `load_collecting`/`load` duality, so the "every
+    /// fault vs. the first" choice lives at one place rather than at each discovery site.
+    pub fn installed_strict() -> Result<Self, ConfigError> {
+        let (plugins, faults) = Self::discover_plugins();
+        match faults.into_iter().next() {
+            Some(fault) => Err(fault),
+            None => Ok(Self::with_plugins(plugins)),
+        }
+    }
+
+    /// Discover the plugin tier alone, faults and all — the one walk the two constructors
+    /// above and `afkd plugins` share. It lives here rather than in `plugins` because the
+    /// built-in vocabulary a manifest may not shadow is the registry's own fact.
+    pub(crate) fn discover_plugins() -> (Plugins, Vec<ConfigError>) {
+        Plugins::discover(Self::builtin_kinds().as_builtins())
+    }
+
+    /// The compiled-in kind vocabulary discovery refuses a manifest from shadowing. Built
+    /// from a throwaway [`Self::builtin`] so the two can never disagree — the registry
+    /// stays the one place a kind is registered.
+    fn builtin_kinds() -> BuiltinKinds {
+        let builtin = Self::builtin();
+        let mut triggers: Vec<&'static str> = builtin.triggers.keys().copied().collect();
+        let mut workers: Vec<&'static str> = builtin.workers.keys().copied().collect();
+        triggers.sort_unstable();
+        workers.sort_unstable();
+        BuiltinKinds { triggers, workers }
+    }
+
+    /// The provider for worker kind `kind` — a compiled-in factory, or an installed
+    /// plugin's declaration.
+    fn worker(&self, kind: &str) -> Option<WorkerProvision<'_>> {
+        match self.workers.get(kind).copied() {
+            Some(factory) => Some(WorkerProvision::Builtin(factory)),
+            None => self.plugins.worker(kind).map(WorkerProvision::Plugin),
+        }
+    }
+
+    /// The provider for trigger kind `kind` — a compiled-in factory, or an installed
+    /// plugin's declaration.
+    pub(crate) fn trigger(&self, kind: &str) -> Option<TriggerProvision<'_>> {
+        match self.triggers.get(kind).copied() {
+            Some(factory) => Some(TriggerProvision::Builtin(factory)),
+            None => self.plugins.trigger(kind).map(TriggerProvision::Plugin),
+        }
+    }
+
+    /// The plugin declaration for trigger kind `kind`, if a plugin provides it — the seam
+    /// `build_service` folds a plugin trigger's declared host requirements in through
+    /// (ADR-0014 §7's data-not-downcast rule, applied to the manifest).
+    pub(crate) fn plugin_trigger(&self, kind: &str) -> Option<&PluginKind> {
+        self.plugins.trigger(kind)
     }
 
     /// The registered worker kinds, sorted — the candidate set for a
-    /// "did you mean …?" hint on an unknown worker kind.
-    pub(crate) fn worker_kinds(&self) -> Vec<&'static str> {
-        let mut kinds: Vec<&'static str> = self.workers.keys().copied().collect();
+    /// "did you mean …?" hint on an unknown worker kind. Built-ins **and** whatever is
+    /// installed, so a plugin kind's typo gets the same hint a built-in's does.
+    pub(crate) fn worker_kinds(&self) -> Vec<&str> {
+        let mut kinds: Vec<&str> = self.workers.keys().copied().collect();
+        kinds.extend(self.plugins.worker_kinds());
         kinds.sort_unstable();
         kinds
     }
 
     /// The registered trigger kinds, sorted — the candidate set for a
-    /// "did you mean …?" hint on an unknown trigger kind.
-    pub(crate) fn trigger_kinds(&self) -> Vec<&'static str> {
-        let mut kinds: Vec<&'static str> = self.triggers.keys().copied().collect();
+    /// "did you mean …?" hint on an unknown trigger kind. Built-ins **and** whatever is
+    /// installed.
+    pub(crate) fn trigger_kinds(&self) -> Vec<&str> {
+        let mut kinds: Vec<&str> = self.triggers.keys().copied().collect();
+        kinds.extend(self.plugins.trigger_kinds());
         kinds.sort_unstable();
         kinds
+    }
+
+    /// The [`SettingsSchema`] for **this** registry: the built-in tables, plus the
+    /// duration keys every installed plugin kind declares.
+    pub(crate) fn schema(&self) -> RegistrySchema<'_> {
+        RegistrySchema::over(&self.plugins)
+    }
+}
+
+/// The compiled-in kind vocabulary, owned, so [`Builtins`] can borrow it for the length of
+/// one discovery walk.
+struct BuiltinKinds {
+    triggers: Vec<&'static str>,
+    workers: Vec<&'static str>,
+}
+
+impl BuiltinKinds {
+    fn as_builtins(&self) -> Builtins<'_> {
+        Builtins {
+            triggers: &self.triggers,
+            workers: &self.workers,
+        }
+    }
+}
+
+/// The manifest path a discovery fault locates at. Every fault discovery raises is a
+/// [`ConfigError::PluginManifest`]; the `_` arm exists only because the type is open.
+fn manifest_path_of(error: &ConfigError) -> PathBuf {
+    match error {
+        ConfigError::PluginManifest { path, .. } => path.clone(),
+        _ => PathBuf::new(),
     }
 }
 
@@ -323,6 +470,10 @@ const WORKER_DURATION_KEYS: &[(&str, &[&str])] = &[
 /// can take a schema and still be pure, and why it never needs the registry itself.
 pub(crate) struct BuiltinSchema;
 
+/// The one [`BuiltinSchema`] value, so [`RegistrySchema`]'s fall-through can borrow it for
+/// `'static` rather than from a temporary.
+static BUILTIN_SCHEMA: BuiltinSchema = BuiltinSchema;
+
 impl SettingsSchema for BuiltinSchema {
     fn trigger_duration_keys(&self, kind: &str) -> &[&str] {
         lookup(TRIGGER_DURATION_KEYS, kind)
@@ -339,6 +490,58 @@ impl SettingsSchema for BuiltinSchema {
     }
 }
 
+/// The [`SettingsSchema`] a **registry** answers with: [`BuiltinSchema`]'s two tables,
+/// widened by whatever duration keys the installed plugins declare (ADR-0082 §8).
+///
+/// It **precomputes** its borrowed view at [`ProviderRegistry::schema`] time rather than
+/// reading the manifests per call: a manifest's `durations` is a `Vec<String>`, which
+/// yields `&[String]`, and there is no coercion from that to the trait's `&[&str]`. The
+/// borrowed slices it holds outlive each `&self` borrow, so slice covariance does the rest.
+///
+/// A kind no plugin declares falls through to the built-in tables, and a kind nobody
+/// registered to `&[]` — today's byte-compare, unchanged.
+pub(crate) struct RegistrySchema<'a> {
+    trigger_durations: HashMap<&'a str, Vec<&'a str>>,
+    worker_durations: HashMap<&'a str, Vec<&'a str>>,
+}
+
+impl<'a> RegistrySchema<'a> {
+    /// Walk the plugin tier once, borrowing each declared duration key.
+    fn over(plugins: &'a Plugins) -> Self {
+        let view = |decls: &mut dyn Iterator<Item = (&'a str, &'a crate::plugins::PluginKind)>| {
+            decls
+                .map(|(kind, decl)| (kind, decl.durations.iter().map(String::as_str).collect()))
+                .collect()
+        };
+        Self {
+            trigger_durations: view(&mut plugins.trigger_declarations()),
+            worker_durations: view(&mut plugins.worker_declarations()),
+        }
+    }
+}
+
+impl SettingsSchema for RegistrySchema<'_> {
+    fn trigger_duration_keys(&self, kind: &str) -> &[&str] {
+        match self.trigger_durations.get(kind) {
+            Some(keys) => keys,
+            None => BUILTIN_SCHEMA.trigger_duration_keys(kind),
+        }
+    }
+
+    fn worker_duration_keys(&self, worker_kind: &str) -> &[&str] {
+        // The same empty-kind default `BuiltinSchema` applies: `Config`'s agents carry an
+        // empty `worker_kind` until `resolved_agents` defaults it.
+        let kind = match worker_kind.is_empty() {
+            true => crate::DEFAULT_WORKER_KIND,
+            false => worker_kind,
+        };
+        match self.worker_durations.get(kind) {
+            Some(keys) => keys,
+            None => BUILTIN_SCHEMA.worker_duration_keys(kind),
+        }
+    }
+}
+
 /// The declaration for `kind`, or `&[]` for a kind no provider registered — today's
 /// byte-compare, by construction.
 fn lookup(table: &'static [(&str, &[&str])], kind: &str) -> &'static [&'static str] {
@@ -347,6 +550,101 @@ fn lookup(table: &'static [(&str, &[&str])], kind: &str) -> &'static [&'static s
         .find(|(k, _)| *k == kind)
         .map(|(_, keys)| *keys)
         .unwrap_or(&[])
+}
+
+/// Validate a `trigger <kind> { … }` / `worker <kind> { … }` block against what the
+/// plugin's manifest declares — the **one** helper both the trigger and the worker path
+/// call, so an unknown or missing setting in a plugin block raises the byte-identical
+/// fault shape a built-in kind raises.
+///
+/// It is exactly what a built-in provider does, read from a manifest instead of a
+/// compiled-in table: [`SettingsTree::reject_unknown`] with the declared vocabulary and
+/// cardinality (so a typo gets the same `suggest::nearest` hint), then one
+/// [`SettingsTree::require_present`] per required key (so an omission points at the
+/// block's own opening brace instead of line 0).
+fn validate_plugin_settings(
+    decl: &PluginKind,
+    settings: &SettingsTree,
+    kind: &str,
+) -> Result<(), ConfigError> {
+    settings
+        .reject_unknown(&decl.allowed(), &decl.repeatable())
+        .map_err(|e| invalid_setting(kind, e))?;
+    for key in decl.required() {
+        settings
+            .require_present(key)
+            .map_err(|e| invalid_setting(kind, e))?;
+    }
+    Ok(())
+}
+
+/// The sentence a plugin-provided construct refuses with until the trigger/worker
+/// protocols land: it names the kind, the plugin that provides it, and why nothing ran.
+///
+/// The kind **resolves and constructs** — `doctor` builds through the run path, so
+/// refusing at build time would fail `doctor` on a config that is perfectly well-formed,
+/// and refusing only on the run path would put `validate` and the daemon into exactly the
+/// disagreement [`crate::build_service_trigger`] was factored out to prevent. So the
+/// refusal is deferred to *use*, where it is loud: a trigger's parks its service
+/// `Crashed` with this reason, a worker's fails the task with it.
+fn plugin_unavailable(role: &str, kind: &str, plugin: &str) -> String {
+    format!(
+        "{role} kind `{kind}` is provided by plugin `{plugin}`; this build cannot run a \
+         plugin provider yet"
+    )
+}
+
+/// A trigger for a plugin-provided kind: it constructs, and refuses at drive time with
+/// [`plugin_unavailable`]'s sentence (ADR-0082 — the trigger protocol is its own slice).
+struct PluginTrigger {
+    reason: String,
+}
+
+impl Trigger for PluginTrigger {
+    fn drive(
+        &self,
+        _runner: &(dyn afkd_engine::step::StepsRunner + Sync),
+        _clock: &dyn afkd_engine::clock::Clock,
+        _stop: &StopToken,
+    ) -> DriveOutcome {
+        // `Faulted`, never `Drained`: a service that quietly drained would look healthy
+        // while doing nothing, which is the one thing `drive`'s contract forbids.
+        DriveOutcome::Faulted(self.reason.clone())
+    }
+}
+
+/// [`PluginTrigger`]'s worker twin: it routes and constructs, and fails every task with
+/// [`plugin_unavailable`]'s sentence (ADR-0082 — the worker protocol is its own slice).
+struct PluginWorker {
+    reason: String,
+}
+
+impl Worker for PluginWorker {
+    fn run(&self, _task: &WorkerTask) -> Result<RunOutcome, WorkerError> {
+        Err(WorkerError::Unavailable(self.reason.clone()))
+    }
+}
+
+/// Build the trigger for a plugin-provided kind: validate its block against the manifest,
+/// then construct the deferring [`PluginTrigger`].
+///
+/// It claims no unit (`provides_thread: false`) and prepares no scratch: a plugin declares
+/// neither until the trigger protocol lands, and a config that faults now may become legal
+/// later — never the reverse.
+pub(crate) fn plugin_trigger_factory(
+    decl: &PluginKind,
+    settings: &SettingsTree,
+) -> Result<BuiltTrigger, ConfigError> {
+    validate_plugin_settings(decl, settings, &decl.kind)?;
+    Ok(BuiltTrigger {
+        trigger: Arc::new(PluginTrigger {
+            reason: plugin_unavailable("trigger", &decl.kind, &decl.plugin),
+        }),
+        prepares_scratch: false,
+        manual: false,
+        provides_thread: false,
+        warnings: Vec::new(),
+    })
 }
 
 /// The vendor-blind worker router: dispatches a [`WorkerTask`] to the provider
@@ -1116,7 +1414,7 @@ pub(crate) fn build_worker_router(
     // accumulated across kinds and bubbled to the caller (which stamps + surfaces them).
     let mut warnings: Vec<ConfigWarning> = Vec::new();
     for (kind, group) in groups {
-        let factory = providers
+        let provision = providers
             .worker(&kind)
             .ok_or_else(|| ConfigError::UnknownKind {
                 role: "worker".to_string(),
@@ -1124,7 +1422,26 @@ pub(crate) fn build_worker_router(
                 kind: kind.clone(),
                 line: group.first().map_or(0, |a| a.line),
             })?;
-        let (worker, reqs, warns) = factory(&group, process_groups)?;
+        let (worker, reqs, warns): (Box<dyn Worker + Send + Sync>, _, _) = match provision {
+            WorkerProvision::Builtin(factory) => factory(&group, process_groups)?,
+            // A plugin-provided kind: every agent's settings are validated against the
+            // manifest (the same fault shape a built-in raises), and the manifest's own
+            // host requirements join the config-wide list exactly as a factory's do —
+            // read as declared data, never asked of a running plugin. It raises no
+            // warnings: a manifest declares a vocabulary, not a model catalogue.
+            WorkerProvision::Plugin(decl) => {
+                for agent in &group {
+                    validate_plugin_settings(decl, &agent.settings, &kind)?;
+                }
+                (
+                    Box::new(PluginWorker {
+                        reason: plugin_unavailable("worker", &decl.kind, &decl.plugin),
+                    }),
+                    decl.requires.clone(),
+                    Vec::new(),
+                )
+            }
+        };
         for req in reqs {
             if !requirements.contains(&req) {
                 requirements.push(req);
