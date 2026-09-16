@@ -194,7 +194,8 @@ may be patterned, so that is one directive per directory.
 it would be rewriting a file afkd does not own. Installing a pack places the fragments and
 stops there; uninstalling one *refuses* while your config still includes them, naming the
 file and the line to edit
-([CLI](cli.md#afkd-uninstall-name--remove-an-installed-plugin)).
+([CLI](cli.md#afkd-uninstall-name--remove-an-installed-plugin)). Packaging one of your own is
+[Writing an afkd plugin](plugins.md#the-three-shapes).
 
 ### Each file is spliced at most once
 
@@ -617,6 +618,10 @@ rather than a directory quietly passed over. `afkd plugins` lists what is instal
 
 If the whole `plugins` directory is absent, nothing is installed and nothing is
 reported — it is opt-in, and afkd never creates it.
+
+Writing one is a separate manual: [Writing an afkd plugin](plugins.md) is the author's
+side — the manifest field by field, the two protocols a provider speaks, and what a
+failure does to the service.
 
 Not every plugin provides a kind. A **conf pack** provides none at all — its payload is
 config fragments you splice yourself with one `include`; see

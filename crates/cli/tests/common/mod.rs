@@ -1158,6 +1158,41 @@ pub(crate) fn manifest_path(home: &Path, name: &str) -> PathBuf {
     plugins_root(home).join(name).join("afkd-plugin.toml")
 }
 
+/// The fenced block a published page marks `<!-- example: NAME -->`, without its fence
+/// lines and with a trailing newline — the doc-driven suites' one extractor.
+///
+/// Keyed on the marker rather than on an ordinal, so re-ordering a page's examples moves
+/// nothing here, and **panics** when the marker is absent or the fence is empty: a
+/// renamed example has to redden the test that copied it, never silently skip it.
+pub(crate) fn doc_example(doc: &str, name: &str) -> String {
+    let marker = format!("<!-- example: {name} -->");
+    let mut lines = doc.lines();
+    lines
+        .position(|line| line.trim() == marker)
+        .unwrap_or_else(|| panic!("the page carries no `{marker}`"));
+    let opener = lines
+        .next()
+        .unwrap_or_else(|| panic!("`{marker}` is the page's last line"));
+    assert!(
+        opener.starts_with("```"),
+        "`{marker}` is not immediately above a fence, but above {opener:?}"
+    );
+    let body: Vec<&str> = lines.take_while(|line| !line.starts_with("```")).collect();
+    assert!(!body.is_empty(), "the `{name}` example is an empty fence");
+    format!("{}\n", body.join("\n"))
+}
+
+/// Every `<!-- example: NAME -->` marker a page carries, in page order — so a suite can
+/// prove it copied **all** of them rather than the ones it happened to name.
+pub(crate) fn doc_example_names(doc: &str) -> Vec<String> {
+    doc.lines()
+        .filter_map(|line| {
+            let rest = line.trim().strip_prefix("<!-- example: ")?;
+            Some(rest.strip_suffix(" -->")?.to_string())
+        })
+        .collect()
+}
+
 /// A fresh bin dir holding a `+x` `#!/bin/sh … exit 0` stub for each `name` — the
 /// probe accepts any exit status as "ran" (ADR-0044), and the `/bin/sh` shebang is
 /// resolved absolutely, so the stub runs under a `PATH` restricted to this dir.

@@ -5,7 +5,8 @@
 //! Both are prose, so nothing but a test keeps them honest. Four properties are
 //! machine-checked here, each over the page set its claim is about: the snippet gate (1)
 //! over [`SNIPPET_PAGES`] — every published page whose `conf` fences are real config, so
-//! `README.md` and `docs/concepts.md` join the two manuals — the key-inventory pair
+//! `README.md`, `docs/concepts.md` and `docs/plugins.md` join the two manuals — the
+//! key-inventory pair
 //! (2, 3) over [`MANUALS`], and property 4 `llms.txt`-only for the reason given:
 //!
 //! 1. **Every ```` ```conf ```` block in [`SNIPPET_PAGES`] is a config that `afkd
@@ -65,8 +66,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use common::{
-    config_dir, dir_with_config, run_subcommand, run_subcommand_args, run_subcommand_with_env,
-    spawn_headless_streaming, wait_for, DRAIN_NOTICE,
+    config_dir, dir_with_config, doc_example, run_subcommand, run_subcommand_args,
+    run_subcommand_with_env, spawn_headless_streaming, wait_for, DRAIN_NOTICE,
 };
 
 /// The repo-root manual, read at compile time.
@@ -101,6 +102,14 @@ const CLI_MD: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../do
 const GETTING_STARTED_MD: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../docs/getting-started.md"
+));
+
+/// The plugin authoring guide, whose ```` ```conf ```` fences name kinds a **plugin**
+/// provides rather than a compiled-in one — which is why its [`SNIPPET_PAGES`] row carries
+/// a seed.
+const PLUGINS_MD: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../docs/plugins.md"
 ));
 
 /// The concepts page, which names commands in passing while explaining the pieces.
@@ -220,19 +229,54 @@ const RETIRED_LEAF_DENIERS: &[&str] = &[
 
 const MIN_CONF_SNIPPETS: usize = 12;
 
-/// Every published page whose ```` ```conf ```` fences are real config, with the floor
-/// each must keep so a page that loses its examples reds instead of passing on an empty
-/// set.
-const SNIPPET_PAGES: &[(&str, &str, usize)] = &[
-    ("llms.txt", LLMS_TXT, MIN_CONF_SNIPPETS),
-    ("docs/configuration.md", CONFIGURATION_MD, 40),
+/// Every published page whose ```` ```conf ```` fences are real config, with the floor each
+/// must keep so a page that loses its examples reds instead of passing on an empty set, and
+/// the [`Seed`] its fences need under the temp `$HOME` first.
+const SNIPPET_PAGES: &[(&str, &str, usize, Option<Seed>)] = &[
+    ("llms.txt", LLMS_TXT, MIN_CONF_SNIPPETS, None),
+    ("docs/configuration.md", CONFIGURATION_MD, 40, None),
     // The front door keeps exactly two: the config example a stranger reads first, and the
     // `welcome` service the first run seeds. The worked examples it used to hold belong to
     // `docs/configuration.md` and `examples/gallery/`, which is where the README sends a
     // reader who wants more than a shape.
-    ("README.md", README, 2),
-    ("docs/concepts.md", CONCEPTS_MD, 3),
+    ("README.md", README, 2, None),
+    ("docs/concepts.md", CONCEPTS_MD, 3, None),
+    // Two: the service that names the guide's trigger kind, and the agent that names its
+    // worker kind. Both resolve only against the guide's **own** manifest examples, which
+    // [`seed_documented_plugins`] plants first.
+    (
+        "docs/plugins.md",
+        PLUGINS_MD,
+        2,
+        Some(seed_documented_plugins),
+    ),
 ];
+
+/// What a page's ```` ```conf ```` fences need in the temp `$HOME` before the binary can
+/// read them, run once per snippet against the home `validate` is about to be pointed at.
+/// `None` for a page whose config stands on the compiled-in vocabulary alone — which is
+/// every page but the plugin guide.
+type Seed = fn(&std::path::Path);
+
+/// Plant the plugin guide's own manifest examples under `home`, so a fence naming
+/// `trigger inbox` or `worker echoer` resolves exactly as it does for the reader who
+/// installed those plugins.
+///
+/// The manifests are **lifted from the page**, not written here: that is what makes the
+/// snippet gate check the guide's config fences against the guide's own manifests, so a
+/// setting renamed in one and not the other reds. Nothing is executed — discovery reads a
+/// manifest and never runs the plugin — so no executable is planted beside them.
+fn seed_documented_plugins(home: &std::path::Path) {
+    for (name, example) in [("inbox", "trigger-manifest"), ("echoer", "worker-manifest")] {
+        let dir = config_dir(home).join("plugins").join(name);
+        std::fs::create_dir_all(&dir).expect("mk the documented plugin's dir");
+        std::fs::write(
+            dir.join("afkd-plugin.toml"),
+            doc_example(PLUGINS_MD, example),
+        )
+        .expect("write the documented manifest");
+    }
+}
 
 /// The number of [`Shape::Sketch`] blocks the whole corpus may carry — the two grammar
 /// productions in `docs/configuration.md` (`map NAME { <key> <atom>… }` and
@@ -1124,9 +1168,12 @@ fn snippet_failure(at: &str, shape: Shape, block: &str, text: &str, output: &str
 /// hard "Included file not found", with it a clean exit 0 plus a "No file matches"
 /// warning. Uniform across every snippet rather than special-cased for the one that needs
 /// it.
-fn validate_snippet(at: &str, shape: Shape, block: &str, text: &str) {
+fn validate_snippet(at: &str, shape: Shape, block: &str, text: &str, seed: Option<Seed>) {
     let dir = dir_with_config(text);
     std::fs::create_dir_all(config_dir(dir.path()).join("conf.d")).expect("mk the conf.d dir");
+    if let Some(seed) = seed {
+        seed(dir.path());
+    }
     let out = run_subcommand(dir.path(), "validate");
     let combined = format!(
         "{}{}",
@@ -1201,7 +1248,7 @@ fn every_conf_snippet_passes_afkd_validate() {
     // bare when it carries no directive, inside the named harness when it does — and
     // validated on its own.
     let mut sketches: Vec<String> = Vec::new();
-    for (page, doc, floor) in SNIPPET_PAGES {
+    for (page, doc, floor, seed) in SNIPPET_PAGES {
         let snippets = conf_snippets(page, doc).unwrap_or_else(|err| panic!("{err}"));
         assert!(
             snippets.len() >= *floor,
@@ -1224,12 +1271,12 @@ fn every_conf_snippet_passes_afkd_validate() {
                         snippet.line
                     );
                     let text = wrapped(snippet.shape, &alternative);
-                    validate_snippet(&at, snippet.shape, &alternative, &text);
+                    validate_snippet(&at, snippet.shape, &alternative, &text, *seed);
                 }
             } else {
                 let at = format!("{page}:{}", snippet.line);
                 let text = wrapped(snippet.shape, &snippet.body);
-                validate_snippet(&at, snippet.shape, &snippet.body, &text);
+                validate_snippet(&at, snippet.shape, &snippet.body, &text, *seed);
             }
         }
     }

@@ -2302,6 +2302,8 @@ repo path needs the checkout — there is no public copy of it to fetch.
 
 - `docs/configuration.md` — the same vocabulary with more rationale and prose.
   Web: `https://afkd.sh/docs/configuration`.
+- `docs/plugins.md` — how to write a plugin: the manifest, the trigger and worker
+  protocols, and the control wire. Web: `https://afkd.sh/docs/plugins`.
 - `docs/glossary.md` — the one canonical word per concept, and the pairs it is worth
   not confusing. Web: `https://afkd.sh/docs/glossary`.
 - `examples/gallery/` — 29 focused configs, each isolating one feature, plus a

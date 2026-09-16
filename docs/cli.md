@@ -588,7 +588,8 @@ that directory already holds skills. Takes no arguments.
 ### `afkd plugins` — what is installed
 
 A trigger or worker kind can come from a plugin installed beside your config rather
-than from the binary. This lists what is there:
+than from the binary — see [Writing an afkd plugin](plugins.md) for the author's side of
+one. This lists what is there:
 
 ```text
 afkd: 3 plugins installed
