@@ -36,6 +36,15 @@ serde_json = "1"
 # The plugin manifest parser (ADR-0082 §8): `<config dir>/plugins/<name>/afkd-plugin.toml`
 # is read at discovery and never written, so this is the read half of `toml` only.
 toml.workspace = true
+# The tarball leg of `afkd install` (ADR-0082 §11): one anonymous GET, whose streamed body
+# is capped and piped straight through the two decoders below. The same client the forge
+# spine drives, pinned once in the workspace.
+ureq.workspace = true
+# The `.tar.gz` a forge's archive endpoint serves, unpacked **in process**: the entry guard
+# that refuses an absolute or `..`-bearing member is afkd's own, not a trust in the host's
+# `tar`, and an install needs no host tool it did not declare.
+tar = "0.4"
+flate2 = "1"
 # The `afkd runs` table pads its columns in terminal **cells**, so a CJK or emoji-bearing
 # service segment does not shear every column to its right; the trigger-label guard measures
 # its labels against the same crate the tui's own column budgets use.

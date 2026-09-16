@@ -36,7 +36,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.93"
+version = "0.2.94"
 edition = "2021"
 license = "MIT"
 homepage = "https://afkd.sh"
@@ -92,3 +92,7 @@ uuid = { version = "1", features = ["v5"] }
 # writes one, so the writer half is left out — `parse` + `serde` only. The first format in
 # this workspace afkd does not own, and the one place a third-party parser is trusted.
 toml = { version = "1", default-features = false, features = ["std", "parse", "serde"] }
+# The one-shot HTTP client, shared by the forge spine's pooled JSON drive and the plugin
+# tarball fetch (ADR-0082 §11). Promoted to the workspace so two crates cannot pin the
+# transport independently.
+ureq = "3"

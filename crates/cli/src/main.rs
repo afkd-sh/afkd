@@ -97,6 +97,9 @@ fn run() -> Result<Outcome> {
         Route::Top { target } => top_mode(target),
         Route::UnpackSkills => unpack_skills_mode(),
         Route::Plugins => plugins_mode(),
+        Route::Install(source) => install_mode(source),
+        Route::Update(name) => update_mode(name),
+        Route::Uninstall(name) => uninstall_mode(name),
         Route::Trace(arg) => trace_mode(arg),
         Route::Control {
             verb,
@@ -269,6 +272,80 @@ fn plugins_mode() -> Result<Outcome> {
     match report.faults.is_empty() {
         true => Ok(Outcome::Success),
         false => Ok(Outcome::Failure),
+    }
+}
+
+/// The `afkd install` mode (ADR-0082 §10): fetch a plugin from a source and place it under
+/// this host's plugins root. The fetch/validate/build/place logic lives wholly in
+/// `afkd-app::install_plugin`; the CLI only routes here and renders.
+///
+/// A missing source is a usage refusal (exit 2), like `trace`: `install` needs to be told
+/// *what* to install, and there is no default. Every named fault — an unresolvable source,
+/// a manifest afkd cannot believe, a build that failed, a plugin already installed — is
+/// stderr and exit 1.
+fn install_mode(source: Option<String>) -> Result<Outcome> {
+    let Some(source) = source else {
+        render::install_usage();
+        return Ok(Outcome::Usage);
+    };
+    match afkd_app::install_plugin(&source) {
+        Ok(report) => {
+            render::install_report(&report);
+            Ok(Outcome::Success)
+        }
+        Err(err) => {
+            render::plugin_verb_error("install", &err);
+            Ok(Outcome::Failure)
+        }
+    }
+}
+
+/// The `afkd update` mode (ADR-0082 §10): re-resolve installed plugins' recorded sources
+/// and advance them — one named plugin, or every one of them.
+///
+/// **No usage refusal to make.** The name is optional and omitting it sweeps the lot, which
+/// is what makes a bare `afkd update` mean *update your plugins* — never afkd itself, whose
+/// own update is a git pull and a rebuild (`docs/cli.md` says so where a reader will look).
+///
+/// Exit 0 only when every plugin advanced or was already current; a sweep in which any
+/// plugin was refused or failed is exit 1, however much else moved, so a script gating on
+/// this verb cannot read a partial run as success.
+fn update_mode(name: Option<String>) -> Result<Outcome> {
+    match afkd_app::update_plugins(name.as_deref()) {
+        Ok(report) => {
+            render::update_report(&report);
+            match report.ok() {
+                true => Ok(Outcome::Success),
+                false => Ok(Outcome::Failure),
+            }
+        }
+        Err(err) => {
+            render::plugin_verb_error("update", &err);
+            Ok(Outcome::Failure)
+        }
+    }
+}
+
+/// The `afkd uninstall` mode (ADR-0082 §10): remove an installed plugin and the
+/// `afkd-<name>` entry point that came with it.
+///
+/// A missing name is a usage refusal (exit 2), `install`'s twin. A refusal because a
+/// service still names one of the plugin's kinds is a *fault* — stderr, exit 1 — naming
+/// that service.
+fn uninstall_mode(name: Option<String>) -> Result<Outcome> {
+    let Some(name) = name else {
+        render::uninstall_usage();
+        return Ok(Outcome::Usage);
+    };
+    match afkd_app::uninstall_plugin(&name) {
+        Ok(report) => {
+            render::uninstall_report(&report);
+            Ok(Outcome::Success)
+        }
+        Err(err) => {
+            render::plugin_verb_error("uninstall", &err);
+            Ok(Outcome::Failure)
+        }
     }
 }
 

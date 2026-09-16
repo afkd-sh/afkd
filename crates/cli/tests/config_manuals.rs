@@ -2738,6 +2738,84 @@ fn every_option_the_cli_pages_name_is_accepted() {
 }
 
 #[test]
+fn the_update_section_resolves_the_two_things_a_bare_update_leaves_open() {
+    // `afkd update` has one naming hazard and one behavioural one, and neither is visible
+    // to any other property here: the command-word probe sees the *word*, the option probe
+    // sees flags, and the exit-code probe sees codes. Both hazards are resolved in prose or
+    // nowhere.
+    //
+    // 1. **A bare `afkd update` updates your plugins, not afkd.** Every reader assumes
+    //    otherwise, and afkd's own update is a different thing entirely (a pull and a
+    //    rebuild, ADR-0049) — so the section has to say both halves in one place.
+    // 2. **What the sweep does with a plugin it must refuse.**
+    let section = doc_section(CLI_MD, "### `afkd update [NAME]`");
+    assert!(
+        section.lines().count() >= 10,
+        "the `afkd update` section folds to {} line(s) — the scrape is not reaching it",
+        section.lines().count()
+    );
+
+    let lower = section.to_lowercase();
+    assert!(
+        lower.contains("not afkd itself") || lower.contains("not afkd "),
+        "the `afkd update` section must say the verb does not update afkd itself:\n{section}"
+    );
+    assert!(
+        lower.contains("plugins"),
+        "…and must say what it does update:\n{section}"
+    );
+    for needle in ["refused", "skipped and named", "still advances", "`1`"] {
+        assert!(
+            section.contains(needle) || lower.contains(&needle.to_lowercase()),
+            "the `afkd update` section does not say what the sweep does with a held \
+             plugin — {needle:?} is missing:\n{section}"
+        );
+    }
+
+    // The two sibling verbs are documented as sections too, so the union the command-word
+    // property checks is not being satisfied by a table row alone.
+    for heading in ["### `afkd install SOURCE`", "### `afkd uninstall NAME`"] {
+        let body = doc_section(CLI_MD, heading);
+        assert!(body.lines().count() >= 6, "{heading} has no body:\n{body}");
+    }
+
+    // The install path states plainly that it verifies nothing,
+    // rather than letting a reader assume it does.
+    let install = doc_section(CLI_MD, "### `afkd install SOURCE`").to_lowercase();
+    assert!(
+        install.contains("no signing") && install.contains("no verification"),
+        "the `afkd install` section must say plainly that nothing is verified"
+    );
+    // …and the two child bounds, so a timeout reads as a stated limit rather than a mystery.
+    for needle in ["120 seconds", "600 seconds", "64 mib"] {
+        assert!(
+            install.contains(needle),
+            "the `afkd install` section does not state its {needle} bound"
+        );
+    }
+}
+
+/// The body of the `##`/`###` section `heading` opens, up to the next heading of the same
+/// or a higher level — the section-scrape the CLI-page properties above share.
+fn doc_section<'a>(doc: &'a str, heading: &str) -> &'a str {
+    let level = heading.chars().take_while(|c| *c == '#').count();
+    let start = doc
+        .find(heading)
+        .unwrap_or_else(|| panic!("docs/cli.md has no `{heading}` section"));
+    let body = &doc[start + heading.len()..];
+    let end = body
+        .match_indices('\n')
+        .map(|(at, _)| at + 1)
+        .find(|at| {
+            let line = body[*at..].lines().next().unwrap_or_default();
+            let opened = line.chars().take_while(|c| *c == '#').count();
+            opened > 0 && opened <= level
+        })
+        .unwrap_or(body.len());
+    &body[..end]
+}
+
+#[test]
 fn the_cli_pages_name_the_target_selector_and_no_retired_top_positional() {
     // ADR-0079 moved the daemon's address off `top`'s positional and onto the invocation's
     // `@host[:port]` target. `is_option_token` needs a leading dash, so the selector is

@@ -50,6 +50,7 @@ pub(crate) mod loopback;
 use std::io::Read;
 use std::ops::{Deref, DerefMut};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::{Arc, Mutex};
@@ -1073,6 +1074,72 @@ pub(crate) fn read_trimmed(dir: &Path, name: &str) -> String {
         .unwrap_or_else(|e| panic!("read {name}: {e}"))
         .trim_end()
         .to_string()
+}
+
+/// The installed-plugin fixtures the two plugin suites share (ADR-0082). Lifted here
+/// because each integration test file is its own crate, so a fixture private to one is
+/// unreachable from the other — and these three describe the *same* plugin from the two
+/// ends that must agree about it.
+/// A realistic provider manifest: a forge-shaped trigger with a required credential, a
+/// repeatable filter, a duration-typed poll interval and a host tool, plus a worker kind —
+/// the shape a real out-of-tree provider ships, not a one-key placeholder.
+///
+/// Shared rather than copied, because two suites assert about the *same* plugin from
+/// opposite ends: `e2e_plugins.rs` hand-places it and checks that discovery finds it, and
+/// `e2e_install.rs` drives `afkd install` over it and checks the listing that follows. A
+/// second copy would let the two drift and neither would notice.
+///
+/// `exec` names `<plugin dir>/afkd-linear`, which the sentinel tests make executable.
+pub(crate) fn manifest() -> String {
+    r#"
+name = "linear"
+version = "0.3.1"
+proto = 1
+shape = "provider"
+source = "https://github.com/example/afkd-linear"
+exec = "afkd-linear"
+
+[[trigger]]
+kind = "linear"
+settings = ["api_key", "team", "poll_interval", "label"]
+required = ["api_key", "team"]
+repeatable = ["label"]
+durations = ["poll_interval"]
+[[trigger.requires]]
+executable = "linear-cli"
+probe_args = ["--version"]
+
+[[worker]]
+kind = "linear-bot"
+settings = ["model"]
+"#
+    .to_string()
+}
+
+/// The installed-plugin root under a temp `$HOME` — `<config dir>/plugins` (ADR-0082 §9).
+pub(crate) fn plugins_root(home: &Path) -> PathBuf {
+    config_dir(home).join("plugins")
+}
+
+/// The manifest path of the plugin named `name` under a temp `$HOME`.
+pub(crate) fn manifest_path(home: &Path, name: &str) -> PathBuf {
+    plugins_root(home).join(name).join("afkd-plugin.toml")
+}
+
+/// A fresh bin dir holding a `+x` `#!/bin/sh … exit 0` stub for each `name` — the
+/// probe accepts any exit status as "ran" (ADR-0044), and the `/bin/sh` shebang is
+/// resolved absolutely, so the stub runs under a `PATH` restricted to this dir.
+///
+/// Also the way a test proves something happens with a **scrubbed** `PATH`: a dir holding
+/// only `git` is a host with no compiler on it.
+pub(crate) fn bin_dir_with_stubs(names: &[&str]) -> TempDir {
+    let bin = TempDir::new().expect("tempdir for a stub PATH");
+    for name in names {
+        let path = bin.path().join(name);
+        std::fs::write(&path, "#!/bin/sh\nexit 0\n").expect("write stub");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("mark +x");
+    }
+    bin
 }
 
 /// Whether `git` is on PATH (the worktree suite skips loudly if it is not).

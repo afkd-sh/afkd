@@ -81,6 +81,20 @@ mod plugins;
 // so nothing on a build path ever walks the plugins root.
 pub use plugins::{installed_plugins, PluginsReport};
 
+mod fetch;
+// The three source legs `install`/`update` resolve a plugin through (ADR-0082 §11) — a
+// local copy, a `git clone`, a streamed `.tar.gz`. Reached only by `install`; nothing here
+// is part of the crate's public API.
+
+mod install;
+// The three operator verbs that write the plugins root (ADR-0082 §10), beside the tier that
+// reads it. Mirrors `unpack`: the whole fetch/validate/place/remove concern lives there and
+// the CLI only routes and renders.
+pub use install::{
+    install_plugin, uninstall_plugin, update_plugins, InstallReport, PluginUpdate, PluginVerbError,
+    UninstallReport, UpdateOutcome, UpdateReport,
+};
+
 mod pluginworker;
 // The worker half of the plugin provider protocol (ADR-0082 §5), beside the tier that
 // discovers the manifest declaring it. Reached only by `factories`, which constructs it

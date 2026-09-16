@@ -12,6 +12,11 @@
 //! ever spawning a stranger's binary (ADR-0082 §8). Spawning is the trigger/worker
 //! protocol's business, not this module's.
 //!
+//! It is read, and written in exactly **one** place: [`crate::install`] rewrites the
+//! `source` value — that span alone, in a staging directory, before the plugin is ever
+//! placed — so `update` can re-resolve where the plugin came from. Nothing else writes a
+//! manifest, and nothing writes one that is already installed.
+//!
 //! [`load_from`](Plugins::load_from) is **pure over a path**: it takes the root to walk and
 //! the built-in vocabulary to refuse collisions against, and names no vendor and no
 //! environment variable. [`Plugins::discover`] is the one-line wrapper that resolves the
@@ -73,16 +78,19 @@ struct Manifest {
     version: String,
     proto: u32,
     shape: Shape,
-    source: String,
+    /// Where the plugin was fetched from, carried **spanned**: the install verbs rewrite
+    /// exactly this value's bytes — quotes included — when they record the source they
+    /// resolved, so every comment, unknown field and key order in the file survives a
+    /// write no TOML writer in this workspace could perform (there is none; `toml` is
+    /// taken `parse`+`serde` only). Discovery reads it through
+    /// [`Spanned::into_inner`](toml::Spanned::into_inner) and never sees the span.
+    source: toml::Spanned<String>,
     exec: String,
     /// The command that builds the executable from source, when the plugin is installed
     /// from a checkout. Declared in the schema — so `build = 42` is a named fault rather
     /// than a silently-ignored unknown field — rather than left to the tolerated-unknown
     /// rule above, which would accept any shape at all.
     #[serde(default)]
-    // Read by the install verbs, which are their own slice (ADR-0082 §10): this one only
-    // discovers what is already placed, so the field is declared and not yet consulted.
-    #[allow(dead_code)]
     build: Option<String>,
     #[serde(default)]
     trigger: Vec<KindDecl>,
@@ -322,7 +330,7 @@ impl Plugins {
             name: manifest.name,
             version: manifest.version,
             shape: manifest.shape,
-            source: manifest.source,
+            source: manifest.source.into_inner(),
             kinds,
         });
         for decl in triggers {
@@ -465,6 +473,81 @@ impl Plugins {
             None => (Plugins::default(), Vec::new()),
         }
     }
+}
+
+/// The manifest facts the **install verbs** read, lifted off one parse (ADR-0082 §10).
+///
+/// Discovery answers "does this placed plugin resolve?"; install answers "what is this
+/// staged tree, and where do I put it?" — two questions over the same file, so they share
+/// the one [`Manifest`] parser rather than growing a second schema that could drift from
+/// it. Everything here is the manifest **as written**: nothing is joined onto a directory
+/// and nothing is checked against the built-in vocabulary, because at peek time the tree is
+/// still in staging under whatever name the fetch produced.
+#[derive(Debug)]
+pub(crate) struct ManifestFacts {
+    /// The plugin's name, which is also the directory name it must be placed under.
+    pub(crate) name: String,
+    /// The version `update` compares to decide whether there is anything to advance.
+    pub(crate) version: String,
+    /// What the plugin is — only a `front-end` gets an `afkd-<name>` entry point.
+    pub(crate) shape: Shape,
+    /// The program, relative to the plugin's own directory.
+    pub(crate) exec: String,
+    /// The command line that builds `exec` from source, if the author declared one. A
+    /// plugin that declares none is installed with no toolchain present.
+    pub(crate) build: Option<String>,
+    /// The byte range of the `source` value in the manifest text, **quotes included** —
+    /// what [`crate::install`] overwrites to record the source it actually resolved.
+    pub(crate) source_span: std::ops::Range<usize>,
+}
+
+/// Read the manifest at `path` for the install verbs, or return the one-line problem that
+/// refuses it — the same wording [`Plugins::load_from`] reports a broken manifest with, so
+/// an operator meets one vocabulary whether the plugin is being placed or already is.
+///
+/// Only the manifest's **own** coherence is judged here (it parses, and it speaks this
+/// build's protocol). Everything that needs the tree in its final shape — the name/directory
+/// agreement, the kind vocabulary, the settings cross-checks — is [`Plugins::load_from`]'s,
+/// which install runs over the staged tree before placing it.
+pub(crate) fn manifest_facts(path: &Path) -> Result<ManifestFacts, String> {
+    let text = std::fs::read_to_string(path).map_err(|err| format!("could not be read: {err}"))?;
+    let manifest: Manifest = toml::from_str(&text).map_err(|err| one_line(&err.to_string()))?;
+    if manifest.proto != PLUGIN_PROTO {
+        return Err(format!(
+            "declares plugin protocol {}; this afkd speaks {PLUGIN_PROTO}",
+            manifest.proto
+        ));
+    }
+    // The name **is** the directory name (ADR-0082 §9), and install is the one reader that
+    // meets it before any directory exists — so it is the one that has to refuse a name no
+    // directory could be called. `load_from` gets this for free from its
+    // name-equals-directory check, which a path separator can never satisfy.
+    if !is_directory_name(&manifest.name) {
+        return Err(format!(
+            "declares name `{}`, which cannot be a directory name: a plugin's name is \
+             its directory under the plugins root, so it may not be empty, `.` or \
+             `..`, begin with a dot, or hold a path separator",
+            manifest.name
+        ));
+    }
+    Ok(ManifestFacts {
+        name: manifest.name,
+        version: manifest.version,
+        shape: manifest.shape,
+        exec: manifest.exec,
+        build: manifest.build,
+        source_span: manifest.source.span(),
+    })
+}
+
+/// Whether `name` is usable as one directory name — and, since it also becomes the
+/// `afkd-<name>` entry point of a `front-end`, as one filename.
+fn is_directory_name(name: &str) -> bool {
+    !name.is_empty()
+        && name == name.trim()
+        && !name.starts_with('.')
+        && !name.contains('/')
+        && !name.contains('\0')
 }
 
 /// Fold a multi-line complaint onto one line, so it fits the single-line column contract

@@ -4,9 +4,10 @@
 
 use afkd_app::afkd_config::{ConfigError, ConfigWarning, Finding};
 use afkd_app::{
-    BootstrapError, CardRow, DefaultConfigPathError, PluginsReport, ProbeFinding, ProbeOutcome,
-    ReadinessReport, RunsReport, ServiceDescription, StatusReport, TraceReadError, UnpackReport,
-    UnpackSkillsError, ValidateCard, ValidationReport,
+    BootstrapError, CardRow, DefaultConfigPathError, InstallReport, PluginUpdate, PluginVerbError,
+    PluginsReport, ProbeFinding, ProbeOutcome, ReadinessReport, RunsReport, ServiceDescription,
+    StatusReport, TraceReadError, UninstallReport, UnpackReport, UnpackSkillsError, UpdateOutcome,
+    UpdateReport, ValidateCard, ValidationReport,
 };
 use termcolor::{Color, ColorChoice, ColorSpec, StandardStream, WriteColor};
 use unicode_width::UnicodeWidthStr;
@@ -136,6 +137,27 @@ fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
         out,
         "plugins",
         "List the plugins installed under ~/.config/afkd/plugins and what each provides.",
+        ITEM_WIDTH,
+    )?;
+    // The three plugin verbs (ADR-0082 §10). `SOURCE` and `NAME` are bare where they are
+    // required and bracketed where they are not — the same bracket rule the control verbs
+    // above follow.
+    row(
+        out,
+        "install SOURCE",
+        "Fetch a plugin from a path, a git URL or a tarball URL, and place it.",
+        ITEM_WIDTH,
+    )?;
+    row(
+        out,
+        "update [NAME]",
+        "Advance one installed plugin, or every one of them. Not afkd's own update.",
+        ITEM_WIDTH,
+    )?;
+    row(
+        out,
+        "uninstall NAME",
+        "Remove an installed plugin and the afkd-NAME entry point that came with it.",
         ITEM_WIDTH,
     )?;
     row(
@@ -268,6 +290,12 @@ fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
         "Widen a lane to three, for as long as the daemon lives.",
         EXAMPLE_WIDTH,
     )?;
+    row(
+        out,
+        "afkd install ./my-plugin",
+        "Install a plugin from a checkout you already have.",
+        EXAMPLE_WIDTH,
+    )?;
     row(out, "afkd --help", "Show this help.", EXAMPLE_WIDTH)?;
     row(out, "afkd --version", "Print the version.", EXAMPLE_WIDTH)?;
     writeln!(out)?;
@@ -378,6 +406,149 @@ pub(crate) fn plugins_report(report: &PluginsReport) {
 /// exits 1 — an unreadable manifest is never a silently ignored directory.
 pub(crate) fn plugins_fault(fault: &str) {
     eprintln!("afkd plugins: {fault}");
+}
+
+/// The `afkd install` usage line (ADR-0082 §10), written to stderr when no source was
+/// given — `install` needs to be told *what* to install, and there is no default. The
+/// [`trace_usage`] twin; the caller exits 2 (usage).
+pub(crate) fn install_usage() {
+    eprintln!("{}", install_usage_line());
+}
+
+/// The exact `afkd install` usage line, split from [`install_usage`] so a unit test pins
+/// the wording without capturing process stderr (the [`control_usage_line`] idiom).
+pub(crate) fn install_usage_line() -> String {
+    "afkd: install needs a source: afkd install PATH|GIT_URL|TARBALL_URL".to_string()
+}
+
+/// The `afkd uninstall` usage line, [`install_usage`]'s twin.
+pub(crate) fn uninstall_usage() {
+    eprintln!("{}", uninstall_usage_line());
+}
+
+/// The exact `afkd uninstall` usage line.
+pub(crate) fn uninstall_usage_line() -> String {
+    "afkd: uninstall needs a plugin: afkd uninstall NAME (as `afkd plugins` names it)".to_string()
+}
+
+/// Print the `afkd install` confirmation to stdout, and any advisory to stderr (ADR-0082
+/// §10): what was placed, its version, and the source that was recorded so `update` can
+/// re-resolve it.
+///
+/// The source is echoed because it is **not** always what the operator typed — a local path
+/// is canonicalised — and it is the line `afkd plugins` will show from now on.
+pub(crate) fn install_report(report: &InstallReport) {
+    for line in install_report_lines(report) {
+        println!("{line}");
+    }
+    plugin_verb_warnings(&report.warnings);
+}
+
+/// The exact `afkd install` confirmation lines, split from [`install_report`] so a unit
+/// test pins the wording without capturing stdout.
+pub(crate) fn install_report_lines(report: &InstallReport) -> Vec<String> {
+    let mut lines = vec![format!(
+        "Installed {} {} ({}) from {}",
+        report.name, report.version, report.shape, report.source
+    )];
+    if let Some(entry) = &report.entry_point {
+        lines.push(format!("  → {} runs it", entry.display()));
+    }
+    lines
+}
+
+/// Print the `afkd uninstall` confirmation to stdout, and any advisory to stderr.
+pub(crate) fn uninstall_report(report: &UninstallReport) {
+    for line in uninstall_report_lines(report) {
+        println!("{line}");
+    }
+    plugin_verb_warnings(&report.warnings);
+}
+
+/// The exact `afkd uninstall` confirmation lines.
+pub(crate) fn uninstall_report_lines(report: &UninstallReport) -> Vec<String> {
+    let mut lines = vec![format!("Uninstalled {}", report.name)];
+    if let Some(entry) = &report.entry_point {
+        lines.push(format!("  → removed {}", entry.display()));
+    }
+    lines
+}
+
+/// Print an `afkd update` sweep (ADR-0082 §10): one line per plugin, then the summary.
+///
+/// The two streams are split by **outcome**, not by verb: a plugin that advanced or was
+/// already current is the answer the operator asked for and goes to stdout, while a refusal
+/// or a fault is a diagnostic and goes to stderr — so `afkd update > log` keeps the reasons
+/// visible. The summary always prints, on stdout, because it is the sweep's verdict and a
+/// partial run has to be readable as one.
+pub(crate) fn update_report(report: &UpdateReport) {
+    plugin_verb_warnings(&report.warnings);
+    for entry in &report.plugins {
+        let line = update_line(entry);
+        match entry.outcome {
+            UpdateOutcome::Advanced { .. } | UpdateOutcome::AlreadyCurrent { .. } => {
+                println!("{line}")
+            }
+            UpdateOutcome::Refused { .. } | UpdateOutcome::Failed { .. } => eprintln!("{line}"),
+        }
+    }
+    println!("{}", update_summary_line(report));
+}
+
+/// One plugin's line in an `afkd update` sweep.
+///
+/// A refusal names **every** service that holds one of the plugin's kinds, joined onto the
+/// one line, because an operator who stops only the first is still refused by the second.
+pub(crate) fn update_line(entry: &PluginUpdate) -> String {
+    let name = &entry.name;
+    match &entry.outcome {
+        UpdateOutcome::Advanced { from, to } => format!("{name}: {from} → {to}"),
+        UpdateOutcome::AlreadyCurrent { version } => {
+            format!("{name}: already current at {version}")
+        }
+        UpdateOutcome::Refused { holders } => {
+            format!("afkd update: {name}: refused — {}", holders.join("; "))
+        }
+        UpdateOutcome::Failed { problem } => format!("afkd update: {name}: {problem}"),
+    }
+}
+
+/// The sweep's trailing verdict: how many plugins ended in each outcome, naming only the
+/// outcomes that happened. With nothing installed at all it says so rather than printing a
+/// row of zeroes.
+pub(crate) fn update_summary_line(report: &UpdateReport) -> String {
+    if report.plugins.is_empty() {
+        return "afkd: no plugins installed".to_string();
+    }
+    let [advanced, current, refused, failed] = report.tally();
+    let parts: Vec<String> = [
+        (advanced, "advanced"),
+        (current, "already current"),
+        (refused, "refused"),
+        (failed, "failed"),
+    ]
+    .into_iter()
+    .filter(|(count, _)| *count > 0)
+    .map(|(count, word)| format!("{count} {word}"))
+    .collect();
+    parts.join(", ")
+}
+
+/// Render a plugin verb's failure to stderr (ADR-0082 §10), worded by the error's own
+/// `Display` and prefixed with the verb that raised it — `afkd install: …`, the
+/// [`plugins_fault`] idiom, because three verbs share one error type and a bare `afkd:`
+/// would not say which of them is speaking. The caller exits 1.
+pub(crate) fn plugin_verb_error(verb: &str, err: &PluginVerbError) {
+    eprintln!("afkd {verb}: {err}");
+}
+
+/// Render a plugin verb's advisories to stderr: the entry point's directory is off `$PATH`,
+/// or the config-of-record could not be read. Never a failure on its own — the verb did
+/// what it was asked — so these ride beside a success and the caller still exits 0.
+pub(crate) fn plugin_verb_warnings(warnings: &[String]) {
+    for warning in warnings {
+        eprintln!("afkd: {warning}");
+    }
 }
 
 /// The `afkd trace` usage line (ADR-0068), written to stderr when no positional was given —
@@ -952,6 +1123,140 @@ mod tests {
         let mut buf = NoColor::new(Vec::new());
         write_usage(&mut buf, version).expect("write to in-memory buffer");
         String::from_utf8(buf.into_inner()).expect("utf-8")
+    }
+
+    #[test]
+    fn the_plugin_verb_lines_read_the_way_the_manual_prints_them() {
+        // The three verbs' wording, pinned without capturing a process stream (the
+        // `control_usage_line` idiom) — and against the *same* strings `docs/cli.md`'s
+        // transcripts show, since a manual that quotes a line the binary no longer prints
+        // is worse than one that quotes none.
+        assert_eq!(
+            install_usage_line(),
+            "afkd: install needs a source: afkd install PATH|GIT_URL|TARBALL_URL"
+        );
+        assert!(
+            uninstall_usage_line().starts_with("afkd: uninstall needs a plugin:"),
+            "{}",
+            uninstall_usage_line()
+        );
+
+        // A provider carries no entry point; a front-end names the one it placed.
+        let provider = InstallReport {
+            name: "linear".into(),
+            version: "0.3.1".into(),
+            shape: "provider".into(),
+            source: "https://github.com/example/afkd-linear".into(),
+            entry_point: None,
+            warnings: Vec::new(),
+        };
+        assert_eq!(
+            install_report_lines(&provider),
+            vec![
+                "Installed linear 0.3.1 (provider) from https://github.com/example/afkd-linear"
+                    .to_string()
+            ]
+        );
+        let front_end = InstallReport {
+            name: "web".into(),
+            shape: "front-end".into(),
+            entry_point: Some(PathBuf::from("/home/you/.local/bin/afkd-web")),
+            ..provider.clone()
+        };
+        assert_eq!(
+            install_report_lines(&front_end),
+            vec![
+                "Installed web 0.3.1 (front-end) from https://github.com/example/afkd-linear"
+                    .to_string(),
+                "  → /home/you/.local/bin/afkd-web runs it".to_string(),
+            ]
+        );
+
+        let removed = UninstallReport {
+            name: "web".into(),
+            entry_point: Some(PathBuf::from("/home/you/.local/bin/afkd-web")),
+            warnings: Vec::new(),
+        };
+        assert_eq!(
+            uninstall_report_lines(&removed),
+            vec![
+                "Uninstalled web".to_string(),
+                "  → removed /home/you/.local/bin/afkd-web".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_update_sweep_reads_one_line_per_plugin_and_one_verdict() {
+        // The four outcomes side by side, because the sweep's whole readability is that a
+        // partial run says which plugins did what — and the summary names only the outcomes
+        // that happened, so a clean sweep does not print a row of zeroes.
+        let sweep = UpdateReport {
+            plugins: vec![
+                PluginUpdate {
+                    name: "linear".into(),
+                    outcome: UpdateOutcome::Refused {
+                        holders: vec![
+                            "trigger linear is held by service cards".into(),
+                            "worker linear-bot is held by service cards (agent coder)".into(),
+                        ],
+                    },
+                },
+                PluginUpdate {
+                    name: "notify".into(),
+                    outcome: UpdateOutcome::Advanced {
+                        from: "1.2.0".into(),
+                        to: "1.3.0".into(),
+                    },
+                },
+                PluginUpdate {
+                    name: "pager".into(),
+                    outcome: UpdateOutcome::AlreadyCurrent {
+                        version: "0.9.1".into(),
+                    },
+                },
+                PluginUpdate {
+                    name: "リニア".into(),
+                    outcome: UpdateOutcome::Failed {
+                        problem: "GET https://example.com/x.tar.gz answered HTTP 502".into(),
+                    },
+                },
+            ],
+            warnings: Vec::new(),
+        };
+        let lines: Vec<String> = sweep.plugins.iter().map(update_line).collect();
+        assert_eq!(
+            lines,
+            vec![
+                // Every holder is on the one line: an operator who stops only the first is
+                // still refused by the second.
+                "afkd update: linear: refused — trigger linear is held by service cards; \
+                 worker linear-bot is held by service cards (agent coder)"
+                    .to_string(),
+                "notify: 1.2.0 → 1.3.0".to_string(),
+                "pager: already current at 0.9.1".to_string(),
+                "afkd update: リニア: GET https://example.com/x.tar.gz answered HTTP 502"
+                    .to_string(),
+            ]
+        );
+        assert_eq!(
+            update_summary_line(&sweep),
+            "1 advanced, 1 already current, 1 refused, 1 failed"
+        );
+
+        // A sweep with nothing to sweep says so rather than printing an empty verdict.
+        let nothing = UpdateReport {
+            plugins: Vec::new(),
+            warnings: Vec::new(),
+        };
+        assert_eq!(update_summary_line(&nothing), "afkd: no plugins installed");
+
+        // …and a clean one names only what happened.
+        let clean = UpdateReport {
+            plugins: sweep.plugins[1..3].to_vec(),
+            warnings: Vec::new(),
+        };
+        assert_eq!(update_summary_line(&clean), "1 advanced, 1 already current");
     }
 
     #[test]

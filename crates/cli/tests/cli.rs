@@ -16,7 +16,7 @@
 mod common;
 
 use assert_cmd::Command;
-use common::Daemon;
+use common::{bin_dir_with_stubs, Daemon};
 use predicates::prelude::*;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::PermissionsExt;
@@ -1287,19 +1287,6 @@ fn home_with_skill_declared_python3() -> TempDir {
     )
     .expect("write SKILL.md");
     home
-}
-
-/// A fresh bin dir holding a `+x` `#!/bin/sh … exit 0` stub for each `name` — the
-/// probe accepts any exit status as "ran" (ADR-0044), and the `/bin/sh` shebang is
-/// resolved absolutely, so the stub runs under a `PATH` restricted to this dir.
-fn bin_dir_with_stubs(names: &[&str]) -> TempDir {
-    let bin = TempDir::new().expect("tempdir for a stub PATH");
-    for name in names {
-        let path = bin.path().join(name);
-        std::fs::write(&path, "#!/bin/sh\nexit 0\n").expect("write stub");
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("mark +x");
-    }
-    bin
 }
 
 #[test]

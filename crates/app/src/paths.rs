@@ -273,6 +273,21 @@ pub(crate) fn plugins_dir() -> Option<PathBuf> {
     Some(config_dir()?.join(PLUGINS_SUBDIR_LEAF))
 }
 
+/// The **operator's** own `~/.local/bin` — where `afkd install` places a `front-end`
+/// plugin's `afkd-<name>` entry point (ADR-0082 §10), and the directory `cargo xtask
+/// install` already targets for `afkd` itself.
+///
+/// Deliberately **not** an afkd family: it is not one of the two directories ADR-0075
+/// governs, `$AFKD_HOME` does not redirect it, and afkd never reads anything back out of
+/// it. So it resolves from `$HOME` alone — a host with no `$HOME` can still hold a plugins
+/// root under `$AFKD_HOME`, which is why this returns `None` rather than sharing
+/// [`config_dir`]'s anchor ladder: the caller turns that into its own named fault, and only
+/// for the one shape that needs an entry point.
+pub(crate) fn user_bin_dir() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME").filter(|v| !v.to_string_lossy().trim().is_empty())?;
+    Some(PathBuf::from(home).join(".local").join("bin"))
+}
+
 /// Resolve one of afkd's two directories (ADR-0075) — the **single** place any of
 /// the four environment variables is read.
 ///

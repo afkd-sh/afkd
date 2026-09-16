@@ -26,45 +26,6 @@ use std::time::Duration;
 
 use common::*;
 
-/// A realistic provider manifest: a forge-shaped trigger with a required credential, a
-/// repeatable filter, a duration-typed poll interval and a host tool, plus a worker kind.
-/// `exec` names `<plugin dir>/afkd-linear`, which the sentinel test makes executable.
-fn manifest() -> String {
-    r#"
-name = "linear"
-version = "0.3.1"
-proto = 1
-shape = "provider"
-source = "https://github.com/example/afkd-linear"
-exec = "afkd-linear"
-
-[[trigger]]
-kind = "linear"
-settings = ["api_key", "team", "poll_interval", "label"]
-required = ["api_key", "team"]
-repeatable = ["label"]
-durations = ["poll_interval"]
-[[trigger.requires]]
-executable = "linear-cli"
-probe_args = ["--version"]
-
-[[worker]]
-kind = "linear-bot"
-settings = ["model"]
-"#
-    .to_string()
-}
-
-/// The installed-plugin root under a temp `$HOME` — `<config dir>/plugins` (ADR-0082 §9).
-fn plugins_root(home: &Path) -> std::path::PathBuf {
-    config_dir(home).join("plugins")
-}
-
-/// The manifest path of the plugin named `name` under a temp `$HOME`.
-fn manifest_path(home: &Path, name: &str) -> std::path::PathBuf {
-    plugins_root(home).join(name).join("afkd-plugin.toml")
-}
-
 /// Hand-place `<config dir>/plugins/<name>/afkd-plugin.toml` holding `body` — exactly
 /// what an operator does before the install verbs exist.
 fn install(home: &Path, name: &str, body: &str) {

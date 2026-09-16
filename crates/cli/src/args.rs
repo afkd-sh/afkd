@@ -3,9 +3,11 @@
 //! We classify the raw arguments into a single [`Route`], deciding routing and
 //! exit code explicitly rather than letting a parser library impose its own
 //! help/version/error behavior. Running is the **default action** (ADR-0029):
-//! `validate`, `doctor`, `status`, `top`, `unpack-skills`, `plugins`, `trace`, `reload`, `runs`,
+//! `validate`, `doctor`, `status`, `top`, `unpack-skills`, `plugins`, `install`, `update`,
+//! `uninstall`, `trace`, `reload`, `runs`,
 //! `queue` and the five service control verbs (`start`, `stop`, `restart`, `fire`, `force`)
-//! are the public command words, and the bare invocation is the only way to run. Help is
+//! are the **eighteen** public command words, and the bare invocation is the only way to
+//! run. Help is
 //! the idiomatic `-h`/`--help` flag, not a command. The **first** bare value is
 //! reserved-word-or-positional-`PATH`: a word we do not recognize is the config
 //! `PATH` for the implicit run, **not** a refusal (so `afkd srvices` runs
@@ -15,6 +17,10 @@
 //! `status`, `top`, `unpack-skills`, `plugins` and `reload` accept none; each *service* control verb
 //! takes one **required** positional, the service name — `reload` is the asymmetric sixth,
 //! global like the wire command it sends, so it refuses a positional the way `status` does.
+//! The three plugin verbs (ADR-0082 §10) take one positional each, and are the only
+//! commands whose positional is neither a config file nor a daemon's service: `install`
+//! takes a **required** *source* (a path or a URL), `uninstall` a **required** plugin
+//! *name*, and `update` an **optional** one — omitting it sweeps every installed plugin.
 //! Every command takes **at most one** positional but `queue`, the seventh verb and the one
 //! exception (ADR-0079 §2e): it takes an optional lane *and* an optional width, and the
 //! second slot is only ever fillable once its own command word has been read — so no other
@@ -123,6 +129,20 @@ pub(crate) enum Route {
     /// single-word command like `unpack-skills`: it reads *this* host's `plugins` root, so
     /// it takes no positional, no `--log-format` and no `@host` target.
     Plugins,
+    /// Fetch a plugin from a source and place it under this host's plugins root (ADR-0082
+    /// §10/§11). Takes **one required** positional — a local path, a git URL or a `.tar.gz`
+    /// URL; `None` is a usage line + exit 2, like a control verb's missing service. Reads
+    /// and writes *this* host's directories, so it takes no `@host` target and no
+    /// `--log-format`.
+    Install(Option<String>),
+    /// Re-resolve installed plugins' recorded sources and advance them (ADR-0082 §10).
+    /// Takes **one optional** positional, the plugin to advance; `None` sweeps every
+    /// installed plugin. Local like `install`: no target, no `--log-format`.
+    Update(Option<String>),
+    /// Remove an installed plugin and its `afkd-<name>` entry point (ADR-0082 §10). Takes
+    /// **one required** positional, the plugin name; `None` is a usage line + exit 2. Local
+    /// like its two siblings.
+    Uninstall(Option<String>),
     /// Render a completed run's tree from its persisted `trace.jsonl`, **offline** (no
     /// daemon, no socket; ADR-0068 decision 5). Takes **one optional** positional — a
     /// `trace.jsonl` path, a run directory, or a `<service>/<run>` under
@@ -223,6 +243,12 @@ enum Command {
     UnpackSkills,
     /// List the installed plugins (`plugins`, ADR-0082).
     Plugins,
+    /// Fetch and place a plugin (`install`, ADR-0082 §10).
+    Install,
+    /// Advance installed plugins (`update`, ADR-0082 §10).
+    Update,
+    /// Remove an installed plugin (`uninstall`, ADR-0082 §10).
+    Uninstall,
     /// Render a past run's tree from its `trace.jsonl` offline (`trace`, ADR-0068).
     Trace,
     /// One of the five one-shot control verbs (`start`/`stop`/`restart`/`fire`/`force`,
@@ -350,6 +376,14 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
                         // spelled `./plugins`, and positional-free — it reads a per-home
                         // tree, not a config file.
                         "plugins" => command = Some(Command::Plugins),
+                        // The three plugin verbs (ADR-0082 §10), reserved on the same
+                        // terms as `plugins` beside them — so a config file named
+                        // `update` is spelled `./update` — and each taking the one
+                        // positional as a *source* or a plugin *name*, never a config
+                        // file.
+                        "install" => command = Some(Command::Install),
+                        "update" => command = Some(Command::Update),
+                        "uninstall" => command = Some(Command::Uninstall),
                         "trace" => command = Some(Command::Trace),
                         // The five control verbs (ADR-0079 §2a) are ordinary command words:
                         // reserved here, so `./stop` is how a config file of that name is
@@ -404,6 +438,9 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
                 | Command::Top
                 | Command::UnpackSkills
                 | Command::Plugins
+                | Command::Install
+                | Command::Update
+                | Command::Uninstall
                 | Command::Trace
                 | Command::Control(_)
                 | Command::Reload
@@ -546,6 +583,15 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
         // `unpack-skills` carries no positional (surplus already refused above).
         Some(Command::UnpackSkills) => Ok(Route::UnpackSkills),
         Some(Command::Plugins) => Ok(Route::Plugins),
+        // The three plugin verbs each take the one positional, carried as typed: `main`
+        // renders the usage line for a missing required one, so the parser stays a pure
+        // classifier (ADR-0003), exactly as a control verb's service does. A surplus second
+        // value was already refused above through the ordinary surplus arm, and the `@host`
+        // refusal turned any target into unrecognized input — the plugins root is this
+        // host's.
+        Some(Command::Install) => Ok(Route::Install(positional)),
+        Some(Command::Update) => Ok(Route::Update(positional)),
+        Some(Command::Uninstall) => Ok(Route::Uninstall(positional)),
         // `trace` takes one optional positional (a `trace.jsonl` path / run dir /
         // `<service>/<run>`), like `validate`; a surplus second positional refused above.
         Some(Command::Trace) => Ok(Route::Trace(positional)),

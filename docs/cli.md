@@ -27,6 +27,9 @@ run; this page is the reference.
 | `afkd top` | nothing | Attaches the live dashboard to a running daemon — the local socket, or the daemon an `@host` target names. |
 | `afkd unpack-skills` | nothing | Writes a copy of every bundled skill into your config directory, to read or override. |
 | `afkd plugins` | nothing | Lists the plugins installed under your config directory — name, version, shape, the kinds each provides, and where it came from. |
+| `afkd install SOURCE` | a path or a URL | Fetches a plugin from a local path, a git URL or a tarball URL, validates it, and places it under your config directory. |
+| `afkd update [NAME]` | an optional plugin name | Re-resolves installed plugins' recorded sources and advances them — one named plugin, or every one of them. Updates your *plugins*, not afkd itself. |
+| `afkd uninstall NAME` | one plugin name | Removes an installed plugin, and the entry point that came with it. |
 | `afkd trace [PATH]` | a run to render | Re-renders a completed run's tree from its persisted trace, offline. |
 | `afkd start SERVICE` | one service name | Re-arms a stopped service on a running daemon, and reports what happened. |
 | `afkd stop SERVICE` | one service name | Parks a service, draining whatever it has in flight. |
@@ -50,6 +53,10 @@ names neither a service nor a file.
 `queue` is the one command that takes **two** positionals, both optional — a lane
 and the width to set it to — and a third value there is a usage error like any
 other surplus.
+The three plugin verbs take the one positional too, and are the only commands whose
+positional is neither a config file nor a service: `install` takes a **required**
+source, `uninstall` a **required** plugin name, and `update` an optional one — omit it
+and every installed plugin is swept.
 
 Every command word is reserved, so a config file that happens to share one of
 their names is spelled with a path: `afkd ./stop` runs a file called `stop`,
@@ -607,6 +614,126 @@ afkd plugins: /home/you/.config/afkd/plugins/zed/afkd-plugin.toml: declares plug
 
 Takes no arguments, and no `@host` target — it answers for the machine it runs on.
 
+### `afkd install SOURCE` — fetch a plugin and place it
+
+`afkd plugins` lists what is installed; this is what puts it there. The source is a
+local path, a git URL or a `.tar.gz` URL — never a bare name, which is an index
+lookup afkd does not do:
+
+```sh
+afkd install ./afkd-linear                                 # a checkout you already have
+afkd install https://github.com/example/afkd-linear        # cloned, shallow
+afkd install https://example.com/afkd-linear-0.3.1.tar.gz  # an archive
+```
+
+```text
+Installed linear 0.3.1 (provider) from https://github.com/example/afkd-linear
+```
+
+The source afkd resolved is written into the placed manifest: that is what `afkd
+update` re-resolves later, and what the `SOURCE` column shows. A local path is
+recorded absolute, so a later update does not depend on where you were standing; a
+URL is recorded exactly as you typed it. A clone's `.git` is not carried into your
+config directory — an update re-fetches rather than pulls.
+
+**It never upgrades.** A plugin already installed under that name is refused, names
+`update`, and exits `1`. A plugin can be a running service's trigger provider, and a
+silent swap would change what that daemon does as a side effect of a command that
+reads like a first install.
+
+**Building.** Nothing is compiled unless the plugin's manifest declares a build line,
+so a scripting plugin installs on a host with no toolchain at all. When one is
+declared it runs in the plugin's own staged directory, and failing it fails the
+install loudly: the line, its exit status and everything it wrote reach stderr.
+
+**Nothing is half-placed.** The fetch lands in a staging directory, is validated
+there, and reaches your plugins root by a single rename. A fetch that fails, a
+manifest afkd cannot believe, and a declared build that fails each abort with a named
+fault and leave either the previous plugin or nothing.
+
+**A front-end plugin** also gets an `afkd-<name>` entry point in `~/.local/bin`,
+symlinked at the executable its manifest names, so you run `afkd-web`. A git-style
+`web` subcommand is deliberately not available: the first bare word afkd reads is a
+config path, so typing it would mean "supervise the file named web" — and reserving
+the installed set would make the grammar depend on what happens to be installed. afkd
+warns when that directory is not on your `PATH`, and refuses rather than overwrite a
+file of that name it did not put there itself.
+
+**There is no signing and no verification.** afkd checks no signature, no checksum
+and no publisher identity, and a plugin runs with your daemon's privileges. The one
+thing between you and a stranger's code is that you typed the source yourself:
+nothing here is reachable from a running daemon, no config key triggers a fetch, and
+a reload never installs anything. Read what you install.
+
+**Bounds.** A clone is given 120 seconds and a declared build 600 seconds, after
+which that child's whole process group is ended and the install fails saying so. A
+tarball's body is capped at 64 MiB while it streams, and an archive member that would
+be written outside the staging directory refuses the whole archive.
+
+### `afkd update [NAME]` — advance installed plugins
+
+**This updates your plugins, not afkd itself.** afkd's own update is a `git pull` and
+a rebuild — see [getting started](getting-started.md) — while this verb re-resolves
+each installed plugin's recorded source and advances it.
+
+With a name it advances that one plugin; with none it sweeps every installed plugin:
+
+```sh
+afkd update linear   # one plugin
+afkd update          # every one of them
+```
+
+```text
+linear: 0.3.1 → 0.4.0
+notify: already current at 1.2.0
+1 advanced, 1 already current
+```
+
+Whether there is anything to advance is decided on the version the fetched manifest
+declares. A local checkout you edited without bumping its version is therefore a
+no-op success — bump the version, or uninstall and install it again.
+
+**A plugin whose kind your config still names is refused**, naming the service that
+holds it, so a kind never changes under a config that spells it. In the sweep that
+refusal applies to **that plugin alone**: it is skipped and named, every other plugin
+still advances, and the sweep exits `1`. A plugin that fails — an unreachable source,
+a manifest afkd cannot believe, a build that failed — is likewise left exactly as it
+was while the sweep goes on, and also exits `1`:
+
+```text
+afkd update: linear: refused — trigger linear is held by service cards
+notify: 1.2.0 → 1.3.0
+1 advanced, 1 refused
+```
+
+So a bare `afkd update` exits `0` only when every plugin advanced or was already
+current. A name nobody has installed is a `1`, with the nearest installed spelling as
+a hint — and so is a source that has since renamed itself, which is a *different*
+plugin rather than a new version of this one: uninstall the old name and install the
+new one if that is what the author meant.
+
+### `afkd uninstall NAME` — remove an installed plugin
+
+Removes the plugin's directory and, for a front-end, the `afkd-<name>` entry point
+that came with it — but only when that entry point still points inside the plugin's
+own directory, so a file of that name you wrote yourself is left alone.
+
+```sh
+afkd uninstall linear
+```
+
+```text
+Uninstalled linear
+```
+
+Like `update`, it refuses while your config still names one of the plugin's kinds,
+naming the service that holds it, and exits `1`. Stop that service and take the block
+out of the config first, or point the config at something else. An unknown name is a
+`1` too, with the nearest installed spelling as a hint.
+
+The directory is moved aside and cleared from there, so your plugins root never holds
+a half-removed tree.
+
 ### `afkd trace [PATH]` — re-render a past run
 
 Every fire persists a `trace.jsonl` beside its `run.log`. This reads one back and
@@ -746,7 +873,7 @@ under follow), hidden when everything fits.
 
 | Option | Where | What it does |
 |---|---|---|
-| `@host[:port]` | `afkd top`, `afkd status`, `afkd doctor`, `afkd validate` and the control verbs | Names the daemon to aim at, anywhere in the arguments — `afkd @orion top` and `afkd top @orion` are the same invocation. The port defaults to `8788`. Given to a command with no daemon to name — `unpack-skills`, `plugins`, `trace`, or the bare run — it is unrecognised input. |
+| `@host[:port]` | `afkd top`, `afkd status`, `afkd doctor`, `afkd validate` and the control verbs | Names the daemon to aim at, anywhere in the arguments — `afkd @orion top` and `afkd top @orion` are the same invocation. The port defaults to `8788`. Given to a command with no daemon to name — `unpack-skills`, `plugins`, `install`, `update`, `uninstall`, `trace`, or the bare run — it is unrecognised input. |
 | `--log-format console\|json` | the bare run only | Format for afkd's **own** records — the console stream and the daemon log. `console` is the default; `json` emits one object per line, for a journal. Neither format reformats child output, so a run log is unaffected — but what reaches the *terminal* is always rendered as printable cells, so an escape sequence in a log line cannot repaint your screen. |
 | `--managed` | the bare run only | Marks the daemon as running under a process manager, which lets it sweep its own control group at exit. The packaged systemd unit sets it; never type it by hand. |
 | `-h`, `--help` | anywhere | Prints the usage screen and exits `0`. |
@@ -821,8 +948,8 @@ prints that transcript where you can see it.
 | Code | Meaning |
 |---|---|
 | `0` | Success — a clean validate, a ready host, a reachable daemon, a control verb the daemon did (or had already done), a reload that went live, a queue lane read or set, or a run that drained gracefully. |
-| `1` | Failure — the config did not load or construct, a daemon could not be reached, a trace could not be read, a run corpus could not be listed, a readiness pass was refused, a control verb was declined or named a service the daemon does not have, a reload did not go live, a queue lane could not be read or does not exist, or an unexpected fault escaped. |
-| `2` | Usage error — an unknown switch, a surplus positional, a run-only option behind a command word, a `trace` with nothing to render, a control verb with no service, a config path beside a remote `doctor`'s target, or a queue width outside the accepted range. |
+| `1` | Failure — the config did not load or construct, a daemon could not be reached, a trace could not be read, a run corpus could not be listed, a readiness pass was refused, a control verb was declined or named a service the daemon does not have, a reload did not go live, a queue lane could not be read or does not exist, a plugin could not be fetched, believed, built, placed or removed — including one already installed, one nobody has installed, and one whose kind your config still names — or an unexpected fault escaped. |
+| `2` | Usage error — an unknown switch, a surplus positional, a run-only option behind a command word, a `trace` with nothing to render, a control verb with no service, an `install` with no source or an `uninstall` with no plugin, a config path beside a remote `doctor`'s target, or a queue width outside the accepted range. |
 | `3` | Host not ready — `doctor` only: the config is valid, but a readiness probe failed or could not be determined. Never for a daemon that could not be asked, which is a `1`. |
 | `130` | Forced quit — a second interrupt during the drain. |
 

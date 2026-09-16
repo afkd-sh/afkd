@@ -13,7 +13,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -331,6 +331,16 @@ impl ProviderRegistry {
     /// built-in vocabulary a manifest may not shadow is the registry's own fact.
     pub(crate) fn discover_plugins() -> (Plugins, Vec<ConfigError>) {
         Plugins::discover(Self::builtin_kinds().as_builtins())
+    }
+
+    /// [`Self::discover_plugins`] over an **explicit** root: what `afkd install` validates a
+    /// staged plugin through, and what it reads the already-installed kind vocabulary from.
+    ///
+    /// The built-in collision set is the same one discovery uses, so a staged manifest
+    /// shadowing `interval` is refused in staging by exactly the rule that would have
+    /// refused it once placed — the registry stays the one place a kind is registered.
+    pub(crate) fn load_plugins_from(root: &Path) -> (Plugins, Vec<ConfigError>) {
+        Plugins::load_from(root, Self::builtin_kinds().as_builtins())
     }
 
     /// The compiled-in kind vocabulary discovery refuses a manifest from shadowing. Built
