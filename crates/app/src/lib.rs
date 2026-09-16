@@ -86,6 +86,12 @@ mod fetch;
 // local copy, a `git clone`, a streamed `.tar.gz`. Reached only by `install`; nothing here
 // is part of the crate's public API.
 
+mod pluginindex;
+// The names-not-code index `install` resolves a bare name through (ADR-0082 §11). Reached
+// only by `install`, and only for a word that is neither a URL nor a path that exists —
+// `update` never comes back here.
+pub use pluginindex::IndexFault;
+
 mod install;
 // The three operator verbs that write the plugins root (ADR-0082 §10), beside the tier that
 // reads it. Mirrors `unpack`: the whole fetch/validate/place/remove concern lives there and

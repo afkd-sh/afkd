@@ -70,6 +70,7 @@ const EXAMPLES: &[&str] = &[
     "control-transcript",
     "front-end-client",
     "front-end-output",
+    "index-entry",
 ];
 
 /// The page's H2 sections, in the order the card commissioned them. Asserted **in order**,
@@ -183,6 +184,17 @@ fn make_executable(path: &Path) {
 /// `(stdout, stderr, code)` of one subcommand run under `dir`.
 fn run(dir: &Path, args: &[&str]) -> (String, String, Option<i32>) {
     let out = run_subcommand_args(dir, args);
+    (
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+        out.status.code(),
+    )
+}
+
+/// [`run`] with extra environment — the index legs point `AFKD_PLUGIN_INDEX_URL` at a
+/// loopback server serving the guide's own fence.
+fn run_with_env(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> (String, String, Option<i32>) {
+    let out = run_subcommand_args_with_env(dir, args, env);
     (
         String::from_utf8_lossy(&out.stdout).into_owned(),
         String::from_utf8_lossy(&out.stderr).into_owned(),
@@ -874,4 +886,117 @@ fn the_front_end_section_states_the_wire_is_the_contract() {
             "the front-end section never shows `{frame}`"
         );
     }
+}
+
+#[test]
+fn the_documented_index_entry_is_the_format_afkd_reads() {
+    // The publishing half of the guide, driven the same way its wires are: the page's own
+    // `index-entry` fence is **served as the index** and the real binary resolves through
+    // it. A format the page invents, or a field afkd stopped accepting, reds here rather
+    // than in an author's pull request.
+    if !git_available() {
+        eprintln!("SKIP: git is not on PATH");
+        return;
+    }
+    let fence = example("index-entry");
+
+    // First, verbatim. A name the page's own entries do not list must earn the *unlisted*
+    // fault — which can only happen if the page's bytes parsed as an index, so this is the
+    // assertion that the documented format is the one afkd reads.
+    let dir = dir_with_config("service noop { trigger none {}; run { run_cmd \"true\" } }\n");
+    let published = serve_index(&fence);
+    let (out, err, code) = run_with_env(
+        dir.path(),
+        &["install", "absent-from-the-page"],
+        &[("AFKD_PLUGIN_INDEX_URL", &published.url)],
+    );
+    assert_eq!(code, Some(1), "{out}{err}");
+    assert!(
+        err.contains("no plugin named `absent-from-the-page` is listed"),
+        "the guide's fence did not parse as an index — afkd read it as {err}"
+    );
+    assert_eq!(published.hits(), 1);
+
+    // Then the same fence with **only** its `linear` source rewritten at a repository this
+    // test made, so the entry the page shows really installs. The rewrite is asserted to
+    // have landed: a page whose entry changed shape would otherwise pass vacuously.
+    let source = dir.path().join("afkd-linear");
+    std::fs::create_dir_all(&source).expect("mk the plugin source");
+    std::fs::write(source.join("afkd-plugin.toml"), manifest()).expect("write the manifest");
+    let exec = source.join("afkd-linear");
+    std::fs::write(&exec, "#!/bin/sh\nexec cat\n").expect("write the exec");
+    make_executable(&exec);
+    git_repo(&source);
+    let url = format!("file://{}", source.display());
+    let rewritten = fence.replace("https://github.com/example/afkd-linear", &url);
+    assert!(
+        rewritten.contains(&url) && rewritten != fence,
+        "the guide's `linear` entry no longer names the URL this rewrite replaces:\n{fence}"
+    );
+
+    let local = serve_index(&rewritten);
+    let (out, err, code) = run_with_env(
+        dir.path(),
+        &["install", "linear"],
+        &[("AFKD_PLUGIN_INDEX_URL", &local.url)],
+    );
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(out.contains("Installed linear 0.3.1 (provider)"), "{out}");
+    assert!(
+        plugins_root(dir.path())
+            .join("linear")
+            .join("afkd-linear")
+            .is_file(),
+        "the documented entry resolved but placed nothing"
+    );
+}
+
+#[test]
+fn the_publishing_section_says_listing_is_not_review_and_nothing_is_signed() {
+    // The guide describes the index, so it is where an author
+    // learns that being listed buys them — and their operators — no review at all.
+    let section = doc_section(PLUGINS_MD, "## Publishing a plugin").to_lowercase();
+    for claim in [
+        "not a review",
+        "not an endorsement",
+        "no signature",
+        "no checksum",
+        "no publisher identity",
+        "afkd hosts names, not code",
+        "https://afkd.sh/plugins.json",
+        "web/public/plugins.json",
+        "pull request",
+    ] {
+        assert!(
+            section.contains(claim),
+            "the guide's publishing section drops {claim:?}"
+        );
+    }
+    // …and the `update` consequence, which is what stops an author expecting an edited
+    // entry to move anybody who already has them installed.
+    assert!(
+        section.contains("advances the source it recorded"),
+        "the guide must say `update` does not come back to the index:\n{section}"
+    );
+}
+
+/// The body of the `##` section `heading` opens, up to the next heading of the same or a
+/// higher level — the page-scrape `config_manuals.rs` uses, for the one assertion here that
+/// is about the guide's **prose** rather than about something that runs.
+fn doc_section<'a>(doc: &'a str, heading: &str) -> &'a str {
+    let level = heading.chars().take_while(|c| *c == '#').count();
+    let start = doc
+        .find(heading)
+        .unwrap_or_else(|| panic!("docs/plugins.md has no `{heading}` section"));
+    let body = &doc[start + heading.len()..];
+    let end = body
+        .match_indices('\n')
+        .map(|(at, _)| at + 1)
+        .find(|at| {
+            let line = body[*at..].lines().next().unwrap_or_default();
+            let opened = line.chars().take_while(|c| *c == '#').count();
+            opened > 0 && opened <= level
+        })
+        .unwrap_or(body.len());
+    &body[..end]
 }

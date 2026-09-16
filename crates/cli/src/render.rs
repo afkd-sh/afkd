@@ -145,7 +145,7 @@ fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
     row(
         out,
         "install SOURCE",
-        "Fetch a plugin from a path, a git URL or a tarball URL, and place it.",
+        "Fetch a plugin by name, path, git URL or tarball URL, and place it.",
         ITEM_WIDTH,
     )?;
     row(
@@ -418,7 +418,7 @@ pub(crate) fn install_usage() {
 /// The exact `afkd install` usage line, split from [`install_usage`] so a unit test pins
 /// the wording without capturing process stderr (the [`control_usage_line`] idiom).
 pub(crate) fn install_usage_line() -> String {
-    "afkd: install needs a source: afkd install PATH|GIT_URL|TARBALL_URL".to_string()
+    "afkd: install needs a source: afkd install NAME|PATH|GIT_URL|TARBALL_URL".to_string()
 }
 
 /// The `afkd uninstall` usage line, [`install_usage`]'s twin.
@@ -1133,7 +1133,7 @@ mod tests {
         // is worse than one that quotes none.
         assert_eq!(
             install_usage_line(),
-            "afkd: install needs a source: afkd install PATH|GIT_URL|TARBALL_URL"
+            "afkd: install needs a source: afkd install NAME|PATH|GIT_URL|TARBALL_URL"
         );
         assert!(
             uninstall_usage_line().starts_with("afkd: uninstall needs a plugin:"),

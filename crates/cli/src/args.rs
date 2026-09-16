@@ -19,8 +19,10 @@
 //! global like the wire command it sends, so it refuses a positional the way `status` does.
 //! The three plugin verbs (ADR-0082 §10) take one positional each, and are the only
 //! commands whose positional is neither a config file nor a daemon's service: `install`
-//! takes a **required** *source* (a path or a URL), `uninstall` a **required** plugin
-//! *name*, and `update` an **optional** one — omitting it sweeps every installed plugin.
+//! takes a **required** *source* — a plugin name, a path or a URL, which `afkd-app`
+//! resolves in that order through the published index (ADR-0082 §11) — `uninstall` a
+//! **required** plugin *name*, and `update` an **optional** one — omitting it sweeps every
+//! installed plugin.
 //! Every command takes **at most one** positional but `queue`, the seventh verb and the one
 //! exception (ADR-0079 §2e): it takes an optional lane *and* an optional width, and the
 //! second slot is only ever fillable once its own command word has been read — so no other

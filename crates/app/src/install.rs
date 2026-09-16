@@ -21,6 +21,12 @@
 //! they typed the source themselves. `docs/cli.md` and `docs/security-review.md` both say
 //! so plainly rather than implying otherwise.
 //!
+//! **A name is resolved before anything else happens.** `install` takes a bare name too,
+//! which [`crate::pluginindex`] turns into a source before this module's first effect — so
+//! the index is read at most once per install, is never read for a URL or a path the
+//! operator can spell, and is never read at all by `update` or `uninstall`, which work from
+//! the source the placed manifest recorded.
+//!
 //! `update` and `uninstall` both read the config-of-record and refuse while a service
 //! holds one of the plugin's kinds, naming that service. `install` needs no such check:
 //! nothing is installed under that name yet, which is why it refuses an already-installed
@@ -44,6 +50,7 @@ use afkd_system::{ChildProcessGroups, SpawnSpec, SpawnStdio};
 use crate::factories::ProviderRegistry;
 use crate::fetch::{fetch_into, FetchFault, PluginSource};
 use crate::paths::{anchor_unset, config_dir, user_bin_dir, Family, PLUGINS_SUBDIR_LEAF};
+use crate::pluginindex::{is_name, resolve, IndexFault};
 use crate::plugins::{manifest_facts, InstalledPlugin, ManifestFacts, Shape, MANIFEST_FILENAME};
 use crate::reconcile::{collect_reachable_refs, ReachableRefs};
 
@@ -244,6 +251,25 @@ pub enum PluginVerbError {
     /// public API for nobody.
     #[error("{0}")]
     Fetch(String),
+    /// A bare name did not resolve through the published index — it is not listed, the
+    /// index did not answer, or the index did not parse.
+    #[error(transparent)]
+    Index(#[from] IndexFault),
+    /// The index resolved the name, and **that** source then failed to fetch.
+    ///
+    /// Worded so it can never be read as "no such plugin": the name *was* listed, and the
+    /// URL it was listed at is named beside the fault the fetch left behind, so an operator
+    /// knows the entry is fine and its author's host is not.
+    #[error("the index resolves `{name}` to {resolved}, which could not be fetched: {problem}")]
+    IndexedSource {
+        /// The name as the operator typed it.
+        name: String,
+        /// The source the index resolved it to. Not spelled `source`, which `thiserror`
+        /// reserves for the underlying error a variant wraps.
+        resolved: String,
+        /// The fetch layer's own sentence, unchanged.
+        problem: String,
+    },
     /// The fetched tree's manifest is missing, unreadable, or afkd cannot believe it. The
     /// `problem` is worded exactly as `afkd plugins` words a broken installed manifest, so
     /// an operator meets one vocabulary either way.
@@ -356,8 +382,11 @@ pub enum PluginVerbError {
     },
 }
 
-/// Install the plugin at `source` — a local path, a git URL or a `.tar.gz` URL — into
-/// `<config dir>/plugins/<name>` (ADR-0082 §10, §11).
+/// Install the plugin at `source` — a bare name, a local path, a git URL or a `.tar.gz`
+/// URL — into `<config dir>/plugins/<name>` (ADR-0082 §10, §11).
+///
+/// A **name** is resolved through the published index first (see [`Requested`]); everything
+/// else is used exactly as it was typed, and the index is never asked.
 ///
 /// **Never an upgrade.** A plugin already installed under that name is refused, naming
 /// `afkd update`; see [`PluginVerbError::AlreadyInstalled`] for why a silent swap is the
@@ -370,13 +399,15 @@ pub enum PluginVerbError {
 pub fn install_plugin(source: &str) -> Result<InstallReport, PluginVerbError> {
     let config_dir = config_dir().ok_or(PluginVerbError::HomeUnset)?;
     let plugins_root = config_dir.join(PLUGINS_SUBDIR_LEAF);
-    let resolved = PluginSource::classify(source);
-    // The one place an unrecognised word finally fails, before anything is created.
-    let recorded = resolved.recorded()?;
+    // The one place a name becomes a source and an unrecognised word finally fails, before
+    // anything is created — and the only place the index is ever read.
+    let requested = Requested::from_word(source)?;
+    let recorded = requested.recorded.clone();
 
     let groups = ChildProcessGroups::new();
     let stage = StagingDir::new(&config_dir)?;
-    let (root, facts) = fetch_and_peek(&resolved, &stage, &groups)?;
+    let (root, facts) =
+        fetch_and_peek(&requested.source, &stage, &groups).map_err(|err| requested.blame(err))?;
 
     let live = plugins_root.join(&facts.name);
     if live.exists() {
@@ -686,6 +717,79 @@ impl Drop for StagingDir {
         // refuses a non-empty directory, so a concurrent verb's tree is safe.
         if let Some(parent) = self.root.parent() {
             let _ = fs::remove_dir(parent);
+        }
+    }
+}
+
+/// What `afkd install` was actually asked for: the operator's word, the source it means,
+/// and whether the index is what decided that.
+///
+/// The resolution order lives here and nowhere else (ADR-0082 §11). It is decided from the
+/// **string plus one `exists` probe**, never from the network, so every URL and every real
+/// path installs with the index unreachable — and a word that was an attempt at a path
+/// keeps the path fault rather than being looked up.
+struct Requested {
+    /// The word as the operator typed it, trimmed. What an index fault has to name.
+    word: String,
+    /// The source the rest of the install works over.
+    source: PluginSource,
+    /// What goes into the placed manifest — and so what `update` re-resolves later. For a
+    /// name-installed plugin this is the **resolved** URL, which is why `update` never
+    /// needs the index again.
+    recorded: String,
+    /// Whether [`Self::source`] came from the index rather than from the operator.
+    via_index: bool,
+}
+
+impl Requested {
+    /// Decide what `word` names.
+    fn from_word(word: &str) -> Result<Self, PluginVerbError> {
+        let word = word.trim();
+        let direct = PluginSource::classify(word);
+        // `recorded` is the whole probe: it canonicalises a path and refuses one that is
+        // not a directory, so its `Ok` is exactly "a URL, or a path that is really there".
+        match direct.recorded() {
+            // The operator's own spelling. Used as typed, with no request made — which is
+            // what keeps every URL and path install working while the index is down.
+            Ok(recorded) => Ok(Requested {
+                word: word.to_string(),
+                source: direct,
+                recorded,
+                via_index: false,
+            }),
+            // Only a bare name goes to the index. `./nope`, `/srv/nope` and `~/x` keep the
+            // fetch layer's sentence, so a mistyped path still reads as a mistyped path.
+            Err(fault) if !is_name(word) => Err(fault.into()),
+            Err(_) => Self::through_the_index(word),
+        }
+    }
+
+    /// Resolve a bare `name` through the published index.
+    fn through_the_index(name: &str) -> Result<Self, PluginVerbError> {
+        let source = PluginSource::classify(&resolve(name)?);
+        // Infallible in practice — the index parser refuses an entry whose source is not a
+        // URL — but taken through the same door as every other source rather than unwrapped.
+        let recorded = source.recorded()?;
+        Ok(Requested {
+            word: name.to_string(),
+            source,
+            recorded,
+            via_index: true,
+        })
+    }
+
+    /// Re-word a fetch failure when the **index** chose the source.
+    ///
+    /// Only a fetch fault is re-worded — a manifest afkd cannot believe, or a build that
+    /// failed, is the plugin's own problem and already says so.
+    fn blame(&self, err: PluginVerbError) -> PluginVerbError {
+        match err {
+            PluginVerbError::Fetch(problem) if self.via_index => PluginVerbError::IndexedSource {
+                name: self.word.clone(),
+                resolved: self.recorded.clone(),
+                problem,
+            },
+            other => other,
         }
     }
 }

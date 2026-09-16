@@ -2840,6 +2840,41 @@ fn the_update_section_resolves_the_two_things_a_bare_update_leaves_open() {
             "the `afkd install` section does not state its {needle} bound"
         );
     }
+
+    // The name index (ADR-0082 §11): where it is, what it resolves, what it is not, and
+    // the four faults it can produce. A manual that described the lookup without the
+    // no-review sentence would leave a reader assuming a listed plugin had been vetted.
+    //
+    // Matched against a **whitespace-collapsed** copy: these are sentences, and a claim
+    // that survives only until somebody re-wraps the paragraph is not a gate.
+    let flat = install.split_whitespace().collect::<Vec<_>>().join(" ");
+    for needle in [
+        "https://afkd.sh/plugins.json",
+        "afkd install linear",
+        "names, not code",
+        "not a review",
+        "not an endorsement",
+        "phone book",
+        "never asked",
+        "exit `1`",
+    ] {
+        assert!(
+            flat.contains(&needle.to_lowercase()),
+            "the `afkd install` section does not describe the name index — {needle:?} is \
+             missing"
+        );
+    }
+    // …and `update`'s decided behaviour, stated in both sections a reader might land in.
+    assert!(
+        flat.contains("never comes back to the index"),
+        "the `afkd install` section must say `update` does not re-resolve through the index"
+    );
+    let flat_update = section.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        flat_update.to_lowercase().contains("never from the index"),
+        "the `afkd update` section must say a plugin advances from its recorded source, \
+         not the index:\n{section}"
+    );
 }
 
 /// The body of the `##`/`###` section `heading` opens, up to the next heading of the same

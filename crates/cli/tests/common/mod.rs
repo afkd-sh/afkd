@@ -47,12 +47,13 @@
 
 pub(crate) mod loopback;
 
-use std::io::Read;
+use std::io::{Read, Write};
 use std::ops::{Deref, DerefMut};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -1209,6 +1210,41 @@ pub(crate) fn bin_dir_with_stubs(names: &[&str]) -> TempDir {
     bin
 }
 
+/// Turn `dir` into a git repository with one commit holding whatever is already in it, so a
+/// `file://` clone of it succeeds. [`git_init_repo`]'s twin, without the seed file — a
+/// plugin source tree is committed exactly as the author wrote it.
+pub(crate) fn git_repo(dir: &Path) {
+    git_init(dir);
+    git_commit(dir, "the plugin");
+}
+
+/// An empty repository at `dir`, with the identity a commit needs.
+fn git_init(dir: &Path) {
+    git(dir, &["init", "-q"]);
+    git(dir, &["config", "user.email", "e2e@example.com"]);
+    git(dir, &["config", "user.name", "e2e"]);
+}
+
+/// Commit whatever has changed in `dir` — how a test gives a **clone** something new to
+/// fetch, the way rewriting a manifest does for a local path.
+pub(crate) fn git_commit(dir: &Path, message: &str) {
+    git(dir, &["add", "."]);
+    git(dir, &["commit", "-q", "-m", message]);
+}
+
+/// One `git` invocation in `dir`, silenced, asserting it succeeded.
+fn git(dir: &Path, args: &[&str]) {
+    let ok = Command::new("git")
+        .current_dir(dir)
+        .args(args)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    assert!(ok, "git {args:?} failed");
+}
+
 /// Whether `git` is on PATH (the worktree suite skips loudly if it is not).
 pub(crate) fn git_available() -> bool {
     Command::new("git")
@@ -1303,21 +1339,97 @@ pub(crate) fn skill_path(rel: &str) -> PathBuf {
 /// `in_worktree HEAD`. Commits whatever already lives in `dir` (the seeded
 /// `afkd.conf` plus a seed file).
 pub(crate) fn git_init_repo(dir: &Path) {
-    let git = |args: &[&str]| {
-        let ok = Command::new("git")
-            .current_dir(dir)
-            .args(args)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
-        assert!(ok, "git {args:?} failed");
-    };
-    git(&["init", "-q"]);
-    git(&["config", "user.email", "e2e@example.com"]);
-    git(&["config", "user.name", "e2e"]);
+    git_init(dir);
     std::fs::write(dir.join("seed.txt"), "seed\n").expect("write seed");
-    git(&["add", "."]);
-    git(&["commit", "-q", "-m", "seed"]);
+    git_commit(dir, "seed");
+}
+
+/// A loopback stand-in for the plugin name index on afkd.sh (ADR-0082 §11), which keeps
+/// answering and **counts** every request that reaches it.
+///
+/// Shared by `e2e_install.rs` and `e2e_plugin_docs.rs`, which ask about the same file from
+/// opposite ends — the verb's behaviour, and the guide's documented format.
+///
+/// The counter is the point. "A URL or a path never asks the index" is a claim about an
+/// *absence*, and a one-shot server proves nothing about one: what it takes is a server
+/// that was up, was reachable, and still saw zero. Stopped by its own [`Drop`], so no
+/// thread outlives the test.
+pub(crate) struct IndexServer {
+    /// The URL to point `AFKD_PLUGIN_INDEX_URL` at.
+    pub(crate) url: String,
+    /// The port, so [`Drop`] can wake the accept.
+    port: u16,
+    /// Requests that reached the listener.
+    hits: Arc<AtomicUsize>,
+    /// Set by [`Drop`] before the wake-up connection.
+    stop: Arc<AtomicBool>,
+    /// The accept loop.
+    server: Option<JoinHandle<()>>,
+}
+
+impl IndexServer {
+    /// How many requests have arrived so far.
+    pub(crate) fn hits(&self) -> usize {
+        self.hits.load(Ordering::SeqCst)
+    }
+}
+
+impl Drop for IndexServer {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        // `accept` blocks, so the flag alone would never be read. One connection wakes it.
+        let _ = std::net::TcpStream::connect(("127.0.0.1", self.port));
+        if let Some(server) = self.server.take() {
+            let _ = server.join();
+        }
+    }
+}
+
+/// Serve `body` as `/plugins.json` on loopback, as the deployed site serves it.
+pub(crate) fn serve_index(body: &str) -> IndexServer {
+    serve_index_with_status(body, "200 OK")
+}
+
+/// [`serve_index`] with the status line spelled out — the leg where the index route itself
+/// answers something that is not a success.
+pub(crate) fn serve_index_with_status(body: &str, status: &str) -> IndexServer {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let port = listener.local_addr().expect("addr").port();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let stop = Arc::new(AtomicBool::new(false));
+    let head = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
+         Connection: close\r\n\r\n",
+        body.len()
+    );
+    let payload = body.to_string();
+    let (counter, flag) = (Arc::clone(&hits), Arc::clone(&stop));
+    let server = std::thread::spawn(move || {
+        while let Ok((mut socket, _)) = listener.accept() {
+            if flag.load(Ordering::SeqCst) {
+                return;
+            }
+            counter.fetch_add(1, Ordering::SeqCst);
+            let mut request = [0u8; 2048];
+            let _ = socket.read(&mut request);
+            let _ = socket.write_all(head.as_bytes());
+            let _ = socket.write_all(payload.as_bytes());
+            let _ = socket.flush();
+        }
+    });
+    IndexServer {
+        url: format!("http://127.0.0.1:{port}/plugins.json"),
+        port,
+        hits,
+        stop,
+        server: Some(server),
+    }
+}
+
+/// A loopback port nothing is listening on: "the network is unavailable", locally and
+/// deterministically. The port really existed and is now closed, so a connection to it is
+/// refused rather than left hanging on a firewall.
+pub(crate) fn closed_port() -> u16 {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    listener.local_addr().expect("addr").port()
 }

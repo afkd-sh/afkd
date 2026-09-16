@@ -248,27 +248,6 @@ fn installs_from_a_git_url() {
     );
 }
 
-/// Turn `dir` into a git repository with one commit holding whatever is already in it, so a
-/// `file://` clone of it succeeds.
-fn git_repo(dir: &Path) {
-    let git = |args: &[&str]| {
-        let ok = Command::new("git")
-            .current_dir(dir)
-            .args(args)
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
-        assert!(ok, "git {args:?} failed");
-    };
-    git(&["init", "-q"]);
-    git(&["config", "user.email", "e2e@example.com"]);
-    git(&["config", "user.name", "e2e"]);
-    git(&["add", "."]);
-    git(&["commit", "-q", "-m", "the plugin"]);
-}
-
 #[test]
 fn installs_from_a_tarball_url() {
     // A real `.tar.gz` served once over loopback, with the one
@@ -1412,4 +1391,385 @@ fn the_help_screen_and_the_manual_agree_on_the_three_verbs() {
         out.contains("Not afkd's own update"),
         "the help screen must resolve the `update` hazard where a reader meets it:\n{out}"
     );
+}
+
+// --- `afkd install NAME`, through the index on afkd.sh (ADR-0082 §11) ---------------
+//
+// Four failure shapes have to stay four different sentences — "not listed", "the index did
+// not answer", "the index did not parse", "the source the index named did not fetch" — so
+// every leg below asserts its own phrase present **and** the other three's absent. And the
+// claim these legs exist to protect ("a URL or a path never asks the index") is an
+// *absence*, so the index server counts what reaches it: a zero is the only direct proof.
+
+/// An index listing `name` at `source`, as an author's pull request would add it.
+fn index_listing(name: &str, source: &str) -> String {
+    format!(r#"{{"index": 1, "plugins": {{"{name}": {{"source": "{source}"}}}}}}"#)
+}
+
+/// The four faults' distinguishing phrases. Each leg asserts its own present and the other
+/// three absent, which is what makes "a name that resolves to a source that then fails must
+/// not read as *no such plugin*" a **structural** guarantee rather than a wording habit.
+const FAULT_PHRASES: [&str; 4] = [
+    "no plugin named",
+    "could not be reached",
+    "could not be read",
+    "the index resolves",
+];
+
+/// Assert `err` says exactly one of [`FAULT_PHRASES`] — `mine` — and none of the others.
+fn only_this_fault(err: &str, mine: &str) {
+    assert!(
+        err.contains(mine),
+        "the fault does not say {mine:?}:\n{err}"
+    );
+    for other in FAULT_PHRASES.iter().filter(|phrase| **phrase != mine) {
+        assert!(
+            !err.contains(other),
+            "the {mine:?} fault also reads as {other:?}, so the two are not distinct:\n{err}"
+        );
+    }
+}
+
+#[test]
+fn installs_by_name_through_the_index() {
+    // The index maps `linear` to a `file://` git remote the test just made, so the
+    // whole resolution runs for real and nothing leaves the box.
+    if !git_available() {
+        eprintln!("SKIP: git is not on PATH");
+        return;
+    }
+    let dir = dir_with_config(NEUTRAL_CONFIG);
+    let source = plant_source(dir.path(), "linear", &manifest());
+    git_repo(&source);
+    let url = format!("file://{}", source.display());
+
+    // The negative control first: the same word against an index that lists nothing is a
+    // refusal that places nothing — so the success below is the *entry's* doing, not the
+    // word's.
+    let empty = serve_index(r#"{"index": 1, "plugins": {}}"#);
+    let (out, err, code) = run_with_env(
+        dir.path(),
+        &["install", "linear"],
+        &[("AFKD_PLUGIN_INDEX_URL", &empty.url)],
+    );
+    assert_eq!(code, Some(1), "{out}{err}");
+    only_this_fault(&err, "no plugin named");
+    nothing_was_placed(dir.path(), "linear");
+    assert_eq!(empty.hits(), 1, "the index is read once per install");
+
+    let index = serve_index(&index_listing("linear", &url));
+    let (out, err, code) = run_with_env(
+        dir.path(),
+        &["install", "linear"],
+        &[("AFKD_PLUGIN_INDEX_URL", &index.url)],
+    );
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(out.contains("Installed linear 0.3.1 (provider)"), "{out}");
+    assert_eq!(
+        index.hits(),
+        1,
+        "the index is read once, not per source leg"
+    );
+
+    // The plugin the entry pointed at is what was placed — and what is **recorded** is the
+    // resolved URL, never the name, which is the whole reason `update` needs no index.
+    assert_eq!(
+        listed_version(dir.path(), "linear").as_deref(),
+        Some("0.3.1")
+    );
+    assert_eq!(
+        listed_source(dir.path(), "linear").as_deref(),
+        Some(url.as_str()),
+        "a name-installed plugin records the source it resolved to, not the name"
+    );
+    let placed = plugins_root(dir.path()).join("linear");
+    assert!(placed.join("afkd-linear").is_file(), "the tree was placed");
+    assert!(
+        !placed.join(".git").exists(),
+        "a checkout must not be carried into the operator's config directory"
+    );
+
+    // …and it resolves as a kind, which is what installing it was for. The config is
+    // rewritten in place so this is the same `$HOME` the install ran under.
+    std::fs::write(
+        main_conf(dir.path()),
+        "agent coder { timeout 30m; worker linear-bot { model \"m\" } }\n\
+         service cards {\n\
+         \x20 trigger linear { api_key \"lin_api_abc123\"; team \"media\"; \
+         poll_interval 2m; label \"bug\" }\n\
+         \x20 run { run_agent coder { prompt \"hi\" } }\n\
+         }\n",
+    )
+    .expect("rewrite the config");
+    let (out, err, code) = run(dir.path(), &["validate"]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(out.contains("valid"), "{out}{err}");
+}
+
+#[test]
+fn a_path_or_a_url_never_touches_the_index() {
+    // Three legs that must resolve from the string plus one `exists` probe alone, with
+    // a **live, counting** index server pointed at: the counter's zero is the assertion.
+    if !git_available() {
+        eprintln!("SKIP: git is not on PATH");
+        return;
+    }
+    let dir = dir_with_config(NEUTRAL_CONFIG);
+    let path_source = plant_source(dir.path(), "linear", &manifest());
+    let git_source = plant_source(dir.path(), "notify", &plugin_manifest("notify", "1.2.0"));
+    git_repo(&git_source);
+    let git_url = format!("file://{}", git_source.display());
+
+    // The index lists *both* names, at a source that would fail — so if a leg below did
+    // consult it, that leg would fail rather than quietly pass on the same outcome.
+    let index = serve_index(&format!(
+        r#"{{"index": 1, "plugins": {{
+             "linear": {{"source": "http://127.0.0.1:{closed}/decoy.tar.gz"}},
+             "notify": {{"source": "http://127.0.0.1:{closed}/decoy.tar.gz"}}
+           }}}}"#,
+        closed = closed_port()
+    ));
+    let pointed = [("AFKD_PLUGIN_INDEX_URL", index.url.as_str())];
+
+    // A relative path, an absolute path and a git URL.
+    for source in [
+        "sources/linear".to_string(),
+        path_source.display().to_string(),
+        git_url.clone(),
+    ] {
+        let (out, err, code) = run_with_env(dir.path(), &["install", &source], &pointed);
+        assert_eq!(code, Some(0), "installing `{source}`: {out}{err}");
+        let name = if source.ends_with("notify") || source == git_url {
+            "notify"
+        } else {
+            "linear"
+        };
+        assert!(
+            listed_version(dir.path(), name).is_some(),
+            "`{source}` placed nothing"
+        );
+        let (_, _, code) = run(dir.path(), &["uninstall", name]);
+        assert_eq!(code, Some(0));
+    }
+    assert_eq!(
+        index.hits(),
+        0,
+        "a path or a URL asked the index {} time(s)",
+        index.hits()
+    );
+
+    // …and the same with the network unavailable: the index URL points at a closed port, so
+    // an install that so much as dialled it would fail.
+    let offline = format!("http://127.0.0.1:{}/plugins.json", closed_port());
+    let (out, err, code) = run_with_env(
+        dir.path(),
+        &["install", "sources/linear"],
+        &[("AFKD_PLUGIN_INDEX_URL", offline.as_str())],
+    );
+    assert_eq!(
+        code,
+        Some(0),
+        "an offline index blocked a path install: {out}{err}"
+    );
+    assert_eq!(
+        listed_version(dir.path(), "linear").as_deref(),
+        Some("0.3.1")
+    );
+
+    // The negative control that stops the zero above being vacuous: against that same
+    // closed port, a **bare name** does reach for the index, and says so.
+    let (out, err, code) = run_with_env(
+        dir.path(),
+        &["install", "notify"],
+        &[("AFKD_PLUGIN_INDEX_URL", offline.as_str())],
+    );
+    assert_eq!(code, Some(1), "{out}{err}");
+    only_this_fault(&err, "could not be reached");
+    nothing_was_placed(dir.path(), "notify");
+}
+
+#[test]
+fn a_mistyped_path_is_still_a_path_and_is_never_looked_up() {
+    // A word that was an attempt
+    // at a **path** keeps the path sentence, so `./nope` never reads as an unlisted plugin.
+    let dir = dir_with_config(NEUTRAL_CONFIG);
+    let index = serve_index(r#"{"index": 1, "plugins": {}}"#);
+    let pointed = [("AFKD_PLUGIN_INDEX_URL", index.url.as_str())];
+    for word in ["./nope", "../nope", "/srv/plugins/nope", "~/plugins/nope"] {
+        let (out, err, code) = run_with_env(dir.path(), &["install", word], &pointed);
+        assert_eq!(code, Some(1), "installing `{word}`: {out}{err}");
+        assert!(
+            err.contains("is not a directory on this host"),
+            "`{word}` lost the path sentence: {err}"
+        );
+        for phrase in FAULT_PHRASES {
+            assert!(
+                !err.contains(phrase),
+                "`{word}` was reported as an index fault ({phrase:?}): {err}"
+            );
+        }
+    }
+    assert_eq!(
+        index.hits(),
+        0,
+        "a path-shaped word was looked up in the index"
+    );
+}
+
+#[test]
+fn each_index_failure_is_its_own_fault() {
+    // Four shapes, four sentences, one exit code — ADR-0082 §10 mints no new code, so
+    // what carries the distinction is the wording, and `only_this_fault` is what holds it:
+    // every leg asserts the other three's phrases **absent**.
+    let dir = dir_with_config(NEUTRAL_CONFIG);
+
+    // (a) a name the index does not list.
+    let listed = serve_index(&index_listing(
+        "linear",
+        "https://github.com/example/afkd-linear",
+    ));
+    let (out, err, code) = run_with_env(
+        dir.path(),
+        &["install", "linera"],
+        &[("AFKD_PLUGIN_INDEX_URL", &listed.url)],
+    );
+    assert_eq!(code, Some(1), "{out}{err}");
+    only_this_fault(&err, "no plugin named");
+    assert!(
+        err.contains("did you mean `linear`?"),
+        "a near miss earns the nearest listed spelling: {err}"
+    );
+    nothing_was_placed(dir.path(), "linera");
+
+    // (b) the index will not fetch — no listener at all, and a route that answers 404.
+    let gone = format!("http://127.0.0.1:{}/plugins.json", closed_port());
+    let (out, err, code) = run_with_env(
+        dir.path(),
+        &["install", "linear"],
+        &[("AFKD_PLUGIN_INDEX_URL", gone.as_str())],
+    );
+    assert_eq!(code, Some(1), "{out}{err}");
+    only_this_fault(&err, "could not be reached");
+    assert!(err.contains(&gone), "…and names the index it asked: {err}");
+
+    let missing = serve_index_with_status("not here\n", "404 Not Found");
+    let (out, err, code) = run_with_env(
+        dir.path(),
+        &["install", "linear"],
+        &[("AFKD_PLUGIN_INDEX_URL", &missing.url)],
+    );
+    assert_eq!(code, Some(1), "{out}{err}");
+    only_this_fault(&err, "could not be reached");
+    assert!(err.contains("404"), "…carrying the status: {err}");
+
+    // (c) the index will not parse. Three real shapes: not JSON at all, a member afkd does
+    // not know (a typo in somebody's pull request), and a format version from the future.
+    for (body, problem) in [
+        (
+            "<!doctype html>\n<h1>afkd.sh</h1>\n",
+            "not the index format",
+        ),
+        (
+            r#"{"index": 1, "plugins": {"linear": {"sources": "https://example.com/x.git"}}}"#,
+            "not the index format",
+        ),
+        (r#"{"index": 99, "plugins": {}}"#, "index format 99"),
+        (
+            r#"{"index": 1, "plugins": {"linear": {"source": "/srv/plugins/linear"}}}"#,
+            "not a git or tarball URL",
+        ),
+    ] {
+        let broken = serve_index(body);
+        let (out, err, code) = run_with_env(
+            dir.path(),
+            &["install", "linear"],
+            &[("AFKD_PLUGIN_INDEX_URL", &broken.url)],
+        );
+        assert_eq!(code, Some(1), "over {body}: {out}{err}");
+        only_this_fault(&err, "could not be read");
+        assert!(err.contains(problem), "…naming the problem: {err}");
+        nothing_was_placed(dir.path(), "linear");
+    }
+
+    // (d) the name IS listed, and the source it is listed at will not fetch. This is the
+    // one the card singles out: it must not read as "no such plugin".
+    let dead = format!(
+        "http://127.0.0.1:{}/afkd-linear-0.3.1.tar.gz",
+        closed_port()
+    );
+    let pointing_nowhere = serve_index(&index_listing("linear", &dead));
+    let (out, err, code) = run_with_env(
+        dir.path(),
+        &["install", "linear"],
+        &[("AFKD_PLUGIN_INDEX_URL", &pointing_nowhere.url)],
+    );
+    assert_eq!(code, Some(1), "{out}{err}");
+    only_this_fault(&err, "the index resolves");
+    assert!(
+        err.contains("`linear`") && err.contains(&dead),
+        "the fault names both the name that was found and the URL it resolved to: {err}"
+    );
+    nothing_was_placed(dir.path(), "linear");
+}
+
+#[test]
+fn update_advances_a_name_installed_plugin_from_its_recorded_source() {
+    // So an entry that moves after the fact cannot re-point a live daemon's trigger
+    // provider, and an index outage cannot break an update. Proved three ways at once — the
+    // counter stays at its install-time 1, the version that arrives is the recorded
+    // source's, and the whole thing runs with the index pointed at a re-written entry.
+    if !git_available() {
+        eprintln!("SKIP: git is not on PATH");
+        return;
+    }
+    let dir = dir_with_config(NEUTRAL_CONFIG);
+    // Both sides are `file://` git remotes, because an index may only list a URL — a local
+    // path in a published index is nonsense on every host but its author's, and the parser
+    // refuses one.
+    let recorded = plant_source(dir.path(), "linear", &manifest());
+    git_repo(&recorded);
+    let recorded_url = format!("file://{}", recorded.display());
+    let decoy = plant_source(dir.path(), "decoy", &plugin_manifest("linear", "9.9.9"));
+    git_repo(&decoy);
+    let decoy_url = format!("file://{}", decoy.display());
+
+    let index = serve_index(&index_listing("linear", &recorded_url));
+    let pointed = [("AFKD_PLUGIN_INDEX_URL", index.url.as_str())];
+    let (out, err, code) = run_with_env(dir.path(), &["install", "linear"], &pointed);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert_eq!(index.hits(), 1);
+
+    // The entry now points somewhere else entirely, at a higher version — exactly the
+    // silent swap re-resolving would perform. (An index server is one-body, so this is a
+    // second one; the first stays up so its counter keeps counting.)
+    let moved = serve_index(&index_listing("linear", &decoy_url));
+    let (out, err, code) = run_with_env(
+        dir.path(),
+        &["update", "linear"],
+        &[("AFKD_PLUGIN_INDEX_URL", moved.url.as_str())],
+    );
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert_eq!(
+        moved.hits(),
+        0,
+        "`update` asked the index, which would let a third party re-point a live plugin"
+    );
+    assert_eq!(
+        listed_version(dir.path(), "linear").as_deref(),
+        Some("0.3.1"),
+        "`update` advanced to the index's entry rather than to the recorded source"
+    );
+
+    // The negative control: bump the **recorded** source and the same command does advance,
+    // so the no-op above is the decision working and not an inert `update`.
+    edit_source(&recorded, &plugin_manifest("linear", "0.4.0"));
+    git_commit(&recorded, "bump");
+    let (out, err, code) = run_with_env(
+        dir.path(),
+        &["update", "linear"],
+        &[("AFKD_PLUGIN_INDEX_URL", moved.url.as_str())],
+    );
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(out.contains("linear: 0.3.1 → 0.4.0"), "{out}");
+    assert_eq!(moved.hits(), 0, "the advancing update asked the index too");
 }

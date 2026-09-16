@@ -39,12 +39,15 @@ use crate::install::{wait_bounded, Bounded};
 /// `doctor`'s probes carry theirs. Two minutes covers a shallow clone over a slow link.
 pub(crate) const CLONE_TIMEOUT: Duration = Duration::from_secs(120);
 
-/// How long the tarball GET may spend dialling.
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long an anonymous GET may spend dialling. Shared with [`crate::pluginindex`]: both
+/// are one unauthenticated request at a static file, and two budgets to keep in step would
+/// teach an operator nothing the one does not.
+pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// The whole-call budget for the tarball GET, measured from the request's start — the
-/// only budget that also covers a peer which accepts and then goes silent mid-body.
-const FETCH_TIMEOUT: Duration = Duration::from_secs(120);
+/// The whole-call budget for an anonymous GET, measured from the request's start — the
+/// only budget that also covers a peer which accepts and then goes silent mid-body. Shared
+/// with [`crate::pluginindex`], like [`CONNECT_TIMEOUT`].
+pub(crate) const FETCH_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// The most a plugin tarball may weigh. Enforced on the **streamed** reader, so an
 /// oversized archive is refused without ever being held in memory. Far above any plausible
@@ -58,8 +61,9 @@ const TARBALL_SUFFIXES: [&str; 2] = [".tar.gz", ".tgz"];
 ///
 /// Classification is **pure over the string** — no host is touched — so the whole grammar
 /// is unit-testable, and so a typo is refused by the same fault whatever the network is
-/// doing. Resolving a bare *name* through an index is a later slice (ADR-0082 §11); this is
-/// the primitive that one will resolve down to.
+/// doing. A bare *name* is resolved through the published index by [`crate::pluginindex`]
+/// before it ever reaches here (ADR-0082 §11); this is the primitive that one resolves down
+/// to, which is why an index outage never blocks an install someone can spell.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum PluginSource {
     /// A directory on this host — a checkout the operator already has.

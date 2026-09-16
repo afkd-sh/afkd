@@ -27,7 +27,7 @@ run; this page is the reference.
 | `afkd top` | nothing | Attaches the live dashboard to a running daemon — the local socket, or the daemon an `@host` target names. |
 | `afkd unpack-skills` | nothing | Writes a copy of every bundled skill into your config directory, to read or override. |
 | `afkd plugins` | nothing | Lists the plugins installed under your config directory — name, version, shape, the kinds each provides, and where it came from. |
-| `afkd install SOURCE` | a path or a URL | Fetches a plugin from a local path, a git URL or a tarball URL, validates it, and places it under your config directory. |
+| `afkd install SOURCE` | a name, a path or a URL | Fetches a plugin from a local path, a git URL, a tarball URL, or a name looked up in afkd's published index, validates it, and places it under your config directory. |
 | `afkd update [NAME]` | an optional plugin name | Re-resolves installed plugins' recorded sources and advances them — one named plugin, or every one of them. Updates your *plugins*, not afkd itself. |
 | `afkd uninstall NAME` | one plugin name | Removes an installed plugin, and the entry point that came with it. |
 | `afkd trace [PATH]` | a run to render | Re-renders a completed run's tree from its persisted trace, offline. |
@@ -623,10 +623,10 @@ Takes no arguments, and no `@host` target — it answers for the machine it runs
 ### `afkd install SOURCE` — fetch a plugin and place it
 
 `afkd plugins` lists what is installed; this is what puts it there. The source is a
-local path, a git URL or a `.tar.gz` URL — never a bare name, which is an index
-lookup afkd does not do:
+bare name, a local path, a git URL or a `.tar.gz` URL:
 
 ```sh
+afkd install linear                                        # a name, via the index
 afkd install ./afkd-linear                                 # a checkout you already have
 afkd install https://github.com/example/afkd-linear        # cloned, shallow
 afkd install https://example.com/afkd-linear-0.3.1.tar.gz  # an archive
@@ -641,6 +641,32 @@ update` re-resolves later, and what the `SOURCE` column shows. A local path is
 recorded absolute, so a later update does not depend on where you were standing; a
 URL is recorded exactly as you typed it. A clone's `.git` is not carried into your
 config directory — an update re-fetches rather than pulls.
+
+**A bare name is looked up in the index**, which is one static file this project
+publishes at **<https://afkd.sh/plugins.json>**. afkd hosts *names, not code*: the entry
+says where its author publishes the plugin, and the fetch goes there. The order is fixed
+and is decided before any request is made — something that parses as a URL, or that names
+a directory you really have, is used exactly as you typed it and the index is never asked
+at all, so an index outage never blocks an install you can spell. Only a bare word — no
+`/`, no leading `.` or `~` — is looked up; `./afkd-linear` when there is no such directory
+stays a mistyped path, not a missing plugin. Adding an entry is a pull request against
+afkd, and the format is in [the authoring guide](plugins.md#publishing-a-plugin).
+
+**Being listed is not a review and not an endorsement.** The index is a phone book, not a
+gatekeeper: nobody has audited the code an entry points at, and there is still no signing
+and no verification (below). What it saves you is looking the URL up, nothing more.
+
+**Four ways a name can fail, and they are four different sentences** — the plugin is not
+listed; the index could not be reached; the index could not be read; or the name *is*
+listed and the source it names could not be fetched. All four exit `1`, and the last one
+names both the plugin and the URL it resolved to, so a listed plugin whose author's host
+is down never reads as "no such plugin".
+
+**`update` never comes back to the index.** What it advances is the source recorded in
+the placed manifest — for a name-installed plugin, the URL the index resolved to at
+install time. So an entry edited afterwards cannot re-point a plugin a daemon is already
+running, and an index outage cannot break an update. If a plugin moves to a new home,
+`afkd uninstall` it and install it by name again.
 
 **It never upgrades.** A plugin already installed under that name is refused, names
 `update`, and exits `1`. A plugin can be a running service's trigger provider, and a
@@ -703,6 +729,11 @@ linear: 0.3.1 → 0.4.0
 notify: already current at 1.2.0
 1 advanced, 1 already current
 ```
+
+Each plugin advances from **its own recorded source** — the path or URL in its placed
+manifest — and never from the index, whether it was installed by name or by URL. See
+[`afkd install`](#afkd-install-source--fetch-a-plugin-and-place-it) for why, and for what
+to do when a plugin moves.
 
 Whether there is anything to advance is decided on the version the fetched manifest
 declares. A local checkout you edited without bumping its version is therefore a
@@ -970,7 +1001,7 @@ prints that transcript where you can see it.
 | Code | Meaning |
 |---|---|
 | `0` | Success — a clean validate, a ready host, a reachable daemon, a control verb the daemon did (or had already done), a reload that went live, a queue lane read or set, or a run that drained gracefully. |
-| `1` | Failure — the config did not load or construct, a daemon could not be reached, a trace could not be read, a run corpus could not be listed, a readiness pass was refused, a control verb was declined or named a service the daemon does not have, a reload did not go live, a queue lane could not be read or does not exist, a plugin could not be fetched, believed, built, placed or removed — including one already installed, one nobody has installed, and one whose kind your config still names — or an unexpected fault escaped. |
+| `1` | Failure — the config did not load or construct, a daemon could not be reached, a trace could not be read, a run corpus could not be listed, a readiness pass was refused, a control verb was declined or named a service the daemon does not have, a reload did not go live, a queue lane could not be read or does not exist, a plugin could not be fetched, believed, built, placed or removed — including one already installed, one nobody has installed, one whose kind your config still names, a name the index does not list, an index that could not be reached or read, and a listed name whose own source could not be fetched — or an unexpected fault escaped. |
 | `2` | Usage error — an unknown switch, a surplus positional, a run-only option behind a command word, a `trace` with nothing to render, a control verb with no service, an `install` with no source or an `uninstall` with no plugin, a config path beside a remote `doctor`'s target, or a queue width outside the accepted range. |
 | `3` | Host not ready — `doctor` only: the config is valid, but a readiness probe failed or could not be determined. Never for a daemon that could not be asked, which is a `1`. |
 | `130` | Forced quit — a second interrupt during the drain. |

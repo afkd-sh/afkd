@@ -593,10 +593,11 @@ the command, its status and everything it wrote. Nothing is compiled when you de
 `build` line, which is why a scripting plugin installs on a host with no toolchain at all.
 
 The `source` you were installed from is **rewritten into the placed manifest** — a URL
-verbatim, a local path made absolute. That recorded value is exactly what `afkd update`
-re-resolves later: there is no index and no registry lookup, so an update re-fetches the
-same URL or the same path and rebuilds. Placement is one `rename(2)`, so an interrupted
-install leaves either the previous plugin or nothing.
+verbatim, a local path made absolute, and for a named install the URL your index entry
+resolved to. That recorded value is exactly what `afkd update` re-resolves later: it never
+goes back to the index, so an update re-fetches the same URL or the same path and rebuilds.
+Placement is one `rename(2)`, so an interrupted install leaves either the previous plugin
+or nothing.
 
 Two consequences for how you version:
 
@@ -615,8 +616,8 @@ the file named web".
 
 ## Publishing a plugin
 
-`afkd install` takes a path or a URL — never a bare name, which would be an index lookup
-afkd does not do. Three legs, decided from the string alone:
+`afkd install` takes a bare name, a path or a URL. The three *fetch* legs are decided from
+the string alone:
 
 | What you publish | What it must serve |
 |---|---|
@@ -634,6 +635,46 @@ publisher identity, and your plugin runs with the operator's daemon privileges. 
 thing between them and your code is that they typed your source themselves — no config key
 triggers a fetch, no daemon path installs anything, and a reload never installs. Write
 accordingly, and expect to be read.
+
+### Getting listed, so `afkd install <your-name>` works
+
+**afkd hosts names, not code.** afkd stores no binaries and serves no uploads; your entry
+is a signpost, and the fetch goes to your host.
+
+Adding one is a **pull request against afkd** and needs no code change on afkd's side. Add
+your object to `plugins`:
+
+<!-- example: index-entry -->
+```json
+{
+  "index": 1,
+  "plugins": {
+    "linear": { "source": "https://github.com/example/afkd-linear" },
+    "notify": { "source": "https://example.com/afkd-notify-1.2.0.tar.gz" }
+  }
+}
+```
+
+- `index` is the file's format version and is not yours to change.
+- The **key is your plugin's declared `name`** — the `name` in your manifest. afkd does not
+  cross-check the two, so a key that disagrees installs a plugin under a name the operator
+  did not ask for, which they will see in `afkd plugins` and you will hear about.
+- `source` is the only field an entry has, and it must be a git or a tarball URL — the same
+  two remote legs as the table above. A local path is refused: it is nonsense on every host
+  but yours.
+- Nothing else is accepted. An unknown field fails the file's own test in afkd's CI, which
+  is the point: your pull request is what catches the typo, not somebody's install.
+
+**Being listed is not a review and not an endorsement.** Nobody has audited your code, and
+the paragraph above still holds in full — no signature, no checksum, no publisher identity.
+The index is a phone book, not a gatekeeper, and moderation is whatever code review of that
+one file amounts to.
+
+**An entry is read at install time only.** `afkd update` advances the source it recorded
+when it installed you, not your entry, so editing your entry does **not** move anyone who
+already has you installed — and equally, nobody else editing it can re-point a daemon that
+is already running your trigger. If you move to a new home, say so; your operators
+uninstall and install by name again.
 
 ## See also
 
