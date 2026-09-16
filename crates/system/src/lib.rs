@@ -87,7 +87,11 @@ pub use prefix::{drain_capturing, pump_prefixed, pump_to_sink, source_prefix, Li
 pub use readiness::{probe_host, ProbeFinding, ProbeOutcome, ReadinessReport};
 pub use service::{ServiceDef, ServiceRunner};
 pub use signals::{Reload, SignalListener, SignalObserver};
-pub use subprocess::{ChildProcessGroups, SpawnSpec, SpawnStdio};
+// `Pid` is the process-group id [`ChildProcessGroups::spawn_in_group`] hands back, so it
+// is part of that chokepoint's public signature; re-exported because a caller that has to
+// *hold* one — rather than deregister it inside the same function — otherwise cannot name
+// its type without depending on `nix` itself.
+pub use subprocess::{ChildProcessGroups, Pid, SpawnSpec, SpawnStdio};
 pub use wallclock::SystemWallClock;
 pub use webhook::WebhookRegistry;
 pub use worktree::GitWorktrees;

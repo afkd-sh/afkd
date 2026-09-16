@@ -31,14 +31,14 @@ use afkd_engine::schedule::{
 };
 use afkd_engine::sync::StopToken;
 use afkd_engine::trigger::{
-    DailyTrigger, DriveOutcome, HourlyTrigger, IntervalTrigger, MonthlyTrigger, NoneTrigger,
-    Trigger,
+    DailyTrigger, HourlyTrigger, IntervalTrigger, MonthlyTrigger, NoneTrigger, Trigger,
 };
 use afkd_engine::wallclock::Weekday;
 use afkd_engine::watch::{WatchFilter, WatchTrigger};
 use afkd_engine::webhook::WebhookTrigger;
 use afkd_engine::webhooksource::{DeliveryOutcome, WebhookSource};
 use afkd_engine::worker::{RunOutcome, Worker, WorkerError, WorkerTask};
+use afkd_forge::drive::UnitTrigger;
 use afkd_gitea::{Gitea, GiteaIssueTrigger, GiteaPrReviewTrigger};
 use afkd_github::{Github, GithubIssueTrigger, GithubPrReviewTrigger};
 use afkd_gitlab::{Gitlab, GitlabIssueTrigger, GitlabMrReviewTrigger};
@@ -46,6 +46,7 @@ use afkd_system::{ChildProcessGroups, LazyFsWatch, SystemClock, SystemWallClock,
 use afkd_trello::{TrelloClient, TrelloTrigger, TriggerIdentity};
 
 use crate::plugins::{Builtins, PluginKind, Plugins};
+use crate::plugintrigger::{PluginSpine, PluginTrigger, PluginUnits};
 use crate::pluginworker::{self, PluginWorker};
 use crate::{
     DAILY_KIND, FSWATCH_KIND, HOURLY_KIND, INTERVAL_KIND, MONTHLY_KIND, NONE_KIND, WEBHOOK_KIND,
@@ -579,62 +580,49 @@ fn validate_plugin_settings(
     Ok(())
 }
 
-/// The sentence a plugin-provided construct refuses with until its protocol lands: it
-/// names the kind, the plugin that provides it, and why nothing ran.
+/// Build the trigger for a plugin-provided kind (ADR-0082 §6): validate its block against
+/// the manifest, then assemble the unit-drive spine over the plugin's own executable.
 ///
-/// The worker half landed (ADR-0082 §5, [`crate::pluginworker`]), so this is now the
-/// **trigger's** refusal alone.
+/// It **claims a unit** (`provides_thread: true`) and **prepares scratch**: the plugin
+/// hands work items over as data and the spine writes their files — the `task.md` entry
+/// under the untrusted-text frame — exactly as the six forge triggers do.
 ///
-/// The kind **resolves and constructs** — `doctor` builds through the run path, so
-/// refusing at build time would fail `doctor` on a config that is perfectly well-formed,
-/// and refusing only on the run path would put `validate` and the daemon into exactly the
-/// disagreement [`crate::build_service_trigger`] was factored out to prevent. So the
-/// refusal is deferred to *use*, where it is loud: it parks the service `Crashed` with
-/// this reason.
-fn plugin_unavailable(role: &str, kind: &str, plugin: &str) -> String {
-    format!(
-        "{role} kind `{kind}` is provided by plugin `{plugin}`; this build cannot run a \
-         plugin provider yet"
-    )
-}
-
-/// A trigger for a plugin-provided kind: it constructs, and refuses at drive time with
-/// [`plugin_unavailable`]'s sentence (ADR-0082 — the trigger protocol is its own slice).
-struct PluginTrigger {
-    reason: String,
-}
-
-impl Trigger for PluginTrigger {
-    fn drive(
-        &self,
-        _runner: &(dyn afkd_engine::step::StepsRunner + Sync),
-        _clock: &dyn afkd_engine::clock::Clock,
-        _stop: &StopToken,
-    ) -> DriveOutcome {
-        // `Faulted`, never `Drained`: a service that quietly drained would look healthy
-        // while doing nothing, which is the one thing `drive`'s contract forbids.
-        DriveOutcome::Faulted(self.reason.clone())
-    }
-}
-
-/// Build the trigger for a plugin-provided kind: validate its block against the manifest,
-/// then construct the deferring [`PluginTrigger`].
-///
-/// It claims no unit (`provides_thread: false`) and prepares no scratch: a plugin declares
-/// neither until the trigger protocol lands, and a config that faults now may become legal
-/// later — never the reverse.
+/// Nothing spawns here. The child is started lazily at the first poll of an arming, so
+/// `validate` and `doctor` (which build through this same path) stay hermetic and never
+/// run a stranger's binary, and a missing executable is the named drive-time fault rather
+/// than a config error.
 pub(crate) fn plugin_trigger_factory(
     decl: &PluginKind,
     settings: &SettingsTree,
+    ctx: &ServiceCtx,
+    process_groups: &Arc<ChildProcessGroups>,
 ) -> Result<BuiltTrigger, ConfigError> {
     validate_plugin_settings(decl, settings, &decl.kind)?;
+    let spine = PluginSpine::new(
+        decl,
+        settings,
+        &ctx.root,
+        &ctx.service_name,
+        Arc::clone(&ctx.sink),
+        process_groups,
+    )
+    .map_err(|e| invalid_setting(&decl.kind, e))?;
+    let trigger = UnitTrigger::<PluginUnits>::new((), &spine, &ctx.root, ctx.scratch_root.clone())
+        // The same chain the six forge factories chain: the trigger's own diagnostics to
+        // the service scrollback and a non-fire status signal, the shared dir-naming
+        // clock, the per-attempt `run.log`/`trace.jsonl`, the claim journal, and the lane.
+        .with_sink(Arc::clone(&ctx.sink))
+        .with_report(ctx.report.clone())
+        .with_naming_clock(Arc::clone(&ctx.naming_clock))
+        .with_run_log(ctx.run_log.clone())
+        .with_trace_sink(ctx.trace_sink.clone())
+        .with_claim_journal(claim_tracker(ctx))
+        .with_queue(ctx.queue.clone());
     Ok(BuiltTrigger {
-        trigger: Arc::new(PluginTrigger {
-            reason: plugin_unavailable("trigger", &decl.kind, &decl.plugin),
-        }),
-        prepares_scratch: false,
+        trigger: Arc::new(PluginTrigger::new(trigger)),
+        prepares_scratch: true,
         manual: false,
-        provides_thread: false,
+        provides_thread: true,
         warnings: Vec::new(),
     })
 }

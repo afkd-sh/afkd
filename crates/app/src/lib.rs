@@ -86,6 +86,11 @@ mod pluginworker;
 // discovers the manifest declaring it. Reached only by `factories`, which constructs it
 // for a manifest-declared `worker` kind; nothing here is part of the crate's public API.
 
+mod plugintrigger;
+// The trigger half of the same protocol (ADR-0082 §6): the `hello`/`poll`/`finish`
+// exchange with one long-lived child, as a `ForgeUnits` half over the vendor-blind
+// unit-drive spine. Reached only by `factories`, exactly as the worker half is.
+
 mod factories;
 // The vendor factory-wiring concern moved to the sibling `factories` module; the
 // staying callers (`build_services`, `build_service`) and `mod tests` keep naming
@@ -704,12 +709,13 @@ fn build_service_trigger(
             factory(&service.trigger.settings, &ctx, process_groups)
         }
         // A plugin-provided kind validates its block against the manifest and constructs
-        // a trigger that refuses at *drive* time (ADR-0082): `doctor` builds through the
-        // run path, so a build-time refusal would fail a well-formed config, and a
-        // run-path-only refusal is exactly the `validate`-vs-daemon drift this function
-        // was factored out to prevent.
+        // its trigger without spawning anything (ADR-0082 §6): the child is started at the
+        // first poll of an arming, so `doctor` — which builds through this same path —
+        // stays hermetic, and a plugin that cannot run is the *drive*-time fault rather
+        // than a config error. Constructing it here and on the run path through one
+        // function is what keeps `validate` and the daemon from disagreeing.
         TriggerProvision::Plugin(decl) => {
-            factories::plugin_trigger_factory(decl, &service.trigger.settings)
+            factories::plugin_trigger_factory(decl, &service.trigger.settings, &ctx, process_groups)
         }
     }
 }
@@ -1853,9 +1859,12 @@ fn build_service(
         }
         // The same two arms `build_service_trigger` takes, so `validate`'s accumulating
         // pass and the run path construct a plugin kind identically.
-        TriggerProvision::Plugin(decl) => {
-            factories::plugin_trigger_factory(decl, &service.trigger.settings)?
-        }
+        TriggerProvision::Plugin(decl) => factories::plugin_trigger_factory(
+            decl,
+            &service.trigger.settings,
+            &ctx,
+            process_groups,
+        )?,
     };
 
     // The named confinement policies the engine resolves `in_sandbox NAME` scopes
@@ -8525,8 +8534,14 @@ probe_args = ["--version"]
 
         let built = build_service_trigger(&providers, &config, service, &groups)
             .expect("the plugin kind resolves and constructs");
-        assert!(!built.provides_thread, "a plugin claims no unit yet");
-        assert!(!built.prepares_scratch);
+        assert!(
+            built.provides_thread,
+            "a plugin trigger claims a unit, so `@{{run:thread}}` resolves under it"
+        );
+        assert!(
+            built.prepares_scratch,
+            "the spine mints the attempt's scratch dir and writes the plugin's files into it"
+        );
         assert!(built.warnings.is_empty());
 
         match build_service_trigger(&ProviderRegistry::builtin(), &config, service, &groups) {
@@ -8539,10 +8554,12 @@ probe_args = ["--version"]
     }
 
     #[test]
-    fn a_plugin_trigger_refuses_at_drive_time_naming_the_plugin() {
-        // The construct exists so `doctor` can build the graph; it must not look healthy
-        // while doing nothing. Driving it returns `Faulted` with a sentence that names the
-        // kind, the plugin and why — the reason that parks the service `Crashed`.
+    fn a_plugin_trigger_faults_at_drive_time_naming_the_plugin() {
+        // The whole wiring, end to end at this seam: a plugin kind whose executable is not
+        // there constructs fine — `doctor` builds through this path and a well-formed
+        // config must not fail it — and then **faults** on its first beat with a sentence
+        // naming the kind, the plugin and why. Never `Drained`: a service that quietly
+        // drained would look healthy while doing nothing.
         let (_tmp, providers) = linear_registry();
         let src = linear_config("    api_key \"k\"\n    team \"media\"");
         let config = load_src(&src);
@@ -8553,24 +8570,24 @@ probe_args = ["--version"]
             &ChildProcessGroups::new(),
         )
         .expect("constructs");
-        // A stopped token and an interrupting clock: the refusal must be immediate and
-        // owe nothing to a wait, so this cannot hang even if the construct changed shape.
-        let stop = afkd_engine::sync::StopToken::new();
-        stop.stop();
+        // One tick that elapses, then an interrupted wait: the beat must be reached, and
+        // the loop must end whatever the beat did, so this cannot hang.
         let outcome = built.trigger.drive(
             &afkd_engine::testutil::ScriptRunner::proceeding(),
-            &afkd_engine::testutil::FakeClock::interrupting([]),
-            &stop,
+            &afkd_engine::testutil::FakeClock::interrupting([afkd_engine::testutil::Tick::Elapsed]),
+            &afkd_engine::sync::StopToken::new(),
         );
         match outcome {
             afkd_engine::trigger::DriveOutcome::Faulted(reason) => {
-                assert_eq!(
-                    reason,
-                    "trigger kind `linear` is provided by plugin `linear`; \
-                     this build cannot run a plugin provider yet"
+                assert!(
+                    reason.starts_with(
+                        "trigger kind `linear` is provided by plugin `linear`: \
+                         its executable "
+                    ) && reason.contains("could not be run"),
+                    "the fault names the kind, the plugin and what went wrong: {reason}"
                 );
             }
-            other => panic!("a plugin trigger must fault, not drain: {other:?}"),
+            other => panic!("a broken plugin trigger must fault, not drain: {other:?}"),
         }
     }
 

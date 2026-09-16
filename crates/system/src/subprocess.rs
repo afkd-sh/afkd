@@ -23,7 +23,7 @@ use afkd_engine::sync::lock;
 use afkd_sandbox::{compose, Confiner};
 use nix::errno::Errno;
 use nix::sys::signal::{killpg, Signal};
-use nix::unistd::Pid;
+pub use nix::unistd::Pid;
 
 /// Bound + backoff for the `ETXTBSY` exec retry at the spawn chokepoint. `execve`
 /// returns `ETXTBSY` ("text file busy") whenever *some* process holds a writable

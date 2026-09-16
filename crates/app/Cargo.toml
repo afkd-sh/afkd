@@ -18,6 +18,11 @@ afkd-system.workspace = true
 afkd-claude.workspace = true
 afkd-codex.workspace = true
 afkd-trello.workspace = true
+# The vendor-blind unit-drive spine (ADR-0082 §4): a plugin trigger is a `ForgeUnits`
+# half over `UnitTrigger`, so the lane acquire, the claim journal, the run-name mint,
+# the attempt bound and the framed scratch write are the ones the seven in-tree
+# unit-claiming triggers already run, not a second copy of each.
+afkd-forge.workspace = true
 afkd-gitea.workspace = true
 afkd-gitlab.workspace = true
 afkd-github.workspace = true
