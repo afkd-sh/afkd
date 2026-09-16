@@ -46,6 +46,7 @@ use afkd_system::{ChildProcessGroups, LazyFsWatch, SystemClock, SystemWallClock,
 use afkd_trello::{TrelloClient, TrelloTrigger, TriggerIdentity};
 
 use crate::plugins::{Builtins, PluginKind, Plugins};
+use crate::pluginworker::{self, PluginWorker};
 use crate::{
     DAILY_KIND, FSWATCH_KIND, HOURLY_KIND, INTERVAL_KIND, MONTHLY_KIND, NONE_KIND, WEBHOOK_KIND,
 };
@@ -578,15 +579,18 @@ fn validate_plugin_settings(
     Ok(())
 }
 
-/// The sentence a plugin-provided construct refuses with until the trigger/worker
-/// protocols land: it names the kind, the plugin that provides it, and why nothing ran.
+/// The sentence a plugin-provided construct refuses with until its protocol lands: it
+/// names the kind, the plugin that provides it, and why nothing ran.
+///
+/// The worker half landed (ADR-0082 §5, [`crate::pluginworker`]), so this is now the
+/// **trigger's** refusal alone.
 ///
 /// The kind **resolves and constructs** — `doctor` builds through the run path, so
 /// refusing at build time would fail `doctor` on a config that is perfectly well-formed,
 /// and refusing only on the run path would put `validate` and the daemon into exactly the
 /// disagreement [`crate::build_service_trigger`] was factored out to prevent. So the
-/// refusal is deferred to *use*, where it is loud: a trigger's parks its service
-/// `Crashed` with this reason, a worker's fails the task with it.
+/// refusal is deferred to *use*, where it is loud: it parks the service `Crashed` with
+/// this reason.
 fn plugin_unavailable(role: &str, kind: &str, plugin: &str) -> String {
     format!(
         "{role} kind `{kind}` is provided by plugin `{plugin}`; this build cannot run a \
@@ -610,18 +614,6 @@ impl Trigger for PluginTrigger {
         // `Faulted`, never `Drained`: a service that quietly drained would look healthy
         // while doing nothing, which is the one thing `drive`'s contract forbids.
         DriveOutcome::Faulted(self.reason.clone())
-    }
-}
-
-/// [`PluginTrigger`]'s worker twin: it routes and constructs, and fails every task with
-/// [`plugin_unavailable`]'s sentence (ADR-0082 — the worker protocol is its own slice).
-struct PluginWorker {
-    reason: String,
-}
-
-impl Worker for PluginWorker {
-    fn run(&self, _task: &WorkerTask) -> Result<RunOutcome, WorkerError> {
-        Err(WorkerError::Unavailable(self.reason.clone()))
     }
 }
 
@@ -1425,18 +1417,27 @@ pub(crate) fn build_worker_router(
         let (worker, reqs, warns): (Box<dyn Worker + Send + Sync>, _, _) = match provision {
             WorkerProvision::Builtin(factory) => factory(&group, process_groups)?,
             // A plugin-provided kind: every agent's settings are validated against the
-            // manifest (the same fault shape a built-in raises), and the manifest's own
-            // host requirements join the config-wide list exactly as a factory's do —
-            // read as declared data, never asked of a running plugin. It raises no
-            // warnings: a manifest declares a vocabulary, not a model catalogue.
+            // manifest (the same fault shape a built-in raises) and then **lowered** for
+            // the wire, so a declared vocabulary the operator wrote reaches the plugin
+            // rather than being validated and discarded. The manifest's own host
+            // requirements join the config-wide list exactly as a factory's do — read as
+            // declared data, never asked of a running plugin. It raises no warnings: a
+            // manifest declares a vocabulary, not a model catalogue.
             WorkerProvision::Plugin(decl) => {
+                let mut settings = BTreeMap::new();
                 for agent in &group {
                     validate_plugin_settings(decl, &agent.settings, &kind)?;
+                    settings.insert(
+                        agent.name.clone(),
+                        pluginworker::settings_json(decl, &agent.settings),
+                    );
                 }
                 (
-                    Box::new(PluginWorker {
-                        reason: plugin_unavailable("worker", &decl.kind, &decl.plugin),
-                    }),
+                    Box::new(PluginWorker::new(
+                        decl,
+                        settings,
+                        Arc::clone(process_groups),
+                    )),
                     decl.requires.clone(),
                     Vec::new(),
                 )

@@ -133,6 +133,13 @@ pub(crate) struct PluginKind {
     pub(crate) plugin: String,
     /// The kind as a config writes it (`trigger linear { … }`).
     pub(crate) kind: String,
+    /// The program the trigger/worker protocols spawn for this kind: the manifest's
+    /// `exec`, joined onto the plugin's own directory (ADR-0082 §8 — `exec` is relative
+    /// to it). Read here and **never executed by discovery**, which is what keeps
+    /// `validate` and `doctor` hermetic (§8); it is deliberately not canonicalized, so a
+    /// plugin whose executable is not built yet still resolves and fails at *use*, where
+    /// the operator can see why.
+    pub(crate) exec: PathBuf,
     settings: Vec<String>,
     required: Vec<String>,
     repeatable: Vec<String>,
@@ -296,10 +303,15 @@ impl Plugins {
             ));
         }
 
+        // The program the protocols spawn, resolved once here: `exec` is relative to the
+        // plugin's own directory (ADR-0082 §8). Nothing runs it — this is discovery.
+        let exec = dir.join(&manifest.exec);
+
         // Validate both kind lists **before** inserting either, so a manifest whose second
         // declaration is bad contributes nothing at all rather than half of itself.
-        let triggers = self.check_kinds(&manifest, &manifest.trigger, "trigger", builtins)?;
-        let workers = self.check_kinds(&manifest, &manifest.worker, "worker", builtins)?;
+        let triggers =
+            self.check_kinds(&manifest, &manifest.trigger, "trigger", builtins, &exec)?;
+        let workers = self.check_kinds(&manifest, &manifest.worker, "worker", builtins, &exec)?;
 
         let kinds = triggers
             .iter()
@@ -331,6 +343,7 @@ impl Plugins {
         decls: &[KindDecl],
         role: &str,
         builtins: &Builtins<'_>,
+        exec: &Path,
     ) -> Result<Vec<PluginKind>, String> {
         let (builtin_kinds, loaded) = match role {
             "trigger" => (builtins.triggers, &self.triggers),
@@ -378,6 +391,7 @@ impl Plugins {
             out.push(PluginKind {
                 plugin: manifest.name.clone(),
                 kind: decl.kind.clone(),
+                exec: exec.to_path_buf(),
                 settings: decl.settings.clone(),
                 required: decl.required.clone(),
                 repeatable: decl.repeatable.clone(),

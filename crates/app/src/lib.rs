@@ -81,6 +81,11 @@ mod plugins;
 // so nothing on a build path ever walks the plugins root.
 pub use plugins::{installed_plugins, PluginsReport};
 
+mod pluginworker;
+// The worker half of the plugin provider protocol (ADR-0082 §5), beside the tier that
+// discovers the manifest declaring it. Reached only by `factories`, which constructs it
+// for a manifest-declared `worker` kind; nothing here is part of the crate's public API.
+
 mod factories;
 // The vendor factory-wiring concern moved to the sibling `factories` module; the
 // staying callers (`build_services`, `build_service`) and `mod tests` keep naming
@@ -8602,13 +8607,25 @@ probe_args = ["--version"]
     }
 
     #[test]
-    fn a_plugin_worker_refuses_at_run_time_naming_the_plugin() {
-        // The worker twin of the drive-time refusal: the task fails with the same shape of
-        // sentence rather than silently reporting a run nobody performed.
-        let (_tmp, providers) = linear_registry();
+    fn a_plugin_worker_runs_its_manifest_executable() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let providers = registry_with(tmp.path(), "linear", plugin_manifest());
+        let exec = tmp.path().join("linear").join("afkd-linear");
+        let seen = tmp.path().join("request.json");
+        std::fs::write(
+            &exec,
+            format!(
+                "#!/bin/sh\nhead -n 1 > '{}'\n\
+                 printf '%s\\n' '{{\"outcome\":\"finished\",\"proto\":1,\"turns\":3,\"cost\":0.125,\"tokens\":45012}}'\n",
+                seen.display()
+            ),
+        )
+        .expect("write the plugin executable");
+        std::fs::set_permissions(&exec, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+
         let config = load_src(
             r#"
-            agent bot { worker linear-bot { } }
+            agent bot { worker linear-bot { model "fast"; think_time 30s } }
             service cards {
               trigger interval { }
               run { run_agent bot { prompt "hi" } }
@@ -8618,15 +8635,37 @@ probe_args = ["--version"]
         let agents = resolved_agents(&config);
         let (router, _reqs, _warns) =
             build_worker_router(&providers, &agents, &ChildProcessGroups::new()).expect("routes");
-        let task = afkd_engine::worker::WorkerTask::new("bot", "linear-bot", "hi", "/tmp");
-        match router.run(&task) {
-            Err(afkd_engine::worker::WorkerError::Unavailable(reason)) => assert_eq!(
-                reason,
-                "worker kind `linear-bot` is provided by plugin `linear`; \
-                 this build cannot run a plugin provider yet"
-            ),
-            Err(other) => panic!("expected an Unavailable, got {other:?}"),
-            Ok(outcome) => panic!("a plugin worker must refuse its task, got {outcome:?}"),
+        let task = afkd_engine::worker::WorkerTask::new("bot", "linear-bot", "hi", tmp.path());
+        assert_eq!(
+            router.run(&task).expect("the plugin answers its task"),
+            afkd_engine::worker::RunOutcome::Finished {
+                turns: Some(3),
+                cost: Some(0.125),
+                tokens: Some(45012),
+            }
+        );
+        // The agent's block was validated against the manifest AND delivered, rather than
+        // validated and discarded — which is the only way a declared vocabulary means
+        // anything to the plugin that declared it.
+        let request: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&seen).expect("the request"))
+                .expect("valid JSON");
+        assert_eq!(
+            request["settings"],
+            serde_json::json!({"model": "fast", "think_time": "30s"})
+        );
+
+        // Without the manifest the kind is still unknown: nothing compiled in provides it.
+        match build_worker_router(
+            &ProviderRegistry::builtin(),
+            &agents,
+            &ChildProcessGroups::new(),
+        ) {
+            Err(ConfigError::UnknownKind { role, kind, .. }) => {
+                assert_eq!((role.as_str(), kind.as_str()), ("worker", "linear-bot"));
+            }
+            Err(other) => panic!("expected an UnknownKind, got {other:?}"),
+            Ok(_) => panic!("without the plugin the kind must still be unknown"),
         }
     }
 
