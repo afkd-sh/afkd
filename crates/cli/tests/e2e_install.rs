@@ -1113,6 +1113,228 @@ fn installs_a_plugin_that_declares_no_build_without_a_toolchain() {
     nothing_was_placed(dir.path(), "linear");
 }
 
+/// Plant a **conf-pack** source tree at `<root>/sources/notes`: a manifest and the two
+/// `.conf` fragments that are its whole payload. No executable — that is the shape.
+fn plant_conf_pack(root: &Path) -> PathBuf {
+    let home = root.join("sources").join("notes");
+    std::fs::create_dir_all(&home).expect("mk source dir");
+    std::fs::write(home.join("afkd-plugin.toml"), conf_pack_manifest()).expect("write manifest");
+    for (name, body) in CONF_PACK_FRAGMENTS {
+        std::fs::write(home.join(name), body).expect("write fragment");
+    }
+    home
+}
+
+/// The documented include line, written into the config-of-record beneath `NEUTRAL_CONFIG`
+/// — relative, so it reads identically under `$AFKD_HOME` and under XDG.
+fn config_including_the_pack(target: &str) -> String {
+    format!("{NEUTRAL_CONFIG}include \"{target}\"\n")
+}
+
+#[test]
+fn installing_a_conf_pack_places_fragments_the_documented_include_resolves() {
+    // The pack's fragments land where the documented `include` path resolves, and a
+    // config that writes that line loads and validates.
+    let dir = dir_with_config(NEUTRAL_CONFIG);
+    plant_conf_pack(dir.path());
+    let conf = main_conf(dir.path());
+    let before = std::fs::read(&conf).expect("read the config");
+
+    let (out, err, code) = run(dir.path(), &["install", "sources/notes"]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(
+        out.contains("Installed notes 1.2.0 (conf-pack)"),
+        "the shape is named in the confirmation: {out}"
+    );
+    assert!(
+        std::fs::read(&conf).expect("re-read the config") == before,
+        "afkd wrote to the operator's own config"
+    );
+
+    // The fragments — and only the fragments plus the manifest — are under the plugin's
+    // own directory in the plugins root, which is what the include path names.
+    let placed = plugins_root(dir.path()).join("notes");
+    for (name, body) in CONF_PACK_FRAGMENTS {
+        assert_eq!(
+            std::fs::read_to_string(placed.join(name)).expect("placed fragment"),
+            body,
+            "{name} did not arrive verbatim"
+        );
+    }
+    assert!(placed.join("afkd-plugin.toml").is_file());
+
+    // The negative control for the include itself: before the line is written, the
+    // config knows nothing of the pack's service.
+    let (out, err, code) = run(dir.path(), &["validate"]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(
+        !format!("{out}{err}").contains("会議ノート"),
+        "the fragments are not spliced until the operator includes them: {out}{err}"
+    );
+
+    // The documented line, written by the operator (never by afkd): the config loads and
+    // validates with the pack's own service in it.
+    std::fs::write(&conf, config_including_the_pack("plugins/notes/*.conf"))
+        .expect("write the include");
+    let (out, err, code) = run(dir.path(), &["validate"]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(out.contains("valid"), "{out}{err}");
+
+    // …and the fragments are genuinely READ, not merely present: a fault planted in one of
+    // them surfaces at THAT fragment's own path.
+    let broken = placed.join("20-services.conf");
+    std::fs::write(
+        &broken,
+        format!("{}frobnicate yes\n", CONF_PACK_FRAGMENTS[1].1),
+    )
+    .expect("break the fragment");
+    let (out, err, code) = run(dir.path(), &["validate"]);
+    let card = format!("{out}{err}");
+    assert_eq!(code, Some(1), "{card}");
+    assert!(
+        card.contains(&broken.display().to_string()),
+        "the fault locates at the fragment itself: {card}"
+    );
+}
+
+#[test]
+fn a_conf_pack_that_declares_an_executable_or_kinds_is_refused_in_staging() {
+    // The refusal lands in staging — `nothing_was_placed` — because `prepare` runs the
+    // staged tree through discovery before the placing rename, so a manifest afkd will
+    // not believe never reaches the plugins root at all.
+    for (extra, needle) in [
+        ("exec = \"afkd-notes\"\n", "declares `exec`"),
+        ("build = \"cargo build --release\"\n", "declares `build`"),
+        (
+            "[[trigger]]\nkind = \"notes\"\nsettings = [\"board\"]\n",
+            "declares kinds",
+        ),
+    ] {
+        let dir = dir_with_config(NEUTRAL_CONFIG);
+        let source = plant_conf_pack(dir.path());
+        std::fs::write(
+            source.join("afkd-plugin.toml"),
+            format!("{}{extra}", conf_pack_manifest()),
+        )
+        .expect("rewrite the manifest");
+
+        let (out, err, code) = run(dir.path(), &["install", "sources/notes"]);
+        assert_eq!(code, Some(1), "{extra}: {out}{err}");
+        assert!(
+            err.contains(needle) && err.contains("conf-pack"),
+            "{extra}: the contradiction names both halves: {err}"
+        );
+        nothing_was_placed(dir.path(), "notes");
+    }
+}
+
+#[test]
+fn uninstall_refuses_while_the_config_includes_the_packs_fragments() {
+    // Each round: the refusal names the including file, its line and the target as the
+    // operator wrote it; the pack is still installed; and `validate` still exits 0 — the
+    // refusal left the config loadable, which is the guarantee.
+    let dir = dir_with_config(NEUTRAL_CONFIG);
+    plant_conf_pack(dir.path());
+    let (out, err, code) = run(dir.path(), &["install", "sources/notes"]);
+    assert_eq!(code, Some(0), "{out}{err}");
+
+    let conf = main_conf(dir.path());
+    let conf_at = conf.display().to_string();
+    let drop_in = config_dir(dir.path()).join("conf.d").join("local.conf");
+    let drop_in_at = drop_in.display().to_string();
+
+    // Each round: (what it is, the config-of-record, the `conf.d/` drop-in if it has one,
+    // every sentence the refusal must carry).
+    let rounds: [(&str, String, Option<&str>, Vec<String>); 3] = [
+        // The documented glob, written in the config-of-record.
+        (
+            "the documented glob",
+            config_including_the_pack("plugins/notes/*.conf"),
+            None,
+            vec![format!("`{conf_at}:2` includes `plugins/notes/*.conf`")],
+        ),
+        // Two literal fragments — one directive apiece, so an operator is told about every
+        // line they have to delete rather than the first one found.
+        (
+            "two literal fragments",
+            format!(
+                "{NEUTRAL_CONFIG}include \"plugins/notes/10-agents.conf\"\n\
+                 include \"plugins/notes/20-services.conf\"\n"
+            ),
+            None,
+            vec![
+                format!("`{conf_at}:2` includes `plugins/notes/10-agents.conf`"),
+                format!("`{conf_at}:3` includes `plugins/notes/20-services.conf`"),
+            ],
+        ),
+        // …and the directive one level down, in a `conf.d/` drop-in the root config globs.
+        // The sentence must name the drop-in, not the root config: that is what separates
+        // "names the including file" from "names the fragment".
+        (
+            "a directive one level down",
+            config_including_the_pack("conf.d/*.conf"),
+            Some("include \"../plugins/notes/*.conf\"\n"),
+            vec![format!(
+                "`{drop_in_at}:1` includes `../plugins/notes/*.conf`"
+            )],
+        ),
+    ];
+
+    for (label, body, drop_in_body, wanted) in rounds {
+        std::fs::write(&conf, &body).expect("write the config");
+        match drop_in_body {
+            Some(text) => write_sibling(dir.path(), "conf.d/local.conf", text),
+            None => {
+                let _ = std::fs::remove_file(&drop_in);
+            }
+        }
+        let before = std::fs::read(&conf).expect("read the config");
+
+        let (out, err, code) = run(dir.path(), &["uninstall", "notes"]);
+        assert_eq!(code, Some(1), "{label}: {out}{err}");
+        for sentence in &wanted {
+            assert!(
+                err.contains(sentence.as_str()),
+                "{label}: the refusal must carry {sentence:?}: {err}"
+            );
+        }
+        assert!(
+            plugins_root(dir.path()).join("notes").is_dir(),
+            "{label}: a refused uninstall removed the plugin anyway"
+        );
+        assert_eq!(
+            listed_version(dir.path(), "notes").as_deref(),
+            Some("1.2.0"),
+            "{label}: the listing must still carry it"
+        );
+        // The guarantee in full: the config the refusal protected still loads.
+        let (out, err, code) = run(dir.path(), &["validate"]);
+        assert_eq!(code, Some(0), "{label}: {out}{err}");
+        assert_eq!(
+            std::fs::read(&conf).expect("re-read the config"),
+            before,
+            "{label}: afkd wrote to the operator's own config"
+        );
+    }
+    let _ = std::fs::remove_file(&drop_in);
+
+    // The refusal is not a constant: take the include out, and the same verb succeeds.
+    std::fs::write(&conf, NEUTRAL_CONFIG).expect("drop the include");
+    let before = std::fs::read(&conf).expect("read the config");
+    let (out, err, code) = run(dir.path(), &["uninstall", "notes"]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(out.contains("Uninstalled notes"), "{out}");
+    assert!(!plugins_root(dir.path()).join("notes").exists());
+    assert_eq!(listed_version(dir.path(), "notes"), None);
+    assert_eq!(
+        std::fs::read(&conf).expect("re-read the config"),
+        before,
+        "a successful uninstall does not touch the config either"
+    );
+    let (out, err, code) = run(dir.path(), &["validate"]);
+    assert_eq!(code, Some(0), "{out}{err}");
+}
+
 #[test]
 fn usage_and_exit_codes_follow_the_documented_table() {
     // 2 for a usage error, 1 for a fault, and no new code

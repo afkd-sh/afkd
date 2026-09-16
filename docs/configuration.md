@@ -160,6 +160,42 @@ Four rules govern it:
 A bare `include "*.conf"` written beside its own siblings is fine: the including file
 matches its own pattern and is simply skipped.
 
+### A pack of fragments you installed
+
+A **conf pack** is a plugin whose whole payload is config fragments — a working service
+recipe, a sandbox policy, a set of named agents — with no executable, no protocol and
+nothing to build ([CLI](cli.md#afkd-install-source--fetch-a-plugin-and-place-it)). Its
+fragments land under the plugin's own directory in your plugins root, which sits beside
+the config that will include them:
+
+```text
+~/.config/afkd/
+  afkd.conf              include "plugins/notes/*.conf"
+  plugins/
+    notes/
+      afkd-plugin.toml   the manifest — read, never run
+      10-agents.conf     ← spliced 1st
+      20-services.conf   ← spliced 2nd
+```
+
+So the line you write is one relative pattern:
+
+```text
+include "plugins/<name>/*.conf"
+```
+
+Relative on purpose: the plugins root and the main config hang off the same directory, so
+that one line reads identically whether afkd is anchored at `$AFKD_HOME` or under XDG, and
+there is no absolute path to rewrite when it moves. A pack that groups its fragments one
+level down is named one level down (`plugins/<name>/conf.d/*.conf`) — only the file name
+may be patterned, so that is one directive per directory.
+
+**afkd never writes that line for you.** The main config is yours, and a verb that edited
+it would be rewriting a file afkd does not own. Installing a pack places the fragments and
+stops there; uninstalling one *refuses* while your config still includes them, naming the
+file and the line to edit
+([CLI](cli.md#afkd-uninstall-name--remove-an-installed-plugin)).
+
 ### Each file is spliced at most once
 
 However many paths reach it, a file is read and spliced **once**. Two fragments may both
@@ -581,6 +617,10 @@ rather than a directory quietly passed over. `afkd plugins` lists what is instal
 
 If the whole `plugins` directory is absent, nothing is installed and nothing is
 reported — it is opt-in, and afkd never creates it.
+
+Not every plugin provides a kind. A **conf pack** provides none at all — its payload is
+config fragments you splice yourself with one `include`; see
+[A pack of fragments you installed](#a-pack-of-fragments-you-installed).
 
 **A provider trigger's text is untrusted input.** A core trigger carries no
 content — a clock fires, a file changes, a webhook rings a doorbell and its body is

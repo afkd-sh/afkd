@@ -20,7 +20,7 @@ use crate::lexer::lex;
 use crate::loader::{normalize, resolve_include, FsLoader, SourceLoader};
 use crate::model::{Config, Step};
 use crate::raw::{Located, RawConfig};
-use crate::report::{Finding, LoadOutcome};
+use crate::report::{Finding, IncludeEdge, LoadOutcome};
 use crate::validate;
 use crate::warning::ConfigWarning;
 
@@ -178,6 +178,7 @@ impl ConfigLoaderBuilder {
             raw: RawConfig::default(),
             errors: Vec::new(),
             warnings: Vec::new(),
+            includes: Vec::new(),
             stopped_early: false,
         };
         walk.parse_file(&root, Origin::Root);
@@ -193,6 +194,7 @@ impl ConfigLoaderBuilder {
                 warnings: Vec::new(),
                 stopped_early: true,
                 files: walk.files,
+                includes: walk.includes,
             };
         }
 
@@ -222,6 +224,8 @@ impl ConfigLoaderBuilder {
             stopped_early: _,
             // The file list is the walk's to report; the semantic pass reads no files.
             files: _,
+            // And follows no `include`, so it records no edges either.
+            includes: _,
         } = semantic;
         errors.extend(semantic_errors);
         warnings.extend(semantic_warnings);
@@ -232,6 +236,7 @@ impl ConfigLoaderBuilder {
             warnings,
             stopped_early: false,
             files: walk.files,
+            includes: walk.includes,
         }
     }
 }
@@ -256,6 +261,9 @@ struct CollectingWalk<'a> {
     /// parse-phase half of [`LoadOutcome::warnings`], carried ahead of the semantic
     /// pass's.
     warnings: Vec<ConfigWarning>,
+    /// Every `include` directive followed, recorded where it is resolved rather than
+    /// where its target is read — see [`LoadOutcome::includes`].
+    includes: Vec<IncludeEdge>,
     stopped_early: bool,
 }
 
@@ -354,11 +362,15 @@ impl CollectingWalk<'_> {
                         // Stamped with the **including** file: a bad pattern has no
                         // resolved path of its own, and the includer is where it is
                         // written. Recoverable — the rest of the tree still validates.
+                        // No edge either, for the same reason: there is nothing it
+                        // resolves to, and the fault already names it.
                         Err(error) => self.push(file, error),
                         Ok(Target::File(resolved)) => {
+                            self.record_edge(file, line, &target, &resolved);
                             self.parse_file(&resolved, Origin::Include { line })
                         }
                         Ok(Target::Glob { dir, pattern }) => {
+                            self.record_edge(file, line, &target, &dir);
                             self.splice_glob(&dir, &pattern, &target, line, file)
                         }
                     }
@@ -403,6 +415,23 @@ impl CollectingWalk<'_> {
     fn already_in_play(&self, member: &Path) -> bool {
         let key = normalize(member);
         self.stack.contains(&key) || self.files.contains(&key)
+    }
+
+    /// Record the `include` directive at `file:line` — written as `target`, resolving to
+    /// `resolved` — on [`LoadOutcome::includes`].
+    ///
+    /// Recorded here, where the directive is **resolved**, rather than inside
+    /// [`Self::parse_file`] where its target is read: that is what makes the list
+    /// *directive*-shaped. An include whose target is missing, an include of a file
+    /// already spliced, and a glob that matches nothing all record their edge, and every
+    /// one of those is a config that still names the tree.
+    fn record_edge(&mut self, file: &Path, line: usize, target: &str, resolved: &Path) {
+        self.includes.push(IncludeEdge {
+            file: file.to_path_buf(),
+            line,
+            target: target.to_string(),
+            resolved: resolved.to_path_buf(),
+        });
     }
 
     /// Record `error` as a [`Finding`] stamped with the file it was found in.
@@ -1085,6 +1114,239 @@ mod tests {
             checked(&outcome),
             ["main.conf", "a.conf"],
             "the walk never reached b.conf"
+        );
+    }
+
+    /// Every recorded edge as `(file, line, target, resolved)`, stringified — the shape
+    /// an assertion reads without a page of `IncludeEdge` literals.
+    fn edges(outcome: &crate::LoadOutcome) -> Vec<(String, usize, String, String)> {
+        outcome
+            .includes
+            .iter()
+            .map(|edge| {
+                (
+                    edge.file.display().to_string(),
+                    edge.line,
+                    edge.target.clone(),
+                    edge.resolved.display().to_string(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn every_include_directive_is_recorded_at_the_file_it_is_written_in() {
+        // The seam a caller asking "does this config reach into that tree?" reads. A
+        // `ReadInclude` finding cannot answer it — it is stamped with the *target* — so
+        // the edge carries the includer instead, and the nested directive below is what
+        // separates the two: its `file` is the fragment, never the root.
+        //
+        // Realistic rather than `a.conf`/`b.conf`: an absolute config directory, a
+        // multi-byte path segment, a `../`-bearing target that must come back lexically
+        // normal, and a patterned target beside the two literal ones.
+        let loader = MemoryLoader::new()
+            .with(
+                "/home/ops/.config/afkd/afkd.conf",
+                "workflow root_first { break }\n\
+                 include \"plugins/メモ/10-agents.conf\"\n\
+                 include \"conf.d/*.conf\"\n",
+            )
+            .with(
+                "/home/ops/.config/afkd/plugins/メモ/10-agents.conf",
+                "include \"../../shared/tokens.conf\"\nworkflow agents { break }\n",
+            )
+            .with(
+                "/home/ops/.config/afkd/shared/tokens.conf",
+                "workflow tokens { break }\n",
+            )
+            .with(
+                "/home/ops/.config/afkd/conf.d/20-services.conf",
+                "workflow services { break }\n",
+            );
+        let outcome = ConfigLoader::builder()
+            .loader(loader)
+            .root("/home/ops/.config/afkd/afkd.conf")
+            .load_collecting();
+        assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
+        assert_eq!(
+            edges(&outcome),
+            vec![
+                (
+                    "/home/ops/.config/afkd/afkd.conf".to_string(),
+                    2,
+                    "plugins/メモ/10-agents.conf".to_string(),
+                    "/home/ops/.config/afkd/plugins/メモ/10-agents.conf".to_string(),
+                ),
+                // Written in the FRAGMENT, at the fragment's own line 1 — the whole
+                // reason the edge exists rather than reading a finding.
+                (
+                    "/home/ops/.config/afkd/plugins/メモ/10-agents.conf".to_string(),
+                    1,
+                    "../../shared/tokens.conf".to_string(),
+                    "/home/ops/.config/afkd/shared/tokens.conf".to_string(),
+                ),
+                // A patterned target resolves to the DIRECTORY that is scanned, not to
+                // the member that happened to match.
+                (
+                    "/home/ops/.config/afkd/afkd.conf".to_string(),
+                    3,
+                    "conf.d/*.conf".to_string(),
+                    "/home/ops/.config/afkd/conf.d".to_string(),
+                ),
+            ],
+            "depth-first, at each directive's point of reference"
+        );
+    }
+
+    #[test]
+    fn an_include_whose_target_cannot_be_read_still_records_its_edge() {
+        // A config that names a file still names it, whether or not the file is there —
+        // which is what lets a caller ask about a tree that is about to be removed, or
+        // one that already has been. Both shapes: a literal target that is missing, and
+        // a patterned one whose directory cannot be listed at all.
+        let loader = MemoryLoader::new().with(
+            "cfg/afkd.conf",
+            "include \"plugins/notes/20-services.conf\"\ninclude \"plugins/notes/*.conf\"\n",
+        );
+        let outcome = ConfigLoader::builder()
+            .loader(loader)
+            .root("cfg/afkd.conf")
+            .load_collecting();
+        assert_eq!(
+            edges(&outcome),
+            vec![
+                (
+                    "cfg/afkd.conf".to_string(),
+                    1,
+                    "plugins/notes/20-services.conf".to_string(),
+                    "cfg/plugins/notes/20-services.conf".to_string(),
+                ),
+                (
+                    "cfg/afkd.conf".to_string(),
+                    2,
+                    "plugins/notes/*.conf".to_string(),
+                    "cfg/plugins/notes".to_string(),
+                ),
+            ]
+        );
+        // Co-reported, not swallowed: the edge list is about directives, the findings
+        // about what could be read.
+        assert_eq!(
+            outcome
+                .errors
+                .iter()
+                .filter(|f| matches!(f.error, ConfigError::ReadInclude { .. }))
+                .count(),
+            2,
+            "{:?}",
+            outcome.errors
+        );
+    }
+
+    #[test]
+    fn a_glob_that_matches_nothing_still_records_its_edge() {
+        // The directory lists (so it is a warning, not a fault) and matches nothing. The
+        // directive is still written, so the edge is still there.
+        let loader = MemoryLoader::new()
+            .with("cfg/afkd.conf", "include \"conf.d/*.conf\"\n")
+            .with("cfg/conf.d/notes.md", "not a config\n");
+        let outcome = ConfigLoader::builder()
+            .loader(loader)
+            .root("cfg/afkd.conf")
+            .load_collecting();
+        assert_eq!(
+            edges(&outcome),
+            vec![(
+                "cfg/afkd.conf".to_string(),
+                1,
+                "conf.d/*.conf".to_string(),
+                "cfg/conf.d".to_string(),
+            )]
+        );
+        assert!(
+            matches!(
+                outcome.warnings.as_slice(),
+                [ConfigWarning::EmptyIncludeGlob { .. }]
+            ),
+            "{:?}",
+            outcome.warnings
+        );
+    }
+
+    #[test]
+    fn a_diamond_records_two_edges_for_one_file_read() {
+        // `files` is the READ closure and dedups; `includes` is the DIRECTIVE closure and
+        // does not. Two files naming the same fragment are two `include` lines an
+        // operator would have to edit, even though it is spliced once.
+        let loader = MemoryLoader::new()
+            .with("main.conf", "include \"a.conf\"\ninclude \"b.conf\"\n")
+            .with("a.conf", "include \"leaf.conf\"\n")
+            .with("b.conf", "include \"leaf.conf\"\n")
+            .with("leaf.conf", "\n");
+        let outcome = ConfigLoader::builder()
+            .loader(loader)
+            .root("main.conf")
+            .load_collecting();
+        assert_eq!(
+            checked(&outcome),
+            ["main.conf", "a.conf", "leaf.conf", "b.conf"]
+        );
+        assert_eq!(
+            edges(&outcome)
+                .iter()
+                .map(|(file, line, ..)| (file.clone(), *line))
+                .collect::<Vec<_>>(),
+            vec![
+                ("main.conf".to_string(), 1),
+                ("a.conf".to_string(), 1),
+                ("main.conf".to_string(), 2),
+                ("b.conf".to_string(), 1),
+            ],
+            "the second reach of leaf.conf is spliced once but written twice"
+        );
+    }
+
+    #[test]
+    fn a_wildcard_in_the_directory_part_records_no_edge() {
+        // There is nothing it resolves to — expansion lists one directory and never walks
+        // a tree — so the fault names it and the edge list stays honest about paths.
+        let loader = MemoryLoader::new().with("cfg/afkd.conf", "include \"plugins/*/x.conf\"\n");
+        let outcome = ConfigLoader::builder()
+            .loader(loader)
+            .root("cfg/afkd.conf")
+            .load_collecting();
+        assert!(outcome.includes.is_empty(), "{:?}", outcome.includes);
+        assert!(
+            outcome
+                .errors
+                .iter()
+                .any(|f| matches!(f.error, ConfigError::IncludeGlobInDirectory { .. })),
+            "{:?}",
+            outcome.errors
+        );
+    }
+
+    #[test]
+    fn a_fatal_bail_leaves_the_edge_list_partial() {
+        // The same caveat `files` carries, for the same reason: the walk stops following
+        // directives at the bail, so `b.conf`'s include was never reached.
+        let loader = MemoryLoader::new()
+            .with("main.conf", "include \"a.conf\"\ninclude \"b.conf\"\n")
+            .with("a.conf", "workflow wa {\n  run_cmd \"true\"\n")
+            .with("b.conf", "include \"c.conf\"\n")
+            .with("c.conf", "\n");
+        let outcome = ConfigLoader::builder()
+            .loader(loader)
+            .root("main.conf")
+            .load_collecting();
+        assert!(outcome.stopped_early);
+        assert_eq!(
+            edges(&outcome)
+                .iter()
+                .map(|(_, _, target, _)| target.clone())
+                .collect::<Vec<_>>(),
+            ["a.conf"],
+            "the walk never reached b.conf's own directive"
         );
     }
 

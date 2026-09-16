@@ -1116,6 +1116,38 @@ settings = ["model"]
     .to_string()
 }
 
+/// A realistic **conf-pack** manifest (ADR-0082 §8): no `exec`, no `build`, no kinds —
+/// the whole payload is the `.conf` fragments beside it. Shared for the same reason
+/// [`manifest`] is: `e2e_plugins.rs` hand-places it to check the listing tells the three
+/// shapes apart, and `e2e_install.rs` drives `afkd install` over it.
+pub(crate) fn conf_pack_manifest() -> String {
+    r#"# afkd-notes — a working recipe for a note-taking board.
+name = "notes"
+version = "1.2.0"
+proto = 1
+shape = "conf-pack"
+source = "https://github.com/example/afkd-notes"
+"#
+    .to_string()
+}
+
+/// The two fragments the shared conf pack ships, as `(file name, body)`.
+///
+/// Real config, not a placeholder: an agent and a service that names it, both under a
+/// multi-byte name, so a fragment that is placed but never spliced — or spliced in the
+/// wrong order — fails rather than passing vacuously.
+pub(crate) const CONF_PACK_FRAGMENTS: [(&str, &str); 2] = [
+    (
+        "10-agents.conf",
+        "agent 記録 { timeout 5m; worker claude { model \"haiku\" } }\n",
+    ),
+    (
+        "20-services.conf",
+        "service 会議ノート {\n  trigger none {}\n  \
+         run { run_agent 記録 { prompt \"note it\" } }\n}\n",
+    ),
+];
+
 /// The installed-plugin root under a temp `$HOME` — `<config dir>/plugins` (ADR-0082 §9).
 pub(crate) fn plugins_root(home: &Path) -> PathBuf {
     config_dir(home).join("plugins")

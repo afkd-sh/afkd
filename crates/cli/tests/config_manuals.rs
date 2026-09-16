@@ -3317,3 +3317,62 @@ fn the_packaged_unit_names_afkd_home_and_still_needs_home_for_codex() {
         "the comment must say a codex worker still needs HOME=:\n{commentary}"
     );
 }
+
+#[test]
+fn the_conf_pack_shape_is_documented_in_the_config_and_cli_manuals() {
+    // The third plugin shape is the one an operator cannot discover by running anything:
+    // installing a pack places fragments and stops, and the `include` that makes them do
+    // something is theirs to write. So the two pages that have to carry it are held here.
+    //
+    // `docs/configuration.md` owns the include path — in a `text` fence, deliberately not
+    // a `conf` one, since property 1 validates every `conf` fence under a controlled $HOME
+    // where no such plugin exists.
+    let include_fence = fenced_block_containing(CONFIGURATION_MD, "text", "plugins/")
+        .expect("docs/configuration.md shows no `text` fence naming a plugins path");
+    assert!(
+        include_fence.contains("include \"plugins/"),
+        "the include an operator has to write is not spelled out: {include_fence}"
+    );
+    assert!(
+        include_fence.contains("*.conf"),
+        "the documented target is the `*.conf` pattern: {include_fence}"
+    );
+    for claim in [
+        "conf pack",
+        // Relative, which is what makes it read the same under either anchor.
+        "$AFKD_HOME",
+        // And the refusal to edit the operator's own file.
+        "afkd never writes that line for you",
+    ] {
+        assert!(
+            CONFIGURATION_MD.contains(claim),
+            "docs/configuration.md drops {claim:?}"
+        );
+    }
+
+    // `docs/cli.md` names the shape where it describes the verbs: in the listing, in
+    // `install`, and — for the include refusal — in `uninstall`.
+    let section = |heading: &str| -> String {
+        let at = CLI_MD
+            .find(heading)
+            .unwrap_or_else(|| panic!("docs/cli.md has no {heading:?} section"));
+        let rest = &CLI_MD[at + heading.len()..];
+        let end = rest.find("\n### ").unwrap_or(rest.len());
+        rest[..end].to_string()
+    };
+    let listing = section("### `afkd plugins`");
+    assert!(
+        listing.contains("conf-pack") && listing.contains("front-end"),
+        "the sample listing must show a conf pack beside the other shapes: {listing}"
+    );
+    let install = section("### `afkd install SOURCE`");
+    for claim in ["conf pack", "no executable", "does not touch your config"] {
+        assert!(install.contains(claim), "`afkd install` drops {claim:?}");
+    }
+    let uninstall = section("### `afkd uninstall NAME`");
+    assert!(
+        uninstall.contains("include") && uninstall.contains("conf pack"),
+        "`afkd uninstall` must say it refuses while the config includes the pack's \
+         fragments: {uninstall}"
+    );
+}

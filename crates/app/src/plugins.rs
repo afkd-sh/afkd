@@ -85,7 +85,13 @@ struct Manifest {
     /// taken `parse`+`serde` only). Discovery reads it through
     /// [`Spanned::into_inner`](toml::Spanned::into_inner) and never sees the span.
     source: toml::Spanned<String>,
-    exec: String,
+    /// The program the plugin *is*, relative to its own directory — **shape-conditional**,
+    /// not optional. A `provider` or a `front-end` without one is refused, and a
+    /// `conf-pack` *with* one is refused too, because its whole payload is config
+    /// fragments. The schema cannot express "required for two of three shapes", so it
+    /// declares the field absent-able and [`Plugins::load_one`] says the rule.
+    #[serde(default)]
+    exec: Option<String>,
     /// The command that builds the executable from source, when the plugin is installed
     /// from a checkout. Declared in the schema — so `build = 42` is a named fault rather
     /// than a silently-ignored unknown field — rather than left to the tolerated-unknown
@@ -299,9 +305,39 @@ impl Plugins {
         if manifest.name.trim().is_empty() {
             return Err("declares an empty `name`".to_string());
         }
-        if manifest.exec.trim().is_empty() {
-            return Err("declares an empty `exec`".to_string());
-        }
+        // What the shape says about an executable (ADR-0082 §8). A `conf-pack`'s whole
+        // payload is config fragments an operator `include`s — no protocol, no executable,
+        // nothing to build — so `exec` and `build` are each a contradiction with the shape
+        // rather than a harmless extra key, and the other two shapes *are* an executable.
+        // The resolved path is `exec` joined onto the plugin's own directory; nothing runs
+        // it, this is discovery.
+        let exec = match (manifest.shape, manifest.exec.as_deref()) {
+            (Shape::ConfPack, Some(_)) => {
+                return Err(
+                    "declares `exec`, but its shape is `conf-pack`; a conf pack ships \
+                     config fragments and no executable"
+                        .to_string(),
+                )
+            }
+            (Shape::ConfPack, None) if manifest.build.is_some() => {
+                return Err(
+                    "declares `build`, but its shape is `conf-pack`; a conf pack ships \
+                     config fragments and has nothing to build"
+                        .to_string(),
+                )
+            }
+            (Shape::ConfPack, None) => None,
+            (shape, None) => {
+                return Err(format!(
+                    "declares no `exec`; a `{shape}` is an executable, and only a \
+                     `conf-pack` ships none"
+                ))
+            }
+            (_, Some(exec)) if exec.trim().is_empty() => {
+                return Err("declares an empty `exec`".to_string())
+            }
+            (_, Some(exec)) => Some(dir.join(exec)),
+        };
 
         let declares_kinds = !manifest.trigger.is_empty() || !manifest.worker.is_empty();
         if declares_kinds && manifest.shape != Shape::Provider {
@@ -311,15 +347,18 @@ impl Plugins {
             ));
         }
 
-        // The program the protocols spawn, resolved once here: `exec` is relative to the
-        // plugin's own directory (ADR-0082 §8). Nothing runs it — this is discovery.
-        let exec = dir.join(&manifest.exec);
-
         // Validate both kind lists **before** inserting either, so a manifest whose second
-        // declaration is bad contributes nothing at all rather than half of itself.
-        let triggers =
-            self.check_kinds(&manifest, &manifest.trigger, "trigger", builtins, &exec)?;
-        let workers = self.check_kinds(&manifest, &manifest.worker, "worker", builtins, &exec)?;
+        // declaration is bad contributes nothing at all rather than half of itself. Only a
+        // shape with an `exec` reaches the check at all: a kind names the program it
+        // spawns, and the one shape without an executable is the one the check above has
+        // already refused for declaring kinds, so both lists are empty by construction.
+        let (triggers, workers) = match &exec {
+            Some(exec) => (
+                self.check_kinds(&manifest, &manifest.trigger, "trigger", builtins, exec)?,
+                self.check_kinds(&manifest, &manifest.worker, "worker", builtins, exec)?,
+            ),
+            None => (Vec::new(), Vec::new()),
+        };
 
         let kinds = triggers
             .iter()
@@ -491,8 +530,11 @@ pub(crate) struct ManifestFacts {
     pub(crate) version: String,
     /// What the plugin is — only a `front-end` gets an `afkd-<name>` entry point.
     pub(crate) shape: Shape,
-    /// The program, relative to the plugin's own directory.
-    pub(crate) exec: String,
+    /// The program, relative to the plugin's own directory — `None` for a `conf-pack`,
+    /// whose payload is config fragments. Carried as the manifest writes it: whether the
+    /// value **agrees with the shape** is [`Plugins::load_from`]'s rule, run over the
+    /// staged tree, exactly as the name and kind checks are.
+    pub(crate) exec: Option<String>,
     /// The command line that builds `exec` from source, if the author declared one. A
     /// plugin that declares none is installed with no toolchain present.
     pub(crate) build: Option<String>,
@@ -845,16 +887,19 @@ probe_args = ["--version"]
 
     #[test]
     fn a_manifest_missing_a_field_is_a_named_fault() {
-        // serde's own message names the field; nothing is guessed or defaulted.
+        // serde's own message names the field; nothing is guessed or defaulted. `version`
+        // rather than `exec`, which is required for two shapes out of three and so is a
+        // rule `load_one` states rather than one the schema can (see the conf-pack tests).
         let tmp = tempfile::tempdir().expect("tempdir");
         plant(
             tmp.path(),
             "linear",
-            "name = \"linear\"\nversion = \"1\"\nproto = 1\nshape = \"provider\"\nsource = \"/src\"\n",
+            "name = \"linear\"\nproto = 1\nshape = \"provider\"\nsource = \"/src\"\n\
+             exec = \"afkd-linear\"\n",
         );
         let (_plugins, faults) = load(tmp.path());
         assert!(
-            one_problem(&faults).contains("exec"),
+            one_problem(&faults).contains("version"),
             "the missing field is named: {:?}",
             faults[0]
         );
@@ -1074,6 +1119,141 @@ probe_args = ["--version"]
             one_problem(&faults),
             "declares kinds, but its shape is `front-end`; only a `provider` provides kinds"
         );
+    }
+
+    /// A realistic **conf-pack** manifest: no `exec`, no `build`, no kinds — the whole
+    /// payload is the `.conf` fragments beside it — with a comment and a tolerated unknown
+    /// field, the way a real pack would ship one.
+    fn notes_pack_manifest() -> String {
+        r#"# afkd-notes — a working recipe for a note-taking board.
+name = "notes"
+version = "1.2.0"
+proto = 1
+shape = "conf-pack"
+source = "https://github.com/example/afkd-notes"
+# A field this afkd does not know. Tolerated on purpose (ADR-0082 §6).
+homepage = "https://example.com/afkd-notes"
+"#
+        .to_string()
+    }
+
+    #[test]
+    fn a_conf_pack_manifest_loads_with_no_exec_and_no_kinds() {
+        // The shape's whole point: fragments, and nothing afkd would ever spawn. It is
+        // listed — so an operator can see what is installed — and contributes no kind to
+        // either vocabulary.
+        let tmp = tempfile::tempdir().expect("tempdir");
+        plant(tmp.path(), "notes", &notes_pack_manifest());
+        // The fragments a pack actually ships, beside the manifest: they are data, and
+        // discovery neither reads nor validates them.
+        std::fs::write(
+            tmp.path().join("notes").join("20-services.conf"),
+            "service 会議ノート { trigger none {}; run { run_cmd \"true\" } }\n",
+        )
+        .expect("fragment");
+
+        let (plugins, faults) = load(tmp.path());
+        assert!(faults.is_empty(), "{faults:?}");
+        let installed = &plugins.installed()[0];
+        assert_eq!(installed.shape, Shape::ConfPack);
+        assert_eq!(installed.version, "1.2.0");
+        assert!(installed.kinds.is_empty(), "{:?}", installed.kinds);
+        assert_eq!(plugins.trigger_kinds().count(), 0);
+        assert_eq!(plugins.worker_kinds().count(), 0);
+    }
+
+    #[test]
+    fn a_conf_pack_that_declares_an_executable_or_a_build_is_refused() {
+        // A conf pack ships config fragments and nothing else (ADR-0082 §8): an `exec` is
+        // a protocol it does not speak, and a `build` is a stranger's command line run for
+        // a payload that is pure data — which is the one thing this shape exists to avoid.
+        // Both name the contradiction, shape included.
+        for (line, want) in [
+            (
+                "exec = \"afkd-notes\"",
+                "declares `exec`, but its shape is `conf-pack`; a conf pack ships \
+                 config fragments and no executable",
+            ),
+            (
+                "build = \"cargo build --release\"",
+                "declares `build`, but its shape is `conf-pack`; a conf pack ships \
+                 config fragments and has nothing to build",
+            ),
+        ] {
+            let tmp = tempfile::tempdir().expect("tempdir");
+            plant(
+                tmp.path(),
+                "notes",
+                &format!("{}{line}\n", notes_pack_manifest()),
+            );
+            let (plugins, faults) = load(tmp.path());
+            assert!(plugins.is_empty(), "{line}: the manifest must not load");
+            assert_eq!(one_problem(&faults), want);
+        }
+    }
+
+    #[test]
+    fn a_conf_pack_that_declares_kinds_is_refused() {
+        // The shape/kinds rule, reached for the third shape now that a manifest with no
+        // `exec` parses at all. Both roles, because a pack could declare either.
+        for role in ["trigger", "worker"] {
+            let tmp = tempfile::tempdir().expect("tempdir");
+            plant(
+                tmp.path(),
+                "notes",
+                &format!(
+                    "{}\n[[{role}]]\nkind = \"notes\"\nsettings = [\"board\"]\n",
+                    notes_pack_manifest()
+                ),
+            );
+            let (plugins, faults) = load(tmp.path());
+            assert!(plugins.is_empty(), "{role}: the manifest must not load");
+            assert_eq!(
+                one_problem(&faults),
+                "declares kinds, but its shape is `conf-pack`; only a `provider` provides kinds"
+            );
+            assert!(
+                plugins.trigger("notes").is_none() && plugins.worker("notes").is_none(),
+                "{role}: the refused kind must not reach either vocabulary"
+            );
+        }
+    }
+
+    #[test]
+    fn a_provider_or_front_end_with_no_exec_is_refused() {
+        // The other half of relaxing the schema: `exec` is shape-conditional, not
+        // optional, so the two shapes that ARE an executable must still be refused without
+        // one — and by afkd's own sentence, since serde no longer complains for them.
+        for (shape, dir) in [("provider", "linear"), ("front-end", "web")] {
+            let tmp = tempfile::tempdir().expect("tempdir");
+            plant(
+                tmp.path(),
+                dir,
+                &format!(
+                    "name = \"{dir}\"\nversion = \"1.0.0\"\nproto = 1\nshape = \"{shape}\"\n\
+                     source = \"/home/u/src/afkd-{dir}\"\n"
+                ),
+            );
+            let (plugins, faults) = load(tmp.path());
+            assert!(plugins.is_empty(), "{shape}: the manifest must not load");
+            assert_eq!(
+                one_problem(&faults),
+                format!(
+                    "declares no `exec`; a `{shape}` is an executable, and only a \
+                     `conf-pack` ships none"
+                )
+            );
+        }
+
+        // The empty spelling is still its own sentence — a blank `exec` is a typo, not an
+        // absent field, and saying "declares no `exec`" for it would misdescribe the file.
+        let tmp = tempfile::tempdir().expect("tempdir");
+        plant(
+            tmp.path(),
+            "linear",
+            &linear_manifest().replace("exec = \"afkd-linear\"", "exec = \"   \""),
+        );
+        assert_eq!(one_problem(&load(tmp.path()).1), "declares an empty `exec`");
     }
 
     #[test]

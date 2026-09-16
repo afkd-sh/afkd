@@ -591,11 +591,16 @@ A trigger or worker kind can come from a plugin installed beside your config rat
 than from the binary. This lists what is there:
 
 ```text
-afkd: 2 plugins installed
-NAME    VERSION  SHAPE      KINDS                             SOURCE
+afkd: 3 plugins installed
+NAME    VERSION  SHAPE      KINDS                              SOURCE
 linear  0.3.1    provider   trigger linear, worker linear-bot  https://github.com/example/afkd-linear
+notes   1.2.0    conf-pack  —                                  https://github.com/example/afkd-notes
 web     1.0.0    front-end  —                                  /home/you/src/afkd-web
 ```
+
+The `SHAPE` column is what a plugin *is*: a **provider** supplies trigger or worker kinds,
+a **front-end** an alternative observation surface, and a **conf pack** nothing but config
+fragments. Only a provider ever fills the `KINDS` column.
 
 With nothing installed it says so and exits `0`:
 
@@ -658,6 +663,15 @@ config path, so typing it would mean "supervise the file named web" — and rese
 the installed set would make the grammar depend on what happens to be installed. afkd
 warns when that directory is not on your `PATH`, and refuses rather than overwrite a
 file of that name it did not put there itself.
+
+**A conf pack** is the third shape, and the one that runs nothing at all: its whole
+payload is config fragments — a service recipe, a sandbox policy, a set of named agents —
+so its manifest declares no kinds, no executable and no build line, and one that declares
+any of the three is refused naming the contradiction. Nothing is compiled and nothing is
+spawned; the fragments are placed under the plugin's own directory and that is the end of
+it. **afkd does not touch your config**: you splice them in yourself with one relative
+`include`, which [configuration](configuration.md#a-pack-of-fragments-you-installed)
+spells out.
 
 **There is no signing and no verification.** afkd checks no signature, no checksum
 and no publisher identity, and a plugin runs with your daemon's privileges. The one
@@ -730,6 +744,13 @@ Like `update`, it refuses while your config still names one of the plugin's kind
 naming the service that holds it, and exits `1`. Stop that service and take the block
 out of the config first, or point the config at something else. An unknown name is a
 `1` too, with the nearest installed spelling as a hint.
+
+It refuses on the same terms while your config still `include`s files from the plugin's
+own directory — a conf pack's ordinary shape — naming the including file, its line, and
+the target exactly as you wrote it, so you know which line to delete. Removing the
+fragments under a live directive would turn your next load into a missing-include error
+at a path that no longer explains itself, and afkd will not edit the directive out for
+you. Delete the line the refusal names, then run the same command again.
 
 The directory is moved aside and cleared from there, so your plugins root never holds
 a half-removed tree.

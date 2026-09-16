@@ -82,7 +82,7 @@ pub use model::{
     ENV_INSTANCE,
 };
 pub use namespace::{fold_name, name_segment};
-pub use report::{Finding, LoadOutcome};
+pub use report::{Finding, IncludeEdge, LoadOutcome};
 pub use resolve::{ConfigLoader, ConfigLoaderBuilder};
 pub use semantic::{semantically_eq, StripSpans};
 pub use settings::{SettingsEntry, SettingsError, SettingsTree, SettingsValue};

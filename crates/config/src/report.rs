@@ -119,6 +119,39 @@ pub struct LoadOutcome {
     /// following includes at the bail, so files beyond it were never read. A presentation
     /// layer must not render a partial list as full coverage.
     pub files: Vec<PathBuf>,
+    /// Every `include` directive the walk followed, in discovery order — the *directive*
+    /// closure to `files`'s *read* one. A directive whose target could not be read still
+    /// appears (a config that names a file still names it), and a file reached twice
+    /// appears twice even though it is spliced once.
+    ///
+    /// **Not exhaustive when `stopped_early`**, for the same reason `files` is not: the
+    /// walk stops following includes at a fatal bail.
+    ///
+    /// The **collecting** walk's only. The first-`Err`
+    /// [`load`](crate::ConfigLoaderBuilder::load) records no edges: it stops at the first
+    /// fault, and no caller of it wants the list.
+    pub includes: Vec<IncludeEdge>,
+}
+
+/// One `include` directive the collecting walk followed, located at the file it is
+/// **written in** — the seam a caller asking "does this config reach into that tree?"
+/// reads, since a read fault is stamped with its *target* and so cannot answer it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IncludeEdge {
+    /// The file the `include` directive is written in.
+    pub file: PathBuf,
+    /// The directive's line in `file`.
+    pub line: usize,
+    /// The target exactly as the directive writes it, quotes stripped — the string an
+    /// operator has to go and find, which a resolved path is not.
+    pub target: String,
+    /// What the target resolved to, lexically normalised: the file itself for a literal
+    /// target, the **directory** that is scanned for a patterned one.
+    ///
+    /// A glob's members are deliberately not expanded here. They depend on what is on
+    /// disk at load time, while the question "does this directive reach into that tree"
+    /// does not — and a glob whose directory cannot even be listed still has to answer it.
+    pub resolved: PathBuf,
 }
 
 #[cfg(test)]

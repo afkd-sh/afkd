@@ -240,7 +240,9 @@ fn doctor_probes_the_manifests_declared_host_tool() {
 #[test]
 fn afkd_plugins_lists_what_is_installed() {
     // Name, version, shape, the kinds it provides, and where it came from — all on
-    // the plugin's own line, with a header naming the count.
+    // the plugin's own line, with a header naming the count. **All three shapes in one
+    // listing**, so a shape rendered as another — or two no-kind shapes rendered alike —
+    // is visible here rather than in three tests that could each pass alone.
     let dir = dir_with_config("");
     install(dir.path(), "linear", &manifest());
     install(
@@ -249,18 +251,24 @@ fn afkd_plugins_lists_what_is_installed() {
         "name = \"web\"\nversion = \"1.0.0\"\nproto = 1\nshape = \"front-end\"\n\
          source = \"/home/u/src/afkd-web\"\nexec = \"afkd-web\"\n",
     );
+    install(dir.path(), "notes", &conf_pack_manifest());
 
     let (out, err, code) = run(dir.path(), &["plugins"]);
     assert_eq!(code, Some(0), "{out}{err}");
     assert!(err.is_empty(), "no faults, so nothing on stderr: {err}");
     let lines: Vec<&str> = out.lines().collect();
-    assert_eq!(lines[0], "afkd: 2 plugins installed");
+    assert_eq!(lines[0], "afkd: 3 plugins installed");
     assert!(lines[1].starts_with("NAME"), "a header row: {lines:?}");
 
-    let linear = lines
-        .iter()
-        .find(|l| l.starts_with("linear"))
-        .unwrap_or_else(|| panic!("no `linear` row: {lines:?}"));
+    let row = |name: &str| -> String {
+        lines
+            .iter()
+            .find(|l| l.starts_with(name))
+            .unwrap_or_else(|| panic!("no `{name}` row: {lines:?}"))
+            .to_string()
+    };
+
+    let linear = row("linear");
     for cell in [
         "0.3.1",
         "provider",
@@ -269,12 +277,27 @@ fn afkd_plugins_lists_what_is_installed() {
     ] {
         assert!(linear.contains(cell), "the row drops {cell:?}: {linear:?}");
     }
-    // A shape that provides no kinds says so rather than leaving a hole.
-    let web = lines
-        .iter()
-        .find(|l| l.starts_with("web"))
-        .unwrap_or_else(|| panic!("no `web` row: {lines:?}"));
+    // The two shapes that provide no kinds say so rather than leaving a hole — and are
+    // still told apart, by the one column that carries the answer.
+    let web = row("web");
     assert!(web.contains("front-end") && web.contains('—'), "{web:?}");
+    let notes = row("notes");
+    for cell in [
+        "1.2.0",
+        "conf-pack",
+        "—",
+        "https://github.com/example/afkd-notes",
+    ] {
+        assert!(notes.contains(cell), "the row drops {cell:?}: {notes:?}");
+    }
+    assert!(
+        !notes.contains("front-end") && !notes.contains("provider"),
+        "a conf pack is not rendered as either other shape: {notes:?}"
+    );
+    assert!(
+        !web.contains("conf-pack"),
+        "…nor a front-end as a conf pack: {web:?}"
+    );
 }
 
 #[test]
