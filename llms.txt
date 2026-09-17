@@ -979,11 +979,16 @@ lane the board knows about in its own small **queue table** one blank line under
 service row — a header row reading `Queue  Slots  Parallelism  Held  Waiting`, then one row
 per lane, `🧵 ops::gpu   ▮▮▯ ╎ ∙            3             2      1`, where the bar under `Slots`
 is the lane's slots (solid held, hollow free) and each round `∙` past the `╎` fence is one
-service waiting. Both runs are fitted to the column — one cell per slot, one dot per waiter, for
+service waiting. There is one solid cell per fire **holding** the lane, so the bar can run past
+the lane's own width while a narrowed lane drains —
+`🧵 ops::cpu   ▮▮ ╎ ∙∙∙∙∙         1             2      5` is one slot wide and holding two — and
+the solid run always matches the `Held` count, which is what tells that row apart from a full
+two-wide lane. Both runs are fitted to the column — one cell per slot, one dot per waiter, for
 as many as the field holds — and a run that does not fit whole ends in ` +N` naming exactly how
-many it could not draw; the three numbers to the right are always exact. A lane with no slots
-to picture — a paused `parallelism 0`, or a width the daemon has not sent (`?`) — draws no bar
-but still **opens** the field with its `╎` door and stacks its waiters behind it,
+many it could not draw; the three numbers to the right are always exact. A lane with nothing
+to picture — a paused `parallelism 0`, or a width the daemon has not sent (`?`), in either case
+also **holding nothing** — draws no bar but still **opens** the field with its `╎` door and
+stacks its waiters behind it,
 `🧵 ops::nfs   ╎ ∙∙∙∙∙            0             0      5`; the field is blank in exactly one
 case, no bar **and** nobody waiting. Every
 cell sits under its own header on every row, and the `Slots` column takes whatever the

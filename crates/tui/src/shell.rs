@@ -17719,6 +17719,19 @@ mod tests {
         m
     }
 
+    /// The queue fixture whose `ops::gpu` lane is **narrowed under its holders** — the two
+    /// members the board badges `▶ Busy`/`◎ Checking` still hold it while `parallelism` has
+    /// dropped to `1`, the shape `QueueSlot::set_parallelism` leaves behind ("narrowing never
+    /// touches a live guard"). No other fixture on the board is over its width, and it is the
+    /// one shape whose bar runs past the slots the lane declares.
+    fn over_held_lane_board(w: u16) -> crate::model::DashboardModel {
+        let mut m = stamped_queue_board(w);
+        for card in m.cards.iter_mut().filter(|c| c.queue == "ops::gpu") {
+            card.queue_parallelism = Some(1);
+        }
+        m
+    }
+
     /// The queue fixture whose `ops::io` lane has **no width at all** — every member reports
     /// `None` (wire skew, or a card that learned its lane from a live `Queued` event), so the
     /// lane reads `?` under `Parallelism`. The first of the two bar-less shapes, and the one no
@@ -17902,6 +17915,107 @@ mod tests {
     }
 
     #[test]
+    fn an_over_held_lane_hues_its_extra_cell_like_the_one_beside_it() {
+        // A lane draining a narrow draws one `▮` per holder, the
+        // one past its declared width included, and that extra cell is the **same** glyph in
+        // the **same** style as the one inside the width — the field gains no fourth glyph and
+        // no new hue, and what tells the two apart is the `Parallelism` count beside it. Its
+        // free run is structurally empty (the bar's target is the holder count, so every cell
+        // is held), which is why this is a sibling of
+        // `a_painted_lane_row_hues_its_held_free_and_waiting_runs` rather than a leg inside its
+        // four-range loop — `assert_slot_run` panics on an empty run. Every expectation is
+        // **asked** from `slot_roles`, so a re-hued `▶ Busy` moves this with production.
+        let (w, h) = (110u16, 21u16);
+        let run = |glyph: char, n: usize| -> String { std::iter::repeat_n(glyph, n).collect() };
+        let (m, lane) = (over_held_lane_board(w), "ops::gpu");
+        let view = list_view(&m, m.started, stock());
+        let (d, row) = lane_row(&view, lane);
+        let slots = lane_slots(row);
+        // The ranges first, built from the constants: two held cells for the fixture's two
+        // holders on a one-wide lane, no free cell at all, then the door and its one pip.
+        assert_eq!(
+            (
+                &row.service[slots.held.clone()],
+                &row.service[slots.free.clone()],
+                &row.service[slots.fence.clone()],
+                &row.service[slots.waiting.clone()]
+            ),
+            (
+                run(crate::layout::QUEUE_SLOT_HELD, 2).as_str(),
+                "",
+                crate::layout::QUEUE_FENCE,
+                run(crate::layout::QUEUE_SLOT_WAITING, 1).as_str()
+            ),
+            "{lane}: the ranges do not address an over-held bar: {:?}",
+            row.service
+        );
+        // …and the fixture really is over its width: the model's own fold reads a width of `1`
+        // holding `2`, so the two `▮` above are the `Held` count and the `Parallelism` cell
+        // beside them is what resolves them against a full two-wide lane.
+        let fold = m
+            .queue_lanes()
+            .into_iter()
+            .find(|l| l.lane == lane)
+            .expect("the fixture's own lane");
+        assert_eq!(
+            (fold.parallelism, fold.held),
+            (Some(1), 2),
+            "{lane}: the fixture is not over its width"
+        );
+        for palette in [Palette::Ansi, Palette::Rgb, Palette::Plain] {
+            let terminal = render_list_buf(&m, w, h, palette);
+            let buf = terminal.backend().buffer();
+            let y = LIST_TITLE_ROWS + 1 + d as u16;
+            let roles = slot_roles(false, palette);
+            // `assert_slot_run` holds **every** cell of the run to one style, so driving the
+            // whole two-cell `▮` run through it *is* the claim that the cell past the width
+            // paints like the one inside it.
+            let seen: Vec<(Color, Modifier)> = [
+                (&roles[0], &slots.held),
+                (&roles[2], &slots.fence),
+                (&roles[3], &slots.waiting),
+            ]
+            .into_iter()
+            .map(|((what, want), range)| {
+                assert_slot_run(
+                    buf,
+                    y,
+                    &row.service,
+                    range,
+                    *want,
+                    row_style(false, palette),
+                    &format!("{lane} ({palette:?}) {what}"),
+                )
+            })
+            .collect();
+            // Three roles, three *different* looks, so a whole-field tint cannot pass the run
+            // above — the free cells are not in this fold because there are none to hue.
+            for (i, a) in seen.iter().enumerate() {
+                for b in &seen[i + 1..] {
+                    assert_ne!(
+                        a, b,
+                        "{lane} ({palette:?}): two runs paint alike, so a whole-field tint would pass: {seen:?}"
+                    );
+                }
+            }
+            // …and the partition still reconstructs the composed line byte for byte with an
+            // empty free run between the bar and the door: out of order it would degrade to
+            // one flat, colourless span behind a `debug_assert`.
+            let spans =
+                queue_lane_spans(&row.service, row.name_range.clone(), slots, false, palette);
+            let rebuilt: String = spans.iter().map(|s| s.content.as_ref()).collect();
+            assert_eq!(
+                rebuilt, row.service,
+                "{lane} ({palette:?}): the spans do not rebuild the line"
+            );
+            assert!(
+                spans.len() > 1,
+                "{lane} ({palette:?}): the partition degraded to one flat span: {spans:?}"
+            );
+        }
+    }
+
+    #[test]
     fn a_selected_lane_row_keeps_its_slot_hues_and_quiets_its_free_cell() {
         // On the selection bar each helper's own on-bar leg applies — held and the pips
         // keep their hues exactly as a `▶ Busy`/`▷ Queued` badge does, while the free cell
@@ -17983,15 +18097,18 @@ mod tests {
 
     #[test]
     fn a_barless_or_paused_lane_paints_no_hued_cell() {
-        // The two shapes with no slots to picture — a lane
-        // whose width the daemon has not sent (`?`) and a **paused** one (`parallelism 0`) —
-        // draw no bar, and with nobody standing behind them no door and no pip either, so all
-        // four runs are empty at the field's own offset and there is nothing to hue. True of
-        // both fixtures because `queue_board`'s only `ops::io` member is badged `Idle`; the
-        // waiting leg is `a_paused_lane_with_waiters_hues_its_door_and_its_pips` below. The
-        // line paints byte-identically to the one the layout composed, and no cell on it wears
-        // a badge's weight. These are the only blank cases left: a lane wider than the field
-        // draws a cut bar, not nothing.
+        // The two shapes with neither a slot nor a holder to
+        // picture — a lane whose width the daemon has not sent (`?`) and a **paused** one
+        // (`parallelism 0`), each holding nothing — draw no bar, and with nobody standing
+        // behind them no door and no pip either, so all four runs are empty at the field's own
+        // offset and there is nothing to hue. It is *holding nothing* that empties the field
+        // and not the pause: `queue_board`'s only `ops::io` member is badged `Idle`, so neither
+        // fixture has a holder, and a paused lane that still does draws its cell
+        // (`an_over_held_lane_hues_its_extra_cell_like_the_one_beside_it`). The waiting leg is
+        // `a_paused_lane_with_waiters_hues_its_door_and_its_pips` below. The line paints
+        // byte-identically to the one the layout composed, and no cell on it wears a badge's
+        // weight. These are the only blank cases left: a lane wider than the field draws a cut
+        // bar, not nothing.
         let (w, h) = (110u16, 21u16);
         for (m, lane) in [
             (no_width_lane_board(w), "ops::io"),
@@ -18009,7 +18126,7 @@ mod tests {
                     slots.waiting.clone()
                 ),
                 (empty.clone(), empty.clone(), empty.clone(), empty),
-                "{lane}: a bar-less lane's runs are not all empty at the field's offset"
+                "{lane}: a lane with no slot and no holder has runs off the field's offset"
             );
             assert!(
                 row.service.get(slots.waiting.clone()).is_some(),

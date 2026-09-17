@@ -2400,10 +2400,12 @@ fn top_lists_the_queue_lanes_and_moves_the_one_under_the_cursor() {
         "the paused lane's width cell never reached 0; last screen:\n{}",
         tui.screen()
     );
-    // …and a paused lane's `Slots` field is bar-less: `queue_bar_cells(Some(0), _)` draws
-    // nothing, so
-    // neither an empty nor a filled cell is drawn, where the width-1 arm above asserted
-    // exactly one `▯`. This is the one genuinely new dashboard observable the pause ships.
+    // …and this lane's `Slots` field is bar-less, because it is paused **and holding nothing**
+    // — its `Held` cell reads `0`, asserted one screen above. `queue_bar_cells` targets
+    // `max(capacity, held)`, so with neither there is no bar and neither an empty nor a filled
+    // cell is drawn, where the width-1 arm above asserted exactly one `▯`. (A pause with a fire
+    // still in flight would draw that fire's `▮`; this lane has none.) This is the one
+    // genuinely new dashboard observable the pause ships.
     assert!(
         tui.wait_until(BUDGET, |s| lane_line(s, "heavy")
             .is_some_and(|l| !l.contains('▯') && !l.contains('▮'))),

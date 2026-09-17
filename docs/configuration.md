@@ -2247,6 +2247,7 @@ Service       State                 Trigger
 
 Queue         Slots              Parallelism   Held   Waiting
 🧵 ops::gpu   ▮▮▯ ╎ ∙            3             2      1
+🧵 ops::cpu   ▮▮ ╎ ∙∙∙∙∙         1             2      5
 🧵 ops::io    ▮ ╎ ∙∙∙∙∙∙∙∙∙      1             1      9
 🧵 ops::nfs   ╎ ∙∙∙∙∙            0             0      5
 🧵 bulk       ▯▯▯▯ +28           32            0      0
@@ -2255,6 +2256,10 @@ Queue         Slots              Parallelism   Held   Waiting
 Under `Slots`, a tall solid cell is a **held** slot and a tall hollow one a free slot; past the
 `╎` fence — the lane's door, drawn only when somebody is standing at it — each round `∙` is one
 service **waiting** at the lane, the line outside, which the bar itself says nothing about.
+There is one solid cell per fire **holding** the lane, so the bar can run past the lane's own
+width while a narrowed lane drains — the second row above is one slot wide and holding two —
+and the solid run always matches the `Held` count beside it. Two lanes reading `▮▮` are told
+apart by the exact `Parallelism` figure, never by the picture.
 
 Both runs are **fitted to the column**: the bar draws one cell per slot and the dots one per
 waiter for as many as the field holds, and a run the field cannot hold whole ends in ` +N`
@@ -2269,10 +2274,12 @@ gutter right of the longest lane name. Nothing in either table can move a cell i
 because a lane name sizes only the section's first column, never anything in the list, and a
 service name reaches nothing here. Every column starts under its
 own header on every row, so the parallelism and the two counts stand whatever the widths and
-the waits are. Two lanes have no slots to picture and so draw no bar: a **paused** lane
-(`parallelism 0`, the third row above), and one whose width the daemon has not sent, which
-reads a `?` where its number would be. Neither loses its picture — with nothing inside, the
-field **opens** on the door and stacks the waiters behind it, which is the whole story of a
+the waits are. Two lanes have nothing to picture and so draw no bar: a **paused** lane
+(`parallelism 0`, the fourth row above) that is also **holding nothing**, and one whose width
+the daemon has not sent and holds nothing either, which reads a `?` where its number would be.
+A paused lane with a fire still in flight is neither — it draws that fire's cell, because a
+narrowing never evicts a live guard. Neither of the two loses its picture: with nothing inside,
+the field **opens** on the door and stacks the waiters behind it, which is the whole story of a
 paused lane. The field is blank in exactly one case: no bar **and** nobody waiting.
 
 Put the cursor on a lane row and press `l` to widen it by one, `h` to narrow it (the arrow

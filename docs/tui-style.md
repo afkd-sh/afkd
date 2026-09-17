@@ -191,7 +191,12 @@ The `Queues` section's `Slots` field **borrows** that vocabulary rather than
 owning a palette of its own: a lane's bar pictures its members, so a held `▮` is
 the accent a `▶ Busy` lane-mate wears, a waiting `∙` the pre-fire step a
 `▷ Queued` one wears, and a free `▯` is nothing, so it takes the muted recede —
-as does the `╎` fence between the two runs. Each run's own ` +N` overflow mark
+as does the `╎` fence between the two runs. A held `▮` is drawn once per
+**holder**, the ones past the lane's declared width included (a narrowing never
+evicts a live guard, so a draining lane holds more than it is wide), and every
+one of them takes `▶ Busy`'s accent: the field gains no fourth glyph and no hue
+of its own for them, and the `Parallelism` count beside the bar is what tells an
+over-held lane from a full wider one. Each run's own ` +N` overflow mark
 rides that run's style, which is what keeps two marks in one row legible as two.
 `shell::queue_lane_spans` **asks** `badge_style`/
 `recede_style` for all four, so re-hueing a badge moves the bar with it and no
@@ -318,7 +323,7 @@ and its lane lines):
 | Column | Width | Content |
 |---|---|---|
 | `Queue` | the section's own lane names: the widest plus the `🧵` lead, floor 6, capped by what the width leaves | `🧵`, one space, the lane name |
-| `Slots` | the width's slack, floor 16 | the bar: `▮` per held slot then `▯`, the `╎` fence, then one `∙` per waiter — each run fitted to the field, ending in ` +N` when it does not fit whole; no fence and no pips when nobody waits; a lane with no bar (a paused `parallelism 0`, or a width the daemon has not sent) **opens** the field with the `╎` door and stacks its pips behind it; blank only when there is no bar **and** nobody waiting |
+| `Slots` | the width's slack, floor 16 | the bar: `▮` per **held** slot, one per holder, past the declared width included, then `▯` for each free slot the width leaves, the `╎` fence, then one `∙` per waiter — each run fitted to the field, ending in ` +N` when it does not fit whole; no fence and no pips when nobody waits; a lane with neither a holder nor a declared slot (a paused `parallelism 0`, or a width the daemon has not sent, holding nothing either way) **opens** the field with the `╎` door and stacks its pips behind it; blank only when there is no bar **and** nobody waiting |
 | `Parallelism` | 11 | the lane's width; `?` when the daemon has sent none |
 | `Held` | 4 | the count |
 | `Waiting` | 7 | the count |
@@ -351,11 +356,13 @@ nothing hangs off it. Exactly one **blank body row** sits above it — the secti
 and the only blank row the list draws — so the header reads as a new section rather than as one
 more tree row; a board with lanes but no visible service row above them opens on the header
 instead, with no leading blank. A lane that draws no bar — a paused one (`parallelism 0`) or one
-whose width the daemon has not sent — **opens** its `Slots` field with the `╎` door and stacks
-its pips behind it, with nothing inside: the door is what keeps them from reading as slots under
-that header, and the `Waiting` count still says how many wait. The field is blank in exactly one
-case — no bar **and** nobody waiting. A lane wider than the field is **not** one of them — its
-bar is cut and marked, not dropped.
+whose width the daemon has not sent, in either case **holding nothing** — **opens** its `Slots`
+field with the `╎` door and stacks its pips behind it, with nothing inside: the door is what
+keeps them from reading as slots under that header, and the `Waiting` count still says how many
+wait. The field is blank in exactly one case — no bar **and** nobody waiting. Neither a lane
+wider than the field nor a paused one with a fire still in flight is one of them: the first has
+its bar cut and marked, not dropped, and the second draws that fire's cell and opens on the
+after-bar door like any barred lane.
 
 On a **narrow** terminal the list sheds whole columns **static configuration
 first, live clocks last** — `Trigger`, then `Next Run`, then `Last Activity`
