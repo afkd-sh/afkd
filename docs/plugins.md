@@ -79,7 +79,7 @@ Ten top-level keys:
 
 | Key | Type | Required | What it is |
 |---|---|---|---|
-| `name` | string | yes | the plugin's name, which must equal its directory's name |
+| `name` | string | yes | the plugin's name, which must equal the path it lives at under the plugins root — one directory, or a scoped `@scope/leaf` |
 | `version` | string | yes | your version, shown by `afkd plugins` |
 | `proto` | integer | yes | the plugin protocol version you speak — `1` today |
 | `shape` | string | yes | `provider`, `companion` or `conf-pack` |

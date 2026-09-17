@@ -156,12 +156,13 @@ fn plugin_config(name: &str, body: &str) -> String {
 #[test]
 fn a_plugin_block_naming_an_uninstalled_plugin_fails_validate() {
     let dir = dir_with_config(&plugin_config("@testplugs/webui", "  port 8770"));
-    // Something near it *is* installed, so the hint has a candidate out of the
-    // **installed** names.
+    // Something near it *is* installed — a **scope typo** of the name the block wants —
+    // so the hint has a candidate out of the **installed** names, and that candidate
+    // being scoped is itself the proof that a scoped name reaches the suggester.
     install(
         dir.path(),
-        "@testplugs-webui",
-        &companion_manifest("@testplugs-webui"),
+        "@testplug/webui",
+        &companion_manifest("@testplug/webui"),
     );
 
     let (out, err, code) = run(dir.path(), &["validate"]);
@@ -172,21 +173,20 @@ fn a_plugin_block_naming_an_uninstalled_plugin_fails_validate() {
         "the scoped name must reach the app layer verbatim: {card}"
     );
     assert!(
-        card.contains("Did you mean `@testplugs-webui`?"),
+        card.contains("Did you mean `@testplug/webui`?"),
         "the hint comes off the installed names: {card}"
     );
     assert!(card.contains("afkd.conf:5"), "the block's line: {card}");
 
-    // The negative control: the same shape of config, naming a plugin that *is*
+    // The negative control: the **identical** config, with the plugin it names actually
     // installed, validates — so the refusal is about what is installed and nothing else.
-    // The name is unscoped, because a `/` cannot be a directory name: what the scoped
-    // spelling proves here is that the grammar carries it intact to the app layer, and
-    // making it *resolvable* comes later.
-    let dir = dir_with_config(&plugin_config("@testplugs-webui", "  port 8770"));
+    // Only the plugin directory's presence differs between the two halves, and the block
+    // resolving at all is this change's work: before it, no `@`-scoped tree was a plugin.
+    let dir = dir_with_config(&plugin_config("@testplugs/webui", "  port 8770"));
     install(
         dir.path(),
-        "@testplugs-webui",
-        &companion_manifest("@testplugs-webui"),
+        "@testplugs/webui",
+        &companion_manifest("@testplugs/webui"),
     );
     let (out, err, code) = run(dir.path(), &["validate"]);
     assert_eq!(code, Some(0), "{out}{err}");
@@ -399,6 +399,144 @@ fn a_malformed_manifest_is_the_same_named_fault_in_validate_doctor_and_a_run() {
             "afkd {args:?} does not locate the fault at the manifest: {card}"
         );
     }
+}
+
+#[test]
+fn a_scoped_plugin_is_discovered_listed_and_resolves() {
+    // A tree hand-placed at `plugins/@testplugs/linear/` is a plugin
+    // named exactly the path it lives at — listed under the scoped name with its version
+    // and shape, and its trigger kind resolving in `validate` and `doctor`. The negative
+    // control comes first: the identical config with nothing installed still fails.
+    let dir = dir_with_config(&trigger_config(
+        "    api_key \"lin_api_abc123\"\n    team \"media\"\n    poll_interval 2m\n    label \"bug\"\n    label \"ops\"",
+    ));
+
+    let (out, err, code) = run(dir.path(), &["validate"]);
+    assert_eq!(code, Some(1), "without the plugin: {out}{err}");
+    assert!(
+        format!("{out}{err}").contains("Unknown trigger kind"),
+        "{out}{err}"
+    );
+
+    // The scope is **provenance**: the kinds it declares stay unscoped, so the config
+    // above is untouched and still writes `trigger linear`.
+    install(
+        dir.path(),
+        "@testplugs/linear",
+        &manifest().replace("name = \"linear\"", "name = \"@testplugs/linear\""),
+    );
+
+    let (out, err, code) = run(dir.path(), &["validate"]);
+    assert_eq!(code, Some(0), "with the scoped plugin: {out}{err}");
+    assert!(out.contains("valid"), "{out}{err}");
+
+    let (out, err, code) = run(dir.path(), &["plugins"]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(err.is_empty(), "no faults, so nothing on stderr: {err}");
+    let row = out
+        .lines()
+        .find(|line| line.starts_with("@testplugs/linear"))
+        .unwrap_or_else(|| panic!("the scoped name is listed: {out}"))
+        .to_string();
+    for cell in [
+        "0.3.1",
+        "provider",
+        "trigger linear, worker linear-bot",
+        "https://github.com/example/afkd-linear",
+    ] {
+        assert!(row.contains(cell), "the row drops {cell:?}: {row:?}");
+    }
+
+    let (out, err, _) = run(dir.path(), &["doctor"]);
+    let card = format!("{out}{err}");
+    assert!(
+        card.contains("linear-cli"),
+        "the scoped plugin's declared tool is probed: {card}"
+    );
+    assert!(
+        !card.contains("Plugin manifest"),
+        "a discovered scoped plugin carries no load fault: {card}"
+    );
+}
+
+#[test]
+fn a_scoped_mismatch_is_the_same_named_fault_in_validate_doctor_and_a_run() {
+    // A scoped plugin whose `name` disagrees with the path it sits at is one fault
+    // naming **both**, on exactly the terms a flat mismatch is today — three invocations,
+    // the same sentence, so an operator cannot fix it on one surface and be surprised by
+    // another.
+    let dir = dir_with_config(&trigger_config("    api_key \"k\"\n    team \"media\""));
+    install(
+        dir.path(),
+        "@testplugs/linear",
+        &manifest().replace("name = \"linear\"", "name = \"@other/linear\""),
+    );
+    let path = manifest_path(dir.path(), "@testplugs/linear");
+
+    for args in [
+        &["validate"][..],
+        &["doctor"][..],
+        // The run path's own up-front gate, which renders the identical card and never
+        // starts the supervisor.
+        &[][..],
+    ] {
+        let (out, err, code) = run(dir.path(), args);
+        let card = format!("{out}{err}");
+        assert_eq!(code, Some(1), "afkd {args:?}: {card}");
+        assert!(
+            card.contains(
+                "declares name `@other/linear`, but it lives at `@testplugs/linear` under \
+                 the plugins root"
+            ),
+            "afkd {args:?} does not name both the name and the path: {card}"
+        );
+        assert!(
+            card.contains(&path.display().to_string()),
+            "afkd {args:?} does not locate the fault at the manifest: {card}"
+        );
+    }
+}
+
+#[test]
+fn a_manifest_directly_inside_a_scope_is_a_named_fault_at_the_surface() {
+    // The silence this change exists to kill. A manifest placed *directly* in a `@`
+    // directory is a plugin where a scope goes — named, located at its own path, and not
+    // swallowing the scope's good plugin beside it, which still lists and still resolves.
+    let dir = dir_with_config(&trigger_config("    api_key \"k\"\n    team \"media\""));
+    install(dir.path(), "@testplugs", &companion_manifest("@testplugs"));
+    install(
+        dir.path(),
+        "@testplugs/linear",
+        &manifest().replace("name = \"linear\"", "name = \"@testplugs/linear\""),
+    );
+    let stray = manifest_path(dir.path(), "@testplugs");
+
+    let (out, err, code) = run(dir.path(), &["validate"]);
+    let card = format!("{out}{err}");
+    assert_eq!(code, Some(1), "{card}");
+    assert!(
+        card.contains(
+            "sits directly inside `@testplugs`; a directory whose name begins with `@` is \
+             a scope and holds plugins, not a manifest"
+        ),
+        "the scope rule is spelled out: {card}"
+    );
+    assert!(
+        card.contains(&stray.display().to_string()),
+        "located at the stray manifest: {card}"
+    );
+
+    // `afkd plugins` reports the fault on stderr and still lists the plugin beside it.
+    let (out, err, _) = run(dir.path(), &["plugins"]);
+    assert!(
+        err.contains(&stray.display().to_string()),
+        "the listing reports the same fault: {err}"
+    );
+    assert!(
+        out.lines()
+            .any(|line| line.starts_with("@testplugs/linear")),
+        "the scope's good plugin still loads: {out}"
+    );
 }
 
 #[test]

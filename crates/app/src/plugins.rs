@@ -306,32 +306,33 @@ impl Plugins {
     /// Everything past that point is a named
     /// [`ConfigError::PluginManifest`] against the manifest path, and the offending plugin
     /// contributes nothing.
+    ///
+    /// A directory whose name begins with `@` is a **scope**, never a plugin: the walk
+    /// descends exactly one level into it and no further, so `@testplugs/webui` is a
+    /// plugin and `@a/b/c` is nothing at all. The name a plugin is loaded under is the
+    /// path it lives at under `root`, which is why the expected name is composed here and
+    /// passed to [`Plugins::load_one`] rather than derived there.
+    ///
+    /// Inside a scope the composed name is held to [`is_plugin_name`], so a manifest at
+    /// `@a/@b` or `@a/.x` is a named fault rather than a plugin under a name the grammar
+    /// refuses. The top level is deliberately **not** held to it: a flat `plugins/.hidden/`
+    /// declaring `name = ".hidden"` has always loaded, and tightening that is a separate
+    /// question from scoping.
     pub(crate) fn load_from(root: &Path, builtins: Builtins<'_>) -> (Self, Vec<ConfigError>) {
         let mut plugins = Plugins::default();
         let mut faults: Vec<ConfigError> = Vec::new();
 
-        // Sorted, so two hosts with the same plugins installed report the same faults in
-        // the same order and the listing is stable.
-        let Ok(dir) = std::fs::read_dir(root) else {
-            // An absent (or unreadable) root is "nothing installed": the tier is opt-in and
-            // nothing creates it, exactly as the user skills tier is skipped while absent.
-            return (plugins, faults);
-        };
-        let mut entries: Vec<PathBuf> = dir
-            .filter_map(Result::ok)
-            .map(|entry| entry.path())
-            .collect();
-        entries.sort();
-
-        for dir in entries {
-            if !dir.is_dir() {
+        for dir in sorted_dirs(root) {
+            let leaf = file_name_of(&dir);
+            if leaf.starts_with('@') {
+                plugins.load_scope(&dir, &leaf, &builtins, &mut faults);
                 continue;
             }
             let manifest_path = dir.join(MANIFEST_FILENAME);
             if !manifest_path.is_file() {
                 continue;
             }
-            match plugins.load_one(&dir, &manifest_path, &builtins) {
+            match plugins.load_one(&dir, &manifest_path, &leaf, &builtins) {
                 Ok(()) => {}
                 Err(problem) => faults.push(ConfigError::PluginManifest {
                     path: manifest_path,
@@ -342,12 +343,67 @@ impl Plugins {
         (plugins, faults)
     }
 
+    /// Load the plugins one level inside the scope directory `dir`, whose own name is
+    /// `scope`, pushing every fault onto `faults`.
+    ///
+    /// The scope's own fault, if it has one, is pushed **before** the plugins inside it,
+    /// so the fault order stays the path order. A broken plugin in a scope does not stop
+    /// the others, on `load_from`'s collect-every-fault terms.
+    fn load_scope(
+        &mut self,
+        dir: &Path,
+        scope: &str,
+        builtins: &Builtins<'_>,
+        faults: &mut Vec<ConfigError>,
+    ) {
+        // The one mistake §9 will *not* pass over in silence: a manifest directly inside a
+        // scope is a plugin placed where a scope goes, and the editor-backup rule is about
+        // a directory holding **no** manifest at all.
+        let stray = dir.join(MANIFEST_FILENAME);
+        if stray.is_file() {
+            faults.push(ConfigError::PluginManifest {
+                path: stray,
+                problem: format!(
+                    "sits directly inside `{scope}`; a directory whose name begins with \
+                     `@` is a scope and holds plugins, not a manifest"
+                ),
+            });
+        }
+
+        for inner in sorted_dirs(dir) {
+            let manifest_path = inner.join(MANIFEST_FILENAME);
+            if !manifest_path.is_file() {
+                continue;
+            }
+            let expected = format!("{scope}/{}", file_name_of(&inner));
+            let loaded = if is_plugin_name(&expected) {
+                self.load_one(&inner, &manifest_path, &expected, builtins)
+            } else {
+                Err(format!(
+                    "lives at `{expected}` under the plugins root, which is not a usable \
+                     plugin name: a scope is `@` followed by a name, and holds one level \
+                     of directories that may not themselves begin with `@` or a dot"
+                ))
+            };
+            if let Err(problem) = loaded {
+                faults.push(ConfigError::PluginManifest {
+                    path: manifest_path,
+                    problem,
+                });
+            }
+        }
+    }
+
     /// Load the one manifest at `manifest_path`, whose directory is `dir`, into `self` —
     /// or return the one-line problem that refuses it.
+    ///
+    /// `expected` is the name that directory *is* — its path under the plugins root, which
+    /// the caller composes because only the walk knows whether `dir` sits in a scope.
     fn load_one(
         &mut self,
         dir: &Path,
         manifest_path: &Path,
+        expected: &str,
         builtins: &Builtins<'_>,
     ) -> Result<(), String> {
         let text = std::fs::read_to_string(manifest_path)
@@ -364,16 +420,12 @@ impl Plugins {
                 manifest.proto
             ));
         }
-        // The name **is** the directory name (ADR-0082 §9) — it is what `uninstall` and
-        // `update` take — so a mismatch would make the listing and every later verb
-        // incoherent about which directory it means.
-        let directory = dir
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        if manifest.name != directory {
+        // The name **is** the path the plugin lives at under the plugins root (ADR-0082
+        // §9) — it is what `uninstall` and `update` take — so a mismatch would make the
+        // listing and every later verb incoherent about which directory it means.
+        if manifest.name != expected {
             return Err(format!(
-                "declares name `{}`, but its directory is named `{directory}`",
+                "declares name `{}`, but it lives at `{expected}` under the plugins root",
                 manifest.name
             ));
         }
@@ -701,10 +753,23 @@ pub(crate) fn manifest_facts(path: &Path) -> Result<ManifestFacts, String> {
             manifest.proto
         ));
     }
-    // The name **is** the directory name (ADR-0082 §9), and install is the one reader that
-    // meets it before any directory exists — so it is the one that has to refuse a name no
-    // directory could be called. `load_from` gets this for free from its
-    // name-equals-directory check, which a path separator can never satisfy.
+    // The name **is** the path the plugin lives at under the plugins root (ADR-0082 §9),
+    // and install is the one reader that meets it before any directory exists — so it is
+    // the one that has to refuse a name no tree there could spell. `load_from` gets this
+    // for free from its name-equals-path check.
+    //
+    // Install is stricter than discovery **for now**: a scoped name is a real name, and a
+    // hand-placed `@scope/leaf` loads, but the verbs cannot place one yet — so it is
+    // refused here by its own diagnosis rather than by the flat rule's sentence, which
+    // would tell its author that a name "may not hold a path separator" when the grammar
+    // says it may.
+    if is_plugin_name(&manifest.name) && !is_directory_name(&manifest.name) {
+        return Err(format!(
+            "declares scoped name `{}`, which the install verbs cannot place yet; \
+             install a scoped plugin by hand under the plugins root",
+            manifest.name
+        ));
+    }
     if !is_directory_name(&manifest.name) {
         return Err(format!(
             "declares name `{}`, which cannot be a directory name: a plugin's name is \
@@ -723,14 +788,63 @@ pub(crate) fn manifest_facts(path: &Path) -> Result<ManifestFacts, String> {
     })
 }
 
-/// Whether `name` is usable as one directory name — the plugin's own directory under the
-/// plugins root, which is the only thing a name becomes.
+/// Whether `name` is a usable plugin name: one directory segment, or a scoped
+/// `@scope/leaf` pair of them (ADR-0082 §9). The name **is** the path the plugin lives at
+/// under the plugins root, so the grammar is exactly what a one- or two-level tree there
+/// can spell.
+///
+/// [`str::split_once`] takes the **first** `/`, so `@a/b/c` leaves `b/c` as the leaf and
+/// [`is_directory_name`] refuses it for the separator: three levels never parse.
+pub(crate) fn is_plugin_name(name: &str) -> bool {
+    match name.split_once('/') {
+        // A bare `@word` is a scope with no plugin in it, not a plugin called `@word`.
+        None => is_directory_name(name) && !name.starts_with('@'),
+        Some((scope, leaf)) => {
+            scope.starts_with('@')
+                && scope.len() > 1
+                && !leaf.starts_with('@')
+                && is_directory_name(scope)
+                && is_directory_name(leaf)
+        }
+    }
+}
+
+/// Whether `name` is usable as one directory name — one segment of the path a plugin
+/// lives at under the plugins root. The per-segment rule behind [`is_plugin_name`], which
+/// is the whole-name one.
 fn is_directory_name(name: &str) -> bool {
     !name.is_empty()
         && name == name.trim()
         && !name.starts_with('.')
         && !name.contains('/')
         && !name.contains('\0')
+}
+
+/// The directories directly under `dir`, **sorted** — so two hosts with the same plugins
+/// installed report the same faults in the same order and the listing is stable. Both
+/// levels of the walk read through this, so a scope's plugins are ordered on the same
+/// terms the plugins root is.
+///
+/// An absent (or unreadable) directory is "nothing installed": the tier is opt-in and
+/// nothing creates it, exactly as the user skills tier is skipped while absent.
+fn sorted_dirs(dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut dirs: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir())
+        .collect();
+    dirs.sort();
+    dirs
+}
+
+/// The final component of `path` — one segment of the name a plugin is loaded under.
+fn file_name_of(path: &Path) -> String {
+    path.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default()
 }
 
 /// The first of `keys` that is not also in `settings`, if any — the one subset rule a
@@ -971,6 +1085,15 @@ durations = ["refresh"]
         }
     }
 
+    /// The manifest path a fault is located at — what tells a scope's own fault from the
+    /// faults of the plugins inside it.
+    fn fault_path(fault: &ConfigError) -> PathBuf {
+        match fault {
+            ConfigError::PluginManifest { path, .. } => path.clone(),
+            other => panic!("expected a manifest fault, got {other:?}"),
+        }
+    }
+
     #[test]
     fn a_valid_provider_manifest_is_discovered() {
         // Every field the four in-tree readers consume lands: the vocabulary, the
@@ -1192,7 +1315,7 @@ durations = ["refresh"]
 
     #[test]
     fn a_name_that_is_not_the_directory_name_is_refused() {
-        // The name IS the directory name — it is what `uninstall`/`update` take — so a
+        // The name IS the path it lives at — it is what `uninstall`/`update` take — so a
         // mismatch would make the listing and every later verb incoherent.
         let tmp = tempfile::tempdir().expect("tempdir");
         plant(tmp.path(), "linear-trigger", &linear_manifest());
@@ -1200,7 +1323,210 @@ durations = ["refresh"]
         assert!(plugins.is_empty());
         assert_eq!(
             one_problem(&faults),
-            "declares name `linear`, but its directory is named `linear-trigger`"
+            "declares name `linear`, but it lives at `linear-trigger` under the plugins root"
+        );
+    }
+
+    #[test]
+    fn is_plugin_name_accepts_a_bare_and_a_scoped_name() {
+        // The whole grammar a one- or two-level tree under the plugins root can spell —
+        // including a non-ASCII name, which is a directory name like any other.
+        for name in [
+            "webui",
+            "linear-bot",
+            "媒体",
+            "@testplugs/webui",
+            "@a/b",
+            "@testplugs/媒体",
+        ] {
+            assert!(is_plugin_name(name), "{name:?} is a usable plugin name");
+        }
+    }
+
+    #[test]
+    fn is_plugin_name_refuses_every_other_shape() {
+        // A bare `@word` is a **scope**, not a plugin, so it is refused here even though
+        // it is a perfectly good directory name — that is the narrowing this grammar
+        // buys, and a scope holds plugins rather than being one.
+        for name in [
+            "@",
+            "@a/",
+            "/x",
+            "a/b",
+            "@a/b/c",
+            "@a/.x",
+            "@a/@b",
+            "@foo",
+            "we\0bui",
+            "@testplugs/we\0bui",
+            " webui",
+            "webui ",
+            "",
+            ".",
+            "..",
+            ".hidden",
+        ] {
+            assert!(
+                !is_plugin_name(name),
+                "{name:?} is not a usable plugin name"
+            );
+        }
+    }
+
+    #[test]
+    fn a_scoped_plugin_is_discovered_under_its_scoped_name() {
+        // The card's whole point: a tree hand-placed one level inside a `@` directory is a
+        // plugin, named exactly the path it lives at, with every field it declares intact.
+        let tmp = tempfile::tempdir().expect("tempdir");
+        plant(
+            tmp.path(),
+            "@testplugs/linear",
+            &linear_manifest().replace("name = \"linear\"", "name = \"@testplugs/linear\""),
+        );
+        let (plugins, faults) = load(tmp.path());
+        assert!(faults.is_empty(), "{faults:?}");
+
+        let installed = plugins
+            .installed_by_name("@testplugs/linear")
+            .expect("the scoped name resolves");
+        assert_eq!(installed.version, "0.3.1");
+        assert_eq!(installed.shape, Shape::Provider);
+        assert_eq!(installed.dir, tmp.path().join("@testplugs").join("linear"));
+        // A scope is provenance and nothing else: the kind vocabulary is unscoped, so the
+        // config still writes `trigger linear`.
+        let trigger = plugins.trigger("linear").expect("the kind resolves");
+        assert_eq!(trigger.plugin, "@testplugs/linear");
+        assert_eq!(
+            trigger.allowed(),
+            ["api_key", "team", "poll_interval", "label"]
+        );
+        assert_eq!(
+            trigger.requires,
+            vec![HostRequirement::Executable {
+                program: "linear-cli".to_string(),
+                probe_args: vec!["--version".to_string()],
+            }]
+        );
+    }
+
+    #[test]
+    fn a_scoped_name_that_disagrees_with_its_path_is_refused() {
+        // The flat mismatch one level down, and the sentence has to name **both** — the
+        // name declared and the path it actually sits at, scope included.
+        let tmp = tempfile::tempdir().expect("tempdir");
+        plant(
+            tmp.path(),
+            "@testplugs/webui",
+            &companion_manifest().replace("name = \"webui\"", "name = \"@other/webui\""),
+        );
+        let (plugins, faults) = load(tmp.path());
+        assert!(plugins.is_empty());
+        assert_eq!(
+            one_problem(&faults),
+            "declares name `@other/webui`, but it lives at `@testplugs/webui` under the \
+             plugins root"
+        );
+    }
+
+    #[test]
+    fn a_manifest_directly_inside_a_scope_is_a_named_fault() {
+        // The worst-of-three silence, gone: a plugin placed where a scope goes is named,
+        // located at its own manifest — and it does not swallow the scope's good plugins.
+        let tmp = tempfile::tempdir().expect("tempdir");
+        plant(tmp.path(), "@testplugs", &companion_manifest());
+        plant(
+            tmp.path(),
+            "@testplugs/linear",
+            &linear_manifest().replace("name = \"linear\"", "name = \"@testplugs/linear\""),
+        );
+        let (plugins, faults) = load(tmp.path());
+        assert_eq!(
+            one_problem(&faults),
+            "sits directly inside `@testplugs`; a directory whose name begins with `@` is \
+             a scope and holds plugins, not a manifest"
+        );
+        assert_eq!(
+            fault_path(&faults[0]),
+            tmp.path().join("@testplugs").join(MANIFEST_FILENAME)
+        );
+        assert!(
+            plugins.installed_by_name("@testplugs/linear").is_some(),
+            "the scope's good plugin still loads: {:?}",
+            plugins.installed_names()
+        );
+    }
+
+    #[test]
+    fn a_scope_holding_an_unusable_directory_is_a_named_fault() {
+        // The walk refuses exactly what the grammar refuses: each of these would otherwise
+        // satisfy the name-equals-path check and load under a name nothing may spell — a
+        // second `@`, a dot-leader, and a scope that is nothing but its own sigil.
+        for path in ["@testplugs/@webui", "@testplugs/.webui", "@/webui"] {
+            let tmp = tempfile::tempdir().expect("tempdir");
+            plant(
+                tmp.path(),
+                path,
+                &companion_manifest().replace("name = \"webui\"", &format!("name = \"{path}\"")),
+            );
+            let (plugins, faults) = load(tmp.path());
+            assert!(
+                plugins.is_empty(),
+                "{path}: {:?}",
+                plugins.installed_names()
+            );
+            assert_eq!(
+                one_problem(&faults),
+                format!(
+                    "lives at `{path}` under the plugins root, which is not a usable \
+                     plugin name: a scope is `@` followed by a name, and holds one level \
+                     of directories that may not themselves begin with `@` or a dot"
+                ),
+                "{path}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_empty_scope_a_pluginless_scope_and_a_third_level_are_all_silent() {
+        // §9's editor-backup rule, one level down — and the bound: exactly two levels, so
+        // a manifest three deep is not a plugin and not a fault either.
+        let tmp = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(tmp.path().join("@empty")).expect("empty scope");
+        std::fs::create_dir_all(tmp.path().join("@testplugs").join("webui.bak"))
+            .expect("a manifest-less directory in a scope");
+        plant(tmp.path(), "@a/b/c", &companion_manifest());
+        let (plugins, faults) = load(tmp.path());
+        assert!(plugins.is_empty(), "{:?}", plugins.installed_names());
+        assert!(faults.is_empty(), "{faults:?}");
+    }
+
+    #[test]
+    fn manifest_facts_refuses_a_scoped_name_naming_the_verbs() {
+        // Install is stricter than discovery for now, and says so: the author of
+        // `@testplugs/webui` must not be told their name holds an illegal separator.
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let path = tmp.path().join(MANIFEST_FILENAME);
+        std::fs::write(
+            &path,
+            companion_manifest().replace("name = \"webui\"", "name = \"@testplugs/webui\""),
+        )
+        .expect("manifest");
+        let problem = manifest_facts(&path).expect_err("a scoped name is refused");
+        assert_eq!(
+            problem,
+            "declares scoped name `@testplugs/webui`, which the install verbs cannot \
+             place yet; install a scoped plugin by hand under the plugins root"
+        );
+        // And the flat rule keeps its own diagnosis for a name that is no name at all.
+        std::fs::write(
+            &path,
+            companion_manifest().replace("name = \"webui\"", "name = \"a/b\""),
+        )
+        .expect("manifest");
+        let problem = manifest_facts(&path).expect_err("`a/b` is refused");
+        assert!(
+            problem.contains("cannot be a directory name"),
+            "an unscopeable separator keeps the flat sentence: {problem}"
         );
     }
 

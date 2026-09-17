@@ -905,6 +905,34 @@ fn a_broken_manifest_aborts_and_places_nothing() {
 }
 
 #[test]
+fn install_refuses_a_manifest_declaring_a_scoped_name() {
+    // A scoped name is a real name now — a hand-placed `@scope/leaf` is discovered — but
+    // the verbs cannot place one yet, so `install` has to refuse it by that diagnosis and
+    // not by the flat rule's "may not hold a path separator", which would be a lie about
+    // the grammar. Nothing is placed and nothing is half-linked.
+    let dir = dir_with_config(NEUTRAL_CONFIG);
+    plant_source(
+        dir.path(),
+        "webui",
+        &manifest().replace("name = \"linear\"", "name = \"@testplugs/webui\""),
+    );
+    let (out, err, code) = run(dir.path(), &["install", "sources/webui"]);
+
+    assert_eq!(code, Some(1), "{out}{err}");
+    assert!(
+        err.contains("declares scoped name `@testplugs/webui`")
+            && err.contains("the install verbs cannot place yet"),
+        "the refusal names the real limit: {err}"
+    );
+    assert!(
+        !err.contains("path separator"),
+        "the flat rule's sentence would misdescribe a legal scoped name: {err}"
+    );
+    nothing_was_placed(dir.path(), "@testplugs/webui");
+    nothing_was_placed(dir.path(), "@testplugs");
+}
+
+#[test]
 fn a_fetch_that_fails_aborts_and_places_nothing() {
     // A path that is not
     // there, and a URL that answers a status.

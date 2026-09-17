@@ -1729,7 +1729,7 @@ mod tests {
             other => panic!("expected InvalidSetting, got {other:?}"),
         }
         // 6. A scoped name reaches here as that exact string rather than being lexed
-        //    apart — what a scoped name needs from the grammar.
+        //    apart — what discovery needs from the grammar to resolve `@scope/leaf`.
         match &errors[5] {
             ConfigError::UnknownPlugin { name, .. } => assert_eq!(name, "@testplugs/webui"),
             other => panic!("expected UnknownPlugin, got {other:?}"),
