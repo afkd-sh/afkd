@@ -1,6 +1,6 @@
-# afkd example configs
+# afkd examples
 
-Three kinds of example live here:
+Four kinds of example live here:
 
 - **Full tour** — the two top-level files show everything at once, the way a real
   setup looks:
@@ -18,6 +18,13 @@ Three kinds of example live here:
   action written out at its stock binding, one per line. It is not a lesson but a
   lookup table: copy the two lines you want to change into your own config. It
   declares no service, so it validates on its own.
+
+- **Plugin** — [`plugins/@testplugs/webui/`](plugins/@testplugs/webui/) is the one thing
+  under this directory that is not a config: an installable
+  [companion plugin](../docs/plugins.md#companion-plugins-the-control-wire) the daemon runs
+  beside itself, serving the service board as a page you can fire from. Two steps, in this
+  order — `afkd install ./examples/plugins/@testplugs/webui` places it, and a
+  `plugin @testplugs/webui { … }` block in your config is what makes the daemon run it.
 
 **Every example reads define-before-use:** a name is written out above the first
 line that uses it, so reading a file top to bottom you never meet a `run_agent`,

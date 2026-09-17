@@ -681,6 +681,11 @@ event: agent_finished nightly
 event: fire_ok nightly
 ```
 
+That client demonstrates the wire; it is not a plugin. A companion of exactly this shape
+ships in the repo: [`examples/plugins/@testplugs/webui/`](../examples/plugins/@testplugs/webui/)
+installs with `afkd install`, reads its port out of its own `plugin` block, and serves the
+service list as a page you can fire from.
+
 ## The four verbs, from your side
 
 The operator's view of `afkd install`, `update`, `uninstall` and `plugins` is in

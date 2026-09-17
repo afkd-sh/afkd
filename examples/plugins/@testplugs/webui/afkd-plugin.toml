@@ -1,0 +1,9 @@
+name = "@testplugs/webui"
+version = "0.1.0"
+proto = 1
+shape = "companion"
+source = "https://github.com/afkd-sh/afkd"
+exec = "webui"
+
+[config]
+settings = ["port", "log_lines"]

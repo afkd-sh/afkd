@@ -1,0 +1,758 @@
+#!/usr/bin/env python3
+"""@testplugs/webui — an afkd companion that serves the service board as a page.
+
+The daemon starts this program, hands it the control socket it already bound and the
+settings its `plugin @testplugs/webui { … }` block carried, and from there this is an
+ordinary control-wire client: it folds the daemon's frames into a model and serves that
+model on 127.0.0.1 — as a page, as JSON, and as an event stream — posting the operator's
+clicks back as `command` frames.
+
+Standard library only, so it installs on a host with no toolchain.
+"""
+
+import collections
+import http.server
+import json
+import os
+import socket
+import sys
+import threading
+import time
+
+# The plugin protocol the `hello` is compared on, and the control wire's own version. Two
+# different integers in afkd; both are 1 today, and each is compared by equality.
+PLUGIN_PROTO = 1
+WIRE_PROTO = 1
+
+# The most bytes either end buffers for one JSONL frame — the bound the daemon holds too.
+MAX_LINE = 64 * 1024
+
+# What an unwritten setting means. A block naming this companion with nothing in it must
+# still come up, which is the first thing anybody tries.
+DEFAULT_PORT = 8770
+DEFAULT_LOG_LINES = 200
+
+# How long an idle event stream waits before it writes a comment, so a proxy in the middle
+# never reads the quiet as a dead connection — and so no subscriber blocks forever.
+KEEPALIVE_S = 15.0
+
+# How long the shutdown waits for open streams to take their final event. A browser that
+# stopped reading must not hold the drain, so this is a ceiling, not a join.
+STREAM_DRAIN_S = 1.0
+
+# The verbs the page offers. The wire carries two more on purpose left off: `force`
+# abandons a wedged service and leaks its thread, which wants a confirmation this page is
+# not going to grow, and `status` is a read the page already has a better answer for.
+SERVICE_VERBS = ("start", "stop", "restart", "fire")
+GLOBAL_VERBS = ("reload",)
+
+
+def die(sentence):
+    """One sentence on stderr and exit 1 — never a traceback.
+
+    The daemon's restart policy owns what happens next; this program does not
+    second-guess it.
+    """
+    print(sentence, file=sys.stderr, flush=True)
+    raise SystemExit(1)
+
+
+# --- settings ----------------------------------------------------------------------
+
+
+def setting_int(settings, key, default, low, high):
+    """One setting as an integer, or a named fault.
+
+    Every value arrives as a **string**: afkd lowers a scalar to a JSON string and a bare
+    key with no value to `true`, and omits an unwritten key entirely. So the coercion and
+    the default live in one place, and `port` written as a word is a sentence rather than
+    a traceback four frames later.
+    """
+    raw = settings.get(key, default)
+    if isinstance(raw, bool) or not isinstance(raw, (str, int)):
+        die("@testplugs/webui: setting `%s` must be an integer, not %r" % (key, raw))
+    try:
+        value = int(raw)
+    except ValueError:
+        die("@testplugs/webui: setting `%s` must be an integer, not %r" % (key, raw))
+    if not low <= value <= high:
+        die("@testplugs/webui: setting `%s` must be between %d and %d, not %d"
+            % (key, low, high, value))
+    return value
+
+
+# --- the model ---------------------------------------------------------------------
+
+
+class Board:
+    """The service board, folded from the control wire behind one lock.
+
+    One reader thread writes it; every HTTP handler reads it, builds its whole answer
+    **under** the lock, and releases the lock before it writes a byte to the browser.
+    `revision` is the event stream's change signal: only a fold that moved the model bumps
+    it, so the daemon's once-a-second `meta.host_load` never wakes a subscriber.
+    """
+
+    def __init__(self, log_lines, stopping):
+        self.cond = threading.Condition()
+        self.log_lines = log_lines
+        self.stopping = stopping
+        self.services = {}
+        self.seeded = False
+        self.revision = 0
+        self.streams = 0
+
+    # -- folding (reader thread) --
+
+    def apply(self, frame):
+        """Fold one frame, returning whether the model moved.
+
+        Unknown frame types, unknown event tags and unknown fields on a known frame are
+        all ignored rather than fatal: a companion that dies on a newer daemon's frame is
+        the bug that rule exists to prevent.
+        """
+        with self.cond:
+            moved = self._fold(frame)
+            if moved:
+                self.revision += 1
+                self.cond.notify_all()
+            return moved
+
+    def _fold(self, frame):
+        kind = frame.get("type")
+        if kind == "meta":
+            return self._fold_meta(frame)
+        if kind == "event":
+            return self._fold_event(frame)
+        if kind == "log":
+            return self._fold_log(frame)
+        # `trace`, `backfill`, `view`, and whatever a newer daemon adds.
+        return False
+
+    def _fold_meta(self, frame):
+        if frame.get("meta") != "snapshot":
+            return False
+        kept = self.services
+        self.services = {}
+        for state in frame.get("services") or []:
+            name = state.get("name")
+            if not name:
+                continue
+            entry = self._husk(name)
+            held = kept.get(name)
+            if held is not None:
+                entry["log"] = held["log"]
+            entry["icon"] = state.get("icon", "")
+            entry["group"] = state.get("group", "")
+            entry["state"] = state.get("state", "")
+            entry["trigger_label"] = state.get("trigger_label", "")
+            entry["queue"] = state.get("queue", "")
+            entry["confined"] = bool(state.get("confined", False))
+            # `busy_ms` is 0 when the service is not firing, and `next_ms` is absent
+            # entirely for one with no schedule — every read is a `.get` with a default.
+            busy = state.get("busy_ms", 0) or 0
+            entry["busy_ms"] = busy if busy > 0 else None
+            entry["next_ms"] = state.get("next_ms")
+            entry["stamped_at"] = time.monotonic()
+            self.services[name] = entry
+        self.seeded = True
+        return True
+
+    def _fold_event(self, frame):
+        # The coarse `state` strings are the daemon's own — `armed`, `starting`, `stopped`,
+        # `stopping`, `queued`, `checking`, `busy`, `crashed` — so a folded state and a
+        # snapshot's read the same, and the page never has two vocabularies to explain.
+        tag = frame.get("event")
+        name = frame.get("service")
+        if not name:
+            return False
+        entry = self.services.get(name)
+        if entry is None:
+            # A service the snapshot never named — learned from a live event, which is the
+            # husk shape afkd's own clients keep for exactly this case.
+            entry = self.services.setdefault(name, self._husk(name))
+        now = time.monotonic()
+        if tag == "service_armed":
+            entry["state"] = "armed"
+        elif tag == "service_paused":
+            # afkd's own coarse vocabulary, not a synonym: a stop settles `stopped`, and a
+            # resume lands `starting` rather than `armed` — the daemon emits the resume
+            # before the fresh thread runs its `init`, and its own `service_armed` is what
+            # settles it afterwards.
+            entry["state"] = "stopped" if frame.get("paused") else "starting"
+        elif tag == "service_stopping":
+            entry["state"] = "stopping"
+        elif tag == "service_queued":
+            entry["state"] = "queued"
+            entry["queue"] = frame.get("queue", entry["queue"])
+        elif tag == "service_checking":
+            entry["state"] = "checking"
+        elif tag == "service_check_done":
+            # It can land after the fire that check started has finished, so this is a
+            # compare-and-set rather than an assignment.
+            if entry["state"] != "checking":
+                return False
+            entry["state"] = "armed"
+        elif tag == "fire_started":
+            entry["state"] = "busy"
+            entry["busy_ms"] = 0
+            entry["next_ms"] = None
+            entry["stamped_at"] = now
+            entry["step"] = ""
+            entry["outcome"] = ""
+        elif tag == "step_entered":
+            entry["step"] = frame.get("breadcrumb", "")
+        elif tag in ("fire_ok", "fire_failed"):
+            entry["state"] = "armed"
+            entry["busy_ms"] = None
+            elapsed = frame.get("elapsed_ms", 0)
+            if tag == "fire_ok":
+                entry["outcome"] = "ok in %sms" % elapsed
+            else:
+                entry["outcome"] = "failed in %sms: %s" % (elapsed, frame.get("reason", ""))
+            entry["step"] = ""
+        elif tag == "agent_finished":
+            entry["usage"] = {
+                key: frame[key] for key in ("turns", "tokens", "cost") if key in frame
+            }
+        elif tag == "service_error":
+            entry["outcome"] = "error: %s" % frame.get("reason", "")
+        elif tag == "service_crashed":
+            entry["state"] = "crashed"
+            entry["outcome"] = "crashed: %s" % frame.get("reason", "")
+            entry["busy_ms"] = None
+        elif tag == "service_next_fire":
+            entry["next_ms"] = frame.get("next_ms")
+            entry["stamped_at"] = now
+        else:
+            return False
+        return True
+
+    def _fold_log(self, frame):
+        name = frame.get("service")
+        line = frame.get("line")
+        if not name or line is None:
+            return False
+        entry = self.services.get(name)
+        if entry is None:
+            entry = self.services.setdefault(name, self._husk(name))
+        entry["log"].append({"stream": frame.get("stream", "stdout"), "line": line})
+        return True
+
+    def _husk(self, name):
+        return {
+            "name": name,
+            "icon": "",
+            "group": "",
+            "state": "",
+            "trigger_label": "",
+            "queue": "",
+            "confined": False,
+            "busy_ms": None,
+            "next_ms": None,
+            "stamped_at": time.monotonic(),
+            "step": "",
+            "outcome": "",
+            "usage": {},
+            "log": collections.deque(maxlen=self.log_lines),
+        }
+
+    # -- reading (handler threads) --
+
+    def rendered(self):
+        """The whole model as a JSON string, and the revision it was built at.
+
+        The two relative durations are advanced by **this** process's own monotonic delta
+        since the frame that carried them — never by subtracting the daemon's clock from
+        anyone else's.
+        """
+        with self.cond:
+            now = time.monotonic()
+            body = {
+                "seeded": self.seeded,
+                "revision": self.revision,
+                "services": [self._view(entry, now) for _, entry in sorted(self.services.items())],
+            }
+            return json.dumps(body), self.revision
+
+    def _view(self, entry, now):
+        drift = int((now - entry["stamped_at"]) * 1000)
+        busy = entry["busy_ms"]
+        nxt = entry["next_ms"]
+        return {
+            "name": entry["name"],
+            "icon": entry["icon"],
+            "group": entry["group"],
+            "state": entry["state"],
+            "trigger_label": entry["trigger_label"],
+            "queue": entry["queue"],
+            "confined": entry["confined"],
+            "busy_ms": None if busy is None else busy + drift,
+            "next_ms": None if nxt is None else max(0, nxt - drift),
+            "step": entry["step"],
+            "outcome": entry["outcome"],
+            "usage": entry["usage"],
+            "log": list(entry["log"]),
+        }
+
+    def wait_past(self, revision, timeout):
+        """Block until the model moves past `revision` — or the shutdown lands, or
+        `timeout` elapses.
+
+        The shutdown is in the predicate, not only in the notify: `wait_for` re-checks its
+        condition on every wake, so a latch the predicate cannot see would leave a
+        subscriber sitting out the whole keepalive before it learned the daemon was
+        stopping.
+        """
+        with self.cond:
+            self.cond.wait_for(
+                lambda: self.revision != revision or self.stopping.is_set(), timeout=timeout
+            )
+            return self.revision
+
+    def open_stream(self):
+        with self.cond:
+            self.streams += 1
+
+    def close_stream(self):
+        with self.cond:
+            self.streams -= 1
+            self.cond.notify_all()
+
+    def drained(self, timeout):
+        """Block until every open event stream has ended, or `timeout` elapses."""
+        with self.cond:
+            return self.cond.wait_for(lambda: self.streams == 0, timeout=timeout)
+
+
+# --- the control wire --------------------------------------------------------------
+
+
+class Wire:
+    """The one connection to the daemon: one reader, and one guarded writer.
+
+    `POST /command` is the only thing that writes, and it takes `send_lock` first, so two
+    browser tabs cannot interleave half a frame.
+    """
+
+    def __init__(self, path):
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            self.sock.connect(path)
+        except OSError as err:
+            die("@testplugs/webui: cannot attach to the control socket afkd named: %s" % err)
+        self.reader = self.sock.makefile("rb")
+        self.writer = self.sock.makefile("wb")
+        self.send_lock = threading.Lock()
+
+    def send(self, frame):
+        blob = (json.dumps(frame) + "\n").encode("utf-8")
+        with self.send_lock:
+            self.writer.write(blob)
+            self.writer.flush()
+
+    def readframe(self):
+        """One decoded frame, or `None` at end of stream.
+
+        Lines are read `MAX_LINE`-capped, the bound both ends hold: an over-cap line comes
+        back in bounded chunks that each fail to decode and are skipped, never buffered
+        whole.
+        """
+        while True:
+            raw = self.reader.readline(MAX_LINE)
+            if not raw:
+                return None
+            try:
+                return json.loads(raw.decode("utf-8", "replace"))
+            except ValueError:
+                continue
+
+    def handshake(self):
+        self.send({"afkd": "hello", "proto": WIRE_PROTO})
+        reply = self.readframe()
+        if reply is None:
+            die("@testplugs/webui: the daemon closed the control socket during the handshake")
+        tag = reply.get("afkd")
+        if tag == "reject":
+            die("@testplugs/webui: the daemon refused the attach: %s"
+                % reply.get("message", reply))
+        if tag != "welcome":
+            die("@testplugs/webui: expected a welcome from the daemon, got %s" % json.dumps(reply))
+        theirs = reply.get("proto")
+        if theirs != WIRE_PROTO:
+            # Compatibility is equality, so both versions are named rather than one.
+            die("@testplugs/webui: protocol version skew: this plugin speaks v%s, the daemon "
+                "speaks v%s" % (WIRE_PROTO, theirs))
+        return reply
+
+
+# --- the pages ---------------------------------------------------------------------
+
+PAGE = """<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>afkd</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font: 14px/1.5 system-ui, sans-serif; margin: 2rem; max-width: 70rem; }
+  h1 { font-size: 1.2rem; }
+  #conn { font-weight: normal; opacity: .6; font-size: .85rem; }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { text-align: left; padding: .35rem .6rem; border-bottom: 1px solid #8884; }
+  th { font-size: .75rem; text-transform: uppercase; letter-spacing: .04em; opacity: .7; }
+  td.name { font-weight: 600; }
+  td.cadence, td.state { font-variant-numeric: tabular-nums; white-space: nowrap; }
+  button { font: inherit; padding: .1rem .5rem; margin-right: .2rem; }
+  pre { background: #8881; padding: .6rem; overflow-x: auto; max-height: 24rem; }
+  .empty { opacity: .6; font-style: italic; }
+</style>
+<h1>afkd <span id="conn">connecting</span></h1>
+<p><button data-verb="reload">reload config</button></p>
+<table>
+  <thead><tr>
+    <th>Service</th><th>State</th><th>Cadence</th><th>Trigger</th><th>Queue</th><th>Control</th>
+  </tr></thead>
+  <tbody id="board"></tbody>
+</table>
+<h2>Log</h2>
+<pre id="log"></pre>
+<script>
+const VERBS = ["start", "stop", "restart", "fire"];
+let model = null;
+let stampedAt = 0;
+
+function post(verb, service) {
+  const body = service ? {command: verb, service} : {command: verb};
+  fetch("/command", {method: "POST", body: JSON.stringify(body)})
+    .then(r => { if (!r.ok) return r.text().then(t => { throw new Error(t); }); })
+    .catch(err => { document.getElementById("conn").textContent = String(err); });
+}
+
+function secs(ms) {
+  if (ms < 1000) return ms + "ms";
+  if (ms < 60000) return (ms / 1000).toFixed(1) + "s";
+  return Math.round(ms / 60000) + "m";
+}
+
+// Every duration on the wire is relative and daemon-measured, so it is stamped against
+// this browser's own clock at receipt and ticked from there — the daemon's clock is
+// never subtracted from ours.
+function cadence(s, drift) {
+  if (s.busy_ms !== null) return "busy " + secs(s.busy_ms + drift);
+  if (s.next_ms !== null) return "next " + secs(Math.max(0, s.next_ms - drift));
+  return "";
+}
+
+function render() {
+  const board = document.getElementById("board");
+  board.replaceChildren();
+  if (!model || !model.services.length) {
+    const row = board.insertRow();
+    const cell = row.insertCell();
+    cell.colSpan = 6;
+    cell.className = "empty";
+    cell.textContent = model && model.seeded ? "no services" : "waiting for the daemon";
+    return;
+  }
+  const drift = Math.round(performance.now() - stampedAt);
+  for (const s of model.services) {
+    const row = board.insertRow();
+    // `name` is already the fully-qualified `group::leaf` and `group` is its namespace,
+    // so prefixing one with the other would spell the namespace twice.
+    const name = row.insertCell();
+    name.className = "name";
+    name.textContent = (s.icon ? s.icon + " " : "") + s.name + (s.confined ? " \\u{1f512}" : "");
+    const state = row.insertCell();
+    state.className = "state";
+    state.textContent = s.state + (s.step ? " " + s.step : "");
+    const when = row.insertCell();
+    when.className = "cadence";
+    when.textContent = cadence(s, drift);
+    row.insertCell().textContent = s.trigger_label;
+    row.insertCell().textContent = s.queue;
+    const control = row.insertCell();
+    for (const verb of VERBS) {
+      const button = document.createElement("button");
+      button.textContent = verb;
+      button.addEventListener("click", () => post(verb, s.name));
+      control.append(button);
+    }
+  }
+  const lines = [];
+  for (const s of model.services) {
+    for (const entry of s.log) lines.push(entry.line);
+  }
+  document.getElementById("log").textContent = lines.join("\\n");
+}
+
+function apply(data) {
+  model = data;
+  stampedAt = performance.now();
+  render();
+}
+
+document.querySelectorAll("[data-verb]").forEach(b => {
+  b.addEventListener("click", () => post(b.dataset.verb, null));
+});
+
+// The stream is the live path; /state is the fallback the page polls when the browser
+// cannot hold an EventSource open.
+let poller = null;
+function poll() {
+  if (poller) return;
+  poller = setInterval(() => fetch("/state").then(r => r.json()).then(apply), 2000);
+}
+
+const stream = new EventSource("/events");
+stream.addEventListener("open", () => {
+  document.getElementById("conn").textContent = "live";
+});
+stream.addEventListener("message", e => apply(JSON.parse(e.data)));
+stream.addEventListener("shutting-down", () => {
+  document.getElementById("conn").textContent = "the daemon is shutting down";
+  stream.close();
+});
+stream.addEventListener("error", () => {
+  document.getElementById("conn").textContent = "polling";
+  stream.close();
+  poll();
+});
+setInterval(render, 1000);
+fetch("/state").then(r => r.json()).then(apply);
+</script>
+""".encode("utf-8")
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    """The four routes. `board`, `wire` and `stopping` are set on the server."""
+
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, fmt, *args):
+        # Deliberately silent. After the handshake both streams are pumped into the daemon
+        # log under this plugin's tag, and a page a browser polls would write a line there
+        # every couple of seconds forever. Faults still speak: `log_error` is the one
+        # BaseHTTPRequestHandler calls for a request it could not serve.
+        pass
+
+    def log_error(self, fmt, *args):
+        sys.stderr.write("@testplugs/webui: %s\n" % (fmt % args))
+        sys.stderr.flush()
+
+    # -- routes --
+
+    def do_GET(self):
+        if self.path == "/":
+            self.respond(200, "text/html; charset=utf-8", PAGE)
+        elif self.path == "/state":
+            body, _ = self.server.board.rendered()
+            self.respond(200, "application/json", body.encode("utf-8"))
+        elif self.path == "/events":
+            self.stream_events()
+        else:
+            self.fault(404, "no route %s; this page serves /, /state, /events and /command"
+                       % self.path)
+
+    def do_POST(self):
+        if self.path != "/command":
+            self.fault(404, "no route %s; commands go to POST /command" % self.path)
+            return
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            self.fault(400, "Content-Length is not a number")
+            return
+        if length > MAX_LINE:
+            self.fault(400, "a command body is capped at %d bytes" % MAX_LINE)
+            return
+        try:
+            body = json.loads(self.rfile.read(length).decode("utf-8", "replace"))
+        except ValueError:
+            self.fault(400, "the command body is not JSON")
+            return
+        if not isinstance(body, dict):
+            self.fault(400, "the command body is not an object")
+            return
+        verb = body.get("command")
+        service = body.get("service")
+        if verb in SERVICE_VERBS:
+            if not isinstance(service, str) or not service:
+                self.fault(400, "`%s` needs a service" % verb)
+                return
+            frame = {"type": "command", "command": verb, "service": service}
+        elif verb in GLOBAL_VERBS:
+            frame = {"type": "command", "command": verb}
+        else:
+            # Nothing is written to the socket for a verb this page does not offer —
+            # `force` and `status` included, which the wire carries and the page does not.
+            self.fault(400, "this page does not offer the command %r; it offers %s"
+                       % (verb, ", ".join(SERVICE_VERBS + GLOBAL_VERBS)))
+            return
+        self.server.wire.send(frame)
+        self.respond(200, "application/json", b'{"ok":true}')
+
+    # -- the event stream --
+
+    def stream_events(self):
+        board = self.server.board
+        stopping = self.server.stopping
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.close_connection = True
+        seen = None
+        board.open_stream()
+        try:
+            while True:
+                if stopping.is_set():
+                    self.wfile.write(b"event: shutting-down\ndata: {}\n\n")
+                    self.wfile.flush()
+                    return
+                body, revision = board.rendered()
+                if revision != seen:
+                    seen = revision
+                    self.wfile.write(b"data: " + body.encode("utf-8") + b"\n\n")
+                else:
+                    self.wfile.write(b": keepalive\n\n")
+                self.wfile.flush()
+                # Bounded, so the keepalive is a ceiling on the quiet rather than a timer
+                # of its own: a subscriber wakes the moment the model moves, and at the
+                # latest when this expires.
+                board.wait_past(seen, KEEPALIVE_S)
+        except OSError:
+            # A browser tab that went away — a broken pipe or a reset connection, both
+            # `OSError`. There is nothing to report: the subscriber is simply gone.
+            return
+        finally:
+            board.close_stream()
+
+    # -- replies --
+
+    def respond(self, status, content_type, body):
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def fault(self, status, sentence):
+        self.respond(status, "text/plain; charset=utf-8", (sentence + "\n").encode("utf-8"))
+
+
+class Server(http.server.ThreadingHTTPServer):
+    daemon_threads = True
+    # A browser tab that vanishes leaves a half-open connection; the listener must come
+    # straight back on a restart rather than sitting in TIME_WAIT.
+    allow_reuse_address = True
+
+
+# --- the two ends ------------------------------------------------------------------
+
+
+def read_wire(wire, board, stopping):
+    """Fold frames until the socket ends.
+
+    The socket closing is the daemon going away underneath us: one sentence on stderr and
+    exit 1, so the daemon's restart policy puts this back when the daemon is the thing
+    that came back. This plugin never reconnects on its own.
+
+    The shutdown latch is checked first, and it is deliberately belt-and-braces: afkd holds
+    its control listener until the companion has gone (a companion parked three seconds
+    past its EOF never sees the socket end, on a graceful drain or a forced one), so today
+    this guard never fires. It costs a line, and it is what keeps a stop from ever reading
+    as a crash if that ordering is ever the other way round.
+    """
+    while True:
+        try:
+            frame = wire.readframe()
+        except OSError:
+            frame = None
+        if frame is None:
+            break
+        board.apply(frame)
+    if stopping.is_set():
+        return
+    sys.stderr.write("@testplugs/webui: the daemon closed the control socket; exiting so it "
+                     "can restart this companion when it returns\n")
+    sys.stderr.flush()
+    os._exit(1)
+
+
+def watch_stdin(httpd, board, stopping, ready):
+    """EOF on stdin is the daemon saying stop.
+
+    afkd says nothing more on that pipe after the `hello`, so the next thing to arrive is
+    the close. The listener goes, open streams get their final event, and this process
+    ends itself **0** well inside the daemon's five-second grace — a `systemctl stop` must
+    not look like a crash.
+    """
+    sys.stdin.readline()
+    stopping.set()
+    with board.cond:
+        board.cond.notify_all()
+    # Give the open streams their last event before the listener goes — bounded, and far
+    # inside the daemon's five-second grace, so a wedged subscriber cannot hold the drain.
+    board.drained(STREAM_DRAIN_S)
+    # `shutdown()` is only meaningful once `serve_forever` owns the socket.
+    ready.wait()
+    httpd.shutdown()
+
+
+def main():
+    line = sys.stdin.readline()
+    if not line:
+        die("@testplugs/webui: afkd closed stdin before sending its `hello`")
+    try:
+        hello = json.loads(line)
+    except ValueError:
+        die("@testplugs/webui: afkd's `hello` line is not JSON: %s" % line.strip())
+    if not isinstance(hello, dict) or hello.get("call") != "hello":
+        die("@testplugs/webui: expected a `hello` call from afkd, got %s" % line.strip())
+    if hello.get("proto") != PLUGIN_PROTO:
+        die("@testplugs/webui: plugin protocol skew: this plugin speaks v%s, afkd speaks v%s"
+            % (PLUGIN_PROTO, hello.get("proto")))
+    socket_path = hello.get("socket")
+    if not isinstance(socket_path, str) or not socket_path:
+        die("@testplugs/webui: afkd's `hello` named no control socket")
+    settings = hello.get("settings")
+    if not isinstance(settings, dict):
+        settings = {}
+    port = setting_int(settings, "port", DEFAULT_PORT, 0, 65535)
+    log_lines = setting_int(settings, "log_lines", DEFAULT_LOG_LINES, 1, 1_000_000)
+
+    sys.stdout.write(json.dumps({"ok": True, "proto": PLUGIN_PROTO}) + "\n")
+    sys.stdout.flush()
+
+    # It never resolves the socket path itself: a companion under a relocated afkd home
+    # must reach the daemon that started it, and the only way to be sure is to be told.
+    wire = Wire(socket_path)
+    wire.handshake()
+
+    stopping = threading.Event()
+    ready = threading.Event()
+    board = Board(log_lines, stopping)
+    try:
+        httpd = Server(("127.0.0.1", port), Handler)
+    except OSError as err:
+        die("@testplugs/webui: cannot serve on 127.0.0.1:%d: %s" % (port, err))
+    httpd.board = board
+    httpd.wire = wire
+    httpd.stopping = stopping
+
+    threading.Thread(target=read_wire, args=(wire, board, stopping), daemon=True).start()
+    threading.Thread(target=watch_stdin, args=(httpd, board, stopping, ready), daemon=True).start()
+
+    # The line an operator reads out of the daemon log: 127.0.0.1 only — there is no `host`
+    # setting, so an unauthenticated daemon-driving page cannot reach a LAN by mistake.
+    print("serving http://127.0.0.1:%d" % httpd.server_address[1], flush=True)
+    ready.set()
+    httpd.serve_forever(poll_interval=0.1)
+    httpd.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

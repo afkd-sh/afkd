@@ -1,0 +1,98 @@
+# `@testplugs/webui`
+
+A **companion** plugin: a program the daemon runs alongside itself for as long as it runs.
+This one attaches to the control socket as an ordinary client, folds the daemon's frames
+into a model, and serves that model on `127.0.0.1` — a page listing every service with its
+state and cadence, a live event stream, and buttons that post `start` / `stop` / `restart` /
+`fire` / `reload` straight back onto the wire.
+
+It is the worked example for [`docs/plugins.md`](../../../../docs/plugins.md): python3,
+standard library only, one file, no build step and no toolchain on the host.
+
+## Install it, then name it
+
+Two steps, and neither of them is "run the plugin" — installing a companion does not start
+it; the config naming it does.
+
+```console
+$ afkd install ./examples/plugins/@testplugs/webui
+Installed @testplugs/webui 0.1.0 (companion) from /home/you/src/afkd/examples/plugins/@testplugs/webui
+  name it in a `plugin` block and the daemon will run it
+```
+
+Then add a block to your main config and start the daemon:
+
+```conf
+plugin @testplugs/webui {
+  port 8770
+}
+```
+
+The daemon spawns it, hands it the socket it just bound, and pumps its output into the
+daemon log under its own tag:
+
+```text
+companion @testplugs/webui: started (pid=5467)
+companion @testplugs/webui: out (serving http://127.0.0.1:8770)
+```
+
+An empty block is legal and comes up on the defaults; a key the manifest does not declare
+fails `afkd validate` rather than being quietly ignored.
+
+## Settings
+
+| Key | Default | What it does |
+|---|---|---|
+| `port` | `8770` | the port to serve on. `0` binds an ephemeral one and prints the port it got |
+| `log_lines` | `200` | how many log lines to keep per service |
+
+Every value arrives as a string — afkd lowers a scalar to a JSON string and a bare key with
+no value to `true` — so the program coerces both in one place and says so in a sentence when
+the coercion fails.
+
+## Routes
+
+| Route | What it is |
+|---|---|
+| `GET /` | one self-contained HTML page — no CDN, no bundler, no build step |
+| `GET /state` | the whole model as JSON; the testable contract, and what the page falls back to |
+| `GET /events` | an event stream pushing the model on every change, plus a 15 s keepalive |
+| `POST /command` | `{"command":"fire","service":"nightly"}` → one `command` frame on the wire |
+
+## How it behaves
+
+- **It is told where the socket is and never resolves one itself.** A companion under a
+  relocated afkd home has to reach the daemon that started it, and the only way to be sure
+  of that is to take the path out of the `hello`.
+- **Unknown frames are ignored, not fatal.** An unknown frame type, an unknown event tag and
+  an unknown field on a frame it does know all fold to nothing, which is the forward-
+  compatibility rule the wire is built on. The daemon's once-a-second host-load frame is the
+  everyday case.
+- **Every duration on the wire is relative and daemon-measured.** They are stamped against
+  this process's own monotonic clock at receipt and ticked from there, and the page does the
+  same with its own — the daemon's clock is never subtracted from anyone else's.
+- **Two ends, and they are different.** EOF on stdin is the daemon saying stop: the listener
+  closes, open streams get a final `shutting-down` event, and the process exits **0** well
+  inside the daemon's five-second grace. The control socket closing is the daemon going away
+  underneath it: one sentence on stderr and exit **1**, so the daemon's restart policy puts
+  the companion back when the daemon is the thing that came back. It never reconnects on its
+  own. The two cannot be confused: a socket that ends after the stop has begun is part of
+  the stop, and is read as one.
+
+## What it deliberately does not do
+
+- **It is not published.** There is no entry in the plugin index: an index entry's `source`
+  must be a git or tarball URL, and a local path is refused — listing this would mean first
+  publishing the tree somewhere of its own. The tree is shaped to be pushable as-is if that
+  ever happens.
+- **No TCP, no password.** It attaches to the local unix socket, where `auth` is `none` and
+  the trust boundary is the filesystem. The `challenge`/password leg of the handshake is not
+  implemented.
+- **No LAN.** The listener binds `127.0.0.1` and there is no `host` setting, so there is no
+  way to put an unauthenticated daemon-driving page on a network by mistake.
+- **No run trees.** `trace` frames are read and ignored: no tree rendering, no `afkd top`
+  parity.
+- **No `force`, no `status`.** The wire carries both and the page offers neither. `force`
+  abandons a wedged service and leaks its thread, which wants a confirmation this page is not
+  going to grow; `status` is a read the page already has a better answer for. Posting either
+  is a `400` and nothing reaches the socket.
