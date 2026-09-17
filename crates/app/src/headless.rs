@@ -28,7 +28,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread;
@@ -50,7 +50,8 @@ use afkd_system::{
 };
 
 use crate::autoscale::{Autoscale, IDLE_COOL_DOWN};
-use crate::factories::ProviderRegistry;
+use crate::companion::{Companions, Limits};
+use crate::factories::{companion_specs, ProviderRegistry};
 use crate::host::SocketHost;
 use crate::proto::{ReloadOutcome, ServiceState};
 use crate::reconcile::{behaves_the_same, reconcile, ConfigOfRecord};
@@ -240,6 +241,9 @@ pub fn run_headless(
             }
         }
     });
+    // The bound socket's path, hoisted out of the match below: it is what every companion
+    // is told, and the `None` arm is what makes "no socket, no companions" decidable.
+    let mut bound_socket: Option<PathBuf> = None;
     let (observer, socket_host) =
         match crate::socket_path()
             .map_err(io::Error::other)
@@ -270,6 +274,7 @@ pub fn run_headless(
                 // the `Err` arm below nothing is installed and the tap is a no-op.
                 host.install_log_broadcast();
                 daemon.socket_bound(&path);
+                bound_socket = Some(path.clone());
                 let observer = host.reporter(Arc::clone(&base), Arc::clone(&orphans));
                 // An `Arc` because the pool controller holds the host too, for the two card
                 // frames a mint and a retire push. It marginally delays the host's `Drop`
@@ -377,6 +382,34 @@ pub fn run_headless(
     // its own host-gated twin for the same reason.
     reporter.set_lanes(Arc::clone(&queues) as Arc<dyn crate::host::QueueLanes>);
 
+    // The companion set (ADR-0082 §1/§7): one child per `plugin NAME { … }` block, started
+    // **after** the socket is bound — a companion's whole purpose is that socket — and
+    // before the supervisor runs. It sits here rather than lower because `attach_build`
+    // below moves `providers` into an `Arc`, and this is the last point it is borrowable.
+    //
+    // **No socket, no companions**: a child told nothing would spin against a path that does
+    // not exist, so the degraded daemon says so in its log, by name, and starts none.
+    let specs = companion_specs(&providers, &config);
+    let companions = match &bound_socket {
+        Some(socket) => {
+            let companions = Companions::new(socket, &process_groups, &daemon, Limits::from_env());
+            for spec in specs.iter().cloned() {
+                companions.start(spec);
+            }
+            Some(Arc::new(companions))
+        }
+        None => {
+            for spec in &specs {
+                daemon.companion(
+                    &spec.name,
+                    "not started",
+                    Some("the control socket is unavailable"),
+                );
+            }
+            None
+        }
+    };
+
     // Hand the controller the retained build handles: a mint builds its copy against the
     // same chokepoint, active-run registry and queue lanes every configured service holds.
     autoscale.attach_build(
@@ -459,10 +492,18 @@ pub fn run_headless(
         });
     }
 
-    eprintln!(
-        "afkd: supervising {} service(s) - Ctrl-C to stop",
-        names.len()
-    );
+    // The companion count joins the banner only when there is one, so a daemon running none
+    // prints the byte-identical line `docs/cli.md` and `docs/getting-started.md` reproduce.
+    match specs.len() {
+        0 => eprintln!(
+            "afkd: supervising {} service(s) - Ctrl-C to stop",
+            names.len()
+        ),
+        companions => eprintln!(
+            "afkd: supervising {} service(s), {companions} companion(s) - Ctrl-C to stop",
+            names.len()
+        ),
+    }
 
     // Record the start in the daemon log (ADR-0065): version, pid, config path, then what
     // loaded — which services armed at boot (autostart on) and which stayed parked. The
@@ -506,10 +547,19 @@ pub fn run_headless(
             socket_host.as_deref(),
             &daemon,
             &autoscale,
+            companions.as_deref(),
         );
     }
 
     let shutdown = handle.join().unwrap_or(Shutdown::Graceful);
+
+    // Every companion goes down with the daemon, on every path out of this function from the
+    // start above onward — a clean drain, a signal, a fault. The two early
+    // `return Ok(Outcome::Failure)` arms are both *above* the start, and `Drop` covers an
+    // unwind, so nothing reaches process exit still running a child.
+    if let Some(companions) = &companions {
+        companions.stop_all();
+    }
 
     // Wind the pool controller down before anything else touches the run's state: the
     // supervisor has drained, so a tick from here could only ever send a control into a
@@ -604,8 +654,8 @@ fn sample_host_load_until(host: &SocketHost, clock: &dyn Clock, stop: &StopToken
 /// **non-running** one is armed from it by its next `Start` — reports removed services, and
 /// swaps the config-of-record. Every action is narrated to stderr for the operator.
 // One collaborator per concern (chokepoint, control, reporter, observer, config-of-record,
-// format, client host, daemon log, pool controller) — a wiring seam, not a data clump worth
-// a struct.
+// format, client host, daemon log, pool controller, companion set) — a wiring seam, not a
+// data clump worth a struct.
 #[allow(clippy::too_many_arguments)]
 fn headless_reload(
     config_path: &Path,
@@ -620,6 +670,7 @@ fn headless_reload(
     host: Option<&SocketHost>,
     daemon: &Arc<DaemonLog>,
     autoscale: &Arc<Autoscale>,
+    companions: Option<&Companions>,
 ) {
     // Bind the SAME Arc `build_first` was handed at boot, not the bare `HeadlessReporter`:
     // the reporter passed here becomes each built service's `ReportHandle`, and that is what
@@ -739,6 +790,28 @@ fn headless_reload(
             // per-service details, because it is about the daemon, not about a service.
             if bind_drifted(&cor.config, &new) {
                 log_detail(BIND_RESTART_NOTICE);
+            }
+
+            // The companion set, reconciled to the new config: a block that arrived starts a
+            // child, one that left stops its child, and one whose settings changed **by
+            // value** restarts it. Deliberately not ADR-0028's restart-to-adopt exception —
+            // that rule protects a running service's in-flight work, and a companion has
+            // none. A reload whose staged tree names an uninstalled plugin never reaches
+            // here: `build_selected`'s `validate_plugin_blocks` already refused it and the
+            // live companions are untouched.
+            if let Some(companions) = companions {
+                let moved = companions.reconcile(companion_specs(&providers, &new));
+                for name in &moved.started {
+                    log_detail(&format!("companion `{name}` started"));
+                }
+                for name in &moved.stopped {
+                    log_detail(&format!(
+                        "companion `{name}` stopped (no longer configured)"
+                    ));
+                }
+                for name in &moved.restarted {
+                    log_detail(&format!("companion `{name}` restarted (settings changed)"));
+                }
             }
 
             // Added: insert the new service and park it — the `Insert` alone is the add,
@@ -3489,6 +3562,7 @@ mod tests {
             None,
             &daemon,
             &test_autoscale(&reporter, &control, &daemon),
+            None,
         );
         // Drop the sender so the drain below terminates; the added services' `Insert`
         // commands carry the recipes the supervisor would arm, in config order.
@@ -3656,6 +3730,7 @@ mod tests {
             None,
             &daemon,
             &test_autoscale(&reporter, &control, &daemon),
+            None,
         );
         drop(control);
         let commands = control_rx
@@ -3704,6 +3779,7 @@ mod tests {
             None,
             &daemon,
             &test_autoscale(&reporter, &control, &daemon),
+            None,
         );
     }
 
@@ -3876,6 +3952,7 @@ mod tests {
                 Some(&host),
                 &daemon,
                 &test_autoscale(&reporter, &control, &daemon),
+                None,
             );
         };
 
@@ -4087,6 +4164,7 @@ mod tests {
             Some(&host),
             &daemon,
             &test_autoscale(&reporter, &control, &daemon),
+            None,
         );
         assert_eq!(
             queues.slot("heavy").parallelism(),
@@ -4192,6 +4270,7 @@ mod tests {
             Some(&host),
             &daemon,
             &autoscale,
+            None,
         );
         host.registry_order()
     }
@@ -4281,6 +4360,7 @@ mod tests {
             Some(&host),
             &daemon,
             &test_autoscale(&reporter, &control, &daemon),
+            None,
         );
         host.registry_cards()
     }
@@ -4755,6 +4835,7 @@ mod tests {
             None,
             &daemon,
             &test_autoscale(&reporter, &control, &daemon),
+            None,
         );
         drop(control);
         drop(control_rx);

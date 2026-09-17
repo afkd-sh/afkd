@@ -157,7 +157,7 @@ fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
     row(
         out,
         "uninstall NAME",
-        "Remove an installed plugin and the afkd-NAME entry point that came with it.",
+        "Remove an installed plugin: its directory under the plugins root.",
         ITEM_WIDTH,
     )?;
     row(
@@ -431,17 +431,17 @@ pub(crate) fn uninstall_usage_line() -> String {
     "afkd: uninstall needs a plugin: afkd uninstall NAME (as `afkd plugins` names it)".to_string()
 }
 
-/// Print the `afkd install` confirmation to stdout, and any advisory to stderr (ADR-0082
-/// §10): what was placed, its version, and the source that was recorded so `update` can
-/// re-resolve it.
+/// Print the `afkd install` confirmation to stdout (ADR-0082 §10): what was placed, its
+/// version, and the source that was recorded so `update` can re-resolve it.
 ///
 /// The source is echoed because it is **not** always what the operator typed — a local path
-/// is canonicalised — and it is the line `afkd plugins` will show from now on.
+/// is canonicalised — and it is the line `afkd plugins` will show from now on. Nothing goes
+/// to stderr: this verb has no advisory left to raise, now that it places nothing outside
+/// the plugins root.
 pub(crate) fn install_report(report: &InstallReport) {
     for line in install_report_lines(report) {
         println!("{line}");
     }
-    plugin_verb_warnings(&report.warnings);
 }
 
 /// The exact `afkd install` confirmation lines, split from [`install_report`] so a unit
@@ -451,11 +451,18 @@ pub(crate) fn install_report_lines(report: &InstallReport) -> Vec<String> {
         "Installed {} {} ({}) from {}",
         report.name, report.version, report.shape, report.source
     )];
-    if let Some(entry) = &report.entry_point {
-        lines.push(format!("  → {} runs it", entry.display()));
+    // A companion is the one shape the daemon runs, and installing it deliberately does not:
+    // the config naming it is what does (ADR-0082 §12), so that is what this line points at.
+    // No path — the sentence names no file, so it takes no `→` glyph.
+    if report.shape == COMPANION_SHAPE {
+        lines.push("  name it in a `plugin` block and the daemon will run it".to_string());
     }
     lines
 }
+
+/// The shape word [`install_report_lines`] keys its second line on — `Shape`'s own
+/// `Display`, which [`InstallReport::shape`] carries as a string across the crate boundary.
+const COMPANION_SHAPE: &str = "companion";
 
 /// Print the `afkd uninstall` confirmation to stdout, and any advisory to stderr.
 pub(crate) fn uninstall_report(report: &UninstallReport) {
@@ -467,11 +474,7 @@ pub(crate) fn uninstall_report(report: &UninstallReport) {
 
 /// The exact `afkd uninstall` confirmation lines.
 pub(crate) fn uninstall_report_lines(report: &UninstallReport) -> Vec<String> {
-    let mut lines = vec![format!("Uninstalled {}", report.name)];
-    if let Some(entry) = &report.entry_point {
-        lines.push(format!("  → removed {}", entry.display()));
-    }
-    lines
+    vec![format!("Uninstalled {}", report.name)]
 }
 
 /// Print an `afkd update` sweep (ADR-0082 §10): one line per plugin, then the summary.
@@ -542,9 +545,10 @@ pub(crate) fn plugin_verb_error(verb: &str, err: &PluginVerbError) {
     eprintln!("afkd {verb}: {err}");
 }
 
-/// Render a plugin verb's advisories to stderr: the entry point's directory is off `$PATH`,
-/// or the config-of-record could not be read. Never a failure on its own — the verb did
-/// what it was asked — so these ride beside a success and the caller still exits 0.
+/// Render a plugin verb's advisories to stderr — today, that the config-of-record could not
+/// be read, so whether a service still names one of the plugin's kinds could not be checked.
+/// Never a failure on its own — the verb did what it was asked — so these ride beside a
+/// success and the caller still exits 0.
 pub(crate) fn plugin_verb_warnings(warnings: &[String]) {
     for warning in warnings {
         eprintln!("afkd: {warning}");
@@ -1141,14 +1145,13 @@ mod tests {
             uninstall_usage_line()
         );
 
-        // A provider carries no entry point; a companion names the one it placed.
+        // A provider prints the one line; a companion is told how it gets run, and nothing
+        // is placed on `PATH` for either.
         let provider = InstallReport {
             name: "linear".into(),
             version: "0.3.1".into(),
             shape: "provider".into(),
             source: "https://github.com/example/afkd-linear".into(),
-            entry_point: None,
-            warnings: Vec::new(),
         };
         assert_eq!(
             install_report_lines(&provider),
@@ -1157,10 +1160,19 @@ mod tests {
                     .to_string()
             ]
         );
+        let conf_pack = InstallReport {
+            name: "house-style".into(),
+            shape: "conf-pack".into(),
+            ..provider.clone()
+        };
+        assert_eq!(
+            install_report_lines(&conf_pack).len(),
+            1,
+            "only the shape the daemon runs earns the second line"
+        );
         let companion = InstallReport {
             name: "web".into(),
             shape: "companion".into(),
-            entry_point: Some(PathBuf::from("/home/you/.local/bin/afkd-web")),
             ..provider.clone()
         };
         assert_eq!(
@@ -1168,21 +1180,18 @@ mod tests {
             vec![
                 "Installed web 0.3.1 (companion) from https://github.com/example/afkd-linear"
                     .to_string(),
-                "  → /home/you/.local/bin/afkd-web runs it".to_string(),
+                "  name it in a `plugin` block and the daemon will run it".to_string(),
             ]
         );
 
         let removed = UninstallReport {
             name: "web".into(),
-            entry_point: Some(PathBuf::from("/home/you/.local/bin/afkd-web")),
             warnings: Vec::new(),
         };
         assert_eq!(
             uninstall_report_lines(&removed),
-            vec![
-                "Uninstalled web".to_string(),
-                "  → removed /home/you/.local/bin/afkd-web".to_string(),
-            ]
+            vec!["Uninstalled web".to_string()],
+            "uninstall removes the plugin directory and says so; there is nothing else"
         );
     }
 

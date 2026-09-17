@@ -248,13 +248,14 @@ const SNIPPET_PAGES: &[(&str, &str, usize, Option<Seed>)] = &[
     // reader who wants more than a shape.
     ("README.md", README, 2, None),
     ("docs/concepts.md", CONCEPTS_MD, 3, None),
-    // Two: the service that names the guide's trigger kind, and the agent that names its
-    // worker kind. Both resolve only against the guide's **own** manifest examples, which
-    // [`seed_documented_plugins`] plants first.
+    // Three: the service that names the guide's trigger kind, the agent that names its
+    // worker kind, and the `plugin` block that names its companion. The first two resolve
+    // only against the guide's **own** manifest examples, and the third against the same
+    // `webui` the configuration manual's fence uses — all planted first.
     (
         "docs/plugins.md",
         PLUGINS_MD,
-        2,
+        3,
         Some(seed_documented_plugins),
     ),
 ];
@@ -274,6 +275,9 @@ type Seed = fn(&std::path::Path);
 /// setting renamed in one and not the other reds. Nothing is executed — discovery reads a
 /// manifest and never runs the plugin — so no executable is planted beside them.
 fn seed_documented_plugins(home: &std::path::Path) {
+    // …and the companion its own `plugin` fence configures, which is the *same* `webui` the
+    // configuration manual's fence names, so one table serves both pages.
+    seed_companion_plugin(home);
     for (name, example) in [("inbox", "trigger-manifest"), ("echoer", "worker-manifest")] {
         let dir = config_dir(home).join("plugins").join(name);
         std::fs::create_dir_all(&dir).expect("mk the documented plugin's dir");

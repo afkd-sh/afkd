@@ -267,6 +267,11 @@ pub(crate) struct InstalledPlugin {
     /// `[config]` table takes an empty block and nothing else). That invariant is what
     /// lets the block check read "not a companion" off this one field.
     pub(crate) config: Option<PluginKind>,
+    /// The plugin's own directory under the plugins root — where discovery found it, so
+    /// it is **carried** rather than re-derived from the environment (the registry's
+    /// posture everywhere else). It is the working directory a companion's child runs in;
+    /// `config.exec`'s parent is *not* it, because a manifest may write `exec = "bin/web"`.
+    pub(crate) dir: PathBuf,
 }
 
 /// Every plugin installed under one root, indexed by the kinds they provide.
@@ -491,6 +496,7 @@ impl Plugins {
             source: manifest.source.into_inner(),
             kinds,
             config,
+            dir: dir.to_path_buf(),
         });
         for decl in triggers {
             self.triggers.insert(decl.kind.clone(), decl);
@@ -661,7 +667,9 @@ pub(crate) struct ManifestFacts {
     pub(crate) name: String,
     /// The version `update` compares to decide whether there is anything to advance.
     pub(crate) version: String,
-    /// What the plugin is — only a `companion` gets an `afkd-<name>` entry point.
+    /// What the plugin is — a `companion` is what the daemon runs from a `plugin` block,
+    /// a `provider` supplies trigger/worker kinds, and a `conf-pack` is config fragments
+    /// with no process at all.
     pub(crate) shape: Shape,
     /// The program, relative to the plugin's own directory — `None` for a `conf-pack`,
     /// whose payload is config fragments. Carried as the manifest writes it: whether the
@@ -715,8 +723,8 @@ pub(crate) fn manifest_facts(path: &Path) -> Result<ManifestFacts, String> {
     })
 }
 
-/// Whether `name` is usable as one directory name — and, since it also becomes the
-/// `afkd-<name>` entry point of a `companion`, as one filename.
+/// Whether `name` is usable as one directory name — the plugin's own directory under the
+/// plugins root, which is the only thing a name becomes.
 fn is_directory_name(name: &str) -> bool {
     !name.is_empty()
         && name == name.trim()

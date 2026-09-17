@@ -141,7 +141,7 @@ pub(crate) enum Route {
     /// Takes **one optional** positional, the plugin to advance; `None` sweeps every
     /// installed plugin. Local like `install`: no target, no `--log-format`.
     Update(Option<String>),
-    /// Remove an installed plugin and its `afkd-<name>` entry point (ADR-0082 §10). Takes
+    /// Remove an installed plugin — its directory under the plugins root (ADR-0082 §10). Takes
     /// **one required** positional, the plugin name; `None` is a usage line + exit 2. Local
     /// like its two siblings.
     Uninstall(Option<String>),

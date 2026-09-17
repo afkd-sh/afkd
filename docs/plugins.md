@@ -184,8 +184,9 @@ source = "https://github.com/example/afkd-notes"
 ```
 
 A companion is a `provider`'s header with `shape = "companion"` and no kind tables; its
-`exec` is what gets symlinked onto the operator's `PATH` as `afkd-<name>`. It declares the
-settings its `plugin NAME { … }` block may carry in a `[config]` table:
+`exec` is what the **daemon runs** once a `plugin NAME { … }` block names it — nothing is
+placed on the operator's `PATH`. It declares the settings that block may carry in a
+`[config]` table:
 
 ```toml
 name = "webui"
@@ -492,17 +493,74 @@ whole and will not decode.
 
 ## Companion plugins: the control wire
 
-A companion extends nothing. It is a client: it connects to the daemon's control socket
-and speaks the same protocol `afkd top` and the scripted verbs speak.
+A companion extends nothing. It is a client: the daemon starts it beside itself, tells it
+which control socket to attach to, and from there it speaks the same protocol `afkd top`
+and the scripted verbs speak.
+
+**Installing your companion does not run it — the operator naming it in their config
+does.** That is the whole arrangement, and it is worth the one extra line of `.conf`: the
+daemon executes your program, so it may only ever do so because the config it already
+trusts says to.
+
+```conf
+plugin webui {
+  port 8770
+}
+```
+
+### Phase 0: the daemon greets you
+
+Before any of the control wire below, the daemon spawns you with your stdin and stdout
+piped, and sends **one line**, in the same framing the trigger and worker protocols use
+(newline-delimited JSON, 64 KiB cap, unknown fields ignored, `proto` compared by equality):
+
+```text
+→ {"call":"hello","proto":1,"name":"webui",
+   "socket":"/home/you/.local/state/afkd/sock",
+   "settings":{"port":"8770"}}
+← {"ok":true,"proto":1}
+```
+
+`socket` is the path the daemon **actually bound** — take it, do not re-derive it, or a
+daemon under `AFKD_HOME=/var/lib/afkd` will hand you the wrong answer. `settings` is your
+block's tree lowered exactly the way a provider's settings are (a `repeatable` key is an
+array at any count; a nested block is an object). `name` is your own name, so one program
+installed twice can tell which block it is running for.
+
+Then afkd says nothing more on that pipe, ever: **your work is on the socket**. Answer
+`{"ok":true,"proto":1}` within 60 s. A `proto` you do not speak, a malformed line, a
+closed stdout, `ok:false` or silence past the deadline is a start failure, your process
+group is ended, and the ladder below runs.
+
+After the reply, **both** your streams become the debug channel — every line you write to
+stdout or stderr is pumped into the daemon log under `companion <name>: out` / `err`.
+
+### Your lifetime
+
+| What happens | What the daemon does |
+|---|---|
+| your child exits, for any reason | restarts it after 1 s, doubling to a 60 s ceiling; the backoff resets once you have stayed up 60 s |
+| it keeps failing | **parks** you after five consecutive failures with no 60 s of uptime between them, with one daemon-log line naming you and the count. A reload re-arms you |
+| the operator changes your block | restarts you, and only you. Settings are compared **by value** through your manifest's `durations` list, so `refresh 1m` rewritten `refresh 60s` does **not** bounce you |
+| the block is removed, or added | stops you, or starts one |
+| the daemon shuts down | **closes your stdin.** EOF is your signal: close your listener and your streams. Five seconds later your process group is ended |
+| the daemon's socket never bound | you are not started at all, and the daemon log says so by name — there would be nothing for you to attach to |
+
+Your working directory is your own plugin directory. You run **unconfined**, with the
+daemon's privileges, in a tracked process group — the same posture a provider's trigger
+child has.
 
 **The wire is the contract; the Rust types are not published.** `crates/app/src/proto.rs`
 is an implementation of what follows, and its handshake half is deliberately not part of
 any public API — a plugin is written in any language, so exporting a Rust type would serve
 one of them while freezing a layout the product still moves. Write to the JSONL below.
 
-The socket is `<state dir>/sock` — `~/.local/state/afkd/sock` under the default anchors
-([where afkd keeps its files](cli.md#where-afkd-keeps-its-files)). A daemon with a `bind`
-block also listens on TCP, where the same protocol runs over a port and a password.
+The socket is the `socket` path your `hello` carried — `<state dir>/sock`, which is
+`~/.local/state/afkd/sock` under the default anchors
+([where afkd keeps its files](cli.md#where-afkd-keeps-its-files)), but only under those, so
+use the path you were given. A daemon with a `bind` block also listens on TCP, where the
+same protocol runs over a port and a password; that endpoint is the operator's to dial, and
+a companion started by the daemon has the local socket.
 
 ### Phase 1: the handshake
 
@@ -646,12 +704,11 @@ Two consequences for how you version:
 - **Both verbs refuse while a live config names one of your kinds**, naming the service
   that holds it. An operator has to stop using your kind before they can move it.
 
-For a `companion`, `install` also symlinks your `exec` into `~/.local/bin` as
-`afkd-<name>` — a plugin named `web` becomes `afkd-web` on the operator's `PATH`. It
-refuses rather than overwrite a file of that name it did not place, and warns when that
-directory is not on their `PATH`. A git-style `afkd web` subcommand is deliberately not
-available: afkd's first bare word is a config path, so `afkd web` would mean "supervise
-the file named web".
+For a `companion`, `install` places your tree and **nothing else** — there is no
+`afkd-<name>` command, and afkd never writes into `~/.local/bin`. The operator adds a
+`plugin <name> { … }` block and the daemon runs you from the next start or reload. A
+git-style `afkd web` subcommand is deliberately not available either: afkd's first bare
+word is a config path, so `afkd web` would mean "supervise the file named web".
 
 ## Publishing a plugin
 

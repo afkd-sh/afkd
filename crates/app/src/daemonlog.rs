@@ -232,6 +232,17 @@ impl DaemonLog {
         }
     }
 
+    /// A companion plugin's lifecycle, and its own output. `verb` is
+    /// started/stopped/restarting/exited/parked/`start failed`/`not started` for the
+    /// lifecycle half, and `out`/`err` for a line the child wrote — one verb for both,
+    /// because a companion has no service and this log **is** its sink (ADR-0082 §7).
+    pub(crate) fn companion(&self, name: &str, verb: &str, detail: Option<&str>) {
+        match detail {
+            Some(detail) => self.event(&format!("companion {name}: {verb} ({detail})")),
+            None => self.event(&format!("companion {name}: {verb}")),
+        }
+    }
+
     /// A client attach/detach/refusal on the control socket. `id` is the registered client
     /// id when known (a refusal happens pre-registration, so it carries `None`).
     pub(crate) fn client(&self, id: Option<u64>, verb: &str, detail: Option<&str>) {

@@ -34,7 +34,6 @@
 
 use std::fs;
 use std::io;
-use std::os::unix::fs::symlink;
 use std::path::{Component, Path, PathBuf};
 use std::process::Output;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -49,9 +48,9 @@ use afkd_system::{ChildProcessGroups, SpawnSpec, SpawnStdio};
 
 use crate::factories::ProviderRegistry;
 use crate::fetch::{fetch_into, FetchFault, PluginSource};
-use crate::paths::{anchor_unset, config_dir, user_bin_dir, Family, PLUGINS_SUBDIR_LEAF};
+use crate::paths::{anchor_unset, config_dir, Family, PLUGINS_SUBDIR_LEAF};
 use crate::pluginindex::{is_name, resolve, IndexFault};
-use crate::plugins::{manifest_facts, InstalledPlugin, ManifestFacts, Shape, MANIFEST_FILENAME};
+use crate::plugins::{manifest_facts, InstalledPlugin, ManifestFacts, MANIFEST_FILENAME};
 use crate::reconcile::{collect_reachable_refs, ReachableRefs};
 
 /// How long a manifest-declared `build` may run before the install gives up on it.
@@ -69,14 +68,6 @@ const BUILD_TIMEOUT: Duration = Duration::from_secs(600);
 /// `rename(2)` atomic. The leading dot keeps it out of an operator's `ls`.
 const STAGING_LEAF: &str = ".plugin-staging";
 
-/// The prefix a `companion` plugin's entry point is placed under in `~/.local/bin`, so an
-/// operator runs `afkd-web` — git's third-party-subcommand convention. A git-style
-/// `afkd web` is deliberately **not** available: ADR-0029's first-word-wins rule reads a
-/// bare word as the positional config `PATH`, so `afkd web` means "supervise the config
-/// file named `web`", and reserving the installed set would make the CLI's grammar depend
-/// on what happens to be installed.
-const ENTRY_POINT_PREFIX: &str = "afkd-";
-
 /// A successful `afkd install`: what was placed, and where it came from.
 ///
 /// Data, not lines — the CLI owns the wording and the stream each part goes to (the
@@ -92,12 +83,6 @@ pub struct InstallReport {
     pub shape: String,
     /// The source as it was **recorded**: a URL verbatim, a local path canonicalised.
     pub source: String,
-    /// The `afkd-<name>` entry point placed for a `companion`; `None` for every other
-    /// shape, which afkd spawns itself and never puts on the operator's `PATH`.
-    pub entry_point: Option<PathBuf>,
-    /// Advisory sentences for stderr — today, that the entry point's directory is off
-    /// `$PATH`. Never a failure on its own: the plugin *is* installed.
-    pub warnings: Vec<String>,
 }
 
 /// A successful `afkd uninstall`.
@@ -105,8 +90,6 @@ pub struct InstallReport {
 pub struct UninstallReport {
     /// The plugin that was removed.
     pub name: String,
-    /// The `afkd-<name>` entry point that went with it, if one was this install's.
-    pub entry_point: Option<PathBuf>,
     /// Advisory sentences for stderr — today, that the config-of-record could not be read,
     /// so whether a service still names one of the plugin's kinds could not be checked.
     pub warnings: Vec<String>,
@@ -205,20 +188,6 @@ pub enum PluginVerbError {
         anchor_unset(Family::Config)
     )]
     HomeUnset,
-    /// A `companion` was being installed with no `$HOME`, so its `afkd-<name>` entry
-    /// point has nowhere to go. Refused rather than half-placed: `$AFKD_HOME` can resolve
-    /// the plugins root without `$HOME`, and a companion whose entry point cannot exist is
-    /// silently useless.
-    #[error(
-        "$HOME is not set, so the `{}{name}` entry point a companion plugin needs has \
-         nowhere to go (it is the operator's own handle on a companion, placed beside \
-         the daemon that runs it)",
-        ENTRY_POINT_PREFIX
-    )]
-    NoUserBinDir {
-        /// The plugin being installed.
-        name: String,
-    },
     /// A plugin of that name is already installed. **Never** an upgrade: a plugin can be a
     /// live service's trigger provider, and a silent swap would change what a running
     /// daemon does as a side effect of a command that reads like a first install.
@@ -318,17 +287,6 @@ pub enum PluginVerbError {
         /// The budget it exceeded.
         seconds: Duration,
     },
-    /// Something that is not this plugin's own entry point already occupies the
-    /// `afkd-<name>` name in `~/.local/bin`. Refused rather than clobbered: that directory
-    /// is the operator's, and afkd may take away only what it put there.
-    #[error(
-        "{} already exists and is not this plugin's entry point; move it aside first",
-        link.display()
-    )]
-    EntryPointTaken {
-        /// The occupied path.
-        link: PathBuf,
-    },
     /// The recorded source now declares a **different** plugin than the one installed under
     /// that name. Advancing it would place a tree under a name this verb was never asked
     /// about — and, if something is already installed there, take that one out — so it is
@@ -427,29 +385,17 @@ pub fn install_plugin(source: &str) -> Result<InstallReport, PluginVerbError> {
         None,
         &groups,
     )?;
-    // A companion's entry point is reserved BEFORE the placing rename: an occupied name is
-    // a refusal, and refusing after the rename would leave a plugin placed with no way to
-    // run it. A companion with no `exec` never reaches here — `prepare` above ran it
-    // through discovery, which refuses that manifest — and the pattern says so rather than
-    // unwrapping an `Option` it believes is `Some`.
-    let reserved = match (facts.shape, &facts.exec) {
-        (Shape::Companion, Some(_)) => Some(reserve_entry_point(&facts, &live)?),
-        _ => None,
-    };
     mkdir(&plugins_root)?;
     rename(&prepared, &live)?;
 
-    let mut warnings = Vec::new();
-    if let (Some(link), Some(exec)) = (&reserved, &facts.exec) {
-        link_entry_point(link, exec, &facts.name, &live, &mut warnings)?;
-    }
+    // Nothing is placed on `PATH`, for any shape (ADR-0082 §10): a companion is run by the
+    // daemon once a `plugin` block names it, which is what keeps the install path from ever
+    // being a silent code-execution channel (§12).
     Ok(InstallReport {
         name: facts.name,
         version: facts.version,
         shape: facts.shape.to_string(),
         source: recorded,
-        entry_point: reserved,
-        warnings,
     })
 }
 
@@ -562,10 +508,6 @@ fn advance(
     // exist, which is exactly the guarantee — either the previous plugin or nothing, never
     // a half-written tree. A failed second rename puts the first one back.
     let live = plugins_root.join(&facts.name);
-    let reserved = match (facts.shape, &facts.exec) {
-        (Shape::Companion, Some(_)) => Some(reserve_entry_point(&facts, &live)?),
-        _ => None,
-    };
     let trash = stage.trash();
     mkdir(&trash)?;
     let parked = trash.join(&facts.name);
@@ -578,21 +520,14 @@ fn advance(
         });
     }
 
-    // The entry point is re-placed rather than left: `exec` may have moved between
-    // versions, and a link to the old path would resolve to nothing. The `$PATH` warning is
-    // dropped here — the sweep raised it at install time and one line per plugin per update
-    // would be noise.
-    if let (Some(link), Some(exec)) = (&reserved, &facts.exec) {
-        link_entry_point(link, exec, &facts.name, &live, &mut Vec::new())?;
-    }
     Ok(UpdateOutcome::Advanced {
         from: entry.version.clone(),
         to: facts.version,
     })
 }
 
-/// Remove the installed plugin `name` and the `afkd-<name>` entry point that came with it
-/// (ADR-0082 §10).
+/// Remove the installed plugin `name` — its directory under the plugins root, and nothing
+/// else (ADR-0082 §10).
 ///
 /// Refuses while the config-of-record names one of its kinds, naming the service that
 /// holds it — a kind must not vanish out from under a config that still spells it — and,
@@ -635,22 +570,16 @@ pub fn uninstall_plugin(name: &str) -> Result<UninstallReport, PluginVerbError> 
         });
     }
 
-    // The entry point is **resolved** before the directory moves — the points-inside rule
-    // has nothing to check once the tree is gone — but **removed** after, so a rename that
-    // fails leaves the plugin and its entry point together rather than half apart.
-    let entry_point = our_entry_point(&entry.name, &live);
-
     let stage = StagingDir::new(&config_dir)?;
     let trash = stage.trash();
     mkdir(&trash)?;
     rename(&live, &trash.join(&entry.name))?;
-    if let Some(link) = &entry_point {
-        let _ = fs::remove_file(link);
-    }
 
+    // `~/.local/bin` is deliberately not looked in: afkd no longer writes there, so an
+    // `afkd-*` file left by a pre-companion install is the operator's to delete
+    // (`docs/cli.md` says so).
     Ok(UninstallReport {
         name: entry.name,
-        entry_point,
         warnings,
     })
 }
@@ -870,8 +799,9 @@ fn validate_staged(
     let manifest_path = staged.join(MANIFEST_FILENAME);
     // `exec` is relative to the plugin's own directory (ADR-0082 §8). Discovery *tolerates*
     // one that climbs out of it — it never runs anything, and deliberately does not
-    // canonicalise — but install is what places it, and a companion's entry point would
-    // then be a link from the operator's `~/.local/bin` to a file the plugin does not own.
+    // canonicalise — but install is what *places* the tree, so an `exec` resolving outside
+    // the plugin's own directory means afkd recorded, and would run, a file the plugin does
+    // not own and `uninstall` would not remove.
     // Refuse it where the writing happens, for every shape that has one — a conf pack has
     // no path to escape with, and discovery below is what refuses it for declaring any.
     if let Some(exec) = &facts.exec {
@@ -1105,91 +1035,6 @@ fn captured(output: &Output) -> String {
     }
 }
 
-/// Check that the `afkd-<name>` entry point a `companion` needs is free, **before** the
-/// plugin is placed.
-///
-/// A name already taken by something that is not this plugin's own link is a refusal, never
-/// a clobber: `~/.local/bin` is the operator's directory and afkd installed at most one file
-/// in it. Checking before the placing rename is what keeps the refusal from leaving a
-/// placed plugin with no way to run it.
-fn reserve_entry_point(
-    facts: &ManifestFacts,
-    plugin_dir: &Path,
-) -> Result<PathBuf, PluginVerbError> {
-    let bin = user_bin_dir().ok_or_else(|| PluginVerbError::NoUserBinDir {
-        name: facts.name.clone(),
-    })?;
-    let link = bin.join(format!("{ENTRY_POINT_PREFIX}{}", facts.name));
-    let occupied = fs::symlink_metadata(&link).is_ok();
-    if occupied && !points_into(&link, plugin_dir) {
-        return Err(PluginVerbError::EntryPointTaken { link });
-    }
-    Ok(link)
-}
-
-/// Point `link` at the placed plugin's `exec`, warning when its directory is off `$PATH`.
-///
-/// A symlink, not a copy: a copy would go stale the moment `update` swaps the tree under
-/// it, and the operator would be running the old version with no sign of it.
-fn link_entry_point(
-    link: &Path,
-    exec: &str,
-    name: &str,
-    plugin_dir: &Path,
-    warnings: &mut Vec<String>,
-) -> Result<(), PluginVerbError> {
-    if let Some(bin) = link.parent() {
-        mkdir(bin)?;
-        if !on_path(bin) {
-            warnings.push(format!(
-                "{} is not on $PATH, so `{ENTRY_POINT_PREFIX}{name}` will not resolve until it is",
-                bin.display(),
-            ));
-        }
-    }
-    // Replaced rather than created: `update` re-places the link because `exec` may have
-    // moved between versions, and `reserve_entry_point` has already refused anything here
-    // that is not ours.
-    let _ = fs::remove_file(link);
-    symlink(plugin_dir.join(exec), link).map_err(|source| PluginVerbError::Io {
-        path: link.to_path_buf(),
-        source,
-    })
-}
-
-/// The `afkd-<name>` entry point that belongs to the plugin at `plugin_dir` — `None` when
-/// the name is free, or is held by something afkd did not put there.
-///
-/// The containment rule is what stops an `uninstall` taking out a stranger's file of the
-/// same name, and it is a *read*: the caller removes the link once the plugin itself is
-/// gone, so a removal that fails part-way never separates the two.
-fn our_entry_point(name: &str, plugin_dir: &Path) -> Option<PathBuf> {
-    let link = user_bin_dir()?.join(format!("{ENTRY_POINT_PREFIX}{name}"));
-    points_into(&link, plugin_dir).then_some(link)
-}
-
-/// Whether `link` is a symlink resolving inside `dir`. A plain file is not — it is a
-/// stranger's, whatever its name says.
-///
-/// A relative link is joined onto the link's own directory and then folded lexically, so
-/// `../plugins/web/afkd-web` read from `~/.local/bin` is recognised as the same file an
-/// absolute link would name. Lexically rather than through `canonicalize`, because the
-/// question is "did afkd put this here", and a link whose target no longer exists — a
-/// plugin directory half-removed by a previous interrupted run — still answers it.
-fn points_into(link: &Path, dir: &Path) -> bool {
-    let Ok(target) = fs::read_link(link) else {
-        return false;
-    };
-    let absolute = match target.is_absolute() {
-        true => target,
-        false => match link.parent() {
-            Some(parent) => parent.join(target),
-            None => return false,
-        },
-    };
-    lexically_normal(&absolute).starts_with(lexically_normal(dir))
-}
-
 /// Fold `.` and `..` out of a path without touching the filesystem.
 fn lexically_normal(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
@@ -1203,15 +1048,6 @@ fn lexically_normal(path: &Path) -> PathBuf {
         }
     }
     out
-}
-
-/// Whether `dir` is one of the directories `$PATH` names, compared as written — the same
-/// check `cargo xtask install` makes before it tells an operator where their binary went.
-fn on_path(dir: &Path) -> bool {
-    let Some(path) = std::env::var_os("PATH") else {
-        return false;
-    };
-    std::env::split_paths(&path).any(|entry| entry == dir)
 }
 
 /// The config `update` and `uninstall` check a kind against: the **config-of-record**, the
@@ -1364,10 +1200,9 @@ fn config_holders(
 /// rule [`config_at`] follows — a host that has written no config is not nagged about one.
 ///
 /// The reach test is `starts_with` over a lexically-normalised path — the same comparison
-/// [`points_into`] makes about a plugin's own directory, so the two agree. A config that
+/// [`prepare`]'s `exec`-inside-the-plugin refusal makes, so the two agree. A config that
 /// reaches the fragments through a symlinked path therefore resolves to a different prefix
-/// and is missed, exactly as an entry point does; chasing symlinks here would make the two
-/// disagree.
+/// and is missed; chasing symlinks here would make the two disagree.
 fn config_includes(plugin_dir: &Path, config_path: &Path) -> Vec<String> {
     if !config_path.is_file() {
         return Vec::new();
@@ -1455,7 +1290,7 @@ fn write(path: &Path, body: &str) -> Result<(), PluginVerbError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::plugins::PluginKind;
+    use crate::plugins::{PluginKind, Shape};
     use std::os::unix::fs::PermissionsExt;
     use std::time::Instant;
 
@@ -1698,7 +1533,7 @@ settings = ["model"]
     #[test]
     fn an_exec_that_climbs_out_of_the_plugin_directory_is_refused() {
         // Discovery tolerates it because discovery never runs anything; install *places*
-        // it, and for a companion would link the operator's `~/.local/bin` at it.
+        // the tree, and the daemon would then run a file the plugin does not own.
         let root = tempfile::tempdir().expect("tempdir");
         let plugins_root = root.path().join("config").join("plugins");
         for escape in ["../../../usr/bin/id", "/usr/bin/id", "nested/../../escape"] {
@@ -1908,43 +1743,6 @@ settings = ["model"]
             "the backgrounded grandchild outlived the group kill and wrote {}",
             marker.display()
         );
-    }
-
-    #[test]
-    fn an_entry_point_is_only_dropped_when_it_points_into_the_plugin() {
-        let root = tempfile::tempdir().expect("tempdir");
-        let plugin = root.path().join("plugins").join("web");
-        fs::create_dir_all(&plugin).expect("mk plugin");
-        let exec = plugin.join("afkd-web");
-        fs::write(&exec, "#!/bin/sh\n").expect("exec");
-        let bin = root.path().join("bin");
-        fs::create_dir_all(&bin).expect("mk bin");
-
-        // Ours, absolute.
-        let mine = bin.join("afkd-web");
-        symlink(&exec, &mine).expect("link");
-        assert!(points_into(&mine, &plugin));
-
-        // Ours, spelled relatively — the same file, and it must read the same.
-        let relative = bin.join("afkd-web-rel");
-        symlink(Path::new("../plugins/web/afkd-web"), &relative).expect("link");
-        assert!(points_into(&relative, &plugin));
-
-        // A stranger's link of the same name, pointing somewhere else entirely.
-        let elsewhere = root.path().join("elsewhere");
-        fs::write(&elsewhere, "#!/bin/sh\n").expect("file");
-        let theirs = bin.join("afkd-web-other");
-        symlink(&elsewhere, &theirs).expect("link");
-        assert!(!points_into(&theirs, &plugin));
-
-        // A plain FILE of the right name is not ours, whatever it is called — this is the
-        // case that stops `uninstall` taking out a hand-written script.
-        let plain = bin.join("afkd-web-plain");
-        fs::write(&plain, "#!/bin/sh\necho hand written\n").expect("file");
-        assert!(!points_into(&plain, &plugin));
-
-        // And an absent path is nobody's.
-        assert!(!points_into(&bin.join("afkd-nothing"), &plugin));
     }
 
     /// A config whose plugin-provided worker kind is reached only through a `run_workflow`
@@ -2248,6 +2046,7 @@ source = "https://github.com/example/afkd-notes"
                 source: "https://github.com/example/afkd-linear".into(),
                 kinds: vec!["trigger linear".into()],
                 config: None,
+                dir: PathBuf::from("/srv/plugins/linear"),
             },
             InstalledPlugin {
                 name: "notify".into(),
@@ -2256,6 +2055,7 @@ source = "https://github.com/example/afkd-notes"
                 source: "/srv/plugins/notify".into(),
                 kinds: Vec::new(),
                 config: Some(PluginKind::companion_stub("notify")),
+                dir: PathBuf::from("/srv/plugins/notify"),
             },
         ];
         let fault = find_installed(&installed, "linaer").expect_err("a typo is not installed");
@@ -2272,9 +2072,8 @@ source = "https://github.com/example/afkd-notes"
 
     #[test]
     fn a_manifest_name_that_is_not_a_directory_name_is_refused() {
-        // The name becomes a directory under the plugins root AND the `afkd-<name>` file in
-        // `~/.local/bin`, so a separator or a dot-leader in it is a path escape, not a
-        // naming preference.
+        // The name becomes a directory under the plugins root, so a separator or a
+        // dot-leader in it is a path escape, not a naming preference.
         let root = tempfile::tempdir().expect("tempdir");
         for hostile in ["../escape", "a/b", "", ".hidden", ".", ".."] {
             let path = root.path().join(MANIFEST_FILENAME);

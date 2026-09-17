@@ -65,7 +65,7 @@ mod validate;
 mod vocab;
 mod warning;
 
-pub use canon::{canonicalize_durations, SettingsSchema};
+pub use canon::{canonicalize_durations, canonicalize_tree, SettingsSchema};
 pub use duration::DurationSpec;
 pub use env::{
     bind_run_context, has_context_ref, run_ref_keys, EnvLookup, ProcessEnv, CONTEXT_KEYS,

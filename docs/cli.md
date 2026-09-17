@@ -29,7 +29,7 @@ run; this page is the reference.
 | `afkd plugins` | nothing | Lists the plugins installed under your config directory — name, version, shape, the kinds each provides, and where it came from. |
 | `afkd install SOURCE` | a name, a path or a URL | Fetches a plugin from a local path, a git URL, a tarball URL, or a name looked up in afkd's published index, validates it, and places it under your config directory. |
 | `afkd update [NAME]` | an optional plugin name | Re-resolves installed plugins' recorded sources and advances them — one named plugin, or every one of them. Updates your *plugins*, not afkd itself. |
-| `afkd uninstall NAME` | one plugin name | Removes an installed plugin, and the entry point that came with it. |
+| `afkd uninstall NAME` | one plugin name | Removes an installed plugin: its directory under the plugins root. |
 | `afkd trace [PATH]` | a run to render | Re-renders a completed run's tree from its persisted trace, offline. |
 | `afkd start SERVICE` | one service name | Re-arms a stopped service on a running daemon, and reports what happened. |
 | `afkd stop SERVICE` | one service name | Parks a service, draining whatever it has in flight. |
@@ -683,13 +683,28 @@ there, and reaches your plugins root by a single rename. A fetch that fails, a
 manifest afkd cannot believe, and a declared build that fails each abort with a named
 fault and leave either the previous plugin or nothing.
 
-**A companion plugin** also gets an `afkd-<name>` entry point in `~/.local/bin`,
-symlinked at the executable its manifest names, so you run `afkd-web`. A git-style
-`web` subcommand is deliberately not available: the first bare word afkd reads is a
-config path, so typing it would mean "supervise the file named web" — and reserving
-the installed set would make the grammar depend on what happens to be installed. afkd
-warns when that directory is not on your `PATH`, and refuses rather than overwrite a
-file of that name it did not put there itself.
+**A companion plugin** is run by the **daemon**, not by you, and installing it does not
+start it — naming it does:
+
+```conf
+plugin webui {
+  port 8770
+}
+```
+
+With that block in your config, the next `afkd` (or the next reload) spawns the companion
+beside the supervisor, hands it the control socket it just bound, restarts it if it dies,
+and closes its stdin on the way down. `afkd install` places **nothing** on your `PATH` —
+there is no `afkd-<name>` command and afkd never writes into `~/.local/bin`, so the
+install path is never a way to get something executable onto your machine by name. A
+git-style subcommand — the binary followed by the plugin's own name — is deliberately not
+available either: the first bare word afkd reads is a config path, so typing one would mean
+"supervise the file of that name".
+
+If an older afkd left an `afkd-*` symlink in your `~/.local/bin`, it is yours to delete —
+`uninstall` no longer looks there. What the block may carry, and what the daemon does when
+a companion will not stay up, is in
+[writing a plugin](plugins.md#companion-plugins-the-control-wire).
 
 **A conf pack** is the third shape, and the one that runs nothing at all: its whole
 payload is config fragments — a service recipe, a sandbox policy, a set of named agents —
@@ -760,9 +775,9 @@ new one if that is what the author meant.
 
 ### `afkd uninstall NAME` — remove an installed plugin
 
-Removes the plugin's directory and, for a companion, the `afkd-<name>` entry point
-that came with it — but only when that entry point still points inside the plugin's
-own directory, so a file of that name you wrote yourself is left alone.
+Removes the plugin's directory under the plugins root, which is all afkd ever placed.
+Nothing outside it is touched — in particular not `~/.local/bin`, which afkd does not
+write to.
 
 ```sh
 afkd uninstall linear

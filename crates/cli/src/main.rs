@@ -326,8 +326,8 @@ fn update_mode(name: Option<String>) -> Result<Outcome> {
     }
 }
 
-/// The `afkd uninstall` mode (ADR-0082 §10): remove an installed plugin and the
-/// `afkd-<name>` entry point that came with it.
+/// The `afkd uninstall` mode (ADR-0082 §10): remove an installed plugin — its directory
+/// under the plugins root, which is all afkd ever placed.
 ///
 /// A missing name is a usage refusal (exit 2), `install`'s twin. A refusal because a
 /// service still names one of the plugin's kinds is a *fault* — stderr, exit 1 — naming

@@ -1,7 +1,6 @@
 //! End-to-end `afkd install` / `update` / `uninstall` against the **real binary**
-//! (ADR-0082 §10/§11): a controlled `$HOME`, a source on disk or on loopback, and the four
-//! surfaces that have to agree afterwards — the listing, `validate`, the placed tree, and
-//! `~/.local/bin`.
+//! (ADR-0082 §10/§11): a controlled `$HOME`, a source on disk or on loopback, and the three
+//! surfaces that have to agree afterwards — the listing, `validate`, and the placed tree.
 //!
 //! `e2e_plugins.rs` hand-places a plugin and asks whether discovery finds it; this suite
 //! drives the verbs that do the placing.
@@ -94,12 +93,6 @@ fn listed_source(dir: &Path, name: &str) -> Option<String> {
     out.lines()
         .find(|line| line.split_whitespace().next() == Some(name))
         .and_then(|line| line.split_whitespace().last().map(str::to_string))
-}
-
-/// The user bin dir under a temp `$HOME` — `~/.local/bin`, the directory `cargo xtask
-/// install` already targets, and the one a companion plugin's entry point is placed in.
-fn user_bin(home: &Path) -> PathBuf {
-    home.join(".local").join("bin")
 }
 
 /// The staging root a verb works in — absent between verbs, and the thing every
@@ -774,8 +767,9 @@ fn a_bare_update_that_fails_on_one_plugin_still_advances_the_others() {
     assert!(!staging_root(dir.path()).exists());
 }
 
-/// The companion fixture: a plugin whose executable sits one directory down, so `update`
-/// re-placing the entry point has a path that could actually have moved.
+/// The companion fixture: a plugin whose executable sits one directory down, which is the
+/// shape both the `exec`-inside-the-plugin validation and the child's working directory have
+/// to get right.
 fn companion_manifest(version: &str) -> String {
     format!(
         "name = \"web\"\n\
@@ -799,102 +793,68 @@ fn plant_companion(root: &Path, version: &str) -> PathBuf {
 }
 
 #[test]
-fn uninstall_removes_a_companion_and_its_entry_point() {
-    // The entry point is asserted **by running it**, not by stat: a symlink that
-    // resolves to nothing would satisfy a file check and fail an operator.
+fn a_companion_is_installed_and_uninstalled_with_nothing_placed_on_path() {
+    // `install` tells the operator how
+    // a companion gets run — by being named in a `plugin` block — and puts **nothing** in
+    // `~/.local/bin`, which afkd no longer writes to at all (ADR-0082 §10/§12).
     let dir = dir_with_config(NEUTRAL_CONFIG);
     plant_companion(dir.path(), "1.0.0");
 
     let (out, err, code) = run(dir.path(), &["install", "sources/web"]);
     assert_eq!(code, Some(0), "{out}{err}");
-    let link = user_bin(dir.path()).join("afkd-web");
+    assert!(out.contains("Installed web 1.0.0 (companion)"), "{out}");
     assert!(
-        out.contains(&link.display().to_string()),
-        "the install names it: {out}"
+        out.contains("name it in a `plugin` block and the daemon will run it"),
+        "the install has to say what does run it: {out}"
     );
-    // An entry point nobody can reach is silently useless, so an off-`$PATH` bin dir is
-    // said out loud — on stderr, beside a success, never as a failure.
     assert!(
-        err.contains("is not on $PATH") && err.contains("afkd-web"),
-        "the install must say the entry point will not resolve yet: {err}"
+        !out.contains("afkd-web") && !err.contains("afkd-web"),
+        "no command is named, because none is placed: {out}{err}"
     );
-    let ran = Command::new(&link).output().expect("run the entry point");
-    assert!(ran.status.success(), "{ran:?}");
-    assert_eq!(
-        String::from_utf8_lossy(&ran.stdout).trim(),
-        "the web companion",
-        "the entry point resolves to the plugin's own executable"
-    );
-
-    // The negative control for that warning: re-installed with the directory actually on
-    // `$PATH`, the same command is silent about it — so the line above is a real check and
-    // not one afkd prints unconditionally.
-    let (_, _, code) = run(dir.path(), &["uninstall", "web"]);
-    assert_eq!(code, Some(0));
-    let on_path = format!("{}:/usr/bin:/bin", user_bin(dir.path()).display());
-    let (out, err, code) = run_with_env(
-        dir.path(),
-        &["install", "sources/web"],
-        &[("PATH", on_path.as_str())],
-    );
-    assert_eq!(code, Some(0), "{out}{err}");
     assert!(
-        !err.contains("is not on $PATH"),
-        "a bin dir that IS on $PATH must draw no warning: {err}"
+        !err.contains("$PATH"),
+        "and nothing is said about `$PATH`, which this verb no longer touches: {err}"
     );
+    let placed = read_dir_names(&dir.path().join(".local").join("bin"));
+    assert!(
+        placed.is_empty(),
+        "`afkd install` placed {placed:?} in ~/.local/bin"
+    );
+    // The plugin itself is there, with its nested executable intact.
+    let exec = plugins_root(dir.path())
+        .join("web")
+        .join("bin")
+        .join("afkd-web");
+    assert!(exec.is_file(), "the placed tree keeps its nested exec");
 
     let (out, err, code) = run(dir.path(), &["uninstall", "web"]);
     assert_eq!(code, Some(0), "{out}{err}");
-    assert!(out.contains("Uninstalled web"), "{out}");
-    assert!(!link.exists(), "the entry point went with the plugin");
+    assert_eq!(
+        out.trim(),
+        "Uninstalled web",
+        "one line: the directory went, and there was nothing else to remove"
+    );
     assert!(
         !plugins_root(dir.path()).join("web").exists(),
-        "and so did the directory"
+        "the directory went with it"
     );
     let (list, _, code) = run(dir.path(), &["plugins"]);
     assert_eq!(code, Some(0), "{list}");
     assert!(list.contains("no plugins installed"), "{list}");
 }
 
-#[test]
-fn an_entry_point_afkd_did_not_place_is_never_taken_or_overwritten() {
-    // `~/.local/bin` is the operator's directory, and afkd may only take away what it put
-    // there. Both halves: an occupied name refuses the install rather than clobbering it,
-    // and a file of that name beside an unrelated plugin survives that plugin's uninstall.
-    let dir = dir_with_config(NEUTRAL_CONFIG);
-    plant_companion(dir.path(), "1.0.0");
-    let bin = user_bin(dir.path());
-    std::fs::create_dir_all(&bin).expect("mk bin");
-    let theirs = bin.join("afkd-web");
-    std::fs::write(&theirs, "#!/bin/sh\necho hand written\n").expect("their script");
-
-    let (out, err, code) = run(dir.path(), &["install", "sources/web"]);
-    assert_eq!(code, Some(1), "an occupied entry point refuses: {out}{err}");
-    assert!(err.contains("afkd-web"), "{err}");
-    assert!(err.contains("move it aside"), "{err}");
-    assert_eq!(
-        std::fs::read_to_string(&theirs).expect("re-read"),
-        "#!/bin/sh\necho hand written\n",
-        "their file is untouched"
-    );
-    // …and refusing before the placing rename is what keeps the plugins root clean.
-    nothing_was_placed(dir.path(), "web");
-
-    // With the name free the install lands; a stranger's *other* file then survives the
-    // uninstall that takes afkd's own link away.
-    std::fs::remove_file(&theirs).expect("clear the name");
-    let (out, err, code) = run(dir.path(), &["install", "sources/web"]);
-    assert_eq!(code, Some(0), "{out}{err}");
-    let bystander = bin.join("afkd-notes");
-    std::fs::write(&bystander, "#!/bin/sh\necho mine\n").expect("bystander");
-
-    let (out, err, code) = run(dir.path(), &["uninstall", "web"]);
-    assert_eq!(code, Some(0), "{out}{err}");
-    assert!(!bin.join("afkd-web").exists(), "afkd's own link is gone");
-    assert!(
-        bystander.is_file(),
-        "a file afkd never placed is left alone"
-    );
+/// Every entry directly under `dir`, sorted — an **absent** directory reads as empty, so a
+/// host that never had `~/.local/bin` and one afkd left alone both answer the same.
+fn read_dir_names(dir: &Path) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = entries
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
 }
 
 #[test]
@@ -1390,6 +1350,14 @@ fn the_help_screen_and_the_manual_agree_on_the_three_verbs() {
     assert!(
         out.contains("Not afkd's own update"),
         "the help screen must resolve the `update` hazard where a reader meets it:\n{out}"
+    );
+    // …and the binary's own words never name an `afkd-<name>` command, because there is no
+    // longer one to name (ADR-0082 §10). The description column is the surface that carried
+    // it and the only place `afkd-` ever appeared in `write_usage`, so a whole-output needle
+    // is neither vacuous nor over-broad.
+    assert!(
+        !out.contains("afkd-"),
+        "the help screen still names an `afkd-<name>` command:\n{out}"
     );
 }
 

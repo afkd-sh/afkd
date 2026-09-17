@@ -45,6 +45,7 @@ use afkd_gitlab::{Gitlab, GitlabIssueTrigger, GitlabMrReviewTrigger};
 use afkd_system::{ChildProcessGroups, LazyFsWatch, SystemClock, SystemWallClock, WebhookRegistry};
 use afkd_trello::{TrelloClient, TrelloTrigger, TriggerIdentity};
 
+use crate::companion::CompanionSpec;
 use crate::plugins::{Builtins, InstalledPlugin, PluginKind, Plugins};
 use crate::plugintrigger::{PluginSpine, PluginTrigger, PluginUnits};
 use crate::pluginworker::{self, PluginWorker};
@@ -642,6 +643,40 @@ pub(crate) fn validate_plugin_blocks(
             Some(InstalledPlugin {
                 config: Some(decl), ..
             }) => validate_plugin_settings(decl, &block.settings, &block.name).err(),
+        })
+        .collect()
+}
+
+/// Resolve every `plugin NAME { … }` block into the companion the daemon runs for it
+/// (ADR-0082 §1/§7) — the registry+config fold the supervisor is handed, so
+/// [`companion`](crate::companion) itself never learns what a registry is.
+///
+/// Read at boot and again on every reload, and the reload's whole diff is over what this
+/// returns: the settings are lowered to JSON **after** the block's declared duration
+/// scalars are canonicalized, so `refresh 1m` and `refresh 60s` produce the same
+/// [`CompanionSpec`] and a respelling does not bounce a child. That canonicalization is
+/// deliberately local rather than [`afkd_config::canonicalize_durations`]'s: that function
+/// keys its lookup on a *kind* through [`SettingsSchema`], and a companion has none.
+///
+/// A block naming nothing installed, or naming a shape that is not a companion, is
+/// **skipped**: [`validate_plugin_blocks`] already refused that config on both the boot and
+/// the reload path, so the arm is unreachable and skipping keeps this function total.
+pub(crate) fn companion_specs(providers: &ProviderRegistry, config: &Config) -> Vec<CompanionSpec> {
+    config
+        .plugins
+        .iter()
+        .filter_map(|block| {
+            let installed = providers.installed_plugin(&block.name)?;
+            let decl = installed.config.as_ref()?;
+            let mut settings = block.settings.clone();
+            let durations: Vec<&str> = decl.durations.iter().map(String::as_str).collect();
+            afkd_config::canonicalize_tree(&mut settings, &durations);
+            Some(CompanionSpec {
+                name: block.name.clone(),
+                exec: decl.exec.clone(),
+                dir: installed.dir.clone(),
+                settings: pluginworker::settings_json(decl, &settings),
+            })
         })
         .collect()
 }
@@ -1740,6 +1775,116 @@ mod tests {
         // per *installed* plugin.
         let config = load_src("service s { trigger none; run { run_cmd \"true\" } }\n");
         assert!(validate_plugin_blocks(&providers, &config).is_empty());
+    }
+
+    /// `companion_specs` lowers a `plugin` block the way the child will read it — and
+    /// canonicalizes **only** the keys the manifest declared as durations.
+    ///
+    /// The block is deliberately rich rather than a one-key placeholder: a repeatable key at
+    /// count 2, a nested block, a duration, a unicode/wide scalar, and a bare flag — the
+    /// shapes `settings_json`'s table maps, so a lowering regression shows up here and not
+    /// only in an e2e.
+    #[test]
+    fn companion_specs_lowers_the_block_and_canonicalizes_only_declared_durations() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path();
+        std::fs::create_dir_all(root.join("webui").join("bin")).expect("plugin dir");
+        std::fs::write(
+            root.join("webui").join("afkd-plugin.toml"),
+            "name = \"webui\"\nversion = \"0.1.0\"\nproto = 1\nshape = \"companion\"\n\
+             source = \"/srv/webui\"\nexec = \"bin/webui\"\n\
+             \n[config]\nsettings = [\"port\", \"refresh\", \"stale\", \"allow\", \
+             \"title\", \"verbose\", \"tls\"]\nrequired = [\"port\"]\n\
+             repeatable = [\"allow\"]\ndurations = [\"refresh\"]\n",
+        )
+        .expect("manifest");
+        let (plugins, faults) = ProviderRegistry::load_plugins_from(root);
+        assert!(faults.is_empty(), "{faults:?}");
+        let providers = ProviderRegistry::with_plugins(plugins);
+
+        let config = load_src(
+            "plugin webui {\n  port 8770\n  refresh 1m\n  stale 1m\n\
+             \n  allow \"10.0.0.1\"\n  allow \"::1\"\n\
+             \n  title \"監視サービス — afkd\"\n  verbose\n\
+             \n  tls \"on\" { cert \"/etc/x.pem\" }\n}\n",
+        );
+        let specs = companion_specs(&providers, &config);
+        assert_eq!(specs.len(), 1, "one block, one companion: {specs:?}");
+        let spec = &specs[0];
+        assert_eq!(spec.name, "webui");
+        assert_eq!(
+            spec.exec,
+            root.join("webui").join("bin").join("webui"),
+            "`exec` is joined onto the plugin's own directory"
+        );
+        assert_eq!(
+            spec.dir,
+            root.join("webui"),
+            "the child's working directory is the plugin directory, not `exec`'s parent"
+        );
+        assert_eq!(
+            spec.settings,
+            serde_json::json!({
+                "port": "8770",
+                // Declared a duration: canonicalized, so `1m` and `60s` lower alike.
+                "refresh": "60000ms",
+                // A duration *value* on a key the manifest did not declare crosses exactly
+                // as written — the plugin owns the meaning of its own keys.
+                "stale": "1m",
+                // Repeatable: an array at any count.
+                "allow": ["10.0.0.1", "::1"],
+                "title": "監視サービス — afkd",
+                "verbose": true,
+                "tls": {"@value": "on", "cert": "/etc/x.pem"},
+            }),
+        );
+
+        // The same block with the duration respelled lowers to the **same** spec, which is
+        // what makes the reload's by-value comparison refuse to bounce the child.
+        let respelled = load_src(
+            "plugin webui {\n  port 8770\n  refresh 60s\n  stale 1m\n\
+             \n  allow \"10.0.0.1\"\n  allow \"::1\"\n\
+             \n  title \"監視サービス — afkd\"\n  verbose\n\
+             \n  tls \"on\" { cert \"/etc/x.pem\" }\n}\n",
+        );
+        assert_eq!(
+            companion_specs(&providers, &respelled),
+            specs,
+            "`1m` and `60s` are the same companion"
+        );
+
+        // A repeatable key written **once** is still an array: a plugin reading `allow`
+        // must not get a string when the operator wrote one and an array when they wrote two.
+        let single = load_src("plugin webui {\n  port 8770\n  allow \"10.0.0.1\"\n}\n");
+        assert_eq!(
+            companion_specs(&providers, &single)[0].settings,
+            serde_json::json!({"port": "8770", "allow": ["10.0.0.1"]}),
+        );
+
+        // And a config naming no plugin resolves to no companions — the negative control
+        // that keeps the daemon from spawning anything merely because it is installed.
+        let none = load_src("service s { trigger none; run { run_cmd \"true\" } }\n");
+        assert!(companion_specs(&providers, &none).is_empty());
+    }
+
+    /// A `plugin` block naming a shape that is not a companion, or a name nothing installed
+    /// answers to, resolves to **no** spec rather than panicking: `validate_plugin_blocks`
+    /// already refused that config on both the boot and the reload path, and this function
+    /// has to stay total.
+    #[test]
+    fn companion_specs_skips_a_block_no_companion_answers() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let providers = registry_with_three_shapes(tmp.path());
+        let config = load_src(
+            "plugin linear { api_key \"k\" }\nplugin notes { }\nplugin nosuch { }\n\
+             plugin webui { port 8770 }\n",
+        );
+        let specs = companion_specs(&providers, &config);
+        assert_eq!(
+            specs.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
+            ["webui"],
+            "a provider, a conf pack and an unknown name each contribute nothing"
+        );
     }
 
     /// A companion's block and a provider's `trigger` block are validated by the **same**

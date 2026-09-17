@@ -111,6 +111,11 @@ mod plugintrigger;
 // exchange with one long-lived child, as a `ForgeUnits` half over the vendor-blind
 // unit-drive spine. Reached only by `factories`, exactly as the worker half is.
 
+mod companion;
+// The companion half of ADR-0082: the daemon runs one child per `plugin NAME { … }` block,
+// keeps it alive, and ends it on the way down. Reached only by `headless`, which owns the
+// lifetime, and by `factories`, which folds the registry and the config into its specs.
+
 mod factories;
 // The vendor factory-wiring concern moved to the sibling `factories` module; the
 // staying callers (`build_services`, `build_service`) and `mod tests` keep naming

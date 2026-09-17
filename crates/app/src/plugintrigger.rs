@@ -279,7 +279,10 @@ enum ChildState {
 }
 
 /// One framed item off the child's stdout.
-enum ReplyLine {
+///
+/// Shared with [`companion`](crate::companion): §6's framing is one rule for every child
+/// afkd speaks this protocol to, and a second copy of it could drift.
+pub(crate) enum ReplyLine {
     /// A complete line, under the [`MAX_LINE`] cap.
     Line(String),
     /// The cap was reached with no newline. The reader has already discarded bytes
@@ -843,7 +846,7 @@ impl Trigger for PluginTrigger {
 /// the cap is hit the remainder is **consumed and discarded through the next newline**
 /// before framing resumes: the wire stays synchronised, so the call after the fatal one
 /// would read a real reply rather than the tail of the over-cap line.
-fn frame_replies(mut reader: impl BufRead, tx: &mpsc::SyncSender<ReplyLine>) {
+pub(crate) fn frame_replies(mut reader: impl BufRead, tx: &mpsc::SyncSender<ReplyLine>) {
     loop {
         let mut line = Vec::new();
         let read = match std::io::Read::take(reader.by_ref(), MAX_LINE as u64)
