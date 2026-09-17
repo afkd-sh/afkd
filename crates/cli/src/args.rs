@@ -39,7 +39,10 @@
 //! the five service control verbs (ADR-0079 §2a/§2b/§2d/§2e); anywhere else the selector is
 //! unrecognized input, refused by the token as typed. The sigil is reserved like a command
 //! word, so a config file literally named `@thing` is spelled `./@thing`, exactly as
-//! `./validate` is.
+//! `./validate` is. One `@…` word is **not** a target: one holding a `/` is a scoped plugin
+//! name (`@scope/leaf`, ADR-0082 §9), which a target can never be, so it falls through to
+//! the ordinary classification and reaches the plugin verb that takes it (ADR-0079 §2i) —
+//! and, unlike a target, it is therefore not position-free.
 
 use afkd_app::ControlVerb;
 use anyhow::Result;
@@ -344,7 +347,15 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
             }
             Value(val) => {
                 let word = val.to_string_lossy().into_owned();
-                if let Some(host) = word.strip_prefix('@') {
+                // A `/` in the word is what tells a plugin scope from a daemon (ADR-0079
+                // §2i): a target is an address or a DNS name and can never hold one, while
+                // `@scope/leaf` is a plugin name (ADR-0082 §9) and has to reach the verb
+                // that takes it. Decided from the token alone, with no lookahead at the
+                // command word, so the selector stays position-free and the parser stays a
+                // pure classifier (ADR-0003) — a `/`-bearing `@` word simply falls through
+                // to the ordinary first-bare-value classification below.
+                let selector = word.strip_prefix('@').filter(|_| !word.contains('/'));
+                if let Some(host) = selector {
                     // The invocation's target (ADR-0079), decided BEFORE the
                     // first-bare-value rule: the sigil can be neither a command word nor a
                     // bare `PATH`, so classifying it here is what makes it position-free.
@@ -588,9 +599,10 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
         // The three plugin verbs each take the one positional, carried as typed: `main`
         // renders the usage line for a missing required one, so the parser stays a pure
         // classifier (ADR-0003), exactly as a control verb's service does. A surplus second
-        // value was already refused above through the ordinary surplus arm, and the `@host`
-        // refusal turned any target into unrecognized input — the plugins root is this
-        // host's.
+        // value was already refused above through the ordinary surplus arm, and a flat
+        // `@host` target is still unrecognized input here — the plugins root is this
+        // host's. A `/`-bearing `@` word was never claimed as a target (ADR-0079 §2i), so
+        // `afkd install @testplugs/webui` arrives as the ordinary positional.
         Some(Command::Install) => Ok(Route::Install(positional)),
         Some(Command::Update) => Ok(Route::Update(positional)),
         Some(Command::Uninstall) => Ok(Route::Uninstall(positional)),
@@ -1056,6 +1068,86 @@ mod tests {
         assert_eq!(
             route(&["@a", "@b", "top"]),
             Route::unrecognized(vec!["@b".into()])
+        );
+    }
+
+    #[test]
+    fn a_scoped_plugin_name_is_a_positional_not_a_target() {
+        // ADR-0079 §2i: a `/` in a `@…` word means a plugin scope (ADR-0082 §9), not a
+        // daemon — so the name reaches the verb that takes it, as the ordinary positional,
+        // with nothing consumed from the target slot.
+        assert_eq!(
+            route(&["install", "@testplugs/webui"]),
+            Route::Install(Some("@testplugs/webui".into()))
+        );
+        assert_eq!(
+            route(&["update", "@testplugs/webui"]),
+            Route::Update(Some("@testplugs/webui".into()))
+        );
+        assert_eq!(
+            route(&["uninstall", "@テスト/媒体"]),
+            Route::Uninstall(Some("@テスト/媒体".into()))
+        );
+        // The widening is exactly the `/` and nothing more: a flat `@…` word is still the
+        // invocation's target, and still unrecognized input at a verb that names no daemon.
+        assert_eq!(
+            route(&["install", "@orion"]),
+            Route::unrecognized(vec!["@orion".into()])
+        );
+    }
+
+    #[test]
+    fn a_target_never_holds_a_slash() {
+        // The flat targets are untouched — an address, a port, a bracketed IPv6 — which is
+        // what makes the discriminator free: ADR-0079 §2 admits no spelling with a `/` in
+        // it.
+        assert_eq!(
+            route(&["@orion", "top"]),
+            Route::Top {
+                target: Some("orion".into())
+            }
+        );
+        assert_eq!(
+            route(&["top", "@orion:9000"]),
+            Route::Top {
+                target: Some("orion:9000".into())
+            }
+        );
+        assert_eq!(
+            route(&["@[::1]:8788", "status"]),
+            Route::Status {
+                target: Some("[::1]:8788".into())
+            }
+        );
+
+        // And the four shapes that move, pinned by name rather than left to be discovered
+        // (ADR-0079 §2i). A `/`-bearing `@` word is now an ordinary value, so it fills the
+        // `PATH` slot or is a surplus beside a command word — never a selector misuse.
+        assert_eq!(
+            route(&["@a/b", "top"]),
+            Route::unrecognized(vec!["top".into()])
+        );
+        // The one an operator types by analogy with `@orion`: unlike a target, a plugin
+        // name is NOT position-free, so this does not reach `install`.
+        assert_eq!(
+            route(&["@a/b", "install"]),
+            Route::unrecognized(vec!["install".into()])
+        );
+        assert_eq!(
+            route(&["@a/b"]),
+            Route::Run {
+                path: Some("@a/b".into()),
+                json: false,
+                managed: false
+            }
+        );
+        // ADR-0079 §4's own UDS path selector — the one `/`-bearing `@` word that record
+        // names by hand (written with the socket's current leaf; ADR-0075 retired the one
+        // §4 spells). It stays a non-goal; it merely earns a different fault than the dial
+        // it used to die at.
+        assert_eq!(
+            route(&["@/run/afkd/sock", "top"]),
+            Route::unrecognized(vec!["top".into()])
         );
     }
 

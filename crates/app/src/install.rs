@@ -385,7 +385,7 @@ pub fn install_plugin(source: &str) -> Result<InstallReport, PluginVerbError> {
         None,
         &groups,
     )?;
-    mkdir(&plugins_root)?;
+    mkdir_parent(&live)?;
     rename(&prepared, &live)?;
 
     // Nothing is placed on `PATH`, for any shape (ADR-0082 §10): a companion is run by the
@@ -508,9 +508,8 @@ fn advance(
     // exist, which is exactly the guarantee — either the previous plugin or nothing, never
     // a half-written tree. A failed second rename puts the first one back.
     let live = plugins_root.join(&facts.name);
-    let trash = stage.trash();
-    mkdir(&trash)?;
-    let parked = trash.join(&facts.name);
+    let parked = stage.trash().join(&facts.name);
+    mkdir_parent(&parked)?;
     rename(&live, &parked)?;
     if let Err(err) = fs::rename(&prepared, &live) {
         let _ = fs::rename(&parked, &live);
@@ -571,9 +570,21 @@ pub fn uninstall_plugin(name: &str) -> Result<UninstallReport, PluginVerbError> 
     }
 
     let stage = StagingDir::new(&config_dir)?;
-    let trash = stage.trash();
-    mkdir(&trash)?;
-    rename(&live, &trash.join(&entry.name))?;
+    let parked = stage.trash().join(&entry.name);
+    mkdir_parent(&parked)?;
+    rename(&live, &parked)?;
+
+    // A scope the last plugin just left is litter afkd made, so afkd takes it: the same
+    // idiom `StagingDir::drop` sweeps its own root with. `remove_dir` refuses a non-empty
+    // directory, so a scope still holding a sibling survives untouched, and a failure for
+    // any other reason is ignored rather than failing an uninstall that has already
+    // happened.
+    if let Some(scope) = live
+        .parent()
+        .filter(|parent| *parent != plugins_root.as_path())
+    {
+        let _ = fs::remove_dir(scope);
+    }
 
     // `~/.local/bin` is deliberately not looked in: afkd no longer writes there, so an
     // `afkd-*` file left by a pre-companion install is the operator's to delete
@@ -768,8 +779,8 @@ fn prepare(
     groups: &Arc<ChildProcessGroups>,
 ) -> Result<PathBuf, PluginVerbError> {
     let named = stage.named();
-    mkdir(&named)?;
     let staged = named.join(&facts.name);
+    mkdir_parent(&staged)?;
     rename(root, &staged)?;
 
     record_source(&staged.join(MANIFEST_FILENAME), facts, recorded)?;
@@ -1260,6 +1271,20 @@ fn mkdir(path: &Path) -> Result<(), PluginVerbError> {
         path: path.to_path_buf(),
         source,
     })
+}
+
+/// `create_dir_all` over the directory `path` will be created **in** — the one invariant
+/// every `rename(2)` below needs: a plugin's parent exists before the plugin is moved into
+/// it.
+///
+/// For a flat name the parent **is** the root, so this degenerates to the `mkdir(root)` it
+/// replaces; for `@scope/leaf` it is the scope directory nobody else creates. The
+/// `unwrap_or` fallback cannot be taken: every `path` here is a root joined with a name
+/// [`is_plugin_name`](crate::plugins::is_plugin_name) has already held to at least one
+/// non-empty segment, so it always has a parent. (`expect` is denied by this crate's
+/// `clippy::expect_used`.)
+fn mkdir_parent(path: &Path) -> Result<(), PluginVerbError> {
+    mkdir(path.parent().unwrap_or(path))
 }
 
 /// `rename`, with the offending path in the fault. The one call that moves a plugin into or
@@ -2071,11 +2096,20 @@ source = "https://github.com/example/afkd-notes"
     }
 
     #[test]
-    fn a_manifest_name_that_is_not_a_directory_name_is_refused() {
-        // The name becomes a directory under the plugins root, so a separator or a
-        // dot-leader in it is a path escape, not a naming preference.
+    fn a_manifest_name_that_is_not_a_plugin_name_is_refused() {
+        // The name becomes the path under the plugins root, so a separator outside a
+        // scope or a dot-leader in it is a path escape, not a naming preference.
         let root = tempfile::tempdir().expect("tempdir");
-        for hostile in ["../escape", "a/b", "", ".hidden", ".", ".."] {
+        for hostile in [
+            "../escape",
+            "a/b",
+            "",
+            ".hidden",
+            ".",
+            "..",
+            "@a/b/c",
+            "@scope",
+        ] {
             let path = root.path().join(MANIFEST_FILENAME);
             fs::write(
                 &path,
@@ -2085,7 +2119,7 @@ source = "https://github.com/example/afkd-notes"
             .expect("write");
             let problem = manifest_facts(&path).expect_err(&format!("{hostile:?} is refused"));
             assert!(
-                problem.contains("cannot be a directory name") || problem.contains("empty"),
+                problem.contains("cannot be a plugin's path under the plugins root"),
                 "{hostile:?} ⇒ {problem}"
             );
         }

@@ -905,31 +905,57 @@ fn a_broken_manifest_aborts_and_places_nothing() {
 }
 
 #[test]
-fn install_refuses_a_manifest_declaring_a_scoped_name() {
-    // A scoped name is a real name now — a hand-placed `@scope/leaf` is discovered — but
-    // the verbs cannot place one yet, so `install` has to refuse it by that diagnosis and
-    // not by the flat rule's "may not hold a path separator", which would be a lie about
-    // the grammar. Nothing is placed and nothing is half-linked.
+fn a_scoped_plugin_installs_from_a_path_into_a_created_scope() {
+    // A scoped name is a real name *and* the verbs place it now: `@testplugs/webui` lands
+    // two levels down, under a `@testplugs` directory the install itself made. This is the
+    // exact inverse of the refusal that used to live here.
     let dir = dir_with_config(NEUTRAL_CONFIG);
-    plant_source(
-        dir.path(),
-        "webui",
-        &manifest().replace("name = \"linear\"", "name = \"@testplugs/webui\""),
-    );
-    let (out, err, code) = run(dir.path(), &["install", "sources/webui"]);
+    plant_scoped_companion(dir.path(), "webui", "@testplugs/webui", "1.0.0", "port");
 
-    assert_eq!(code, Some(1), "{out}{err}");
+    let (out, err, code) = run(dir.path(), &["install", "sources/webui"]);
+    assert_eq!(code, Some(0), "{out}{err}");
     assert!(
-        err.contains("declares scoped name `@testplugs/webui`")
-            && err.contains("the install verbs cannot place yet"),
-        "the refusal names the real limit: {err}"
+        out.contains("Installed @testplugs/webui 1.0.0 (companion)"),
+        "the report names the scoped spelling: {out}"
     );
     assert!(
-        !err.contains("path separator"),
-        "the flat rule's sentence would misdescribe a legal scoped name: {err}"
+        scope_dir(dir.path(), "@testplugs").is_dir(),
+        "the install created the scope directory nobody else creates"
     );
-    nothing_was_placed(dir.path(), "@testplugs/webui");
-    nothing_was_placed(dir.path(), "@testplugs");
+    assert!(
+        plugins_root(dir.path())
+            .join("@testplugs")
+            .join("webui")
+            .join("bin")
+            .join("afkd-webui")
+            .is_file(),
+        "the tree is placed two levels down, executable and all"
+    );
+    assert_eq!(
+        listed_version(dir.path(), "@testplugs/webui").as_deref(),
+        Some("1.0.0"),
+        "…and the listing reads it back under its scoped name"
+    );
+    assert!(
+        !staging_root(dir.path()).exists(),
+        "staging is cleared after a success"
+    );
+
+    // The negative control: the same tree with the name **flattened** lands at the root and
+    // makes no scope at all — so the `@testplugs` directory above is the scoped name's
+    // doing, not something every install leaves behind.
+    let flat = dir_with_config(NEUTRAL_CONFIG);
+    plant_companion_at(
+        &flat.path().join("sources").join("webui"),
+        &scoped_companion_manifest("webui", "1.0.0", "port"),
+    );
+    let (out, err, code) = run(flat.path(), &["install", "sources/webui"]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(plugins_root(flat.path()).join("webui").is_dir());
+    assert!(
+        !scope_dir(flat.path(), "@testplugs").exists(),
+        "a flat install invented a scope"
+    );
 }
 
 #[test]
@@ -1768,4 +1794,350 @@ fn update_advances_a_name_installed_plugin_from_its_recorded_source() {
     assert_eq!(code, Some(0), "{out}{err}");
     assert!(out.contains("linear: 0.3.1 → 0.4.0"), "{out}");
     assert_eq!(moved.hits(), 0, "the advancing update asked the index too");
+}
+
+// ---------------------------------------------------------------------------------------
+// Scoped names (ADR-0082 §9, ADR-0079 §2i): `@scope/leaf` through all four verbs.
+//
+// The name is the **path** the plugin is placed at, so a scope is a directory nobody
+// creates until an install does — which is what every leg below is really about. The
+// fixtures are `companion`-shaped because the kind vocabulary is deliberately still global
+// and first-come: two provider plugins sharing a leaf would collide on a *kind*, which is
+// not the thing under test. Each scope's companion takes a **different** `[config]` key, so
+// "a `plugin` block reaches the right one" is provable rather than merely unfalsified.
+
+/// A `companion` manifest under a scoped (or flat) `name`, taking exactly one setting.
+fn scoped_companion_manifest(name: &str, version: &str, setting: &str) -> String {
+    format!(
+        "name = \"{name}\"\n\
+         version = \"{version}\"\n\
+         proto = 1\n\
+         shape = \"companion\"\n\
+         source = \"https://example.com/afkd-webui\"\n\
+         exec = \"bin/afkd-webui\"\n\
+         \n[config]\nsettings = [\"{setting}\"]\nrequired = [\"{setting}\"]\n"
+    )
+}
+
+/// Plant a companion source tree at `dest` — the destination-taking primitive.
+///
+/// Separate from [`plant_companion`], which hard-codes a `sources/` parent: the
+/// path-precedence leg has to plant at the run's **cwd root**, since that is what
+/// `install`'s one `exists` probe canonicalises the typed word against.
+fn plant_companion_at(dest: &Path, manifest_body: &str) -> PathBuf {
+    std::fs::create_dir_all(dest.join("bin")).expect("mk source");
+    std::fs::write(dest.join("afkd-plugin.toml"), manifest_body).expect("manifest");
+    let exec = dest.join("bin").join("afkd-webui");
+    std::fs::write(&exec, "#!/bin/sh\necho the webui companion\n").expect("exec");
+    std::fs::set_permissions(&exec, std::fs::Permissions::from_mode(0o755)).expect("+x");
+    dest.to_path_buf()
+}
+
+/// The ordinary caller: a scoped companion's source tree at `<root>/sources/<leaf>`.
+fn plant_scoped_companion(
+    root: &Path,
+    leaf: &str,
+    name: &str,
+    version: &str,
+    setting: &str,
+) -> PathBuf {
+    plant_companion_at(
+        &root.join("sources").join(leaf),
+        &scoped_companion_manifest(name, version, setting),
+    )
+}
+
+/// The plugins root's scope directory for `scope` — the thing an install creates and an
+/// uninstall reaps.
+fn scope_dir(home: &Path, scope: &str) -> PathBuf {
+    plugins_root(home).join(scope)
+}
+
+#[test]
+fn uninstalling_a_scoped_plugin_reaps_an_emptied_scope_and_spares_an_occupied_one() {
+    // A scope afkd made is a scope afkd takes back — but only when the last plugin leaves
+    // it. `remove_dir` refuses a non-empty directory, which is the whole mechanism.
+    let dir = dir_with_config(NEUTRAL_CONFIG);
+    plant_scoped_companion(dir.path(), "webui", "@testplugs/webui", "1.0.0", "port");
+    plant_scoped_companion(dir.path(), "logs", "@testplugs/logs", "2.0.0", "log_lines");
+
+    let (out, err, code) = run(dir.path(), &["install", "sources/webui"]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    let (out, err, code) = run(dir.path(), &["install", "sources/logs"]);
+    assert_eq!(code, Some(0), "{out}{err}");
+
+    // Two in the scope: uninstalling one leaves the scope and its sibling alone.
+    let (out, err, code) = run(dir.path(), &["uninstall", "@testplugs/webui"]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(
+        scope_dir(dir.path(), "@testplugs").is_dir(),
+        "an occupied scope was reaped out from under its remaining plugin"
+    );
+    assert_eq!(
+        listed_version(dir.path(), "@testplugs/logs").as_deref(),
+        Some("2.0.0"),
+        "the sibling is still installed and still listed"
+    );
+    assert_eq!(listed_version(dir.path(), "@testplugs/webui"), None);
+
+    // The last one out: the scope goes with it, and the plugins root is left clean.
+    let (out, err, code) = run(dir.path(), &["uninstall", "@testplugs/logs"]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(
+        !scope_dir(dir.path(), "@testplugs").exists(),
+        "an emptied scope is litter afkd made and must take back"
+    );
+    assert!(
+        read_dir_names(&plugins_root(dir.path())).is_empty(),
+        "the plugins root still holds {:?}",
+        read_dir_names(&plugins_root(dir.path()))
+    );
+    assert!(!staging_root(dir.path()).exists());
+}
+
+#[test]
+fn two_scopes_may_share_a_leaf_and_a_plugin_block_reaches_the_right_one() {
+    // The scope is provenance: with nothing outside the plugins root keyed by the leaf, two
+    // `webui`s are two different plugins. Each takes a different `[config]` key, so a block
+    // that resolved to the wrong one is refused by the *setting* — which is the only way to
+    // tell "reached the right plugin" from "reached something".
+    let dir = dir_with_config(NEUTRAL_CONFIG);
+    plant_scoped_companion(dir.path(), "ours", "@testplugs/webui", "1.0.0", "port");
+    plant_scoped_companion(dir.path(), "theirs", "@other/webui", "2.0.0", "listen");
+
+    for source in ["sources/ours", "sources/theirs"] {
+        let (out, err, code) = run(dir.path(), &["install", source]);
+        assert_eq!(code, Some(0), "{source}: {out}{err}");
+    }
+    let (list, _, code) = run(dir.path(), &["plugins"]);
+    assert_eq!(code, Some(0), "{list}");
+    assert_eq!(
+        listed_version(dir.path(), "@testplugs/webui").as_deref(),
+        Some("1.0.0"),
+        "{list}"
+    );
+    assert_eq!(
+        listed_version(dir.path(), "@other/webui").as_deref(),
+        Some("2.0.0"),
+        "{list}"
+    );
+
+    // A `plugin` block naming one by its full scoped name reaches that one's vocabulary.
+    let block = |name: &str, key: &str| format!("plugin {name} {{ {key} 8080 }}\n{NEUTRAL_CONFIG}");
+    for (name, key) in [("@testplugs/webui", "port"), ("@other/webui", "listen")] {
+        let scoped = dir_with_config(&block(name, key));
+        for source in ["ours", "theirs"] {
+            copy_into(
+                &dir.path().join("sources").join(source),
+                &scoped.path().join("sources").join(source),
+            );
+            let (out, err, code) = run(scoped.path(), &["install", &format!("sources/{source}")]);
+            assert_eq!(code, Some(0), "{out}{err}");
+        }
+        let (out, err, code) = run(scoped.path(), &["validate"]);
+        assert_eq!(code, Some(0), "`plugin {name} {{ {key} }}`: {out}{err}");
+
+        // …and the *other* scope's key is refused in this block, naming the setting: the
+        // two leaves did not collapse into one vocabulary.
+        let wrong = if key == "port" { "listen" } else { "port" };
+        let crossed = dir_with_config(&block(name, wrong));
+        for source in ["ours", "theirs"] {
+            copy_into(
+                &dir.path().join("sources").join(source),
+                &crossed.path().join("sources").join(source),
+            );
+            let (out, err, code) = run(crossed.path(), &["install", &format!("sources/{source}")]);
+            assert_eq!(code, Some(0), "{out}{err}");
+        }
+        let (out, err, code) = run(crossed.path(), &["validate"]);
+        assert_eq!(code, Some(1), "`plugin {name} {{ {wrong} }}`: {out}{err}");
+        assert!(
+            format!("{out}{err}").contains(wrong),
+            "the refusal names the setting the other scope's plugin takes: {out}{err}"
+        );
+    }
+
+    // Uninstalling one leaves the other placed, listed and still validating.
+    let (out, err, code) = run(dir.path(), &["uninstall", "@testplugs/webui"]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(!scope_dir(dir.path(), "@testplugs").exists());
+    assert!(scope_dir(dir.path(), "@other").is_dir());
+    assert_eq!(
+        listed_version(dir.path(), "@other/webui").as_deref(),
+        Some("2.0.0"),
+        "the surviving plugin shares a leaf with the one that left"
+    );
+}
+
+#[test]
+fn update_and_uninstall_take_a_scoped_name_and_suggest_the_nearest() {
+    // The other two verbs take the scoped spelling too, and `find_installed`'s suggester
+    // meets it: a typo in the **scope** and a typo in the **leaf** each earn the whole name
+    // back, not a leaf or a scope on its own.
+    if !git_available() {
+        eprintln!("SKIP: git is not on PATH");
+        return;
+    }
+    let dir = dir_with_config(NEUTRAL_CONFIG);
+    let source = plant_scoped_companion(dir.path(), "webui", "@testplugs/webui", "1.0.0", "port");
+    git_repo(&source);
+    let url = format!("file://{}", source.display());
+
+    let (out, err, code) = run(dir.path(), &["install", &url]);
+    assert_eq!(code, Some(0), "{out}{err}");
+
+    // `update` advances it from the source it recorded, under the scoped name.
+    edit_source(
+        &source,
+        &scoped_companion_manifest("@testplugs/webui", "1.1.0", "port"),
+    );
+    git_commit(&source, "bump");
+    let (out, err, code) = run(dir.path(), &["update", "@testplugs/webui"]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(
+        out.contains("@testplugs/webui: 1.0.0 → 1.1.0"),
+        "the advance names the scoped spelling: {out}"
+    );
+    assert_eq!(
+        listed_version(dir.path(), "@testplugs/webui").as_deref(),
+        Some("1.1.0")
+    );
+
+    // A typo either side of the `/` is an unknown name with the nearest spelling attached.
+    for (verb, typo) in [
+        ("update", "@testplug/webui"),
+        ("uninstall", "@testplugs/webu"),
+    ] {
+        let (out, err, code) = run(dir.path(), &[verb, typo]);
+        assert_eq!(code, Some(1), "{verb} {typo}: {out}{err}");
+        assert!(
+            err.contains(&format!("`{typo}`")),
+            "{verb} {typo}: the fault names the word as typed: {err}"
+        );
+        assert!(
+            err.contains("did you mean `@testplugs/webui`?"),
+            "{verb} {typo}: …and suggests the whole scoped name: {err}"
+        );
+    }
+    assert_eq!(
+        listed_version(dir.path(), "@testplugs/webui").as_deref(),
+        Some("1.1.0"),
+        "a refused verb changed nothing"
+    );
+
+    let (out, err, code) = run(dir.path(), &["uninstall", "@testplugs/webui"]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert_eq!(listed_version(dir.path(), "@testplugs/webui"), None);
+}
+
+#[test]
+fn a_scoped_name_resolves_through_the_index_and_never_as_a_path() {
+    // ADR-0082 §11's resolution order, over a word that used to reach neither leg: the CLI
+    // claimed any `@…` token as a daemon target, so `afkd install @testplugs/webui` exited
+    // 2 as unrecognized input before `install` ran at all (ADR-0079 §2i).
+    if !git_available() {
+        eprintln!("SKIP: git is not on PATH");
+        return;
+    }
+    let dir = dir_with_config(NEUTRAL_CONFIG);
+    let source = plant_scoped_companion(dir.path(), "webui", "@testplugs/webui", "1.0.0", "port");
+    git_repo(&source);
+    let url = format!("file://{}", source.display());
+
+    // The negative control first: with no such directory and nothing listed, the word is an
+    // **unlisted name**, never a directory afkd could not open.
+    let empty = serve_index(r#"{"index": 1, "plugins": {}}"#);
+    let (out, err, code) = run_with_env(
+        dir.path(),
+        &["install", "@testplugs/webui"],
+        &[("AFKD_PLUGIN_INDEX_URL", &empty.url)],
+    );
+    assert_eq!(code, Some(1), "{out}{err}");
+    only_this_fault(&err, "no plugin named");
+    assert!(
+        !err.contains("is not a directory on this host"),
+        "a scoped name reached the path fault, which is what this change retires: {err}"
+    );
+    assert!(
+        !err.contains("unrecognized"),
+        "…and it is not a misused `@host` selector either: {err}"
+    );
+    assert_eq!(empty.hits(), 1, "the index is read once");
+    nothing_was_placed(dir.path(), "@testplugs/webui");
+
+    // An index that lists it resolves and places it, scope and all.
+    let index = serve_index(&index_listing("@testplugs/webui", &url));
+    let (out, err, code) = run_with_env(
+        dir.path(),
+        &["install", "@testplugs/webui"],
+        &[("AFKD_PLUGIN_INDEX_URL", &index.url)],
+    );
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert_eq!(index.hits(), 1, "the index decided this install");
+    assert!(plugins_root(dir.path())
+        .join("@testplugs")
+        .join("webui")
+        .is_dir());
+    assert_eq!(
+        listed_source(dir.path(), "@testplugs/webui").as_deref(),
+        Some(url.as_str()),
+        "what is recorded is the resolved URL, never the name"
+    );
+
+    // An index whose **key** is not a plugin name is a malformed index naming the key — not
+    // an unlisted name, and not a mystery.
+    let broken = dir_with_config(NEUTRAL_CONFIG);
+    let malformed = serve_index(&index_listing("@testplugs/", &url));
+    let (out, err, code) = run_with_env(
+        broken.path(),
+        &["install", "@testplugs/webui"],
+        &[("AFKD_PLUGIN_INDEX_URL", &malformed.url)],
+    );
+    assert_eq!(code, Some(1), "{out}{err}");
+    only_this_fault(&err, "could not be read");
+    assert!(
+        err.contains("`@testplugs/`"),
+        "the fault names the key that can never be looked up: {err}"
+    );
+    nothing_was_placed(broken.path(), "@testplugs/webui");
+
+    // Path precedence: the same word, with a real directory of that name in the **cwd**,
+    // installs from the directory and never asks the index. Planted at the cwd root rather
+    // than under `sources/`, because `install` canonicalises the word the operator typed.
+    let local = dir_with_config(NEUTRAL_CONFIG);
+    plant_companion_at(
+        &local.path().join("@testplugs").join("webui"),
+        &scoped_companion_manifest("@testplugs/webui", "9.9.9", "port"),
+    );
+    let pointed = serve_index(&index_listing("@testplugs/webui", &url));
+    let (out, err, code) = run_with_env(
+        local.path(),
+        &["install", "@testplugs/webui"],
+        &[("AFKD_PLUGIN_INDEX_URL", &pointed.url)],
+    );
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert_eq!(
+        pointed.hits(),
+        0,
+        "a word that is really a path must never reach the index"
+    );
+    assert_eq!(
+        listed_version(local.path(), "@testplugs/webui").as_deref(),
+        Some("9.9.9"),
+        "the *local* tree is what was installed, not the index entry's 1.0.0"
+    );
+    assert_eq!(
+        listed_source(local.path(), "@testplugs/webui").as_deref(),
+        Some(
+            local
+                .path()
+                .join("@testplugs")
+                .join("webui")
+                .canonicalize()
+                .expect("abs")
+                .to_string_lossy()
+                .as_ref()
+        ),
+        "…and the recorded source is the operator's own spelling, canonicalised"
+    );
 }

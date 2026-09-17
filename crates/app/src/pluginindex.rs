@@ -102,22 +102,42 @@ pub enum IndexFault {
     },
 }
 
-/// Whether `word` is a bare **name** — the only shape that is ever looked up.
+/// Whether `word` is a plugin **name** — bare, or scoped as `@scope/leaf` — which is the
+/// only shape that is ever looked up.
 ///
 /// Decided from the string alone, never from the network and never from a probe: a URL and
 /// an existing path have already been used as-is by the time this is asked, so what is left
-/// is either a name or a path that is not there. Anything carrying a `/`, or opening with a
-/// `.` or a `~`, was an attempt at a path and keeps the path fault — which is what makes
-/// `afkd install ./nope` still read as a mistyped path rather than as an unlisted plugin.
+/// is either a name or a path that is not there. A word opening with a `.` or a `~`, or
+/// carrying a `/` that is not a scope's, was an attempt at a path and keeps the path fault —
+/// which is what makes `afkd install ./nope` still read as a mistyped path rather than as an
+/// unlisted plugin.
 ///
-/// Deliberately **not** narrowed to `[a-z0-9-]`: `Linear` and `linéar` reach the index and
-/// earn the nearest listed spelling, which is more use than "not a directory on this host".
+/// Deliberately **looser** than [`is_plugin_name`](crate::plugins::is_plugin_name), and
+/// not narrowed to `[a-z0-9-]`: `Linear` and `linéar` reach the index and earn the nearest
+/// listed spelling, which is more use than "not a directory on this host". What is looked
+/// up still has to be placeable, but that is the *index's* rule ([`parse`] holds every key
+/// to the placement grammar), not the typed word's.
 pub(crate) fn is_name(word: &str) -> bool {
-    !word.is_empty()
-        && !word.contains('/')
-        && !word.starts_with('.')
-        && !word.starts_with('~')
-        && !word.contains(char::is_whitespace)
+    let bare = |w: &str| {
+        !w.is_empty()
+            && !w.contains('/')
+            && !w.starts_with('.')
+            && !w.starts_with('~')
+            && !w.contains(char::is_whitespace)
+    };
+    match word.split_once('/') {
+        None => bare(word),
+        // `@scope/leaf` and nothing else (ADR-0082 §9): a slash with no scope in front of
+        // it is still a path attempt, which is what keeps `afkd install ./nope` — and
+        // `sources/linear` — a mistyped path rather than an unlisted name.
+        Some((scope, leaf)) => {
+            scope.starts_with('@')
+                && scope.len() > 1
+                && bare(scope)
+                && bare(leaf)
+                && !leaf.starts_with('@')
+        }
+    }
 }
 
 /// Resolve `name` through the index to the source its entry points at.
@@ -191,6 +211,17 @@ fn parse(url: &str, body: &str) -> Result<Index, IndexFault> {
         )));
     }
     for (name, entry) in &index.plugins {
+        // The key is the name an operator types **and** the directory the plugin is
+        // placed at, so it is held to the placement grammar, exactly as a manifest's own
+        // `name` is. Checked before the source because a key that can never be looked up
+        // is the more fundamental of the two faults — and `BTreeMap`'s sorted iteration
+        // makes which entry is named deterministic.
+        if !crate::plugins::is_plugin_name(name) {
+            return Err(unreadable(format!(
+                "it lists `{name}`, which is not a plugin name: a key is one directory \
+                 segment, or an `@scope/leaf` pair of them"
+            )));
+        }
         if let PluginSource::Path(_) = PluginSource::classify(&entry.source) {
             return Err(unreadable(format!(
                 "`{name}` is listed with source `{}`, which is not a git or tarball URL",
@@ -230,7 +261,8 @@ mod tests {
       "plugins": {
         "linear": { "source": "https://github.com/example/afkd-linear" },
         "notify": { "source": "https://example.com/afkd-notify-1.2.0.tar.gz" },
-        "デプロイ": { "source": "git@forge.example:team/afkd-deploy.git" }
+        "デプロイ": { "source": "git@forge.example:team/afkd-deploy.git" },
+        "@testplugs/webui": { "source": "https://github.com/example/afkd-webui" }
       }
     }"#;
 
@@ -246,6 +278,12 @@ mod tests {
             "linéar",
             "a",
             "UPPER_CASE_2",
+            // …and the scoped half of the grammar (ADR-0082 §9), on the same loose terms:
+            // a scope spelled with capitals or outside ASCII reaches the index too.
+            "@a/b",
+            "@testplugs/webui",
+            "@テスト/媒体",
+            "@Linear/Bot",
         ] {
             assert!(is_name(word), "`{word}` should resolve through the index");
         }
@@ -263,12 +301,29 @@ mod tests {
             "https://example.com/afkd-linear-0.3.1.tar.gz",
             "git@forge.example:team/afkd-linear.git",
             "file:///srv/afkd-linear",
+            // A `/` only earns a lookup when a scope is in front of it: everything else
+            // holding one stays an attempt at a path, and keeps the path fault.
+            "a/b",
+            "./@a/b",
+            "~/@a/b",
+            "@a/b/c",
+            "@/b",
+            "@a/",
+            "@a/@b",
+            "@a/ b",
         ] {
             assert!(
                 !is_name(word),
                 "`{word}` is a path or a URL and must never be looked up"
             );
         }
+        // The one word the widening deliberately leaves alone: a `@…` holding no `/` is
+        // classed exactly as it was before scopes existed, because it never gets here —
+        // `args.rs` claims it as the invocation's target (ADR-0079 §2) and refuses it as
+        // unrecognized input long before any verb runs. Narrowing it would be a rule with
+        // no reader.
+        assert!(is_name("@"), "a bare sigil keeps its class");
+        assert!(is_name("@orion"), "…and so does a target-shaped word");
     }
 
     #[test]
@@ -278,6 +333,7 @@ mod tests {
             ("linear", "https://github.com/example/afkd-linear"),
             ("notify", "https://example.com/afkd-notify-1.2.0.tar.gz"),
             ("デプロイ", "git@forge.example:team/afkd-deploy.git"),
+            ("@testplugs/webui", "https://github.com/example/afkd-webui"),
         ] {
             assert_eq!(
                 lookup(INDEX_URL, &index, name).expect("listed"),
@@ -353,6 +409,52 @@ mod tests {
             (
                 r#"{"index": 1, "plugins": {"デプロイ": {"source": "/srv/plugins/deploy"}}}"#,
                 "`デプロイ` is listed with source `/srv/plugins/deploy`",
+            ),
+            // A key that is not a plugin name can never be looked up and can never be
+            // placed, so it is the file's fault and not the operator's — it must not read
+            // as an unlisted name, which the loop below asserts for every row.
+            (
+                r#"{"index": 1, "plugins": {"@testplugs/": {"source": "https://e.example/p.tar.gz"}}}"#,
+                "it lists `@testplugs/`, which is not a plugin name",
+            ),
+            (
+                r#"{"index": 1, "plugins": {"@": {"source": "https://e.example/p.tar.gz"}}}"#,
+                "it lists `@`, which is not a plugin name",
+            ),
+            (
+                r#"{"index": 1, "plugins": {"a/b": {"source": "https://e.example/p.tar.gz"}}}"#,
+                "it lists `a/b`, which is not a plugin name",
+            ),
+            (
+                r#"{"index": 1, "plugins": {"./linear": {"source": "https://e.example/p.tar.gz"}}}"#,
+                "it lists `./linear`, which is not a plugin name",
+            ),
+            (
+                r#"{"index": 1, "plugins": {"@a/b/c": {"source": "https://e.example/p.tar.gz"}}}"#,
+                "it lists `@a/b/c`, which is not a plugin name",
+            ),
+            (
+                r#"{"index": 1, "plugins": {".hidden": {"source": "https://e.example/p.tar.gz"}}}"#,
+                "it lists `.hidden`, which is not a plugin name",
+            ),
+            (
+                r#"{"index": 1, "plugins": {"": {"source": "https://e.example/p.tar.gz"}}}"#,
+                "it lists ``, which is not a plugin name",
+            ),
+            // Wrong twice — an unplaceable key *and* a path source. The key is named,
+            // because a key that can never be looked up is the more fundamental fault.
+            (
+                r#"{"index": 1, "plugins": {"@a/b/c": {"source": "./linear"}}}"#,
+                "it lists `@a/b/c`, which is not a plugin name",
+            ),
+            // …and the ordering is a real choice, not iteration luck: a sorted `BTreeMap`
+            // puts the good key first and the bad one is still what is named.
+            (
+                r#"{"index": 1, "plugins": {
+                    "aardvark": {"source": "https://e.example/p.tar.gz"},
+                    "zebra/stripes": {"source": "https://e.example/q.tar.gz"}
+                }}"#,
+                "it lists `zebra/stripes`, which is not a plugin name",
             ),
         ] {
             let fault = parse(INDEX_URL, body).expect_err("refused");

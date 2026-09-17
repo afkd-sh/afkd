@@ -27,7 +27,7 @@ run; this page is the reference.
 | `afkd top` | nothing | Attaches the live dashboard to a running daemon — the local socket, or the daemon an `@host` target names. |
 | `afkd unpack-skills` | nothing | Writes a copy of every bundled skill into your config directory, to read or override. |
 | `afkd plugins` | nothing | Lists the plugins installed under your config directory — name, version, shape, the kinds each provides, and where it came from. |
-| `afkd install SOURCE` | a name, a path or a URL | Fetches a plugin from a local path, a git URL, a tarball URL, or a name looked up in afkd's published index, validates it, and places it under your config directory. |
+| `afkd install SOURCE` | a name, a path or a URL | Fetches a plugin from a local path, a git URL, a tarball URL, or a name — flat or scoped `@scope/leaf` — looked up in afkd's published index, validates it, and places it under your config directory. |
 | `afkd update [NAME]` | an optional plugin name | Re-resolves installed plugins' recorded sources and advances them — one named plugin, or every one of them. Updates your *plugins*, not afkd itself. |
 | `afkd uninstall NAME` | one plugin name | Removes an installed plugin: its directory under the plugins root. |
 | `afkd trace [PATH]` | a run to render | Re-renders a completed run's tree from its persisted trace, offline. |
@@ -64,7 +64,10 @@ exactly as `afkd ./validate` runs one called `validate`.
 
 One argument belongs to the invocation rather than to a command: a value written
 `@host[:port]` is the **target**, the daemon to aim at. It can go anywhere in the
-line — see [Options](#options) below.
+line — see [Options](#options) below. One kind of `@…` word is **not** a target: one
+holding a `/` is a scoped plugin name (`@scope/leaf`), which a host address never is,
+so it is an ordinary argument — and unlike a target it has to come *after* its command
+word.
 
 ### `afkd [PATH]` — supervise
 
@@ -627,6 +630,7 @@ bare name, a local path, a git URL or a `.tar.gz` URL:
 
 ```sh
 afkd install linear                                        # a name, via the index
+afkd install @testplugs/webui                              # a scoped name, likewise
 afkd install ./afkd-linear                                 # a checkout you already have
 afkd install https://github.com/example/afkd-linear        # cloned, shallow
 afkd install https://example.com/afkd-linear-0.3.1.tar.gz  # an archive
@@ -647,9 +651,10 @@ publishes at **<https://afkd.sh/plugins.json>**. afkd hosts *names, not code*: t
 says where its author publishes the plugin, and the fetch goes there. The order is fixed
 and is decided before any request is made — something that parses as a URL, or that names
 a directory you really have, is used exactly as you typed it and the index is never asked
-at all, so an index outage never blocks an install you can spell. Only a bare word — no
-`/`, no leading `.` or `~` — is looked up; `./afkd-linear` when there is no such directory
-stays a mistyped path, not a missing plugin. Adding an entry is a pull request against
+at all, so an index outage never blocks an install you can spell. Only a **name** is looked
+up — a bare word with no leading `.` or `~`, or a scoped `@scope/leaf` pair of them; any
+other word carrying a `/` stays a path, so `./afkd-linear` when there is no such directory
+is a mistyped path and not a missing plugin. Adding an entry is a pull request against
 afkd, and the format is in [the authoring guide](plugins.md#publishing-a-plugin).
 
 **Being listed is not a review and not an endorsement.** The index is a phone book, not a
@@ -777,7 +782,9 @@ new one if that is what the author meant.
 
 Removes the plugin's directory under the plugins root, which is all afkd ever placed.
 Nothing outside it is touched — in particular not `~/.local/bin`, which afkd does not
-write to.
+write to. For a scoped plugin it also removes the `@scope` directory the install created,
+but only once nothing else is left in it: a scope still holding another plugin is left
+exactly as it was.
 
 ```sh
 afkd uninstall linear

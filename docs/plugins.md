@@ -43,14 +43,24 @@ Which one do you want?
 ## Where a plugin lives
 
 One directory per plugin under your config directory's `plugins` root, named exactly as
-the manifest's `name`:
+the manifest's `name` — one level for a flat name, two for a scoped `@scope/leaf` one:
 
 ```text
 ~/.config/afkd/plugins/
-└── inbox/
-    ├── afkd-plugin.toml     the manifest — read, never run
-    └── afkd-inbox           the executable it names
+├── inbox/
+│   ├── afkd-plugin.toml     the manifest — read, never run
+│   └── afkd-inbox           the executable it names
+└── @testplugs/
+    └── webui/
+        ├── afkd-plugin.toml
+        └── bin/afkd-webui
 ```
+
+A scope holds exactly one level of plugins: `@scope/leaf/deeper` is not a plugin, and
+neither is a manifest sitting in a bare `@scope` directly. `afkd install` creates
+the scope directory, and `afkd uninstall` removes it again once the last plugin leaves —
+so a scope is never something you make by hand. Two scopes may hold the same leaf:
+`@testplugs/webui` and `@other/webui` are two different plugins, installed side by side.
 
 The config directory is `$AFKD_HOME` when set, else `$XDG_CONFIG_HOME/afkd`, else
 `~/.config/afkd` ([where afkd keeps its files](cli.md#where-afkd-keeps-its-files)).
@@ -752,9 +762,13 @@ your object to `plugins`:
 ```
 
 - `index` is the file's format version and is not yours to change.
-- The **key is your plugin's declared `name`** — the `name` in your manifest. afkd does not
-  cross-check the two, so a key that disagrees installs a plugin under a name the operator
-  did not ask for, which they will see in `afkd plugins` and you will hear about.
+- The **key is your plugin's declared `name`** — the `name` in your manifest, flat or
+  scoped `@scope/leaf`, and it must be a name afkd could place: a key that is not one fails
+  the file's own test in afkd's CI, and an operator who somehow met it would be told the
+  index is malformed rather than that their plugin is unlisted. afkd does not cross-check
+  the key against the manifest, so a key that merely *disagrees* installs a plugin under a
+  name the operator did not ask for, which they will see in `afkd plugins` and you will hear
+  about.
 - `source` is the only field an entry has, and it must be a git or a tarball URL — the same
   two remote legs as the table above. A local path is refused: it is nonsense on every host
   but yours.

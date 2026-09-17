@@ -756,25 +756,13 @@ pub(crate) fn manifest_facts(path: &Path) -> Result<ManifestFacts, String> {
     // The name **is** the path the plugin lives at under the plugins root (ADR-0082 §9),
     // and install is the one reader that meets it before any directory exists — so it is
     // the one that has to refuse a name no tree there could spell. `load_from` gets this
-    // for free from its name-equals-path check.
-    //
-    // Install is stricter than discovery **for now**: a scoped name is a real name, and a
-    // hand-placed `@scope/leaf` loads, but the verbs cannot place one yet — so it is
-    // refused here by its own diagnosis rather than by the flat rule's sentence, which
-    // would tell its author that a name "may not hold a path separator" when the grammar
-    // says it may.
-    if is_plugin_name(&manifest.name) && !is_directory_name(&manifest.name) {
+    // for free from its name-equals-path check, over the same predicate: install places
+    // what discovery loads, scoped or flat.
+    if !is_plugin_name(&manifest.name) {
         return Err(format!(
-            "declares scoped name `{}`, which the install verbs cannot place yet; \
-             install a scoped plugin by hand under the plugins root",
-            manifest.name
-        ));
-    }
-    if !is_directory_name(&manifest.name) {
-        return Err(format!(
-            "declares name `{}`, which cannot be a directory name: a plugin's name is \
-             its directory under the plugins root, so it may not be empty, `.` or \
-             `..`, begin with a dot, or hold a path separator",
+            "declares name `{}`, which cannot be a plugin's path under the plugins root: \
+             a name is one directory segment, or an `@scope/leaf` pair of them, so it may \
+             not be empty, `.` or `..`, begin with a dot, or hold a `/` outside a scope",
             manifest.name
         ));
     }
@@ -1501,33 +1489,36 @@ durations = ["refresh"]
     }
 
     #[test]
-    fn manifest_facts_refuses_a_scoped_name_naming_the_verbs() {
-        // Install is stricter than discovery for now, and says so: the author of
-        // `@testplugs/webui` must not be told their name holds an illegal separator.
+    fn manifest_facts_accepts_a_scoped_name_and_still_refuses_a_bare_separator() {
+        // Install reads the name over discovery's own predicate, so the grammar an
+        // operator can hand-place is the grammar the verbs place: `@scope/leaf` is a name
+        // and everything outside §9's two levels is refused by one sentence.
         let tmp = tempfile::tempdir().expect("tempdir");
         let path = tmp.path().join(MANIFEST_FILENAME);
-        std::fs::write(
-            &path,
-            companion_manifest().replace("name = \"webui\"", "name = \"@testplugs/webui\""),
-        )
-        .expect("manifest");
-        let problem = manifest_facts(&path).expect_err("a scoped name is refused");
-        assert_eq!(
-            problem,
-            "declares scoped name `@testplugs/webui`, which the install verbs cannot \
-             place yet; install a scoped plugin by hand under the plugins root"
-        );
-        // And the flat rule keeps its own diagnosis for a name that is no name at all.
-        std::fs::write(
-            &path,
-            companion_manifest().replace("name = \"webui\"", "name = \"a/b\""),
-        )
-        .expect("manifest");
-        let problem = manifest_facts(&path).expect_err("`a/b` is refused");
-        assert!(
-            problem.contains("cannot be a directory name"),
-            "an unscopeable separator keeps the flat sentence: {problem}"
-        );
+        let named = |name: &str| {
+            companion_manifest().replace("name = \"webui\"", &format!("name = \"{name}\""))
+        };
+        for name in ["@testplugs/webui", "@テスト/媒体", "@Linear/Bot", "webui"] {
+            std::fs::write(&path, named(name)).expect("manifest");
+            let facts = manifest_facts(&path)
+                .unwrap_or_else(|problem| panic!("`{name}` is a name: {problem}"));
+            assert_eq!(facts.name, name);
+        }
+        // And everything the two levels cannot spell keeps one diagnosis, which names the
+        // grammar rather than a separator the grammar itself uses.
+        for name in ["a/b", "@a/b/c", "@foo", ".hidden", "@/b", "@a/"] {
+            std::fs::write(&path, named(name)).expect("manifest");
+            let problem = manifest_facts(&path).expect_err(&format!("`{name}` is refused"));
+            assert_eq!(
+                problem,
+                format!(
+                    "declares name `{name}`, which cannot be a plugin's path under the \
+                     plugins root: a name is one directory segment, or an `@scope/leaf` \
+                     pair of them, so it may not be empty, `.` or `..`, begin with a dot, \
+                     or hold a `/` outside a scope"
+                )
+            );
+        }
     }
 
     #[test]
