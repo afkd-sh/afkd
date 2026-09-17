@@ -28,11 +28,11 @@ use crate::triggers::{
 
 /// The top-level directive spellings dispatched by `parse_top_level_item` that are
 /// *not* definition kinds: one keyword taking an operand rather than a `NAME { … }`
-/// body. `map` is spelled `map NAME { … }` but is not one of the four
-/// [`DEFINITION_KINDS`] (the kinds a `WORD NAME { … }` shape is matched against), so
-/// it is named here — this is its only table.
+/// body. `map` and `plugin` are spelled `NAME { … }` but are neither of them one of
+/// the [`DEFINITION_KINDS`] (the kinds a `WORD NAME { … }` shape is matched against),
+/// so they are named here — this is their only table.
 const TOP_LEVEL_DIRECTIVES: &[&str] = &[
-    "include", "const", "runs_dir", "map", "foreach", "bind", "top", "keys",
+    "include", "const", "runs_dir", "map", "foreach", "bind", "top", "keys", "plugin",
 ];
 
 /// The connective keywords that select no sub-production but are recognized inline:

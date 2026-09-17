@@ -356,6 +356,8 @@ fn error_category(err: &ConfigError) -> &'static str {
         ConfigError::DuplicateBlock { .. } => "DuplicateBlock",
         ConfigError::DuplicateDefinition { .. } => "DuplicateDefinition",
         ConfigError::UnknownKind { .. } => "UnknownKind",
+        ConfigError::UnknownPlugin { .. } => "UnknownPlugin",
+        ConfigError::PluginNotCompanion { .. } => "PluginNotCompanion",
         ConfigError::WorkerKindAtCallSite { .. } => "WorkerKindAtCallSite",
         ConfigError::UnknownWorkflow { .. } => "UnknownWorkflow",
         ConfigError::UnknownAgent { .. } => "UnknownAgent",

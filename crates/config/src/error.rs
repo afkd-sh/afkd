@@ -309,6 +309,12 @@ pub enum ConfigError {
     /// `service Afkd::x` and `service afkd::x` are one name, and the fault carries
     /// **both** authored spellings so the message can say so rather than claim a name
     /// was written twice.
+    ///
+    /// The one exception is a repeated `plugin NAME { … }` block (ADR-0082 §1), which
+    /// raises this variant from its own byte-exact pass: a plugin name *is* a directory
+    /// name, so `plugin WebUI` and `plugin webui` are two different plugins and never
+    /// collide. Such a fault therefore always carries one spelling, and the
+    /// "also spelled" tail never renders for it.
     #[error(
         "duplicate definition: {name} first defined at line {first_line}, \
          redefined at line {second_line}{}",
@@ -345,6 +351,41 @@ pub enum ConfigError {
         /// The nearest registered kind for this `role`, when `kind` is a
         /// plausible typo. Computed from the registry's registered kinds.
         suggestion: Option<String>,
+    },
+
+    /// A `plugin NAME { … }` block named a plugin that is not installed (ADR-0082 §1).
+    ///
+    /// Raised by the wiring layer, not the grammar, for exactly the reason
+    /// [`Self::UnknownKind`] is: the core stores the block's name as an opaque string
+    /// and only the vendor-aware app knows what is under the plugins root. The
+    /// suggestion is drawn from the **installed** names alone — a companion is
+    /// configured by what is on this host, so naming a compiled-in kind would be a
+    /// worse hint than none.
+    #[error("unknown plugin: {name} (line {line})")]
+    UnknownPlugin {
+        /// The plugin the block named, verbatim.
+        name: String,
+        /// Line the `plugin` keyword appears on.
+        line: usize,
+        /// The nearest **installed** plugin name, when `name` is a plausible typo.
+        suggestion: Option<String>,
+    },
+
+    /// A `plugin NAME { … }` block named an installed plugin that is not a
+    /// **companion** (ADR-0082 §1).
+    ///
+    /// A `plugin` block says "run this, with these settings", so it belongs to the one
+    /// shape the daemon runs. A provider's settings are per *use* — two services may
+    /// drive the same kind with different ones — and live in the `trigger`/`worker`
+    /// block that names its kind; a conf pack's fragments are reached by an `include`.
+    #[error("plugin {name} is a {shape}; only a companion takes a `plugin` block (line {line})")]
+    PluginNotCompanion {
+        /// The plugin the block named, verbatim.
+        name: String,
+        /// The shape it actually is (`provider` / `conf-pack`), as the manifest spells it.
+        shape: String,
+        /// Line the `plugin` keyword appears on.
+        line: usize,
     },
 
     /// A `run_agent` call-site override's `worker { … }` named a kind (e.g.
@@ -1338,6 +1379,7 @@ impl ConfigError {
             ConfigError::UnknownProperty { suggestion, .. }
             | ConfigError::UnknownDefinitionKind { suggestion, .. }
             | ConfigError::UnknownKind { suggestion, .. }
+            | ConfigError::UnknownPlugin { suggestion, .. }
             | ConfigError::UnknownWorkflow { suggestion, .. }
             | ConfigError::UnknownAgent { suggestion, .. }
             | ConfigError::UnknownSandbox { suggestion, .. }
@@ -1406,6 +1448,8 @@ impl ConfigError {
                 second_line: line, ..
             }
             | ConfigError::UnknownKind { line, .. }
+            | ConfigError::UnknownPlugin { line, .. }
+            | ConfigError::PluginNotCompanion { line, .. }
             | ConfigError::WorkerKindAtCallSite { line }
             | ConfigError::UnknownWorkflow { line, .. }
             | ConfigError::UnknownAgent { line, .. }
@@ -1573,6 +1617,10 @@ impl ConfigError {
             } => format!("`{name}` defined twice (lines {first_line} and {second_line})"),
             ConfigError::UnknownKind { role, kind, .. } => {
                 format!("Unknown {role} kind `{kind}`")
+            }
+            ConfigError::UnknownPlugin { name, .. } => format!("Unknown plugin `{name}`"),
+            ConfigError::PluginNotCompanion { name, shape, .. } => {
+                format!("`{name}` is a {shape}; only a companion takes a `plugin` block")
             }
             ConfigError::WorkerKindAtCallSite { .. } => {
                 "A worker kind cannot be set in a `run_agent` override".to_string()
@@ -1850,7 +1898,7 @@ impl ConfigError {
                     // directive half is `vocab::TOP_LEVEL_DIRECTIVES`, in that table's
                     // order — diff the literal against it when the vocabulary grows.
                     format!(
-                        "Definitions: {}; directives: include, const, runs_dir, map, foreach, bind, top, keys",
+                        "Definitions: {}; directives: include, const, runs_dir, map, foreach, bind, top, keys, plugin",
                         crate::grammar::DEFINITION_KINDS.join(", ")
                     )
                 }
@@ -2064,6 +2112,26 @@ impl ConfigError {
                 }
             }
             ConfigError::UnknownService { .. } => did_you_mean(),
+            // Mirror `UnknownNamespace` below: fold the nearest-installed hint with the
+            // base note, which is the actionable half — the plugin has to be installed
+            // before any block may configure it.
+            ConfigError::UnknownPlugin { name, .. } => {
+                let hint = did_you_mean();
+                let base = format!("No plugin named `{name}` is installed");
+                if hint.is_empty() {
+                    base
+                } else {
+                    format!("{hint} ({base})")
+                }
+            }
+            // Shape-conditional, because the two non-companion shapes are configured in
+            // two different places and neither is a `plugin` block.
+            ConfigError::PluginNotCompanion { shape, .. } => match shape.as_str() {
+                "conf-pack" => "A conf pack's fragments are read by an `include` line".to_string(),
+                _ => "A provider's settings go in the `trigger`/`worker` block that names \
+                      its kind"
+                    .to_string(),
+            },
             ConfigError::UnknownNamespace {
                 kind, namespace, ..
             } => {
@@ -2596,7 +2664,7 @@ mod tests {
         // Every top-level directive — `vocab::TOP_LEVEL_DIRECTIVES`, pinned here so a
         // drift in either spelling is a red test rather than a lying error message.
         for directive in [
-            "include", "const", "runs_dir", "map", "foreach", "bind", "top", "keys",
+            "include", "const", "runs_dir", "map", "foreach", "bind", "top", "keys", "plugin",
         ] {
             assert!(
                 note.contains(directive),
@@ -3312,6 +3380,8 @@ mod tests {
             ConfigError::DuplicateBlock { .. } => "DuplicateBlock",
             ConfigError::DuplicateDefinition { .. } => "DuplicateDefinition",
             ConfigError::UnknownKind { .. } => "UnknownKind",
+            ConfigError::UnknownPlugin { .. } => "UnknownPlugin",
+            ConfigError::PluginNotCompanion { .. } => "PluginNotCompanion",
             ConfigError::WorkerKindAtCallSite { .. } => "WorkerKindAtCallSite",
             ConfigError::UnknownWorkflow { .. } => "UnknownWorkflow",
             ConfigError::UnknownAgent { .. } => "UnknownAgent",
@@ -3379,7 +3449,7 @@ mod tests {
     }
 
     /// The number of [`ConfigError`] variants [`specimens`] must witness.
-    const VARIANT_COUNT: usize = 83;
+    const VARIANT_COUNT: usize = 85;
 
     /// The five **path-located** variants: [`ConfigError::line`] answers `None` and a
     /// [`Finding`](crate::Finding) renders their location as the bare path.
@@ -3500,6 +3570,31 @@ mod tests {
                 kind: "intreval".into(),
                 line: 12,
                 suggestion: Some("interval".into()),
+            },
+            // Both suggestion branches of the plugin block's unknown-name fault, and a
+            // scoped name — the shape a scoped name has — so a wording
+            // that shears `@`/`/` off the operand shows up here.
+            ConfigError::UnknownPlugin {
+                name: "@testplugs/媒体-webui".into(),
+                line: 21,
+                suggestion: Some("@testplugs/媒体-webgui".into()),
+            },
+            ConfigError::UnknownPlugin {
+                name: "媒体".into(),
+                line: 21,
+                suggestion: None,
+            },
+            // Both shapes a `plugin` block may not name, each worded to where its
+            // settings actually go.
+            ConfigError::PluginNotCompanion {
+                name: "媒体-linear".into(),
+                shape: "provider".into(),
+                line: 21,
+            },
+            ConfigError::PluginNotCompanion {
+                name: "媒体-house-style".into(),
+                shape: "conf-pack".into(),
+                line: 21,
             },
             ConfigError::UnknownKind {
                 role: "worker".into(),

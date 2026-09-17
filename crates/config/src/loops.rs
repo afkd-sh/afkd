@@ -523,6 +523,7 @@ fn item_kind(item: &Item) -> &'static str {
         Item::Bind(_) => "bind",
         Item::Top(_) => "top",
         Item::Keys(_) => "keys",
+        Item::Plugin(_) => "plugin",
         Item::Include { .. } => "include",
     }
 }

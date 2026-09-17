@@ -19,9 +19,9 @@ use std::time::Duration;
 
 use afkd_config::{
     daily_config, fswatch_config, hourly_config, instance_base, interval_config, monthly_config,
-    none_config, webhook_config, Agent, ConfigError, ConfigWarning, DayTargetToken, DurationSpec,
-    EventKindToken, Finding, OrdinalDayToken, OrdinalToken, SettingsError, SettingsSchema,
-    SettingsTree,
+    none_config, webhook_config, Agent, Config, ConfigError, ConfigWarning, DayTargetToken,
+    DurationSpec, EventKindToken, Finding, OrdinalDayToken, OrdinalToken, SettingsError,
+    SettingsSchema, SettingsTree,
 };
 use afkd_engine::context::{RunContext, RunToken};
 use afkd_engine::fswatch::EventKind;
@@ -45,7 +45,7 @@ use afkd_gitlab::{Gitlab, GitlabIssueTrigger, GitlabMrReviewTrigger};
 use afkd_system::{ChildProcessGroups, LazyFsWatch, SystemClock, SystemWallClock, WebhookRegistry};
 use afkd_trello::{TrelloClient, TrelloTrigger, TriggerIdentity};
 
-use crate::plugins::{Builtins, PluginKind, Plugins};
+use crate::plugins::{Builtins, InstalledPlugin, PluginKind, Plugins};
 use crate::plugintrigger::{PluginSpine, PluginTrigger, PluginUnits};
 use crate::pluginworker::{self, PluginWorker};
 use crate::{
@@ -400,6 +400,20 @@ impl ProviderRegistry {
         kinds
     }
 
+    /// The installed plugin named `name`, if one is — the seam a `plugin NAME { … }`
+    /// block resolves its name through. Reads the **carried** tier, never the filesystem,
+    /// so `validate` and `doctor` stay hermetic (ADR-0082 §8).
+    pub(crate) fn installed_plugin(&self, name: &str) -> Option<&InstalledPlugin> {
+        self.plugins.installed_by_name(name)
+    }
+
+    /// Every installed plugin's name — the candidate set for a "did you mean …?" hint on
+    /// a `plugin` block. **Installed** names only: a companion is configured by what is
+    /// on this host, so naming a compiled-in kind would be a worse hint than none.
+    pub(crate) fn plugin_names(&self) -> Vec<&str> {
+        self.plugins.installed_names()
+    }
+
     /// The [`SettingsSchema`] for **this** registry: the built-in tables, plus the
     /// duration keys every installed plugin kind declares.
     pub(crate) fn schema(&self) -> RegistrySchema<'_> {
@@ -588,6 +602,48 @@ fn validate_plugin_settings(
             .map_err(|e| invalid_setting(kind, e))?;
     }
     Ok(())
+}
+
+/// Validate every `plugin NAME { … }` block in `config` against what is installed
+/// (ADR-0082 §1), collecting **every** fault: four bad blocks card as four.
+///
+/// Three checks, in the order an operator meets them — is it installed, is it the shape a
+/// `plugin` block configures, and are its keys the ones its manifest declares. The third
+/// is [`validate_plugin_settings`] **verbatim**, which is what makes a companion's block
+/// fault byte-identically to a provider's: one wording, one suggestion machine, one
+/// line-stamping, for both.
+///
+/// Nothing here reads the filesystem or spawns: the registry is carried and the manifest
+/// was read at discovery, so `validate` and `doctor` stay hermetic (ADR-0082 §8).
+pub(crate) fn validate_plugin_blocks(
+    providers: &ProviderRegistry,
+    config: &Config,
+) -> Vec<ConfigError> {
+    config
+        .plugins
+        .iter()
+        .filter_map(|block| match providers.installed_plugin(&block.name) {
+            None => Some(ConfigError::UnknownPlugin {
+                suggestion: afkd_config::nearest_keyword(&block.name, &providers.plugin_names()),
+                name: block.name.clone(),
+                line: block.line,
+            }),
+            // `config` is `Some` iff the shape is a companion, so the absence *is* the
+            // shape fault — no second reading of `shape` that could disagree with it.
+            Some(InstalledPlugin {
+                config: None,
+                shape,
+                ..
+            }) => Some(ConfigError::PluginNotCompanion {
+                name: block.name.clone(),
+                shape: shape.to_string(),
+                line: block.line,
+            }),
+            Some(InstalledPlugin {
+                config: Some(decl), ..
+            }) => validate_plugin_settings(decl, &block.settings, &block.name).err(),
+        })
+        .collect()
 }
 
 /// Build the trigger for a plugin-provided kind (ADR-0082 §6): validate its block against
@@ -1515,6 +1571,265 @@ mod tests {
             BuiltinSchema.worker_duration_keys(""),
             BuiltinSchema.worker_duration_keys(crate::DEFAULT_WORKER_KIND)
         );
+    }
+
+    /// A registry over a tempdir holding one `provider` (`linear`), one `companion`
+    /// (`webui`) declaring a realistic vocabulary, and one `conf-pack` (`notes`) — the
+    /// three shapes a `plugin` block can name, so each refusal is asserted against a real
+    /// manifest rather than a hand-built record.
+    fn registry_with_three_shapes(root: &std::path::Path) -> ProviderRegistry {
+        let plant = |dir: &str, body: &str| {
+            let home = root.join(dir);
+            std::fs::create_dir_all(&home).expect("plugin dir");
+            std::fs::write(home.join("afkd-plugin.toml"), body).expect("manifest");
+        };
+        plant(
+            "linear",
+            "name = \"linear\"\nversion = \"0.3.1\"\nproto = 1\nshape = \"provider\"\n\
+             source = \"https://github.com/example/afkd-linear\"\nexec = \"afkd-linear\"\n\
+             \n[[trigger]]\nkind = \"linear\"\nsettings = [\"api_key\"]\n",
+        );
+        plant(
+            "webui",
+            "name = \"webui\"\nversion = \"0.1.0\"\nproto = 1\nshape = \"companion\"\n\
+             source = \"https://github.com/example/afkd-webui\"\nexec = \"webui\"\n\
+             \n[config]\nsettings = [\"port\", \"log_lines\", \"refresh\", \"allow\"]\n\
+             required = [\"port\"]\nrepeatable = [\"allow\"]\ndurations = [\"refresh\"]\n",
+        );
+        plant(
+            "notes",
+            "name = \"notes\"\nversion = \"1.2.0\"\nproto = 1\nshape = \"conf-pack\"\n\
+             source = \"https://github.com/example/afkd-notes\"\n",
+        );
+        let (plugins, faults) = ProviderRegistry::load_plugins_from(root);
+        assert!(faults.is_empty(), "{faults:?}");
+        ProviderRegistry::with_plugins(plugins)
+    }
+
+    /// Load one in-memory config — the shape the two validation seams are handed.
+    fn load_src(src: &str) -> Config {
+        afkd_config::ConfigLoader::builder()
+            .loader(afkd_config::MemoryLoader::new().with("afkd.conf", src))
+            .root("afkd.conf")
+            .load()
+            .expect("the fixture parses")
+    }
+
+    /// The four ways a `plugin` block goes wrong, each carrying the structured fields the
+    /// surfaces render — and all four **accumulating**, so four bad blocks card as four.
+    #[test]
+    fn every_bad_plugin_block_is_named_and_they_accumulate() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let providers = registry_with_three_shapes(tmp.path());
+        let config = load_src(
+            "plugin nosuch { }\n\
+             plugin wbeui { }\n\
+             plugin linear { api_key \"k\" }\n\
+             plugin notes { }\n\
+             plugin webui { port 8770; prot 8771 }\n\
+             plugin @testplugs/webui { }\n",
+        );
+        let errors = validate_plugin_blocks(&providers, &config);
+        assert_eq!(
+            errors.len(),
+            6,
+            "every block faults independently: {errors:?}"
+        );
+
+        // 1. Nothing of that name is installed, and nothing is close enough to suggest.
+        match &errors[0] {
+            ConfigError::UnknownPlugin {
+                name,
+                line,
+                suggestion,
+            } => {
+                assert_eq!(name, "nosuch");
+                assert_eq!(*line, 1);
+                assert_eq!(suggestion.as_deref(), None);
+            }
+            other => panic!("expected UnknownPlugin, got {other:?}"),
+        }
+        // 2. …and a near miss carries the nearest **installed** name.
+        match &errors[1] {
+            ConfigError::UnknownPlugin {
+                name, suggestion, ..
+            } => {
+                assert_eq!(name, "wbeui");
+                assert_eq!(suggestion.as_deref(), Some("webui"));
+            }
+            other => panic!("expected UnknownPlugin, got {other:?}"),
+        }
+        // 3-4. Installed, but not the shape a `plugin` block configures — each naming the
+        //      shape it actually is, so the message says where its settings really go.
+        for (at, name, shape, line) in [(2, "linear", "provider", 3), (3, "notes", "conf-pack", 4)]
+        {
+            match &errors[at] {
+                ConfigError::PluginNotCompanion {
+                    name: got,
+                    shape: got_shape,
+                    line: got_line,
+                } => {
+                    assert_eq!(
+                        (got.as_str(), got_shape.as_str(), *got_line),
+                        (name, shape, line)
+                    );
+                }
+                other => panic!("expected PluginNotCompanion for {name}, got {other:?}"),
+            }
+        }
+        // 5. A key the manifest never declared — `validate_plugin_settings` verbatim, so
+        //    the fault is tagged with the **plugin's name** and carries the nearest hint.
+        match &errors[4] {
+            ConfigError::InvalidSetting {
+                kind,
+                key,
+                line,
+                problem,
+            } => {
+                assert_eq!(kind, "webui");
+                assert_eq!(key, "prot");
+                assert_eq!(*line, 5);
+                assert!(problem.contains("did you mean `port`"), "{problem}");
+            }
+            other => panic!("expected InvalidSetting, got {other:?}"),
+        }
+        // 6. A scoped name reaches here as that exact string rather than being lexed
+        //    apart — what a scoped name needs from the grammar.
+        match &errors[5] {
+            ConfigError::UnknownPlugin { name, .. } => assert_eq!(name, "@testplugs/webui"),
+            other => panic!("expected UnknownPlugin, got {other:?}"),
+        }
+    }
+
+    /// A missing **required** key points at the block's own opening brace, and a block
+    /// that satisfies the manifest raises nothing — including the empty block a companion
+    /// with no `[config]` table takes.
+    #[test]
+    fn a_well_formed_plugin_block_is_clean_and_a_missing_required_key_is_not() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let providers = registry_with_three_shapes(tmp.path());
+
+        // A rich, legal block: every declared key, the repeatable one twice, a duration
+        // spelled as a duration, and a wide-glyph value.
+        let config = load_src(
+            "plugin webui {\n  port 8770\n  log_lines 500\n  refresh 1m\n\
+             \n  allow \"10.0.0.1\"\n  allow \"::1\"\n}\n",
+        );
+        assert!(
+            validate_plugin_blocks(&providers, &config).is_empty(),
+            "{:?}",
+            validate_plugin_blocks(&providers, &config)
+        );
+
+        // A block missing `port` faults at the block's opening brace, not at line 0.
+        let config = load_src(
+            "service s { trigger none; run { run_cmd \"true\" } }\n\
+                               plugin webui {\n  log_lines 500\n}\n",
+        );
+        match validate_plugin_blocks(&providers, &config).as_slice() {
+            [ConfigError::InvalidSetting {
+                kind, key, line, ..
+            }] => {
+                assert_eq!((kind.as_str(), key.as_str()), ("webui", "port"));
+                assert_eq!(*line, 2, "the block's own opening brace");
+            }
+            other => panic!("expected one missing-required fault, got {other:?}"),
+        }
+
+        // A config naming no plugin at all is clean, so the pass is not raising a fault
+        // per *installed* plugin.
+        let config = load_src("service s { trigger none; run { run_cmd \"true\" } }\n");
+        assert!(validate_plugin_blocks(&providers, &config).is_empty());
+    }
+
+    /// A companion's block and a provider's `trigger` block are validated by the **same**
+    /// function, so an unknown key in either reads identically — the parity the two
+    /// surfaces must not drift apart on.
+    ///
+    /// Asserted through the shared helper's own output over one vocabulary, rather than
+    /// two hand-written expected strings: the two faults are compared field by field after
+    /// masking only the tag (a kind's word vs. a plugin's name) and the line.
+    #[test]
+    fn a_companion_blocks_unknown_key_reads_exactly_like_a_triggers() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path();
+        // **One** vocabulary, declared twice — once as a trigger kind, once as a
+        // companion's `[config]` — so the two paths are judged against the same names and
+        // any difference in the fault is the code's, not the fixture's.
+        let vocab = "settings = [\"port\", \"log_lines\", \"refresh\", \"allow\"]\n\
+                     required = [\"port\"]\nrepeatable = [\"allow\"]\ndurations = [\"refresh\"]\n";
+        let plant = |dir: &str, body: String| {
+            let home = root.join(dir);
+            std::fs::create_dir_all(&home).expect("plugin dir");
+            std::fs::write(home.join("afkd-plugin.toml"), body).expect("manifest");
+        };
+        plant(
+            "twin",
+            format!(
+                "name = \"twin\"\nversion = \"0.1.0\"\nproto = 1\nshape = \"provider\"\n\
+                 source = \"/srv/twin\"\nexec = \"twin\"\n\n[[trigger]]\nkind = \"twin\"\n{vocab}"
+            ),
+        );
+        plant(
+            "webui",
+            format!(
+                "name = \"webui\"\nversion = \"0.1.0\"\nproto = 1\nshape = \"companion\"\n\
+                 source = \"/srv/webui\"\nexec = \"webui\"\n\n[config]\n{vocab}"
+            ),
+        );
+        let (plugins, faults) = ProviderRegistry::load_plugins_from(root);
+        assert!(faults.is_empty(), "{faults:?}");
+        let providers = ProviderRegistry::with_plugins(plugins);
+
+        // The same misspelling, written into each surface.
+        let through_plugin = validate_plugin_blocks(
+            &providers,
+            &load_src("plugin webui {\n  port 8770\n  prot 8771\n}\n"),
+        );
+        let config = load_src(
+            "service s {\n  work_dir \"/repo\"\n  trigger twin {\n    port 8770\n    prot 8771\n  }\n\
+             \n  run { run_cmd \"true\" }\n}\n",
+        );
+        let decl = providers
+            .plugin_trigger("twin")
+            .expect("the provider's kind resolves");
+        let through_trigger = validate_plugin_settings(
+            decl,
+            &config.services[0].trigger.settings,
+            &config.services[0].trigger.kind,
+        )
+        .err();
+
+        // Field by field, the two are the same fault but for the tag and the line.
+        match (through_plugin.as_slice(), through_trigger.as_ref()) {
+            (
+                [ConfigError::InvalidSetting {
+                    kind: plugin_tag,
+                    key: plugin_key,
+                    problem: plugin_problem,
+                    ..
+                }],
+                Some(ConfigError::InvalidSetting {
+                    kind: trigger_tag,
+                    key: trigger_key,
+                    problem: trigger_problem,
+                    ..
+                }),
+            ) => {
+                assert_eq!(plugin_key, trigger_key, "the same key is named");
+                assert_eq!(
+                    plugin_problem, trigger_problem,
+                    "the wording — hint included — must be byte-identical"
+                );
+                // The one field that differs, and deliberately: a companion's block names
+                // the plugin, a trigger's names the kind.
+                assert_eq!(
+                    (plugin_tag.as_str(), trigger_tag.as_str()),
+                    ("webui", "twin")
+                );
+            }
+            other => panic!("both surfaces must raise one InvalidSetting: {other:?}"),
+        }
     }
 
     #[test]

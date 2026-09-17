@@ -499,6 +499,7 @@ foreach name dir host in sites {
 | `top { … }`               | client-side settings for the `afkd top` dashboard       |
 | `bind { … }`              | host-side settings: expose the daemon over TCP          |
 | `keys { … }`              | rebind the dashboard's keys, as a patch on the defaults |
+| `plugin NAME { … }`       | settings for an installed companion plugin the daemon runs |
 | `runs_dir <path>`         | process-wide: the root every service's run tree lives  |
 
 `runs_dir` is the process-wide setting. It takes a
@@ -538,6 +539,18 @@ hues, tuned for a dark background), or `auto` (`truecolor` when `COLORTERM` adve
 sits at, ignored by the daemon — nothing but the hues moves, `NO_COLOR` still outranks
 it, and a value that is not one of the three prints one stamped line on stderr and falls
 back rather than refusing to start.
+
+A `plugin NAME { … }` block configures one installed **companion** plugin — a program the
+daemon runs alongside itself for as long as it runs, such as a web UI or a notifier. The
+name is the installed plugin's own, and the config core recognizes no key inside the block:
+the vocabulary belongs to the plugin, which declares it in its manifest's `[config]` table,
+and the name may hold characters a definition name never does. A block naming nothing
+installed, one naming a `provider` or a conf pack (only a companion takes a `plugin` block
+— a provider's settings go in the `trigger`/`worker` block naming its kind), a key the
+manifest never declared, and a missing required key each fail `afkd validate` with the
+plugin's name and the line, without ever spawning anything. Two blocks for one plugin are a
+duplicate-definition error naming both lines, and a plugin name is **not** case-folded the
+way every other name here is: it is a directory name, so two spellings are two plugins.
 
 ### `keys`
 

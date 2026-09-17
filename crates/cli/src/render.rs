@@ -1141,7 +1141,7 @@ mod tests {
             uninstall_usage_line()
         );
 
-        // A provider carries no entry point; a front-end names the one it placed.
+        // A provider carries no entry point; a companion names the one it placed.
         let provider = InstallReport {
             name: "linear".into(),
             version: "0.3.1".into(),
@@ -1157,16 +1157,16 @@ mod tests {
                     .to_string()
             ]
         );
-        let front_end = InstallReport {
+        let companion = InstallReport {
             name: "web".into(),
-            shape: "front-end".into(),
+            shape: "companion".into(),
             entry_point: Some(PathBuf::from("/home/you/.local/bin/afkd-web")),
             ..provider.clone()
         };
         assert_eq!(
-            install_report_lines(&front_end),
+            install_report_lines(&companion),
             vec![
-                "Installed web 0.3.1 (front-end) from https://github.com/example/afkd-linear"
+                "Installed web 0.3.1 (companion) from https://github.com/example/afkd-linear"
                     .to_string(),
                 "  → /home/you/.local/bin/afkd-web runs it".to_string(),
             ]

@@ -596,12 +596,12 @@ afkd: 3 plugins installed
 NAME    VERSION  SHAPE      KINDS                              SOURCE
 linear  0.3.1    provider   trigger linear, worker linear-bot  https://github.com/example/afkd-linear
 notes   1.2.0    conf-pack  —                                  https://github.com/example/afkd-notes
-web     1.0.0    front-end  —                                  /home/you/src/afkd-web
+web     1.0.0    companion  —                                  /home/you/src/afkd-web
 ```
 
 The `SHAPE` column is what a plugin *is*: a **provider** supplies trigger or worker kinds,
-a **front-end** an alternative observation surface, and a **conf pack** nothing but config
-fragments. Only a provider ever fills the `KINDS` column.
+a **companion** a program the daemon runs alongside itself, and a **conf pack** nothing
+but config fragments. Only a provider ever fills the `KINDS` column.
 
 With nothing installed it says so and exits `0`:
 
@@ -683,7 +683,7 @@ there, and reaches your plugins root by a single rename. A fetch that fails, a
 manifest afkd cannot believe, and a declared build that fails each abort with a named
 fault and leave either the previous plugin or nothing.
 
-**A front-end plugin** also gets an `afkd-<name>` entry point in `~/.local/bin`,
+**A companion plugin** also gets an `afkd-<name>` entry point in `~/.local/bin`,
 symlinked at the executable its manifest names, so you run `afkd-web`. A git-style
 `web` subcommand is deliberately not available: the first bare word afkd reads is a
 config path, so typing it would mean "supervise the file named web" — and reserving
@@ -760,7 +760,7 @@ new one if that is what the author meant.
 
 ### `afkd uninstall NAME` — remove an installed plugin
 
-Removes the plugin's directory and, for a front-end, the `afkd-<name>` entry point
+Removes the plugin's directory and, for a companion, the `afkd-<name>` entry point
 that came with it — but only when that entry point still points inside the plugin's
 own directory, so a file of that name you wrote yourself is left alone.
 

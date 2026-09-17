@@ -234,7 +234,14 @@ const MIN_CONF_SNIPPETS: usize = 12;
 /// the [`Seed`] its fences need under the temp `$HOME` first.
 const SNIPPET_PAGES: &[(&str, &str, usize, Option<Seed>)] = &[
     ("llms.txt", LLMS_TXT, MIN_CONF_SNIPPETS, None),
-    ("docs/configuration.md", CONFIGURATION_MD, 40, None),
+    // Its `plugin` fence names an installed companion, so — like the plugin guide's two
+    // rows — the page needs one planted before the binary can read it.
+    (
+        "docs/configuration.md",
+        CONFIGURATION_MD,
+        41,
+        Some(seed_companion_plugin),
+    ),
     // The front door keeps exactly two: the config example a stranger reads first, and the
     // `welcome` service the first run seeds. The worked examples it used to hold belong to
     // `docs/configuration.md` and `examples/gallery/`, which is where the README sends a
@@ -278,6 +285,33 @@ fn seed_documented_plugins(home: &std::path::Path) {
     }
 }
 
+/// Plant the `webui` companion the configuration manual's `plugin` fence configures.
+///
+/// Written here rather than lifted off the page: `docs/plugins.md`'s manifest examples are
+/// the marked ones, and its `[config]` example is deliberately unmarked (the guide's marker
+/// list is pinned in `e2e_plugin_docs.rs`). The `[config]` vocabulary below is the manual's
+/// own contract with itself — a key the fence writes and this table does not declare is the
+/// unknown-setting fault, so the two cannot drift apart silently.
+fn seed_companion_plugin(home: &std::path::Path) {
+    let dir = config_dir(home).join("plugins").join("webui");
+    std::fs::create_dir_all(&dir).expect("mk the companion's dir");
+    std::fs::write(
+        dir.join("afkd-plugin.toml"),
+        "name = \"webui\"\n\
+         version = \"0.1.0\"\n\
+         proto = 1\n\
+         shape = \"companion\"\n\
+         source = \"https://github.com/example/afkd-webui\"\n\
+         exec = \"webui\"\n\
+         \n\
+         [config]\n\
+         settings = [\"port\", \"log_lines\", \"refresh\"]\n\
+         required = [\"port\"]\n\
+         durations = [\"refresh\"]\n",
+    )
+    .expect("write the companion's manifest");
+}
+
 /// The number of [`Shape::Sketch`] blocks the whole corpus may carry — the two grammar
 /// productions in `docs/configuration.md` (`map NAME { <key> <atom>… }` and
 /// `foreach k v… in NAME { <body> }`) and nothing else. A cap rather than a per-page
@@ -297,7 +331,7 @@ const KEY_INVENTORY: &[(&str, &[&str])] = &[
         "grammar.rs: top-level items",
         &[
             "service", "agent", "workflow", "sandbox", "queue", "include", "const", "map",
-            "foreach", "bind", "top", "keys", "runs_dir",
+            "foreach", "bind", "top", "keys", "runs_dir", "plugin",
         ],
     ),
     // `crates/config/src/grammar.rs` `QUEUE_KEYS` — the service `queue NAME { … }`
@@ -668,6 +702,13 @@ const NON_KEY_TOKENS: &[&str] = &[
     // directory it lists (ADR-0082). Neither is a parser key: the DSL never names the
     // directory, and a plugin-provided kind is spelled by its own word.
     "plugins",
+    // The two plugin **shape** words a `plugin` block's prose has to name (ADR-0082 §1):
+    // which shape the block configures, and which shape it may never name because that
+    // one's settings go in the `trigger`/`worker` block instead. The DSL names a shape
+    // nowhere — a shape is a manifest value, not a parser key. `conf-pack`, the third,
+    // needs no row: `is_lower_ident` rejects its `-`.
+    "companion",
+    "provider",
     // `--log-format` values (`crates/cli/src/args.rs`); `json` never lexes as a
     // lowercase span in the prose, `console` does.
     "console",
@@ -3444,7 +3485,7 @@ fn the_conf_pack_shape_is_documented_in_the_config_and_cli_manuals() {
     };
     let listing = section("### `afkd plugins`");
     assert!(
-        listing.contains("conf-pack") && listing.contains("front-end"),
+        listing.contains("conf-pack") && listing.contains("companion"),
         "the sample listing must show a conf pack beside the other shapes: {listing}"
     );
     let install = section("### `afkd install SOURCE`");

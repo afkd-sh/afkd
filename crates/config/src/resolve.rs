@@ -751,6 +751,13 @@ pub(crate) fn stamp_definition(raw: &mut RawConfig, item: Item, file: &Path) {
             q.order = order;
             raw.queues.push(q);
         }
+        Item::Plugin(mut pb) => {
+            // Stamped like a sandbox: an unknown-plugin or duplicate-block fault points
+            // at the file the block was actually written in.
+            pb.file = file.to_path_buf();
+            pb.order = order;
+            raw.plugins.push(pb);
+        }
         Item::RunsDir(sel) => raw.runs_dirs.push(Located {
             file: file.to_path_buf(),
             item: sel,

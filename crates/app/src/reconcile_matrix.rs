@@ -3298,6 +3298,7 @@ mod surface {
             bind,
             top,
             keymap,
+            plugins,
         } = cfg;
         let walked = "a definition vector: walked element-wise by the per-kind covers below, \
              each of which destructures its own type";
@@ -3326,6 +3327,13 @@ mod surface {
                 "the *client's* endpoint, not the daemon's: `afkd top` reads it at its own \
                  startup (ADR-0060), so no reload of the daemon's config can make it drift a \
                  service, exactly as the keymap below",
+            ),
+            excused(
+                plugins,
+                "an installed companion's own settings (ADR-0082 §1), not any service's: \
+                 nothing here names a service, and the daemon that runs a companion \
+                 reconciles it against its own lifecycle rather than a service's — so a \
+                 `plugin` edit can never drift one",
             ),
             excused(
                 keymap,

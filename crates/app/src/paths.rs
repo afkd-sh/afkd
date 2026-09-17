@@ -273,7 +273,7 @@ pub(crate) fn plugins_dir() -> Option<PathBuf> {
     Some(config_dir()?.join(PLUGINS_SUBDIR_LEAF))
 }
 
-/// The **operator's** own `~/.local/bin` — where `afkd install` places a `front-end`
+/// The **operator's** own `~/.local/bin` — where `afkd install` places a `companion`
 /// plugin's `afkd-<name>` entry point (ADR-0082 §10), and the directory `cargo xtask
 /// install` already targets for `afkd` itself.
 ///

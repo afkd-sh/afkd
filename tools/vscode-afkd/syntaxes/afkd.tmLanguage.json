@@ -32,7 +32,7 @@
     },
 
     "directive": {
-      "match": "^\\s*(include|const|runs_dir|foreach|bind|top|keys)\\b",
+      "match": "^\\s*(include|const|runs_dir|foreach|bind|top|keys|plugin)\\b",
       "captures": {
         "1": { "name": "keyword.other.directive.afkd" }
       }

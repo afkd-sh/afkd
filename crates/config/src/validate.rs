@@ -26,8 +26,8 @@ use crate::grammar::{RawInstances, RawMap, RawService};
 use crate::keymap::lower_keymap;
 use crate::model::{
     instance_base, instance_name, Agent, BindSetting, Config, EnvBinding, Guard, LifecycleAction,
-    LifecycleTarget, PoolSpec, Prompt, Queue, QueueRef, RunsDirSetting, Sandbox, Service, Step,
-    TopSetting, Workflow, ENV_INSTANCE,
+    LifecycleTarget, PluginBlock, PoolSpec, Prompt, Queue, QueueRef, RunsDirSetting, Sandbox,
+    Service, Step, TopSetting, Workflow, ENV_INSTANCE,
 };
 use crate::namespace::{
     first_unknown_prefix, fold_name, is_under, nearest_sibling, prefixes, scope_chain,
@@ -184,6 +184,10 @@ fn collect_semantic(mut raw: RawConfig) -> (Option<Config>, Vec<Finding>, Vec<Co
     // separate from `check_unique_names`. `raw.maps` is only borrowed (never lowered
     // this slice), so ordering vs. `lower_services` is irrelevant (ADR-0061 §10).
     check_unique_map_names(&raw.maps, &mut errors);
+    // Plugin names are their own namespace too, and for a sharper reason than a map's:
+    // a plugin name names an installed *directory*, not a config definition, so
+    // `service webui` beside `plugin webui` is not a collision. Plugin-vs-plugin only.
+    check_unique_plugin_names(&raw.plugins, &mut errors);
     reject_duplicate_blocks(&raw.duplicate_blocks, &mut errors);
     // Capture each authored service's `instances` sizing keyed by name before
     // `lower_services` moves the vec: the lowered `Service` is deliberately
@@ -353,6 +357,7 @@ fn collect_semantic(mut raw: RawConfig) -> (Option<Config>, Vec<Finding>, Vec<Co
             agents: raw.agents.into_iter().map(|l| l.item).collect(),
             sandboxes: raw.sandboxes,
             queues: raw.queues,
+            plugins: raw.plugins,
             runs_dir,
             bind,
             top,
@@ -720,6 +725,42 @@ fn check_unique_map_names(maps: &[Located<RawMap>], errors: &mut Vec<Finding>) {
             });
         } else {
             seen.insert(key, (map.line, map.name.as_str()));
+        }
+    }
+}
+
+/// Reject two `plugin NAME { … }` blocks configuring the same installed plugin
+/// (ADR-0082 §1) — in one file or across an `include`. Plugin names form their **own**
+/// namespace, so this is plugin-vs-plugin only and does not fold into
+/// [`check_unique_names`]: a companion may share its name with a service that watches
+/// it. The fault is located at the *repeat*'s file — the one the user edits — with the
+/// first + repeat lines, mirroring [`check_unique_map_names`].
+fn check_unique_plugin_names(plugins: &[PluginBlock], errors: &mut Vec<Finding>) {
+    // Keyed **byte-exact**, unlike every other name pass: a plugin name *is* a directory
+    // name (discovery refuses a manifest whose `name` differs from its directory by a
+    // byte), so `plugin WebUI` and `plugin webui` name two different installed plugins
+    // and each gets its own `UnknownPlugin` rather than fusing into one duplicate.
+    let mut seen: HashMap<(&str, &str), usize> = HashMap::new();
+    for block in plugins {
+        let key = (
+            block.namespace.as_str(),
+            bare_of(&block.name, &block.namespace),
+        );
+        if let Some(&first_line) = seen.get(&key) {
+            errors.push(Finding {
+                file: block.file.clone(),
+                error: ConfigError::DuplicateDefinition {
+                    name: block.name.clone(),
+                    // Byte-exact keying means the two spellings are always equal, so the
+                    // fault always carries one spelling and never renders the
+                    // "also spelled" tail.
+                    first_name: block.name.clone(),
+                    first_line,
+                    second_line: block.line,
+                },
+            });
+        } else {
+            seen.insert(key, block.line);
         }
     }
 }
@@ -6582,6 +6623,101 @@ service {name} {{ {quiet} }}
             ConfigError::DuplicateDefinition { name, .. } => assert_eq!(name, "bosse"),
             other => panic!("expected DuplicateDefinition, got {other:?}"),
         }
+    }
+
+    // --- the `plugin NAME { … }` block (ADR-0082 §1) ---------------------------
+
+    /// Two `plugin` blocks configuring the same installed plugin are a
+    /// `DuplicateDefinition` naming **both** lines — within one file and across an
+    /// `include` alike, located at the repeat's file, exactly as a `map` duplicate is.
+    #[test]
+    fn two_plugin_blocks_for_one_plugin_are_a_duplicate_definition() {
+        let err =
+            load("plugin webui {\n  port 8770\n}\nplugin webui {\n  port 8771\n}").unwrap_err();
+        match err {
+            ConfigError::DuplicateDefinition {
+                name,
+                first_name,
+                first_line,
+                second_line,
+            } => {
+                assert_eq!(name, "webui");
+                // Byte-exact keying, so the fault always carries one spelling and the
+                // `also spelled` tail never renders for a plugin.
+                assert_eq!(first_name, "webui");
+                assert_eq!((first_line, second_line), (1, 4));
+            }
+            other => panic!("expected DuplicateDefinition, got {other:?}"),
+        }
+
+        // Across an `include`, located at the repeat's file — the one the operator edits.
+        let loader = MemoryLoader::new()
+            .with(
+                "afkd.conf",
+                "plugin webui {\n  port 8770\n}\ninclude \"more.conf\"\n",
+            )
+            .with("more.conf", "plugin webui {\n  port 8771\n}\n");
+        let outcome = ConfigLoader::builder()
+            .loader(loader)
+            .root("afkd.conf")
+            .load_collecting();
+        let finding = outcome
+            .errors
+            .iter()
+            .find(|f| matches!(f.error, ConfigError::DuplicateDefinition { .. }))
+            .unwrap_or_else(|| panic!("no duplicate: {:?}", outcome.errors));
+        assert_eq!(finding.file, std::path::Path::new("more.conf"));
+
+        // A scoped name duplicates on its own bytes too, so scoped names need no check
+        // of their own.
+        let err = load("plugin @testplugs/webui { }\nplugin @testplugs/webui { }").unwrap_err();
+        assert!(
+            matches!(&err, ConfigError::DuplicateDefinition { name, .. }
+                if name == "@testplugs/webui"),
+            "{err:?}"
+        );
+    }
+
+    /// A plugin name lives in its **own** namespace: it names an installed directory, not
+    /// a config definition, so `service webui` beside `plugin webui` is not a collision.
+    ///
+    /// The standing proof of that decision — it reds the moment plugin names are folded
+    /// into `check_unique_names`'s flat definition namespace.
+    #[test]
+    fn a_plugin_may_share_a_name_with_a_service() {
+        let cfg = load(
+            "plugin webui {\n  port 8770\n}\n\
+             service webui { trigger interval { every 1h } run { run_cmd \"true\" } }\n",
+        )
+        .expect("a plugin name never collides with a definition name");
+        assert_eq!(cfg.plugins.len(), 1);
+        assert_eq!(cfg.plugins[0].name, "webui");
+        assert_eq!(cfg.services[0].name, "webui");
+
+        // The control: the *definition* namespace still collides with itself, so the test
+        // above is about the plugin pass being separate, not about the check being gone.
+        let err = load("workflow webui { run_cmd \"true\" }\nqueue webui\n").unwrap_err();
+        assert!(
+            matches!(err, ConfigError::DuplicateDefinition { .. }),
+            "{err:?}"
+        );
+    }
+
+    /// A plugin name is a **directory** name, so — alone among every name in this DSL —
+    /// it is compared byte-exact rather than case-folded: `plugin WebUI` and
+    /// `plugin webui` are two different plugins.
+    #[test]
+    fn two_plugin_blocks_differing_in_case_are_two_plugins() {
+        let cfg = load("plugin WebUI {\n  port 8770\n}\nplugin webui {\n  port 8771\n}")
+            .expect("two spellings are two plugins");
+        assert_eq!(cfg.plugins.len(), 2);
+        assert_eq!(cfg.plugins[0].name, "WebUI");
+        assert_eq!(cfg.plugins[1].name, "webui");
+
+        // The control, in the same shape: a `map` name *does* fold, so the byte-exact
+        // rule above is this pass's own and not something the whole loader lost.
+        let err = load("map Repos {\n  blog x\n}\nmap repos {\n  api y\n}").unwrap_err();
+        assert!(matches!(err, ConfigError::DuplicateMap { .. }), "{err:?}");
     }
 
     // --- map directives (ADR-0061 §10) -----------------------------------------

@@ -69,7 +69,7 @@ const BUILD_TIMEOUT: Duration = Duration::from_secs(600);
 /// `rename(2)` atomic. The leading dot keeps it out of an operator's `ls`.
 const STAGING_LEAF: &str = ".plugin-staging";
 
-/// The prefix a `front-end` plugin's entry point is placed under in `~/.local/bin`, so an
+/// The prefix a `companion` plugin's entry point is placed under in `~/.local/bin`, so an
 /// operator runs `afkd-web` — git's third-party-subcommand convention. A git-style
 /// `afkd web` is deliberately **not** available: ADR-0029's first-word-wins rule reads a
 /// bare word as the positional config `PATH`, so `afkd web` means "supervise the config
@@ -88,11 +88,11 @@ pub struct InstallReport {
     pub name: String,
     /// The version its manifest declares.
     pub version: String,
-    /// What it is — `provider`, `front-end` or `conf-pack`.
+    /// What it is — `provider`, `companion` or `conf-pack`.
     pub shape: String,
     /// The source as it was **recorded**: a URL verbatim, a local path canonicalised.
     pub source: String,
-    /// The `afkd-<name>` entry point placed for a `front-end`; `None` for every other
+    /// The `afkd-<name>` entry point placed for a `companion`; `None` for every other
     /// shape, which afkd spawns itself and never puts on the operator's `PATH`.
     pub entry_point: Option<PathBuf>,
     /// Advisory sentences for stderr — today, that the entry point's directory is off
@@ -205,13 +205,14 @@ pub enum PluginVerbError {
         anchor_unset(Family::Config)
     )]
     HomeUnset,
-    /// A `front-end` was being installed with no `$HOME`, so its `afkd-<name>` entry point
-    /// has nowhere to go. Refused rather than half-placed: `$AFKD_HOME` can resolve the
-    /// plugins root without `$HOME`, and a front-end whose entry point cannot exist is
+    /// A `companion` was being installed with no `$HOME`, so its `afkd-<name>` entry
+    /// point has nowhere to go. Refused rather than half-placed: `$AFKD_HOME` can resolve
+    /// the plugins root without `$HOME`, and a companion whose entry point cannot exist is
     /// silently useless.
     #[error(
-        "$HOME is not set, so the `{}{name}` entry point a front-end plugin needs has \
-         nowhere to go (a front-end is run by the operator, not by afkd)",
+        "$HOME is not set, so the `{}{name}` entry point a companion plugin needs has \
+         nowhere to go (it is the operator's own handle on a companion, placed beside \
+         the daemon that runs it)",
         ENTRY_POINT_PREFIX
     )]
     NoUserBinDir {
@@ -426,13 +427,13 @@ pub fn install_plugin(source: &str) -> Result<InstallReport, PluginVerbError> {
         None,
         &groups,
     )?;
-    // A front-end's entry point is reserved BEFORE the placing rename: an occupied name is
+    // A companion's entry point is reserved BEFORE the placing rename: an occupied name is
     // a refusal, and refusing after the rename would leave a plugin placed with no way to
-    // run it. A front-end with no `exec` never reaches here — `prepare` above ran it
+    // run it. A companion with no `exec` never reaches here — `prepare` above ran it
     // through discovery, which refuses that manifest — and the pattern says so rather than
     // unwrapping an `Option` it believes is `Some`.
     let reserved = match (facts.shape, &facts.exec) {
-        (Shape::FrontEnd, Some(_)) => Some(reserve_entry_point(&facts, &live)?),
+        (Shape::Companion, Some(_)) => Some(reserve_entry_point(&facts, &live)?),
         _ => None,
     };
     mkdir(&plugins_root)?;
@@ -562,7 +563,7 @@ fn advance(
     // a half-written tree. A failed second rename puts the first one back.
     let live = plugins_root.join(&facts.name);
     let reserved = match (facts.shape, &facts.exec) {
-        (Shape::FrontEnd, Some(_)) => Some(reserve_entry_point(&facts, &live)?),
+        (Shape::Companion, Some(_)) => Some(reserve_entry_point(&facts, &live)?),
         _ => None,
     };
     let trash = stage.trash();
@@ -869,7 +870,7 @@ fn validate_staged(
     let manifest_path = staged.join(MANIFEST_FILENAME);
     // `exec` is relative to the plugin's own directory (ADR-0082 §8). Discovery *tolerates*
     // one that climbs out of it — it never runs anything, and deliberately does not
-    // canonicalise — but install is what places it, and a front-end's entry point would
+    // canonicalise — but install is what places it, and a companion's entry point would
     // then be a link from the operator's `~/.local/bin` to a file the plugin does not own.
     // Refuse it where the writing happens, for every shape that has one — a conf pack has
     // no path to escape with, and discovery below is what refuses it for declaring any.
@@ -1104,7 +1105,7 @@ fn captured(output: &Output) -> String {
     }
 }
 
-/// Check that the `afkd-<name>` entry point a `front-end` needs is free, **before** the
+/// Check that the `afkd-<name>` entry point a `companion` needs is free, **before** the
 /// plugin is placed.
 ///
 /// A name already taken by something that is not this plugin's own link is a refusal, never
@@ -1454,6 +1455,7 @@ fn write(path: &Path, body: &str) -> Result<(), PluginVerbError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::plugins::PluginKind;
     use std::os::unix::fs::PermissionsExt;
     use std::time::Instant;
 
@@ -1696,7 +1698,7 @@ settings = ["model"]
     #[test]
     fn an_exec_that_climbs_out_of_the_plugin_directory_is_refused() {
         // Discovery tolerates it because discovery never runs anything; install *places*
-        // it, and for a front-end would link the operator's `~/.local/bin` at it.
+        // it, and for a companion would link the operator's `~/.local/bin` at it.
         let root = tempfile::tempdir().expect("tempdir");
         let plugins_root = root.path().join("config").join("plugins");
         for escape in ["../../../usr/bin/id", "/usr/bin/id", "nested/../../escape"] {
@@ -2245,13 +2247,15 @@ source = "https://github.com/example/afkd-notes"
                 shape: Shape::Provider,
                 source: "https://github.com/example/afkd-linear".into(),
                 kinds: vec!["trigger linear".into()],
+                config: None,
             },
             InstalledPlugin {
                 name: "notify".into(),
                 version: "1.0.0".into(),
-                shape: Shape::FrontEnd,
+                shape: Shape::Companion,
                 source: "/srv/plugins/notify".into(),
                 kinds: Vec::new(),
+                config: Some(PluginKind::companion_stub("notify")),
             },
         ];
         let fault = find_installed(&installed, "linaer").expect_err("a typo is not installed");

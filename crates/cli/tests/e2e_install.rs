@@ -97,7 +97,7 @@ fn listed_source(dir: &Path, name: &str) -> Option<String> {
 }
 
 /// The user bin dir under a temp `$HOME` — `~/.local/bin`, the directory `cargo xtask
-/// install` already targets, and the one a front-end plugin's entry point is placed in.
+/// install` already targets, and the one a companion plugin's entry point is placed in.
 fn user_bin(home: &Path) -> PathBuf {
     home.join(".local").join("bin")
 }
@@ -469,13 +469,13 @@ fn update_of_a_source_that_renamed_itself_is_refused_and_spares_the_other_plugin
     // name this verb was never asked about, and the swap would take out whatever is
     // installed there — so the fixture puts a real plugin at that name, to be spared.
     //
-    // Both plugins are `front-end`s, which declare **no kinds**: that makes the rename
+    // Both plugins are `companion`s, which declare **no kinds**: that makes the rename
     // guard the only thing standing between the sweep and the clobber. A provider fixture
     // would be caught incidentally by the kind-collision check and would prove nothing
     // about the shape that has no kinds to collide.
     let dir = dir_with_config(NEUTRAL_CONFIG);
-    plant_named_front_end(dir.path(), "web", "1.0.0");
-    plant_named_front_end(dir.path(), "docs", "2.0.0");
+    plant_named_companion(dir.path(), "web", "1.0.0");
+    plant_named_companion(dir.path(), "docs", "2.0.0");
     for name in ["web", "docs"] {
         let (out, err, code) = run(dir.path(), &["install", &format!("sources/{name}")]);
         assert_eq!(code, Some(0), "installing {name}: {out}{err}");
@@ -483,7 +483,7 @@ fn update_of_a_source_that_renamed_itself_is_refused_and_spares_the_other_plugin
     // `web`'s source is now `docs` 9.9.9 — the shape that would clobber.
     edit_source(
         &dir.path().join("sources").join("web"),
-        &named_front_end_manifest("docs", "9.9.9"),
+        &named_companion_manifest("docs", "9.9.9"),
     );
 
     let (out, err, code) = run(dir.path(), &["update", "web"]);
@@ -503,23 +503,23 @@ fn update_of_a_source_that_renamed_itself_is_refused_and_spares_the_other_plugin
     assert!(!staging_root(dir.path()).exists());
 }
 
-/// The [`front_end_manifest`] fixture under an arbitrary name, for the pair of front-ends
+/// The [`companion_manifest`] fixture under an arbitrary name, for the pair of companions
 /// the rename guard is driven over.
-fn named_front_end_manifest(name: &str, version: &str) -> String {
-    front_end_manifest(version).replace("name = \"web\"", &format!("name = \"{name}\""))
+fn named_companion_manifest(name: &str, version: &str) -> String {
+    companion_manifest(version).replace("name = \"web\"", &format!("name = \"{name}\""))
 }
 
-/// Plant a `front-end` source tree at `<root>/sources/<name>`.
-fn plant_named_front_end(root: &Path, name: &str, version: &str) -> PathBuf {
+/// Plant a `companion` source tree at `<root>/sources/<name>`.
+fn plant_named_companion(root: &Path, name: &str, version: &str) -> PathBuf {
     let home = root.join("sources").join(name);
     std::fs::create_dir_all(home.join("bin")).expect("mk source");
     std::fs::write(
         home.join("afkd-plugin.toml"),
-        named_front_end_manifest(name, version),
+        named_companion_manifest(name, version),
     )
     .expect("manifest");
     let exec = home.join("bin").join("afkd-web");
-    std::fs::write(&exec, format!("#!/bin/sh\necho the {name} front-end\n")).expect("exec");
+    std::fs::write(&exec, format!("#!/bin/sh\necho the {name} companion\n")).expect("exec");
     std::fs::set_permissions(&exec, std::fs::Permissions::from_mode(0o755)).expect("+x");
     home
 }
@@ -774,36 +774,36 @@ fn a_bare_update_that_fails_on_one_plugin_still_advances_the_others() {
     assert!(!staging_root(dir.path()).exists());
 }
 
-/// The front-end fixture: a plugin whose executable sits one directory down, so `update`
+/// The companion fixture: a plugin whose executable sits one directory down, so `update`
 /// re-placing the entry point has a path that could actually have moved.
-fn front_end_manifest(version: &str) -> String {
+fn companion_manifest(version: &str) -> String {
     format!(
         "name = \"web\"\n\
          version = \"{version}\"\n\
          proto = 1\n\
-         shape = \"front-end\"\n\
+         shape = \"companion\"\n\
          source = \"https://example.com/afkd-web\"\n\
          exec = \"bin/afkd-web\"\n"
     )
 }
 
-/// Plant a `front-end` source tree at `<root>/sources/web`.
-fn plant_front_end(root: &Path, version: &str) -> PathBuf {
+/// Plant a `companion` source tree at `<root>/sources/web`.
+fn plant_companion(root: &Path, version: &str) -> PathBuf {
     let home = root.join("sources").join("web");
     std::fs::create_dir_all(home.join("bin")).expect("mk source");
-    std::fs::write(home.join("afkd-plugin.toml"), front_end_manifest(version)).expect("manifest");
+    std::fs::write(home.join("afkd-plugin.toml"), companion_manifest(version)).expect("manifest");
     let exec = home.join("bin").join("afkd-web");
-    std::fs::write(&exec, "#!/bin/sh\necho the web front-end\n").expect("exec");
+    std::fs::write(&exec, "#!/bin/sh\necho the web companion\n").expect("exec");
     std::fs::set_permissions(&exec, std::fs::Permissions::from_mode(0o755)).expect("+x");
     home
 }
 
 #[test]
-fn uninstall_removes_a_front_end_and_its_entry_point() {
+fn uninstall_removes_a_companion_and_its_entry_point() {
     // The entry point is asserted **by running it**, not by stat: a symlink that
     // resolves to nothing would satisfy a file check and fail an operator.
     let dir = dir_with_config(NEUTRAL_CONFIG);
-    plant_front_end(dir.path(), "1.0.0");
+    plant_companion(dir.path(), "1.0.0");
 
     let (out, err, code) = run(dir.path(), &["install", "sources/web"]);
     assert_eq!(code, Some(0), "{out}{err}");
@@ -822,7 +822,7 @@ fn uninstall_removes_a_front_end_and_its_entry_point() {
     assert!(ran.status.success(), "{ran:?}");
     assert_eq!(
         String::from_utf8_lossy(&ran.stdout).trim(),
-        "the web front-end",
+        "the web companion",
         "the entry point resolves to the plugin's own executable"
     );
 
@@ -862,7 +862,7 @@ fn an_entry_point_afkd_did_not_place_is_never_taken_or_overwritten() {
     // there. Both halves: an occupied name refuses the install rather than clobbering it,
     // and a file of that name beside an unrelated plugin survives that plugin's uninstall.
     let dir = dir_with_config(NEUTRAL_CONFIG);
-    plant_front_end(dir.path(), "1.0.0");
+    plant_companion(dir.path(), "1.0.0");
     let bin = user_bin(dir.path());
     std::fs::create_dir_all(&bin).expect("mk bin");
     let theirs = bin.join("afkd-web");

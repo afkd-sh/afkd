@@ -43,15 +43,19 @@ pub(crate) const PLUGIN_PROTO: u32 = 1;
 /// skipped in silence.
 pub(crate) const MANIFEST_FILENAME: &str = "afkd-plugin.toml";
 
-/// What an installed plugin *is* (ADR-0082 §8). Only a `provider` may declare kinds; the
-/// other two are listed and otherwise inert in this slice.
+/// What an installed plugin *is* (ADR-0082 §8). Only a `provider` may declare kinds, and
+/// only a `companion` may declare a `[config]` vocabulary; a `conf-pack` is listed and
+/// otherwise inert in this slice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub(crate) enum Shape {
     /// Supplies trigger and/or worker kinds — the shape this slice resolves.
     Provider,
-    /// Supplies an alternative observation surface.
-    FrontEnd,
+    /// A program the daemon runs **alongside itself** for as long as it runs — a web UI
+    /// on a port, a notifier, an exporter. Like everything else afkd runs it is
+    /// configured from the `.conf`, by a `plugin NAME { … }` block whose vocabulary the
+    /// manifest's `[config]` table declares.
+    Companion,
     /// Supplies configuration fragments.
     ConfPack,
 }
@@ -60,7 +64,7 @@ impl fmt::Display for Shape {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Shape::Provider => "provider",
-            Shape::FrontEnd => "front-end",
+            Shape::Companion => "companion",
             Shape::ConfPack => "conf-pack",
         })
     }
@@ -86,7 +90,7 @@ struct Manifest {
     /// [`Spanned::into_inner`](toml::Spanned::into_inner) and never sees the span.
     source: toml::Spanned<String>,
     /// The program the plugin *is*, relative to its own directory — **shape-conditional**,
-    /// not optional. A `provider` or a `front-end` without one is refused, and a
+    /// not optional. A `provider` or a `companion` without one is refused, and a
     /// `conf-pack` *with* one is refused too, because its whole payload is config
     /// fragments. The schema cannot express "required for two of three shapes", so it
     /// declares the field absent-able and [`Plugins::load_one`] says the rule.
@@ -98,10 +102,38 @@ struct Manifest {
     /// rule above, which would accept any shape at all.
     #[serde(default)]
     build: Option<String>,
+    /// The `[config]` table a **companion** declares its own settings vocabulary in —
+    /// shape-conditional like `exec`, and for the same reason: only a companion has a
+    /// `plugin NAME { … }` block to be configured by, so a `provider` or a `conf-pack`
+    /// carrying one is a contradiction rather than a harmless extra key. Absent means
+    /// "takes no settings", so a companion's block may still be written, but only empty.
+    #[serde(default)]
+    config: Option<ConfigDecl>,
     #[serde(default)]
     trigger: Vec<KindDecl>,
     #[serde(default)]
     worker: Vec<KindDecl>,
+}
+
+/// The `[config]` table: a companion's own settings vocabulary, declared with exactly the
+/// four keys a `[[trigger]]`/`[[worker]]` kind declares and read by the same code — one
+/// vocabulary for both, so a companion's block faults byte-identically to a provider's.
+#[derive(Debug, Default, Deserialize)]
+struct ConfigDecl {
+    /// Every setting the `plugin` block may carry.
+    #[serde(default)]
+    settings: Vec<String>,
+    /// The settings the block must carry.
+    #[serde(default)]
+    required: Vec<String>,
+    /// The settings that may be written more than once (read as a sequence).
+    #[serde(default)]
+    repeatable: Vec<String>,
+    /// The settings that hold a duration, so the reload comparison compares `1m` against
+    /// `60s` by value rather than by spelling. Stored before anything reads it: the
+    /// change that makes the daemon run a companion needs it to decide whether a block changed.
+    #[serde(default)]
+    durations: Vec<String>,
 }
 
 /// One `[[trigger]]`/`[[worker]]` table: a kind and everything the four in-tree readers
@@ -138,8 +170,10 @@ struct RequirementDecl {
     probe_args: Vec<String>,
 }
 
-/// A validated kind declaration: what the registry, the settings validator, the schema and
-/// `doctor` each read for a plugin-provided kind.
+/// A validated settings-vocabulary declaration — a provider's kind, or a companion's own
+/// `[config]` table: what the registry, the settings validator, the schema and `doctor`
+/// each read. One record for both, so `allowed()`/`required()`/`repeatable()` serve a
+/// `plugin` block exactly as they serve a `trigger`/`worker` one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PluginKind {
     /// The plugin that provides it — named in every message about this kind, so an
@@ -184,6 +218,37 @@ impl PluginKind {
     pub(crate) fn required(&self) -> impl Iterator<Item = &str> {
         self.required.iter().map(String::as_str)
     }
+
+    /// A companion carrying no settings at all, for a fixture that needs an
+    /// [`InstalledPlugin`] to *be* a companion without saying anything about its
+    /// vocabulary — the shape half of the `config.is_some() == (shape == Companion)`
+    /// invariant, spelled once so no fixture hand-rolls a `PluginKind`.
+    #[cfg(test)]
+    pub(crate) fn companion_stub(name: &str) -> Self {
+        PluginKind::companion(name, Path::new(""), &ConfigDecl::default())
+    }
+
+    /// The companion's own vocabulary, lowered from its manifest's `[config]` table
+    /// (ADR-0082 §1) — the same record a kind lowers to, so the one
+    /// [`validate_plugin_settings`](crate::factories) judges both.
+    ///
+    /// `kind` is the plugin's **name**: a companion has no kind, and the name is what
+    /// every fault about its block should say. `exec` is the resolved program, carried
+    /// for the change that makes the daemon spawn it; nothing runs it here.
+    fn companion(name: &str, exec: &Path, decl: &ConfigDecl) -> Self {
+        PluginKind {
+            plugin: name.to_string(),
+            kind: name.to_string(),
+            exec: exec.to_path_buf(),
+            settings: decl.settings.clone(),
+            required: decl.required.clone(),
+            repeatable: decl.repeatable.clone(),
+            durations: decl.durations.clone(),
+            // A companion declares no host requirements: `[config]` has no `requires`
+            // twin, so `doctor` does not probe a companion's tools (a later change).
+            requires: Vec::new(),
+        }
+    }
 }
 
 /// One installed plugin as `afkd plugins` lists it.
@@ -197,6 +262,11 @@ pub(crate) struct InstalledPlugin {
     /// The kinds it provides, already worded (`trigger linear`, `worker linear`), in
     /// declaration order; empty for a shape that provides none.
     pub(crate) kinds: Vec<String>,
+    /// The vocabulary its `plugin NAME { … }` block is judged against — `Some` **iff**
+    /// the shape is [`Shape::Companion`], and then possibly empty (a companion with no
+    /// `[config]` table takes an empty block and nothing else). That invariant is what
+    /// lets the block check read "not a companion" off this one field.
+    pub(crate) config: Option<PluginKind>,
 }
 
 /// Every plugin installed under one root, indexed by the kinds they provide.
@@ -347,6 +417,55 @@ impl Plugins {
             ));
         }
 
+        // What the shape says about a `[config]` table, exactly as the `exec` rule above
+        // says what it says about an executable: a `plugin NAME { … }` block says "run
+        // this, with these settings", so only the one shape the daemon runs has anywhere
+        // to be configured. A provider's settings are per *use* and live in the
+        // `trigger`/`worker` block that names its kind; a conf pack has no settings at all.
+        let config = match (manifest.shape, &manifest.config) {
+            (Shape::Companion, decl) => {
+                // A companion's own vocabulary is cross-checked exactly as a kind's is —
+                // and for the sharper reason that `reject_unknown`'s subset
+                // `debug_assert` would otherwise fire at the first config that used it.
+                // A companion with no table lowers to four empty lists, so any key in
+                // its block is the ordinary unknown-setting fault and only an empty
+                // block passes.
+                let empty = ConfigDecl::default();
+                let decl = decl.as_ref().unwrap_or(&empty);
+                for (label, keys) in [
+                    ("required", &decl.required),
+                    ("repeatable", &decl.repeatable),
+                    ("durations", &decl.durations),
+                ] {
+                    if let Some(stray) = stray_setting(keys, &decl.settings) {
+                        return Err(format!(
+                            "declares `[config]` with `{label}` key `{stray}`, \
+                             which is not one of its `settings`"
+                        ));
+                    }
+                }
+                // Every companion has an `exec` — the shape rule above already refused
+                // one without — so this `else` cannot be taken. It is spelled as that
+                // same refusal rather than an `expect`, because this crate carries no
+                // panic path (`clippy::expect_used` is denied).
+                let Some(exec) = exec.as_ref() else {
+                    return Err(format!(
+                        "declares no `exec`; a `{}` is an executable, and only a \
+                         `conf-pack` ships none",
+                        manifest.shape
+                    ));
+                };
+                Some(PluginKind::companion(&manifest.name, exec, decl))
+            }
+            (_, None) => None,
+            (shape, Some(_)) => {
+                return Err(format!(
+                    "declares a `[config]` table, but its shape is `{shape}`; only a \
+                     `companion` is configured by a `plugin` block"
+                ))
+            }
+        };
+
         // Validate both kind lists **before** inserting either, so a manifest whose second
         // declaration is bad contributes nothing at all rather than half of itself. Only a
         // shape with an `exec` reaches the check at all: a kind names the program it
@@ -371,6 +490,7 @@ impl Plugins {
             shape: manifest.shape,
             source: manifest.source.into_inner(),
             kinds,
+            config,
         });
         for decl in triggers {
             self.triggers.insert(decl.kind.clone(), decl);
@@ -427,7 +547,7 @@ impl Plugins {
                 ("repeatable", &decl.repeatable),
                 ("durations", &decl.durations),
             ] {
-                if let Some(stray) = keys.iter().find(|key| !decl.settings.contains(key)) {
+                if let Some(stray) = stray_setting(keys, &decl.settings) {
                     return Err(format!(
                         "declares {role} kind `{}` with `{label}` key `{stray}`, \
                          which is not one of its `settings`",
@@ -497,6 +617,19 @@ impl Plugins {
         &self.installed
     }
 
+    /// The installed plugin named `name`, if one is. **Byte-exact**, like everything else
+    /// about a plugin name: the name *is* the directory name, so `WebUI` and `webui` are
+    /// two different plugins.
+    pub(crate) fn installed_by_name(&self, name: &str) -> Option<&InstalledPlugin> {
+        self.installed.iter().find(|p| p.name == name)
+    }
+
+    /// Every installed plugin's name, in discovery order — the candidate set for a
+    /// "did you mean …?" hint on a `plugin` block naming nothing installed.
+    pub(crate) fn installed_names(&self) -> Vec<&str> {
+        self.installed.iter().map(|p| p.name.as_str()).collect()
+    }
+
     /// Whether nothing is installed — true for the empty value every `builtin()` registry
     /// carries.
     pub(crate) fn is_empty(&self) -> bool {
@@ -528,7 +661,7 @@ pub(crate) struct ManifestFacts {
     pub(crate) name: String,
     /// The version `update` compares to decide whether there is anything to advance.
     pub(crate) version: String,
-    /// What the plugin is — only a `front-end` gets an `afkd-<name>` entry point.
+    /// What the plugin is — only a `companion` gets an `afkd-<name>` entry point.
     pub(crate) shape: Shape,
     /// The program, relative to the plugin's own directory — `None` for a `conf-pack`,
     /// whose payload is config fragments. Carried as the manifest writes it: whether the
@@ -583,13 +716,27 @@ pub(crate) fn manifest_facts(path: &Path) -> Result<ManifestFacts, String> {
 }
 
 /// Whether `name` is usable as one directory name — and, since it also becomes the
-/// `afkd-<name>` entry point of a `front-end`, as one filename.
+/// `afkd-<name>` entry point of a `companion`, as one filename.
 fn is_directory_name(name: &str) -> bool {
     !name.is_empty()
         && name == name.trim()
         && !name.starts_with('.')
         && !name.contains('/')
         && !name.contains('\0')
+}
+
+/// The first of `keys` that is not also in `settings`, if any — the one subset rule a
+/// `[[trigger]]`/`[[worker]]` kind and a companion's `[config]` table are both held to.
+///
+/// Shared rather than duplicated because `required`/`repeatable`/`durations` name keys the
+/// block may carry, so a name outside `settings` is either a typo or a key nobody allows —
+/// and a `repeatable` outside `settings` would trip
+/// [`SettingsTree::reject_unknown`](afkd_config::SettingsTree::reject_unknown)'s own subset
+/// `debug_assert` at the first config that used it. It returns the stray key rather than a
+/// sentence: the two callers name what they are declaring differently (a `trigger` kind,
+/// versus the `[config]` table), and a shared prefix would read wrong on one of them.
+fn stray_setting<'a>(keys: &'a [String], settings: &[String]) -> Option<&'a String> {
+    keys.iter().find(|key| !settings.contains(key))
 }
 
 /// Fold a multi-line complaint onto one line, so it fits the single-line column contract
@@ -777,6 +924,28 @@ durations = ["think_time"]
 executable = "linear-bot"
 probe_args = ["--version"]
 "#
+        .to_string()
+    }
+
+    /// A realistic companion manifest: a web UI with a required port, a repeatable
+    /// allow-list, a duration-typed refresh and a plain count — the shape a real
+    /// out-of-tree companion would ship, not a one-key placeholder.
+    fn companion_manifest() -> String {
+        r#"
+name = "webui"
+version = "0.1.0"
+proto = 1
+shape = "companion"
+source = "https://github.com/example/afkd-webui"
+exec = "webui"
+
+[config]
+settings = ["port", "log_lines", "refresh", "allow"]
+required = ["port"]
+repeatable = ["allow"]
+durations = ["refresh"]
+"#
+        .trim_start()
         .to_string()
     }
 
@@ -1087,20 +1256,204 @@ probe_args = ["--version"]
     }
 
     #[test]
-    fn a_front_end_manifest_contributes_no_kinds_but_is_listed() {
-        // The other two shapes are inert in this slice: listed, and providing nothing.
+    fn a_companion_manifest_contributes_no_kinds_but_is_listed() {
+        // The other two shapes provide no kinds: listed, and contributing nothing to the
+        // registry — a companion is run by the daemon, not resolved through a config kind.
+        let tmp = tempfile::tempdir().expect("tempdir");
+        plant(tmp.path(), "webui", &companion_manifest());
+        let (plugins, faults) = load(tmp.path());
+        assert!(faults.is_empty(), "{faults:?}");
+        assert_eq!(plugins.installed()[0].shape, Shape::Companion);
+        assert_eq!(plugins.installed()[0].shape.to_string(), "companion");
+        assert!(plugins.installed()[0].kinds.is_empty());
+        assert_eq!(plugins.trigger_kinds().count(), 0);
+    }
+
+    /// ADR-0069: the retired `front-end` spelling is **refused**, not aliased — the same
+    /// unknown-variant load fault any other misspelling gets, naming all three legal ones.
+    #[test]
+    fn the_retired_front_end_spelling_is_refused_naming_the_legal_ones() {
         let tmp = tempfile::tempdir().expect("tempdir");
         plant(
             tmp.path(),
-            "web",
-            "name = \"web\"\nversion = \"1.0.0\"\nproto = 1\nshape = \"front-end\"\n\
-             source = \"/home/u/src/afkd-web\"\nexec = \"afkd-web\"\n",
+            "webui",
+            &companion_manifest().replace("shape = \"companion\"", "shape = \"front-end\""),
+        );
+        let (plugins, faults) = load(tmp.path());
+        let problem = one_problem(&faults);
+        for legal in ["provider", "companion", "conf-pack"] {
+            assert!(problem.contains(legal), "`{legal}` unnamed in: {problem}");
+        }
+        // Not aliased: the plugin contributes nothing and is not listed.
+        assert!(plugins.is_empty(), "the old word must not load");
+        // …and the control, so the refusal is about the word and not about the fixture:
+        // the same manifest under the new word loads.
+        let tmp = tempfile::tempdir().expect("tempdir");
+        plant(tmp.path(), "webui", &companion_manifest());
+        assert!(load(tmp.path()).1.is_empty());
+    }
+
+    /// A companion declares its own settings vocabulary in `[config]`, and the four
+    /// keys read back through the **same** accessors a provider's kind does.
+    #[test]
+    fn a_companion_declares_its_settings_vocabulary_in_config() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        plant(tmp.path(), "webui", &companion_manifest());
+        let (plugins, faults) = load(tmp.path());
+        assert!(faults.is_empty(), "{faults:?}");
+        let decl = plugins.installed()[0]
+            .config
+            .as_ref()
+            .expect("a companion carries its vocabulary");
+        assert_eq!(decl.allowed(), ["port", "log_lines", "refresh", "allow"]);
+        assert_eq!(decl.required().collect::<Vec<_>>(), ["port"]);
+        assert_eq!(decl.repeatable(), ["allow"]);
+        assert_eq!(decl.durations, ["refresh"]);
+        // The companion is named rather than kinded, so every fault about its block says
+        // which plugin it is about.
+        assert_eq!(decl.plugin, "webui");
+        assert_eq!(decl.kind, "webui");
+        // The resolved program, joined onto the plugin's own directory and never run.
+        assert_eq!(decl.exec, tmp.path().join("webui").join("webui"));
+        // A companion declares no host requirements — `[config]` has no `requires` twin.
+        assert!(decl.requires.is_empty());
+    }
+
+    /// A `[config]` table on either non-companion shape is refused, each naming the shape
+    /// it actually is — the shape-conditional `exec` rule's twin.
+    #[test]
+    fn a_config_table_on_a_provider_or_a_conf_pack_is_refused() {
+        for (shape, body) in [
+            ("provider", linear_manifest()),
+            (
+                "conf-pack",
+                "name = \"notes\"\nversion = \"1.2.0\"\nproto = 1\nshape = \"conf-pack\"\n\
+                 source = \"https://github.com/example/afkd-notes\"\n"
+                    .to_string(),
+            ),
+        ] {
+            let tmp = tempfile::tempdir().expect("tempdir");
+            let dir = match shape {
+                "provider" => "linear",
+                _ => "notes",
+            };
+            plant(
+                tmp.path(),
+                dir,
+                &format!("{body}\n[config]\nsettings = [\"port\"]\n"),
+            );
+            let (plugins, faults) = load(tmp.path());
+            let problem = one_problem(&faults);
+            assert_eq!(
+                problem,
+                format!(
+                    "declares a `[config]` table, but its shape is `{shape}`; only a \
+                     `companion` is configured by a `plugin` block"
+                ),
+                "{shape}"
+            );
+            assert!(
+                plugins.is_empty(),
+                "{shape}: the manifest contributes nothing"
+            );
+        }
+    }
+
+    /// A `repeatable` (or `required`, or `durations`) key outside `settings` is a **load
+    /// fault**, not a `debug_assert` at the first config that used the plugin — the same
+    /// rule, through the same helper, a kind's table is held to.
+    #[test]
+    fn a_stray_config_key_outside_settings_is_refused_rather_than_debug_asserted() {
+        for (label, line) in [
+            ("required", "required = [\"prot\"]"),
+            ("repeatable", "repeatable = [\"alow\"]"),
+            ("durations", "durations = [\"refrsh\"]"),
+        ] {
+            let tmp = tempfile::tempdir().expect("tempdir");
+            plant(
+                tmp.path(),
+                "webui",
+                &format!(
+                    "name = \"webui\"\nversion = \"0.1.0\"\nproto = 1\n\
+                     shape = \"companion\"\nsource = \"/srv/webui\"\nexec = \"webui\"\n\
+                     \n[config]\nsettings = [\"port\"]\n{line}\n"
+                ),
+            );
+            let (plugins, faults) = load(tmp.path());
+            let problem = one_problem(&faults);
+            assert!(
+                problem.starts_with(&format!("declares `[config]` with `{label}` key `")),
+                "{label}: {problem}"
+            );
+            assert!(
+                problem.ends_with("which is not one of its `settings`"),
+                "{label}: {problem}"
+            );
+            // The point of refusing at load: the plugin contributes nothing, so
+            // `reject_unknown`'s own subset `debug_assert` is never reached.
+            assert!(plugins.is_empty(), "{label}");
+        }
+    }
+
+    /// A companion without a `[config]` table takes **no** settings: it still carries a
+    /// vocabulary (four empty lists), so only an empty `plugin` block passes.
+    ///
+    /// It also pins the invariant the block check reads: `config.is_some()` **iff** the
+    /// shape is `Companion`, across all three shapes.
+    #[test]
+    fn a_companion_without_a_config_table_takes_an_empty_block() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        plant(
+            tmp.path(),
+            "webui",
+            companion_manifest()
+                .split("\n[config]")
+                .next()
+                .expect("the header half"),
+        );
+        plant(tmp.path(), "linear", &linear_manifest());
+        plant(
+            tmp.path(),
+            "notes",
+            "name = \"notes\"\nversion = \"1.2.0\"\nproto = 1\nshape = \"conf-pack\"\n\
+             source = \"https://github.com/example/afkd-notes\"\n",
         );
         let (plugins, faults) = load(tmp.path());
         assert!(faults.is_empty(), "{faults:?}");
-        assert_eq!(plugins.installed()[0].shape, Shape::FrontEnd);
-        assert!(plugins.installed()[0].kinds.is_empty());
-        assert_eq!(plugins.trigger_kinds().count(), 0);
+        for installed in plugins.installed() {
+            assert_eq!(
+                installed.config.is_some(),
+                installed.shape == Shape::Companion,
+                "`config` is Some iff the shape is a companion: {installed:?}"
+            );
+        }
+        let decl = plugins
+            .installed_by_name("webui")
+            .and_then(|p| p.config.as_ref())
+            .expect("a table-less companion still carries a vocabulary");
+        assert!(decl.allowed().is_empty(), "{:?}", decl.allowed());
+        assert_eq!(decl.required().count(), 0);
+        assert!(decl.repeatable().is_empty());
+        assert!(decl.durations.is_empty());
+    }
+
+    /// The two name accessors the `plugin` block check resolves through: **byte-exact**,
+    /// because a plugin name is a directory name.
+    #[test]
+    fn installed_lookup_is_byte_exact_and_lists_every_name() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        plant(tmp.path(), "webui", &companion_manifest());
+        plant(tmp.path(), "linear", &linear_manifest());
+        let (plugins, faults) = load(tmp.path());
+        assert!(faults.is_empty(), "{faults:?}");
+        assert!(plugins.installed_by_name("webui").is_some());
+        assert!(
+            plugins.installed_by_name("WebUI").is_none(),
+            "a plugin name is a directory name, so it never case-folds"
+        );
+        assert!(plugins.installed_by_name("nosuch").is_none());
+        // Discovery (sorted-directory) order, so the hint's candidate set is stable.
+        assert_eq!(plugins.installed_names(), ["linear", "webui"]);
     }
 
     #[test]
@@ -1111,13 +1464,13 @@ probe_args = ["--version"]
             "web",
             &linear_manifest()
                 .replace("name = \"linear\"", "name = \"web\"")
-                .replace("shape = \"provider\"", "shape = \"front-end\""),
+                .replace("shape = \"provider\"", "shape = \"companion\""),
         );
         let (plugins, faults) = load(tmp.path());
         assert!(plugins.is_empty());
         assert_eq!(
             one_problem(&faults),
-            "declares kinds, but its shape is `front-end`; only a `provider` provides kinds"
+            "declares kinds, but its shape is `companion`; only a `provider` provides kinds"
         );
     }
 
@@ -1220,11 +1573,11 @@ homepage = "https://example.com/afkd-notes"
     }
 
     #[test]
-    fn a_provider_or_front_end_with_no_exec_is_refused() {
+    fn a_provider_or_companion_with_no_exec_is_refused() {
         // The other half of relaxing the schema: `exec` is shape-conditional, not
         // optional, so the two shapes that ARE an executable must still be refused without
         // one — and by afkd's own sentence, since serde no longer complains for them.
-        for (shape, dir) in [("provider", "linear"), ("front-end", "web")] {
+        for (shape, dir) in [("provider", "linear"), ("companion", "webui")] {
             let tmp = tempfile::tempdir().expect("tempdir");
             plant(
                 tmp.path(),
@@ -1284,7 +1637,7 @@ homepage = "https://example.com/afkd-notes"
         plant(
             tmp.path(),
             "web",
-            "name = \"web\"\nversion = \"1.0.0\"\nproto = 1\nshape = \"front-end\"\n\
+            "name = \"web\"\nversion = \"1.0.0\"\nproto = 1\nshape = \"companion\"\n\
              source = \"/home/u/src/afkd-web\"\nexec = \"afkd-web\"\n",
         );
         let (plugins, faults) = load(tmp.path());
@@ -1328,7 +1681,7 @@ homepage = "https://example.com/afkd-notes"
             [
                 "web",
                 "1.0.0",
-                "front-end",
+                "companion",
                 NO_KINDS,
                 "/home/u/src/afkd-web",
             ],

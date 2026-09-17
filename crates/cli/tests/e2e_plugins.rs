@@ -132,6 +132,242 @@ fn an_unknown_setting_in_a_plugin_block_is_reported_by_validate() {
     assert!(card.contains("team"), "the missing key is named: {card}");
 }
 
+/// The companion fixture the `plugin` block tests configure: a realistic web UI with a
+/// required port, a repeatable allow-list and a duration-typed refresh — the vocabulary
+/// every block below is judged against.
+fn companion_manifest(name: &str) -> String {
+    format!(
+        "name = \"{name}\"\nversion = \"0.1.0\"\nproto = 1\nshape = \"companion\"\n\
+         source = \"https://github.com/example/afkd-webui\"\nexec = \"webui\"\n\
+         \n[config]\nsettings = [\"port\", \"log_lines\", \"refresh\", \"allow\"]\n\
+         required = [\"port\"]\nrepeatable = [\"allow\"]\ndurations = [\"refresh\"]\n"
+    )
+}
+
+/// A `plugin NAME { … }` block over a service, so the config is a whole realistic one
+/// rather than a lone block.
+fn plugin_config(name: &str, body: &str) -> String {
+    format!(
+        "service tick {{\n  trigger interval {{ every 1h }}\n  run {{ run_cmd \"true\" }}\n}}\n\
+         plugin {name} {{\n{body}\n}}\n"
+    )
+}
+
+#[test]
+fn a_plugin_block_naming_an_uninstalled_plugin_fails_validate() {
+    let dir = dir_with_config(&plugin_config("@testplugs/webui", "  port 8770"));
+    // Something near it *is* installed, so the hint has a candidate out of the
+    // **installed** names.
+    install(
+        dir.path(),
+        "@testplugs-webui",
+        &companion_manifest("@testplugs-webui"),
+    );
+
+    let (out, err, code) = run(dir.path(), &["validate"]);
+    let card = format!("{out}{err}");
+    assert_eq!(code, Some(1), "{card}");
+    assert!(
+        card.contains("@testplugs/webui"),
+        "the scoped name must reach the app layer verbatim: {card}"
+    );
+    assert!(
+        card.contains("Did you mean `@testplugs-webui`?"),
+        "the hint comes off the installed names: {card}"
+    );
+    assert!(card.contains("afkd.conf:5"), "the block's line: {card}");
+
+    // The negative control: the same shape of config, naming a plugin that *is*
+    // installed, validates — so the refusal is about what is installed and nothing else.
+    // The name is unscoped, because a `/` cannot be a directory name: what the scoped
+    // spelling proves here is that the grammar carries it intact to the app layer, and
+    // making it *resolvable* comes later.
+    let dir = dir_with_config(&plugin_config("@testplugs-webui", "  port 8770"));
+    install(
+        dir.path(),
+        "@testplugs-webui",
+        &companion_manifest("@testplugs-webui"),
+    );
+    let (out, err, code) = run(dir.path(), &["validate"]);
+    assert_eq!(code, Some(0), "{out}{err}");
+}
+
+#[test]
+fn a_plugin_block_naming_a_provider_is_refused_by_shape() {
+    // A `plugin` block says "run this, with these settings", and a
+    // provider is not startable — its settings are per use, in the `trigger` block.
+    let dir = dir_with_config(&plugin_config("linear", "  api_key \"k\""));
+    install(dir.path(), "linear", &manifest());
+
+    let (out, err, code) = run(dir.path(), &["validate"]);
+    let card = format!("{out}{err}");
+    assert_eq!(code, Some(1), "{card}");
+    assert!(
+        card.contains("provider") && card.contains("companion"),
+        "the shape it is, and the shape a block takes: {card}"
+    );
+    assert!(card.contains("linear"), "the plugin is named: {card}");
+    assert!(card.contains("afkd.conf:5"), "the block's line: {card}");
+
+    // A conf pack is refused the same way, worded to where *its* fragments are reached.
+    let dir = dir_with_config(&plugin_config("notes", ""));
+    install(dir.path(), "notes", &conf_pack_manifest());
+    let (out, err, code) = run(dir.path(), &["validate"]);
+    let card = format!("{out}{err}");
+    assert_eq!(code, Some(1), "{card}");
+    assert!(card.contains("conf-pack"), "{card}");
+    assert!(card.contains("include"), "where a pack is reached: {card}");
+
+    // The negative control: the **same** config against the same plugin re-declared a
+    // companion validates, so the refusal is about the shape and nothing else.
+    let dir = dir_with_config(&plugin_config("linear", "  port 8770"));
+    install(dir.path(), "linear", &companion_manifest("linear"));
+    let (out, err, code) = run(dir.path(), &["validate"]);
+    assert_eq!(code, Some(0), "{out}{err}");
+}
+
+#[test]
+fn a_companion_blocks_unknown_key_reads_exactly_like_a_triggers() {
+    //
+    // One vocabulary, declared twice, so the comparison is of the two code paths rather
+    // than of two hand-written fixtures: the manifest below is a provider whose trigger
+    // kind takes exactly the keys the companion's `[config]` takes.
+    let vocab = "settings = [\"port\", \"log_lines\", \"refresh\", \"allow\"]\n\
+                 required = [\"port\"]\nrepeatable = [\"allow\"]\ndurations = [\"refresh\"]\n";
+    let twin = format!(
+        "name = \"twin\"\nversion = \"0.1.0\"\nproto = 1\nshape = \"provider\"\n\
+         source = \"/srv/twin\"\nexec = \"twin\"\n\n[[trigger]]\nkind = \"twin\"\n{vocab}"
+    );
+    let webui = format!(
+        "name = \"webui\"\nversion = \"0.1.0\"\nproto = 1\nshape = \"companion\"\n\
+         source = \"/srv/webui\"\nexec = \"webui\"\n\n[config]\n{vocab}"
+    );
+
+    // The same misspelling, on the same line of each config, through each surface.
+    let through = |block: &str, name: &str, body: &str| -> String {
+        let dir = dir_with_config(body);
+        install(dir.path(), "twin", &twin);
+        install(dir.path(), "webui", &webui);
+        let (out, err, code) = run(dir.path(), &["validate"]);
+        let card = format!("{out}{err}");
+        assert_eq!(code, Some(1), "{block} {name}: {card}");
+        // The one line of the card that carries the fault, with the two things that are
+        // *supposed* to differ masked out: the temp `$HOME` each run was given, and the
+        // surface's own tag — a kind's word for a trigger, a plugin's name for a block.
+        // The **line number is left in**, because both fixtures below put the typo on
+        // line 4 by construction, so line-stamping is part of what is compared.
+        card.lines()
+            .find(|l| l.contains("prot"))
+            .unwrap_or_else(|| panic!("{block} {name} never named the key: {card}"))
+            .replace(&dir.path().display().to_string(), "<HOME>")
+            .replace(name, "<TAG>")
+    };
+    let by_trigger = through(
+        "trigger",
+        "twin",
+        // `prot` on line 4.
+        "service cards {\n  trigger twin {\n    port 8770\n    prot 8771\n  }\n\
+         \n  run { run_cmd \"true\" }\n}\n",
+    );
+    let by_plugin = through(
+        "plugin",
+        "webui",
+        // …and on line 4 here too, so the stamped lines are comparable.
+        "service cards { trigger interval { every 1h } run { run_cmd \"true\" } }\n\
+         plugin webui {\n  port 8770\n  prot 8771\n}\n",
+    );
+    assert_eq!(
+        by_trigger, by_plugin,
+        "a companion's block must fault byte-identically to a provider's"
+    );
+    assert!(
+        by_plugin.contains("did you mean `port`?"),
+        "the hint rides along: {by_plugin}"
+    );
+}
+
+#[test]
+fn a_missing_required_key_points_at_the_blocks_opening_brace() {
+    // An omission has no line of its own, so it is stamped with the
+    // block's own opening brace rather than a `:0` an operator cannot act on.
+    let dir = dir_with_config(&plugin_config("webui", "  log_lines 500"));
+    install(dir.path(), "webui", &companion_manifest("webui"));
+
+    let (out, err, code) = run(dir.path(), &["validate"]);
+    let card = format!("{out}{err}");
+    assert_eq!(code, Some(1), "{card}");
+    assert!(card.contains("port"), "the missing key is named: {card}");
+    assert!(card.contains("webui"), "the plugin is named: {card}");
+    assert!(
+        card.contains("afkd.conf:5") && !card.contains("afkd.conf:0"),
+        "the block's opening brace, never a `:0`: {card}"
+    );
+
+    // The control: adding it validates.
+    let dir = dir_with_config(&plugin_config("webui", "  port 8770\n  log_lines 500"));
+    install(dir.path(), "webui", &companion_manifest("webui"));
+    let (out, err, code) = run(dir.path(), &["validate"]);
+    assert_eq!(code, Some(0), "{out}{err}");
+}
+
+#[test]
+fn two_plugin_blocks_for_one_plugin_fail_validate_naming_both_lines() {
+    // A duplicate block names both lines, so the operator knows which
+    // of the two to delete.
+    let dir = dir_with_config(
+        "plugin webui {\n  port 8770\n}\nplugin webui {\n  port 8771\n}\n\
+         service tick {\n  trigger interval { every 1h }\n  run { run_cmd \"true\" } }\n",
+    );
+    install(dir.path(), "webui", &companion_manifest("webui"));
+
+    let (out, err, code) = run(dir.path(), &["validate"]);
+    let card = format!("{out}{err}");
+    assert_eq!(code, Some(1), "{card}");
+    assert!(card.contains("webui"), "{card}");
+    assert!(card.contains("(lines 1 and 4)"), "both lines: {card}");
+
+    // …and two spellings differing only in case are two *plugins*, not a duplicate — so
+    // the fault is the unknown-plugin one, not this one.
+    let dir = dir_with_config(
+        "plugin WebUI {\n  port 8770\n}\nplugin webui {\n  port 8771\n}\n\
+         service tick {\n  trigger interval { every 1h }\n  run { run_cmd \"true\" } }\n",
+    );
+    install(dir.path(), "webui", &companion_manifest("webui"));
+    let (out, err, code) = run(dir.path(), &["validate"]);
+    let card = format!("{out}{err}");
+    assert_eq!(code, Some(1), "{card}");
+    assert!(
+        card.contains("Unknown plugin `WebUI`"),
+        "a plugin name is a directory name, so the cases are two plugins: {card}"
+    );
+    assert!(
+        !card.contains("defined twice"),
+        "…and not a duplicate: {card}"
+    );
+}
+
+#[test]
+fn a_companion_with_no_config_table_takes_an_empty_block_and_nothing_else() {
+    // The degenerate case the manifest rule leaves open: a companion configured by
+    // nothing still takes a block — but only an empty one.
+    let bare = "name = \"webui\"\nversion = \"0.1.0\"\nproto = 1\nshape = \"companion\"\n\
+                source = \"/srv/webui\"\nexec = \"webui\"\n";
+    let dir = dir_with_config(&plugin_config("webui", ""));
+    install(dir.path(), "webui", bare);
+    let (out, err, code) = run(dir.path(), &["validate"]);
+    assert_eq!(code, Some(0), "an empty block is legal: {out}{err}");
+
+    let dir = dir_with_config(&plugin_config("webui", "  port 8770"));
+    install(dir.path(), "webui", bare);
+    let (out, err, code) = run(dir.path(), &["validate"]);
+    let card = format!("{out}{err}");
+    assert_eq!(code, Some(1), "{card}");
+    assert!(
+        card.contains("unknown setting `port`"),
+        "a companion declaring nothing allows nothing: {card}"
+    );
+}
+
 #[test]
 fn a_malformed_manifest_is_the_same_named_fault_in_validate_doctor_and_a_run() {
     // One broken manifest, three invocations, the same
@@ -187,30 +423,59 @@ fn a_manifest_naming_a_builtin_kind_names_the_collision() {
 
 #[test]
 fn validate_and_doctor_never_spawn_the_plugin() {
-    let dir = dir_with_config(&trigger_config("    api_key \"k\"\n    team \"media\""));
+    //
+    // Both startable shapes are installed and named by the config at once: the provider,
+    // through the service's `trigger linear` block, and the **companion**, through its own
+    // `plugin` block — so a `plugin` block being judged is proved to cost no spawn, which
+    // is the one thing this change could have broken (ADR-0082 §8).
+    let dir = dir_with_config(&format!(
+        "{}plugin webui {{\n  port 8770\n  refresh 30s\n}}\n",
+        trigger_config("    api_key \"k\"\n    team \"media\"")
+    ));
     install(dir.path(), "linear", &manifest());
-    let exec = plugins_root(dir.path()).join("linear").join("afkd-linear");
-    let sentinel = dir.path().join("spawned.marker");
-    std::fs::write(&exec, format!("#!/bin/sh\ntouch {}\n", sentinel.display()))
-        .expect("write the plugin executable");
-    set_executable(&exec);
+    install(dir.path(), "webui", &companion_manifest("webui"));
 
-    // The positive control: the script works when run.
-    let status = std::process::Command::new(&exec)
-        .status()
-        .expect("run the plugin executable directly");
-    assert!(status.success(), "the probe script itself must run");
+    let plant_probe = |plugin: &str, leaf: &str| -> std::path::PathBuf {
+        let exec = plugins_root(dir.path()).join(plugin).join(leaf);
+        let sentinel = dir.path().join(format!("{plugin}.spawned"));
+        std::fs::write(&exec, format!("#!/bin/sh\ntouch {}\n", sentinel.display()))
+            .expect("write the plugin executable");
+        set_executable(&exec);
+        // The positive control: the script works when run.
+        let status = std::process::Command::new(&exec)
+            .status()
+            .expect("run the plugin executable directly");
+        assert!(
+            status.success(),
+            "{plugin}: the probe script itself must run"
+        );
+        assert!(sentinel.exists(), "{plugin}: the probe writes its sentinel");
+        std::fs::remove_file(&sentinel).expect("clear the sentinel");
+        sentinel
+    };
+    let sentinels = [
+        plant_probe("linear", "afkd-linear"),
+        plant_probe("webui", "webui"),
+    ];
+
+    // `validate` answers **clean** — a refusal would make the absent sentinels vacuous,
+    // since a config that never resolved would spawn nothing either.
+    let (out, err, code) = run(dir.path(), &["validate"]);
+    assert_eq!(code, Some(0), "validate: {out}{err}");
+    // `doctor` legitimately exits non-zero here (the provider's manifest declares a
+    // `linear-cli` this host has not got), so its non-vacuity gate is that it reached the
+    // **probe** stage at all rather than refusing the config first.
+    let (doctor_out, doctor_err, _) = run(dir.path(), &["doctor"]);
     assert!(
-        sentinel.exists(),
-        "the probe script must write its sentinel"
+        format!("{doctor_out}{doctor_err}").contains("linear-cli"),
+        "doctor never reached the readiness probe: {doctor_out}{doctor_err}"
     );
-    std::fs::remove_file(&sentinel).expect("clear the sentinel");
 
-    for args in [&["validate"][..], &["doctor"][..]] {
-        let (out, err, _code) = run(dir.path(), args);
+    for sentinel in &sentinels {
         assert!(
             !sentinel.exists(),
-            "afkd {args:?} spawned the plugin: {out}{err}"
+            "validate or doctor spawned {}: {out}{err}{doctor_out}{doctor_err}",
+            sentinel.display()
         );
     }
 }
@@ -248,7 +513,7 @@ fn afkd_plugins_lists_what_is_installed() {
     install(
         dir.path(),
         "web",
-        "name = \"web\"\nversion = \"1.0.0\"\nproto = 1\nshape = \"front-end\"\n\
+        "name = \"web\"\nversion = \"1.0.0\"\nproto = 1\nshape = \"companion\"\n\
          source = \"/home/u/src/afkd-web\"\nexec = \"afkd-web\"\n",
     );
     install(dir.path(), "notes", &conf_pack_manifest());
@@ -280,7 +545,7 @@ fn afkd_plugins_lists_what_is_installed() {
     // The two shapes that provide no kinds say so rather than leaving a hole — and are
     // still told apart, by the one column that carries the answer.
     let web = row("web");
-    assert!(web.contains("front-end") && web.contains('—'), "{web:?}");
+    assert!(web.contains("companion") && web.contains('—'), "{web:?}");
     let notes = row("notes");
     for cell in [
         "1.2.0",
@@ -291,12 +556,12 @@ fn afkd_plugins_lists_what_is_installed() {
         assert!(notes.contains(cell), "the row drops {cell:?}: {notes:?}");
     }
     assert!(
-        !notes.contains("front-end") && !notes.contains("provider"),
+        !notes.contains("companion") && !notes.contains("provider"),
         "a conf pack is not rendered as either other shape: {notes:?}"
     );
     assert!(
         !web.contains("conf-pack"),
-        "…nor a front-end as a conf pack: {web:?}"
+        "…nor a companion as a conf pack: {web:?}"
     );
 }
 

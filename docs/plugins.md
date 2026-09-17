@@ -23,7 +23,7 @@ protocol — if any — it speaks.
 | Shape | What it supplies | Executable | Protocol |
 |---|---|---|---|
 | `provider` | trigger kinds, worker kinds, or both | required | the trigger and/or worker protocol |
-| `front-end` | an alternative observation surface — a web UI, a status bar, a bot | required | the control wire, as a **client** |
+| `companion` | a program the daemon runs alongside itself — a web UI, a notifier, an exporter | required | the control wire, as a **client** |
 | `conf-pack` | config fragments an operator `include`s | refused | none |
 
 Which one do you want?
@@ -33,8 +33,10 @@ Which one do you want?
 - You have an agent runner that is not Claude Code or Codex. That is a **provider** with a
   `[[worker]]`.
 - You want to watch or drive a running daemon from something that is not `afkd top`. That
-  is a **front-end**, and it extends nothing: it attaches to the daemon's control socket
-  and speaks the same protocol the dashboard and the scripted verbs already speak.
+  is a **companion**, and it extends nothing: the daemon runs it alongside itself, and it
+  attaches to the daemon's control socket and speaks the same protocol the dashboard and
+  the scripted verbs already speak. You configure it from your `.conf`, with a
+  `plugin NAME { … }` block.
 - You want to ship a working recipe — a service, a sandbox policy, a set of agents — for
   someone to drop into their config. That is a **conf pack**, and it runs nothing.
 
@@ -73,21 +75,22 @@ nothing is reported. afkd never creates it for you.
 `afkd-plugin.toml` is read as **data** and never run. That is what lets `afkd validate`
 and `afkd doctor` answer completely offline, without ever spawning a stranger's binary.
 
-Nine top-level keys:
+Ten top-level keys:
 
 | Key | Type | Required | What it is |
 |---|---|---|---|
 | `name` | string | yes | the plugin's name, which must equal its directory's name |
 | `version` | string | yes | your version, shown by `afkd plugins` |
 | `proto` | integer | yes | the plugin protocol version you speak — `1` today |
-| `shape` | string | yes | `provider`, `front-end` or `conf-pack` |
+| `shape` | string | yes | `provider`, `companion` or `conf-pack` |
 | `source` | string | yes | where it came from; the install verbs rewrite this in place |
 | `exec` | string | shape-conditional | the program, relative to the plugin's own directory |
 | `build` | string | no | a command that builds `exec` from source at install time |
+| `[config]` | table | shape-conditional | a companion's own settings vocabulary |
 | `[[trigger]]` | table array | no | one trigger kind this plugin provides |
 | `[[worker]]` | table array | no | one worker kind this plugin provides |
 
-`exec` is **conditional, not optional**: a `provider` or a `front-end` without one is
+`exec` is **conditional, not optional**: a `provider` or a `companion` without one is
 refused, and a `conf-pack` *with* one is refused too, because a conf pack's whole payload
 is config fragments and there is nothing to run. `build` follows the same rule.
 
@@ -180,8 +183,44 @@ shape = "conf-pack"
 source = "https://github.com/example/afkd-notes"
 ```
 
-A front-end is a `provider`'s header with `shape = "front-end"` and no kind tables; its
-`exec` is what gets symlinked onto the operator's `PATH` as `afkd-<name>`.
+A companion is a `provider`'s header with `shape = "companion"` and no kind tables; its
+`exec` is what gets symlinked onto the operator's `PATH` as `afkd-<name>`. It declares the
+settings its `plugin NAME { … }` block may carry in a `[config]` table:
+
+```toml
+name = "webui"
+version = "0.1.0"
+proto = 1
+shape = "companion"
+source = "https://github.com/example/afkd-webui"
+exec = "webui"
+
+[config]
+settings = ["port", "log_lines", "refresh"]
+required = ["port"]
+repeatable = []
+durations = ["refresh"]
+```
+
+The four keys are the four a kind's table carries, read by the same code and earning their
+place for the same reasons — so an operator writing `prot 8770` gets the nearest name out
+of `settings`, a key you never declared is refused at load naming your plugin and the line,
+and a `refresh 1m` compares equal to a `refresh 60s` across a reload:
+
+| Key | What it is |
+|---|---|
+| `settings` | every setting the `plugin` block may carry |
+| `required` | the settings the block must carry |
+| `repeatable` | the settings that may be written more than once |
+| `durations` | the settings that hold a duration |
+
+`[config]` is **conditional too**: only a `companion` may carry one, because only a
+companion has a `plugin` block to be configured by — a provider's settings are per *use*
+and go in the `trigger`/`worker` block that names its kind, and a conf pack's fragments are
+reached by an `include` line. A companion that declares no `[config]` takes no settings at
+all, so its block may still be written but only empty. Every key in `required`,
+`repeatable` and `durations` must also be in `settings`; one that is not refuses the
+manifest at load.
 
 ## The trigger protocol
 
@@ -451,9 +490,9 @@ ignored, and a message type or outcome tag afkd does not know decodes rather tha
 the parse. Lines are capped at 64 KiB in both directions; a longer line is not buffered
 whole and will not decode.
 
-## Front-end plugins: the control wire
+## Companion plugins: the control wire
 
-A front-end extends nothing. It is a client: it connects to the daemon's control socket
+A companion extends nothing. It is a client: it connects to the daemon's control socket
 and speaks the same protocol `afkd top` and the scripted verbs speak.
 
 **The wire is the contract; the Rust types are not published.** `crates/app/src/proto.rs`
@@ -525,9 +564,9 @@ All timing on this wire is **relative and daemon-measured** — `uptime_ms`, `ne
 from another host's. Apply the duration to your own clock; do not compute with the
 daemon's.
 
-### A complete front-end client
+### A complete companion client
 
-<!-- example: front-end-client -->
+<!-- example: companion-client -->
 ```python
 #!/usr/bin/env python3
 """Attach to the local afkd daemon, list its services, fire one, watch the run."""
@@ -564,7 +603,7 @@ for line in wire:
 
 Run against the daemon supervising the `nightly` service above, that prints:
 
-<!-- example: front-end-output -->
+<!-- example: companion-output -->
 ```text
 welcome: afkd 0.2.95, proto 1, auth none
 snapshot: nightly is armed (Every 1h)
@@ -607,7 +646,7 @@ Two consequences for how you version:
 - **Both verbs refuse while a live config names one of your kinds**, naming the service
   that holds it. An operator has to stop using your kind before they can move it.
 
-For a `front-end`, `install` also symlinks your `exec` into `~/.local/bin` as
+For a `companion`, `install` also symlinks your `exec` into `~/.local/bin` as
 `afkd-<name>` — a plugin named `web` becomes `afkd-web` on the operator's `PATH`. It
 refuses rather than overwrite a file of that name it did not place, and warns when that
 directory is not on their `PATH`. A git-style `afkd web` subcommand is deliberately not

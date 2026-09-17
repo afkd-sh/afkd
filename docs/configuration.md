@@ -66,6 +66,7 @@ A config file is a flat list of definitions plus a couple of top-level directive
 | `foreach k v… in NAME { … }` | stamp a definition/step block once per map entry, binding one variable per atom |
 | `bind { … }`        | host-side: expose this daemon's dashboard over TCP             |
 | `top { … }`         | client-side: where `afkd top` attaches, and with what password |
+| `plugin NAME { … }` | settings for an installed companion plugin the daemon runs alongside itself |
 
 A definition's **name is its identity, and identity ignores case.** `service Afkd::Develop`
 and `service afkd::develop` are the same name, so declaring both is a load error naming
@@ -2651,6 +2652,50 @@ the daemon's file — and the daemon ignores the key entirely, the way it ignore
 A value that is not one of the three is **not** fatal. `afkd top` prints one
 `<config>:<line>: …` line on stderr — before the dashboard takes the screen — and runs
 on at `ansi`, because a colour is not worth refusing to start over.
+
+---
+
+## Companions: the `plugin` block
+
+A `plugin NAME { … }` block configures one **companion** plugin — a program the daemon
+runs alongside itself for as long as it runs, like a web UI on a port or a notifier. The
+name is the installed plugin's own, and the keys are the plugin's, not afkd's:
+
+```conf
+plugin webui {
+  port 8770
+  log_lines 500
+}
+```
+
+afkd recognises no key inside the block. The vocabulary is declared by the plugin's
+manifest, in a `[config]` table that says which settings it takes, which it requires, which
+may be repeated and which hold a duration — see the [plugin authoring
+guide](plugins.md) for the manifest side. A companion that declares no settings at all
+still takes a block, but only an empty one.
+
+Only a companion takes a `plugin` block, because a block says "run this, with these
+settings" and a companion is the one shape the daemon runs. A `provider`'s settings are
+per *use* — two services may drive the same kind with different ones — so they go in the
+`trigger` or `worker` block that names its kind; a conf pack's fragments are reached by an
+`include` line instead.
+
+Four ways to get it wrong, each answered at `afkd validate` with the plugin's name and the
+line, and none of them ever spawning the plugin:
+
+- **Nothing of that name is installed.** The fault names what you wrote and suggests the
+  nearest installed name, if one is close.
+- **It is installed, but it is a `provider` or a conf pack.** The fault names the shape it
+  actually is, and says where that shape's settings are written instead.
+- **A key its manifest never declared.** The same unknown-setting fault a `trigger` block's
+  typo gets, with the same "did you mean …?" hint out of the declared names.
+- **A required key is missing.** The fault points at the block's own opening brace.
+
+Two blocks for the same plugin are a duplicate-definition error naming both lines. A
+plugin's name is a directory name rather than a config name, so — unlike every other name
+in this manual — it is **not** case-folded: `plugin WebUI` and `plugin webui` name two
+different plugins. For the same reason a companion may share its name with a service that
+watches it; the two live in separate namespaces.
 
 ---
 

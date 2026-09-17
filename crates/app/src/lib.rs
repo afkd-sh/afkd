@@ -116,7 +116,9 @@ mod factories;
 // staying callers (`build_services`, `build_service`) and `mod tests` keep naming
 // its items by bare name. Nothing here is part of the crate's public API.
 pub use factories::ProviderRegistry;
-use factories::{build_worker_router, BuiltTrigger, ServiceCtx, TriggerProvision};
+use factories::{
+    build_worker_router, validate_plugin_blocks, BuiltTrigger, ServiceCtx, TriggerProvision,
+};
 
 mod reconcile;
 // The ADR-0028 reload reconcile model moved to the sibling `reconcile` module; the
@@ -571,6 +573,10 @@ fn collect_wiring_errors(
         ),
         Err(e) => errors.push(e),
     }
+    // Every `plugin NAME { … }` block against what is installed (ADR-0082 §1).
+    // **Accumulating**, unlike the whole-config sandbox check below: each block is
+    // independent, so four bad blocks card as four rather than masking one another.
+    errors.extend(validate_plugin_blocks(providers, config));
     // Each defined sandbox policy's load-time well-formedness (ADR-0011 §6).
     let registry = sandbox_registry(&config.sandboxes);
     let all_stack = SandboxStack(registry.iter().map(|(_, p)| p.clone()).collect());
@@ -1524,6 +1530,12 @@ fn build_selected(
         line: err.line(),
         problem: err.message().to_string(),
     })?;
+
+    // The same `plugin` block check `validate` cards, on the **run** path (ADR-0082 §1),
+    // so a config the surface refuses can never be the one the daemon comes up on.
+    if let Some(err) = validate_plugin_blocks(providers, config).into_iter().next() {
+        return Err(err);
+    }
 
     let name_width = name_width(config);
 
@@ -8586,6 +8598,82 @@ probe_args = ["--version"]
             }}
             "#
         )
+    }
+
+    /// The `plugin` block's two validation seams cannot drift: what `validate` cards,
+    /// the **run** path refuses too.
+    ///
+    /// `collect_wiring_errors` accumulates — four bad blocks card as four — while
+    /// `build_selected` takes the first and fails, so a config the surface refuses can
+    /// never be the one the daemon comes up on.
+    #[test]
+    fn the_run_path_refuses_the_plugin_blocks_validate_cards() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let providers = registry_with(tmp.path(), "linear", plugin_manifest());
+        // Three independently-wrong blocks: one uninstalled, one naming the installed
+        // **provider** (which takes no `plugin` block), and one scoped name — so the
+        // accumulate half is asserted on more than a single fault.
+        let src = "plugin nosuch { }\n\
+                   plugin linear { api_key \"k\" }\n\
+                   plugin @testplugs/webui { }\n\
+                   service s { work_dir \"/repo\"\n  trigger none\n  run { run_cmd \"true\" } }\n";
+        let config = load_src(src);
+
+        // The `validate` seam: every block, in config order.
+        let path = tmp.path().join("afkd.conf");
+        std::fs::write(&path, src).expect("write the fixture config");
+        let (findings, _warnings) = collect_wiring_errors(&providers, &config, &path);
+        let plugin_faults: Vec<&ConfigError> = findings
+            .iter()
+            .map(|f| &f.error)
+            .filter(|e| {
+                matches!(
+                    e,
+                    ConfigError::UnknownPlugin { .. } | ConfigError::PluginNotCompanion { .. }
+                )
+            })
+            .collect();
+        assert_eq!(
+            plugin_faults.len(),
+            3,
+            "the validate seam accumulates: {findings:?}"
+        );
+
+        // The run seam: the same config, first-`Err`, on the path a daemon actually takes.
+        let err = build_services(
+            &providers,
+            &config,
+            &ChildProcessGroups::new(),
+            &ActiveRuns::new(),
+            &QueueRegistry::new(),
+            None,
+            None,
+            LogFormat::Console,
+        )
+        .err()
+        .expect("the run path must refuse what validate cards");
+        assert!(
+            matches!(&err, ConfigError::UnknownPlugin { name, .. } if name == "nosuch"),
+            "{err:?}"
+        );
+
+        // The control: with the blocks removed, the same registry and the same service
+        // build clean — so the refusal is about the blocks and nothing else.
+        let clean = load_src(
+            "service s { work_dir \"/repo\"\n  trigger none\n  \
+                              run { run_cmd \"true\" } }\n",
+        );
+        assert!(build_services(
+            &providers,
+            &clean,
+            &ChildProcessGroups::new(),
+            &ActiveRuns::new(),
+            &QueueRegistry::new(),
+            None,
+            None,
+            LogFormat::Console,
+        )
+        .is_ok());
     }
 
     #[test]

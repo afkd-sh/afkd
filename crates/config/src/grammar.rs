@@ -393,6 +393,13 @@ pub(crate) enum Item {
     /// top` client connects to. Stored opaquely like [`Item::Bind`] (see
     /// [`TopSetting`]); the wiring layer reads `endpoint`/`password` later.
     Top(TopSetting),
+    /// A top-level `plugin NAME { … }` block (ADR-0082 §1): the settings one
+    /// installed **companion** plugin is configured with. A named block whose body is
+    /// a vendor-blind [`SettingsTree`] stored opaquely (see [`PluginBlock`]) — the
+    /// grammar recognizes no key inside and knows nothing about what is installed;
+    /// the app layer resolves the name and judges the keys against the plugin's
+    /// manifest.
+    Plugin(PluginBlock),
     /// A top-level `keys { … }` block (keybindings slice 1): the process-wide TUI
     /// keybinding overrides. The body is a vendor-blind [`SettingsTree`] stored
     /// opaquely (see [`KeysSetting`]), exactly like [`Item::Bind`] — the grammar
@@ -664,6 +671,7 @@ fn is_definition_keyword(word: &str) -> bool {
             | "bind"
             | "top"
             | "keys"
+            | "plugin"
     )
 }
 
@@ -1097,6 +1105,21 @@ impl<'t> Productions<'t> {
                         settings,
                         line: tok.line,
                     })))
+                }
+                // The `plugin NAME { … }` block (ADR-0082 §1): the settings one
+                // installed companion plugin is configured with. A name plus a
+                // required `{ }` body, read by the same uniform settings grammar a
+                // `sandbox`/`bind` body is. Config-core recognizes **no** key inside
+                // — the vocabulary is the plugin's own, declared in its manifest —
+                // and knows nothing about what is installed, so an empty block is
+                // well-formed and any key parses; the app layer resolves the name and
+                // judges the keys. A `plugin { … }` faults as `UnexpectedBrace` and a
+                // bodyless `plugin NAME` through `expect_open_brace`, both from the
+                // shared cursor helpers.
+                "plugin" => {
+                    self.cur.bump();
+                    self.parse_plugin_def(tok.line)
+                        .map(|pb| Some(Item::Plugin(pb)))
                 }
                 // The `keys { … }` block (keybindings slice 1): a keyword taking a
                 // required `{ }` settings body, parsed by the same uniform settings
@@ -1595,6 +1618,35 @@ impl<'t> Productions<'t> {
             line,
             file: PathBuf::new(),
             policy,
+            // Stamped with the merged order in `stamp_definition` at splice.
+            order: 0,
+        })
+    }
+
+    /// Parse a top-level `plugin NAME { <generic settings> }` into a vendor-blind
+    /// [`PluginBlock`] (ADR-0082 §1).
+    ///
+    /// The body parses by the **same uniform settings grammar** a `sandbox`/`trigger`
+    /// body does, into a generic [`SettingsTree`]: the core recognizes no key, because
+    /// the vocabulary belongs to the plugin and is declared in its manifest's
+    /// `[config]` table. An empty block is therefore well-formed — it is exactly what
+    /// a companion declaring no settings takes.
+    ///
+    /// The **name is opaque**: whatever the plugins tier accepts is what may be named
+    /// here. A scoped `@scope/leaf` needs nothing from this production — neither `@`
+    /// nor `/` is a token boundary, so it arrives as one `Word` — and a quoted name
+    /// comes free through `read_name`.
+    fn parse_plugin_def(&mut self, line: usize) -> Result<PluginBlock, ConfigError> {
+        let DefName { name, namespace } = expect_def_name(&mut self.cur, line)?;
+        let open = expect_open_brace(&mut self.cur, line)?;
+        let settings = self.parse_settings_block(open)?;
+        // `file` is stamped with the including file's path at splice, like a sandbox's.
+        Ok(PluginBlock {
+            name,
+            namespace,
+            line,
+            file: PathBuf::new(),
+            settings,
             // Stamped with the merged order in `stamp_definition` at splice.
             order: 0,
         })
@@ -9896,6 +9948,219 @@ workflow w { times 3 { if is_file "p" { in_sandbox s { run_cmd "x" } } } }"#,
             errors
                 .iter()
                 .any(|e| matches!(e, ConfigError::ForeachBodyNotDefinition { line: 1 })),
+            "{errors:?}"
+        );
+    }
+
+    // --- the `plugin NAME { … }` block (ADR-0082 §1) ---------------------------
+
+    /// Every [`Item::Plugin`] a source parses to, in order — the shared read-back the
+    /// block's tests assert through.
+    fn plugin_blocks(src: &str) -> Vec<PluginBlock> {
+        super::parse(&crate::lexer::lex(src))
+            .unwrap()
+            .items
+            .into_iter()
+            .filter_map(|item| match item {
+                super::Item::Plugin(pb) => Some(pb),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A `plugin NAME { … }` block's name survives **verbatim**, bare or quoted — and a
+    /// scoped `@scope/leaf` name is **one** token rather than being sheared apart.
+    ///
+    /// The third case is a scoped name's:
+    /// `is_token_boundary` breaks on neither `@` nor `/`, so the name arrives whole
+    /// without a line of new machinery here.
+    #[test]
+    fn a_plugin_block_parses_with_a_bare_a_quoted_and_a_scoped_name() {
+        for (src, name) in [
+            ("plugin webui { port 8770 }", "webui"),
+            // Quoted, for free through `read_name` — and holding a space and a wide
+            // glyph, neither of which a bare word could carry.
+            ("plugin \"媒体 web ui\" { port 8770 }", "媒体 web ui"),
+            // The scoped spellings, bare. Neither `@` nor `/` is a token boundary.
+            ("plugin @testplugs/webui { port 8770 }", "@testplugs/webui"),
+            (
+                "plugin \"@testplugs/webui\" { port 8770 }",
+                "@testplugs/webui",
+            ),
+            // A name that is *only* punctuation the lexer does not break on, so a
+            // regression that started splitting on either character shows up bare.
+            ("plugin @a/b/c { }", "@a/b/c"),
+        ] {
+            let blocks = plugin_blocks(src);
+            assert_eq!(blocks.len(), 1, "{src:?} parsed to {blocks:?}");
+            assert_eq!(blocks[0].name, name, "{src:?}");
+            assert_eq!(blocks[0].namespace, "", "{src:?} has no `::`");
+            assert_eq!(blocks[0].line, 1, "{src:?}");
+        }
+    }
+
+    /// The body is **opaque**: config-core recognizes no key inside it, so an empty block
+    /// is well-formed and a body of keys it has never heard of — values, lists, nested
+    /// blocks, a wide-glyph value — parses and is carried whole.
+    #[test]
+    fn a_plugin_block_body_is_opaque_and_may_be_empty() {
+        // An empty body is the degenerate case a companion declaring no settings takes.
+        let blocks = plugin_blocks("plugin webui { }");
+        assert_eq!(blocks.len(), 1);
+        assert!(blocks[0].settings.is_empty(), "{:?}", blocks[0].settings);
+
+        // …and a rich one, none of whose keys the grammar knows.
+        let blocks = plugin_blocks(concat!(
+            "plugin @testplugs/webui {\n",
+            "  port 8770\n",
+            "  title \"媒体 — 監視サービス\"\n",
+            "  allow 10.0.0.1 10.0.0.2 ::1\n",
+            "  refresh 1m\n",
+            "  tls {\n",
+            "    cert \"/etc/ssl/web.pem\"\n",
+            "    verify no\n",
+            "  }\n",
+            "}\n",
+        ));
+        assert_eq!(blocks.len(), 1);
+        let settings = &blocks[0].settings;
+        assert_eq!(settings.opt_scalar("port"), Some("8770"));
+        assert_eq!(settings.opt_scalar("title"), Some("媒体 — 監視サービス"));
+        assert_eq!(settings.list("allow"), vec!["10.0.0.1", "10.0.0.2", "::1"]);
+        // A duration-shaped value is carried as the literal it was written as: the core
+        // types nothing here, the plugin's manifest decides what `refresh` is.
+        assert_eq!(settings.opt_scalar("refresh"), Some("1m"));
+        let tls = settings.block("tls").expect("the nested block is carried");
+        assert_eq!(tls.opt_scalar("cert"), Some("/etc/ssl/web.pem"));
+        assert_eq!(tls.opt_scalar("verify"), Some("no"));
+    }
+
+    /// A nameless or a bodyless block faults **by shape**, through the same two cursor
+    /// helpers every other named definition uses — the grammar writes no fault of its own.
+    #[test]
+    fn a_plugin_block_without_a_name_or_a_body_faults_by_shape() {
+        let parse = |src: &str| {
+            super::parse(&crate::lexer::lex(src))
+                .err()
+                .expect("a nameless or bodyless block is a hard fault")
+        };
+        assert!(
+            matches!(
+                parse("plugin { port 8770 }"),
+                ConfigError::UnexpectedBrace { line: 1 }
+            ),
+            "{:?}",
+            parse("plugin { port 8770 }")
+        );
+        // A bodyless `plugin NAME` runs out of tokens looking for its `{`.
+        assert!(
+            matches!(
+                parse("plugin webui\n"),
+                ConfigError::UnclosedBlock { line: 1 }
+            ),
+            "{:?}",
+            parse("plugin webui\n")
+        );
+        // …and one whose next token is not a brace is the same shape fault a `sandbox`
+        // gets there — `UnexpectedBrace`, naming the token that stood where `{` had to.
+        assert!(
+            matches!(
+                parse("plugin webui 8770\n"),
+                ConfigError::UnexpectedBrace { line: 1 }
+            ),
+            "{:?}",
+            parse("plugin webui 8770\n")
+        );
+    }
+
+    /// A `plugin` name splits its namespace like every other definition's — carried, not
+    /// resolved — and a malformed one is the existing `MalformedName` fault.
+    ///
+    /// A real plugin name holds no `::` (it is a directory name), so the split is a no-op
+    /// in practice; it is carried anyway so the block and every other definition can never
+    /// disagree about what a name is.
+    #[test]
+    fn a_namespaced_plugin_name_splits_like_every_definition() {
+        let blocks = plugin_blocks("plugin ops::webui { port 8770 }");
+        assert_eq!(blocks[0].name, "ops::webui");
+        assert_eq!(blocks[0].namespace, "ops");
+        // Quoted, it is one atom and never splits (ADR-0072 §9).
+        let blocks = plugin_blocks("plugin \"ops::webui\" { port 8770 }");
+        assert_eq!(blocks[0].name, "ops::webui");
+        assert_eq!(blocks[0].namespace, "");
+        // An empty segment is the existing hard fault.
+        for bad in ["::webui", "webui::", "a::::b"] {
+            let err = super::parse(&crate::lexer::lex(&format!("plugin {bad} {{ }}\n")))
+                .err()
+                .expect("an empty name segment is a hard fault");
+            assert!(
+                matches!(&err, ConfigError::MalformedName { name, line: 1 } if name == bad),
+                "{bad}: {err:?}"
+            );
+        }
+    }
+
+    /// `plugin` is a top-level **sync point**, so panic-mode recovery lands **on** a block
+    /// rather than balancing straight past it — which would silently drop the block and
+    /// every fault inside it.
+    ///
+    /// Shaped exactly like [`a_resync_lands_on_a_map_or_foreach_directive`], and standing
+    /// proof that `"plugin"` is in `is_definition_keyword`'s set as well as
+    /// `vocab::TOP_LEVEL_DIRECTIVES` — the two the helper's doc claims are equal.
+    #[test]
+    fn a_resync_lands_on_a_plugin_block() {
+        // A removed directive on line 1, a block on line 2: the fault is reported **and**
+        // the block still lands in `items` with its name and its settings.
+        let (items, errors, _stopped) =
+            recover("sparkline_style bars\nplugin @testplugs/webui { port 8770 }\n");
+        assert!(
+            matches!(
+                errors.as_slice(),
+                [ConfigError::RemovedDirective { line: 1, .. }]
+            ),
+            "{errors:?}"
+        );
+        match items.as_slice() {
+            [super::Item::Plugin(pb)] => {
+                assert_eq!(pb.name, "@testplugs/webui");
+                assert_eq!(pb.settings.opt_scalar("port"), Some("8770"));
+            }
+            other => panic!(
+                "the overshot block was dropped: {} items, none of them the block",
+                other.len()
+            ),
+        }
+        // …and a body-level fault **inside** the overshot block is still collected.
+        let (_items, errors, _stopped) =
+            recover("sparkline_style bars\nplugin webui { port 8770, 8771 }\n");
+        assert!(
+            matches!(
+                errors.first(),
+                Some(ConfigError::RemovedDirective { line: 1, .. })
+            ),
+            "{errors:?}"
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|e| matches!(e, ConfigError::StrayComma { line: 2 })),
+            "the fault inside the block is reported: {errors:?}"
+        );
+        // The controls: each fault alone reports identically, so the pairing above is
+        // about *where the resync lands*, not about the faults themselves.
+        let (_items, errors, _) = recover("plugin webui { port 8770, 8771 }\n");
+        assert!(
+            errors
+                .iter()
+                .any(|e| matches!(e, ConfigError::StrayComma { line: 1 })),
+            "{errors:?}"
+        );
+        let (_items, errors, _) = recover("sparkline_style bars\n");
+        assert!(
+            matches!(
+                errors.as_slice(),
+                [ConfigError::RemovedDirective { line: 1, .. }]
+            ),
             "{errors:?}"
         );
     }

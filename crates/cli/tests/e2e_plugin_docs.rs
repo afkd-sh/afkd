@@ -18,7 +18,7 @@
 //!   masked — so a field the page invents, or one afkd adds, reds here rather than in a
 //!   reader's terminal.
 //! - **The control wire claims nothing it does not have.** Every field name on the page's
-//!   front-end frames is checked against a frame a live daemon really sent.
+//!   companion frames is checked against a frame a live daemon really sent.
 //!
 //! The two python-driven halves gate on `python3` and skip loudly without it, the idiom
 //! `e2e_pipeline.rs` and `e2e_skills.rs` already use.
@@ -68,8 +68,8 @@ const EXAMPLES: &[&str] = &[
     "worker-config",
     "handshake-transcript",
     "control-transcript",
-    "front-end-client",
-    "front-end-output",
+    "companion-client",
+    "companion-output",
     "index-entry",
 ];
 
@@ -82,7 +82,7 @@ const SECTIONS: &[&str] = &[
     "## The trigger protocol",
     "## The worker protocol",
     "## Failure and version skew",
-    "## Front-end plugins: the control wire",
+    "## Companion plugins: the control wire",
     "## The four verbs, from your side",
     "## Publishing a plugin",
     "## See also",
@@ -555,8 +555,8 @@ fn the_documented_worker_plugin_runs_an_agent_step() {
 }
 
 #[test]
-fn the_documented_front_end_client_attaches_and_fires() {
-    // The front-end half at the surface: the page's ~25-line client attaches to a real
+fn the_documented_companion_client_attaches_and_fires() {
+    // The companion half at the surface: the page's ~25-line client attaches to a real
     // daemon's socket, reads the snapshot, fires a service and watches the run stream
     // back — and prints the output the page shows it printing.
     if !python3_available() {
@@ -572,8 +572,8 @@ fn the_documented_front_end_client_attaches_and_fires() {
         "worker-plugin",
     );
     std::fs::create_dir_all(dir.path().join("repo")).expect("mk the service's work dir");
-    let client = dir.path().join("afkd-front-end");
-    std::fs::write(&client, example("front-end-client")).expect("write the documented client");
+    let client = dir.path().join("afkd-companion");
+    std::fs::write(&client, example("companion-client")).expect("write the documented client");
     make_executable(&client);
 
     let daemon = spawn_headless(dir.path(), &[]);
@@ -610,7 +610,7 @@ fn the_documented_front_end_client_attaches_and_fires() {
     };
     let printed = String::from_utf8_lossy(&session.stdout);
     assert_eq!(
-        version_blind(&example("front-end-output")),
+        version_blind(&example("companion-output")),
         version_blind(&printed),
         "the page's sample output and a real session have diverged\n{printed}"
     );
@@ -688,7 +688,7 @@ fn the_documented_control_frames_are_what_the_daemon_sends() {
     }
 }
 
-/// Attach to `socket` as a front-end would, fire `service`, and collect every frame read
+/// Attach to `socket` as a companion would, fire `service`, and collect every frame read
 /// up to and including the fire's terminal event.
 fn attach_and_fire(socket: &Path, service: &str) -> Vec<Value> {
     let stream = UnixStream::connect(socket).expect("connect to the daemon's control socket");
@@ -857,24 +857,24 @@ fn the_guide_is_the_only_plugin_authoring_page() {
 }
 
 #[test]
-fn the_front_end_section_states_the_wire_is_the_contract() {
+fn the_companion_section_states_the_wire_is_the_contract() {
     // The page decides the open question in the open, rather than
     // leaving a reader to infer it from what it happens to show.
     let section = PLUGINS_MD
-        .split("## Front-end plugins: the control wire")
+        .split("## Companion plugins: the control wire")
         .nth(1)
-        .expect("the front-end section exists");
+        .expect("the companion section exists");
     let section = section
         .split("\n## ")
         .next()
         .expect("the section ends at the next heading");
     assert!(
         section.contains("The wire is the contract; the Rust types are not published."),
-        "the front-end section never states which of the two is the contract"
+        "the companion section never states which of the two is the contract"
     );
     assert!(
         section.contains("~/.local/state/afkd/sock"),
-        "the front-end section never names the socket a client connects to"
+        "the companion section never names the socket a client connects to"
     );
     for frame in [
         "\"afkd\": \"hello\"",
@@ -883,7 +883,7 @@ fn the_front_end_section_states_the_wire_is_the_contract() {
     ] {
         assert!(
             section.contains(frame),
-            "the front-end section never shows `{frame}`"
+            "the companion section never shows `{frame}`"
         );
     }
 }

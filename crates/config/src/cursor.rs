@@ -230,7 +230,7 @@ pub(crate) struct DefName {
 }
 
 /// Read a required definition name and split its namespace (ADR-0072 §1). Only
-/// the seven top-level definition sites use this; reference sites (`foreach … in`,
+/// the eight top-level definition sites use this; reference sites (`foreach … in`,
 /// `in_sandbox`) stay on [`expect_name`] and never split. A quoted name never
 /// splits (§9): its `namespace` is empty and its `name` is the full decoded
 /// content, even for `"a::b::c"`, which as a bare word would nest.

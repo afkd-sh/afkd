@@ -1561,6 +1561,22 @@ fn substitute_tree(
         };
         walk_settings(&mut sb.policy, resolver, names, &ctx, errors);
     }
+    // A `plugin NAME { … }` body is a generic settings tree (ADR-0082 §1), so it is
+    // substituted exactly like a sandbox policy — `port @{WEBUI_PORT}` and
+    // `token @{env:TOKEN}` resolve as they do everywhere else. The block's **name** is
+    // deliberately *not* walked: a definition's own name is never a const reference, and
+    // leaving it out is what lets a companion be named `@scope/leaf` without the leading
+    // `@` raising an `UndefinedConst`.
+    for pb in &mut raw.plugins {
+        let file = pb.file.clone();
+        let scope = pb.namespace.clone();
+        let ctx = Ctx {
+            file: &file,
+            scope: &scope,
+            order: pb.order,
+        };
+        walk_settings(&mut pb.settings, resolver, names, &ctx, errors);
+    }
     // The process-global `runs_dir` path (a single-value slot), substituted like a
     // service `work_dir` so `@{HOME}/runs` resolves before validate collapses it.
     for rd in &mut raw.runs_dirs {
@@ -1840,6 +1856,56 @@ mod tests {
             .opt_scalar(key)
             .unwrap_or_else(|| panic!("no scalar `{key}`"))
             .to_string()
+    }
+
+    // --- the `plugin NAME { … }` block (ADR-0082 §1) ---------------------------
+
+    /// A `plugin` **body** goes through the const pass exactly as a sandbox policy does —
+    /// `@CONST`, `@{NAME}` and `@{env:…}` all resolve inside it — while the block's own
+    /// **name is never walked**, so an `@`-leading companion name is not a const reference
+    /// and can never raise `UndefinedConst`.
+    #[test]
+    fn a_plugin_body_resolves_const_and_env_references_but_its_name_is_never_one() {
+        let cfg = load_env(
+            concat!(
+                "const WEBUI_PORT 8770\n",
+                "const ALLOWED 10.0.0.1 10.0.0.2\n",
+                "plugin @testplugs/webui {\n",
+                // Bare, the `@NAME` form — `{` is a token boundary, so the braced form
+                // only ever appears inside a quoted value (as `title` does below).
+                "  port @WEBUI_PORT\n",
+                "  token \"@{env:WEBUI_TOKEN}\"\n",
+                "  allow @ALLOWED\n",
+                "  title \"媒体 on @{WEBUI_PORT}\"\n",
+                "}\n",
+            ),
+            &[("WEBUI_TOKEN", "s3cret")],
+        )
+        .expect("the body resolves and the name is not a reference");
+        let block = &cfg.plugins[0];
+        // The name survived verbatim: no const lookup, no shearing at `@` or `/`.
+        assert_eq!(block.name, "@testplugs/webui");
+        assert_eq!(block.settings.opt_scalar("port"), Some("8770"));
+        assert_eq!(block.settings.opt_scalar("token"), Some("s3cret"));
+        // A list-valued const splices, exactly as it does in a sandbox policy.
+        assert_eq!(block.settings.list("allow"), vec!["10.0.0.1", "10.0.0.2"]);
+        // …and an interpolation inside a quoted value lands mid-string.
+        assert_eq!(block.settings.opt_scalar("title"), Some("媒体 on 8770"));
+
+        // The negative control: no `const` of that name is declared anywhere, and the
+        // block still loads — the name is not resolved, so there is nothing to miss.
+        let cfg = load("plugin @testplugs/webui { }\n").expect("an unresolvable-looking name");
+        assert_eq!(cfg.plugins[0].name, "@testplugs/webui");
+
+        // …and the positive control for the *body*: an undefined reference **there** is
+        // still the ordinary fault, so the test above is about the name, not about the
+        // pass skipping the block.
+        let err = load("plugin webui { port @NOPE }\n")
+            .expect_err("an undefined const in the body still faults");
+        assert!(
+            matches!(&err, ConfigError::UndefinedConst { name, .. } if name == "NOPE"),
+            "{err:?}"
+        );
     }
 
     // --- @{env:NAME} environment references (ADR-0056) -------------------------
