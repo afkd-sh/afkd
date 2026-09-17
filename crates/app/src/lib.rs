@@ -1454,6 +1454,46 @@ fn build_services(
     reporter: Option<Arc<dyn afkd_engine::report::Reporter>>,
     format: LogFormat,
 ) -> Result<Vec<SupervisedService>, ConfigError> {
+    build_selected(
+        providers,
+        config,
+        None,
+        process_groups,
+        active_runs,
+        queues,
+        sink_for,
+        reporter,
+        format,
+    )
+}
+
+/// [`build_services`] with a selector: `only` names the single service to build (an
+/// `instances auto` mint's copy), `None` builds them all.
+///
+/// The one thing the selector narrows is **which** services are built — so a mint does
+/// not re-run every *other* service's trigger factory (a `webhook` re-registering its id
+/// against the shared bind registry, an `fswatch` re-opening its watches). What each
+/// build *knows* is not narrowed: `config` stays the config of record, so the
+/// config-wide facts every `build_service` derives from the service list — the service
+/// roster the Trello park-owner gate tests a marker against, and the `[name]` console
+/// column's width — still see the whole daemon. A copy built against a config holding
+/// only itself cannot tell a sibling's parked card from an abandoned one, and pads its
+/// label to its own name instead of the daemon's.
+///
+/// A selector matching nothing builds nothing (`Ok(vec![])`); it is the caller's to
+/// refuse.
+#[allow(clippy::too_many_arguments)]
+fn build_selected(
+    providers: &ProviderRegistry,
+    config: &Config,
+    only: Option<&str>,
+    process_groups: &Arc<ChildProcessGroups>,
+    active_runs: &Arc<ActiveRuns>,
+    queues: &Arc<QueueRegistry>,
+    sink_for: Option<SinkFor>,
+    reporter: Option<Arc<dyn afkd_engine::report::Reporter>>,
+    format: LogFormat,
+) -> Result<Vec<SupervisedService>, ConfigError> {
     let agents = resolved_agents(config);
     // The router is shared by every service; its providers' host requirements are
     // therefore config-wide and stamped onto each built service node (ADR-0014 §7).
@@ -1485,17 +1525,7 @@ fn build_services(
         problem: err.message().to_string(),
     })?;
 
-    // The width the `[service-name]` console labels align to: the longest service
-    // name across the whole config, computed once here so every per-service prefix
-    // pads its closing bracket to the same column (message text starts in a fixed
-    // column regardless of name length). A plain `usize` carried as data — no global
-    // state in the engine.
-    let name_width = config
-        .services
-        .iter()
-        .map(|s| s.name.len())
-        .max()
-        .unwrap_or(0);
+    let name_width = name_width(config);
 
     // The real filesystem the per-service build reads skill manifests through
     // (ADR-0044): constructed once and shared, mirroring how the engine's resolution
@@ -1523,7 +1553,11 @@ fn build_services(
         stamp_clock: Arc::new(SystemLogClock::new()),
     };
     let mut services = Vec::with_capacity(config.services.len());
-    for service in &config.services {
+    for service in config
+        .services
+        .iter()
+        .filter(|s| only.is_none_or(|n| s.name == n))
+    {
         services.push(build_service(&shared, service)?);
     }
     Ok(services)
@@ -1590,6 +1624,21 @@ struct ConfigWiring<'a> {
     /// root over the real [`SystemLogClock`] (system zone resolved once) and shared
     /// across services, so each per-service sink wraps the same cheap clock.
     stamp_clock: Arc<dyn afkd_engine::logclock::LogClock>,
+}
+
+/// The width the `[service-name]` console labels align to: the longest service name
+/// across the **whole** config, so every per-service prefix pads its closing bracket to
+/// the same column (message text starts in a fixed column regardless of name length). A
+/// plain `usize` carried as data — no global state in the engine. Computed off the
+/// config of record even when only one service is being built ([`build_selected`]), so a
+/// pool's minted copy lines up with the siblings it was minted beside.
+fn name_width(config: &Config) -> usize {
+    config
+        .services
+        .iter()
+        .map(|s| s.name.len())
+        .max()
+        .unwrap_or(0)
 }
 
 /// The per-surface line prefix (ADR-0042/0059): a surface that carries the service name

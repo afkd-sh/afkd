@@ -30,8 +30,9 @@
 //! [`ServiceControl`] into the supervisor, `seed_status`/`drop_status` into the status
 //! snapshot, a card frame onto the wire — so a minted copy is indistinguishable
 //! downstream from a configured one. The recipe itself comes out of
-//! [`crate::build_services`], the very function boot and reload use, so it cannot drift
-//! from a configured service either.
+//! [`crate::build_selected`] — the very body boot and reload build every service
+//! through, over the very config they hand it — so it cannot drift from a configured
+//! service either.
 //!
 //! **Where the policy lives**: one pure function, [`decide`], over a snapshot of one
 //! pool. Everything above it is plumbing (fold, mint, retire, narrate); everything the
@@ -593,21 +594,23 @@ impl Autoscale {
     /// Mint copy `index` of `base`: build it through the **one** build path, park it, arm
     /// it, and give it a status entry and a card.
     ///
-    /// The recipe is built from a **single-service** clone of the config-of-record rather
-    /// than the whole config with one service appended: the same function over a narrower
-    /// input, which avoids re-running every *other* service's trigger factory on every
-    /// mint (a `webhook` re-registers its id against the shared bind registry, an
-    /// `fswatch` re-opens its watches). Nothing about the copy's own build differs —
-    /// agents, sandboxes, constants and the retained queue lanes all come from the same
-    /// cloned config.
+    /// The recipe is built through [`crate::build_selected`] over the **whole**
+    /// config-of-record with this copy spliced into it ([`mint_config`]), selecting the
+    /// copy alone: only this copy's own trigger factory runs, so a mint does not
+    /// re-register every *other* service's `webhook` id against the shared bind registry
+    /// or re-open an `fswatch`'s watches — while every config-wide fact the build reads
+    /// still sees the whole daemon. That second half is load-bearing: a copy built
+    /// against a config holding only itself cannot tell a **sibling's** parked Trello
+    /// card from an abandoned one (the park-owner gate tests the marker against the
+    /// service roster), and pads its `[name]` label to its own name rather than the
+    /// daemon-wide column.
     fn mint(&self, base: &str, index: usize) {
         let config = self.config();
         let Some(source) = config.services.iter().find(|s| s.name == base) else {
             return self.mint_failed(base, index, "the base left the config");
         };
         let copy = instance_copy(source, index);
-        let mut single = (*config).clone();
-        single.services = vec![copy.clone()];
+        let cfg = mint_config(&config, &copy);
         let Some(build) = self.build.get() else {
             return self.mint_failed(base, index, "the build handles are not attached");
         };
@@ -616,9 +619,10 @@ impl Autoscale {
         let Some(me) = self.me.upgrade() else {
             return; // Teardown: abandoning the mint is correct.
         };
-        let built = crate::build_services(
+        let built = crate::build_selected(
             &build.providers,
-            &single,
+            &cfg,
+            Some(&copy.name),
             &build.process_groups,
             &build.active_runs,
             &build.queues,
@@ -643,9 +647,9 @@ impl Autoscale {
         });
         self.status.seed_status(&name);
         if let Some(host) = &self.host {
-            let registry = sandbox_registry(&single.sandboxes);
+            let registry = sandbox_registry(&cfg.sandboxes);
             host.broadcast_spawned(
-                service_state(&single, &copy, &registry),
+                service_state(&cfg, &copy, &registry),
                 self.minting_order(&config, base, index),
             );
         }
@@ -897,6 +901,24 @@ fn instance_copy(source: &Service, index: usize) -> Service {
         }
     }
     copy
+}
+
+/// The config a mint builds against: the config of record with this copy in it, so every
+/// config-wide fact the build reads — the service roster the Trello park-owner gate tests
+/// a marker against, the `[name]` console column — still sees the whole daemon. Only the
+/// copy is built out of it ([`crate::build_selected`]), so no other service's trigger
+/// factory re-runs.
+///
+/// A service already carrying the copy's name is **replaced** in place rather than
+/// duplicated — an `instances N → auto` expansion can have authored the `+N` name the
+/// pool is minting, and a roster (or a build) must not see it twice.
+fn mint_config(config: &Config, copy: &Service) -> Config {
+    let mut cfg = config.clone();
+    match cfg.services.iter_mut().find(|s| s.name == copy.name) {
+        Some(slot) => *slot = copy.clone(),
+        None => cfg.services.push(copy.clone()),
+    }
+    cfg
 }
 
 /// Every method forwards to `inner` **first and untouched** — the decorator is
@@ -1220,7 +1242,7 @@ mod tests {
                 Arc::new(load_src(src)),
             );
             // The real retained handles, so a mint genuinely goes through
-            // `build_services` rather than degrading to the "no handles" refusal — the
+            // `build_selected` rather than degrading to the "no handles" refusal — the
             // `Insert`/`Start` pair these tests read back is the production one.
             autoscale.attach_build(
                 Arc::new(ProviderRegistry::builtin()),
@@ -2487,6 +2509,187 @@ mod tests {
         assert_eq!(copy.line, base.line);
         assert_eq!(copy.root, base.root);
         assert_eq!(copy.env.len(), base.env.len());
+    }
+
+    /// The shape at fault: a pooled groomer beside a plain
+    /// builder and a longer-named third service — mixed trigger kinds, `::`-qualified
+    /// names, and a pooled base whose name is **shorter** than the daemon's longest,
+    /// which is the column a copy has to pad up to. The trello creds are dummies; the
+    /// trigger builds hermetically off them (ADR-0010).
+    const BOARD: &str = r#"
+        service Afkd::Discuss {
+          instances auto
+          trigger trello {
+            board "https://trello.com/b/AbCdEf12/x"
+            api_key "k"
+            token "t"
+          }
+          run { run_cmd "true" }
+        }
+        service Afkd::Develop {
+          trigger interval { every "1h" }
+          run { run_cmd "true" }
+        }
+        service Afkd::Deploy::Nightly {
+          trigger interval { every "1h" }
+          run { run_cmd "true" }
+        }
+        "#;
+
+    /// The copy the pool would mint next off [`BOARD`]'s pooled base.
+    fn board_copy(config: &Config, index: usize) -> Service {
+        let base = config
+            .services
+            .iter()
+            .find(|s| s.name == "Afkd::Discuss")
+            .expect("the pooled base");
+        instance_copy(base, index)
+    }
+
+    #[test]
+    fn a_mints_config_keeps_every_sibling_on_the_roster() {
+        // The regression this exists for. The roster is the whole of what the Trello
+        // park-owner gate tests an `[afkd-park] service=<name>` marker against: a name
+        // **on** it is a sibling's, left alone; a name **off** it is orphaned — renamed
+        // or deleted — so the card is narrated as abandoned and taken, badge and all.
+        // Built against a config holding only itself, a copy's roster is one name and
+        // every sibling's parked card reads as free.
+        let config = load_src(BOARD);
+        let copy = board_copy(&config, 1);
+        let roster = crate::service_roster(&mint_config(&config, &copy));
+        assert_eq!(
+            roster,
+            ["Afkd::Discuss", "Afkd::Develop", "Afkd::Deploy::Nightly"],
+            "the copy's build sees the whole daemon, in config order, and its own pool \
+             only as its base — never the `+1` spelling, which no marker carries",
+        );
+        // And the orphan branch keeps its case: a marker naming a service this config
+        // genuinely no longer runs is still off the roster, so the widening cannot have
+        // passed by making the roster match everything.
+        assert!(
+            !roster.iter().any(|n| n == "Afkd::Retired"),
+            "a service the config does not run stays off the roster: {roster:?}",
+        );
+    }
+
+    #[test]
+    fn mint_config_replaces_a_service_already_under_the_copys_name() {
+        // The `instances N → auto` collision: an expansion can already occupy the `+N`
+        // name the pool is about to mint. Splicing must **replace** that entry in place,
+        // not append a second one — a duplicate name would build twice and show up on
+        // the roster twice.
+        let config = load_src(BOARD);
+        let copy = board_copy(&config, 1);
+        let occupied = {
+            let mut cfg = config.clone();
+            let mut squatter = cfg.services[1].clone(); // the interval-triggered builder
+            squatter.name = copy.name.clone();
+            cfg.services.insert(1, squatter);
+            cfg
+        };
+        let spliced = mint_config(&occupied, &copy);
+        assert_eq!(
+            spliced.services.len(),
+            occupied.services.len(),
+            "replaced, not appended",
+        );
+        let names: Vec<&str> = spliced.services.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "Afkd::Discuss",
+                "Afkd::Discuss+1",
+                "Afkd::Develop",
+                "Afkd::Deploy::Nightly"
+            ],
+            "the occupied slot keeps its position",
+        );
+        assert_eq!(
+            spliced.services[1], copy,
+            "and holds the minted copy — the pooled base's trigger and env — rather \
+             than the service that was sitting under the name",
+        );
+        // The append case, for contrast: with the name free the copy lands last.
+        let appended = mint_config(&config, &copy);
+        assert_eq!(appended.services.len(), config.services.len() + 1);
+        assert_eq!(appended.services.last(), Some(&copy));
+    }
+
+    #[test]
+    fn build_selected_builds_exactly_the_named_service() {
+        // The half of the split that *does* narrow: a mint constructs one recipe, so no
+        // other service's trigger factory re-runs (a `webhook` re-registering its id
+        // against the process-global bind registry, an `fswatch` re-opening its
+        // watches). The wrapper cannot drift from it — the same config through
+        // `build_services` still builds every service, in config order.
+        let config = load_src(BOARD);
+        let providers = ProviderRegistry::builtin();
+        let build = |only: Option<&str>, config: &Config| {
+            crate::build_selected(
+                &providers,
+                config,
+                only,
+                &ChildProcessGroups::new(),
+                &ActiveRuns::new(),
+                &QueueRegistry::new(),
+                None,
+                None,
+                LogFormat::Console,
+            )
+            .expect("the build is clean")
+            .iter()
+            .map(|s| s.name.clone())
+            .collect::<Vec<_>>()
+        };
+        assert_eq!(build(Some("Afkd::Develop"), &config), ["Afkd::Develop"]);
+        assert_eq!(
+            build(None, &config),
+            ["Afkd::Discuss", "Afkd::Develop", "Afkd::Deploy::Nightly"],
+            "no selector still builds the whole config",
+        );
+        let copy = board_copy(&config, 1);
+        let cfg = mint_config(&config, &copy);
+        assert_eq!(
+            build(Some(&copy.name), &cfg),
+            ["Afkd::Discuss+1"],
+            "the mint's own call: the whole config in, one copy out",
+        );
+        assert!(
+            build(Some("Afkd::Retired"), &cfg).is_empty(),
+            "a selector matching nothing builds nothing — the input to the mint's \
+             `the build yielded no service` refusal",
+        );
+    }
+
+    #[test]
+    fn a_minted_copy_pads_its_name_column_to_its_longest_sibling() {
+        // The second fact a narrowed config got wrong: the `[name]` console column is
+        // the longest name across the **whole** config, so a copy built against a
+        // one-service config padded to its own name (`"Afkd::Discuss+1".len()`, six
+        // short of this fixture's column) and its message text started left of every
+        // sibling's.
+        let config = load_src(BOARD);
+        let copy = board_copy(&config, 1);
+        let width = crate::name_width(&mint_config(&config, &copy));
+        assert_eq!(
+            width,
+            crate::name_width(&config),
+            "the copy is shorter than `Afkd::Deploy::Nightly`, so it changes no column",
+        );
+        let label = |name: &str, width: usize| {
+            String::from_utf8(
+                crate::service_prefix(false, name, width)
+                    .as_bytes()
+                    .to_vec(),
+            )
+            .expect("ascii")
+        };
+        assert_eq!(
+            label(&copy.name, width).len(),
+            label("Afkd::Deploy::Nightly", crate::name_width(&config)).len(),
+            "the copy's closing bracket lands in its longest sibling's column: {:?}",
+            label(&copy.name, width),
+        );
     }
 
     #[test]
