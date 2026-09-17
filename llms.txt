@@ -1321,8 +1321,8 @@ below.
 a third outcome between finish and fail. The bundled `trello` skill's **ask** action
 posts the agent's question on the card and writes the marker `park` into the run's
 scratch dir; the trigger reads that marker at run end — **whatever** signal the run
-ended with — and *parks* the card instead of failing it: it releases the claim, adds
-the `Awaiting Reply` label, and moves nothing. `on_fail` does not run and no
+ended with — and *parks* the card instead of failing it: it adds the `Awaiting Reply`
+label, releases the claim, and moves nothing. `on_fail` does not run and no
 `[afkd-attempt]` marker goes up, so the card keeps its place, its list and its unspent
 attempts. Ahead of `pick_from` on every beat the trigger asks the board which open
 cards carry that label (one small request; an idle beat pays nothing more) and
@@ -1332,12 +1332,13 @@ brief. A parked card goes back to the **service that parked it** — any instanc
 of it, so a pool copy resumes what its base asked, and no other service's sweep
 takes it. A card parked by a service you have since renamed or removed is
 nobody's, so it is picked up by whoever can take it, with one line in the log
-naming the service that let go of it. Dragging a badged card into another
-service's `pick_from` still hands it over: that is the manual handoff, and it is
-unchanged. Nothing needs configuring: the badge is the trigger's own, and
-`on_park` only adds extras on top. A multi-step workflow must still stop itself at
-the ask with `if run_cmd "test -f $AFKD_SCRATCH_DIR/park" { fail "…" }`, since the
-marker parks the card but does not halt the workflow.
+naming the service that let go of it. While the service that parked a card is
+still configured, no other service takes that card, in any list — dragging it
+into another service's `pick_from` changes nothing; answer the question, or take
+the badge off by hand. Nothing needs configuring: the badge is the trigger's
+own, and `on_park` only adds extras on top. A multi-step workflow must still stop
+itself at the ask with `if run_cmd "test -f $AFKD_SCRATCH_DIR/park" { fail "…" }`,
+since the marker parks the card but does not halt the workflow.
 
 Without `require_member`, the poll claims the card at the head of `pick_from`. With
 it, the poll claims the **first eligible** card — the first one that member is

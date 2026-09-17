@@ -1085,7 +1085,7 @@ fail: when the card is too ambiguous to build — or its premise does not hold a
 [Skills](#skills)); its **ask** action posts the agent's message on the card and
 writes the marker `park` into the run's scratch dir (`$AFKD_SCRATCH_DIR`). The
 trigger reads that marker at the end of the run and *parks* the card instead of
-failing it: it releases the claim, adds the `Awaiting Reply` label, and **moves
+failing it: it adds the `Awaiting Reply` label, releases the claim, and **moves
 nothing** — the card keeps its place, its list, and its unspent attempts. `on_fail`
 does not run, no `[afkd-attempt]` marker goes up, and the poll goes on to the next
 card. The label is managed by the trigger itself, so the gate holds with no
@@ -1105,9 +1105,10 @@ A parked card goes back to the **service that parked it** — any instance of it
 so a pool copy resumes what its base asked, and no other service's sweep takes
 it. A card parked by a service you have since renamed or removed is nobody's, so
 it is picked up by whoever can take it, with one line in the log naming the
-service that let go of it. Dragging a badged card into another service's
-`pick_from` still hands it over: that is the manual handoff, and it is
-unchanged.
+service that let go of it. While the service that parked a card is still
+configured, no other service takes that card, **in any list** — dragging it into
+another service's `pick_from` changes nothing. Answer the question, or take the
+badge off by hand.
 
 **Stop the run at the ask, yourself.** The marker is read whatever signal the run
 ended with, but the engine does not halt the workflow for you. A single-step
@@ -1125,11 +1126,13 @@ The `fail` aborts the run; the trigger reclassifies that fault into the park. Th
 scratch dir is **outside** any `in_worktree` copy, so the marker survives the copy
 being torn down and agent, gate, and trigger all name the same file.
 
-**The badge is findability, not a lock.** A service whose `on_claim` does not move
-the card out of `pick_from` will re-claim its own parked card on the next beat,
-exactly as an `on_done`-less config re-fires today — drag it elsewhere, or give the
-service an `on_claim { move_to … }`, as the example below does. A human who drags a
-badged card back into `pick_from` gets it claimed and unbadged, answered or not.
+**The badge is a lock**, held by the service that parked the card — it is the
+findability too, but only its holder takes it off. A service whose `on_claim` does
+not move the card out of `pick_from` will re-claim **its own** parked card on the
+next beat, exactly as an `on_done`-less config re-fires today — drag it elsewhere, or
+give the service an `on_claim { move_to … }`, as the example below does. A human who
+drags a badged card back into the parking service's own `pick_from` gets it claimed
+and unbadged there, answered or not.
 
 <!-- validate: trigger -->
 ```conf

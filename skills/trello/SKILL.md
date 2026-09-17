@@ -47,8 +47,8 @@ cannot be built as written — and run the helper with that as its single argume
 !`"${CLAUDE_PLUGIN_ROOT}/skills/trello/ask.py" "<REPLACE WITH YOUR QUESTIONS>"`
 
 In one step it posts your message as a comment on the active card **and** parks the
-run. afkd then **parks the card**: it releases its claim, adds the `Awaiting Reply`
-label, and moves nothing else — the card keeps its place, its list and its unspent
+run. afkd then **parks the card**: it adds the `Awaiting Reply` label, releases its
+claim, and moves nothing else — the card keeps its place, its list and its unspent
 attempts. Nothing re-picks it while it waits. When a human replies in the thread,
 afkd finds the badged card on a later poll, re-claims it wherever it sits, and a
 fresh run starts with the answer under **New comments** in its brief.

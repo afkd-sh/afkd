@@ -172,12 +172,24 @@ struct PendingFinish {
     actions: Vec<LifecycleAction>,
     /// The finishing run's facts, for a `comment`'s `@{run:…}` interpolation.
     facts: RunFacts,
-    /// Whether the [`AWAITING_LABEL`] badge a park owes is still unwritten. The
+    /// Whether the [`AWAITING_LABEL`] **badge** a park owes is still unwritten. The
     /// badge is what the next beat's scan re-finds the card by, so a park whose
     /// label write failed is *not* delivered: without this the reap would release
     /// the claim and call the park done with no badge on the board, and the card —
     /// question and all — would sit unparked in a list nothing polls.
     park: bool,
+    /// Whether the [`PARK_MARKER`] **owner marker** a park owes is still unposted. A
+    /// badged card naming no owner is anyone's (the orphan branch), so a park that
+    /// stopped there is not delivered either: the claim comment stays on the card,
+    /// and a live claim is something every sweep and every list scan already steps
+    /// over — the card is locked for the whole retry with no new mechanism.
+    park_marker: bool,
+    /// The prior [`PARK_MARKER`] comments the owed marker's post still has to prune,
+    /// trimmed to the ids the board has not already dropped. Carried rather than
+    /// re-read: the claim-read snapshot `finish` prunes from is gone with the
+    /// [`Unit`] by the time a reap runs, and deleting an id twice is a 404 that would
+    /// redden the service over routine bookkeeping.
+    park_priors: Vec<String>,
     /// Whether the claim comment is still on the card, so the lease is still owed.
     release: bool,
     /// How many reaps have tried this entry, bounded by [`PENDING_FINISH_TRIES`].
@@ -408,9 +420,11 @@ impl TrelloCardUnits {
     /// each run a `trigger trello` block only that service resumes it — otherwise the
     /// one whose beat lands first takes the card, and a discusser ends up grooming a
     /// question the builder asked. Ownership is at the granularity of the configured
-    /// service, so a pool copy resumes its base's card and vice versa. It is confined
-    /// to this sweep: a human dragging a badged card into another service's
-    /// `pick_from` still hands it over, through the ordinary list scan.
+    /// service, so a pool copy resumes its base's card and vice versa. The badge is a
+    /// **lock**, not merely findability, so the rule is not confined to this sweep:
+    /// [`try_claim_next`](Self::try_claim_next) applies the same
+    /// [`parked_elsewhere`](Self::parked_elsewhere) test to a badged card sitting in
+    /// another service's `pick_from`.
     fn scan_parked(
         &self,
         diag: &Diagnostics,
@@ -480,33 +494,22 @@ impl TrelloCardUnits {
             // instance copies are interchangeable, another service is not. Tested here
             // and not earlier so an unanswered card narrates nothing, and so the orphan
             // line is written only on the beat the card is actually taken over.
-            //
-            // An unmarked card is anyone's — a card parked by a build older than the
-            // marker, or one whose marker failed to post — and so is one whose owner
-            // this config no longer runs: a rename must not strand every card the old
-            // name parked. The two share a branch, which is why no migration is owed
-            // (ADR-0069).
-            if let Some(marked) = full
-                .comments
-                .as_deref()
-                .unwrap_or_default()
-                .iter()
-                .find_map(|c| park_service(&c.text))
             {
-                let marked = instance_base(marked).unwrap_or(marked);
-                if marked != self.service {
-                    // Theirs, and they are still here: sweep past it, silently. A line
-                    // per beat per card would flood the scrollback for as long as the
-                    // sibling takes to get to it.
-                    if self.roster.iter().any(|s| s == marked) {
-                        continue;
-                    }
-                    // The handover line is per *attempt*, not per handover: a claim
-                    // lost to a rival below leaves the marker standing, so the next
-                    // beat narrates it again. Benign, and the alternative — narrating
-                    // after the claim — would tie the line to a card the service is
-                    // already working, which reads later than the handover it reports.
-                    diag.narrate(&orphan_line(&full, marked));
+                let comments = full.comments.as_deref().unwrap_or_default();
+                // Theirs, and they are still here: sweep past it, silently. A line per
+                // beat per card would flood the scrollback for as long as the sibling
+                // takes to get to it.
+                if self.parked_elsewhere(comments) {
+                    continue;
+                }
+                // What is left is ours, unmarked, or orphaned — and the last of those
+                // narrates. The handover line is per *attempt*, not per handover: a
+                // claim lost to a rival below leaves the marker standing, so the next
+                // beat narrates it again. Benign, and the alternative — narrating after
+                // the claim — would tie the line to a card the service is already
+                // working, which reads later than the handover it reports.
+                if let Some(line) = self.orphan_takeover(&full, comments) {
+                    diag.narrate(&line);
                 }
             }
             // Routed through the ordinary claim, which re-runs `on_claim` (the card is
@@ -521,6 +524,43 @@ impl TrelloCardUnits {
             }
         }
         Ok(ParkScan::Nothing)
+    }
+
+    /// Whether a parked card is **another live service's**: its newest
+    /// [`PARK_MARKER`] names a configured service this daemon runs that is not us.
+    /// The board's one ownership question, asked by both routes into a card — the
+    /// sweep above and the ordinary list scan — so the badge is a lock in every list
+    /// rather than only where afkd goes looking for parked cards.
+    ///
+    /// `false` for three cards that are anyone's. An **unmarked** card: parked by a
+    /// build older than the marker, or by a run whose marker never landed. **Our
+    /// own**, at the granularity of the configured service — `afkd::develop` and
+    /// `afkd::develop+1` are one owner (ADR-0047 decision #8), so a pool copy resumes
+    /// what its base asked. And one naming a service **absent from the roster**: a
+    /// rename must not strand every card the old name parked, so that card is
+    /// orphaned rather than owned — the branch the caller narrates through
+    /// [`orphan_takeover`](Self::orphan_takeover). The first and the last sharing an
+    /// answer is why ADR-0069 owes no migration here.
+    fn parked_elsewhere(&self, comments: &[Comment]) -> bool {
+        let Some(owner) = park_owner(comments) else {
+            return false;
+        };
+        let owner = instance_base(owner).unwrap_or(owner);
+        owner != self.service && self.roster.iter().any(|s| s == owner)
+    }
+
+    /// The handover line owed for a parked card this service is about to take over
+    /// from a parker the config no longer runs — `None` when nothing is owed.
+    ///
+    /// The complement of [`parked_elsewhere`](Self::parked_elsewhere), and called
+    /// only where that one answered `false`: what reaches here is unmarked (nobody
+    /// let go of it, so nothing to say), ours (likewise), or orphaned — the one case
+    /// that narrates. Shared by both routes, so a takeover reads identically whether
+    /// the sweep or the list scan found the card.
+    fn orphan_takeover(&self, card: &Card, comments: &[Comment]) -> Option<String> {
+        let owner = park_owner(comments)?;
+        let owner = instance_base(owner).unwrap_or(owner);
+        (owner != self.service).then(|| orphan_line(card, owner))
     }
 
     /// Race one candidate for the comment lock: post a claim, settle so a rival's
@@ -737,12 +777,12 @@ impl TrelloCardUnits {
     }
 
     /// One beat's attempt at an owed terminal lifecycle: the park badge, then the
-    /// actions that never ran, then the lease release — the same order `finish` runs
-    /// them in, so a partial delivery resumes rather than restarts. `Some(true)` when
-    /// everything landed (the journal entry is cleared), `Some(false)` when something
-    /// is still owed and this beat's remainder was kept for the next one, and `None`
-    /// once [`PENDING_FINISH_TRIES`] beats have failed — the entry is dropped and the
-    /// caller falls through to the crash-victim reversal.
+    /// actions that never ran, then the owner marker, then the lease release — the
+    /// same order `finish` runs them in, so a partial delivery resumes rather than
+    /// restarts. `Some(true)` when everything landed (the journal entry is cleared),
+    /// `Some(false)` when something is still owed and this beat's remainder was kept
+    /// for the next one, and `None` once [`PENDING_FINISH_TRIES`] beats have failed —
+    /// the entry is dropped and the caller falls through to the crash-victim reversal.
     fn retry_pending(
         &self,
         mut owed: PendingFinish,
@@ -766,7 +806,24 @@ impl TrelloCardUnits {
             let done = self.apply_actions(&owed.actions, &owed.card, &owed.facts, diag);
             owed.actions.drain(..done);
         }
-        if !owed.park && owed.actions.is_empty() && owed.release {
+        // The owner marker, before the release and not gated on the badge — `finish`'s
+        // order exactly. A card whose badge is still owed carries a marker nothing
+        // reads, which is inert; a card whose marker is still owed is ownerless, which
+        // is not.
+        if owed.park_marker {
+            match self
+                .board
+                .post_comment(&owed.card.id, &park_text(&self.service))
+            {
+                Ok(_) => {
+                    owed.park_marker = false;
+                    self.prune_park_priors(&owed.card.id, &mut owed.park_priors, diag);
+                }
+                Err(e) => diag.err(&e),
+            }
+        }
+        let owed_before_release = owed.park || !owed.actions.is_empty() || owed.park_marker;
+        if !owed_before_release && owed.release {
             match self.board.delete_comment(&owed.card.id, claim_id) {
                 Ok(()) => {
                     diag.narrate(&released_line(&owed.card));
@@ -775,7 +832,7 @@ impl TrelloCardUnits {
                 Err(e) => diag.err(&e),
             }
         }
-        if !owed.park && owed.actions.is_empty() && !owed.release {
+        if !owed_before_release && !owed.release {
             return Some(true);
         }
         if owed.tries >= PENDING_FINISH_TRIES {
@@ -788,6 +845,25 @@ impl TrelloCardUnits {
         }
         self.remember_pending(owed);
         Some(false)
+    }
+
+    /// Delete the prior [`PARK_MARKER`] comments a just-posted marker supersedes,
+    /// leaving in `priors` exactly the ids the board still carries.
+    ///
+    /// Best-effort, like the watermark's own prune: a delete that fails leaves an
+    /// extra stale marker, which is harmless because [`park_owner`] reads the newest
+    /// and the fresh one always is. Keeping the id is what lets a reap try again —
+    /// and *dropping* a deleted one is what keeps it from being deleted twice, which
+    /// the real route answers 404 to and which would then redden the service over
+    /// routine bookkeeping.
+    fn prune_park_priors(&self, card_id: &str, priors: &mut Vec<String>, diag: &Diagnostics) {
+        priors.retain(|id| match self.board.delete_comment(card_id, id) {
+            Ok(()) => false,
+            Err(e) => {
+                diag.err(&e);
+                true
+            }
+        });
     }
 
     /// Carry out one (already-flattened) lifecycle action against a card, and on
@@ -912,12 +988,20 @@ impl ForgeUnits for TrelloCardUnits {
     /// under it) until a later poll finds it old enough. It never delays the
     /// `discuss_with` tail — an old card fires on a two-second-old reply.
     ///
-    /// One gate is about *ownership* rather than card content: a card carrying a
+    /// Two gates are about *ownership* rather than card content. A card carrying a
     /// still-live `[afkd-claim]` ([`has_live_claim`]) is someone's work in flight, so
     /// it is stepped over before anything is written to it. Without it a service that
     /// never moves a card — grooming declares no `on_claim` — leaves the busy card at
     /// the head of `pick_from` for its whole run, and a second pool copy re-picks it
     /// every beat, losing the race and never reaching the card beneath.
+    ///
+    /// And a card carrying the [`AWAITING_LABEL`] badge is parked, so it belongs to
+    /// the service that parked it ([`parked_elsewhere`](Self::parked_elsewhere)) —
+    /// here as well as in the sweep. The badge is a lock, so dragging a badged card
+    /// into another service's `pick_from` does **not** hand it over: only the asking
+    /// service takes the badge off, or a human does it by hand. Gated on the badge,
+    /// which rides every list record for free, so an ordinary unbadged card asks the
+    /// board nothing it did not ask before.
     ///
     /// A race lost despite that gate (the list was read before the rival posted) does
     /// **not** end the poll: the scan resumes at the next candidate, exactly as the
@@ -975,6 +1059,10 @@ impl ForgeUnits for TrelloCardUnits {
                     continue;
                 }
             }
+            // Is this card parked? Read off the same free `card.labels`, and the gate
+            // on everything the ownership rule below costs — so an unbadged card, the
+            // normal case, pays for none of it.
+            let badged = card.labels.iter().any(|l| l == AWAITING_LABEL);
             // The only gate that reads a clock: a card younger than `min_age` is not
             // yet settled, so it is skipped this poll. Card age only — a comment
             // arriving on an old card does not reset it. The board usually dates the
@@ -994,17 +1082,22 @@ impl ForgeUnits for TrelloCardUnits {
             }
             // The comments the remaining gates read. Free when the board nested them
             // — `list_cards` asks for them unconditionally — and otherwise fetched
-            // only for a gate that needs the whole thread, which is `discuss_with`
-            // alone. A non-nesting board on the default path therefore keeps today's
+            // only for a gate that needs the whole thread: `discuss_with`, and the
+            // ownership rule on a *badged* card, whose owner marker lives in the
+            // thread. A non-nesting board on the default path therefore keeps today's
             // traffic exactly, and simply falls through to the claim race as it did.
+            //
+            // `?`-propagated like the `discuss_with` fetch it joins: a badged card
+            // whose thread cannot be read must not fall through *unowned*, which is
+            // the rule failing open under exactly the conditions it exists for.
             let fetched;
-            let comments: Option<&[Comment]> = match (&card.comments, &discuss) {
+            let comments: Option<&[Comment]> = match (&card.comments, discuss.is_some() || badged) {
                 (Some(nested), _) => Some(nested.as_slice()),
-                (None, Some(_)) => {
+                (None, true) => {
                     fetched = self.board.card_comments(&card.id)?;
                     Some(&fetched)
                 }
-                (None, None) => None,
+                (None, false) => None,
             };
             // Someone holds this card's lease: step over it. The claim race would only
             // tell us the same thing, one round trip and one posted-then-removed
@@ -1013,9 +1106,25 @@ impl ForgeUnits for TrelloCardUnits {
             if comments.is_some_and(|cs| has_live_claim(cs, self.claim_lifetime)) {
                 continue;
             }
+            // This card is parked, and it is somebody else's: leave the badge on it.
+            // The service that parked it is the only one that takes it off, wherever
+            // the card sits — a drag into this list is not a handoff. Silent, exactly
+            // as the sweep's own skip is: the card is stepped over on every beat until
+            // its owner gets to it, and a line apiece would flood the scrollback.
+            if badged && comments.is_some_and(|cs| self.parked_elsewhere(cs)) {
+                continue;
+            }
             if let (Some(gate), Some(cs)) = (&discuss, comments) {
                 if !discuss_tail_passes(cs, gate) {
                     continue;
+                }
+            }
+            // A parked card whose parker this config no longer runs falls free here
+            // too, so the takeover narrates here too — the sweep's line, from the
+            // sweep's formatter, immediately before the claim it reports.
+            if badged {
+                if let Some(line) = comments.and_then(|cs| self.orphan_takeover(&card, cs)) {
+                    diag.narrate(&line);
                 }
             }
             match self.attempt_claim(card, diag, clock, stop)? {
@@ -1188,9 +1297,9 @@ impl ForgeUnits for TrelloCardUnits {
         )))
     }
 
-    /// The terminal lifecycle: the moment's actions, the lease release, and then
-    /// either the durable `[afkd-ran]` watermark (the default path) or the
-    /// last-speaker backstop (the `discuss_with` grooming path).
+    /// The terminal lifecycle: the moment's actions, then either the durable
+    /// `[afkd-ran]` watermark (the default path) or the last-speaker backstop (the
+    /// `discuss_with` grooming path), and the lease release last of all.
     ///
     /// Three moments, not two: [`classify`](Self::classify) can hand back a
     /// [`Park`](UnitOutcome::Park), whose arm adds the [`AWAITING_LABEL`] badge
@@ -1198,7 +1307,8 @@ impl ForgeUnits for TrelloCardUnits {
     /// that arm exactly as on a clean run — it is the boundary the human's reply is
     /// measured against, and so the thing that lets the parked scan re-arm the card.
     /// That arm also posts the [`PARK_MARKER`] naming this service, which is what
-    /// decides *whose* sweep may re-arm it; it goes up last, after the branch below.
+    /// decides *who* may re-arm it; it goes up after the branch below and **before**
+    /// the release, so the card is never badged, unclaimed and ownerless at once.
     fn finish(
         &self,
         unit: &Unit,
@@ -1241,36 +1351,6 @@ impl ForgeUnits for TrelloCardUnits {
         } else {
             self.apply_actions(actions, &unit.card, facts, diag)
         };
-        let mut release_owed = true;
-        if !park_owed && done == actions.len() {
-            // Release the lease; narrate it only when the delete actually
-            // succeeds (mirroring the success-only contract of the action lines).
-            match self.board.delete_comment(&unit.card.id, &unit.claim_id) {
-                Ok(()) => {
-                    diag.narrate(&released_line(&unit.card));
-                    release_owed = false;
-                }
-                Err(e) => diag.err(&e),
-            }
-        }
-        // Anything short of "every action landed AND the claim comment is gone" is an
-        // undelivered terminal state: remember the remainder so the next beat's reap
-        // finishes it, and tell the spine to hold the journal entry (ADR-0059). The
-        // claim comment is still on the card in every such arm, so the lease is owed
-        // too — and an owed badge is one of them, since the release above is gated on
-        // it.
-        let delivered = !release_owed;
-        if !delivered {
-            self.remember_pending(PendingFinish {
-                key: card_key(&unit.card.id, &unit.claim_id),
-                card: unit.card.clone(),
-                actions: actions[done..].to_vec(),
-                facts: facts.clone(),
-                park: park_owed,
-                release: true,
-                tries: 0,
-            });
-        }
         match &self.discuss_with {
             // Default path: post the durable high-water mark (clean or exhausted).
             // It draws the line the next run's feedback delta is measured from.
@@ -1310,43 +1390,91 @@ impl ForgeUnits for TrelloCardUnits {
             // re-fire every poll.
             Some(_) => self.post_backstop_if_silent(unit, outcome, facts, diag),
         }
-        // The park owner marker, LAST — after the watermark/backstop branch above, and
-        // that ordering is load-bearing. `post_backstop_if_silent` decides "did afkd
-        // speak this turn?" by diffing new comment ids against the claim-read snapshot
-        // on `c.author == unit.self_author` alone, with no marker exemption — on
-        // purpose, since an `[afkd-attempt]` marker counting as speech is what stops a
-        // faulted grooming turn re-firing forever. A park marker posted before it would
+        // The park owner marker: AFTER the watermark/backstop branch above, and BEFORE
+        // the release below. Both halves of that sandwich are load-bearing.
+        //
+        // After the branch, because `post_backstop_if_silent` decides "did afkd speak
+        // this turn?" by diffing new comment ids against the claim-read snapshot on
+        // `c.author == unit.self_author` alone, with no marker exemption — on purpose,
+        // since an `[afkd-attempt]` marker counting as speech is what stops a faulted
+        // grooming turn re-firing forever. A park marker posted before it would
         // therefore suppress the backstop and break the discuss path's last-speaker
         // guarantee.
+        //
+        // Before the release, because the marker is what says *whose* card this is: a
+        // badged card naming no owner is anyone's (the orphan branch in
+        // `parked_elsewhere`). So the marker joins the delivery verdict as the badge
+        // does. A run whose marker did not land keeps its claim comment, and a live
+        // claim is something every sweep and every list scan already steps over — the
+        // card is protected for the whole retry with no new lock, and `retry_pending`
+        // posts the marker in this same order.
+        //
+        // Posted whether or not the badge landed: a card whose badge is still owed
+        // carries a marker nothing reads, which is inert, while the converse is not.
         //
         // Post new, then prune priors out of the claim-read snapshot — the watermark's
         // own pattern, and for the same reasons: the just-posted marker is not in that
         // set, so we never delete our own, and the prune is gated on the post so the
-        // card is never markerless at any instant.
-        //
-        // Best-effort and outside the delivery verdict, like the watermark: a failed
-        // post leaves the card ownerless, which degrades to the first-sweeper behaviour
-        // it had before there was a marker at all, not to a stuck card. Posted whether
-        // or not the badge landed, so `retry_pending` needs no counterpart — a card
-        // whose badge is still owed carries a marker nothing reads, which is inert.
-        if matches!(outcome, UnitOutcome::Park) {
+        // card is never markerless at any instant. The prune itself stays best-effort,
+        // and what it could not delete rides the pending entry to the next beat.
+        let mut marker_owed = matches!(outcome, UnitOutcome::Park);
+        let mut park_priors: Vec<String> = if marker_owed {
+            unit.comments
+                .iter()
+                .filter(|c| is_park(&c.text))
+                .map(|c| c.id.clone())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if marker_owed {
             match self
                 .board
                 .post_comment(&unit.card.id, &park_text(&self.service))
             {
                 Ok(_) => {
-                    for prior in unit.comments.iter().filter(|c| is_park(&c.text)) {
-                        if let Err(e) = self.board.delete_comment(&unit.card.id, &prior.id) {
-                            diag.err(&e);
-                        }
-                    }
+                    marker_owed = false;
+                    self.prune_park_priors(&unit.card.id, &mut park_priors, diag);
                 }
                 Err(e) => diag.err(&e),
             }
         }
-        // The watermark, the backstop and the park marker are all best-effort wind-down
-        // steps, so none enters the verdict: the delivery question is about the terminal
-        // moment and the lease, not about afkd's own bookkeeping.
+        let mut release_owed = true;
+        if !park_owed && done == actions.len() && !marker_owed {
+            // Release the lease; narrate it only when the delete actually
+            // succeeds (mirroring the success-only contract of the action lines).
+            match self.board.delete_comment(&unit.card.id, &unit.claim_id) {
+                Ok(()) => {
+                    diag.narrate(&released_line(&unit.card));
+                    release_owed = false;
+                }
+                Err(e) => diag.err(&e),
+            }
+        }
+        // Anything short of "every action landed, the owner marker is up AND the claim
+        // comment is gone" is an undelivered terminal state: remember the remainder so
+        // the next beat's reap finishes it, and tell the spine to hold the journal
+        // entry (ADR-0059). The claim comment is still on the card in every such arm,
+        // so the lease is owed too — and an owed badge or marker is one of them, since
+        // the release above is gated on both.
+        let delivered = !release_owed;
+        if !delivered {
+            self.remember_pending(PendingFinish {
+                key: card_key(&unit.card.id, &unit.claim_id),
+                card: unit.card.clone(),
+                actions: actions[done..].to_vec(),
+                facts: facts.clone(),
+                park: park_owed,
+                park_marker: marker_owed,
+                park_priors,
+                release: true,
+                tries: 0,
+            });
+        }
+        // The watermark and the backstop remain best-effort wind-down steps, so neither
+        // enters the verdict: a re-delivered comment is safe, and a missing backstop
+        // costs one extra grooming turn. The marker is not one of them — an ownerless
+        // badged card is a card any service can take.
         delivered
     }
 }
@@ -1615,6 +1743,23 @@ fn park_service(text: &str) -> Option<&str> {
         // `service=` with nothing after it names nobody, so it reads as *no owner*
         // rather than as a service called the empty string.
         .filter(|name| !name.is_empty())
+}
+
+/// The service named on the card's **newest** `[afkd-park]` marker, if any.
+/// Newest, not first-seen: the prune that should leave exactly one marker is
+/// best-effort, so a survivor from an earlier park must not out-rank the live one.
+/// A tie on `posted_at` resolves arbitrarily — markers are minted one per park under
+/// the claim lock, so two sharing a timestamp is not a board state afkd produces.
+///
+/// Decided on [`is_park`] — the prefix test — and only then read for `service=`, so
+/// a newest marker whose value is garbled names *nobody* rather than deferring to an
+/// older one. That is the same totality the prune and the delete already rely on.
+fn park_owner(comments: &[Comment]) -> Option<&str> {
+    comments
+        .iter()
+        .filter(|c| is_park(&c.text))
+        .max_by_key(|c| c.posted_at)
+        .and_then(|c| park_service(&c.text))
 }
 
 /// The delivery boundary stamped on an `[afkd-ran]` marker's text, if present.
@@ -7514,10 +7659,11 @@ mod tests {
 
     #[test]
     fn a_badged_card_dragged_into_pick_from_is_claimed_once_and_unbadged() {
-        // The badge is findability, not a lock: a human who drags a badged card back
-        // into `pick_from` — without answering — gets it claimed by the ordinary scan
-        // and unbadged there, with no second rule. Exactly one claim comment is
-        // posted, so the two scans cannot both take it.
+        // The badge is a lock, but this card names no holder — it carries no owner
+        // marker, so it is anyone's — and this service is the only one configured
+        // anyway. It is claimed by the ordinary scan and unbadged there, with no
+        // second rule. Exactly one claim comment is posted, so the two scans cannot
+        // both take it.
         let h = Harness::new(cfg(1, vec![], vec![], vec![]), "me");
         h.board.add_list("Up for Grabs");
         h.board
@@ -8081,12 +8227,31 @@ mod tests {
         assert!(!discuss_tail_passes(&unanswered, &gate));
     }
 
+    /// A badged card sitting at the head of `pick_from`, carrying the agent's
+    /// question and — when `marker` says so — an owner marker naming another service.
+    /// Unanswered on purpose: with no reply the parked sweep stops at its feedback
+    /// gate, so the **list scan** is the only route that can reach the card, which is
+    /// what these tests are about.
+    fn badged_card_in_pick_from(board: &MockBoard, marker: Option<&str>) {
+        board.add_list("Up for Grabs");
+        board.add_list("In Progress");
+        board.add_card("Up for Grabs", "parked", NARRATED_TITLE, "Body");
+        board.seed_card_label("parked", AWAITING_LABEL);
+        board.seed_comment_by("parked", "ask", PARK_QUESTION, SELF_ID, 200);
+        if let Some(marker) = marker {
+            board.seed_comment_by("parked", "park", marker, SELF_ID, 220);
+        }
+        board.set_clock(1000);
+    }
+
     #[test]
-    fn a_badged_card_dragged_into_another_services_pick_from_is_still_handed_over() {
-        // The ownership rule is confined to the parked sweep. A human dragging a badged
-        // card into another service's `pick_from` is the manual handoff the docs
-        // promise, so the ordinary list scan claims it, unbadges it and strips the
-        // marker — even though the marker names a different, still-live service.
+    fn a_badged_card_in_another_services_pick_from_is_left_for_its_owner() {
+        // The badge is a **lock**, in every list. A parked card that has ended up in
+        // another service's `pick_from` — dragged by a human, or moved there by its
+        // parker's own `on_claim` — still belongs to the service that asked the
+        // question, so the list scan steps over it exactly as the sweep does. Nothing
+        // is written to the card at all: not a claim it would take back, not the
+        // badge, not the marker.
         let h = Harness::on_board(
             Arc::new(MockBoard::new()),
             cfg(1, vec![], vec![], vec![]),
@@ -8094,26 +8259,284 @@ mod tests {
             OTHER_SERVICE,
             &[TEST_SERVICE, OTHER_SERVICE],
         );
-        h.board.add_list("Up for Grabs");
-        h.board
-            .add_card("Up for Grabs", "parked", NARRATED_TITLE, "Body");
-        h.board.seed_card_label("parked", AWAITING_LABEL);
-        h.board
-            .seed_comment_by("parked", "ask", PARK_QUESTION, SELF_ID, 200);
-        h.board
-            .seed_comment_by("parked", "park", &park_text(TEST_SERVICE), SELF_ID, 220);
-        h.board.set_clock(1000);
+        badged_card_in_pick_from(&h.board, Some(&park_text(TEST_SERVICE)));
+        let before = h.board.comments_on("parked");
 
-        // Unanswered, so only the drag can be what claims it.
+        assert_eq!(poll_claim(&h), None, "the rival service claims nothing");
+        assert_eq!(
+            h.board.comments_on("parked"),
+            before,
+            "and posts nothing — not even a claim comment it would take back"
+        );
+        assert!(
+            !h.board.actions().iter().any(|a| matches!(
+                a,
+                Action::RemoveLabel { label, .. } if label == AWAITING_LABEL
+            )),
+            "the badge is not taken off: {:?}",
+            h.board.actions()
+        );
+        assert!(
+            !h.board
+                .actions()
+                .iter()
+                .any(|a| matches!(a, Action::DeleteComment { .. })),
+            "and the marker is not stripped: {:?}",
+            h.board.actions()
+        );
+        assert!(is_badged(&h.board, "parked"), "still parked, still waiting");
+        assert_eq!(
+            park_owner(&h.board.comments_on("parked")),
+            Some(TEST_SERVICE),
+            "and still named for its owner"
+        );
+    }
+
+    #[test]
+    fn the_parking_service_claims_its_own_badged_card_from_its_own_pick_from() {
+        // The other half of the rule above: it is a lock held by *someone*, not a card
+        // nobody can take. The parker resumes its own badged card out of its own
+        // `pick_from` — the case a service whose `on_claim` does not move cards hits on
+        // the very next beat — and both directions of the instance family count as the
+        // parker, since `afkd::develop` and `afkd::develop+1` are one service wearing
+        // different index suffixes (ADR-0047 decision #8).
+        for parked_by in [
+            TEST_SERVICE,
+            &format!("{TEST_SERVICE}+1"),
+            &format!("{TEST_SERVICE}+12"),
+        ] {
+            let h = Harness::on_board(
+                Arc::new(MockBoard::new()),
+                cfg(1, vec![], vec![], vec![]),
+                "me",
+                TEST_SERVICE,
+                &[TEST_SERVICE, OTHER_SERVICE],
+            );
+            badged_card_in_pick_from(&h.board, Some(&park_text(parked_by)));
+
+            assert_eq!(
+                poll_claim(&h).as_deref(),
+                Some("parked"),
+                "{TEST_SERVICE} must resume what {parked_by} parked"
+            );
+            assert!(!is_badged(&h.board, "parked"), "{parked_by}");
+            assert!(
+                h.board
+                    .comments_on("parked")
+                    .iter()
+                    .all(|c| !is_park(&c.text)),
+                "and the marker goes with the badge: {:?}",
+                h.board.comments_on("parked")
+            );
+        }
+    }
+
+    #[test]
+    fn an_unmarked_badged_card_in_another_services_pick_from_is_still_claimed() {
+        // The pre-`8edce93e` card, which nothing migrates (ADR-0069): a badge with no
+        // marker under it names nobody, so the lock has no holder and any service's
+        // list scan takes it. The negative control for the two tests above — the rival
+        // reaches this card, so "it claimed nothing" there is the rule, not the reach.
+        let h = Harness::on_board(
+            Arc::new(MockBoard::new()),
+            cfg(1, vec![], vec![], vec![]),
+            "me",
+            OTHER_SERVICE,
+            &[TEST_SERVICE, OTHER_SERVICE],
+        );
+        badged_card_in_pick_from(&h.board, None);
+
         assert_eq!(poll_claim(&h).as_deref(), Some("parked"));
         assert!(!is_badged(&h.board, "parked"));
-        assert!(
-            h.board
-                .comments_on("parked")
+    }
+
+    #[test]
+    fn the_newest_park_marker_decides_ownership_whatever_order_the_board_returns() {
+        // A card carrying two markers is the state the best-effort prune is supposed to
+        // prevent and cannot promise: a delete that never reached the board leaves an
+        // older marker beside the live one. The **newest** decides, so a stale survivor
+        // can neither strand the card under a name nobody runs nor unlock one its owner
+        // is still waiting on — and the board's own ordering has no say, since a thread
+        // read is not sorted by anything the rule may depend on.
+        for (newest, claimed) in [(TEST_SERVICE, false), ("afkd::gone", true)] {
+            for newest_first in [false, true] {
+                let stale = if newest == TEST_SERVICE {
+                    "afkd::gone"
+                } else {
+                    TEST_SERVICE
+                };
+                let h = Harness::on_board(
+                    Arc::new(MockBoard::new()),
+                    cfg(1, vec![], vec![], vec![]),
+                    "me",
+                    OTHER_SERVICE,
+                    &[TEST_SERVICE, OTHER_SERVICE],
+                );
+                badged_card_in_pick_from(&h.board, None);
+                // Seeded in the order the thread comes back in, timed in the order they
+                // were posted — the two are independent, which is the point.
+                let (first, second) = if newest_first {
+                    (("new", newest, 300), ("old", stale, 220))
+                } else {
+                    (("old", stale, 220), ("new", newest, 300))
+                };
+                for (id, service, at) in [first, second] {
+                    h.board
+                        .seed_comment_by("parked", id, &park_text(service), SELF_ID, at);
+                }
+
+                let label = format!("newest {newest}, board order first={}", first.1);
+                assert_eq!(
+                    park_owner(&h.board.comments_on("parked")),
+                    Some(newest),
+                    "{label}"
+                );
+                assert_eq!(
+                    poll_claim(&h).is_some(),
+                    claimed,
+                    "{label}: only the newest marker locks the card"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_orphaned_parked_card_narrates_the_same_takeover_from_either_route() {
+        // Both routes into a card can now take one over from a parker this config no
+        // longer runs, so both owe the operator the same line — and they get it from
+        // one formatter (`orphan_takeover`) rather than from two hand-written strings.
+        // The sweep's route reaches the card by its reply, from a list nothing polls;
+        // the list scan's reaches an *unanswered* one sitting in `pick_from`. Same
+        // card, same vanished owner, same line.
+        //
+        // The card is the hostile one: the delimiter the line wraps its title in, wide
+        // CJK, an emoji and an em-dash.
+        let gone = "afkd::groom";
+        let ident = || TriggerIdentity {
+            owner: "me".into(),
+            service: TEST_SERVICE.into(),
+            roster: vec![TEST_SERVICE.into(), OTHER_SERVICE.into()],
+        };
+
+        // Route 1 — the parked sweep: answered, and sitting in `In Progress` where its
+        // parker's `on_claim` left it.
+        let swept = DiagHarness::as_service(cfg(1, vec![], vec![], vec![]), ident());
+        badged_card_in_pick_from(&swept.board, Some(&park_text(gone)));
+        swept
+            .board
+            .move_card("parked", "In Progress", ListPosition::Top)
+            .unwrap();
+        swept.board.seed_comment(
+            "parked",
+            "ran",
+            &ran_text("me", UNIX_EPOCH + Duration::from_secs(200)),
+            210,
+        );
+        swept
+            .board
+            .seed_comment_named("parked", "reply", PARK_REPLY, "mem-otto", "Otto Ek", 300);
+
+        // Route 2 — the ordinary list scan: unanswered, sitting in `pick_from`, which
+        // is where the sweep's feedback gate stops and only the list scan reaches.
+        let scanned = DiagHarness::as_service(cfg(1, vec![], vec![], vec![]), ident());
+        badged_card_in_pick_from(&scanned.board, Some(&park_text(gone)));
+
+        let mut lines = Vec::new();
+        for h in [&swept, &scanned] {
+            let claimed = h
+                .trigger
+                .poll(
+                    &(),
+                    &FakeClock::interrupting([Tick::Elapsed]),
+                    &StopToken::new(),
+                )
+                .expect("no fatal claim verdict")
+                .map(|u| u.card.id);
+            assert_eq!(
+                claimed.as_deref(),
+                Some("parked"),
+                "an orphaned card falls free on this route too"
+            );
+            let handovers: Vec<String> = stdout_lines(h)
+                .into_iter()
+                .filter(|l| l.contains("no longer runs"))
+                .collect();
+            assert_eq!(
+                handovers.len(),
+                1,
+                "narrated exactly once: {:?}",
+                stdout_lines(h)
+            );
+            assert!(
+                stderr_lines(h).is_empty()
+                    && !h.events().iter().any(|e| e.starts_with("service_error")),
+                "a handover is not a fault: {:?} {:?}",
+                stderr_lines(h),
+                h.events()
+            );
+            lines.push(handovers.into_iter().next().unwrap());
+        }
+        assert_eq!(
+            lines[0], lines[1],
+            "the sweep and the list scan narrate one line, not two spellings"
+        );
+        assert_eq!(
+            lines[0],
+            orphan_line(&narrated_card(NARRATED_TITLE), gone),
+            "and it is the shared formatter's, over the real card"
+        );
+    }
+
+    #[test]
+    fn an_unbadged_poll_asks_the_board_exactly_what_it_asked_before() {
+        // The cost rule the lock rides on. `card.labels` is already on every list
+        // record, so "is this card parked?" is free and gates everything the ownership
+        // test costs — an unbadged card must therefore pay for none of it. Asserted as
+        // the whole recorded call list, so a stray read shows up as a diff rather than
+        // slipping under a count.
+        let plain = Harness::new(cfg(1, vec![], vec![], vec![]), "me");
+        seed_source_card(&plain.board, "card1");
+        plain
+            .board
+            .add_card("Up for Grabs", "card2", "Next up", "Body");
+        plain.board.set_clock(1000);
+        assert_eq!(poll_claim(&plain).as_deref(), Some("card1"));
+        assert_eq!(
+            plain.board.calls(),
+            [
+                "board cards",
+                "resolve list",
+                "list cards",
+                "post comment",
+                "read comments",
+            ],
+            "no thread is read before the claim's own re-read"
+        );
+
+        // The paired leg, so the assertion above cannot be green because nothing looks
+        // at comments at all: badge the head card, and the scan does read its thread —
+        // once, to find out whose card it is.
+        let badged = Harness::new(cfg(1, vec![], vec![], vec![]), "me");
+        seed_source_card(&badged.board, "card1");
+        badged
+            .board
+            .add_card("Up for Grabs", "card2", "Next up", "Body");
+        badged.board.seed_card_label("card1", AWAITING_LABEL);
+        badged
+            .board
+            .seed_comment_by("card1", "park", &park_text(TEST_SERVICE), SELF_ID, 200);
+        badged.board.set_clock(1000);
+        assert_eq!(poll_claim(&badged).as_deref(), Some("card1"));
+        assert_eq!(
+            badged
+                .board
+                .calls()
                 .iter()
-                .all(|c| !is_park(&c.text)),
-            "and the marker goes with the badge: {:?}",
-            h.board.comments_on("parked")
+                .filter(|c| **c == "read comments")
+                .count(),
+            2,
+            "the ownership read, then the claim's re-read: {:?}",
+            badged.board.calls()
         );
     }
 
@@ -8367,6 +8790,167 @@ mod tests {
                 "move Discussion".to_string(),
                 "release".to_string(),
             ],
+        );
+        assert_eq!(
+            h.journal.calls().last().map(String::as_str),
+            Some("release me card1#c1000"),
+        );
+    }
+
+    #[test]
+    fn a_park_posts_the_owner_marker_before_it_releases_the_claim() {
+        // The window this card closes. The marker is what says whose card a badged one
+        // is; until it is up the card is badged and ownerless, which the orphan branch
+        // reads as anyone's. So the release goes LAST — a real park, driven through
+        // `drive`, must reach the board in the order claim, question, watermark,
+        // marker, release.
+        let h = Harness::new(park_cfg(), "me");
+        seed_park_board(&h.board);
+
+        h.trigger.drive(
+            &AskRunner::new(&h.board, "card1", Signal::Fault("parked".into())),
+            &one_beat(),
+            &StopToken::new(),
+        );
+
+        // A comment post leaves no `Action`, so the post-vs-removal order is read off
+        // the board's own call log. `seed_park_board` seeds no `[afkd-ran]` and no
+        // `[afkd-park]`, so nothing is pruned and the release is the beat's only
+        // removal — asserted as the whole filtered sequence, so a fixture that grows a
+        // prior fails here with a readable diff instead of quietly asserting less.
+        assert_eq!(
+            h.board
+                .calls()
+                .into_iter()
+                .filter(|c| matches!(*c, "post comment" | "delete comment"))
+                .collect::<Vec<_>>(),
+            [
+                "post comment",   // the claim
+                "post comment",   // the agent's question
+                "post comment",   // the `[afkd-ran]` watermark
+                "post comment",   // the `[afkd-park]` owner marker
+                "delete comment"  // …and only then the lease
+            ],
+            "the claim outlives every post a park owes: {:?}",
+            h.board.calls()
+        );
+        // And among the posts, the marker still follows the watermark — the ordering
+        // `post_backstop_if_silent` depends on, unchanged by the release moving past
+        // both of them.
+        let markers: Vec<String> = h
+            .board
+            .comments_on("card1")
+            .into_iter()
+            .filter(|c| is_ran(&c.text) || is_park(&c.text))
+            .map(|c| c.text)
+            .collect();
+        assert_eq!(
+            markers,
+            [
+                ran_text("me", UNIX_EPOCH + Duration::from_secs(100)),
+                park_text(TEST_SERVICE)
+            ],
+            "watermark then marker: {:?}",
+            h.board.comments_on("card1")
+        );
+        assert!(
+            h.board
+                .comments_on("card1")
+                .iter()
+                .all(|c| !is_claim(&c.text)),
+            "and the lease is gone once both are up: {:?}",
+            h.board.comments_on("card1")
+        );
+        assert!(is_badged(&h.board, "card1"));
+    }
+
+    #[test]
+    fn a_park_whose_marker_cannot_land_holds_the_claim_until_the_reap_posts_it() {
+        // The failure the marker's place in the verdict exists for: one refused post
+        // used to leave the card badged, unclaimed and ownerless for ever — `finish`
+        // never retried it and `PendingFinish` carried no field for it. Now the claim
+        // comment stays on the card instead, and a live claim is something every sweep
+        // and every list scan already steps over, so the card is locked for the whole
+        // retry with no new mechanism.
+        //
+        // Failed by text, not by stage: the claim, the agent's question, the watermark
+        // and the marker all post through the single `"post comment"` stage, so
+        // `fail("post comment")` would stop anything ever being claimed. The needle
+        // leaves this beat with exactly one failure.
+        let h = JournalHarness::new(park_cfg(), "me", MockJournal::empty());
+        seed_park_board(&h.board);
+        h.board.fail_post_matching(PARK_MARKER);
+
+        h.trigger.drive(
+            &AskRunner::new(&h.board, "card1", Signal::Fault("parked".into())),
+            &one_beat(),
+            &StopToken::new(),
+        );
+
+        assert_eq!(
+            h.journal.calls(),
+            vec!["claim me card1#c1000", "abandon me card1#c1000"],
+            "the park is undelivered, so the entry is held"
+        );
+        assert!(
+            h.board
+                .comments_on("card1")
+                .iter()
+                .any(|c| is_claim(&c.text)),
+            "the lease is held while the marker is owed: {:?}",
+            h.board.comments_on("card1")
+        );
+        assert!(
+            h.board
+                .comments_on("card1")
+                .iter()
+                .all(|c| !is_park(&c.text)),
+            "…which is the point: the card is badged with no owner on it: {:?}",
+            h.board.comments_on("card1")
+        );
+        // Everything else about the park did land — the badge, the question and the
+        // watermark — so only the marker is owed.
+        assert!(is_badged(&h.board, "card1"));
+        let posted = h.board.comments_on("card1");
+        assert!(
+            posted.iter().any(|c| c.text == PARK_QUESTION)
+                && posted.iter().any(|c| is_ran(&c.text)),
+            "the question and the watermark landed; only the marker did not: {posted:?}"
+        );
+
+        // The board comes back: the next beat's reap posts the marker and only THEN
+        // releases — `finish`'s order, replayed.
+        let before = h.board.calls().len();
+        h.board.clear_failure();
+        h.trigger.reap_stale_claims(&());
+
+        assert_eq!(
+            h.board.calls()[before..]
+                .iter()
+                .copied()
+                .filter(|c| matches!(*c, "post comment" | "delete comment"))
+                .collect::<Vec<_>>(),
+            ["post comment", "delete comment"],
+            "the marker, then the lease: {:?}",
+            &h.board.calls()[before..]
+        );
+        assert_eq!(
+            h.board
+                .comments_on("card1")
+                .into_iter()
+                .filter(|c| is_park(&c.text))
+                .map(|c| c.text)
+                .collect::<Vec<_>>(),
+            [park_text(TEST_SERVICE)],
+            "one marker, naming this service"
+        );
+        assert!(
+            h.board
+                .comments_on("card1")
+                .iter()
+                .all(|c| !is_claim(&c.text)),
+            "and the lease is finally free: {:?}",
+            h.board.comments_on("card1")
         );
         assert_eq!(
             h.journal.calls().last().map(String::as_str),

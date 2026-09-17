@@ -508,6 +508,10 @@ mod mock {
         members: Mutex<HashMap<String, String>>,
         /// A stage name that should fail with a transport error, if any.
         fail_stage: Mutex<Option<&'static str>>,
+        /// A substring that makes a *comment post* fail with a transport error, if
+        /// any — the finer-grained sibling of [`fail_stage`](Self::fail_stage), for
+        /// the several posts that share one stage name.
+        fail_post_needle: Mutex<Option<&'static str>>,
         /// A stage name that should panic (not error), if any — used to drive the
         /// trigger's panic-safe slot release.
         panic_stage: Mutex<Option<&'static str>>,
@@ -748,6 +752,19 @@ mod mock {
             *lock(&self.fail_stage) = Some(stage);
         }
 
+        /// Make every `post_comment` whose text contains `needle` fail until cleared,
+        /// leaving the other posts on that stage working.
+        ///
+        /// `fail("post comment")` is too wide wherever a beat posts more than one
+        /// comment: a park posts the claim, the agent's question, the `[afkd-ran]`
+        /// watermark and the `[afkd-park]` owner marker through the single
+        /// `"post comment"` stage, so naming the stage fails the claim and nothing
+        /// ever parks. Cleared by [`clear_failure`](Self::clear_failure), so "stop
+        /// failing" stays one knob.
+        pub(crate) fn fail_post_matching(&self, needle: &'static str) {
+            *lock(&self.fail_post_needle) = Some(needle);
+        }
+
         /// Make every call belonging to `stage` panic, reproducing a board call
         /// that panics mid-wind-down (the slot-stranding vector).
         pub fn panic_on(&self, stage: &'static str) {
@@ -757,6 +774,7 @@ mod mock {
         /// Stop failing.
         pub fn clear_failure(&self) {
             *lock(&self.fail_stage) = None;
+            *lock(&self.fail_post_needle) = None;
         }
 
         /// Set the wall-clock base (seconds since epoch) the next posted comment
@@ -909,6 +927,14 @@ mod mock {
 
         fn post_comment(&self, card_id: &str, text: &str) -> Result<Comment, BoardError> {
             self.guard("post comment")?;
+            // After the guard, so a post the board refused is still in `calls()` —
+            // a request that failed is a request that was made.
+            if lock(&self.fail_post_needle).is_some_and(|n| text.contains(n)) {
+                return Err(BoardError::Transport {
+                    stage: "post comment",
+                    reason: "mock failure".into(),
+                });
+            }
             let secs = self.next_post.fetch_add(1, Ordering::SeqCst);
             let comment = Comment {
                 id: format!("c{secs}"),
