@@ -724,6 +724,23 @@ it. **afkd does not touch your config**: you splice them in yourself with one re
 `include`, which [configuration](configuration.md#a-pack-of-fragments-you-installed)
 spells out.
 
+**Installing is host-local, and there is no remote install.** A target refuses, naming
+the rule — and so do `update`, `uninstall`, `plugins` and `unpack-skills`:
+
+```text
+afkd @orion install linear
+afkd: refusing unrecognized input: @orion
+  → install writes this host's own plugins root: run it on that host instead
+```
+
+Placing a plugin on another host would change nothing there on its own: every shape is
+armed by *config* — a service naming its kind, a `plugin` block, an `include` — a running
+daemon never rescans, and afkd will not edit a config file it cannot see. You have to
+reach that host to arm it anyway, and once there `afkd install` is one more line. The
+other half is the security property: an install runs a stranger's declared build line, so
+carrying it on the wire would turn a control channel that only starts, stops, fires and
+reads into one that fetches and compiles arbitrary code on the daemon's behalf.
+
 **There is no signing and no verification.** afkd checks no signature, no checksum
 and no publisher identity, and a plugin runs with your daemon's privileges. The one
 thing between you and a stranger's code is that you typed the source yourself:
@@ -952,7 +969,7 @@ under follow), hidden when everything fits.
 
 | Option | Where | What it does |
 |---|---|---|
-| `@host[:port]` | `afkd top`, `afkd status`, `afkd doctor`, `afkd validate` and the control verbs | Names the daemon to aim at, anywhere in the arguments — `afkd @orion top` and `afkd top @orion` are the same invocation. The port defaults to `8788`. Given to a command with no daemon to name — `unpack-skills`, `plugins`, `install`, `update`, `uninstall`, `trace`, or the bare run — it is unrecognised input. |
+| `@host[:port]` | `afkd top`, `afkd status`, `afkd doctor`, `afkd validate` and the control verbs | Names the daemon to aim at, anywhere in the arguments — `afkd @orion top` and `afkd top @orion` are the same invocation. The port defaults to `8788`. Given to a command with no daemon to name — `unpack-skills`, `plugins`, `install`, `update`, `uninstall`, `trace`, or the bare run — it is unrecognised input. The five verbs that read and write this host's own plugins and skills trees say so: the refusal names the host-local rule and tells you to run the verb on that host instead. |
 | `--log-format console\|json` | the bare run only | Format for afkd's **own** records — the console stream and the daemon log. `console` is the default; `json` emits one object per line, for a journal. Neither format reformats child output, so a run log is unaffected — but what reaches the *terminal* is always rendered as printable cells, so an escape sequence in a log line cannot repaint your screen. |
 | `--managed` | the bare run only | Marks the daemon as running under a process manager, which lets it sweep its own control group at exit. The packaged systemd unit sets it; never type it by hand. |
 | `-h`, `--help` | anywhere | Prints the usage screen and exits `0`. |

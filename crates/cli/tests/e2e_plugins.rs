@@ -760,6 +760,113 @@ fn afkd_plugins_ignores_a_directory_that_is_not_a_plugin() {
     assert!(err.is_empty(), "{err}");
 }
 
+#[test]
+fn a_target_on_a_host_local_verb_refuses_naming_the_rule() {
+    // ADR-0079 §2j at the surface, against the real binary: the five verbs that read and
+    // write *this* host's plugins and skills trees refuse the invocation's `@host[:port]`
+    // selector — as they always did, same offender, exit 2 — and now state the rule under
+    // it, so an operator can tell a decision from a gap. No daemon is started and nothing
+    // is dialled: the refusal is decided in the parser, before any connect.
+    let dir = dir_with_config("");
+
+    for (args, hint) in [
+        (
+            &["@orion", "install", "linear"][..],
+            "install writes this host's own plugins root: run it on that host instead",
+        ),
+        (
+            &["@orion", "update", "linear"],
+            "update writes this host's own plugins root: run it on that host instead",
+        ),
+        (
+            &["@orion", "uninstall", "linear"],
+            "uninstall writes this host's own plugins root: run it on that host instead",
+        ),
+        (
+            &["@orion", "plugins"],
+            "plugins lists this host's own plugins root: run it on that host instead",
+        ),
+        (
+            &["@orion", "unpack-skills"],
+            "unpack-skills writes this host's own skills tree: run it on that host instead",
+        ),
+    ] {
+        let (out, err, code) = run(dir.path(), args);
+        assert_eq!(code, Some(2), "`afkd {}`: {out}{err}", args.join(" "));
+        assert_eq!(
+            err.lines().collect::<Vec<_>>(),
+            vec![
+                "afkd: refusing unrecognized input: @orion",
+                &format!("  → {hint}"),
+            ],
+            "`afkd {}` printed the wrong refusal",
+            args.join(" ")
+        );
+        assert!(out.is_empty(), "`afkd {}`: {out}", args.join(" "));
+    }
+
+    // The offender is echoed as typed and the sentence under it is the verb's, so a target
+    // spelled with non-ASCII or as a bracketed IPv6 address changes the first line only.
+    for token in ["@münchen.example:9000", "@[::1]:8788", "@テスト"] {
+        let (out, err, code) = run(dir.path(), &[token, "install", "linear"]);
+        assert_eq!(code, Some(2), "`afkd {token} install linear`: {out}{err}");
+        assert_eq!(
+            err.lines().collect::<Vec<_>>(),
+            vec![
+                &format!("afkd: refusing unrecognized input: {token}"),
+                "  → install writes this host's own plugins root: run it on that host instead",
+            ],
+            "`afkd {token} install linear` printed the wrong refusal"
+        );
+    }
+
+    // Both faults are still refused, under the one hint: the target is the fault worth
+    // explaining, and the surplus keeps its place in the offender list.
+    let (out, err, code) = run(dir.path(), &["@orion", "plugins", "extra"]);
+    assert_eq!(code, Some(2), "{out}{err}");
+    assert_eq!(
+        err.lines().collect::<Vec<_>>(),
+        vec![
+            "afkd: refusing unrecognized input: @orion extra",
+            "  → plugins lists this host's own plugins root: run it on that host instead",
+        ],
+    );
+
+    // The two deliberately mute refusals, unchanged to the byte: a remote `trace` is a live
+    // card, so "run it on that host instead" would be a promise this repo is in the middle
+    // of breaking, and the bare run has no verb to name a rule with — including when it is
+    // typed with `--help`, which the target refuses ahead of.
+    for args in [
+        &["@orion", "trace", "x"][..],
+        &["@orion"],
+        &["@orion", "--help"],
+    ] {
+        let (out, err, code) = run(dir.path(), args);
+        assert_eq!(code, Some(2), "`afkd {}`: {out}{err}", args.join(" "));
+        assert_eq!(
+            err,
+            "afkd: refusing unrecognized input: @orion\n",
+            "`afkd {}` grew a line",
+            args.join(" ")
+        );
+    }
+
+    // The negative controls, so none of the above can pass on a binary that simply refuses
+    // everything: a host-local `install` with no target fails on its *own* fault, exit 1,
+    // with neither the refusal body nor an arrow line…
+    let (out, err, code) = run(dir.path(), &["install", "./nope"]);
+    assert_eq!(code, Some(1), "{out}{err}");
+    assert!(err.contains("is not a directory on this host"), "{err}");
+    assert!(!err.contains("refusing unrecognized input"), "{err}");
+    assert!(!err.contains('→'), "{err}");
+
+    // …and a bare `plugins` still answers for this host, exit 0, silent on stderr.
+    let (out, err, code) = run(dir.path(), &["plugins"]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert_eq!(out, "afkd: no plugins installed\n");
+    assert!(err.is_empty(), "{err}");
+}
+
 /// Set the owner-execute bit on `path` — the plugin `exec` fixture needs to be runnable
 /// for the spawn-nothing test's positive control to mean anything.
 fn set_executable(path: &Path) {

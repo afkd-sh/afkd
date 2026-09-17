@@ -224,8 +224,8 @@ pub(crate) enum Route {
 }
 
 impl Route {
-    /// The plain refusal: unrecognized input with no `→` line. Every site but the
-    /// retired `top` positional builds one of these.
+    /// The plain refusal: unrecognized input with no `→` line — the sites with no
+    /// spelling to point at.
     pub(crate) fn unrecognized(words: Vec<String>) -> Self {
         Route::Unrecognized { words, hint: None }
     }
@@ -476,13 +476,12 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
     }
     // A target names a daemon, so only the daemon-facing commands may consume it: `top`,
     // `status`, `reload`, `runs`, `queue`, `doctor`, `validate` and the five service control
-    // verbs (ADR-0079 §2a/§2b/§2d/§2e/§2f/§2g).
-    // Anywhere
-    // else — including the implicit run — the selector is unrecognized input, refused by the
-    // token as typed, sigil included.
+    // verbs (ADR-0079 §2a/§2b/§2d/§2e/§2f/§2g). Anywhere else — including the implicit run —
+    // the selector is unrecognized input, refused by the token as typed, sigil included.
     // Placed before the refusal check below, so `afkd @orion` and `afkd @orion --help`
     // refuse rather than running or printing help: that precedence is the existing one,
     // inherited, not re-implemented.
+    let mut host_local = None;
     if !matches!(
         command,
         Some(
@@ -498,6 +497,9 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
     ) {
         if let Some(token) = target_token {
             unrecognized.push(token);
+            // Tied to the push, not to `command`: no target consumed ⇒ no hint, which is
+            // what keeps `afkd @a/b install` (a `/`-bearing value, ADR-0079 §2i) mute.
+            host_local = host_local_hint(command);
         }
     }
     // `status`, `top`, `unpack-skills`, `plugins` and `reload` take no positional (they act on the
@@ -555,9 +557,17 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
         }
     }
 
-    // Unrecognized input refuses, regardless of any valid words alongside it.
+    // Unrecognized input refuses, regardless of any valid words alongside it — carrying the
+    // host-local hint when the target block recorded one, whatever else joined the offenders
+    // since (a run-only flag before it, a surplus positional after it).
     if !unrecognized.is_empty() {
-        return Ok(Route::unrecognized(unrecognized));
+        return Ok(match host_local {
+            Some(hint) => Route::Unrecognized {
+                words: unrecognized,
+                hint: Some(hint.to_string()),
+            },
+            None => Route::unrecognized(unrecognized),
+        });
     }
     if help {
         return Ok(Route::Help);
@@ -649,6 +659,35 @@ fn remote_config_word(command: Option<Command>) -> Option<&'static str> {
     match command {
         Some(Command::Doctor) => Some("doctor"),
         Some(Command::Validate) => Some("validate"),
+        _ => None,
+    }
+}
+
+/// The `→` line for a target given to a **host-local** command (ADR-0079 §2j): the five
+/// verbs that read and write the plugins and skills trees of the machine they run on, and
+/// that no wire command carries. `None` for every other command — `trace` included, whose
+/// remote form is its own change, and the bare run, which has no verb to name.
+///
+/// Five literal sentences rather than one interpolated one: `plugins` *lists* where the
+/// others *write*, and `unpack-skills` names a skills tree rather than the plugins root, so
+/// a shared sentence would need more exceptions than it saves.
+fn host_local_hint(command: Option<Command>) -> Option<&'static str> {
+    match command {
+        Some(Command::Install) => {
+            Some("install writes this host's own plugins root: run it on that host instead")
+        }
+        Some(Command::Update) => {
+            Some("update writes this host's own plugins root: run it on that host instead")
+        }
+        Some(Command::Uninstall) => {
+            Some("uninstall writes this host's own plugins root: run it on that host instead")
+        }
+        Some(Command::Plugins) => {
+            Some("plugins lists this host's own plugins root: run it on that host instead")
+        }
+        Some(Command::UnpackSkills) => {
+            Some("unpack-skills writes this host's own skills tree: run it on that host instead")
+        }
         _ => None,
     }
 }
@@ -1089,10 +1128,17 @@ mod tests {
             Route::Uninstall(Some("@テスト/媒体".into()))
         );
         // The widening is exactly the `/` and nothing more: a flat `@…` word is still the
-        // invocation's target, and still unrecognized input at a verb that names no daemon.
+        // invocation's target, and still unrecognized input at a verb that names no daemon —
+        // now saying why (ADR-0079 §2j).
         assert_eq!(
             route(&["install", "@orion"]),
-            Route::unrecognized(vec!["@orion".into()])
+            Route::Unrecognized {
+                words: vec!["@orion".into()],
+                hint: Some(
+                    "install writes this host's own plugins root: run it on that host instead"
+                        .into()
+                ),
+            }
         );
     }
 
@@ -1156,8 +1202,13 @@ mod tests {
         // `top`, `status`, `reload`, `runs`, `queue`, `doctor`, `validate` and the five control
         // verbs are the commands with a daemon to name. Everywhere else — the implicit run
         // included — the selector is unrecognized input, refused by the `@…` token itself,
-        // sigil included.
-        for command in [&[][..], &["unpack-skills"], &["plugins"], &["trace"]] {
+        // sigil included. `doctor` left this set with ADR-0079 §2f and `validate` with §2g.
+        //
+        // These two are the refusals that stay **mute**: a remote `trace` is a live card, so
+        // "run it on that host instead" would be a promise this repo is in the middle of
+        // breaking, and the bare run has no verb to name its rule with (ADR-0079 §2/§2j). The
+        // five host-local verbs moved to the sibling test below, which asserts their hint.
+        for command in [&[][..], &["trace"], &["trace", "x"]] {
             let mut args = vec!["@orion"];
             args.extend_from_slice(command);
             assert_eq!(
@@ -1167,6 +1218,129 @@ mod tests {
                 command.join(" ")
             );
         }
+    }
+
+    #[test]
+    fn a_target_on_a_host_local_command_names_the_rule() {
+        // ADR-0079 §2j: the five verbs that read and write *this* host's plugins and skills
+        // trees refuse the selector as before — same offender, same exit — and say why, so an
+        // operator can tell the decision from a gap. The selector is position-free, so each
+        // reads the same whichever end it is typed at.
+        let cases: [(&[&str], &str); 5] = [
+            (
+                &["install", "linear"],
+                "install writes this host's own plugins root: run it on that host instead",
+            ),
+            (
+                &["update", "linear"],
+                "update writes this host's own plugins root: run it on that host instead",
+            ),
+            (
+                &["uninstall", "linear"],
+                "uninstall writes this host's own plugins root: run it on that host instead",
+            ),
+            (
+                &["plugins"],
+                "plugins lists this host's own plugins root: run it on that host instead",
+            ),
+            (
+                &["unpack-skills"],
+                "unpack-skills writes this host's own skills tree: run it on that host instead",
+            ),
+        ];
+        for (command, hint) in cases {
+            let expected = Route::Unrecognized {
+                words: vec!["@orion".into()],
+                hint: Some(hint.into()),
+            };
+            let mut leading = vec!["@orion"];
+            leading.extend_from_slice(command);
+            assert_eq!(
+                route(&leading),
+                expected,
+                "`afkd @orion {}` refused without naming the rule",
+                command.join(" ")
+            );
+            let mut trailing = command.to_vec();
+            trailing.push("@orion");
+            assert_eq!(
+                route(&trailing),
+                expected,
+                "`afkd {} @orion` refused without naming the rule",
+                command.join(" ")
+            );
+        }
+    }
+
+    #[test]
+    fn the_host_local_hint_is_the_verbs_and_not_the_targets_spelling() {
+        // The offender is echoed as typed — an IDN host, a bracketed IPv6 address, a
+        // non-ASCII name — while the sentence under it is the *verb's*, so nothing about how
+        // the target is spelled can change the rule being stated.
+        for token in ["@münchen.example:9000", "@[::1]:8788", "@テスト"] {
+            assert_eq!(
+                route(&[token, "install", "linear"]),
+                Route::Unrecognized {
+                    words: vec![token.into()],
+                    hint: Some(
+                        "install writes this host's own plugins root: run it on that host instead"
+                            .into()
+                    ),
+                },
+                "`afkd {token} install linear`"
+            );
+        }
+        // A bare sigil is the one `@` word that keeps the mute refusal here: it is refused as
+        // a malformed selector before one is ever formed, so no target reaches `install` and
+        // the host-local rule is not the fault to state (`@a @b install` is the same shape —
+        // the surplus is refused where it is seen, and only the accepted one carries a rule).
+        assert_eq!(
+            route(&["@", "install"]),
+            Route::unrecognized(vec!["@".into()])
+        );
+    }
+
+    #[test]
+    fn a_target_and_a_surplus_on_a_host_local_command_refuse_under_one_hint() {
+        // The hint rides under whatever the offender list ends up being: it is recorded where
+        // the target is consumed, and the blocks around it still add their own faults. Two
+        // words, one hint — the target is the fault worth explaining.
+        assert_eq!(
+            route(&["@orion", "plugins", "extra"]),
+            Route::Unrecognized {
+                words: vec!["@orion".into(), "extra".into()],
+                hint: Some(
+                    "plugins lists this host's own plugins root: run it on that host instead"
+                        .into()
+                ),
+            }
+        );
+        // And the composition from the other side: the run-only-flag block decides first, so
+        // `--log-format` leads the list and the target keeps its place under the same hint.
+        assert_eq!(
+            route(&["@orion", "install", "--log-format=json"]),
+            Route::Unrecognized {
+                words: vec!["--log-format".into(), "@orion".into()],
+                hint: Some(
+                    "install writes this host's own plugins root: run it on that host instead"
+                        .into()
+                ),
+            }
+        );
+        // A second `@…` mints no second hint: the surplus selector keeps its own place in the
+        // offender list — refused where it is seen, before the first reaches the verb — and
+        // the one rule stated is still the verb's (ADR-0079 §2j is not a hint *for* a stray
+        // target).
+        assert_eq!(
+            route(&["@a", "@b", "uninstall"]),
+            Route::Unrecognized {
+                words: vec!["@b".into(), "@a".into()],
+                hint: Some(
+                    "uninstall writes this host's own plugins root: run it on that host instead"
+                        .into()
+                ),
+            }
+        );
     }
 
     #[test]
@@ -1268,7 +1442,13 @@ mod tests {
         );
         assert_eq!(
             route(&["@orion", "plugins"]),
-            Route::unrecognized(vec!["@orion".into()])
+            Route::Unrecognized {
+                words: vec!["@orion".into()],
+                hint: Some(
+                    "plugins lists this host's own plugins root: run it on that host instead"
+                        .into()
+                ),
+            }
         );
         assert_eq!(
             route(&["plugins", "--bogus"]),
