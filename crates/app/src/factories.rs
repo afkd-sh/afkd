@@ -46,7 +46,7 @@ use afkd_system::{ChildProcessGroups, LazyFsWatch, SystemClock, SystemWallClock,
 use afkd_trello::{TrelloClient, TrelloTrigger, TriggerIdentity};
 
 use crate::companion::CompanionSpec;
-use crate::plugins::{Builtins, InstalledPlugin, PluginKind, Plugins};
+use crate::plugins::{self, Builtins, InstalledPlugin, PluginKind, Plugins};
 use crate::plugintrigger::{PluginSpine, PluginTrigger, PluginUnits};
 use crate::pluginworker::{self, PluginWorker};
 use crate::{
@@ -605,18 +605,64 @@ fn lookup(table: &'static [(&str, &[&str])], kind: &str) -> &'static [&'static s
 /// cardinality (so a typo gets the same `suggest::nearest` hint), then one
 /// [`SettingsTree::require_present`] per required key (so an omission points at the
 /// block's own opening brace instead of line 0).
+///
+/// And it is that at **every** level: a manifest declares its nested vocabulary by dotted
+/// path, so a `trigger linear { on_done { add_labl "x" } }` is judged by the `on_done`
+/// table exactly as the top level is judged by the kind's — the same descent the built-in
+/// forge triggers do over their own lifecycle bodies.
 fn validate_plugin_settings(
     decl: &PluginKind,
     settings: &SettingsTree,
     kind: &str,
 ) -> Result<(), ConfigError> {
-    settings
-        .reject_unknown(&decl.allowed(), &decl.repeatable())
+    validate_level(decl, settings, kind, "")
+}
+
+/// One level of [`validate_plugin_settings`]' descent: the tree at `path`, judged by the
+/// vocabulary declared for `path`, then each nested block it carries.
+///
+/// First fault wins, in source order within a level and depth-first below it, so an
+/// operator meets the outermost problem first. A nested block written under a key with no
+/// `[[block]]` declaring it is a fault of its own rather than a pass-through: that is
+/// `docs/plugins.md`'s "declare nothing and your kind's block must be empty" rule extended
+/// downward, and an **empty** such block is the same fault, because the block was written.
+fn validate_level(
+    decl: &PluginKind,
+    tree: &SettingsTree,
+    kind: &str,
+    path: &str,
+) -> Result<(), ConfigError> {
+    // Total rather than a panic: the descent below only enters a declared path, so `None`
+    // is unreachable here, and this crate denies `expect_used`.
+    let vocab = decl.vocab_at(path).unwrap_or_default();
+    tree.reject_unknown(&vocab.allowed(), &vocab.repeatable())
         .map_err(|e| invalid_setting(kind, e))?;
-    for key in decl.required() {
-        settings
-            .require_present(key)
+    for key in vocab.required() {
+        // At a nested level this stamps that block's own opening brace, so a required key
+        // missing from a written `on_done { … }` faults at the inner brace, never line 0.
+        tree.require_present(key)
             .map_err(|e| invalid_setting(kind, e))?;
+    }
+    for entry in tree.entries() {
+        let Some(block) = entry.block.as_ref() else {
+            continue;
+        };
+        let child = plugins::child_path(path, &entry.key);
+        if decl.vocab_at(&child).is_none() {
+            return Err(invalid_setting(
+                kind,
+                SettingsError {
+                    key: entry.key.clone(),
+                    line: entry.line,
+                    problem: format!(
+                        "setting `{}` takes no block; the plugin declares no \
+                         `[[block]]` for `{child}`",
+                        entry.key
+                    ),
+                },
+            ));
+        }
+        validate_level(decl, block, kind, &child)?;
     }
     Ok(())
 }
@@ -1811,7 +1857,8 @@ mod tests {
              source = \"/srv/webui\"\nexec = \"bin/webui\"\n\
              \n[config]\nsettings = [\"port\", \"refresh\", \"stale\", \"allow\", \
              \"title\", \"verbose\", \"tls\"]\nrequired = [\"port\"]\n\
-             repeatable = [\"allow\"]\ndurations = [\"refresh\"]\n",
+             repeatable = [\"allow\"]\ndurations = [\"refresh\"]\n\
+             \n[[config.block]]\npath = \"tls\"\nsettings = [\"cert\"]\n",
         )
         .expect("manifest");
         let (plugins, faults) = ProviderRegistry::load_plugins_from(root);
@@ -1991,6 +2038,302 @@ mod tests {
             }
             other => panic!("both surfaces must raise one InvalidSetting: {other:?}"),
         }
+    }
+
+    /// A plugin `provider` whose `linear` trigger kind declares the built-in `trello`
+    /// vocabulary — the flat keys, and `on_done` as a nested `[[trigger.block]]` with the
+    /// lifecycle actions in it.
+    ///
+    /// `blocks` is spliced in verbatim, so one test can plant the same kind **without** a
+    /// nested declaration and prove the two halves of "declare a block or you cannot write
+    /// one" against one fixture.
+    fn plant_lifecycle_provider(root: &std::path::Path, blocks: &str) -> ProviderRegistry {
+        let home = root.join("linear");
+        std::fs::create_dir_all(&home).expect("plugin dir");
+        std::fs::write(
+            home.join("afkd-plugin.toml"),
+            format!(
+                "name = \"linear\"\nversion = \"0.3.1\"\nproto = 1\nshape = \"provider\"\n\
+                 source = \"/srv/linear\"\nexec = \"afkd-linear\"\n\
+                 \n[[trigger]]\nkind = \"linear\"\n\
+                 settings = [\"board\", \"api_key\", \"token\", \"poll_interval\", \
+                 \"without_label\", \"on_claim\", \"on_done\"]\n\
+                 required = [\"board\", \"api_key\", \"token\"]\n\
+                 repeatable = [\"without_label\"]\ndurations = [\"poll_interval\"]\n{blocks}"
+            ),
+        )
+        .expect("manifest");
+        let (plugins, faults) = ProviderRegistry::load_plugins_from(root);
+        assert!(faults.is_empty(), "{faults:?}");
+        ProviderRegistry::with_plugins(plugins)
+    }
+
+    /// The `[[trigger.block]]` tables [`plant_lifecycle_provider`] plants for the two
+    /// levels a lifecycle body reaches: the actions, and `move_to`'s position.
+    const LIFECYCLE_BLOCKS: &str = "\n[[trigger.block]]\npath = \"on_done\"\n\
+         settings = [\"add_label\", \"remove_label\", \"comment\", \"move_to\", \
+         \"mark_complete\"]\n\
+         repeatable = [\"add_label\", \"remove_label\", \"comment\"]\n\
+         \n[[trigger.block]]\npath = \"on_done.move_to\"\nsettings = [\"at\"]\n";
+
+    /// The one config template both sides of the parity test are cut from: a realistic
+    /// lifecycle body — two labels, a wide-glyph comment, a value-carrying `move_to` — with
+    /// `{kind}` the only hole. Written once, so the offending line matches by
+    /// construction rather than by hand.
+    fn lifecycle_config(kind: &str, action: &str) -> String {
+        format!(
+            "service ship {{\n  work_dir \"/repo\"\n\
+             \x20 trigger {kind} {{\n\
+             \x20   board \"https://trello.com/b/abc/ship\"\n\
+             \x20   api_key \"k\"\n\
+             \x20   token \"t\"\n\
+             \x20   on_done {{\n\
+             \x20     add_label \"shipped\"\n\
+             \x20     {action} \"reviewed\"\n\
+             \x20     comment \"デプロイ 済み — 2 tests added\"\n\
+             \x20     move_to \"Done\" {{ at top }}\n\
+             \x20   }}\n\
+             \x20 }}\n\
+             \n  run {{ run_cmd \"true\" }}\n}}\n"
+        )
+    }
+
+    /// The fault the built-in `trello` trigger raises for `config`, through the **same**
+    /// two calls `trello_trigger_factory` makes.
+    fn through_trello(config: &Config) -> Option<ConfigError> {
+        afkd_trello::board_config(&config.services[0].trigger.settings)
+            .err()
+            .map(|e| invalid_setting(afkd_trello::TRIGGER_KIND, e))
+    }
+
+    /// The fault a plugin kind raises for `config`, through `validate_plugin_settings`.
+    fn through_plugin(providers: &ProviderRegistry, config: &Config) -> Option<ConfigError> {
+        let decl = providers
+            .plugin_trigger(&config.services[0].trigger.kind)
+            .expect("the provider's kind resolves");
+        validate_plugin_settings(
+            decl,
+            &config.services[0].trigger.settings,
+            &config.services[0].trigger.kind,
+        )
+        .err()
+    }
+
+    /// A misspelled action **inside** a lifecycle block reads exactly as the built-in
+    /// `trello` trigger's does — the parity that makes a plugin able to reproduce what the
+    /// built-in forge triggers do, rather than fault at run time or ignore the line.
+    ///
+    /// Met by construction rather than by a matched string: both sides reach the same
+    /// `reject_unknown` over the same vocabulary and the same `invalid_setting`. The test's
+    /// job is to prove the construction, so it compares the two faults field by field and
+    /// then their whole rendering, masking only the kind tag.
+    #[test]
+    fn a_nested_plugin_typo_reads_exactly_like_the_builtins() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let providers = plant_lifecycle_provider(tmp.path(), LIFECYCLE_BLOCKS);
+
+        let builtin = through_trello(&load_src(&lifecycle_config("trello", "add_labl")))
+            .expect("the built-in refuses the typo");
+        let config = load_src(&lifecycle_config("linear", "add_labl"));
+        let plugin = through_plugin(&providers, &config).expect("the plugin kind refuses it too");
+
+        match (&builtin, &plugin) {
+            (
+                ConfigError::InvalidSetting {
+                    kind: builtin_kind,
+                    key: builtin_key,
+                    line: builtin_line,
+                    problem: builtin_problem,
+                },
+                ConfigError::InvalidSetting {
+                    kind: plugin_kind,
+                    key: plugin_key,
+                    line: plugin_line,
+                    problem: plugin_problem,
+                },
+            ) => {
+                assert_eq!(builtin_key, plugin_key, "the same key is named");
+                assert_eq!(
+                    builtin_line, plugin_line,
+                    "one template, one line — the fault is at the typo, not the block"
+                );
+                assert_ne!(*plugin_line, 0, "a nested fault is never at line 0");
+                assert_eq!(
+                    builtin_problem, plugin_problem,
+                    "the wording — `did you mean …?` included — must be byte-identical"
+                );
+                assert!(
+                    plugin_problem.contains("did you mean `add_label`?"),
+                    "the hint descends with the validation: {plugin_problem}"
+                );
+                assert_eq!(
+                    (builtin_kind.as_str(), plugin_kind.as_str()),
+                    ("trello", "linear")
+                );
+            }
+            other => panic!("both surfaces must raise one InvalidSetting: {other:?}"),
+        }
+        // …and the whole rendered card agrees, modulo the one word that is the kind.
+        assert_eq!(
+            builtin.to_string().replace("trello", "linear"),
+            plugin.to_string()
+        );
+
+        // The parity is not vacuous: the SAME body spelled correctly validates clean on
+        // both sides, so the agreement above is about the fault and not about both
+        // refusing everything.
+        let clean = load_src(&lifecycle_config("linear", "add_label"));
+        assert!(
+            through_plugin(&providers, &clean).is_none(),
+            "{:?}",
+            through_plugin(&providers, &clean)
+        );
+        assert!(
+            through_trello(&load_src(&lifecycle_config("trello", "add_label"))).is_none(),
+            "the built-in accepts the same body"
+        );
+    }
+
+    /// A nested block under a key no `[[block]]` declares is a **fault**, not a
+    /// pass-through — `docs/plugins.md`'s "declare nothing and your kind's block must be
+    /// empty" rule, extended downward. An empty such block is the same fault: the block
+    /// was written.
+    #[test]
+    fn a_nested_block_under_an_undeclared_key_is_a_load_fault() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        // The same kind, with `on_done` in `settings` but NO `[[trigger.block]]` for it.
+        let providers = plant_lifecycle_provider(tmp.path(), "");
+
+        for (case, body) in [
+            ("a written body", "on_done { add_label \"shipped\" }"),
+            ("an empty body", "on_done { }"),
+        ] {
+            let config = load_src(&format!(
+                "service ship {{\n  work_dir \"/repo\"\n\
+                 \x20 trigger linear {{\n    board \"b\"\n    api_key \"k\"\n    token \"t\"\n\
+                 \x20   {body}\n  }}\n\n  run {{ run_cmd \"true\" }}\n}}\n"
+            ));
+            match through_plugin(&providers, &config) {
+                Some(ConfigError::InvalidSetting {
+                    key, line, problem, ..
+                }) => {
+                    assert_eq!(key, "on_done", "{case}: the fault names the key");
+                    assert_eq!(line, 7, "{case}: at the key's own line");
+                    assert_eq!(
+                        problem,
+                        "setting `on_done` takes no block; the plugin declares no \
+                         `[[block]]` for `on_done`",
+                        "{case}"
+                    );
+                }
+                other => panic!("{case}: expected one InvalidSetting, got {other:?}"),
+            }
+        }
+
+        // The control: declare the block and the very same body validates.
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let providers = plant_lifecycle_provider(tmp.path(), LIFECYCLE_BLOCKS);
+        for body in ["on_done { add_label \"shipped\" }", "on_done { }"] {
+            let config = load_src(&format!(
+                "service ship {{\n  work_dir \"/repo\"\n\
+                 \x20 trigger linear {{\n    board \"b\"\n    api_key \"k\"\n    token \"t\"\n\
+                 \x20   {body}\n  }}\n\n  run {{ run_cmd \"true\" }}\n}}\n"
+            ));
+            assert!(
+                through_plugin(&providers, &config).is_none(),
+                "a declared block accepts its own body: {body}"
+            );
+        }
+    }
+
+    /// A block's `required` key binds only when the block is **written** — an absent
+    /// `on_done` is not a missing `add_label` — and when it does bind, the fault points at
+    /// that inner block's own opening brace rather than the meaningless line 0.
+    #[test]
+    fn a_blocks_required_key_binds_only_when_the_block_is_written() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let providers = plant_lifecycle_provider(
+            tmp.path(),
+            "\n[[trigger.block]]\npath = \"on_done\"\n\
+             settings = [\"add_label\", \"comment\"]\nrequired = [\"add_label\"]\n\
+             repeatable = [\"add_label\", \"comment\"]\n",
+        );
+        let with_body = |body: &str| {
+            load_src(&format!(
+                "service ship {{\n  work_dir \"/repo\"\n\
+                 \x20 trigger linear {{\n    board \"b\"\n    api_key \"k\"\n    token \"t\"\n\
+                 {body}\x20 }}\n\n  run {{ run_cmd \"true\" }}\n}}\n"
+            ))
+        };
+
+        // (a) No `on_done` at all: nothing binds.
+        assert!(
+            through_plugin(&providers, &with_body("")).is_none(),
+            "an absent block is not a missing inner key"
+        );
+
+        // (b) Written without it: the fault, at the inner block's own brace.
+        let config = with_body("    on_done {\n      comment \"デプロイ 済み\"\n    }\n");
+        match through_plugin(&providers, &config) {
+            Some(ConfigError::InvalidSetting {
+                key, line, problem, ..
+            }) => {
+                assert_eq!(key, "add_label");
+                assert_eq!(problem, "missing required setting `add_label`");
+                assert_eq!(
+                    line, 7,
+                    "the inner `on_done {{` line, not the trigger's and never 0"
+                );
+            }
+            other => panic!("expected one InvalidSetting, got {other:?}"),
+        }
+
+        // (c) Written with it: clean.
+        assert!(through_plugin(
+            &providers,
+            &with_body(
+                "    on_done {\n      add_label \"shipped\"\n      comment \"done\"\n    }\n"
+            )
+        )
+        .is_none(),);
+    }
+
+    /// A `[[block]]` the operator never writes changes nothing, and a plugin that declares
+    /// none behaves exactly as it did before nested vocabularies existed.
+    ///
+    /// One parity assertion over one fixture rather than two hand-written expected values:
+    /// the same flat config is lowered under both manifests and the two must agree.
+    #[test]
+    fn a_declared_block_the_config_never_writes_changes_nothing() {
+        let flat = "service ship {\n  work_dir \"/repo\"\n\
+             \x20 trigger linear {\n    board \"https://trello.com/b/abc/ship\"\n\
+             \x20   api_key \"k\"\n    token \"t\"\n    poll_interval 1m\n\
+             \x20   without_label \"blocked\"\n    without_label \"待ち\"\n  }\n\
+             \n  run { run_cmd \"true\" }\n}\n";
+
+        let declared = tempfile::tempdir().expect("tempdir");
+        let with_blocks = plant_lifecycle_provider(declared.path(), LIFECYCLE_BLOCKS);
+        let bare = tempfile::tempdir().expect("tempdir");
+        let without_blocks = plant_lifecycle_provider(bare.path(), "");
+
+        let config = load_src(flat);
+        let settings = &config.services[0].trigger.settings;
+        assert!(
+            through_plugin(&with_blocks, &config).is_none(),
+            "an unwritten block is inert"
+        );
+        assert!(through_plugin(&without_blocks, &config).is_none());
+        assert_eq!(
+            pluginworker::settings_json(
+                with_blocks.plugin_trigger("linear").expect("the kind"),
+                settings
+            ),
+            pluginworker::settings_json(
+                without_blocks.plugin_trigger("linear").expect("the kind"),
+                settings
+            ),
+            "declaring a nested vocabulary the config never reaches moves nothing"
+        );
     }
 
     #[test]

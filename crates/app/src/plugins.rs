@@ -143,6 +143,10 @@ struct ConfigDecl {
     /// change that makes the daemon run a companion needs it to decide whether a block changed.
     #[serde(default)]
     durations: Vec<String>,
+    /// The `[[config.block]]` tables: the vocabulary of every **nested** block the
+    /// `plugin` block may carry, read by the same code a kind's is.
+    #[serde(default)]
+    block: Vec<BlockDecl>,
 }
 
 /// One `[[trigger]]`/`[[worker]]` table: a kind and everything the four in-tree readers
@@ -167,6 +171,40 @@ struct KindDecl {
     /// The host tools the kind needs at run time, which `doctor` probes.
     #[serde(default)]
     requires: Vec<RequirementDecl>,
+    /// The `[[trigger.block]]`/`[[worker.block]]` tables: the vocabulary of every
+    /// **nested** block the kind's block may carry, one table per dotted path.
+    #[serde(default)]
+    block: Vec<BlockDecl>,
+}
+
+/// One `[[trigger.block]]`/`[[worker.block]]`/`[[config.block]]` table: the vocabulary of
+/// one **nested** block, named by a dotted `path` into the settings tree of the kind (or
+/// the companion) declaring it.
+///
+/// A dotted path rather than TOML nesting (`[[trigger.block.block]]`): the tables are then
+/// order-free, flat to read, and each one is independently checkable. Depth is bounded by
+/// the DSL's own nesting cap, so a path deeper than a config could ever write is a dead
+/// table, not a fault.
+///
+/// It carries the three lists a kind carries, and deliberately **not** `durations`:
+/// `canonicalize_tree` canonicalizes top-level entries only, because a nested key of the
+/// same spelling is a different key — and built-ins behave the same way, so a nested
+/// `durations` for plugins alone would be a divergence rather than a fix.
+#[derive(Debug, Deserialize)]
+struct BlockDecl {
+    /// The dotted path this vocabulary governs — `on_done`, `on_done.move_to`. Its first
+    /// segment is a key of the declaring kind's own `settings`, and every later segment a
+    /// key of the `settings` of the `[[block]]` declaring its parent path.
+    path: String,
+    /// Every setting the nested block may carry.
+    #[serde(default)]
+    settings: Vec<String>,
+    /// The settings the nested block must carry — binding only when the block is written.
+    #[serde(default)]
+    required: Vec<String>,
+    /// The settings that may be written more than once (read as a sequence).
+    #[serde(default)]
+    repeatable: Vec<String>,
 }
 
 /// One `[[trigger.requires]]` table: a program that must resolve on `PATH` and run.
@@ -206,26 +244,95 @@ pub(crate) struct PluginKind {
     /// The host requirements this kind declares, already lowered to the engine's carriage
     /// so the build folds them in without re-reading the manifest.
     pub(crate) requires: Vec<HostRequirement>,
+    /// The vocabulary of every **nested** block, keyed by its dotted path — the resolved
+    /// `[[block]]` tables. A `BTreeMap` so equality and iteration stay deterministic, and
+    /// empty for a manifest that declares none, which is exactly "every nested block is
+    /// refused".
+    blocks: BTreeMap<String, BlockVocab>,
 }
 
-impl PluginKind {
+/// One resolved [`BlockDecl`]: what a nested block at one path may carry. Owned, because
+/// [`PluginKind`] is what outlives the manifest text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct BlockVocab {
+    settings: Vec<String>,
+    required: Vec<String>,
+    repeatable: Vec<String>,
+}
+
+/// The vocabulary governing **one level** of a settings tree: the kind's own three lists
+/// at the root, a `[[block]]` table's below it.
+///
+/// Borrowed and uniform, so validation and lowering each have exactly one code path for
+/// level 0 and level N — which is what makes a `repeatable` key an array at *every* depth
+/// by construction rather than by a second copy of the rule.
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct Vocab<'a> {
+    settings: &'a [String],
+    required: &'a [String],
+    repeatable: &'a [String],
+}
+
+impl<'a> Vocab<'a> {
     /// The `allowed` argument for
     /// [`reject_unknown`](afkd_config::SettingsTree::reject_unknown).
-    pub(crate) fn allowed(&self) -> Vec<&str> {
+    pub(crate) fn allowed(&self) -> Vec<&'a str> {
         self.settings.iter().map(String::as_str).collect()
     }
 
     /// The `repeatable` argument for
-    /// [`reject_unknown`](afkd_config::SettingsTree::reject_unknown). A subset of
-    /// [`Self::allowed`] by construction — discovery refuses a manifest where it is not,
-    /// which is what keeps that function's `debug_assert` unreachable.
-    pub(crate) fn repeatable(&self) -> Vec<&str> {
+    /// [`reject_unknown`](afkd_config::SettingsTree::reject_unknown), and the keys
+    /// lowering opens an array for.
+    pub(crate) fn repeatable(&self) -> Vec<&'a str> {
         self.repeatable.iter().map(String::as_str).collect()
     }
 
-    /// The settings a block of this kind must carry.
-    pub(crate) fn required(&self) -> impl Iterator<Item = &str> {
+    /// The settings a block at this level must carry.
+    pub(crate) fn required(&self) -> impl Iterator<Item = &'a str> {
         self.required.iter().map(String::as_str)
+    }
+}
+
+/// The path of `key` written inside the block at `parent` — the **one** spelling both
+/// consumers use, so validation and lowering can never look a level up under different
+/// names and silently disagree about its cardinality.
+pub(crate) fn child_path(parent: &str, key: &str) -> String {
+    if parent.is_empty() {
+        key.to_string()
+    } else {
+        format!("{parent}.{key}")
+    }
+}
+
+impl PluginKind {
+    /// The vocabulary governing the block at `path`, or `None` when the manifest declares
+    /// none — and that `None` **is** the "no `[[block]]` declared here" fault, for a
+    /// nested path, which is what turns a pass-through into a diagnostic.
+    ///
+    /// The empty path is the kind's own three lists, so level 0 is reached through the
+    /// same lookup as level N and neither consumer carries a special case for the root.
+    pub(crate) fn vocab_at(&self, path: &str) -> Option<Vocab<'_>> {
+        if path.is_empty() {
+            return Some(self.root());
+        }
+        self.blocks.get(path).map(|block| Vocab {
+            settings: &block.settings,
+            required: &block.required,
+            repeatable: &block.repeatable,
+        })
+    }
+
+    /// The kind's own vocabulary: [`Self::vocab_at`] at the root, which is total.
+    ///
+    /// The three flat lists are read **only** through this, so the level a config's
+    /// `trigger linear { … }` block sits at is reached by the same lookup as every level
+    /// below it — there is no second reading of the same fields to drift from it.
+    pub(crate) fn root(&self) -> Vocab<'_> {
+        Vocab {
+            settings: &self.settings,
+            required: &self.required,
+            repeatable: &self.repeatable,
+        }
     }
 
     /// A companion carrying no settings at all, for a fixture that needs an
@@ -234,7 +341,7 @@ impl PluginKind {
     /// invariant, spelled once so no fixture hand-rolls a `PluginKind`.
     #[cfg(test)]
     pub(crate) fn companion_stub(name: &str) -> Self {
-        PluginKind::companion(name, Path::new(""), &ConfigDecl::default())
+        PluginKind::companion(name, Path::new(""), &ConfigDecl::default(), BTreeMap::new())
     }
 
     /// The companion's own vocabulary, lowered from its manifest's `[config]` table
@@ -244,7 +351,12 @@ impl PluginKind {
     /// `kind` is the plugin's **name**: a companion has no kind, and the name is what
     /// every fault about its block should say. `exec` is the resolved program, carried
     /// for the change that makes the daemon spawn it; nothing runs it here.
-    fn companion(name: &str, exec: &Path, decl: &ConfigDecl) -> Self {
+    fn companion(
+        name: &str,
+        exec: &Path,
+        decl: &ConfigDecl,
+        blocks: BTreeMap<String, BlockVocab>,
+    ) -> Self {
         PluginKind {
             plugin: name.to_string(),
             kind: name.to_string(),
@@ -256,6 +368,7 @@ impl PluginKind {
             // A companion declares no host requirements: `[config]` has no `requires`
             // twin, so `doctor` does not probe a companion's tools (a later change).
             requires: Vec::new(),
+            blocks,
         }
     }
 }
@@ -517,6 +630,10 @@ impl Plugins {
                         ));
                     }
                 }
+                // And its `[[config.block]]` tables, through the same resolver a kind's
+                // go through — one nested vocabulary for both shapes.
+                let blocks = check_blocks(&decl.block, &decl.settings)
+                    .map_err(|problem| format!("declares `[config]` with {problem}"))?;
                 // Every companion has an `exec` — the shape rule above already refused
                 // one without — so this `else` cannot be taken. It is spelled as that
                 // same refusal rather than an `expect`, because this crate carries no
@@ -528,7 +645,7 @@ impl Plugins {
                         manifest.shape
                     ));
                 };
-                Some(PluginKind::companion(&manifest.name, exec, decl))
+                Some(PluginKind::companion(&manifest.name, exec, decl, blocks))
             }
             (_, None) => None,
             (shape, Some(_)) => {
@@ -636,6 +753,12 @@ impl Plugins {
                     ));
                 }
             }
+            // The nested vocabulary, resolved against the kind's own `settings`. After
+            // this every `[[block]]` names a level a config could actually write, and
+            // every level a config writes has exactly one vocabulary.
+            let blocks = check_blocks(&decl.block, &decl.settings).map_err(|problem| {
+                format!("declares {role} kind `{}` with {problem}", decl.kind)
+            })?;
             out.push(PluginKind {
                 plugin: manifest.name.clone(),
                 kind: decl.kind.clone(),
@@ -652,6 +775,7 @@ impl Plugins {
                         probe_args: req.probe_args.clone(),
                     })
                     .collect(),
+                blocks,
             });
         }
         Ok(out)
@@ -914,6 +1038,146 @@ fn stray_setting<'a>(keys: &'a [String], settings: &[String]) -> Option<&'a Stri
     keys.iter().find(|key| !settings.contains(key))
 }
 
+/// Why a manifest's `[[block]]` tables do not resolve, as the structured fact rather than
+/// a sentence — exactly as [`stray_setting`] returns the stray key rather than a sentence,
+/// and for the same reason: the two callers name what they are declaring differently (a
+/// `trigger` kind, versus the `[config]` table), so only the prefix differs.
+#[derive(Debug, PartialEq, Eq)]
+enum BlockProblem {
+    /// A `[[block]]` with no `path` at all: there is no level it could govern.
+    EmptyPath,
+    /// Two tables for one path. One vocabulary per path — a silent last-wins here would
+    /// be the very cardinality hole this declaration exists to close, one layer up.
+    Duplicate(String),
+    /// A segment of `path` that is not in the `settings` of whatever declares it: the
+    /// kind's own lists when `parent` is empty, else the `[[block]]` for `parent`.
+    StraySegment {
+        path: String,
+        segment: String,
+        parent: String,
+    },
+    /// A path whose parent path has no `[[block]]`, so there is nothing to hang it off.
+    UndeclaredParent { path: String, parent: String },
+    /// A `required`/`repeatable` key outside the block's own `settings` — [`stray_setting`]'s
+    /// rule, applied one level down.
+    StrayKey {
+        path: String,
+        label: &'static str,
+        key: String,
+    },
+}
+
+impl fmt::Display for BlockProblem {
+    /// The clause a caller hangs off its own prefix — a kind's `` declares {role} kind
+    /// `{kind}` with `` or the companion's `` declares `[config]` with `` — so one rule is
+    /// worded once and both surfaces read alike.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            BlockProblem::EmptyPath => write!(f, "a `[[block]]` carrying an empty `path`"),
+            BlockProblem::Duplicate(path) => {
+                write!(f, "two `[[block]]` tables for path `{path}`")
+            }
+            BlockProblem::StraySegment {
+                path,
+                segment,
+                parent,
+            } if parent.is_empty() => write!(
+                f,
+                "`[[block]]` path `{path}`, whose segment `{segment}` is not one of its \
+                 `settings`"
+            ),
+            BlockProblem::StraySegment {
+                path,
+                segment,
+                parent,
+            } => write!(
+                f,
+                "`[[block]]` path `{path}`, whose segment `{segment}` is not one of the \
+                 `settings` of `[[block]]` path `{parent}`"
+            ),
+            BlockProblem::UndeclaredParent { path, parent } => write!(
+                f,
+                "`[[block]]` path `{path}`, whose parent path `{parent}` has no `[[block]]`"
+            ),
+            BlockProblem::StrayKey { path, label, key } => write!(
+                f,
+                "`[[block]]` path `{path}` carrying `{label}` key `{key}`, which is not \
+                 one of its `settings`"
+            ),
+        }
+    }
+}
+
+/// Resolve one declaration's `[[block]]` tables against the `settings` of the kind (or
+/// companion) that declares them — the nested twin of [`stray_setting`], shared by the
+/// `[[trigger]]`/`[[worker]]` path and the `[config]` one.
+///
+/// **Two passes**, which is what makes the tables order-free: the first builds the map and
+/// judges each table on its own (an empty or duplicate `path`, a `required`/`repeatable`
+/// key outside its own `settings`); the second resolves every path against the map, so
+/// `on_done.move_to` may be written above `on_done`.
+fn check_blocks(
+    decls: &[BlockDecl],
+    settings: &[String],
+) -> Result<BTreeMap<String, BlockVocab>, BlockProblem> {
+    let mut blocks: BTreeMap<String, BlockVocab> = BTreeMap::new();
+    for decl in decls {
+        if decl.path.trim().is_empty() {
+            return Err(BlockProblem::EmptyPath);
+        }
+        for (label, keys) in [
+            ("required", &decl.required),
+            ("repeatable", &decl.repeatable),
+        ] {
+            if let Some(stray) = stray_setting(keys, &decl.settings) {
+                return Err(BlockProblem::StrayKey {
+                    path: decl.path.clone(),
+                    label,
+                    key: stray.clone(),
+                });
+            }
+        }
+        let vocab = BlockVocab {
+            settings: decl.settings.clone(),
+            required: decl.required.clone(),
+            repeatable: decl.repeatable.clone(),
+        };
+        if blocks.insert(decl.path.clone(), vocab).is_some() {
+            return Err(BlockProblem::Duplicate(decl.path.clone()));
+        }
+    }
+    // Every path must land somewhere a config could write: its first segment in the
+    // declaring kind's own `settings`, and each later one in the `settings` of the block
+    // declared for its parent path. A path that resolves nowhere is a table no config can
+    // ever reach, which is the `stray_setting` fault one level down.
+    for path in blocks.keys() {
+        let mut parent = String::new();
+        for segment in path.split('.') {
+            let allowed = match parent.as_str() {
+                "" => settings,
+                parent => match blocks.get(parent) {
+                    Some(block) => &block.settings,
+                    None => {
+                        return Err(BlockProblem::UndeclaredParent {
+                            path: path.clone(),
+                            parent: parent.to_string(),
+                        })
+                    }
+                },
+            };
+            if !allowed.iter().any(|key| key == segment) {
+                return Err(BlockProblem::StraySegment {
+                    path: path.clone(),
+                    segment: segment.to_string(),
+                    parent,
+                });
+            }
+            parent = child_path(&parent, segment);
+        }
+    }
+    Ok(blocks)
+}
+
 /// Fold a multi-line complaint onto one line, so it fits the single-line column contract
 /// every `card_message` honours. `toml`'s parse errors are three lines (the message, the
 /// offending span, and a caret rule); the span rule is dropped and the rest joined.
@@ -1102,8 +1366,9 @@ mod tests {
     }
 
     /// A realistic provider manifest: a forge-shaped trigger with a required credential, a
-    /// repeatable filter, a duration-typed poll interval and a host tool, plus a worker
-    /// kind — the shape a real out-of-tree provider would ship, not a one-key placeholder.
+    /// repeatable filter, a duration-typed poll interval, a host tool and a two-level
+    /// nested lifecycle vocabulary, plus a worker kind — the shape a real out-of-tree
+    /// provider would ship, not a one-key placeholder.
     fn linear_manifest() -> String {
         r#"
 name = "linear"
@@ -1116,13 +1381,23 @@ build = "cargo build --release"
 
 [[trigger]]
 kind = "linear"
-settings = ["api_key", "team", "poll_interval", "label"]
+settings = ["api_key", "team", "poll_interval", "label", "on_done"]
 required = ["api_key", "team"]
 repeatable = ["label"]
 durations = ["poll_interval"]
 [[trigger.requires]]
 executable = "linear-cli"
 probe_args = ["--version"]
+
+[[trigger.block]]
+path = "on_done"
+settings = ["add_label", "comment", "move_to"]
+required = ["comment"]
+repeatable = ["add_label"]
+
+[[trigger.block]]
+path = "on_done.move_to"
+settings = ["at"]
 
 [[worker]]
 kind = "linear-bot"
@@ -1194,11 +1469,14 @@ durations = ["refresh"]
             .expect("the trigger kind resolves");
         assert_eq!(trigger.plugin, "linear");
         assert_eq!(
-            trigger.allowed(),
-            ["api_key", "team", "poll_interval", "label"]
+            trigger.root().allowed(),
+            ["api_key", "team", "poll_interval", "label", "on_done"]
         );
-        assert_eq!(trigger.repeatable(), ["label"]);
-        assert_eq!(trigger.required().collect::<Vec<_>>(), ["api_key", "team"]);
+        assert_eq!(trigger.root().repeatable(), ["label"]);
+        assert_eq!(
+            trigger.root().required().collect::<Vec<_>>(),
+            ["api_key", "team"]
+        );
         assert_eq!(trigger.durations, ["poll_interval"]);
         assert_eq!(
             trigger.requires,
@@ -1212,7 +1490,32 @@ durations = ["refresh"]
             .worker("linear-bot")
             .expect("the worker kind resolves");
         assert_eq!(worker.durations, ["think_time"]);
-        assert_eq!(worker.allowed(), ["model", "think_time"]);
+        assert_eq!(worker.root().allowed(), ["model", "think_time"]);
+
+        // …and the nested vocabulary lands too, at both levels: one `[[trigger.block]]`
+        // per dotted path, each carrying its own three lists.
+        let on_done = trigger
+            .vocab_at("on_done")
+            .expect("the declared lifecycle block resolves");
+        assert_eq!(on_done.allowed(), ["add_label", "comment", "move_to"]);
+        assert_eq!(on_done.repeatable(), ["add_label"]);
+        assert_eq!(on_done.required().collect::<Vec<_>>(), ["comment"]);
+        assert_eq!(
+            trigger
+                .vocab_at("on_done.move_to")
+                .expect("the second level resolves")
+                .allowed(),
+            ["at"]
+        );
+        assert!(
+            trigger.vocab_at("on_done.move_to.at").is_none(),
+            "a path nobody declared has no vocabulary — which IS the fault a config \
+             writing a block there gets"
+        );
+        assert!(
+            trigger.vocab_at("label").is_none(),
+            "a settings key with no `[[block]]` takes no block"
+        );
 
         assert_eq!(plugins.trigger_kinds().collect::<Vec<_>>(), ["linear"]);
         assert_eq!(plugins.worker_kinds().collect::<Vec<_>>(), ["linear-bot"]);
@@ -1400,6 +1703,195 @@ durations = ["refresh"]
     }
 
     #[test]
+    fn a_block_path_that_does_not_resolve_is_refused() {
+        // A `[[block]]` names a level a config could actually write, so every segment has
+        // to land: the first in the kind's own `settings`, each later one in the
+        // `settings` of the block declaring its parent. A path that resolves nowhere is a
+        // table no config can reach — the `stray_setting` rule, one level down.
+        for (case, from, to, problem) in [
+            (
+                "a first segment outside the kind's settings",
+                "path = \"on_done\"\nsettings = [\"add_label\", \"comment\", \"move_to\"]",
+                "path = \"on_dane\"\nsettings = [\"add_label\", \"comment\", \"move_to\"]",
+                "`[[block]]` path `on_dane`, whose segment `on_dane` is not one of its \
+                 `settings`",
+            ),
+            (
+                "a second segment outside its parent block's settings",
+                "path = \"on_done.move_to\"",
+                "path = \"on_done.move_two\"",
+                "`[[block]]` path `on_done.move_two`, whose segment `move_two` is not one \
+                 of the `settings` of `[[block]]` path `on_done`",
+            ),
+            (
+                // `label` IS one of the kind's settings, so the first segment resolves —
+                // what is missing is a `[[block]]` to hang the second one off.
+                "a parent path with no table of its own",
+                "path = \"on_done.move_to\"",
+                "path = \"label.at\"",
+                "`[[block]]` path `label.at`, whose parent path `label` has no `[[block]]`",
+            ),
+        ] {
+            let tmp = tempfile::tempdir().expect("tempdir");
+            plant(tmp.path(), "linear", &linear_manifest().replace(from, to));
+            let (plugins, faults) = load(tmp.path());
+            assert!(plugins.is_empty(), "{case}: the manifest must not load");
+            assert_eq!(
+                one_problem(&faults),
+                format!("declares trigger kind `linear` with {problem}"),
+                "{case}"
+            );
+        }
+    }
+
+    #[test]
+    fn two_block_tables_for_one_path_are_refused() {
+        // One vocabulary per path. A silent last-wins here would be exactly the
+        // cardinality hole the nested declaration exists to close, one layer up.
+        let tmp = tempfile::tempdir().expect("tempdir");
+        plant(
+            tmp.path(),
+            "linear",
+            &linear_manifest().replace(
+                "[[trigger.block]]\npath = \"on_done.move_to\"\nsettings = [\"at\"]",
+                "[[trigger.block]]\npath = \"on_done\"\nsettings = [\"comment\"]",
+            ),
+        );
+        let (plugins, faults) = load(tmp.path());
+        assert!(plugins.is_empty(), "the manifest must not load");
+        assert_eq!(
+            one_problem(&faults),
+            "declares trigger kind `linear` with two `[[block]]` tables for path `on_done`"
+        );
+    }
+
+    #[test]
+    fn a_block_required_or_repeatable_key_outside_its_settings_is_refused() {
+        // `stray_setting`'s rule, applied to a block's own lists — and `repeatable` is the
+        // sharp one here for the same reason it is at the top level: a repeatable key
+        // outside `allowed` trips `reject_unknown`'s subset `debug_assert` at the first
+        // config that wrote the block.
+        for (label, line) in [
+            ("required", "required = [\"secret\"]"),
+            ("repeatable", "repeatable = [\"secret\"]"),
+        ] {
+            let tmp = tempfile::tempdir().expect("tempdir");
+            let body = match label {
+                "required" => linear_manifest().replace("required = [\"comment\"]", line),
+                _ => linear_manifest().replace("repeatable = [\"add_label\"]", line),
+            };
+            plant(tmp.path(), "linear", &body);
+            let (plugins, faults) = load(tmp.path());
+            assert!(plugins.is_empty(), "{label}: the manifest must not load");
+            assert_eq!(
+                one_problem(&faults),
+                format!(
+                    "declares trigger kind `linear` with `[[block]]` path `on_done` \
+                     carrying `{label}` key `secret`, which is not one of its `settings`"
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn a_block_table_with_an_empty_path_is_refused() {
+        // There is no level an empty path could govern — and the root is the kind's own
+        // three lists, never a `[[block]]`.
+        let tmp = tempfile::tempdir().expect("tempdir");
+        plant(
+            tmp.path(),
+            "linear",
+            &linear_manifest().replace("path = \"on_done\"\n", "path = \"  \"\n"),
+        );
+        let (plugins, faults) = load(tmp.path());
+        assert!(plugins.is_empty(), "the manifest must not load");
+        assert_eq!(
+            one_problem(&faults),
+            "declares trigger kind `linear` with a `[[block]]` carrying an empty `path`"
+        );
+    }
+
+    #[test]
+    fn block_tables_are_order_free() {
+        // The positive control for the two-pass resolver, and the whole reason the paths
+        // are dotted rather than TOML-nested: `on_done.move_to` declared ABOVE `on_done`
+        // loads clean and resolves to the same two levels.
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let manifest = linear_manifest();
+        let deep = "[[trigger.block]]\npath = \"on_done.move_to\"\nsettings = [\"at\"]\n";
+        let shallow = "[[trigger.block]]\npath = \"on_done\"\nsettings = \
+                       [\"add_label\", \"comment\", \"move_to\"]\nrequired = \
+                       [\"comment\"]\nrepeatable = [\"add_label\"]\n";
+        assert!(
+            manifest.contains(deep) && manifest.contains(shallow),
+            "the fixture's two block tables moved; this test swaps them"
+        );
+        let swapped = manifest
+            .replace(shallow, "\u{0}")
+            .replace(deep, shallow)
+            .replace("\u{0}", deep);
+        plant(tmp.path(), "linear", &swapped);
+        let (plugins, faults) = load(tmp.path());
+        assert!(faults.is_empty(), "{faults:?}");
+        let trigger = plugins.trigger("linear").expect("the kind resolves");
+        assert_eq!(
+            trigger
+                .vocab_at("on_done")
+                .expect("the shallow path resolves")
+                .allowed(),
+            ["add_label", "comment", "move_to"]
+        );
+        assert_eq!(
+            trigger
+                .vocab_at("on_done.move_to")
+                .expect("the deep path resolves")
+                .allowed(),
+            ["at"]
+        );
+    }
+
+    #[test]
+    fn a_companion_config_block_table_is_held_to_the_same_rules() {
+        // `[[config.block]]` exists and goes through the same resolver a kind's does —
+        // one nested vocabulary for both shapes, with only the prefix differing.
+        let nested = "\n[[config.block]]\npath = \"tls\"\nsettings = [\"cert\", \"key\"]\n";
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let good = companion_manifest()
+            .replace(
+                "settings = [\"port\", \"log_lines\", \"refresh\", \"allow\"]",
+                "settings = [\"port\", \"log_lines\", \"refresh\", \"allow\", \"tls\"]",
+            )
+            .to_string()
+            + nested;
+        plant(tmp.path(), "webui", &good);
+        let (plugins, faults) = load(tmp.path());
+        assert!(faults.is_empty(), "{faults:?}");
+        let decl = plugins.installed()[0]
+            .config
+            .as_ref()
+            .expect("the companion carries its vocabulary");
+        assert_eq!(
+            decl.vocab_at("tls")
+                .expect("the declared block resolves")
+                .allowed(),
+            ["cert", "key"]
+        );
+
+        // …and the same table with a path outside `settings` is the same class of fault,
+        // worded with the `[config]` prefix rather than a kind's.
+        let tmp = tempfile::tempdir().expect("tempdir");
+        plant(tmp.path(), "webui", &(companion_manifest() + nested));
+        let (plugins, faults) = load(tmp.path());
+        assert!(plugins.is_empty(), "the manifest must not load");
+        assert_eq!(
+            one_problem(&faults),
+            "declares `[config]` with `[[block]]` path `tls`, whose segment `tls` is not \
+             one of its `settings`"
+        );
+    }
+
+    #[test]
     fn a_name_that_is_not_the_directory_name_is_refused() {
         // The name IS the path it lives at — it is what `uninstall`/`update` take — so a
         // mismatch would make the listing and every later verb incoherent.
@@ -1483,8 +1975,8 @@ durations = ["refresh"]
         let trigger = plugins.trigger("linear").expect("the kind resolves");
         assert_eq!(trigger.plugin, "@testplugs/linear");
         assert_eq!(
-            trigger.allowed(),
-            ["api_key", "team", "poll_interval", "label"]
+            trigger.root().allowed(),
+            ["api_key", "team", "poll_interval", "label", "on_done"]
         );
         assert_eq!(
             trigger.requires,
@@ -1728,9 +2220,12 @@ durations = ["refresh"]
             .config
             .as_ref()
             .expect("a companion carries its vocabulary");
-        assert_eq!(decl.allowed(), ["port", "log_lines", "refresh", "allow"]);
-        assert_eq!(decl.required().collect::<Vec<_>>(), ["port"]);
-        assert_eq!(decl.repeatable(), ["allow"]);
+        assert_eq!(
+            decl.root().allowed(),
+            ["port", "log_lines", "refresh", "allow"]
+        );
+        assert_eq!(decl.root().required().collect::<Vec<_>>(), ["port"]);
+        assert_eq!(decl.root().repeatable(), ["allow"]);
         assert_eq!(decl.durations, ["refresh"]);
         // The companion is named rather than kinded, so every fault about its block says
         // which plugin it is about.
@@ -1854,9 +2349,13 @@ durations = ["refresh"]
             .installed_by_name("webui")
             .and_then(|p| p.config.as_ref())
             .expect("a table-less companion still carries a vocabulary");
-        assert!(decl.allowed().is_empty(), "{:?}", decl.allowed());
-        assert_eq!(decl.required().count(), 0);
-        assert!(decl.repeatable().is_empty());
+        assert!(
+            decl.root().allowed().is_empty(),
+            "{:?}",
+            decl.root().allowed()
+        );
+        assert_eq!(decl.root().required().count(), 0);
+        assert!(decl.root().repeatable().is_empty());
         assert!(decl.durations.is_empty());
     }
 

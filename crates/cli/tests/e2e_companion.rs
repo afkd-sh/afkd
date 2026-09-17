@@ -31,11 +31,13 @@ use common::*;
 /// The companion's manifest: an `exec` one directory down (so the child's working directory
 /// is provably the *plugin* directory and not `exec`'s parent), and a `[config]` vocabulary
 /// rich enough to exercise every shape `settings_json` lowers — a required scalar, a
-/// repeatable key, a duration-typed key, a flag, and a value-carrying block.
+/// repeatable key, a duration-typed key, a flag, and a value-carrying block whose own
+/// vocabulary a `[[config.block]]` declares.
 const COMPANION_MANIFEST: &str = "name = \"webui\"\nversion = \"0.1.0\"\nproto = 1\n\
      shape = \"companion\"\nsource = \"/srv/webui\"\nexec = \"bin/webui\"\n\
      \n[config]\nsettings = [\"port\", \"refresh\", \"allow\", \"title\", \"verbose\", \"tls\"]\n\
-     required = [\"port\"]\nrepeatable = [\"allow\"]\ndurations = [\"refresh\"]\n";
+     required = [\"port\"]\nrepeatable = [\"allow\"]\ndurations = [\"refresh\"]\n\
+     \n[[config.block]]\npath = \"tls\"\nsettings = [\"cert\"]\n";
 
 /// The `plugin webui { … }` block, with `port` at `port` — deliberately **not** a lone
 /// single-line key: a repeatable key written twice, a duration, a wide-glyph unicode scalar,

@@ -418,6 +418,98 @@ fn a_malformed_manifest_is_the_same_named_fault_in_validate_doctor_and_a_run() {
 }
 
 #[test]
+fn a_block_path_that_does_not_resolve_is_the_same_named_fault_in_validate_doctor_and_a_run() {
+    // A nested vocabulary is a manifest fact, so a `[[block]]` naming a path that resolves
+    // nowhere is refused exactly as a protocol skew is: the same sentence, the same
+    // manifest path, on all three surfaces (ADR-0082 §9).
+    let dir = dir_with_config(&trigger_config("    api_key \"k\"\n    team \"media\""));
+    install(
+        dir.path(),
+        "linear",
+        &manifest().replace("path = \"on_done.move_to\"", "path = \"on_done.move_two\""),
+    );
+    let path = manifest_path(dir.path(), "linear");
+
+    for args in [&["validate"][..], &["doctor"][..], &[][..]] {
+        let (out, err, code) = run(dir.path(), args);
+        let card = format!("{out}{err}");
+        assert_eq!(code, Some(1), "afkd {args:?}: {card}");
+        assert!(
+            card.contains("`[[block]]` path `on_done.move_two`"),
+            "afkd {args:?} does not name the offending path: {card}"
+        );
+        assert!(
+            card.contains("is not one of the `settings` of `[[block]]` path `on_done`"),
+            "afkd {args:?} does not say why it does not resolve: {card}"
+        );
+        assert!(
+            card.contains(&path.display().to_string()),
+            "afkd {args:?} does not locate the fault at the manifest: {card}"
+        );
+    }
+
+    // The control: the manifest as shipped, with the path spelled right, validates.
+    let dir = dir_with_config(&trigger_config("    api_key \"k\"\n    team \"media\""));
+    install(dir.path(), "linear", &manifest());
+    let (out, err, code) = run(dir.path(), &["validate"]);
+    assert_eq!(code, Some(0), "{out}{err}");
+}
+
+#[test]
+fn a_nested_setting_fault_is_located_at_its_own_line() {
+    // What a nested vocabulary buys the operator: a typo one level down is answered at
+    // load, at its own `path:line`, with the nearest declared name — rather than crossing
+    // the wire for the plugin to ignore or fault on at 3am.
+    let body = "    api_key \"k\"\n    team \"media\"\n    on_done {\n\
+                \x20     add_label \"shipped\"\n      add_labl \"reviewed\"\n\
+                \x20     comment \"デプロイ 済み\"\n      move_to \"Done\" { at top }\n    }";
+    let dir = dir_with_config(&trigger_config(body));
+    install(dir.path(), "linear", &manifest());
+
+    let (out, err, code) = run(dir.path(), &["validate"]);
+    let card = format!("{out}{err}");
+    assert_eq!(code, Some(1), "{card}");
+    assert!(
+        card.contains("unknown setting `add_labl`") && card.contains("did you mean `add_label`?"),
+        "the hint descends into the block: {card}"
+    );
+    assert!(
+        card.contains("afkd.conf:8") && !card.contains("afkd.conf:0"),
+        "the typo's own line, never a `:0`: {card}"
+    );
+
+    // The control: the same body spelled right validates — so the fault above is the
+    // typo's and not the block's.
+    let dir = dir_with_config(&trigger_config(&body.replace("add_labl ", "add_label ")));
+    install(dir.path(), "linear", &manifest());
+    let (out, err, code) = run(dir.path(), &["validate"]);
+    assert_eq!(
+        code,
+        Some(0),
+        "a declared lifecycle body is writable: {out}{err}"
+    );
+
+    // …and a nested block under a key the manifest declares no `[[block]]` for is a fault
+    // of its own, naming the key and its line rather than crossing the wire in silence.
+    let dir = dir_with_config(&trigger_config(
+        "    api_key \"k\"\n    team \"media\"\n    on_done { }\n    label \"bug\" { at top }",
+    ));
+    install(dir.path(), "linear", &manifest());
+    let (out, err, code) = run(dir.path(), &["validate"]);
+    let card = format!("{out}{err}");
+    assert_eq!(code, Some(1), "{card}");
+    assert!(
+        card.contains("setting `label` takes no block")
+            && card.contains("declares no `[[block]]` for `label`"),
+        "an undeclared nested block is named, not passed through: {card}"
+    );
+    assert!(
+        card.contains("afkd.conf:7") && !card.contains("afkd.conf:0"),
+        "at the key's own line: {card}"
+    );
+}
+
+#[test]
 fn a_scoped_plugin_is_discovered_listed_and_resolves() {
     // A tree hand-placed at `plugins/@testplugs/linear/` is a plugin
     // named exactly the path it lives at — listed under the scoped name with its version

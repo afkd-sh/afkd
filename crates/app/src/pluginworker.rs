@@ -54,7 +54,7 @@ use afkd_engine::log::LogStream;
 use afkd_engine::worker::{RunOutcome, Worker, WorkerError, WorkerTask};
 use afkd_system::{drain_capturing, source_prefix, ChildProcessGroups, SpawnSpec, SpawnStdio};
 
-use crate::plugins::{PluginKind, PLUGIN_PROTO};
+use crate::plugins::{self, PluginKind, PLUGIN_PROTO};
 use crate::proto::MAX_LINE;
 
 /// The one call this protocol makes. A worker child is task-scoped, so there is no
@@ -371,18 +371,37 @@ struct OutcomeEnvelope {
 /// | `verbose` | `"verbose": true` |
 /// | `retry { times 3 }` | `"retry": {"times":"3"}` |
 /// | `move_to "Done" { at top }` | `"move_to": {"@value":"Done","at":"top"}` |
+/// | `on_done { add_label "a"; add_label "b" }` | `"on_done": {"add_label":["a","b"]}` |
 ///
-/// The last row's `@value` cannot collide with a sibling key: a settings key is a bare
-/// word, and `@` is the const sigil (ADR-0051), so no config can write one.
+/// The `move_to` row's `@value` cannot collide with a sibling key: a settings key is a
+/// bare word, and `@` is the const sigil (ADR-0051), so no config can write one.
 ///
 /// A key the manifest declared **`repeatable`** is always an array, at any count — a
 /// plugin reading `label` must not get a string when the operator wrote one and an array
-/// when they wrote two.
+/// when they wrote two. That holds at **any depth**: the manifest declares its nested
+/// vocabulary by dotted path, and each level is lowered by the vocabulary declared for it,
+/// so the last row's two labels are two elements rather than a last-wins overwrite.
 pub(crate) fn settings_json(decl: &PluginKind, tree: &SettingsTree) -> serde_json::Value {
-    let repeatable = decl.repeatable();
+    serde_json::Value::Object(tree_json(decl, tree, ""))
+}
+
+/// One level of the tree as a JSON object: the entries at `path`, with the cardinality the
+/// manifest declared for `path`.
+///
+/// The **one** place the array rule lives, which is what makes it hold at every depth
+/// rather than at the top alone. A level the manifest declares no vocabulary for lowers
+/// with an empty one — unreachable after validation, which refuses an undeclared nested
+/// block, and total here rather than a panic.
+fn tree_json(
+    decl: &PluginKind,
+    tree: &SettingsTree,
+    path: &str,
+) -> serde_json::Map<String, serde_json::Value> {
+    let vocab = decl.vocab_at(path).unwrap_or_default();
+    let repeatable = vocab.repeatable();
     let mut object = serde_json::Map::new();
     for entry in tree.entries() {
-        let value = entry_json(entry);
+        let value = entry_json(decl, entry, path);
         if repeatable.contains(&entry.key.as_str()) {
             match object.get_mut(&entry.key) {
                 Some(serde_json::Value::Array(held)) => held.push(value),
@@ -397,11 +416,17 @@ pub(crate) fn settings_json(decl: &PluginKind, tree: &SettingsTree) -> serde_jso
             object.insert(entry.key.clone(), value);
         }
     }
-    serde_json::Value::Object(object)
+    object
 }
 
-/// One `KEY value? block?` statement as JSON (the table on [`settings_json`]).
-fn entry_json(entry: &afkd_config::SettingsEntry) -> serde_json::Value {
+/// One `KEY value? block?` statement as JSON (the table on [`settings_json`]), written at
+/// `path` — so its block, if it carries one, is lowered by the vocabulary declared for
+/// **that** key's own path.
+fn entry_json(
+    decl: &PluginKind,
+    entry: &afkd_config::SettingsEntry,
+    path: &str,
+) -> serde_json::Value {
     let inline = |value: &SettingsValue| match value {
         SettingsValue::Scalar(atom) => serde_json::Value::String(atom.clone()),
         SettingsValue::List(atoms) => atoms.iter().map(|a| a.as_str()).collect(),
@@ -414,9 +439,13 @@ fn entry_json(entry: &afkd_config::SettingsEntry) -> serde_json::Value {
             if let Some(value) = value {
                 nested.insert("@value".to_string(), inline(value));
             }
-            for inner in block.entries() {
-                nested.insert(inner.key.clone(), entry_json(inner));
-            }
+            // `@value` is a lowering artefact, not a setting, so it is never a path
+            // segment: the block below is reached as `<path>.<key>`.
+            nested.extend(tree_json(
+                decl,
+                block,
+                &plugins::child_path(path, &entry.key),
+            ));
             serde_json::Value::Object(nested)
         }
     }
@@ -454,6 +483,16 @@ kind = "linear-bot"
 settings = ["model", "think_time", "label"]
 repeatable = ["label"]
 durations = ["think_time"]
+
+[[worker.block]]
+path = "label"
+settings = ["times", "at", "note", "retry"]
+repeatable = ["note"]
+
+[[worker.block]]
+path = "label.retry"
+settings = ["attempt"]
+repeatable = ["attempt"]
 "#;
 
     /// A **realistic, adversarial** task: a multi-line unicode prompt carrying shell
@@ -1141,6 +1180,96 @@ durations = ["think_time"]
                 "model": ["opus", "デプロイ"],
                 "think_time": true,
                 "label": [{"times": "3"}, {"@value": "Done", "at": "top"}],
+            })
+        );
+    }
+
+    #[test]
+    fn a_repeat_inside_a_nested_block_is_an_array_at_every_depth() {
+        // The cardinality rule is per **path**: the manifest declares `label` repeatable
+        // at the root, `note` in the `label` block and `attempt` in `label.retry`, so each
+        // is an array wherever it is written. Without the nested declarations a second
+        // `note` overwrites the first in silence — one action simply gone, with no fault
+        // and no warning.
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let decl = plugin_dir(
+            tmp.path(),
+            &answering(r#"{"outcome":"finished","proto":1}"#),
+        );
+        // `label { note …; note …; retry { attempt … } }`, written twice — three levels,
+        // a repeat at each of the two inner ones, and a wide-glyph value that must cross
+        // verbatim however deep it sits.
+        let lifecycle = |first: &str, second: &str, attempt: &str| {
+            entry(
+                "label",
+                None,
+                Some(SettingsTree::from_entries(vec![
+                    entry("note", Some(SettingsValue::Scalar(first.to_string())), None),
+                    entry(
+                        "note",
+                        Some(SettingsValue::Scalar(second.to_string())),
+                        None,
+                    ),
+                    entry(
+                        "retry",
+                        None,
+                        Some(SettingsTree::from_entries(vec![entry(
+                            "attempt",
+                            Some(SettingsValue::Scalar(attempt.to_string())),
+                            None,
+                        )])),
+                    ),
+                ])),
+            )
+        };
+        let tree = SettingsTree::from_entries(vec![
+            lifecycle("shipped", "reviewed", "1"),
+            lifecycle("デプロイ 済み", "", "2"),
+        ]);
+        assert_eq!(
+            settings_json(&decl, &tree),
+            serde_json::json!({
+                "label": [
+                    // Two `note`s survive where a last-wins insert kept one…
+                    {"note": ["shipped", "reviewed"], "retry": {"attempt": ["1"]}},
+                    // …and an empty value is a value, not an absence.
+                    {"note": ["デプロイ 済み", ""], "retry": {"attempt": ["2"]}},
+                ],
+            }),
+            "a repeatable key is an array at depth 2 and at depth 3"
+        );
+
+        // A **single** occurrence three levels down is still an array — the top-level
+        // promise, kept at every depth, so a plugin never has to accept two shapes.
+        let once = SettingsTree::from_entries(vec![entry(
+            "label",
+            None,
+            Some(SettingsTree::from_entries(vec![
+                entry(
+                    "note",
+                    Some(SettingsValue::Scalar("only".to_string())),
+                    None,
+                ),
+                entry(
+                    "retry",
+                    Some(SettingsValue::Scalar("Done".to_string())),
+                    Some(SettingsTree::from_entries(vec![entry(
+                        "attempt",
+                        Some(SettingsValue::Scalar("1".to_string())),
+                        None,
+                    )])),
+                ),
+            ])),
+        )]);
+        assert_eq!(
+            settings_json(&decl, &once),
+            serde_json::json!({
+                "label": [{
+                    "note": ["only"],
+                    // A value beside a block is still `@value`, and it is not a path
+                    // segment: `attempt` is read against `label.retry`, as written.
+                    "retry": {"@value": "Done", "attempt": ["1"]},
+                }],
             })
         );
     }

@@ -122,6 +122,7 @@ Each `[[trigger]]` and `[[worker]]` table declares one kind and its vocabulary:
 | `repeatable` | the settings that may be written more than once |
 | `durations` | the settings that hold a duration |
 | `[[trigger.requires]]` | a program that must be on `PATH`, with the arguments `doctor` probes it with |
+| `[[trigger.block]]` | the vocabulary of one **nested** block, named by a dotted `path` |
 
 **Declare all of it.** Nothing here is enforced on your program — you receive whatever the
 operator wrote — but four things in afkd read these lists before your program is ever
@@ -143,7 +144,40 @@ spawned, and a manifest that omits them costs all four:
 
 A `repeatable` key always crosses the wire as an **array**, at any count — one occurrence
 is a one-element array, not a bare string — so you never have to accept two shapes for one
-key.
+key. That holds at **any depth**, not only at the top level.
+
+#### Nested blocks
+
+A setting may carry a block of its own — the shape every forge lifecycle body uses,
+`on_done { add_label "shipped"; comment "…" }` — and each `[[trigger.block]]` /
+`[[worker.block]]` / `[[config.block]]` table declares the vocabulary of exactly one of
+them. It carries the same `settings`, `required` and `repeatable` a kind carries, and names
+the level it governs with a dotted `path`:
+
+| Key | What it is |
+|---|---|
+| `path` | the dotted path into your settings — `on_done`, `on_done.move_to` |
+| `settings` | every setting that nested block may carry |
+| `required` | the settings it must carry, binding **only when the block is written** |
+| `repeatable` | the settings that may be written more than once |
+
+A dotted path rather than nested tables, so the declarations are order-free and flat to
+read: `on_done.move_to` may be written above `on_done`. There is deliberately no
+`durations` — a nested key of the same spelling as a top-level one is a different key, and
+afkd canonicalizes durations at the top level only, for built-in kinds and plugin kinds
+alike.
+
+Four things refuse the manifest at load, each naming your plugin directory and the
+offending path: a `path` whose first segment is not in the kind's own `settings`, a later
+segment not in the `settings` of the `[[block]]` declaring its parent path, a parent path
+with no `[[block]]` of its own, and two tables for one path. A `required`/`repeatable` key
+outside that block's own `settings` is refused the same way the flat lists are.
+
+And the rejection rule descends with the vocabulary: **a nested block written under a key
+no `[[block]]` declares is refused at load**, naming the key and its line — an *empty* one
+too, because the block was written. So an operator can write exactly the levels you
+declared, spell-checked against exactly the names you gave, with the omission of a required
+inner key reported at that block's own opening brace.
 
 ### A worked manifest, per shape
 
@@ -160,12 +194,21 @@ exec = "afkd-inbox"
 
 [[trigger]]
 kind = "inbox"
-settings = ["dir", "poll_interval", "max_attempts"]
+settings = ["dir", "poll_interval", "max_attempts", "on_done"]
 required = ["dir"]
 durations = ["poll_interval"]
 [[trigger.requires]]
 executable = "python3"
 probe_args = ["--version"]
+
+[[trigger.block]]
+path = "on_done"
+settings = ["add_label", "comment", "move_to"]
+repeatable = ["add_label", "comment"]
+
+[[trigger.block]]
+path = "on_done.move_to"
+settings = ["at"]
 ```
 
 A provider with a worker kind — the same file, a different table. One plugin may declare
@@ -227,6 +270,7 @@ and a `refresh 1m` compares equal to a `refresh 60s` across a reload:
 | `required` | the settings the block must carry |
 | `repeatable` | the settings that may be written more than once |
 | `durations` | the settings that hold a duration |
+| `[[config.block]]` | the vocabulary of one **nested** block, named by a dotted `path` |
 
 `[config]` is **conditional too**: only a `companion` may carry one, because only a
 companion has a `plugin` block to be configured by — a provider's settings are per *use*
@@ -234,7 +278,9 @@ and go in the `trigger`/`worker` block that names its kind, and a conf pack's fr
 reached by an `include` line. A companion that declares no `[config]` takes no settings at
 all, so its block may still be written but only empty. Every key in `required`,
 `repeatable` and `durations` must also be in `settings`; one that is not refuses the
-manifest at load.
+manifest at load. A `[[config.block]]` is [a kind's `[[trigger.block]]`](#nested-blocks)
+under another name, read by the same code and held to the same four rules, so a companion's
+nested block is declared, spell-checked and lowered exactly as a provider's is.
 
 ## Shipping a skill
 
@@ -597,8 +643,9 @@ piped, and sends **one line**, in the same framing the trigger and worker protoc
 
 `socket` is the path the daemon **actually bound** — take it, do not re-derive it, or a
 daemon under `AFKD_HOME=/var/lib/afkd` will hand you the wrong answer. `settings` is your
-block's tree lowered exactly the way a provider's settings are (a `repeatable` key is an
-array at any count; a nested block is an object). `name` is your own name, so one program
+block's tree lowered exactly the way a provider's settings are (a nested block is an
+object, and a `repeatable` key is an array at any count **at any depth** — judged against
+the `[[config.block]]` you declared for that level). `name` is your own name, so one program
 installed twice can tell which block it is running for.
 
 Then afkd says nothing more on that pipe, ever: **your work is on the socket**. Answer

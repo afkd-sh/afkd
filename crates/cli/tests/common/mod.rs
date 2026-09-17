@@ -1082,8 +1082,9 @@ pub(crate) fn read_trimmed(dir: &Path, name: &str) -> String {
 /// unreachable from the other — and these three describe the *same* plugin from the two
 /// ends that must agree about it.
 /// A realistic provider manifest: a forge-shaped trigger with a required credential, a
-/// repeatable filter, a duration-typed poll interval and a host tool, plus a worker kind —
-/// the shape a real out-of-tree provider ships, not a one-key placeholder.
+/// repeatable filter, a duration-typed poll interval, a host tool and a two-level nested
+/// lifecycle vocabulary, plus a worker kind — the shape a real out-of-tree provider ships,
+/// not a one-key placeholder.
 ///
 /// Shared rather than copied, because two suites assert about the *same* plugin from
 /// opposite ends: `e2e_plugins.rs` hand-places it and checks that discovery finds it, and
@@ -1102,13 +1103,22 @@ exec = "afkd-linear"
 
 [[trigger]]
 kind = "linear"
-settings = ["api_key", "team", "poll_interval", "label"]
+settings = ["api_key", "team", "poll_interval", "label", "on_done"]
 required = ["api_key", "team"]
 repeatable = ["label"]
 durations = ["poll_interval"]
 [[trigger.requires]]
 executable = "linear-cli"
 probe_args = ["--version"]
+
+[[trigger.block]]
+path = "on_done"
+settings = ["add_label", "comment", "move_to"]
+repeatable = ["add_label", "comment"]
+
+[[trigger.block]]
+path = "on_done.move_to"
+settings = ["at"]
 
 [[worker]]
 kind = "linear-bot"
