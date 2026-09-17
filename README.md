@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/images/afkd-gaming.png" alt="afkd" width="320" />
+<img src="docs/images/afkd-mascot.png" alt="afkd" width="320" />
 
 # afkd
 
