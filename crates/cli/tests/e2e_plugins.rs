@@ -34,6 +34,22 @@ fn install(home: &Path, name: &str, body: &str) {
     std::fs::write(dir.join("afkd-plugin.toml"), body).expect("write the manifest");
 }
 
+/// Hand-place a skill inside an installed plugin: `<plugin dir>/skills/<skill>/SKILL.md`,
+/// the layout a plugin supplies skills through (ADR-0082 amendment). Real frontmatter, so
+/// the file is what a skill actually is rather than an empty marker.
+fn install_skill(home: &Path, plugin: &str, skill: &str) {
+    let dir = plugins_root(home).join(plugin).join("skills").join(skill);
+    std::fs::create_dir_all(&dir).expect("mk the skill dir");
+    std::fs::write(
+        dir.join("SKILL.md"),
+        format!(
+            "---\nname: {skill}\ndescription: What {skill} is for.\n---\n\n\
+             # {skill}\n\nDo the thing.\n"
+        ),
+    )
+    .expect("write SKILL.md");
+}
+
 /// A config naming the plugin trigger kind, with `body` as its settings block.
 fn trigger_config(body: &str) -> String {
     format!(
@@ -642,26 +658,44 @@ fn doctor_probes_the_manifests_declared_host_tool() {
 
 #[test]
 fn afkd_plugins_lists_what_is_installed() {
-    // Name, version, shape, the kinds it provides, and where it came from — all on
+    // Name, version, shape, what it supplies, and where it came from — all on
     // the plugin's own line, with a header naming the count. **All three shapes in one
     // listing**, so a shape rendered as another — or two no-kind shapes rendered alike —
-    // is visible here rather than in three tests that could each pass alone.
+    // is visible here rather than in three tests that could each pass alone. Each of the
+    // three also ships a skill, because the `SUPPLIES` column is not provider-only: a
+    // skill is data, so a companion and a conf-pack fill it too.
     let dir = dir_with_config("");
     install(dir.path(), "linear", &manifest());
+    install_skill(dir.path(), "linear", "triage");
     install(
         dir.path(),
         "web",
         "name = \"web\"\nversion = \"1.0.0\"\nproto = 1\nshape = \"companion\"\n\
          source = \"/home/u/src/afkd-web\"\nexec = \"afkd-web\"\n",
     );
+    install_skill(dir.path(), "web", "page-tour");
     install(dir.path(), "notes", &conf_pack_manifest());
+    install_skill(dir.path(), "notes", "notes-format");
+    install_skill(dir.path(), "notes", "board-tour");
+    // A fourth plugin supplying nothing at all — neither a kind nor a skill — so the
+    // em-dash placeholder still has a row of its own.
+    install(
+        dir.path(),
+        "bare",
+        "name = \"bare\"\nversion = \"0.1.0\"\nproto = 1\nshape = \"conf-pack\"\n\
+         source = \"/home/u/src/afkd-bare\"\n",
+    );
 
     let (out, err, code) = run(dir.path(), &["plugins"]);
     assert_eq!(code, Some(0), "{out}{err}");
     assert!(err.is_empty(), "no faults, so nothing on stderr: {err}");
     let lines: Vec<&str> = out.lines().collect();
-    assert_eq!(lines[0], "afkd: 3 plugins installed");
+    assert_eq!(lines[0], "afkd: 4 plugins installed");
     assert!(lines[1].starts_with("NAME"), "a header row: {lines:?}");
+    assert!(
+        lines[1].contains("SUPPLIES") && !lines[1].contains("KINDS"),
+        "the column says what a plugin supplies, since a skill is not a kind: {lines:?}"
+    );
 
     let row = |name: &str| -> String {
         lines
@@ -675,24 +709,35 @@ fn afkd_plugins_lists_what_is_installed() {
     for cell in [
         "0.3.1",
         "provider",
-        "trigger linear, worker linear-bot",
+        // The skill comes after the kinds, in one cell.
+        "trigger linear, worker linear-bot, skill triage",
         "https://github.com/example/afkd-linear",
     ] {
         assert!(linear.contains(cell), "the row drops {cell:?}: {linear:?}");
     }
-    // The two shapes that provide no kinds say so rather than leaving a hole — and are
-    // still told apart, by the one column that carries the answer.
+    // The two shapes that provide no kinds still supply something — their skills — and
+    // are told apart by the one column that carries the answer.
     let web = row("web");
-    assert!(web.contains("companion") && web.contains('—'), "{web:?}");
+    assert!(
+        web.contains("companion") && web.contains("skill page-tour") && !web.contains('—'),
+        "a companion's skill fills the column: {web:?}"
+    );
     let notes = row("notes");
     for cell in [
         "1.2.0",
         "conf-pack",
-        "—",
+        "skill board-tour, skill notes-format",
         "https://github.com/example/afkd-notes",
     ] {
         assert!(notes.contains(cell), "the row drops {cell:?}: {notes:?}");
     }
+    // Only the plugin supplying nothing at all prints the placeholder.
+    let bare = row("bare");
+    assert!(bare.contains('—'), "{bare:?}");
+    assert!(
+        !notes.contains('—') && !web.contains('—'),
+        "a plugin that supplies a skill is not blank: {notes:?} / {web:?}"
+    );
     assert!(
         !notes.contains("companion") && !notes.contains("provider"),
         "a conf pack is not rendered as either other shape: {notes:?}"
@@ -1002,6 +1047,181 @@ fn a_plugin_worker_runs_an_agent_step_and_narrates_its_metadata() {
     assert!(
         format!("{out}{err}").contains("Unknown worker kind"),
         "{out}{err}"
+    );
+}
+
+/// Write an executable `codex` stub into a fresh tempdir and return the dir (kept alive
+/// by the caller). `body` runs after the `--version` answer every stub owes the readiness
+/// probe. The hermetic suite never invokes a real vendor agent, and the stub's refusal to
+/// run unless what it was promised is really there is what keeps a staging assertion
+/// honest.
+fn stub_codex_dir(body: &str) -> tempfile::TempDir {
+    let dir = tempfile::TempDir::new().expect("tempdir for a stub codex");
+    let codex = dir.path().join("codex");
+    std::fs::write(
+        &codex,
+        format!(
+            "#!/bin/sh\n\
+             if [ \"$1\" = \"--version\" ]; then echo \"afkd-stub-codex 0.0.0\"; exit 0; fi\n\
+             {body}\n"
+        ),
+    )
+    .expect("write stub codex");
+    set_executable(&codex);
+    dir
+}
+
+#[test]
+fn a_plugin_supplied_skill_is_staged_into_a_real_run() {
+    // The mechanism end to end through the real binary: two installed plugins each carry
+    // a `skills/triage`, an agent names both under `<plugin>/<skill>`, and the fire
+    // stages each into the run's own codex home under its flattened segment. The stub
+    // codex REFUSES to run unless both are really there — and unless no staged segment
+    // carries a `@` — so a pass cannot be vacuous.
+    //
+    // Both spellings at once: the flat `inbox/triage` stages as `inbox-triage`, and the
+    // scoped `@testplugs/webui/triage` as `testplugs-webui-triage`, with the scope sigil
+    // stripped because ADR-0021 would refuse it.
+    let dir = dir_with_config("");
+    install(
+        dir.path(),
+        "inbox",
+        "name = \"inbox\"\nversion = \"0.3.1\"\nproto = 1\nshape = \"conf-pack\"\n\
+         source = \"https://github.com/example/afkd-inbox\"\n",
+    );
+    install_skill(dir.path(), "inbox", "triage");
+    install(
+        dir.path(),
+        "@testplugs/webui",
+        "name = \"@testplugs/webui\"\nversion = \"1.0.0\"\nproto = 1\nshape = \"companion\"\n\
+         source = \"/home/u/src/afkd-webui\"\nexec = \"webui\"\n",
+    );
+    install_skill(dir.path(), "@testplugs/webui", "triage");
+
+    let stub = stub_codex_dir(
+        "test -f \"$CODEX_HOME/skills/inbox-triage/SKILL.md\" || \
+         { echo \"no staged inbox-triage under $CODEX_HOME\" 1>&2; exit 3; }\n\
+         test -f \"$CODEX_HOME/skills/testplugs-webui-triage/SKILL.md\" || \
+         { echo \"no staged testplugs-webui-triage under $CODEX_HOME\" 1>&2; exit 3; }\n\
+         for d in \"$CODEX_HOME\"/skills/*; do\n\
+        \x20 case \"$d\" in *@*) echo \"a staged segment carries @: $d\" 1>&2; exit 4;; esac\n\
+         done\n\
+         echo \"staged: $(ls \"$CODEX_HOME/skills\" | tr '\\n' ' ')\" 1>&2\n\
+         printf '%s\\n' '{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":1,\"cached_input_tokens\":0,\"output_tokens\":1,\"reasoning_output_tokens\":0}}'\n",
+    );
+
+    std::fs::write(
+        main_conf(dir.path()),
+        worker_config(
+            dir.path(),
+            "  timeout 5m\n  worker codex { skills inbox/triage @testplugs/webui/triage }",
+        ),
+    )
+    .expect("write config");
+
+    // A `PATH` holding only the stub plus the shell essentials, so `codex` resolves
+    // exactly to the stub and no host-installed vendor CLI can answer instead.
+    let path = format!("{}:/usr/bin:/bin", stub.path().display());
+    let child = spawn_headless_with_env(dir.path(), &[], &[("PATH", &path)]);
+    let log = wait_for_log(
+        dir.path(),
+        "cards",
+        "[OK] run_agent: bot",
+        Duration::from_secs(30),
+    );
+    signal_child(&child, libc::SIGINT);
+    let out = wait_or_kill(child, Duration::from_secs(10));
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "graceful drain exits 0; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        log.contains("[OK] run_agent: bot"),
+        "the guarded stub never ran to completion, so a skill was missing:\n{log}"
+    );
+    // What the stub SAW, teed onto the service log: both staged segments, by name.
+    let staged = log
+        .lines()
+        .find(|l| l.contains("staged:"))
+        .unwrap_or_else(|| panic!("the stub never reported what it was handed:\n{log}"));
+    assert!(
+        staged.contains("inbox-triage") && staged.contains("testplugs-webui-triage"),
+        "both plugin skills reached the run's codex home: {staged}"
+    );
+
+    // The negative control, same config: with the plugins gone, nothing resolves and the
+    // guarded stub fails the step instead of passing on a skill it never looked for.
+    std::fs::remove_dir_all(plugins_root(dir.path())).expect("uninstall both plugins");
+    std::fs::remove_file(dir.path().join("fired.marker")).expect("re-arm the fire guard");
+    let child = spawn_headless_with_env(dir.path(), &[], &[("PATH", &path)]);
+    let log = wait_for_log(
+        dir.path(),
+        "cards",
+        "no staged inbox-triage",
+        Duration::from_secs(30),
+    );
+    signal_child(&child, libc::SIGINT);
+    let _ = wait_or_kill(child, Duration::from_secs(10));
+    assert!(
+        log.contains("no staged inbox-triage"),
+        "without the plugins the skill is not staged and the stub says so:\n{log}"
+    );
+}
+
+#[test]
+fn a_config_dir_skill_shadows_the_plugins_copy() {
+    // The override rule, observed: `<config dir>/skills/inbox/triage` is searched before
+    // the plugin's own copy, so an operator can always shadow what a plugin ships — the
+    // same mechanism ADR-0062 gives a bundled skill, spelled under the plugin's name.
+    // The two copies differ in one line, and the stub reads that line back, so which one
+    // was staged is read off the content rather than assumed.
+    let dir = dir_with_config("");
+    install(
+        dir.path(),
+        "inbox",
+        "name = \"inbox\"\nversion = \"0.3.1\"\nproto = 1\nshape = \"conf-pack\"\n\
+         source = \"https://github.com/example/afkd-inbox\"\n",
+    );
+    install_skill(dir.path(), "inbox", "triage");
+    let override_dir = config_dir(dir.path()).join("skills/inbox/triage");
+    std::fs::create_dir_all(&override_dir).expect("mk the user skills root");
+    std::fs::write(
+        override_dir.join("SKILL.md"),
+        "---\nname: triage\ndescription: The operator's own triage.\n---\n\n\
+         # triage\n\nthe-operators-copy\n",
+    )
+    .expect("write the override");
+
+    let stub = stub_codex_dir(
+        "grep -q the-operators-copy \"$CODEX_HOME/skills/inbox-triage/SKILL.md\" || \
+         { echo \"the plugin copy won\" 1>&2; exit 3; }\n\
+         echo \"staged the override\" 1>&2\n\
+         printf '%s\\n' '{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":1,\"cached_input_tokens\":0,\"output_tokens\":1,\"reasoning_output_tokens\":0}}'\n",
+    );
+    std::fs::write(
+        main_conf(dir.path()),
+        worker_config(
+            dir.path(),
+            "  timeout 5m\n  worker codex { skills inbox/triage }",
+        ),
+    )
+    .expect("write config");
+
+    let path = format!("{}:/usr/bin:/bin", stub.path().display());
+    let child = spawn_headless_with_env(dir.path(), &[], &[("PATH", &path)]);
+    let log = wait_for_log(
+        dir.path(),
+        "cards",
+        "staged the override",
+        Duration::from_secs(30),
+    );
+    signal_child(&child, libc::SIGINT);
+    let _ = wait_or_kill(child, Duration::from_secs(10));
+    assert!(
+        log.contains("staged the override"),
+        "the user tier shadows the plugin's copy:\n{log}"
     );
 }
 

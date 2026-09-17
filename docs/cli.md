@@ -590,21 +590,25 @@ that directory already holds skills. Takes no arguments.
 
 ### `afkd plugins` — what is installed
 
-A trigger or worker kind can come from a plugin installed beside your config rather
-than from the binary — see [Writing an afkd plugin](plugins.md) for the author's side of
-one. This lists what is there:
+A trigger or worker kind — or a [skill](configuration.md#skills) — can come from a plugin
+installed beside your config rather than from the binary; see
+[Writing an afkd plugin](plugins.md) for the author's side of one. This lists what is
+there:
 
 ```text
-afkd: 3 plugins installed
-NAME    VERSION  SHAPE      KINDS                              SOURCE
-linear  0.3.1    provider   trigger linear, worker linear-bot  https://github.com/example/afkd-linear
-notes   1.2.0    conf-pack  —                                  https://github.com/example/afkd-notes
-web     1.0.0    companion  —                                  /home/you/src/afkd-web
+afkd: 4 plugins installed
+NAME    VERSION  SHAPE      SUPPLIES                                          SOURCE
+inbox   0.3.1    conf-pack  skill triage                                      https://github.com/example/afkd-inbox
+linear  0.3.1    provider   trigger linear, worker linear-bot, skill triage   https://github.com/example/afkd-linear
+notes   1.2.0    conf-pack  —                                                 https://github.com/example/afkd-notes
+web     1.0.0    companion  —                                                 /home/you/src/afkd-web
 ```
 
 The `SHAPE` column is what a plugin *is*: a **provider** supplies trigger or worker kinds,
 a **companion** a program the daemon runs alongside itself, and a **conf pack** nothing
-but config fragments. Only a provider ever fills the `KINDS` column.
+but config fragments. The `SUPPLIES` column is what it actually carries — its kinds, then
+any skills it ships. Only a provider fills it with a kind, but **any** shape may fill it
+with a skill, since a skill is data. A plugin that supplies neither prints `—`.
 
 With nothing installed it says so and exits `0`:
 

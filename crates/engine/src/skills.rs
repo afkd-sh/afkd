@@ -114,11 +114,21 @@ const REQUIRES_EXECUTABLES_KEY: &str = "requires-executables";
 const STAGED_SKILLS_DIR: &str = "skills";
 
 /// Flatten a (possibly namespaced) skill name to a single staged segment
-/// (Revision §3): each path separator becomes `-`, so `code/review` stages as
-/// `code-review` and `review` stages unchanged. Kebab-case (`-`) is the only legal
-/// Claude Code plugin/skill name separator (ADR-0021). The config-facing spelling is
-/// untouched; this is an internal transform so a namespaced name becomes one flat
+/// (Revision §3): each path separator becomes `-` and the scope sigil `@` is dropped,
+/// so `code/review` stages as `code-review`, `@scope/plug/review` as
+/// `scope-plug-review`, and `review` stages unchanged. Kebab-case (`-`) is the only
+/// legal Claude Code plugin/skill name separator (ADR-0021). The config-facing spelling
+/// is untouched; this is an internal transform so a namespaced name becomes one flat
 /// plugin skill (a `--plugin-dir` plugin cannot nest skills).
+///
+/// **Why `@` is stripped rather than left alone.** A plugin-supplied skill is named
+/// `<plugin>/<skill>`, and a scoped plugin's name carries the `@` of its scope — so the
+/// name afkd *itself* composes can hold a character ADR-0021 refuses, and the staged
+/// skill would simply not load. `@` is the one character afkd introduces into a skill
+/// name, which is why sanitizing it does not reopen ADR-0021's "further legality is the
+/// author's problem" stance: an author's own segment is still passed through verbatim.
+/// It is **removed**, not mapped to `-`, because a leading hyphen is as illegal as a
+/// leading `@`.
 ///
 /// **Non-injective by design.** Both `/` and `\` map to `-`, so distinct names can
 /// produce the **same** segment (`a/b`, `a\b`, and a literal `a-b` all → `a-b`).
@@ -131,17 +141,36 @@ const STAGED_SKILLS_DIR: &str = "skills";
 /// detects same-segment collisions within one agent's set, stages the first and
 /// warns-and-skips the later (see the module doc). Keep this readable: do not make it
 /// injective just to dodge that detection — the loud collision warning is the contract.
+/// Dropping `@` widens that non-injectivity by one more case (`@a/b` and `a/b` both give
+/// `a-b`), which the same within-set check already catches.
 fn flatten_name(name: &str) -> String {
-    name.replace(['/', '\\'], "-")
+    name.replace(['/', '\\'], "-").replace('@', "")
+}
+
+/// The part of skill `name` that addresses a skill **inside** the plugin called `plugin`,
+/// or `None` when the name does not address that plugin at all (ADR-0082 amendment).
+///
+/// The match is on whole path segments with a non-empty remainder, so `inbox` matches
+/// `inbox/triage` (remainder `triage`) but neither `inbox` alone — a plugin's skills
+/// directory is not itself a skill — nor `inboxer/triage`, whose `inbox` is a string
+/// prefix and not a segment one.
+fn skill_under(plugin: &str, name: &str) -> Option<String> {
+    let rest = name.strip_prefix(plugin)?.strip_prefix('/')?;
+    match rest.is_empty() || rest.starts_with('/') {
+        true => None,
+        false => Some(rest.to_string()),
+    }
 }
 
 /// The skill-preparation configuration injected into the interpreter (ADR-0017
 /// §4/§8, Revision §2), assembled by the wiring the same way the interpreter
 /// receives its `FileSystem`, workflows, and agents.
 ///
-/// It carries the two inputs the engine cannot name itself: the ordered search
+/// It carries the inputs the engine cannot name itself: the ordered search
 /// **roots** under which a skill name resolves (call-site constants the wiring
-/// spells, ADR-0017 §5 — the engine is spelling-independent), and the
+/// spells, ADR-0017 §5 — the engine is spelling-independent), the skills directory
+/// each **installed plugin** supplies under its own name (ADR-0082 amendment — again
+/// pairs the wiring spells, so the engine names no plugins root), and the
 /// `kind → staging-subdir` map declared by each worker provider (Revision §2) —
 /// the **opaque relative path** beneath the run's scratch where a worker stages
 /// its skills (a plugin the vendor CLI is pointed at). A worker kind absent from
@@ -161,6 +190,15 @@ pub struct SkillPrep {
     /// in order. The compiled-in bundled skills ([`bundled`](Self::bundled)) are a
     /// **virtual** root consulted after these all miss (ADR-0062 amendment).
     roots: Vec<PathBuf>,
+    /// Each **installed plugin**'s name paired with the `skills` directory it supplies
+    /// (ADR-0082 amendment), searched after every physical root and before the embed. A
+    /// name resolves against one of these only when the plugin's name is a path-segment
+    /// prefix of it — `inbox/triage` under the `inbox` plugin — so an operator's own
+    /// root always shadows a plugin's copy and a plugin can never shadow a bundled name.
+    /// Handed over by the wiring exactly as [`roots`](Self::roots) is: the engine learns
+    /// no plugins root and no environment variable, only that a prefix maps to a
+    /// directory.
+    plugin_roots: Vec<(String, PathBuf)>,
     /// Each worker kind's staging subdir (Revision §2): the opaque relative path,
     /// beneath the run's **scratch**, a worker of that kind stages skills into. A
     /// kind absent here has no skills concept (staging is a no-op).
@@ -180,6 +218,7 @@ impl SkillPrep {
     pub fn new(roots: Vec<PathBuf>, staging_subdirs: HashMap<String, PathBuf>) -> Self {
         Self {
             roots,
+            plugin_roots: Vec::new(),
             staging_subdirs,
             bundled: None,
         }
@@ -194,6 +233,16 @@ impl SkillPrep {
         self
     }
 
+    /// Attach the installed plugins' skills directories as the tier between the physical
+    /// roots and the embed (ADR-0082 amendment), each paired with the plugin's own name.
+    /// Additive builder in the shape of [`with_bundled`](Self::with_bundled), so the
+    /// existing [`new`](Self::new)/[`Default`] callers keep resolving against the
+    /// physical roots and the embed alone.
+    pub fn with_plugin_roots(mut self, plugin_roots: Vec<(String, PathBuf)>) -> Self {
+        self.plugin_roots = plugin_roots;
+        self
+    }
+
     /// The staging subdir a worker of `kind` stages its skills into (beneath the
     /// run's scratch), or `None` when the kind declared none (skill staging is then
     /// a no-op for its agents).
@@ -205,10 +254,11 @@ impl SkillPrep {
     /// physical roots **in order** (first hit wins, ADR-0017 §5), then falling
     /// through to the bundled-skill embed (ADR-0062 amendment).
     ///
-    /// A physical hit is a root under which `<root>/<name>/SKILL.md` exists (probed
+    /// A physical hit is a candidate directory under which `<dir>/SKILL.md` exists (probed
     /// through the [`FileSystem`] seam). A name is a **relative path**, single-segment
-    /// (`review`) or namespaced (`code/review`), joined under each root. When no
-    /// physical root holds the name, the embed is consulted, so a bundled skill
+    /// (`review`), namespaced (`code/review`), or an installed plugin's name followed by
+    /// the skill it supplies (`inbox/triage`). When no physical candidate holds the name,
+    /// the embed is consulted, so a bundled skill
     /// resolves only if no override shadowed it. A name that resolves nowhere is
     /// **silently dropped** — never fatal. The result pairs each resolved name with
     /// its source, in the input order of the names that resolved.
@@ -219,7 +269,8 @@ impl SkillPrep {
             .collect()
     }
 
-    /// Resolve one skill `name`: physical roots in order first, then the bundled
+    /// Resolve one skill `name`: the physical candidates in order first (project → user
+    /// → installed plugin, see [`candidate_dirs`](Self::candidate_dirs)), then the bundled
     /// embed; `None` if it resolves nowhere (silently dropped, never fatal). The
     /// embed is consulted last, so it is the lowest-precedence virtual root and an
     /// override always shadows a bundled skill (ADR-0062 amendment).
@@ -243,17 +294,34 @@ impl SkillPrep {
         None
     }
 
-    /// The **physical** directories `name` would resolve to, one per configured root,
-    /// in precedence order (project → user) — `<root>/<name>`, the name joined as the
-    /// relative path it is. Pure: no [`FileSystem`], no I/O; a caller stats them
-    /// itself (the `doctor` skill probe) or through the seam ([`Self::resolve`]).
+    /// The **physical** directories `name` would resolve to, in precedence order
+    /// (project → user → installed plugin) — `<root>/<name>` under each configured root,
+    /// the name joined as the relative path it is, then the one plugin root that supplies
+    /// it. Pure: no [`FileSystem`], no I/O; a caller stats them itself (the `doctor` skill
+    /// probe) or through the seam ([`Self::resolve`]).
+    ///
+    /// A plugin candidate is offered only when the plugin's name is a **path-segment**
+    /// prefix of `name` with a non-empty remainder: for `(inbox, <dir>)` and
+    /// `inbox/triage` the candidate is `<dir>/triage`, while `inbox` alone (the plugin's
+    /// skills directory is not itself a skill) and `inboxer/triage` (a string prefix that
+    /// is not a segment one) offer nothing. So a name with no plugin prefix probes exactly
+    /// the roots it probed before plugins existed — no extra candidates and no extra
+    /// statting. At most **one** plugin can match, because a flat plugin name holds no `/`
+    /// and a top-level `@` directory is a scope rather than a plugin, so ordering among
+    /// the plugin roots is not load-bearing.
     ///
     /// Exposed so the readiness probe and resolution cannot drift: `resolve_one` is
     /// built on this, so the paths `doctor` reports as "looked in" are exactly the
     /// paths the run searches.
     pub fn candidate_dirs(&self, name: &str) -> Vec<PathBuf> {
         let rel = Path::new(name);
-        self.roots.iter().map(|root| root.join(rel)).collect()
+        let mut dirs: Vec<PathBuf> = self.roots.iter().map(|root| root.join(rel)).collect();
+        dirs.extend(
+            self.plugin_roots
+                .iter()
+                .filter_map(|(plugin, dir)| Some(dir.join(skill_under(plugin, name)?))),
+        );
+        dirs
     }
 
     /// The manifest path whose presence makes `dir` a resolvable skill —
@@ -676,6 +744,211 @@ mod tests {
         assert_eq!(flatten_name("review"), "review");
         assert_eq!(flatten_name("code/review"), "code-review");
         assert_eq!(flatten_name("a/b/c"), "a-b-c");
+        // A scoped plugin's skill (ADR-0082 amendment): the `@` afkd itself put into the
+        // name is REMOVED, not mapped — a staged `@testplugs-webui-triage` would not load
+        // under ADR-0021, and neither would a leading `-`.
+        assert_eq!(
+            flatten_name("@testplugs/webui/triage"),
+            "testplugs-webui-triage"
+        );
+        assert_eq!(
+            flatten_name("@examples/web-ui/board-tour"),
+            "examples-web-ui-board-tour"
+        );
+        assert_eq!(flatten_name("@a/b"), "a-b");
+        assert_eq!(flatten_name("@x"), "x");
+        // And the widened non-injectivity the collision check catches: `@a/b` and `a/b`
+        // now share a segment.
+        assert_eq!(flatten_name("a/b"), flatten_name("@a/b"));
+    }
+
+    #[test]
+    fn candidate_dirs_offers_a_plugin_root_only_to_a_name_that_addresses_it() {
+        // The plugin tier (ADR-0082 amendment) is offered ONLY on a path-segment prefix
+        // match with a non-empty remainder. Asserted as whole vectors, so an extra
+        // candidate fails rather than passes: `resolve_one` stats exactly what this
+        // returns, which is how "no extra statting for a prefix-less name" is observable.
+        let physical = [
+            PathBuf::from("/repo/.afkd/skills"),
+            PathBuf::from("/home/u/.config/afkd/skills"),
+        ];
+        let prep =
+            prep(&["/repo/.afkd/skills", "/home/u/.config/afkd/skills"]).with_plugin_roots(vec![
+                ("inbox".to_string(), PathBuf::from("/plugins/inbox/skills")),
+                (
+                    "@testplugs/webui".to_string(),
+                    PathBuf::from("/plugins/@testplugs/webui/skills"),
+                ),
+            ]);
+        let physical_for =
+            |name: &str| -> Vec<PathBuf> { physical.iter().map(|root| root.join(name)).collect() };
+
+        // A name with no plugin prefix probes exactly the roots it probed before plugins
+        // existed — neither plugin contributes.
+        assert_eq!(prep.candidate_dirs("review"), physical_for("review"));
+        assert_eq!(
+            prep.candidate_dirs("code/review"),
+            physical_for("code/review")
+        );
+        // The bare plugin name is not a skill: its `skills` directory is a directory of
+        // skills, not one.
+        assert_eq!(prep.candidate_dirs("inbox"), physical_for("inbox"));
+        // A string prefix that is not a SEGMENT prefix contributes nothing either.
+        assert_eq!(
+            prep.candidate_dirs("inboxer/triage"),
+            physical_for("inboxer/triage")
+        );
+        // The match: the physical roots first (so an operator override shadows it), then
+        // the one plugin that supplies the name — and nothing from the other plugin.
+        let mut want = physical_for("inbox/triage");
+        want.push(PathBuf::from("/plugins/inbox/skills/triage"));
+        assert_eq!(prep.candidate_dirs("inbox/triage"), want);
+        // The scoped plugin, whose own name carries a `/`: the remainder is the leaf
+        // alone, and a nested remainder joins as the relative path it is.
+        let mut want = physical_for("@testplugs/webui/triage");
+        want.push(PathBuf::from("/plugins/@testplugs/webui/skills/triage"));
+        assert_eq!(prep.candidate_dirs("@testplugs/webui/triage"), want);
+        // The scope alone, and the scoped plugin's name alone, are both prefix-less as
+        // far as the tier is concerned.
+        assert_eq!(
+            prep.candidate_dirs("@testplugs/webui"),
+            physical_for("@testplugs/webui")
+        );
+        assert_eq!(
+            prep.candidate_dirs("@testplugs"),
+            physical_for("@testplugs")
+        );
+        // With no physical roots at all the plugin tier still answers, and alone.
+        let plugin_only = SkillPrep::default().with_plugin_roots(vec![(
+            "inbox".to_string(),
+            PathBuf::from("/plugins/inbox/skills"),
+        )]);
+        assert_eq!(
+            plugin_only.candidate_dirs("inbox/triage"),
+            vec![PathBuf::from("/plugins/inbox/skills/triage")]
+        );
+        assert!(plugin_only.candidate_dirs("review").is_empty());
+    }
+
+    #[test]
+    fn resolve_finds_a_plugin_supplied_skill_and_an_override_shadows_it() {
+        // The tier sits project → user → plugin → embed (ADR-0082 amendment). Read off
+        // the resolved `dir()`, so the precedence is a path and not a boolean.
+        let plugin_roots = || vec![("inbox".to_string(), PathBuf::from("/plugins/inbox/skills"))];
+        let with_plugin =
+            || prep(&["/repo/.afkd/skills", "/user/skills"]).with_plugin_roots(plugin_roots());
+
+        // Only the plugin has it: it resolves there.
+        let fs = MockFs::new();
+        plant(&fs, "/plugins/inbox/skills", "triage");
+        let resolved = with_plugin().resolve(&["inbox/triage".into()], &fs);
+        assert_eq!(
+            resolved,
+            vec![ResolvedSkill {
+                name: "inbox/triage".into(),
+                source: SkillSource::Root(PathBuf::from("/plugins/inbox/skills/triage")),
+            }]
+        );
+
+        // The user tier shadows the plugin's copy — the same override ADR-0062 gives a
+        // bundled skill, spelled under the plugin's own name.
+        let fs = MockFs::new();
+        plant(&fs, "/plugins/inbox/skills", "triage");
+        plant(&fs, "/user/skills", "inbox/triage");
+        let resolved = with_plugin().resolve(&["inbox/triage".into()], &fs);
+        assert_eq!(
+            resolved[0].dir(),
+            Some(Path::new("/user/skills/inbox/triage"))
+        );
+
+        // And the project tier shadows both.
+        let fs = MockFs::new();
+        plant(&fs, "/plugins/inbox/skills", "triage");
+        plant(&fs, "/user/skills", "inbox/triage");
+        plant(&fs, "/repo/.afkd/skills", "inbox/triage");
+        let resolved = with_plugin().resolve(&["inbox/triage".into()], &fs);
+        assert_eq!(
+            resolved[0].dir(),
+            Some(Path::new("/repo/.afkd/skills/inbox/triage"))
+        );
+
+        // A leaf the plugin does not carry resolves nowhere — and is not silently taken
+        // from the embed under a name the embed cannot hold.
+        let fs = MockFs::new();
+        plant(&fs, "/plugins/inbox/skills", "triage");
+        assert!(with_plugin()
+            .with_bundled(MockBundled::new("triage", "---\n---\n"))
+            .resolve(&["inbox/triag".into()], &fs)
+            .is_empty());
+    }
+
+    #[test]
+    fn a_plugin_skill_stages_under_its_flattened_segment() {
+        // The resolved plugin directory is copied into the
+        // run's scratch under the flat segment, with no `@` left in it.
+        let fs = MockFs::new();
+        plant(&fs, "/plugins/inbox/skills", "triage");
+        plant(&fs, "/plugins/@testplugs/webui/skills", "triage");
+        let prep = prep(&["/repo/.afkd/skills"]).with_plugin_roots(vec![
+            ("inbox".to_string(), PathBuf::from("/plugins/inbox/skills")),
+            (
+                "@testplugs/webui".to_string(),
+                PathBuf::from("/plugins/@testplugs/webui/skills"),
+            ),
+        ]);
+        let staging = prepare_skills(
+            &prep,
+            "w",
+            &["inbox/triage".into(), "@testplugs/webui/triage".into()],
+            &ctx(),
+            &fs,
+        );
+        assert_eq!(staging, Some(PathBuf::from("/scratch/run1/stage-here")));
+        assert_eq!(
+            fs.linked(),
+            vec![
+                (
+                    PathBuf::from("/plugins/inbox/skills/triage"),
+                    PathBuf::from("/scratch/run1/stage-here/skills/inbox-triage"),
+                ),
+                (
+                    PathBuf::from("/plugins/@testplugs/webui/skills/triage"),
+                    PathBuf::from("/scratch/run1/stage-here/skills/testplugs-webui-triage"),
+                ),
+            ]
+        );
+        assert!(
+            fs.linked()
+                .iter()
+                .all(|(_, dst)| !dst.to_string_lossy().contains('@')),
+            "no staged segment may carry the scope sigil: {:?}",
+            fs.linked()
+        );
+    }
+
+    #[test]
+    fn prepare_skips_a_scoped_name_colliding_with_an_unscoped_one() {
+        // Dropping `@` widens the non-injective flatten by one case: `@a/b` and `a/b`
+        // both stage as `a-b`. The existing within-set check still stages the first and
+        // warns-and-skips the later — no silent win.
+        let fs = MockFs::new();
+        plant(&fs, "/root1", "a/b");
+        plant(&fs, "/root1", "@a/b");
+        let staging = prepare_skills(
+            &prep(&["/root1"]),
+            "w",
+            &["a/b".into(), "@a/b".into()],
+            &ctx(),
+            &fs,
+        );
+        assert_eq!(
+            fs.linked(),
+            vec![(
+                PathBuf::from("/root1/a/b"),
+                PathBuf::from("/scratch/run1/stage-here/skills/a-b"),
+            )]
+        );
+        assert_eq!(staging, Some(PathBuf::from("/scratch/run1/stage-here")));
     }
 
     #[test]

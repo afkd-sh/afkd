@@ -671,13 +671,14 @@ fn collect_wiring_errors(
         }
     }
 
-    // Each declared `skills` name the compiled-in embed does not carry (ADR-0017 §5) —
-    // a note, not a fault: only `doctor` may stat the physical roots that could still
-    // supply it. Stamped with the root config `path` like the warnings above (the
-    // collector, being hermetic, knows no path). Hermetic itself: it reads the lowered
-    // config and the compiled-in embed, never the filesystem.
+    // Each declared `skills` name neither the compiled-in embed nor an installed plugin
+    // carries (ADR-0017 §5, ADR-0082 amendment) — a note, not a fault: only `doctor` may
+    // stat the physical roots that could still supply it. Stamped with the root config
+    // `path` like the warnings above (the collector, being hermetic, knows no path).
+    // Hermetic itself: it reads the lowered config, the compiled-in embed, and the plugin
+    // inventory the carried registry already holds — never the filesystem.
     warnings.extend(
-        collect_unbundled_skill_warnings(config)
+        collect_unbundled_skill_warnings(config, &providers.plugin_skill_names())
             .into_iter()
             .map(|w| w.with_source_file(path.to_path_buf())),
     );
@@ -1344,8 +1345,9 @@ fn is_bundled_skill(name: &str) -> bool {
     bootstrap::embedded_skills().contains(name)
 }
 
-/// Every declared `skills` name the compiled-in embed does **not** carry, as
-/// [`ConfigWarning::UnbundledSkill`] notes with an unstamped `file` (ADR-0017 §5).
+/// Every declared `skills` name neither the compiled-in embed nor an **installed plugin**
+/// carries, as [`ConfigWarning::UnbundledSkill`] notes with an unstamped `file`
+/// (ADR-0017 §5, ADR-0082 amendment).
 ///
 /// A name that resolves nowhere is silently dropped at run time — nothing is staged,
 /// and the agent improvises without the helper it was configured with — so the static
@@ -1355,8 +1357,17 @@ fn is_bundled_skill(name: &str) -> bool {
 /// (`doctor`, which may stat, is the surface that decides). See
 /// [`ConfigWarning::UnbundledSkill`].
 ///
+/// `plugin_skills` is every `<plugin>/<skill>` name the installed plugins supply, and a
+/// name in it raises no note: with plugins in play the note would otherwise fire on every
+/// **correct** plugin-skill name, which trains an operator to ignore it. The inventory is
+/// exact, so a name whose plugin is not installed still warns, and so does a leaf the
+/// installed plugin does not carry — a typo in either half is caught, and `doctor` still
+/// fails both.
+///
 /// **Pure — and the signature is the guarantee.** It takes no [`FileSystem`] and no
-/// root, so it *cannot* stat: `validate` stays config-only however this evolves.
+/// root, so it *cannot* stat: `validate` stays config-only however this evolves. The
+/// plugin inventory is data **already in hand** — discovery walked the plugins root when
+/// the registry was built, exactly as `validate` reads its kinds from it today.
 ///
 /// Two sources, because either can carry the typo:
 /// - each `agent` definition's own `skills`, located at the agent's header line;
@@ -1366,10 +1377,13 @@ fn is_bundled_skill(name: &str) -> bool {
 ///   descending nested bodies). No [`Step`] carries a source line, so a call-site
 ///   note is located at the enclosing `service`/`workflow` header and its wording
 ///   says it came from an override.
-fn collect_unbundled_skill_warnings(config: &Config) -> Vec<ConfigWarning> {
+fn collect_unbundled_skill_warnings(
+    config: &Config,
+    plugin_skills: &[String],
+) -> Vec<ConfigWarning> {
     let mut warnings: Vec<ConfigWarning> = Vec::new();
     let mut push = |agent: &str, skill: &str, origin: SkillOrigin, line: usize| {
-        if is_bundled_skill(skill) {
+        if is_bundled_skill(skill) || plugin_skills.iter().any(|name| name == skill) {
             return;
         }
         let warning = ConfigWarning::UnbundledSkill {
@@ -1989,7 +2003,7 @@ fn build_service(
     // skill-executable collection below and the runner's `with_skill_prep` (its final
     // use, below). Its search roots depend on `service.root`, which is why collection
     // lives per-service in `build_service` rather than hoisted config-wide.
-    let skill_prep = skill_prep_for(service);
+    let skill_prep = skill_prep_for(service, providers);
 
     // Declare one `Skill` requirement per DECLARED skill name (ADR-0017 §5): the name
     // must resolve to a source on this host, or nothing is staged and the agent runs
@@ -2367,11 +2381,20 @@ fn ephemeral_scratch_root(temp: &Path, service: &Service) -> std::path::PathBuf 
 ///    skipped, exactly like root 1. Overrides dropped here win over the bundled
 ///    default. Omitted if no anchor is set at all.
 ///
-/// Beneath both, the compiled-in bundled skills are attached as the **lowest-precedence
-/// virtual root** (ADR-0062 amendment): [`bootstrap::embedded_skills`] is consulted only
-/// after the physical roots miss, so an override always shadows a bundled skill, and a
-/// resolved bundled skill is extracted from the embed into scratch (no persistent
-/// `skills_system` tier).
+/// Beneath the two, a **third physical tier**: each installed plugin's own `skills`
+/// directory, paired with the plugin's name (ADR-0082 amendment), so a config reaches a
+/// plugin-supplied skill as `<plugin>/<skill>` — `inbox/triage`, or
+/// `@examples/web-ui/board-tour` for a scoped plugin. It sits **below** the two roots
+/// above, so an operator dropping `<config dir>/skills/inbox/triage` shadows the plugin's
+/// copy, and **above** the embed, because an installed plugin is the operator's choice
+/// while the embed is afkd's default. The pairs come from the carried
+/// [`ProviderRegistry`], never a fresh walk.
+///
+/// Beneath all three, the compiled-in bundled skills are attached as the
+/// **lowest-precedence virtual root** (ADR-0062 amendment):
+/// [`bootstrap::embedded_skills`] is consulted only after the physical roots miss, so an
+/// override always shadows a bundled skill, and a resolved bundled skill is extracted from
+/// the embed into scratch (no persistent `skills_system` tier).
 ///
 /// The staging-subdir map reads each provider's standalone declaration (the
 /// ADR-0014 pattern): the claude provider declares a scratch-relative plugin dir
@@ -2383,7 +2406,10 @@ fn ephemeral_scratch_root(temp: &Path, service: &Service) -> std::path::PathBuf 
 /// a vendor provider. The engine stages each resolved skill flat under
 /// `<scratch>/<staging-subdir>/skills/<flat>` — never under `working_dir` or
 /// `.claude/` (ADR-0019 §2/§5).
-fn skill_prep_for(service: &Service) -> afkd_engine::skills::SkillPrep {
+fn skill_prep_for(
+    service: &Service,
+    providers: &ProviderRegistry,
+) -> afkd_engine::skills::SkillPrep {
     let mut roots: Vec<PathBuf> = vec![service.root.join(PROJECT_SKILLS_SUBDIR)];
     if let Some(config_dir) = paths::config_dir() {
         // Root 2 (user tier): precedence project → user, so a project-local skill
@@ -2405,7 +2431,11 @@ fn skill_prep_for(service: &Service) -> afkd_engine::skills::SkillPrep {
     );
     // Attach the compiled-in bundled skills as the lowest-precedence virtual root
     // (ADR-0062 amendment): the app owns `include_dir!`, the engine stays embed-blind.
+    // Between the two, the installed plugins' own `skills` directories (ADR-0082
+    // amendment): the app owns the plugins root, the engine only learns that a name's
+    // first segment maps to a directory.
     afkd_engine::skills::SkillPrep::new(roots, staging_subdirs)
+        .with_plugin_roots(providers.plugin_skill_roots())
         .with_bundled(bootstrap::embedded_skills())
 }
 
@@ -5688,7 +5718,7 @@ service ingest {
         // its agents' `skills` a silent no-op), and (b) resolves the project search
         // root under `<service root>/.afkd/skills`.
         let cfg = load_src(r#"service s { work_dir "/repo"; trigger interval { } }"#);
-        let prep = skill_prep_for(&cfg.services[0]);
+        let prep = skill_prep_for(&cfg.services[0], &ProviderRegistry::builtin());
         assert_eq!(
             prep.staging_subdir(afkd_claude::WORKER_KIND),
             Some(afkd_claude::skill_staging_subdir())
@@ -5700,7 +5730,7 @@ service ingest {
         assert_eq!(prep.staging_subdir("no-such-kind"), None);
         // The project root (search root 1) is the service root joined with the
         // committed-skills subdir — a real, resolvable name would link from there.
-        let prep_root = skill_prep_for(&cfg.services[0]);
+        let prep_root = skill_prep_for(&cfg.services[0], &ProviderRegistry::builtin());
         // A name resolves nowhere here (no SKILL.md planted), so it is dropped — the
         // resolution stays well-defined when neither the project root nor the user
         // root holds the name.
@@ -5736,7 +5766,7 @@ service ingest {
         let prior = swap_home(Some(tmp.path().to_str().expect("utf8 temp path")));
         let cfg =
             load_src(r#"service s { work_dir "/no-project-skills-here"; trigger interval { } }"#);
-        let prep = skill_prep_for(&cfg.services[0]);
+        let prep = skill_prep_for(&cfg.services[0], &ProviderRegistry::builtin());
         let fs = afkd_system::RealFileSystem::new();
         let resolved = prep.resolve(&["trello".into()], &fs);
         restore_home(prior);
@@ -5774,7 +5804,7 @@ service ingest {
         let prior = swap_afkd_home(afkd_home.path().to_str(), other_home.path().to_str());
         let cfg =
             load_src(r#"service s { work_dir "/no-project-skills-here"; trigger interval { } }"#);
-        let prep = skill_prep_for(&cfg.services[0]);
+        let prep = skill_prep_for(&cfg.services[0], &ProviderRegistry::builtin());
         let fs = afkd_system::RealFileSystem::new();
         let resolved = prep.resolve(&["trello".into()], &fs);
         restore_home(prior);
@@ -5813,7 +5843,7 @@ service ingest {
             project.display()
         );
         let cfg = load_src(&src);
-        let prep = skill_prep_for(&cfg.services[0]);
+        let prep = skill_prep_for(&cfg.services[0], &ProviderRegistry::builtin());
         let fs = afkd_system::RealFileSystem::new();
         let resolved = prep.resolve(&["dup/skill".into()], &fs);
         restore_home(prior);
@@ -5848,7 +5878,7 @@ service ingest {
         let prior = swap_home(Some(tmp.path().to_str().expect("utf8 temp path")));
         let cfg =
             load_src(r#"service s { work_dir "/no-project-skills-here"; trigger interval { } }"#);
-        let prep = skill_prep_for(&cfg.services[0]);
+        let prep = skill_prep_for(&cfg.services[0], &ProviderRegistry::builtin());
         let fs = afkd_system::RealFileSystem::new();
         let resolved = prep.resolve(&["trello".into()], &fs);
         restore_home(prior);
@@ -5887,7 +5917,7 @@ service ingest {
         let prior = swap_home(Some(tmp.path().to_str().expect("utf8 temp path")));
         let cfg =
             load_src(r#"service s { work_dir "/no-project-skills-here"; trigger interval { } }"#);
-        let prep = skill_prep_for(&cfg.services[0]);
+        let prep = skill_prep_for(&cfg.services[0], &ProviderRegistry::builtin());
         let fs = afkd_system::RealFileSystem::new();
         let resolved = prep.resolve(&["trello".into()], &fs);
         restore_home(prior);
@@ -6860,6 +6890,188 @@ service ingest {
         );
     }
 
+    /// Plant `<root>/<plugin>/skills/<skill>/SKILL.md` with the given frontmatter body —
+    /// the layout a plugin supplies a skill through (ADR-0082 amendment). Planted before
+    /// [`registry_with`] discovers the plugin, since discovery reads the tree.
+    fn plant_plugin_skill(root: &Path, plugin: &str, skill: &str, frontmatter: &str) -> PathBuf {
+        let dir = root.join(plugin).join("skills").join(skill);
+        std::fs::create_dir_all(&dir).expect("skill dir");
+        std::fs::write(
+            dir.join("SKILL.md"),
+            format!("---\nname: {skill}\n{frontmatter}---\n\n# {skill}\n\nDo the thing.\n"),
+        )
+        .expect("write SKILL.md");
+        dir
+    }
+
+    #[test]
+    fn a_plugin_supplied_skill_is_silent_in_validate_and_resolves_for_doctor() {
+        // The plugin tier end to end at the app seam (ADR-0082 amendment), over BOTH
+        // spellings the mechanism has to carry: the flat `inbox/triage` and the scoped
+        // `@testplugs/webui/triage`. `validate` raises no unbundled-skill note for either
+        // — with plugins in play the note would otherwise fire on every CORRECT name —
+        // and `doctor`'s front half resolves both to the plugin's own directory.
+        let _guard = ENV_LOCK.lock().expect("env lock");
+        let plugins_root = tempfile::tempdir().expect("tempdir");
+        let flat = plant_plugin_skill(plugins_root.path(), "inbox", "triage", "");
+        let scoped = plant_plugin_skill(plugins_root.path(), "@testplugs/webui", "triage", "");
+        // Both plugins land in ONE registry, so a flat and a scoped name are carried at
+        // once — which is what makes "at most one plugin can match a name" observable
+        // rather than assumed. A conf-pack beside a companion also pins that a skill is
+        // data: neither shape declares a kind.
+        plant_manifest(
+            plugins_root.path(),
+            "inbox",
+            "name = \"inbox\"\nversion = \"0.3.1\"\nproto = 1\nshape = \"conf-pack\"\n\
+             source = \"https://github.com/example/afkd-inbox\"\n",
+        );
+        plant_manifest(
+            plugins_root.path(),
+            "@testplugs/webui",
+            "name = \"@testplugs/webui\"\nversion = \"1.0.0\"\nproto = 1\n\
+             shape = \"companion\"\nsource = \"/home/u/src/afkd-webui\"\nexec = \"webui\"\n",
+        );
+        let providers = registry_over(plugins_root.path());
+
+        let work = tempfile::tempdir().expect("tempdir");
+        let src = format!(
+            "agent bot {{ worker claude {{ skills inbox/triage @testplugs/webui/triage }} }}\n\
+             service discuss {{\n\
+             \x20 work_dir \"{}\"\n\
+             \x20 trigger interval {{ }}\n\
+             \x20 run {{ run_agent bot {{ prompt \"x\" }} }}\n\
+             }}\n",
+            work.path().display()
+        );
+        let path = work.path().join("selfdev.conf");
+        std::fs::write(&path, &src).expect("write config");
+
+        // An isolated home, so neither physical root can be the thing that answers.
+        let home = tempfile::tempdir().expect("tempdir");
+        let prior = swap_afkd_home(Some(&home.path().display().to_string()), None);
+        let report = validate_report(&path, &providers);
+        let findings = skill_findings(&gather_with(&providers, &src));
+        restore_home(prior);
+
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert_eq!(
+            unbundled_warnings(&report),
+            vec![],
+            "a name an installed plugin supplies is not unbundled",
+        );
+        assert_eq!(
+            findings,
+            vec![
+                (
+                    "inbox/triage".to_string(),
+                    ProbeOutcome::Ready,
+                    format!("found at {}", flat.join("SKILL.md").display()),
+                ),
+                (
+                    "@testplugs/webui/triage".to_string(),
+                    ProbeOutcome::Ready,
+                    format!("found at {}", scoped.join("SKILL.md").display()),
+                ),
+            ],
+            "doctor stats the plugin tier and passes both spellings",
+        );
+    }
+
+    #[test]
+    fn a_name_no_installed_plugin_supplies_still_warns_and_names_the_plugin_dir() {
+        // The pair that is the point: the inventory is EXACT, so a typo in either half
+        // is caught. A leaf the installed plugin does not carry warns, and so does a
+        // name whose plugin is not installed at all — and `doctor`'s "looked in" list
+        // names the plugin's own `skills` directory, because the report reads the same
+        // `candidate_dirs` resolution walks.
+        let _guard = ENV_LOCK.lock().expect("env lock");
+        let plugins_root = tempfile::tempdir().expect("tempdir");
+        plant_plugin_skill(plugins_root.path(), "inbox", "triage", "");
+        let providers = registry_with(
+            plugins_root.path(),
+            "inbox",
+            "name = \"inbox\"\nversion = \"0.3.1\"\nproto = 1\nshape = \"conf-pack\"\n\
+             source = \"https://github.com/example/afkd-inbox\"\n",
+        );
+
+        let work = tempfile::tempdir().expect("tempdir");
+        // `inbox/triag` — the leaf misspelled — and `outbox/triage`, whose plugin is not
+        // installed.
+        let src = unbundled_skill_src(work.path()).replace(
+            "skills trello/commenting",
+            "skills inbox/triag outbox/triage",
+        );
+        let path = work.path().join("selfdev.conf");
+        std::fs::write(&path, &src).expect("write config");
+
+        let home = tempfile::tempdir().expect("tempdir");
+        let prior = swap_afkd_home(Some(&home.path().display().to_string()), None);
+        let report = validate_report(&path, &providers);
+        let findings = skill_findings(&gather_with(&providers, &src));
+        restore_home(prior);
+
+        let warned: Vec<&str> = unbundled_warnings(&report).iter().map(|w| w.1).collect();
+        assert_eq!(warned, vec!["inbox/triag", "outbox/triage"]);
+        assert!(
+            findings.iter().all(|f| f.1 == ProbeOutcome::NotReady),
+            "doctor still fails both: {findings:?}"
+        );
+        // The installed plugin's own skills directory is among the places looked, so the
+        // reason tells an operator where the skill was expected to be.
+        let expected = plugins_root
+            .path()
+            .join("inbox/skills/triag/SKILL.md")
+            .display()
+            .to_string();
+        assert!(
+            findings[0].2.contains(&expected),
+            "the plugin path is named among the candidates: {findings:?}"
+        );
+        // The uninstalled plugin contributes no candidate at all — no extra statting for
+        // a prefix that matches nothing installed.
+        assert!(
+            !findings[1].2.contains("outbox/skills"),
+            "an uninstalled plugin offers no candidate: {findings:?}"
+        );
+    }
+
+    #[test]
+    fn a_plugin_skills_requires_executables_is_probed() {
+        // ADR-0044 reaches a plugin skill for free: it resolves to a `Root` like any
+        // other on-disk skill, so its frontmatter is read and each program it declares
+        // becomes an `Executable` requirement.
+        let _guard = ENV_LOCK.lock().expect("env lock");
+        let plugins_root = tempfile::tempdir().expect("tempdir");
+        plant_plugin_skill(
+            plugins_root.path(),
+            "inbox",
+            "triage",
+            "requires-executables: [afkd-no-such-tool]\n",
+        );
+        let providers = registry_with(
+            plugins_root.path(),
+            "inbox",
+            "name = \"inbox\"\nversion = \"0.3.1\"\nproto = 1\nshape = \"conf-pack\"\n\
+             source = \"https://github.com/example/afkd-inbox\"\n",
+        );
+        let work = tempfile::tempdir().expect("tempdir");
+        let src = unbundled_skill_src(work.path())
+            .replace("skills trello/commenting", "skills inbox/triage");
+
+        let home = tempfile::tempdir().expect("tempdir");
+        let prior = swap_afkd_home(Some(&home.path().display().to_string()), None);
+        let reqs = gather_with(&providers, &src);
+        restore_home(prior);
+
+        assert!(
+            reqs.iter().any(|r| matches!(
+                r,
+                HostRequirement::Executable { program, .. } if program == "afkd-no-such-tool"
+            )),
+            "the plugin skill's declared executable is probed: {reqs:?}"
+        );
+    }
+
     #[test]
     fn a_skill_requirement_names_each_distinct_tier_once() {
         // The two physical roots COINCIDE when `$AFKD_HOME` is pointed at a service's
@@ -6990,7 +7202,7 @@ service ingest {
         let config = load_src(
             "service s {\n  work_dir \"/repo\"\n  trigger interval { }\n  run { run_cmd \"true\" }\n}\n",
         );
-        let prep = skill_prep_for(&config.services[0]);
+        let prep = skill_prep_for(&config.services[0], &ProviderRegistry::builtin());
         for name in [
             "trello",             // really bundled
             "trello/commenting",  // the live typo: a namespaced near-miss
@@ -8567,9 +8779,22 @@ probe_args = ["--version"]
     /// inside one. That is the whole point of the `providers` parameter: no `ENV_LOCK`, no
     /// anchor swap, and no read of the developer's own `~/.config/afkd/plugins`.
     fn registry_with(root: &Path, name: &str, manifest: &str) -> ProviderRegistry {
+        plant_manifest(root, name, manifest);
+        registry_over(root)
+    }
+
+    /// Plant `manifest` as `<root>/<name>/afkd-plugin.toml`, creating the plugin's (or its
+    /// scope's) directories — the half of [`registry_with`] a test repeats when it plants
+    /// more than one plugin under the same root.
+    fn plant_manifest(root: &Path, name: &str, manifest: &str) {
         let dir = root.join(name);
         std::fs::create_dir_all(&dir).expect("plugin dir");
         std::fs::write(dir.join(plugins::MANIFEST_FILENAME), manifest).expect("manifest");
+    }
+
+    /// The registry that discovers whatever is planted under `root` — the real discovery
+    /// walk, so a fixture is held to exactly the rules a placed plugin is.
+    fn registry_over(root: &Path) -> ProviderRegistry {
         let builtin = ProviderRegistry::builtin();
         let (plugins, faults) = plugins::Plugins::load_from(
             root,

@@ -287,6 +287,17 @@ fn seed_documented_plugins(home: &std::path::Path) {
         )
         .expect("write the documented manifest");
     }
+    // …and the skill `inbox` ships, which the guide's own "Shipping a skill" fence names
+    // as `skills inbox/triage` (ADR-0082 amendment). Planted so the documented example
+    // validates with **no** note at all: without it the fence would earn the
+    // unbundled-skill warning the page tells the reader it does not.
+    let triage = config_dir(home).join("plugins/inbox/skills/triage");
+    std::fs::create_dir_all(&triage).expect("mk the documented skill's dir");
+    std::fs::write(
+        triage.join("SKILL.md"),
+        "---\nname: triage\ndescription: Sort an inbox item onto the right queue.\n---\n",
+    )
+    .expect("write the documented SKILL.md");
 }
 
 /// Plant the `webui` companion the configuration manual's `plugin` fence configures.

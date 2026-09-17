@@ -1477,6 +1477,147 @@ fn validate_is_silent_for_a_bundled_skill_name() {
         .stderr(predicate::str::contains("⚠").not());
 }
 
+/// Install a plugin named `plugin` under `home`'s plugins root, carrying `skills`, and
+/// declaring `requires-executables: [<exe>]` on each (ADR-0044/ADR-0082 amendment). A
+/// `conf-pack` shape, because a skill is data: the shape rules that gate `exec` do not
+/// apply, and the shape with no executable is the one that proves it.
+fn install_plugin_with_skills(home: &TempDir, plugin: &str, skills: &[&str], exe: &str) {
+    let dir = config_dir_in(home.path()).join("plugins").join(plugin);
+    std::fs::create_dir_all(&dir).expect("mk the plugin dir");
+    std::fs::write(
+        dir.join("afkd-plugin.toml"),
+        format!(
+            "name = \"{plugin}\"\nversion = \"0.3.1\"\nproto = 1\nshape = \"conf-pack\"\n\
+             source = \"https://github.com/example/afkd-{leaf}\"\n",
+            leaf = plugin.rsplit('/').next().unwrap_or(plugin),
+        ),
+    )
+    .expect("write the manifest");
+    for skill in skills {
+        let dir = dir.join("skills").join(skill);
+        std::fs::create_dir_all(&dir).expect("mk the skill dir");
+        std::fs::write(
+            dir.join("SKILL.md"),
+            format!("---\nname: {skill}\nrequires-executables: [{exe}]\n---\n"),
+        )
+        .expect("write SKILL.md");
+    }
+}
+
+#[test]
+fn validate_is_silent_for_a_skill_an_installed_plugin_supplies() {
+    // ADR-0082 amendment through the WHOLE binary: `skills inbox/triage` names what the
+    // installed `inbox` plugin actually carries, so the unbundled-skill note does not
+    // fire. Without this the note would fire on every CORRECT plugin-skill name, which
+    // is what trains an operator to ignore a warning.
+    let home = home_declaring_skill("inbox/triage");
+    install_plugin_with_skills(&home, "inbox", &["triage"], "git");
+    cmd_with_home(&home)
+        .arg("validate")
+        .assert()
+        .code(0)
+        .stdout(predicate::str::contains(": valid"))
+        .stderr(predicate::str::contains("⚠").not());
+}
+
+#[test]
+fn validate_still_warns_when_no_installed_plugin_supplies_the_name() {
+    // The other half of the pair, and the reason the suppression set is an EXACT
+    // inventory rather than a prefix rule: a typo in the LEAF (`triag`) warns even
+    // though the plugin is installed, and a name whose plugin is not installed at all
+    // warns too. Both spellings are otherwise perfectly well-formed.
+    let home = home_declaring_skill("inbox/triag");
+    install_plugin_with_skills(&home, "inbox", &["triage"], "git");
+    cmd_with_home(&home)
+        .arg("validate")
+        .assert()
+        .code(0)
+        .stderr(predicate::str::contains(
+            "Skill `inbox/triag` in agent `bot` is not bundled",
+        ));
+
+    let home = home_declaring_skill("outbox/triage");
+    install_plugin_with_skills(&home, "inbox", &["triage"], "git");
+    cmd_with_home(&home)
+        .arg("validate")
+        .assert()
+        .code(0)
+        .stderr(predicate::str::contains(
+            "Skill `outbox/triage` in agent `bot` is not bundled",
+        ));
+}
+
+#[test]
+fn doctor_resolves_a_plugin_supplied_skill_and_probes_what_it_declares() {
+    // `doctor` may stat, so it decides: the plugin's own `skills` directory is the third
+    // tier, and a skill found there is `✓` — with the `requires-executables` it declares
+    // probed like any other on-disk skill's (ADR-0044). The scoped spelling rides along,
+    // since a scoped plugin's name is the one afkd itself composes with an `@`.
+    let home = home_with_config(
+        r#"
+        agent bot { worker claude { skills inbox/triage @testplugs/webui/triage } }
+        service s {
+          trigger interval { }
+          run { run_agent bot { prompt "x" } }
+        }
+        "#,
+    );
+    install_plugin_with_skills(&home, "inbox", &["triage"], "git");
+    install_plugin_with_skills(&home, "@testplugs/webui", &["triage"], "git");
+    let bin = bin_dir_with_stubs(&["claude", "git"]);
+    cmd_with_home(&home)
+        .env("PATH", bin.path())
+        .arg("doctor")
+        .assert()
+        .code(0)
+        .stdout(predicate::str::contains("✓ skill   inbox/triage"))
+        .stdout(predicate::str::contains(
+            "✓ skill   @testplugs/webui/triage",
+        ))
+        // The executable the plugin's skill declares is probed, not ignored.
+        .stdout(predicate::str::contains("git"));
+}
+
+#[test]
+fn doctor_names_the_plugins_skills_dir_among_the_places_it_looked() {
+    // When the name does NOT resolve, the reason has to say where afkd looked — and for
+    // a plugin-prefixed name that includes the plugin's own `skills` directory, because
+    // `doctor`'s "looked in" list and the run's search are the same `candidate_dirs`.
+    // The plugin is installed and simply does not carry `triage`, which is the case an
+    // operator actually hits.
+    let home = home_declaring_skill("inbox/triage");
+    install_plugin_with_skills(&home, "inbox", &["board-tour"], "git");
+    let bin = bin_dir_with_stubs(&["claude", "git"]);
+    let looked = config_dir_in(home.path())
+        .join("plugins/inbox/skills/triage/SKILL.md")
+        .display()
+        .to_string();
+    cmd_with_home(&home)
+        .env("PATH", bin.path())
+        .arg("doctor")
+        .assert()
+        .code(3)
+        .stdout(predicate::str::contains("✗ not ready"))
+        .stdout(predicate::str::contains(looked));
+}
+
+#[test]
+fn doctor_fails_a_plugin_skills_absent_executable() {
+    // ADR-0044 reaches a plugin skill for free, and the proof is a failing probe: the
+    // skill resolves, declares a tool that is not on `PATH`, and `doctor` exits 3
+    // naming it.
+    let home = home_declaring_skill("inbox/triage");
+    install_plugin_with_skills(&home, "inbox", &["triage"], "afkd-no-such-tool");
+    let bin = bin_dir_with_stubs(&["claude"]);
+    cmd_with_home(&home)
+        .env("PATH", bin.path())
+        .arg("doctor")
+        .assert()
+        .code(3)
+        .stdout(predicate::str::contains("✗ afkd-no-such-tool"))
+        .stdout(predicate::str::contains("✗ not ready"));
+}
+
 #[test]
 fn validate_accepts_a_worker_that_repeats_skills() {
     // The operator-visible half of the `take_list` drain: `skills` written on two

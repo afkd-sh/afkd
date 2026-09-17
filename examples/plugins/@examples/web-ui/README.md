@@ -39,6 +39,23 @@ companion @examples/web-ui: out (serving http://127.0.0.1:8770)
 An empty block is legal and comes up on the defaults; a key the manifest does not declare
 fails `afkd validate` rather than being quietly ignored.
 
+## The skill it ships
+
+The plugin also carries one skill, `skills/board-tour/`, which teaches an agent to read the
+board over `GET /state` rather than attaching to the control socket itself. A plugin's
+skills are named by the plugin, then the skill, so a config reaches this one as:
+
+```conf
+agent watcher {
+  worker claude { skills @examples/web-ui/board-tour }
+}
+```
+
+Nothing auto-attaches: installing the plugin does not hand the skill to any agent — the
+`skills` list above does. A copy at `~/.config/afkd/skills/@examples/web-ui/board-tour/`
+shadows this one, exactly as it would shadow a skill afkd ships. See
+[Shipping a skill](../../../../docs/plugins.md#shipping-a-skill).
+
 ## Settings
 
 | Key | Default | What it does |

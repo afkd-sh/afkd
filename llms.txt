@@ -2037,20 +2037,31 @@ and copies the resolved directory under the run's own scratch, which the interpr
 already grants the agent, so a skill needs no grant of its own and a skill a run
 mutates dies with that run.
 
-**A name is a relative path**, looked up under three tiers in order — first hit wins:
+**A name is a relative path**, looked up under four tiers in order — first hit wins:
 
-| # | Tier                              | Looked for                                |
-|---|-----------------------------------|-------------------------------------------|
-| 1 | the service's own project root    | `<work_dir>/.afkd/skills/<name>/SKILL.md` |
-| 2 | afkd's config directory (§2)      | `<config dir>/skills/<name>/SKILL.md`     |
-| 3 | the set compiled into the binary  | a bundled skill named exactly `<name>`    |
+| # | Tier                              | Looked for                                             |
+|---|-----------------------------------|--------------------------------------------------------|
+| 1 | the service's own project root    | `<work_dir>/.afkd/skills/<name>/SKILL.md`              |
+| 2 | afkd's config directory (§2)      | `<config dir>/skills/<name>/SKILL.md`                  |
+| 3 | an installed plugin, under its name | `<config dir>/plugins/<plugin>/skills/<skill>/SKILL.md` |
+| 4 | the set compiled into the binary  | a bundled skill named exactly `<name>`                 |
 
-The compiled-in set is the **lowest-precedence** root, consulted only once both
-physical roots have missed, so a project or user copy always **shadows** a bundled
-skill of the same name. afkd never creates, seeds or overwrites the
-`~/.config/afkd/skills` tier — it exists only once something puts content there, and
-`afkd unpack-skills` (the §2 command table) writes the whole bundled set into it on
-demand, to read or to override.
+The compiled-in set is the **lowest-precedence** root, consulted only once every
+physical tier has missed, so a project or user copy always **shadows** a plugin's skill
+or a bundled one of the same name.
+
+Tier 3 is reached only by a name whose first segment is an **installed plugin's own
+name**: a plugin installed as `inbox/` shipping a skill directory `skills/triage/` is
+named `inbox/triage`, and a scoped plugin carries its scope —
+`@examples/web-ui/board-tour`. A plugin declares its skills by the tree
+(`<plugin dir>/skills/<skill>/SKILL.md`) and not by a manifest key; every shape may
+carry them, because a skill is data. Nothing auto-attaches — a config's `skills` list
+is the only thing that hands one to an agent. `afkd validate` raises no note for a
+name an installed plugin supplies, and still raises one when nothing does.
+
+afkd never creates, seeds or overwrites the `~/.config/afkd/skills` tier — it exists
+only once something puts content there, and `afkd unpack-skills` (the §2 command
+table) writes the whole bundled set into it on demand, to read or to override.
 
 **A namespaced name is a path, not a sub-skill.** `trello/commenting` does not name
 part of the `trello` skill; it resolves only if some root holds

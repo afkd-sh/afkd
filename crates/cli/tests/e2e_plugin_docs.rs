@@ -79,6 +79,7 @@ const SECTIONS: &[&str] = &[
     "## The three shapes",
     "## Where a plugin lives",
     "## The manifest",
+    "## Shipping a skill",
     "## The trigger protocol",
     "## The worker protocol",
     "## Failure and version skew",

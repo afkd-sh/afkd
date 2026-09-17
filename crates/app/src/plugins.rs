@@ -43,6 +43,15 @@ pub(crate) const PLUGIN_PROTO: u32 = 1;
 /// skipped in silence.
 pub(crate) const MANIFEST_FILENAME: &str = "afkd-plugin.toml";
 
+/// The directory inside a plugin that holds the skills it supplies (ADR-0082 amendment).
+/// Its direct children are the skills, reachable from a config as `<plugin>/<skill>`.
+const SKILLS_SUBDIR: &str = "skills";
+
+/// The file whose presence makes a directory under [`SKILLS_SUBDIR`] a skill (ADR-0017
+/// §2/§5) — the same marker resolution looks for, spelled here because discovery walks the
+/// tree itself and the engine's copy is not reachable from this crate's walk.
+const SKILL_MANIFEST_FILENAME: &str = "SKILL.md";
+
 /// What an installed plugin *is* (ADR-0082 §8). Only a `provider` may declare kinds, and
 /// only a `companion` may declare a `[config]` vocabulary; a `conf-pack` is listed and
 /// otherwise inert in this slice.
@@ -262,6 +271,13 @@ pub(crate) struct InstalledPlugin {
     /// The kinds it provides, already worded (`trigger linear`, `worker linear`), in
     /// declaration order; empty for a shape that provides none.
     pub(crate) kinds: Vec<String>,
+    /// The skills it supplies (ADR-0082 amendment), each the **leaf** name of a directory
+    /// under its `skills/` holding a `SKILL.md`, sorted; empty for the common case of a
+    /// plugin carrying no `skills/` at all. A config reaches one as `<plugin>/<skill>`,
+    /// so the prefix is this plugin's [`name`](Self::name) and the collision-freedom
+    /// between two plugins is structural. Every shape may supply skills: a skill is data,
+    /// so the shape rules that gate `exec` do not apply.
+    pub(crate) skills: Vec<String>,
     /// The vocabulary its `plugin NAME { … }` block is judged against — `Some` **iff**
     /// the shape is [`Shape::Companion`], and then possibly empty (a companion with no
     /// `[config]` table takes an empty block and nothing else). That invariant is what
@@ -541,12 +557,19 @@ impl Plugins {
             .map(|decl| format!("trigger {}", decl.kind))
             .chain(workers.iter().map(|decl| format!("worker {}", decl.kind)))
             .collect();
+        // The skills it supplies (ADR-0082 amendment), read off the **tree**: a skill
+        // directory is already self-describing through its `SKILL.md`, so a second
+        // declaration in the manifest would be a source of truth that can disagree with
+        // it. This sits after every refusal above, which is what makes "a plugin whose
+        // manifest is refused supplies no skills" structural rather than a second check.
+        let skills = skills_in(&dir.join(SKILLS_SUBDIR));
         self.installed.push(InstalledPlugin {
             name: manifest.name,
             version: manifest.version,
             shape: manifest.shape,
             source: manifest.source.into_inner(),
             kinds,
+            skills,
             config,
             dir: dir.to_path_buf(),
         });
@@ -688,6 +711,32 @@ impl Plugins {
         self.installed.iter().map(|p| p.name.as_str()).collect()
     }
 
+    /// Each installed plugin's name paired with the `skills` directory it supplies
+    /// (ADR-0082 amendment) — the plugin tier the skill wiring hands to the engine. One
+    /// entry per plugin, whether or not it carries skills: a plugin with none contributes
+    /// a directory that simply never exists, exactly as an absent user tier does.
+    pub(crate) fn skill_roots(&self) -> Vec<(String, PathBuf)> {
+        self.installed
+            .iter()
+            .map(|p| (p.name.clone(), p.dir.join(SKILLS_SUBDIR)))
+            .collect()
+    }
+
+    /// Every `<plugin>/<skill>` name the installed plugins supply, in discovery order —
+    /// the set `validate` suppresses its unbundled-skill note over. **Exact**: a plugin
+    /// that carries no skills contributes nothing, so a typo in either half of a name
+    /// still warns.
+    pub(crate) fn skill_names(&self) -> Vec<String> {
+        self.installed
+            .iter()
+            .flat_map(|p| {
+                p.skills
+                    .iter()
+                    .map(move |skill| format!("{}/{skill}", p.name))
+            })
+            .collect()
+    }
+
     /// Whether nothing is installed — true for the empty value every `builtin()` registry
     /// carries.
     pub(crate) fn is_empty(&self) -> bool {
@@ -810,8 +859,8 @@ fn is_directory_name(name: &str) -> bool {
 
 /// The directories directly under `dir`, **sorted** — so two hosts with the same plugins
 /// installed report the same faults in the same order and the listing is stable. Both
-/// levels of the walk read through this, so a scope's plugins are ordered on the same
-/// terms the plugins root is.
+/// levels of the walk read through this — and so does [`skills_in`] — so a scope's plugins
+/// and a plugin's skills are ordered on the same terms the plugins root is.
 ///
 /// An absent (or unreadable) directory is "nothing installed": the tier is opt-in and
 /// nothing creates it, exactly as the user skills tier is skipped while absent.
@@ -826,6 +875,22 @@ fn sorted_dirs(dir: &Path) -> Vec<PathBuf> {
         .collect();
     dirs.sort();
     dirs
+}
+
+/// The skills a plugin supplies from its `skills` directory (ADR-0082 amendment): the
+/// leaf name of every direct child holding a `SKILL.md`, sorted by [`sorted_dirs`].
+///
+/// The layout is **flat** — one level, `skills/<name>/SKILL.md` — which is exactly what
+/// this enumerates. A child without a `SKILL.md` is skipped **in silence**, ADR-0082 §9's
+/// editor-backup rule unchanged: a directory that is not a skill is not a fault. An absent
+/// `skills` directory is the common case and yields nothing, the way an absent user skills
+/// tier is simply skipped.
+fn skills_in(dir: &Path) -> Vec<String> {
+    sorted_dirs(dir)
+        .iter()
+        .filter(|skill| skill.join(SKILL_MANIFEST_FILENAME).is_file())
+        .map(|skill| file_name_of(skill))
+        .collect()
 }
 
 /// The final component of `path` — one segment of the name a plugin is loaded under.
@@ -878,13 +943,31 @@ pub struct PluginsReport {
 }
 
 /// The column headers of the listing, in order.
-const HEADERS: [&str; 5] = ["NAME", "VERSION", "SHAPE", "KINDS", "SOURCE"];
+const HEADERS: [&str; 5] = ["NAME", "VERSION", "SHAPE", "SUPPLIES", "SOURCE"];
 
 /// The blank columns between two cells, matching `afkd runs`'s table.
 const GUTTER: usize = 2;
 
-/// What a shape that provides no kinds prints in the `KINDS` column.
-const NO_KINDS: &str = "—";
+/// What a plugin that supplies neither a kind nor a skill prints in the `SUPPLIES`
+/// column. The column is no longer the provider-only `KINDS` it once was: a skill is
+/// data, so a companion and a conf-pack fill it too (ADR-0082 amendment).
+const NO_SUPPLIES: &str = "—";
+
+/// What one plugin supplies, as the `SUPPLIES` cell reads it: its kinds already worded,
+/// in declaration order, then `skill <name>` per skill it carries, in discovery order,
+/// joined with `", "`. [`NO_SUPPLIES`] prints only when it supplies nothing at all.
+fn supplies(row: &InstalledPlugin) -> String {
+    let cells: Vec<String> = row
+        .kinds
+        .iter()
+        .cloned()
+        .chain(row.skills.iter().map(|skill| format!("skill {skill}")))
+        .collect();
+    match cells.is_empty() {
+        true => NO_SUPPLIES.to_string(),
+        false => cells.join(", "),
+    }
+}
 
 /// Compose the `afkd plugins` listing from what is installed under one root. Split from
 /// [`crate::installed_plugins`] so a test renders realistic rows without an anchor.
@@ -914,10 +997,7 @@ pub(crate) fn render_plugins(plugins: &Plugins, faults: &[ConfigError]) -> Plugi
                 row.name.clone(),
                 row.version.clone(),
                 row.shape.to_string(),
-                match row.kinds.is_empty() {
-                    true => NO_KINDS.to_string(),
-                    false => row.kinds.join(", "),
-                },
+                supplies(row),
                 row.source.clone(),
             ]
         })
@@ -1001,6 +1081,24 @@ mod tests {
         let home = root.join(dir);
         std::fs::create_dir_all(&home).expect("plugin dir");
         std::fs::write(home.join(MANIFEST_FILENAME), body).expect("manifest");
+    }
+
+    /// Plant one skill inside the plugin at `<root>/<dir>`: `skills/<skill>/SKILL.md` with
+    /// `body` as its text, the layout a plugin supplies skills through (ADR-0082
+    /// amendment).
+    fn plant_skill(root: &Path, dir: &str, skill: &str, body: &str) {
+        let home = root.join(dir).join(SKILLS_SUBDIR).join(skill);
+        std::fs::create_dir_all(&home).expect("skill dir");
+        std::fs::write(home.join(SKILL_MANIFEST_FILENAME), body).expect("SKILL.md");
+    }
+
+    /// A realistic skill manifest: ADR-0044 frontmatter with a host tool, then prose — the
+    /// shape a real skill ships, not an empty marker file.
+    fn skill_body(name: &str) -> String {
+        format!(
+            "---\nname: {name}\ndescription: What {name} is for.\n\
+             requires-executables: [python3]\n---\n\n# {name}\n\nDo the thing.\n"
+        )
     }
 
     /// A realistic provider manifest: a forge-shaped trigger with a required credential, a
@@ -1782,6 +1880,147 @@ durations = ["refresh"]
     }
 
     #[test]
+    fn every_shape_supplies_the_skills_its_tree_carries() {
+        // A skill is data, so the shape rules gating `exec` do not apply: a provider, a
+        // companion and a conf-pack each supply one, and a conf-pack — the shape with no
+        // executable at all — is the case that proves it.
+        let tmp = tempfile::tempdir().expect("tempdir");
+        plant(tmp.path(), "linear", &linear_manifest());
+        plant_skill(tmp.path(), "linear", "triage", &skill_body("triage"));
+        // Two skills under one plugin, planted out of order, to pin the sort.
+        plant_skill(
+            tmp.path(),
+            "linear",
+            "board-tour",
+            &skill_body("board-tour"),
+        );
+        plant(tmp.path(), "webui", &companion_manifest());
+        plant_skill(tmp.path(), "webui", "page-tour", &skill_body("page-tour"));
+        plant(
+            tmp.path(),
+            "@testplugs/webui",
+            &companion_manifest().replace("name = \"webui\"", "name = \"@testplugs/webui\""),
+        );
+        plant_skill(
+            tmp.path(),
+            "@testplugs/webui",
+            "triage",
+            &skill_body("triage"),
+        );
+        plant(
+            tmp.path(),
+            "recipes",
+            &notes_pack_manifest().replace("name = \"notes\"", "name = \"recipes\""),
+        );
+        plant_skill(tmp.path(), "recipes", "notes-format", &skill_body("notes"));
+        // The common case: a plugin with no `skills` directory at all.
+        plant(
+            tmp.path(),
+            "plain",
+            &companion_manifest().replace("webui", "plain"),
+        );
+
+        let (plugins, faults) = load(tmp.path());
+        assert!(faults.is_empty(), "{faults:?}");
+        let skills_of = |name: &str| {
+            plugins
+                .installed_by_name(name)
+                .unwrap_or_else(|| panic!("{name} resolves"))
+                .skills
+                .clone()
+        };
+        assert_eq!(skills_of("linear"), ["board-tour", "triage"]);
+        assert_eq!(skills_of("webui"), ["page-tour"]);
+        assert_eq!(skills_of("@testplugs/webui"), ["triage"]);
+        assert_eq!(skills_of("recipes"), ["notes-format"]);
+        assert!(skills_of("plain").is_empty());
+
+        // The config-facing names: the plugin's own name, then the skill's — so the two
+        // `webui`s (one scoped, one not) shipping a `triage` each are two distinct names
+        // rather than a silent coin flip.
+        assert_eq!(
+            plugins.skill_names(),
+            [
+                "@testplugs/webui/triage",
+                "linear/board-tour",
+                "linear/triage",
+                "recipes/notes-format",
+                "webui/page-tour",
+            ]
+        );
+        // One root per installed plugin, whether or not it carries skills: `plain`
+        // contributes a directory that simply never exists.
+        assert_eq!(
+            plugins.skill_roots(),
+            [
+                (
+                    "@testplugs/webui".to_string(),
+                    tmp.path().join("@testplugs/webui/skills")
+                ),
+                ("linear".to_string(), tmp.path().join("linear/skills")),
+                ("plain".to_string(), tmp.path().join("plain/skills")),
+                ("recipes".to_string(), tmp.path().join("recipes/skills")),
+                ("webui".to_string(), tmp.path().join("webui/skills")),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_child_of_skills_with_no_manifest_is_neither_listed_nor_a_fault() {
+        // ADR-0082 §9's editor-backup rule, unchanged one level down: a directory that is
+        // not a skill is not a fault, and neither is a stray file.
+        let tmp = tempfile::tempdir().expect("tempdir");
+        plant(tmp.path(), "linear", &linear_manifest());
+        plant_skill(tmp.path(), "linear", "triage", &skill_body("triage"));
+        std::fs::create_dir_all(tmp.path().join("linear/skills/triage.bak")).expect("backup dir");
+        std::fs::write(tmp.path().join("linear/skills/notes.txt"), "scratch\n").expect("stray");
+        // A nested `SKILL.md` one level too deep: the layout is flat, so it is not a skill.
+        std::fs::create_dir_all(tmp.path().join("linear/skills/deep/inner")).expect("deep dir");
+        std::fs::write(
+            tmp.path().join("linear/skills/deep/inner/SKILL.md"),
+            skill_body("inner"),
+        )
+        .expect("deep SKILL.md");
+
+        let (plugins, faults) = load(tmp.path());
+        assert!(
+            faults.is_empty(),
+            "a non-skill directory is not a fault: {faults:?}"
+        );
+        assert_eq!(
+            plugins
+                .installed_by_name("linear")
+                .expect("linear resolves")
+                .skills,
+            ["triage"]
+        );
+    }
+
+    #[test]
+    fn a_refused_manifest_supplies_no_skills() {
+        // The skills read sits after every refusal, so a plugin afkd will not load cannot
+        // reach a config through the back door of its `skills/` directory.
+        let tmp = tempfile::tempdir().expect("tempdir");
+        plant(
+            tmp.path(),
+            "linear",
+            &linear_manifest().replace("proto = 1", "proto = 2"),
+        );
+        plant_skill(tmp.path(), "linear", "triage", &skill_body("triage"));
+
+        let (plugins, faults) = load(tmp.path());
+        assert_eq!(
+            one_problem(&faults),
+            format!("declares plugin protocol 2; this afkd speaks {PLUGIN_PROTO}")
+        );
+        assert!(plugins.installed_by_name("linear").is_none());
+        assert!(
+            plugins.skill_names().is_empty() && plugins.skill_roots().is_empty(),
+            "a refused plugin supplies nothing a config can name"
+        );
+    }
+
+    #[test]
     fn a_non_provider_shape_may_not_declare_kinds() {
         let tmp = tempfile::tempdir().expect("tempdir");
         plant(
@@ -1937,8 +2176,9 @@ homepage = "https://example.com/afkd-notes"
     #[test]
     fn the_listing_renders_realistic_rows() {
         // The adversarial fixture: a CJK name (two terminal cells per glyph), a 40-column
-        // name, a shape with no kinds, and a multi-kind row. Padding by `len()` rather
-        // than by terminal cells shears every column right of the CJK row — which a
+        // name, a plugin supplying nothing at all, a multi-kind row, a row mixing kinds
+        // with a skill, and a conf-pack whose only supply is skills. Padding by `len()`
+        // rather than by terminal cells shears every column right of the CJK row — which a
         // `foo`/`bar` fixture would never catch.
         let tmp = tempfile::tempdir().expect("tempdir");
         plant(
@@ -1965,11 +2205,25 @@ homepage = "https://example.com/afkd-notes"
             "name = \"web\"\nversion = \"1.0.0\"\nproto = 1\nshape = \"companion\"\n\
              source = \"/home/u/src/afkd-web\"\nexec = \"afkd-web\"\n",
         );
+        // A skill beside the kinds, on the row whose glyphs are two cells wide: the cell
+        // is one string, so a mis-measured skill shears the SOURCE column after it.
+        plant_skill(tmp.path(), "媒体", "媒体-tour", &skill_body("媒体-tour"));
+        // A conf-pack ships no executable and no kind, so skills are its whole supply —
+        // the shape that proves the column is no longer provider-only.
+        plant(tmp.path(), "notes", &notes_pack_manifest());
+        plant_skill(
+            tmp.path(),
+            "notes",
+            "notes-format",
+            &skill_body("notes-format"),
+        );
+        plant_skill(tmp.path(), "notes", "board-tour", &skill_body("board-tour"));
+
         let (plugins, faults) = load(tmp.path());
         assert!(faults.is_empty(), "{faults:?}");
 
         let report = render_plugins(&plugins, &faults);
-        assert_eq!(report.lines[0], "afkd: 3 plugins installed");
+        assert_eq!(report.lines[0], "afkd: 4 plugins installed");
         assert!(report.faults.is_empty());
 
         // Every cell begins in the same terminal **column** on every line. Measured by
@@ -1995,7 +2249,7 @@ homepage = "https://example.com/afkd-notes"
             want.windows(2).all(|pair| pair[0] < pair[1]),
             "the header's columns ascend: {want:?}"
         );
-        let rows: [[&str; 5]; 3] = [
+        let rows: [[&str; 5]; 4] = [
             [
                 long,
                 "0.3.1",
@@ -2004,35 +2258,48 @@ homepage = "https://example.com/afkd-notes"
                 "https://github.com/example/afkd-linear",
             ],
             [
+                "notes",
+                "1.2.0",
+                "conf-pack",
+                "skill board-tour, skill notes-format",
+                "https://github.com/example/afkd-notes",
+            ],
+            [
                 "web",
                 "1.0.0",
                 "companion",
-                NO_KINDS,
+                NO_SUPPLIES,
                 "/home/u/src/afkd-web",
             ],
             [
                 "媒体",
                 "0.3.1",
                 "provider",
-                "trigger 媒体-cards, worker 媒体-bot",
+                "trigger 媒体-cards, worker 媒体-bot, skill 媒体-tour",
                 "https://github.com/example/afkd-linear",
             ],
         ];
         for (row, cells) in report.lines[2..].iter().zip(rows) {
             assert_eq!(offsets(row, &cells), want, "sheared columns on row {row:?}");
         }
-        // The no-kinds row says so rather than leaving a hole.
+        // The header names what the column now holds, since a skill is not a kind.
         assert!(
-            report.lines.iter().any(|l| l.contains(NO_KINDS)),
-            "a shape with no kinds prints {NO_KINDS}: {:?}",
+            report.lines[1].contains("SUPPLIES") && !report.lines[1].contains("KINDS"),
+            "{:?}",
+            report.lines[1]
+        );
+        // The row supplying nothing at all says so rather than leaving a hole.
+        assert!(
+            report.lines.iter().any(|l| l.contains(NO_SUPPLIES)),
+            "a plugin supplying nothing prints {NO_SUPPLIES}: {:?}",
             report.lines
         );
-        // A multi-kind row lists both, joined.
+        // A multi-kind row lists both, joined — and the skill comes after the kinds.
         assert!(
             report
                 .lines
                 .iter()
-                .any(|l| l.contains("trigger 媒体-cards, worker 媒体-bot")),
+                .any(|l| l.contains("trigger 媒体-cards, worker 媒体-bot, skill 媒体-tour")),
             "{:?}",
             report.lines
         );

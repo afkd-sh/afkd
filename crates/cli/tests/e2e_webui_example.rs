@@ -68,6 +68,44 @@ fn manifest_version() -> String {
         .expect("the manifest declares a version")
 }
 
+/// The skill the example ships, as text — the agent-facing half of the tree.
+fn shipped_skill() -> String {
+    std::fs::read_to_string(example_root().join("skills/board-tour/SKILL.md"))
+        .expect("the shipped skill")
+}
+
+/// The field names the skill's tables name, one `Vec` per table, in file order. A table is
+/// a run of `|` lines; the name is the first cell's single backticked word, so the header
+/// and the `|---|` rule contribute nothing.
+fn skill_field_tables() -> Vec<Vec<String>> {
+    let mut tables: Vec<Vec<String>> = Vec::new();
+    let mut open = false;
+    for line in shipped_skill().lines() {
+        let line = line.trim();
+        if !line.starts_with('|') {
+            open = false;
+            continue;
+        }
+        if !open {
+            tables.push(Vec::new());
+            open = true;
+        }
+        let first = line
+            .trim_matches('|')
+            .split('|')
+            .next()
+            .unwrap_or("")
+            .trim();
+        if let Some(name) = first.strip_prefix('`').and_then(|r| r.strip_suffix('`')) {
+            tables
+                .last_mut()
+                .expect("a table is open")
+                .push(name.to_string());
+        }
+    }
+    tables
+}
+
 // --- the fixtures ------------------------------------------------------------------
 
 /// Two services the page has to render.
@@ -604,10 +642,23 @@ fn installing_the_shipped_example_places_a_companion_and_nothing_on_path() {
         "…under the shape the daemon runs: {row}"
     );
 
+    // The listing says what it supplies: no kind (it is a companion) but the one skill its
+    // tree carries — the shipped worked example of a plugin-supplied skill.
+    assert!(
+        row.contains("skill board-tour"),
+        "the listing names the skill the example ships: {row}"
+    );
+
     // The tree is placed whole, two levels down, with the program still executable.
     let placed = plugins_root(dir.path()).join("@examples").join("web-ui");
     assert!(placed.join("afkd-plugin.toml").is_file(), "the manifest");
     assert!(placed.join("README.md").is_file(), "the README");
+    // The skills directory travels with the tree — `install` moves it whole, so the skill
+    // is reachable the moment the plugin is placed.
+    assert!(
+        placed.join("skills/board-tour/SKILL.md").is_file(),
+        "the shipped skill"
+    );
     let exec = placed.join("web-ui");
     assert!(exec.is_file(), "the program");
     use std::os::unix::fs::PermissionsExt;
@@ -737,6 +788,82 @@ fn the_daemon_runs_the_example_and_its_page_lists_the_services() {
         assert!(
             !page.contains(refused),
             "the page grew a `{refused}` control, which the wire carries and it must not offer"
+        );
+    }
+
+    daemon.signal(libc::SIGINT);
+    let out = daemon.reap(BUDGET);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "the daemon still drains cleanly: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    drop(dir);
+}
+
+#[test]
+fn the_shipped_skill_describes_the_board_the_companion_really_serves() {
+    // The skill is the one artifact here an **agent** follows, and nothing else in this
+    // suite reads a word of it: the install leg asserts only that the file exists. So the
+    // oracle is a live `/state` body off the real daemon — every field the skill's two
+    // tables name is a key the board carries, and every key it carries is named, so the
+    // tables can neither invent a field nor go quietly stale when the companion grows one.
+    // The board is the rich one on purpose: a namespaced wide-glyph service, a scheduled
+    // one and a `trigger none` one, which is what fills `group`, `next_ms` and the nulls.
+    if !python3_available() {
+        eprintln!("skipping: python3 is not on PATH, and the example is python");
+        return;
+    }
+    let (daemon, dir, port) = daemon_serving(&config_with_block("  port 0\n"));
+
+    let board = state(port);
+    assert_eq!(board["seeded"], true, "the snapshot arrived: {board:#}");
+
+    let tables = skill_field_tables();
+    assert_eq!(
+        tables.len(),
+        2,
+        "the skill documents the reply and then one service's entry: {tables:?}"
+    );
+    let named = |table: &[String]| -> Vec<String> {
+        let mut names = table.to_vec();
+        names.sort();
+        names
+    };
+    let keys = |value: &serde_json::Value| -> Vec<String> {
+        let mut keys: Vec<String> = value
+            .as_object()
+            .unwrap_or_else(|| panic!("an object, got {value:#}"))
+            .keys()
+            .cloned()
+            .collect();
+        keys.sort();
+        keys
+    };
+    assert_eq!(
+        named(&tables[0]),
+        keys(&board),
+        "the skill's first table is the reply's own fields"
+    );
+    let busy = service_view(&board, BUSY);
+    assert_eq!(
+        named(&tables[1]),
+        keys(&busy),
+        "…and its second is a service entry's, over the namespaced wide-glyph row"
+    );
+
+    // The state vocabulary is the daemon's, not a paraphrase of it: every coarse word the
+    // board actually carries is a word the skill spells.
+    let skill = shipped_skill();
+    for view in board["services"]
+        .as_array()
+        .expect("/state carries a services array")
+    {
+        let state = view["state"].as_str().expect("a coarse state word");
+        assert!(
+            skill.contains(&format!("`{state}`")),
+            "the board reports `{state}`, which the skill never names"
         );
     }
 

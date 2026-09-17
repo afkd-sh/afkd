@@ -87,7 +87,7 @@ fn listed_version(dir: &Path, name: &str) -> Option<String> {
 }
 
 /// The `SOURCE` cell `afkd plugins` reports for `name` — the last column, so it survives a
-/// `KINDS` cell holding a comma-separated list.
+/// `SUPPLIES` cell holding a comma-separated list.
 fn listed_source(dir: &Path, name: &str) -> Option<String> {
     let (out, _, _) = run(dir, &["plugins"]);
     out.lines()

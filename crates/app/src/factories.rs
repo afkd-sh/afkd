@@ -415,6 +415,22 @@ impl ProviderRegistry {
         self.plugins.installed_names()
     }
 
+    /// Each installed plugin's name paired with the `skills` directory it supplies
+    /// (ADR-0082 amendment) — the plugin tier the skill wiring attaches to a
+    /// [`SkillPrep`](afkd_engine::skills::SkillPrep), so a config can name
+    /// `<plugin>/<skill>`. Reads the **carried** tier, never the filesystem: the walk that
+    /// found the plugins is the only thing that touched disk.
+    pub(crate) fn plugin_skill_roots(&self) -> Vec<(String, PathBuf)> {
+        self.plugins.skill_roots()
+    }
+
+    /// Every `<plugin>/<skill>` name the installed plugins supply — the set `validate`
+    /// raises no unbundled-skill note over. Carried-only like the rest, so `validate`
+    /// stays hermetic (ADR-0082 §8).
+    pub(crate) fn plugin_skill_names(&self) -> Vec<String> {
+        self.plugins.skill_names()
+    }
+
     /// The [`SettingsSchema`] for **this** registry: the built-in tables, plus the
     /// duration keys every installed plugin kind declares.
     pub(crate) fn schema(&self) -> RegistrySchema<'_> {

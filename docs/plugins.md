@@ -22,9 +22,12 @@ protocol — if any — it speaks.
 
 | Shape | What it supplies | Executable | Protocol |
 |---|---|---|---|
-| `provider` | trigger kinds, worker kinds, or both | required | the trigger and/or worker protocol |
-| `companion` | a program the daemon runs alongside itself — a web UI, a notifier, an exporter | required | the control wire, as a **client** |
-| `conf-pack` | config fragments an operator `include`s | refused | none |
+| `provider` | trigger kinds, worker kinds, or both — and skills | required | the trigger and/or worker protocol |
+| `companion` | a program the daemon runs alongside itself — a web UI, a notifier, an exporter — and skills | required | the control wire, as a **client** |
+| `conf-pack` | config fragments an operator `include`s, and skills | refused | none |
+
+Every shape may carry skills, because a skill is **data** — see
+[Shipping a skill](#shipping-a-skill).
 
 Which one do you want?
 
@@ -232,6 +235,67 @@ reached by an `include` line. A companion that declares no `[config]` takes no s
 all, so its block may still be written but only empty. Every key in `required`,
 `repeatable` and `durations` must also be in `settings`; one that is not refuses the
 manifest at load.
+
+## Shipping a skill
+
+A work source has two halves: the trigger that notices an item, and the
+[skill](configuration.md#skills) the agent uses to answer it — to comment back, to attach a
+file, to ask a question. A plugin can carry both. Put each skill in its own directory under
+a flat `skills/`, holding the `SKILL.md` that makes it a skill:
+
+```text
+~/.config/afkd/plugins/
+└── inbox/
+    ├── afkd-plugin.toml
+    ├── afkd-inbox
+    └── skills/
+        └── triage/
+            └── SKILL.md
+```
+
+There is **no manifest key** for this. The tree is the declaration: a skill directory
+already describes itself through its `SKILL.md`, and a second declaration in the TOML would
+be a source of truth that could disagree with what is actually on disk. A child of
+`skills/` without a `SKILL.md` is passed over in silence, exactly as a directory without an
+`afkd-plugin.toml` is — an editor backup is not a fault. The layout is one level deep;
+nothing nested under `skills/<name>/` is a second skill.
+
+An operator names it with **your plugin's name, then the skill's**:
+
+```conf
+agent sorter {
+  worker claude { model sonnet; skills inbox/triage }
+}
+```
+
+For a scoped plugin the whole name carries the scope, so `@examples/web-ui` supplying
+`board-tour` is written `skills @examples/web-ui/board-tour`. (afkd flattens that to a
+single directory segment when it stages the skill for the agent's CLI, dropping the `@` —
+which is why a skill directory's own name should be kebab-case.)
+
+Three things follow from naming it that way, and they are the reason for it:
+
+- **Two plugins can never collide.** A plugin's name *is* its path under the plugins root,
+  so the prefix is unique by construction. A bare `review` from two plugins would have been
+  a coin flip.
+- **An operator can always override you.** Skills resolve project → user → **installed
+  plugin** → the skills afkd ships, so dropping
+  `<config dir>/skills/inbox/triage/SKILL.md` shadows your copy without touching your
+  plugin.
+- **You can never shadow a skill afkd ships**, or a project's own, because those names
+  carry no plugin prefix.
+
+**Every shape may ship skills.** A skill is data, so the rules that make `exec`
+shape-conditional do not apply here: a provider, a companion and a conf pack may each carry
+one. A conf pack shipping a service recipe plus the skill that recipe names is the obvious
+bundle. `afkd plugins` lists them in the `SUPPLIES` column, beside any kinds.
+
+Nothing auto-attaches. Your trigger being in use hands your skill to no agent: it reaches
+one only where a config's `skills` list names it. `afkd validate` raises no note for a name
+an installed plugin supplies, and still raises one when nothing supplies it — a typo in
+either half of `inbox/triage` is caught. `afkd doctor` resolves the name against your
+plugin's `skills` directory and probes whatever the skill's own `requires-executables`
+frontmatter declares.
 
 ## The trigger protocol
 

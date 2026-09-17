@@ -2409,15 +2409,27 @@ agent helper {
 ```
 
 **Where a name is looked up.** Each name is a **relative path**, resolved in
-order against three tiers — first hit wins:
+order against four tiers — first hit wins:
 
 | # | Tier | Looked for |
 |---|------|------------|
 | 1 | the service's own project root | `<work_dir>/.afkd/skills/<name>/SKILL.md` |
 | 2 | your afkd config directory | `~/.config/afkd/skills/<name>/SKILL.md` |
-| 3 | the skills bundled into the binary | a bundled skill named exactly `<name>` |
+| 3 | an installed plugin, under its own name | `~/.config/afkd/plugins/<plugin>/skills/<skill>/SKILL.md` |
+| 4 | the skills bundled into the binary | a bundled skill named exactly `<name>` |
 
-So a project or home copy always **shadows** a bundled skill of the same name.
+So a project or home copy always **shadows** a plugin's skill or a bundled one of the
+same name.
+
+**A plugin supplies a skill under its own name.** Tier 3 is reached only by a name whose
+first segment is an installed plugin's name: a plugin installed as `inbox/` shipping a
+skill directory `skills/triage/` is written `skills inbox/triage`, and a scoped plugin
+carries its scope too —
+`skills @examples/web-ui/board-tour`. The prefix is the plugin's path under the plugins
+root, so two plugins can never collide, and a plugin can never shadow a bundled name
+(a bundled name carries no plugin prefix). Nothing auto-attaches: a plugin's trigger being
+in use hands its skill to no agent — your `skills` list does. See
+[Shipping a skill](plugins.md#shipping-a-skill) for the plugin author's half.
 
 **A namespaced name is a path, not a sub-skill.** `trello/commenting` does *not*
 mean "the `commenting` part of the bundled `trello`" — there is no such thing. It
@@ -2434,9 +2446,13 @@ it before that:
   so it can prove a name *is* bundled but not that it is *absent* — a skills root
   on the machine that will run the config may well supply it. A name outside the
   bundled set therefore earns a nudge naming the skill and the agent, not an error.
+  A name an **installed plugin** supplies raises no nudge: what is installed is already
+  in hand, so a correct plugin-skill name is silent while a typo in either half of it
+  still warns.
 - `afkd doctor` **fails** it. Checking the config against *this* machine is its
-  job, so it stats all three tiers and reports `✗ skill  <name>` (exit 3) when
-  every one of them misses, naming each place it looked.
+  job, so it stats every tier — the installed plugin's own `skills` directory included —
+  and reports `✗ skill  <name>` (exit 3) when every one of them misses, naming each place
+  it looked.
 
 A skill you keep in `~/.config/afkd/skills` is thus warned about by `validate` and passed
 by `doctor` — that pair is intended.

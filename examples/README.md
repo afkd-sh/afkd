@@ -24,7 +24,9 @@ Four kinds of example live here:
   [companion plugin](../docs/plugins.md#companion-plugins-the-control-wire) the daemon runs
   beside itself, serving the service board as a page you can fire from. Two steps, in this
   order — `afkd install ./examples/plugins/@examples/web-ui` places it, and a
-  `plugin @examples/web-ui { … }` block in your config is what makes the daemon run it.
+  `plugin @examples/web-ui { … }` block in your config is what makes the daemon run it. It
+  also ships a [skill](../docs/plugins.md#shipping-a-skill), `board-tour`, which an agent
+  reaches as `skills @examples/web-ui/board-tour` once the plugin is installed.
 
 **Every example reads define-before-use:** a name is written out above the first
 line that uses it, so reading a file top to bottom you never meet a `run_agent`,
