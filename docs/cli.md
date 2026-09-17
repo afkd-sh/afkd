@@ -630,7 +630,7 @@ bare name, a local path, a git URL or a `.tar.gz` URL:
 
 ```sh
 afkd install linear                                        # a name, via the index
-afkd install @testplugs/webui                              # a scoped name, likewise
+afkd install @example/linear                               # a scoped name, likewise
 afkd install ./afkd-linear                                 # a checkout you already have
 afkd install https://github.com/example/afkd-linear        # cloned, shallow
 afkd install https://example.com/afkd-linear-0.3.1.tar.gz  # an archive
@@ -639,6 +639,10 @@ afkd install https://example.com/afkd-linear-0.3.1.tar.gz  # an archive
 ```text
 Installed linear 0.3.1 (provider) from https://github.com/example/afkd-linear
 ```
+
+The companion this repo ships is installed from a checkout by path —
+`afkd install ./examples/plugins/@examples/web-ui` — and not by name: it lives inside
+this repository, so the index has no entry to answer with.
 
 The source afkd resolved is written into the placed manifest: that is what `afkd
 update` re-resolves later, and what the `SOURCE` column shows. A local path is

@@ -1,4 +1,4 @@
-//! End-to-end tests for the **shipped `@testplugs/webui` companion example** — the one
+//! End-to-end tests for the **shipped `@examples/web-ui` companion example** — the one
 //! thing in the repo that exercises the whole plugin path at once: a real companion,
 //! installed under a scoped name, named in a config, run by the daemon, serving a page
 //! that drives the daemon.
@@ -43,7 +43,7 @@ use tempfile::TempDir;
 // --- the shipped tree --------------------------------------------------------------
 
 /// The example's name, as the manifest spells it and every verb reads it back.
-const NAME: &str = "@testplugs/webui";
+const NAME: &str = "@examples/web-ui";
 
 /// The example's root — the directory `afkd install` takes, reached from this crate the
 /// way the doc manuals are. Canonicalized, because the install report echoes the resolved
@@ -51,7 +51,7 @@ const NAME: &str = "@testplugs/webui";
 fn example_root() -> PathBuf {
     let root = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../examples/plugins/@testplugs/webui"
+        "/../../examples/plugins/@examples/web-ui"
     );
     std::fs::canonicalize(root).expect("the shipped example resolves")
 }
@@ -365,7 +365,7 @@ impl Stub {
         let stderr = std::fs::File::create(dir.path().join("stderr.log")).expect("stderr log");
         let mut cmd = Command::new(python3_path());
         clear_layout_env(&mut cmd)
-            .arg(example_root().join("webui"))
+            .arg(example_root().join("web-ui"))
             .current_dir(example_root())
             .env("HOME", dir.path())
             .stdin(Stdio::piped())
@@ -605,10 +605,10 @@ fn installing_the_shipped_example_places_a_companion_and_nothing_on_path() {
     );
 
     // The tree is placed whole, two levels down, with the program still executable.
-    let placed = plugins_root(dir.path()).join("@testplugs").join("webui");
+    let placed = plugins_root(dir.path()).join("@examples").join("web-ui");
     assert!(placed.join("afkd-plugin.toml").is_file(), "the manifest");
     assert!(placed.join("README.md").is_file(), "the README");
-    let exec = placed.join("webui");
+    let exec = placed.join("web-ui");
     assert!(exec.is_file(), "the program");
     use std::os::unix::fs::PermissionsExt;
     let mode = std::fs::metadata(&exec)
@@ -632,6 +632,22 @@ fn installing_the_shipped_example_places_a_companion_and_nothing_on_path() {
     assert!(
         on_path.is_empty(),
         "`afkd install` placed {on_path:?} in ~/.local/bin; a companion is run by the daemon"
+    );
+
+    // …and `uninstall` takes the shipped name back, scope and all. The mechanism is proved
+    // over planted doubles in `e2e_install.rs`; this ties it to the spelling the repo really
+    // ships, so the scope afkd made for it is not left behind as litter.
+    let removed = run_subcommand_args(dir.path(), &["uninstall", NAME]);
+    assert_eq!(
+        removed.status.code(),
+        Some(0),
+        "`afkd uninstall {NAME}`: {}{}",
+        String::from_utf8_lossy(&removed.stdout),
+        String::from_utf8_lossy(&removed.stderr)
+    );
+    assert!(
+        !plugins_root(dir.path()).join("@examples").exists(),
+        "the scope went with the last plugin in it"
     );
 }
 

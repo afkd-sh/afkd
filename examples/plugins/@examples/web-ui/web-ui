@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""@testplugs/webui — an afkd companion that serves the service board as a page.
+"""@examples/web-ui — an afkd companion that serves the service board as a page.
 
 The daemon starts this program, hands it the control socket it already bound and the
-settings its `plugin @testplugs/webui { … }` block carried, and from there this is an
+settings its `plugin @examples/web-ui { … }` block carried, and from there this is an
 ordinary control-wire client: it folds the daemon's frames into a model and serves that
 model on 127.0.0.1 — as a page, as JSON, and as an event stream — posting the operator's
 clicks back as `command` frames.
@@ -70,13 +70,13 @@ def setting_int(settings, key, default, low, high):
     """
     raw = settings.get(key, default)
     if isinstance(raw, bool) or not isinstance(raw, (str, int)):
-        die("@testplugs/webui: setting `%s` must be an integer, not %r" % (key, raw))
+        die("@examples/web-ui: setting `%s` must be an integer, not %r" % (key, raw))
     try:
         value = int(raw)
     except ValueError:
-        die("@testplugs/webui: setting `%s` must be an integer, not %r" % (key, raw))
+        die("@examples/web-ui: setting `%s` must be an integer, not %r" % (key, raw))
     if not low <= value <= high:
-        die("@testplugs/webui: setting `%s` must be between %d and %d, not %d"
+        die("@examples/web-ui: setting `%s` must be between %d and %d, not %d"
             % (key, low, high, value))
     return value
 
@@ -340,7 +340,7 @@ class Wire:
         try:
             self.sock.connect(path)
         except OSError as err:
-            die("@testplugs/webui: cannot attach to the control socket afkd named: %s" % err)
+            die("@examples/web-ui: cannot attach to the control socket afkd named: %s" % err)
         self.reader = self.sock.makefile("rb")
         self.writer = self.sock.makefile("wb")
         self.send_lock = threading.Lock()
@@ -371,17 +371,17 @@ class Wire:
         self.send({"afkd": "hello", "proto": WIRE_PROTO})
         reply = self.readframe()
         if reply is None:
-            die("@testplugs/webui: the daemon closed the control socket during the handshake")
+            die("@examples/web-ui: the daemon closed the control socket during the handshake")
         tag = reply.get("afkd")
         if tag == "reject":
-            die("@testplugs/webui: the daemon refused the attach: %s"
+            die("@examples/web-ui: the daemon refused the attach: %s"
                 % reply.get("message", reply))
         if tag != "welcome":
-            die("@testplugs/webui: expected a welcome from the daemon, got %s" % json.dumps(reply))
+            die("@examples/web-ui: expected a welcome from the daemon, got %s" % json.dumps(reply))
         theirs = reply.get("proto")
         if theirs != WIRE_PROTO:
             # Compatibility is equality, so both versions are named rather than one.
-            die("@testplugs/webui: protocol version skew: this plugin speaks v%s, the daemon "
+            die("@examples/web-ui: protocol version skew: this plugin speaks v%s, the daemon "
                 "speaks v%s" % (WIRE_PROTO, theirs))
         return reply
 
@@ -537,7 +537,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         pass
 
     def log_error(self, fmt, *args):
-        sys.stderr.write("@testplugs/webui: %s\n" % (fmt % args))
+        sys.stderr.write("@examples/web-ui: %s\n" % (fmt % args))
         sys.stderr.flush()
 
     # -- routes --
@@ -675,7 +675,7 @@ def read_wire(wire, board, stopping):
         board.apply(frame)
     if stopping.is_set():
         return
-    sys.stderr.write("@testplugs/webui: the daemon closed the control socket; exiting so it "
+    sys.stderr.write("@examples/web-ui: the daemon closed the control socket; exiting so it "
                      "can restart this companion when it returns\n")
     sys.stderr.flush()
     os._exit(1)
@@ -704,19 +704,19 @@ def watch_stdin(httpd, board, stopping, ready):
 def main():
     line = sys.stdin.readline()
     if not line:
-        die("@testplugs/webui: afkd closed stdin before sending its `hello`")
+        die("@examples/web-ui: afkd closed stdin before sending its `hello`")
     try:
         hello = json.loads(line)
     except ValueError:
-        die("@testplugs/webui: afkd's `hello` line is not JSON: %s" % line.strip())
+        die("@examples/web-ui: afkd's `hello` line is not JSON: %s" % line.strip())
     if not isinstance(hello, dict) or hello.get("call") != "hello":
-        die("@testplugs/webui: expected a `hello` call from afkd, got %s" % line.strip())
+        die("@examples/web-ui: expected a `hello` call from afkd, got %s" % line.strip())
     if hello.get("proto") != PLUGIN_PROTO:
-        die("@testplugs/webui: plugin protocol skew: this plugin speaks v%s, afkd speaks v%s"
+        die("@examples/web-ui: plugin protocol skew: this plugin speaks v%s, afkd speaks v%s"
             % (PLUGIN_PROTO, hello.get("proto")))
     socket_path = hello.get("socket")
     if not isinstance(socket_path, str) or not socket_path:
-        die("@testplugs/webui: afkd's `hello` named no control socket")
+        die("@examples/web-ui: afkd's `hello` named no control socket")
     settings = hello.get("settings")
     if not isinstance(settings, dict):
         settings = {}
@@ -737,7 +737,7 @@ def main():
     try:
         httpd = Server(("127.0.0.1", port), Handler)
     except OSError as err:
-        die("@testplugs/webui: cannot serve on 127.0.0.1:%d: %s" % (port, err))
+        die("@examples/web-ui: cannot serve on 127.0.0.1:%d: %s" % (port, err))
     httpd.board = board
     httpd.wire = wire
     httpd.stopping = stopping

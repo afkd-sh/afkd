@@ -1,4 +1,4 @@
-# `@testplugs/webui`
+# `@examples/web-ui`
 
 A **companion** plugin: a program the daemon runs alongside itself for as long as it runs.
 This one attaches to the control socket as an ordinary client, folds the daemon's frames
@@ -15,15 +15,15 @@ Two steps, and neither of them is "run the plugin" — installing a companion do
 it; the config naming it does.
 
 ```console
-$ afkd install ./examples/plugins/@testplugs/webui
-Installed @testplugs/webui 0.1.0 (companion) from /home/you/src/afkd/examples/plugins/@testplugs/webui
+$ afkd install ./examples/plugins/@examples/web-ui
+Installed @examples/web-ui 0.1.0 (companion) from /home/you/src/afkd/examples/plugins/@examples/web-ui
   name it in a `plugin` block and the daemon will run it
 ```
 
 Then add a block to your main config and start the daemon:
 
 ```conf
-plugin @testplugs/webui {
+plugin @examples/web-ui {
   port 8770
 }
 ```
@@ -32,8 +32,8 @@ The daemon spawns it, hands it the socket it just bound, and pumps its output in
 daemon log under its own tag:
 
 ```text
-companion @testplugs/webui: started (pid=5467)
-companion @testplugs/webui: out (serving http://127.0.0.1:8770)
+companion @examples/web-ui: started (pid=5467)
+companion @examples/web-ui: out (serving http://127.0.0.1:8770)
 ```
 
 An empty block is legal and comes up on the defaults; a key the manifest does not declare

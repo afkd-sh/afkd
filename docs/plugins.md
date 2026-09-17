@@ -50,17 +50,17 @@ the manifest's `name` — one level for a flat name, two for a scoped `@scope/le
 ├── inbox/
 │   ├── afkd-plugin.toml     the manifest — read, never run
 │   └── afkd-inbox           the executable it names
-└── @testplugs/
-    └── webui/
+└── @examples/
+    └── web-ui/
         ├── afkd-plugin.toml
-        └── bin/afkd-webui
+        └── web-ui
 ```
 
 A scope holds exactly one level of plugins: `@scope/leaf/deeper` is not a plugin, and
 neither is a manifest sitting in a bare `@scope` directly. `afkd install` creates
 the scope directory, and `afkd uninstall` removes it again once the last plugin leaves —
 so a scope is never something you make by hand. Two scopes may hold the same leaf:
-`@testplugs/webui` and `@other/webui` are two different plugins, installed side by side.
+`@examples/web-ui` and `@other/web-ui` are two different plugins, installed side by side.
 
 The config directory is `$AFKD_HOME` when set, else `$XDG_CONFIG_HOME/afkd`, else
 `~/.config/afkd` ([where afkd keeps its files](cli.md#where-afkd-keeps-its-files)).
@@ -682,7 +682,7 @@ event: fire_ok nightly
 ```
 
 That client demonstrates the wire; it is not a plugin. A companion of exactly this shape
-ships in the repo: [`examples/plugins/@testplugs/webui/`](../examples/plugins/@testplugs/webui/)
+ships in the repo: [`examples/plugins/@examples/web-ui/`](../examples/plugins/@examples/web-ui/)
 installs with `afkd install`, reads its port out of its own `plugin` block, and serves the
 service list as a page you can fire from.
 
