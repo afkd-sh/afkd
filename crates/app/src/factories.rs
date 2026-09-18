@@ -20,8 +20,8 @@ use std::time::Duration;
 use afkd_config::{
     daily_config, fswatch_config, hourly_config, instance_base, interval_config, monthly_config,
     none_config, webhook_config, Agent, Config, ConfigError, ConfigWarning, DayTargetToken,
-    DurationSpec, EventKindToken, Finding, OrdinalDayToken, OrdinalToken, SettingsError,
-    SettingsSchema, SettingsTree,
+    DurationSpec, EventKindToken, Finding, Guard, OrdinalDayToken, OrdinalToken, SettingsError,
+    SettingsSchema, SettingsTree, Step,
 };
 use afkd_engine::context::{RunContext, RunToken};
 use afkd_engine::fswatch::EventKind;
@@ -46,7 +46,7 @@ use afkd_system::{ChildProcessGroups, LazyFsWatch, SystemClock, SystemWallClock,
 use afkd_trello::{TrelloClient, TrelloTrigger, TriggerIdentity};
 
 use crate::companion::CompanionSpec;
-use crate::plugins::{self, Builtins, InstalledPlugin, PluginKind, Plugins};
+use crate::plugins::{self, Builtins, InstalledPlugin, PluginKind, Plugins, Shape};
 use crate::plugintrigger::{PluginSpine, PluginTrigger, PluginUnits};
 use crate::pluginworker::{self, PluginWorker};
 use crate::{
@@ -381,6 +381,26 @@ impl ProviderRegistry {
         self.plugins.trigger(kind)
     }
 
+    /// The declaration for command `verb` on plugin `name`, if it declares one — the seam
+    /// a `run_plugin NAME VERB` step resolves through, at load and at dispatch alike.
+    pub(crate) fn plugin_command(&self, name: &str, verb: &str) -> Option<&PluginKind> {
+        self.plugins.command(name, verb)
+    }
+
+    /// Every command the installed providers supply, keyed `(plugin, verb)` — the
+    /// snapshot [`PluginCommandAdapter`](crate::plugincommand::PluginCommandAdapter) is
+    /// built over.
+    pub(crate) fn plugin_commands(&self) -> &BTreeMap<(String, String), PluginKind> {
+        self.plugins.commands()
+    }
+
+    /// Every verb plugin `name` declares, sorted — the candidate set for a
+    /// "did you mean …?" on an unknown verb. Scoped to the one plugin: another plugin's
+    /// verb is not a usable hint, because the name is half of the reference.
+    pub(crate) fn command_verbs(&self, name: &str) -> Vec<&str> {
+        self.plugins.command_verbs(name)
+    }
+
     /// The registered worker kinds, sorted — the candidate set for a
     /// "did you mean …?" hint on an unknown worker kind. Built-ins **and** whatever is
     /// installed, so a plugin kind's typo gets the same hint a built-in's does.
@@ -707,6 +727,135 @@ pub(crate) fn validate_plugin_blocks(
             }) => validate_plugin_settings(decl, &block.settings, &block.name).err(),
         })
         .collect()
+}
+
+/// Validate every `run_plugin NAME VERB { … }` step in `config` against what is
+/// installed (ADR-0082, amending §3), collecting **every** fault: four bad steps card
+/// as four.
+///
+/// Four checks, in the order an operator meets them — is the plugin installed, is it the
+/// shape that supplies a command, does it declare that verb, and is the bag the vocabulary
+/// the verb declares. The fourth is [`validate_plugin_settings`] **verbatim**, which is
+/// what gives a command bag the same per-key `path:line` fault, the same did-you-mean and
+/// the same nested-block rule a `trigger` block gets — the `[[command]]` table lowers to a
+/// [`PluginKind`], so there is no second validator to drift.
+///
+/// This is why the grammar can stay closed (ADR-0082 §3): `run_plugin` parses identically
+/// on every host, and *installation* is judged here, at load, with no filesystem read and
+/// nothing spawned — so `validate` and `doctor` stay hermetic (§8/§12).
+pub(crate) fn validate_plugin_commands(
+    providers: &ProviderRegistry,
+    config: &Config,
+) -> Vec<ConfigError> {
+    let mut errors = Vec::new();
+    for workflow in &config.workflows {
+        check_plugin_commands(providers, &workflow.steps, &mut errors);
+    }
+    for service in &config.services {
+        for body in [&service.init, &service.on_trigger, &service.cleanup] {
+            check_plugin_commands(providers, body, &mut errors);
+        }
+    }
+    errors
+}
+
+/// Walk `steps` — every nested body and every guard leaf — pushing one fault per
+/// `run_plugin` step that does not resolve.
+///
+/// A `run_workflow` target is **not** followed: every workflow body is walked in its own
+/// right by [`validate_plugin_commands`], so following one would card the same step twice
+/// (and would need a cycle guard to terminate).
+fn check_plugin_commands(
+    providers: &ProviderRegistry,
+    steps: &[Step],
+    errors: &mut Vec<ConfigError>,
+) {
+    for step in steps {
+        match step {
+            Step::RunPlugin { .. } => errors.extend(plugin_command_error(providers, step)),
+            // Both branches, and the guard: a `run_plugin` leaf inside an `if`'s
+            // condition is dispatched exactly like one in a body.
+            Step::If {
+                guard,
+                body,
+                else_body,
+            } => {
+                check_plugin_command_guard(providers, guard, errors);
+                check_plugin_commands(providers, body, errors);
+                check_plugin_commands(providers, else_body, errors);
+            }
+            Step::Repeat { body, .. }
+            | Step::InWorktree { body, .. }
+            | Step::InSandbox { body, .. }
+            | Step::InParallel { body }
+            | Step::InEnv { body, .. }
+            // Dead post-expansion (the loop pass leaves no `foreach` in a lowered
+            // `Config`), walked anyway so the check never fails open if that
+            // invariant regresses.
+            | Step::ForEach { body, .. } => check_plugin_commands(providers, body, errors),
+            _ => {}
+        }
+    }
+}
+
+/// [`check_plugin_commands`]' guard arm: every command leaf of an expression, through
+/// `not`/`&&`/`||`.
+fn check_plugin_command_guard(
+    providers: &ProviderRegistry,
+    guard: &Guard,
+    errors: &mut Vec<ConfigError>,
+) {
+    match guard {
+        Guard::Cmd(step) => errors.extend(plugin_command_error(providers, step)),
+        Guard::Not(inner) => check_plugin_command_guard(providers, inner, errors),
+        Guard::And(lhs, rhs) | Guard::Or(lhs, rhs) => {
+            check_plugin_command_guard(providers, lhs, errors);
+            check_plugin_command_guard(providers, rhs, errors);
+        }
+    }
+}
+
+/// Resolve one step against the installed plugins, returning the fault it earns — or
+/// `None` when it resolves, or is not a `run_plugin` at all.
+fn plugin_command_error(providers: &ProviderRegistry, step: &Step) -> Option<ConfigError> {
+    let Step::RunPlugin {
+        name,
+        verb,
+        props,
+        line,
+    } = step
+    else {
+        return None;
+    };
+    let Some(installed) = providers.installed_plugin(name) else {
+        return Some(ConfigError::UnknownPlugin {
+            suggestion: afkd_config::nearest_keyword(name, &providers.plugin_names()),
+            name: name.clone(),
+            line: *line,
+        });
+    };
+    // Shape before verb: a companion or a conf pack declares no `[[command]]` at all, so
+    // "unknown command" would send the operator hunting for a spelling that can never
+    // exist. `Shape` is read off what was installed, never re-derived.
+    if installed.shape != Shape::Provider {
+        return Some(ConfigError::NotACommandProvider {
+            name: name.clone(),
+            shape: installed.shape.to_string(),
+            line: *line,
+        });
+    }
+    let Some(decl) = providers.plugin_command(name, verb) else {
+        return Some(ConfigError::UnknownPluginCommand {
+            suggestion: afkd_config::nearest_keyword(verb, &providers.command_verbs(name)),
+            plugin: name.clone(),
+            verb: verb.clone(),
+            line: *line,
+        });
+    };
+    // The bag, judged exactly as a `trigger` block is. The `kind` the fault is worded
+    // with is `<plugin> <verb>`, so an operator reading "invalid setting for `linear
+    // comment`" knows which of a plugin's verbs they mis-spelled a key on.
+    validate_plugin_settings(decl, props, &format!("{name} {verb}")).err()
 }
 
 /// Resolve every `plugin NAME { … }` block into the companion the daemon runs for it
@@ -1837,6 +1986,221 @@ mod tests {
         // per *installed* plugin.
         let config = load_src("service s { trigger none; run { run_cmd \"true\" } }\n");
         assert!(validate_plugin_blocks(&providers, &config).is_empty());
+    }
+
+    /// The registry [`registry_with_three_shapes`] builds, with `linear` widened to declare
+    /// the two command verbs the `run_plugin` tests invoke — one taking a bag with a nested
+    /// block, one bare.
+    ///
+    /// A separate planter rather than widening the shared one: every `plugin`-block test
+    /// above asserts a **count** of faults over that registry, and a new declaration there
+    /// would be a silent change to what those counts mean.
+    fn registry_with_commands(root: &std::path::Path) -> ProviderRegistry {
+        let home = root.join("linear");
+        std::fs::create_dir_all(&home).expect("plugin dir");
+        std::fs::write(
+            home.join("afkd-plugin.toml"),
+            "name = \"linear\"\nversion = \"0.3.1\"\nproto = 1\nshape = \"provider\"\n\
+             source = \"https://github.com/example/afkd-linear\"\nexec = \"afkd-linear\"\n\
+             \n[[trigger]]\nkind = \"linear\"\nsettings = [\"api_key\"]\n\
+             \n[[command]]\nverb = \"comment\"\nsettings = [\"text\", \"label\", \"move_to\"]\n\
+             required = [\"text\"]\nrepeatable = [\"label\"]\n\
+             \n[[command.block]]\npath = \"move_to\"\nsettings = [\"at\"]\n\
+             \n[[command]]\nverb = \"is_stale\"\n",
+        )
+        .expect("manifest");
+        // A companion beside it, so the shape refusal is asserted against a real manifest.
+        let webui = root.join("webui");
+        std::fs::create_dir_all(&webui).expect("plugin dir");
+        std::fs::write(
+            webui.join("afkd-plugin.toml"),
+            "name = \"webui\"\nversion = \"0.1.0\"\nproto = 1\nshape = \"companion\"\n\
+             source = \"https://github.com/example/afkd-webui\"\nexec = \"webui\"\n",
+        )
+        .expect("manifest");
+        let (plugins, faults) = ProviderRegistry::load_plugins_from(root);
+        assert!(faults.is_empty(), "{faults:?}");
+        ProviderRegistry::with_plugins(plugins)
+    }
+
+    /// An uninstalled plugin, an unknown verb, and a plugin of the wrong shape are
+    /// each a **load** fault with the right suggestion — and they accumulate.
+    ///
+    /// Every leg is reached through a different part of the config, which is also the walk's
+    /// own coverage: a service `run` body, a nested `in_sandbox`, an `if`'s guard, its
+    /// `else` branch, and a top-level `workflow`.
+    #[test]
+    fn every_unresolvable_run_plugin_is_named_and_they_accumulate() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let providers = registry_with_commands(tmp.path());
+        let config = load_src(
+            "sandbox box { network none }\n\
+             workflow w {\n\
+             \x20 run_plugin linerr comment { text \"t\" }\n\
+             }\n\
+             service s {\n\
+             \x20 trigger none\n\
+             \x20 run {\n\
+             \x20   run_plugin linear commnt { text \"t\" }\n\
+             \x20   in_sandbox box { run_plugin webui comment { text \"t\" } }\n\
+             \x20   if run_plugin linear is_stal { break } else { \
+             run_plugin @scope/媒体 記録 }\n\
+             \x20 }\n\
+             }\n",
+        );
+        let errors = validate_plugin_commands(&providers, &config);
+        assert_eq!(
+            errors.len(),
+            5,
+            "every step faults independently: {errors:?}"
+        );
+
+        // 1. The workflow body, walked in its own right: a near-miss name carries the
+        //    nearest **installed** plugin, and the fault points at the step's own line.
+        match &errors[0] {
+            ConfigError::UnknownPlugin {
+                name,
+                line,
+                suggestion,
+            } => {
+                assert_eq!((name.as_str(), *line), ("linerr", 3));
+                assert_eq!(suggestion.as_deref(), Some("linear"));
+            }
+            other => panic!("expected UnknownPlugin, got {other:?}"),
+        }
+        // 2. An installed plugin, a verb it does not declare: the hint is drawn from
+        //    **that plugin's** verbs, never from another's.
+        match &errors[1] {
+            ConfigError::UnknownPluginCommand {
+                plugin,
+                verb,
+                line,
+                suggestion,
+            } => {
+                assert_eq!(
+                    (plugin.as_str(), verb.as_str(), *line),
+                    ("linear", "commnt", 8)
+                );
+                assert_eq!(suggestion.as_deref(), Some("comment"));
+            }
+            other => panic!("expected UnknownPluginCommand, got {other:?}"),
+        }
+        // 3. Inside an `in_sandbox` body — installed, but a companion, so the refusal is
+        //    about the **shape** and not about a verb that could never exist.
+        match &errors[2] {
+            ConfigError::NotACommandProvider { name, shape, line } => {
+                assert_eq!(
+                    (name.as_str(), shape.as_str(), *line),
+                    ("webui", "companion", 9)
+                );
+            }
+            other => panic!("expected NotACommandProvider, got {other:?}"),
+        }
+        // 4. A **guard leaf** is resolved exactly as a statement is.
+        match &errors[3] {
+            ConfigError::UnknownPluginCommand {
+                verb, suggestion, ..
+            } => {
+                assert_eq!(verb, "is_stal");
+                assert_eq!(suggestion.as_deref(), Some("is_stale"));
+            }
+            other => panic!("expected UnknownPluginCommand, got {other:?}"),
+        }
+        // 5. …and the `else` branch, over a scoped wide-glyph name that reaches here as
+        //    that exact string rather than being lexed apart.
+        match &errors[4] {
+            ConfigError::UnknownPlugin { name, .. } => assert_eq!(name, "@scope/媒体"),
+            other => panic!("expected UnknownPlugin, got {other:?}"),
+        }
+    }
+
+    /// A bag key the verb does not declare faults at **its own** line, a missing
+    /// `required` key at the **bag's opening brace**, and a nested block under a key with
+    /// no `[[command.block]]` is refused — the predecessor's rule, re-asserted through
+    /// this new declaration site.
+    #[test]
+    fn a_run_plugin_bag_is_judged_by_the_verbs_own_vocabulary() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let providers = registry_with_commands(tmp.path());
+
+        // An undeclared key, four lines into the bag: the fault is that key's line.
+        let config = load_src(
+            "workflow w {\n\
+             \x20 run_plugin linear comment {\n\
+             \x20   text \"t\"\n\
+             \x20   labl \"x\"\n\
+             \x20 }\n\
+             }\n",
+        );
+        match validate_plugin_commands(&providers, &config).as_slice() {
+            [ConfigError::InvalidSetting {
+                kind,
+                key,
+                line,
+                problem,
+            }] => {
+                // The kind is `<plugin> <verb>`, so the message says which of a plugin's
+                // verbs the key was mis-spelled on.
+                assert_eq!(kind, "linear comment");
+                assert_eq!(key, "labl");
+                assert_eq!(*line, 4, "the offending key's own line");
+                assert!(problem.contains("did you mean `label`"), "{problem}");
+            }
+            other => panic!("expected one undeclared-key fault, got {other:?}"),
+        }
+
+        // A bag omitting `text` faults at the bag's own opening brace, not at line 0 and
+        // not at the step's line — the two differ here, so the assertion is not vacuous.
+        let config = load_src(
+            "workflow w {\n\
+             \x20 run_plugin linear comment { label \"x\" }\n\
+             }\n",
+        );
+        match validate_plugin_commands(&providers, &config).as_slice() {
+            [ConfigError::InvalidSetting { key, line, .. }] => {
+                assert_eq!(key, "text");
+                assert_eq!(*line, 2);
+            }
+            other => panic!("expected one missing-required fault, got {other:?}"),
+        }
+
+        // A nested block under a key with no `[[command.block]]` of its own.
+        let config = load_src(
+            "workflow w {\n\
+             \x20 run_plugin linear comment { text \"t\" { deep 1 } }\n\
+             }\n",
+        );
+        match validate_plugin_commands(&providers, &config).as_slice() {
+            [ConfigError::InvalidSetting { key, problem, .. }] => {
+                assert_eq!(key, "text");
+                assert!(problem.contains("takes no block"), "{problem}");
+            }
+            other => panic!("expected one nested-block fault, got {other:?}"),
+        }
+
+        // …and the legal shape raises nothing: the required key, the repeatable one twice,
+        // a declared nested block, a wide-glyph value and a run reference.
+        let config = load_src(
+            "workflow w {\n\
+             \x20 run_plugin linear comment {\n\
+             \x20   text \"handled 媒体 in @{run:name}\"\n\
+             \x20   label triaged\n\
+             \x20   label 媒体\n\
+             \x20   move_to \"Done\" { at top }\n\
+             \x20 }\n\
+             \x20 run_plugin linear is_stale\n\
+             }\n",
+        );
+        assert!(
+            validate_plugin_commands(&providers, &config).is_empty(),
+            "{:?}",
+            validate_plugin_commands(&providers, &config)
+        );
+
+        // A config naming no plugin command at all is clean, so the pass is not raising a
+        // fault per *installed* verb.
+        let config = load_src("service s { trigger none; run { run_cmd \"true\" } }\n");
+        assert!(validate_plugin_commands(&providers, &config).is_empty());
     }
 
     /// `companion_specs` lowers a `plugin` block the way the child will read it — and

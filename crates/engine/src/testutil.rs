@@ -42,7 +42,9 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use crate::clock::{Clock, WaitOutcome};
-use crate::command::{CommandOutcome, CommandRunner, CommandStatus};
+use crate::command::{
+    CommandOutcome, CommandRunner, CommandStatus, PluginCommandOutcome, PluginCommandRunner,
+};
 use crate::context::RunContext;
 use crate::filesystem::FileSystem;
 use crate::fswatch::{FsWatch, PathEvent, WatchOutcome};
@@ -452,6 +454,58 @@ impl CommandRunner for MockCommands {
         lock(&self.backing_stores).push(ctx.backing_store.clone());
         lock(&self.extra_envs).push(ctx.extra_env.clone());
         lock(&self.detached_scripted).pop_front().unwrap_or(true)
+    }
+}
+
+/// A [`PluginCommandRunner`] double: replays scripted outcomes and records the
+/// `(plugin, verb, props)` triples it was asked to dispatch, plus the confinement
+/// stack each call carried. `Mutex`-backed so the double is `Sync` for the
+/// `in_parallel` scoped-thread fan-out, exactly like [`MockCommands`].
+#[derive(Default)]
+pub struct MockPluginCommands {
+    scripted: Mutex<VecDeque<PluginCommandOutcome>>,
+    seen: Mutex<Vec<(String, String, SettingsTree)>>,
+    /// The confinement stack (`ctx.sandbox`) each `run` call carried, in order —
+    /// so a test can prove an `in_sandbox` scope reached the dispatch.
+    sandbox_stacks: Mutex<Vec<Vec<crate::sandbox::SandboxPolicy>>>,
+}
+
+impl MockPluginCommands {
+    /// A double whose dispatches all succeed.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Queue the outcome a later [`PluginCommandRunner::run`] call returns; once the
+    /// queue is exhausted every call is [`PluginCommandOutcome::Ok`].
+    pub fn push(&self, outcome: PluginCommandOutcome) {
+        lock(&self.scripted).push_back(outcome);
+    }
+
+    /// The `(plugin, verb, props)` triples dispatched, in call order.
+    pub fn seen(&self) -> Vec<(String, String, SettingsTree)> {
+        lock(&self.seen).clone()
+    }
+
+    /// The confinement stacks each dispatch carried on its context, in call order.
+    pub fn sandbox_stacks(&self) -> Vec<Vec<crate::sandbox::SandboxPolicy>> {
+        lock(&self.sandbox_stacks).clone()
+    }
+}
+
+impl PluginCommandRunner for MockPluginCommands {
+    fn run(
+        &self,
+        name: &str,
+        verb: &str,
+        props: &SettingsTree,
+        ctx: &RunContext,
+    ) -> PluginCommandOutcome {
+        lock(&self.seen).push((name.to_string(), verb.to_string(), props.clone()));
+        lock(&self.sandbox_stacks).push(ctx.sandbox.0.clone());
+        lock(&self.scripted)
+            .pop_front()
+            .unwrap_or(PluginCommandOutcome::Ok)
     }
 }
 

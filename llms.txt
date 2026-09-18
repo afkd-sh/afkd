@@ -1600,6 +1600,7 @@ of steps.
 | `run_cmd "<cmd>"`              | run a shell command; non-zero exit faults the run     |
 | `run_agent NAME { … }`         | invoke a named agent, with optional call-site overrides |
 | `run_workflow NAME`            | call another workflow                                 |
+| `run_plugin NAME VERB { … }`   | invoke a verb an installed plugin declares            |
 | `create_dir <path>`            | create a directory                                    |
 | `delete_dir <path>`            | remove a directory                                    |
 | `delete_file <path>`           | delete a file                                         |
@@ -1640,6 +1641,22 @@ the deadline could never fire, and the pair is a load error. (`detached false`
 coexists with `timeout` fine; it is indistinguishable from omitting the prop.) A
 detached command's teardown is **yours**: see §7.
 
+### `run_plugin`
+
+`run_plugin <plugin> <verb> { … }` invokes a verb an installed
+[plugin](https://afkd.sh/plugins/) declares in its manifest, with the bag as that verb's
+arguments. The keyword is **afkd's**, not the plugin's: the grammar is closed, so a config
+naming a plugin this host has not installed parses identically everywhere and is refused at
+**load** — with a "did you mean …?" over the installed names, or over that plugin's declared
+verbs — never at parse. A bag key the verb does not declare is a load error at its own line,
+and `validate`/`doctor` resolve all of it without spawning anything.
+
+It is a command step, so it is fallible and may be an `if` guard. A plugin answering "no"
+**faults** the step with the plugin's own reason as a statement, and reads simply **false**
+as a guard leaf. The child is spawned under the step's own confinement, so a `run_plugin`
+inside `in_sandbox` is sandboxed exactly as a `run_cmd` there is. A leaf inside
+`not`/`&&`/`||`/parens may not take a bag, the rule every command verb is held to.
+
 ### Filesystem verbs
 
 | Step          | Props                       | Notes                                        |
@@ -1654,7 +1671,8 @@ detached command's teardown is **yours**: see §7.
 ### Guards and control flow
 
 An `if` guard is a **boolean expression** over the command steps — `run_cmd`,
-`path_exists`, `is_file`, `is_dir`, `delete_file`, `delete_dir`, `create_dir` — combined
+`run_plugin`, `path_exists`, `is_file`, `is_dir`, `delete_file`, `delete_dir`,
+`create_dir` — combined
 with `&&`, `||`, `not`, and parentheses. A guard command that fails is a *false
 condition*, never a run fault. `&&` and `||` short-circuit, which is a feature when
 the guard has side effects.

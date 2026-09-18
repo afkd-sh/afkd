@@ -2875,6 +2875,7 @@ mod tests {
             crate::interp::Interpreter::new(
                 &self.worker,
                 &self.commands,
+                &crate::command::NoopPluginCommands,
                 &*self.fs,
                 &self.worktrees,
                 &self.workflows,

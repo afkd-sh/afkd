@@ -2135,8 +2135,9 @@ fn check_run_refs(atom: &str, legal: &[&str], line: usize, out: &mut Vec<ConfigE
 }
 
 /// Check every value atom in an **opaque settings tree** (a trigger/bind/top body)
-/// against `legal`, recursing into nested blocks. These positions bind nothing, so the
-/// gate passes `&[]` — any `@{run:…}` there is illegal.
+/// against `legal`, recursing into nested blocks. Most such positions bind nothing, so
+/// the gate passes `&[]` — any `@{run:…}` there is illegal. A `run_plugin` bag is the
+/// exception: it is dispatched from inside a run, so it passes [`LATE_BIND_KEYS`].
 fn check_settings_run_refs(tree: &SettingsTree, legal: &[&str], out: &mut Vec<ConfigError>) {
     for entry in tree.entries() {
         for atom in entry_atoms(entry.value.as_ref()) {
@@ -2184,6 +2185,12 @@ fn walk_steps_for_run_refs(steps: &[Step], def_line: usize, out: &mut Vec<Config
             | Step::DeleteFile { path, .. }
             | Step::DeleteDir { path, .. }
             | Step::CreateDir { path, .. } => check_run_refs(path, LATE_BIND_KEYS, def_line, out),
+            // The one command step whose *bag* late-binds: its values are the
+            // plugin's call arguments, so `@{run:name}` there is the whole point.
+            // The name and verb are identifier positions, skipped like every other.
+            // The bag's entries carry their own lines, so a fault locates at the
+            // offending setting rather than the definition header.
+            Step::RunPlugin { props, .. } => check_settings_run_refs(props, LATE_BIND_KEYS, out),
             Step::RunAgent { over, .. } => {
                 if let Prompt::Inline(text) | Prompt::File(text) = &over.prompt {
                     check_run_refs(text, LATE_BIND_KEYS, def_line, out);

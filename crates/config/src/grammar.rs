@@ -74,11 +74,16 @@ pub(crate) const DEFINITION_KINDS: &[&str] = &["workflow", "service", "agent", "
 /// `afkd_` prefix marks the daemon/service lifecycle verbs (ADR-0052 §3): the two
 /// nullary verbs act on *afkd* itself — `afkd_quit` quits, `afkd_reload` reloads
 /// the config in place; `afkd_queue` sets one shared *lane's* width (§11); and the
-/// four operand-taking verbs each act on *one service*.
+/// four operand-taking verbs each act on *one service*. `run_plugin` is afkd's
+/// own word for dispatching to an installed plugin (ADR-0082, amending §3): the
+/// keyword is always known to the parser, so the grammar stays closed and a file
+/// naming a plugin this host has not installed still parses here and faults at
+/// load time instead.
 pub(crate) const STEP_KEYWORDS: &[&str] = &[
     "run_agent",
     "run_workflow",
     "run_cmd",
+    "run_plugin",
     "path_exists",
     "is_file",
     "is_dir",
@@ -104,11 +109,13 @@ pub(crate) const STEP_KEYWORDS: &[&str] = &[
     "foreach",
 ];
 /// The **command** step keywords (ADR-0033 §2): the fallible filesystem/shell
-/// operations that take an operand plus an optional prop bag and may stand as an
-/// `if` guard. A guard's leading word must be one of these keywords (ADR-0038);
-/// any other leading token is a load-time fault.
+/// operations — and `run_plugin`, the one plugin dispatch (ADR-0082, amending
+/// §3) — that take an operand plus an optional prop bag and may stand as an `if`
+/// guard. A guard's leading word must be one of these keywords (ADR-0038); any
+/// other leading token is a load-time fault.
 pub(crate) const COMMAND_KEYWORDS: &[&str] = &[
     "run_cmd",
+    "run_plugin",
     "path_exists",
     "is_file",
     "is_dir",
@@ -2427,8 +2434,8 @@ impl<'t> Productions<'t> {
             "run_workflow" => Ok(Step::RunWorkflow {
                 name: read_value(&mut self.cur),
             }),
-            "run_cmd" | "path_exists" | "is_file" | "is_dir" | "delete_file" | "delete_dir"
-            | "create_dir" => {
+            "run_cmd" | "run_plugin" | "path_exists" | "is_file" | "is_dir" | "delete_file"
+            | "delete_dir" | "create_dir" => {
                 // The fallible command steps (ADR-0033 §2): an operand then an
                 // optional same-line prop bag. Shared with the `if`-guard form via
                 // `parse_command_like`; in statement position the bag is never
@@ -3216,6 +3223,23 @@ impl<'t> Productions<'t> {
                     detached: props.detached,
                 })
             }
+            "run_plugin" => {
+                // Two bare-or-quoted operands — the plugin name then the verb —
+                // then the bag. `read_value` stops at a newline, so a bare
+                // `run_plugin linear` with no verb reads an empty verb rather
+                // than swallowing the next line; the wiring layer refuses it
+                // against the plugin's declared verbs, where every other
+                // name/verb fault is already raised (ADR-0082 §4).
+                let name = read_value(&mut self.cur);
+                let verb = read_value(&mut self.cur);
+                let props = self.command_settings_bag(pos, line)?;
+                Ok(Step::RunPlugin {
+                    name,
+                    verb,
+                    props,
+                    line,
+                })
+            }
             "path_exists" => {
                 let path = read_value(&mut self.cur);
                 // No declared props: parse-and-reject the bag, store nothing.
@@ -3308,6 +3332,30 @@ impl<'t> Productions<'t> {
         if self.wants_bag(pos)? {
             let open = self.cur.bump().map_or(line, |t| t.line);
             self.parse_bool_props(step, declared, open)
+        } else {
+            Ok(SettingsTree::default())
+        }
+    }
+
+    /// Read a `run_plugin` bag, returning the stored [`SettingsTree`] (empty when
+    /// no bag is present).
+    ///
+    /// The bag-association rule is [`Self::command_bag`]'s, to the letter: the same
+    /// [`Self::wants_bag`] call, so ADR-0053 §5's compound-guard refusal
+    /// ([`ConfigError::GuardBagInCompound`]) reaches this verb by construction and
+    /// cannot drift from the others. Only the body parser differs — a plugin's bag
+    /// holds arbitrary settings whose vocabulary lives in the plugin's manifest,
+    /// not a compile-time list of boolean keys, so it is read by the generic
+    /// [`Self::parse_settings_block`] and judged at load time against the verb's
+    /// declaration (ADR-0082 §8).
+    fn command_settings_bag(
+        &mut self,
+        pos: BagPos,
+        line: usize,
+    ) -> Result<SettingsTree, ConfigError> {
+        if self.wants_bag(pos)? {
+            let open = self.cur.bump().map_or(line, |t| t.line);
+            self.parse_settings_block(open)
         } else {
             Ok(SettingsTree::default())
         }
@@ -3876,8 +3924,8 @@ mod tests {
         assert_eq!(err.card_message(), "`frobnicate` is not a guard command");
         assert_eq!(
             err.fix_note(),
-            "Guard commands: run_cmd, path_exists, is_file, is_dir, delete_file, delete_dir, \
-             create_dir"
+            "Guard commands: run_cmd, run_plugin, path_exists, is_file, is_dir, delete_file, \
+             delete_dir, create_dir"
         );
     }
 
@@ -3899,8 +3947,8 @@ mod tests {
         }
         assert_eq!(
             err.fix_note(),
-            "Did you mean `is_file`? Guard commands: run_cmd, path_exists, is_file, \
-             is_dir, delete_file, delete_dir, create_dir"
+            "Did you mean `is_file`? Guard commands: run_cmd, run_plugin, path_exists, \
+             is_file, is_dir, delete_file, delete_dir, create_dir"
         );
     }
 
@@ -5108,6 +5156,12 @@ mod tests {
             r#"workflow w { if not run_cmd "c" { timeout 5s } { break } }"#,
             // bag followed by `)`
             r#"workflow w { if (delete_dir "p" { force true }) { break } }"#,
+            // …and the same four shapes for `run_plugin`, which reaches `wants_bag`
+            // through `command_settings_bag`: it mints no exception to ADR-0053 §5.
+            r#"workflow w { if run_plugin linear has_label { name "blocked" } && is_file "q" { break } }"#,
+            r#"workflow w { if is_file "q" && run_plugin linear has_label { name "blocked" } { break } }"#,
+            r#"workflow w { if not run_plugin linear has_label { name "blocked" } { break } }"#,
+            r#"workflow w { if (run_plugin linear has_label { name "blocked" }) { break } }"#,
         ] {
             let err = load(src).unwrap_err();
             assert!(
@@ -5156,6 +5210,10 @@ mod tests {
             r#"workflow w { if is_file "q" && delete_dir "p" { force true } { break } }"#,
             r#"workflow w { if not run_cmd "c" { timeout 5s } { break } }"#,
             r#"workflow w { if (delete_dir "p" { force true }) { break } }"#,
+            r#"workflow w { if run_plugin linear has_label { name "blocked" } && is_file "q" { break } }"#,
+            r#"workflow w { if is_file "q" && run_plugin linear has_label { name "blocked" } { break } }"#,
+            r#"workflow w { if not run_plugin linear has_label { name "blocked" } { break } }"#,
+            r#"workflow w { if (run_plugin linear has_label { name "blocked" }) { break } }"#,
         ] {
             let toks = crate::lexer::lex(src);
             let (_parsed, errors, stopped) = super::parse_recovering(&toks);
@@ -8559,6 +8617,252 @@ workflow w { times 3 { if is_file "p" { in_sandbox s { run_cmd "x" } } } }"#,
         assert!(matches!(steps(&out)[0], Step::AfkdReload { .. }));
     }
 
+    // --- `run_plugin` (ADR-0082, amending §3) ---------------------------------
+
+    /// The **last** step of workflow `w` whose body is `body`, destructured as a
+    /// `run_plugin`. The body opens on line 2, so a step's own line is never 1 and an
+    /// assertion about it cannot be satisfied by a definition header or a zero.
+    fn plugin_step(body: &str) -> (String, String, SettingsTree, usize) {
+        let parsed = load(&format!("workflow w {{\n{body}\n}}"))
+            .unwrap_or_else(|e| panic!("body {body:?} failed to load: {e:?}"))
+            .workflows[0]
+            .steps
+            .clone();
+        match parsed.into_iter().next_back() {
+            Some(Step::RunPlugin {
+                name,
+                verb,
+                props,
+                line,
+            }) => (name, verb, props, line),
+            other => panic!("expected a run_plugin, got {other:?}"),
+        }
+    }
+
+    /// The bag's entries as `(key, inline value, nested keys)`, flattened one level so
+    /// an assertion reads without rebuilding a `SettingsTree` by hand.
+    fn bag(tree: &SettingsTree) -> Vec<(String, Option<SettingsValue>, Vec<String>)> {
+        tree.entries()
+            .iter()
+            .map(|e| {
+                (
+                    e.key.clone(),
+                    e.value.clone(),
+                    e.block
+                        .as_ref()
+                        .map(|b| b.entries().iter().map(|i| i.key.clone()).collect())
+                        .unwrap_or_default(),
+                )
+            })
+            .collect()
+    }
+
+    /// `run_plugin NAME VERB { … }` parses in a body, with the bag read by the
+    /// generic settings parser and the step's own line stamped.
+    ///
+    /// The bag is deliberately adversarial rather than a `foo`/`bar` placeholder: a
+    /// **wide-glyph** scoped plugin name and verb, a **multi-line** value, an empty
+    /// string, a **repeated** key (the array form a `repeatable` declaration lowers),
+    /// and a **nested block** — the `[[command.block]]` shape. Every one of those is a
+    /// value the flat boolean-prop parser the other command verbs use could not hold,
+    /// which is the whole reason this verb reads its bag with `parse_settings_block`.
+    #[test]
+    fn run_plugin_parses_a_full_prop_bag_in_a_body() {
+        let (name, verb, props, line) = plugin_step(
+            "run_cmd \"true\"\n\
+             run_plugin @媒体/linear 記録 {\n\
+             \x20 text \"\"\"line one\nline twö\"\"\"\n\
+             \x20 label triaged\n\
+             \x20 label 媒体\n\
+             \x20 empty \"\"\n\
+             \x20 flag\n\
+             \x20 move_to \"Done\" { at top }\n\
+             }",
+        );
+        assert_eq!(name, "@媒体/linear");
+        assert_eq!(verb, "記録");
+        // Line 3: the frame's `workflow w {` is 1 and the `run_cmd` is 2, so this
+        // cannot pass by reading a definition header or a hard-coded zero.
+        assert_eq!(line, 3);
+        assert_eq!(
+            bag(&props),
+            vec![
+                (
+                    "text".to_string(),
+                    Some(SettingsValue::Scalar("line one\nline twö".into())),
+                    vec![],
+                ),
+                (
+                    "label".to_string(),
+                    Some(SettingsValue::Scalar("triaged".into())),
+                    vec![],
+                ),
+                // The repeat is **kept**, not collapsed: the manifest decides whether
+                // the key is `repeatable`, and the grammar stays vendor-blind.
+                (
+                    "label".to_string(),
+                    Some(SettingsValue::Scalar("媒体".into())),
+                    vec![],
+                ),
+                (
+                    "empty".to_string(),
+                    Some(SettingsValue::Scalar(String::new())),
+                    vec![]
+                ),
+                // A bare flag: no value and no block.
+                ("flag".to_string(), None, vec![]),
+                // A value beside a block, the `[[command.block]]` shape.
+                (
+                    "move_to".to_string(),
+                    Some(SettingsValue::Scalar("Done".into())),
+                    vec!["at".to_string()],
+                ),
+            ]
+        );
+    }
+
+    /// A bagless `run_plugin` in a body parses with an empty tree, and a following
+    /// step's block is never mistaken for its bag (the same-line rule `read_value`
+    /// gives every command operand).
+    #[test]
+    fn run_plugin_without_a_bag_carries_an_empty_tree() {
+        let parsed = steps("run_plugin linear is_stale\ntimes 2 { break }");
+        assert_eq!(
+            parsed[0],
+            Step::RunPlugin {
+                name: "linear".into(),
+                verb: "is_stale".into(),
+                props: SettingsTree::default(),
+                line: 1,
+            }
+        );
+        assert!(matches!(parsed[1], Step::Repeat { times: 2, .. }));
+    }
+
+    /// A **solo** guard keeps its bag (the two-block lookahead), and
+    /// a bagless solo guard reads its one block as the body.
+    #[test]
+    fn run_plugin_is_a_solo_guard_with_and_without_a_bag() {
+        let Guard::Cmd(step) =
+            only_guard(r#"if run_plugin linear has_label { name "blocked" } { break }"#)
+        else {
+            panic!("expected a command leaf");
+        };
+        let Step::RunPlugin {
+            name, verb, props, ..
+        } = *step
+        else {
+            panic!("expected a run_plugin leaf");
+        };
+        assert_eq!((name.as_str(), verb.as_str()), ("linear", "has_label"));
+        assert_eq!(
+            bag(&props),
+            vec![(
+                "name".to_string(),
+                Some(SettingsValue::Scalar("blocked".into())),
+                vec![]
+            )]
+        );
+
+        assert_eq!(
+            only_guard(r#"if run_plugin linear is_stale { break }"#),
+            leaf(Step::RunPlugin {
+                name: "linear".into(),
+                verb: "is_stale".into(),
+                props: SettingsTree::default(),
+                line: 1,
+            })
+        );
+    }
+
+    ///
+    /// Written multi-line on purpose, so the two lines differ and the assertion
+    /// cannot pass vacuously.
+    #[test]
+    fn a_compound_run_plugin_bag_faults_at_the_bags_own_line() {
+        // The bag's `{` must be same-line with its verb (`read_value` stops at a
+        // newline), so the two lines are separated by continuing the guard across one:
+        // the `if` opens on line 3 and the offending brace sits on line 4.
+        let src = "workflow w {\n\
+                   \x20 run_cmd \"true\"\n\
+                   \x20 if is_file \"x\" && \\\n\
+                   \x20    run_plugin linear has_label { name \"blocked\" } \\\n\
+                   \x20    { break }\n\
+                   }\n";
+        match load(src).unwrap_err() {
+            ConfigError::GuardBagInCompound { line } => assert_eq!(line, 4),
+            other => panic!("expected GuardBagInCompound, got {other:?}"),
+        }
+    }
+
+    /// A **bagless** `run_plugin` leaf is legal anywhere inside a
+    /// compound guard, so the refusal above is about the bag and not about the verb.
+    #[test]
+    fn a_bagless_run_plugin_leaf_is_legal_inside_a_compound_guard() {
+        assert_eq!(
+            only_guard(r#"if not run_plugin linear is_stale && is_file "x" { break }"#),
+            and(
+                not(leaf(Step::RunPlugin {
+                    name: "linear".into(),
+                    verb: "is_stale".into(),
+                    props: SettingsTree::default(),
+                    line: 1,
+                })),
+                isf("x"),
+            )
+        );
+    }
+
+    /// The **grammar** resolves nothing. The same source parses to
+    /// the same step here, where no plugin registry exists at all — which is what
+    /// "the file parses byte-identically on a host where the plugin is absent" means.
+    /// Installation is judged at load, by the wiring (`app::factories`).
+    #[test]
+    fn run_plugin_parses_with_no_registry_in_sight() {
+        let (name, verb, props, _) =
+            plugin_step(r#"run_plugin no-such-plugin no_such_verb { k "v" }"#);
+        assert_eq!(
+            (name.as_str(), verb.as_str()),
+            ("no-such-plugin", "no_such_verb")
+        );
+        assert_eq!(props.len(), 1);
+        // …and nothing about it is an `UnknownStep`: the keyword is afkd's own.
+        assert!(load(r#"workflow w { run_plugn linear comment }"#)
+            .unwrap_err()
+            .to_string()
+            .contains("run_plugn"));
+    }
+
+    /// The keyword string and the bag's spelling are not compiler-checked: `ser_step`
+    /// and the `parse_command_like` arm are independent literals. `RunPlugin` is
+    /// excluded from `arb_step` (its parser-filled `line` would not survive the
+    /// `line: 0` round-trip, and a generated name would name no installed plugin), so
+    /// `wellformed_configs_roundtrip` never pins them against each other — this does.
+    #[test]
+    fn run_plugin_round_trips_through_the_serializer() {
+        let (_, _, props, _) = plugin_step("run_plugin linear comment { text \"hi\"; label 媒体 }");
+        let step = Step::RunPlugin {
+            name: "@媒体/linear".into(),
+            verb: "記録".into(),
+            props: props.clone(),
+            line: 0,
+        };
+        let mut out = String::new();
+        ser_step(&step, &mut out);
+        assert_eq!(
+            out,
+            "run_plugin \"@媒体/linear\" \"記録\" {\ntext \"hi\"\nlabel \"媒体\"\n}"
+        );
+
+        // Compared through `bag`, which reads keys, values and nested keys but not
+        // lines: the serializer writes one entry per line where the source wrote two on
+        // one, and a `SettingsEntry`'s line is a span, not content.
+        let (name, verb, reparsed, _) = plugin_step(&out);
+        assert_eq!(name, "@媒体/linear");
+        assert_eq!(verb, "記録");
+        assert_eq!(bag(&reparsed), bag(&props));
+    }
+
     // --- The lane-width step (ADR-0052 §11) -----------------------------------
 
     /// The steps of workflow `w` whose body is `body`, loaded beside the lanes an
@@ -9220,6 +9524,30 @@ workflow w { times 3 { if is_file "p" { in_sandbox s { run_cmd "x" } } } }"#,
         }
     }
 
+    /// Render a settings tree back into the `KEY value? block?` source shape
+    /// ([`Parser::parse_settings_block`] reads). Used by the `run_plugin` arm, whose
+    /// bag *is* the step — the filesystem verbs elide theirs.
+    fn ser_settings(tree: &SettingsTree, out: &mut String) {
+        for entry in tree.entries() {
+            out.push_str(&entry.key);
+            match &entry.value {
+                None => {}
+                Some(SettingsValue::Scalar(v)) => out.push_str(&format!(" \"{}\"", esc(v))),
+                Some(SettingsValue::List(atoms)) => {
+                    for atom in atoms {
+                        out.push_str(&format!(" \"{}\"", esc(atom)));
+                    }
+                }
+            }
+            if let Some(block) = &entry.block {
+                out.push_str(" {\n");
+                ser_settings(block, out);
+                out.push('}');
+            }
+            out.push('\n');
+        }
+    }
+
     fn ser_step(step: &Step, out: &mut String) {
         match step {
             Step::RunCmd { cmd, .. } => out.push_str(&format!("run_cmd \"{}\"", esc(cmd))),
@@ -9234,6 +9562,22 @@ workflow w { times 3 { if is_file "p" { in_sandbox s { run_cmd "x" } } } }"#,
             }
             Step::DeleteDir { path, .. } => out.push_str(&format!("delete_dir \"{}\"", esc(path))),
             Step::CreateDir { path, .. } => out.push_str(&format!("create_dir \"{}\"", esc(path))),
+            // Excluded from `arb_step` for the reason `AfkdQuit` is (the parser-filled
+            // `line` would not survive the `line: 0` round-trip) *and* because a
+            // generated name would resolve against no installed plugin. Pinned instead
+            // by the dedicated `run_plugin_round_trips_through_the_serializer`. The bag
+            // is written back in full — unlike the filesystem verbs' elided boolean
+            // bags, it carries the call's arguments.
+            Step::RunPlugin {
+                name, verb, props, ..
+            } => {
+                out.push_str(&format!("run_plugin \"{}\" \"{}\"", esc(name), esc(verb)));
+                if !props.is_empty() {
+                    out.push_str(" {\n");
+                    ser_settings(props, out);
+                    out.push('}');
+                }
+            }
             Step::Break { .. } => out.push_str("break"),
             // Like `Step::Fail`, `afkd_quit` is excluded from `arb_step`
             // (its parser-filled `line` would not survive the `line: 0` round-trip),

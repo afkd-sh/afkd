@@ -2886,16 +2886,24 @@ mod alphabet {
             Step::PathExists { path: _ } => "path_exists", // not semantic: a bare fs probe
             Step::IsDir { path: _ } => "is_dir",           // not semantic: a bare fs probe
             Step::DeleteFile { path: _, props: _ } => "delete_file", // not semantic: an fs effect
+            // Not semantic either: a plugin name is a directory under the plugins root,
+            // not a shared definition a reload closes over.
+            Step::RunPlugin {
+                name: _,
+                verb: _,
+                props: _,
+                line: _,
+            } => "run_plugin",
             Step::DeleteDir { path: _, props: _ } => "delete_dir", // not semantic: an fs effect
             Step::CreateDir { path: _, props: _ } => "create_dir", // not semantic: an fs effect
-            Step::Sleep { dur: _ } => "sleep",             // not semantic: a timed no-op
-            Step::Break { line: _ } => "break",            // not semantic: control flow only
+            Step::Sleep { dur: _ } => "sleep",                     // not semantic: a timed no-op
+            Step::Break { line: _ } => "break", // not semantic: control flow only
             Step::Fail {
                 reason: _,
                 line: _,
                 file: _,
             } => "fail", // not semantic: control flow only
-            Step::AfkdQuit { line: _ } => "afkd_quit",     // not semantic: daemon control
+            Step::AfkdQuit { line: _ } => "afkd_quit", // not semantic: daemon control
             Step::AfkdReload { line: _ } => "afkd_reload", // not semantic: daemon control
             // Daemon control too: the `queue` it names is a lane, not a shared definition
             // an effective def closes over, so it can neither widen nor narrow a
@@ -2980,6 +2988,12 @@ mod alphabet {
                 | Step::DeleteFile { path: _, props: _ }
                 | Step::DeleteDir { path: _, props: _ }
                 | Step::CreateDir { path: _, props: _ }
+                | Step::RunPlugin {
+                    name: _,
+                    verb: _,
+                    props: _,
+                    line: _,
+                }
                 | Step::Break { line: _ }
                 | Step::AfkdQuit { line: _ }
                 | Step::AfkdReload { line: _ }

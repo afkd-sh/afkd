@@ -1083,8 +1083,9 @@ pub(crate) fn read_trimmed(dir: &Path, name: &str) -> String {
 /// ends that must agree about it.
 /// A realistic provider manifest: a forge-shaped trigger with a required credential, a
 /// repeatable filter, a duration-typed poll interval, a host tool and a two-level nested
-/// lifecycle vocabulary, plus a worker kind — the shape a real out-of-tree provider ships,
-/// not a one-key placeholder.
+/// lifecycle vocabulary, plus a worker kind and two `run_plugin` command verbs — one
+/// taking a bag with a nested block, one bare. The shape a real out-of-tree provider
+/// ships, not a one-key placeholder.
 ///
 /// Shared rather than copied, because two suites assert about the *same* plugin from
 /// opposite ends: `e2e_plugins.rs` hand-places it and checks that discovery finds it, and
@@ -1123,6 +1124,19 @@ settings = ["at"]
 [[worker]]
 kind = "linear-bot"
 settings = ["model"]
+
+[[command]]
+verb = "comment"
+settings = ["text", "label", "move_to"]
+required = ["text"]
+repeatable = ["label"]
+
+[[command.block]]
+path = "move_to"
+settings = ["at"]
+
+[[command]]
+verb = "is_stale"
 "#
     .to_string()
 }

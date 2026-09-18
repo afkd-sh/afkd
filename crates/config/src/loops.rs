@@ -591,6 +591,16 @@ fn subst_step(step: &mut Step, binding: &Binding) {
             interp(path, binding);
             subst_settings(props, binding);
         }
+        Step::RunPlugin {
+            name,
+            verb,
+            props,
+            line: _,
+        } => {
+            interp(name, binding);
+            interp(verb, binding);
+            subst_settings(props, binding);
+        }
         Step::Break { .. }
         | Step::AfkdQuit { .. }
         | Step::AfkdReload { .. }

@@ -1569,6 +1569,7 @@ sequence of steps. The complete set of step keywords:
 | `run_agent NAME { … }`        | invoke a named agent; optional call-site override block    |
 | `run_workflow NAME`           | call another workflow                                      |
 | `run_cmd "<cmd>"`             | run a shell command                                        |
+| `run_plugin NAME VERB { … }`  | invoke a verb an installed plugin declares; optional prop bag |
 | `if run_cmd "<cmd>" { … }`     | run the body if the command succeeds                       |
 | `if <expr> { … }`             | guard on a boolean expression: `&&`, `\|\|`, `not`, `( … )` |
 | `… } else { … }`              | branch run when the preceding `if` body is skipped          |
@@ -1788,6 +1789,53 @@ pid namespace, so the recorded pid is namespace-local and means nothing to the `
 step that reads it back (nor would a `pkill -f` from a later step reach it) — but the
 teardown is not needed there anyway: a sandboxed detached child dies with its own step's
 sandbox.
+
+### `run_plugin NAME VERB { … }`
+
+An installed [plugin](plugins.md) can supply **commands** — verbs you place in a body
+yourself, wherever you want them: post a comment, move a card, set a label. `NAME` is the
+plugin, `VERB` one of the verbs its manifest declares, and the optional bag is the verb's
+arguments, spell-checked at load against exactly the settings it declared.
+
+`run_plugin` is afkd's own keyword, not the plugin's — the grammar is fixed, so a config
+naming a plugin this host has not installed parses identically everywhere and is refused
+at **load**, with a "did you mean …?" over the installed names (or over that plugin's
+declared verbs). It is never a parse error, and `validate` and `doctor` resolve it without
+spawning anything.
+
+<!-- validate: run -->
+```conf
+run {
+  run_agent triager { prompt "triage the デプロイ report" }
+  run_plugin tracker comment {
+    text "handled by afkd in @{run:name}"
+    label "triaged"
+  }
+}
+```
+
+It is a **command step** like `run_cmd` and `is_file`, so it is fallible and may stand as
+an `if` guard. The plugin answers each call yes or no: as a step, a "no" **faults** with
+the plugin's own reason; as a guard leaf, the same "no" is simply false and faults nothing
+— the collapse every command guard already has.
+
+<!-- validate: run -->
+```conf
+run {
+  if not run_plugin tracker is_stale {
+    run_cmd "./scripts/publish.sh"
+  }
+}
+```
+
+A guard leaf inside `not`, `&&`, `||` or parens may **not** take a prop bag: inside an
+expression a `{` only ever opens the `if` body, so there is nowhere to read one. That is
+the rule every command verb is held to (`delete_dir` included), not one this step invents.
+A bagless verb is legal anywhere.
+
+The command's child runs under the **step's** confinement: a `run_plugin` inside an
+`in_sandbox` body is sandboxed exactly as the `run_cmd` beside it is, and fails closed on
+a host with no backend.
 
 ---
 

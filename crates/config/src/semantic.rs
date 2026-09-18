@@ -235,6 +235,15 @@ impl StripSpans for Step {
             Step::DeleteFile { path: _, props } => props.strip_spans(),
             Step::DeleteDir { path: _, props } => props.strip_spans(),
             Step::CreateDir { path: _, props } => props.strip_spans(),
+            Step::RunPlugin {
+                name: _,
+                verb: _,
+                props,
+                line,
+            } => {
+                props.strip_spans();
+                *line = 0;
+            }
             Step::Break { line } => *line = 0,
             Step::AfkdQuit { line } => *line = 0,
             Step::AfkdReload { line } => *line = 0,

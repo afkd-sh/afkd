@@ -66,6 +66,10 @@ const EXAMPLES: &[&str] = &[
     "worker-transcript",
     "worker-plugin",
     "worker-config",
+    "command-manifest",
+    "command-transcript",
+    "command-config",
+    "command-plugin",
     "handshake-transcript",
     "control-transcript",
     "companion-client",
@@ -82,6 +86,7 @@ const SECTIONS: &[&str] = &[
     "## Shipping a skill",
     "## The trigger protocol",
     "## The worker protocol",
+    "## The command protocol",
     "## Failure and version skew",
     "## Companion plugins: the control wire",
     "## The four verbs, from your side",
@@ -153,6 +158,9 @@ fn masked(mut frame: Value) -> Value {
         ["task", "extra_env"].as_slice(),
         ["facts", "duration_ms"].as_slice(),
         ["facts", "run_name"].as_slice(),
+        // The command bag's `text` carries `@{run:name}`, late-bound to the run afkd
+        // actually minted — a measurement, like the run token above it.
+        ["args", "text"].as_slice(),
     ] {
         let Some(parent) = frame.get_mut(path[0]) else {
             continue;
@@ -791,6 +799,142 @@ fn fired_worker_config() -> String {
         "the worker config's shape moved and this rewrite no longer applies:\n{config}"
     );
     config
+}
+
+/// The page's `command-config`, with the interval shortened and a sentinel guard around
+/// the two command steps so exactly one fire reaches the plugin.
+///
+/// Only the two lines a **test** has to own are rewritten — the cadence, so the suite does
+/// not wait an hour, and the guard, so the invocation count is stable. Both `run_plugin`
+/// steps, their bag and the `if not` around them are the page's own, and the rewrite is
+/// asserted to have landed.
+fn fired_command_config() -> String {
+    let config = example("command-config")
+        .replace("every 1h", "every 200ms")
+        .replace(
+            "  run {\n",
+            "  run {\n    if run_cmd \"test -f fired.marker\" { break }\n    \
+             run_cmd \"touch fired.marker\"\n",
+        );
+    assert!(
+        config.contains("every 200ms") && config.contains("fired.marker"),
+        "the command config's shape moved and this rewrite no longer applies:\n{config}"
+    );
+    config
+}
+
+#[test]
+fn the_documented_command_plugin_runs_a_run_plugin_step() {
+    // The command half, on the trigger/worker halves' terms: the page's manifest, plugin
+    // and config drive two real `run_plugin` steps — one as a guard leaf, one as a
+    // statement — and the four lines afkd writes are the four the page documents.
+    if !python3_available() {
+        eprintln!("skipping: python3 is not on PATH, and the guide's plugin is python");
+        return;
+    }
+    let dir = dir_with_config(&fired_command_config());
+    install_documented(
+        dir.path(),
+        "tracker",
+        "command-manifest",
+        "afkd-tracker",
+        "command-plugin",
+    );
+    // The page's plugin moves aside and the recorder takes the name the manifest declares,
+    // so afkd still spawns the documented `exec` and the documented plugin still writes
+    // every reply — the trigger leg's arrangement, unchanged.
+    let plugin_dir = plugins_root(dir.path()).join("tracker");
+    std::fs::rename(
+        plugin_dir.join("afkd-tracker"),
+        plugin_dir.join("plugin.py"),
+    )
+    .expect("move the documented plugin aside");
+    let program = plugin_dir.join("afkd-tracker");
+    std::fs::write(
+        &program,
+        recorder(dir.path(), &plugin_dir.join("plugin.py")),
+    )
+    .expect("write the recorder");
+    make_executable(&program);
+    std::fs::create_dir_all(dir.path().join("repo")).expect("mk the service's work dir");
+
+    let observed = run_observing(dir.path(), "repo/fired.marker");
+    assert_eq!(
+        observed.status.code(),
+        Some(0),
+        "graceful drain exits 0; stderr=\n{}",
+        String::from_utf8_lossy(&observed.stderr)
+    );
+    let narration = String::from_utf8_lossy(&observed.stderr);
+    // Both halves of the page's claim, read off the one narration. The guard leaf
+    // answered `ok:false`, so the `if` decided `true` and **nothing faulted** — the run
+    // went on to the statement step, which completed. A `run_plugin` that had faulted the
+    // run as a leaf would have ended the body before that `[OK]` ever printed.
+    assert!(
+        narration.contains("[if] not run_plugin tracker is_stale -> true"),
+        "a guard leaf answering `ok:false` reads false, not a fault: {narration}"
+    );
+    assert!(
+        narration.contains("[OK] run_plugin: tracker comment"),
+        "the documented command finished its step: {narration}"
+    );
+    // Its stderr reached the run's own `run.log` under the plugin's tag, as the page says.
+    let service_log: String = run_logs(dir.path(), "triage")
+        .iter()
+        .filter_map(|path| std::fs::read_to_string(path).ok())
+        .collect();
+    assert!(
+        service_log.contains("[tracker:err] running is_stale")
+            && service_log.contains("[tracker:err] running comment"),
+        "the command's stderr is the debug channel:\n{service_log}"
+    );
+    // …and the verb really did its work, with the `repeatable` key lowered to an array.
+    let comments = std::fs::read_to_string(dir.path().join("repo").join("comments.log"))
+        .expect("the documented `comment` verb wrote its log");
+    assert!(
+        comments.contains("['triaged']"),
+        "one `label` still crosses as an array: {comments}"
+    );
+
+    let documented = transcript("command-transcript");
+    let sent = recorded(dir.path(), "calls.jsonl");
+    let answered = recorded(dir.path(), "replies.jsonl");
+    let mut requests = sent.iter();
+    let mut replies = answered.iter();
+    for (dir_of, line) in &documented {
+        let (real, side) = match dir_of {
+            Dir::Out => (requests.next(), "afkd"),
+            Dir::In => (replies.next(), "the documented plugin"),
+        };
+        let real = real.unwrap_or_else(|| {
+            panic!("the page documents more lines than the session carried:\n  {line}")
+        });
+        assert_eq!(
+            masked(line.clone()),
+            masked(real.clone()),
+            "the page's transcript and what {side} really wrote have diverged\n  \
+             page: {line}\n  real: {real}"
+        );
+    }
+    // The floor: the page shows two whole invocations, not one — which is what makes
+    // "one child per invocation" an observation rather than a claim.
+    assert_eq!(
+        documented
+            .iter()
+            .filter(|(d, l)| *d == Dir::Out && l["call"] == "hello")
+            .count(),
+        2,
+        "the transcript must show both invocations greeting their own child"
+    );
+    // The negative control, in the same test: with the plugin gone the identical config
+    // cannot even validate, so none of the above can have passed vacuously.
+    std::fs::remove_dir_all(plugin_dir).expect("uninstall");
+    let (out, err, code) = run(dir.path(), &["validate"]);
+    assert_eq!(code, Some(1), "{out}{err}");
+    assert!(
+        format!("{out}{err}").contains("Unknown plugin `tracker`"),
+        "{out}{err}"
+    );
 }
 
 #[test]

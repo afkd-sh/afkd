@@ -111,6 +111,11 @@ mod plugintrigger;
 // exchange with one long-lived child, as a `ForgeUnits` half over the vendor-blind
 // unit-drive spine. Reached only by `factories`, exactly as the worker half is.
 
+mod plugincommand;
+// The command half of ADR-0082 (amending §3): a `run_plugin` step dispatches to one
+// per-invocation child over the same newline-delimited JSON wire. Reached only by the
+// wiring below, which injects it as the engine's `PluginCommandRunner` seam.
+
 mod companion;
 // The companion half of ADR-0082: the daemon runs one child per `plugin NAME { … }` block,
 // keeps it alive, and ends it on the way down. Reached only by `headless`, which owns the
@@ -122,7 +127,8 @@ mod factories;
 // its items by bare name. Nothing here is part of the crate's public API.
 pub use factories::ProviderRegistry;
 use factories::{
-    build_worker_router, validate_plugin_blocks, BuiltTrigger, ServiceCtx, TriggerProvision,
+    build_worker_router, validate_plugin_blocks, validate_plugin_commands, BuiltTrigger,
+    ServiceCtx, TriggerProvision,
 };
 
 mod reconcile;
@@ -582,6 +588,10 @@ fn collect_wiring_errors(
     // **Accumulating**, unlike the whole-config sandbox check below: each block is
     // independent, so four bad blocks card as four rather than masking one another.
     errors.extend(validate_plugin_blocks(providers, config));
+    // And every `run_plugin NAME VERB { … }` step, accumulating for the same reason
+    // (ADR-0082, amending §3). Nothing is spawned: the step is resolved against the
+    // carried registry, so `validate` stays hermetic (§8).
+    errors.extend(validate_plugin_commands(providers, config));
     // Each defined sandbox policy's load-time well-formedness (ADR-0011 §6).
     let registry = sandbox_registry(&config.sandboxes);
     let all_stack = SandboxStack(registry.iter().map(|(_, p)| p.clone()).collect());
@@ -1555,6 +1565,15 @@ fn build_selected(
     if let Some(err) = validate_plugin_blocks(providers, config).into_iter().next() {
         return Err(err);
     }
+    // And the same for every `run_plugin` step (ADR-0082, amending §3): this is the seam
+    // `run` and `doctor` share, so an uninstalled plugin or an undeclared verb refuses the
+    // config here rather than becoming a fault at the step's first fire.
+    if let Some(err) = validate_plugin_commands(providers, config)
+        .into_iter()
+        .next()
+    {
+        return Err(err);
+    }
 
     let name_width = name_width(config);
 
@@ -2157,6 +2176,14 @@ fn build_service(
     // (resolution finds nothing, stages nothing). Reuses the `skill_prep` built above
     // for the ADR-0044 executable collection — one construction, two consumers.
     .with_skill_prep(skill_prep)
+    // Inject the `run_plugin` dispatch seam (ADR-0082, amending §3), beside the skill
+    // config and for the same reason: the plugins root is the wiring's knowledge, not the
+    // engine's. A config that writes no `run_plugin` never reaches it — the adapter
+    // spawns nothing until a resolved step actually fires.
+    .with_plugin_commands(Arc::new(plugincommand::PluginCommandAdapter::new(
+        providers,
+        Arc::clone(process_groups),
+    )))
     // Honour the service's `persist_runs` opt-out (default `true`): with `false`, a
     // successful keyless fire deletes its own run dir at teardown, keeping a faulted one.
     // A run-time-teardown concern that lives only on the runner (unrelated to the
@@ -3166,6 +3193,9 @@ mod tests {
                 | Step::DeleteFile { .. }
                 | Step::DeleteDir { .. }
                 | Step::CreateDir { .. }
+                // A `run_plugin` is an action leaf like `run_cmd`: it dispatches a verb
+                // to a plugin, so a body whose only step is one is not empty.
+                | Step::RunPlugin { .. }
                 | Step::Sleep { .. }
                 | Step::Break { .. }
                 // `afkd_quit` is a terminal action leaf: `afkd_selfrestart`'s

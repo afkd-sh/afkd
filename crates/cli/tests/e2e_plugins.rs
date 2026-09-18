@@ -801,8 +801,9 @@ fn afkd_plugins_lists_what_is_installed() {
     for cell in [
         "0.3.1",
         "provider",
-        // The skill comes after the kinds, in one cell.
-        "trigger linear, worker linear-bot, skill triage",
+        // Kinds, then the `run_plugin` verbs it supplies, then the skill — one cell, in
+        // that order, so a provider's whole surface is on its own row.
+        "trigger linear, worker linear-bot, command comment, command is_stale, skill triage",
         "https://github.com/example/afkd-linear",
     ] {
         assert!(linear.contains(cell), "the row drops {cell:?}: {linear:?}");
@@ -1424,6 +1425,310 @@ fn a_broken_plugin_worker_faults_the_step_naming_the_plugin() {
              it exited with status 2 without writing an outcome envelope"
         ),
         "the fault names the kind, the plugin and what went wrong:\n{status}"
+    );
+}
+
+// --- `run_plugin`: the command protocol (ADR-0082, amending §3) ---------------
+
+/// A `none`-triggered `ship` service whose `run` body is `body` — the frame every
+/// `run_plugin` case below places one step into.
+fn command_config(body: &str) -> String {
+    format!("service ship {{\n  trigger none\n  run {{\n{body}\n  }}\n}}\n")
+}
+
+#[test]
+fn an_unresolvable_run_plugin_is_a_load_fault_never_a_parse_fault() {
+    // The grammar is closed, so every one of
+    // these **parses** — what refuses them is the wiring, against what this host has
+    // installed. The negative control for all three is the same config with the plugin
+    // installed and the verb spelled right, which validates.
+    let cases = [
+        // An uninstalled plugin, with the nearest installed name as the hint.
+        (
+            "run_plugin linerr comment { text \"t\" }",
+            vec!["Unknown plugin `linerr`", "Did you mean `linear`?"],
+        ),
+        // An installed plugin, a verb it does not declare — the hint drawn from **its**
+        // declared verbs.
+        (
+            "run_plugin linear commnt { text \"t\" }",
+            vec![
+                "Unknown command `commnt` on plugin `linear`",
+                "Did you mean `comment`?",
+            ],
+        ),
+        // An installed plugin of the wrong **shape**: a companion declares no command at
+        // all, so the refusal says so rather than sending the operator hunting for a verb.
+        (
+            "run_plugin webui comment { text \"t\" }",
+            vec![
+                "`webui` is a companion",
+                "only a provider can supply a command",
+            ],
+        ),
+        // A bag key the verb does not declare, at its own line.
+        (
+            "run_plugin linear comment { text \"t\"; labl \"x\" }",
+            vec!["labl", "did you mean `label`"],
+        ),
+        // …and an omitted `required` key.
+        ("run_plugin linear comment { label \"x\" }", vec!["text"]),
+    ];
+    for (step, needles) in cases {
+        let dir = dir_with_config(&command_config(&format!("    {step}")));
+        install(dir.path(), "linear", &manifest());
+        install(dir.path(), "webui", &companion_manifest("webui"));
+        let (out, err, code) = run(dir.path(), &["validate"]);
+        let card = format!("{out}{err}");
+        assert_eq!(code, Some(1), "{step}: {card}");
+        assert!(card.contains('✗'), "{step}: a finding is carded: {card}");
+        assert!(
+            card.contains("invalid"),
+            "{step}: the verdict is a refusal: {card}"
+        );
+        for needle in needles {
+            assert!(card.contains(needle), "{step}: missing {needle:?}: {card}");
+        }
+        // Never a parse fault: the keyword is afkd's own, and the operand is data.
+        assert!(
+            !card.contains("Unknown step"),
+            "{step}: this must be a LOAD fault: {card}"
+        );
+    }
+
+    // The negative control: the same frame with a resolvable step validates clean, so none
+    // of the refusals above is about `run_plugin` itself.
+    let dir = dir_with_config(&command_config(
+        "    run_plugin linear comment {\n\
+         \x20     text \"handled 媒体 in @{run:name}\"\n\
+         \x20     label triaged\n\
+         \x20     label 媒体\n\
+         \x20     move_to \"Done\" { at top }\n\
+         \x20   }\n\
+         \x20   run_plugin linear is_stale",
+    ));
+    install(dir.path(), "linear", &manifest());
+    let (out, err, code) = run(dir.path(), &["validate"]);
+    assert_eq!(code, Some(0), "{out}{err}");
+}
+
+#[test]
+fn an_unresolvable_run_plugin_is_refused_identically_by_validate_and_by_a_run() {
+    // The parity the two seams must not drift apart on: `validate` accumulates its
+    // findings and the run path stops at the first, but a config either surface refuses is
+    // one the other refuses too — so a config the operator's `validate` passes can never
+    // be one the daemon then dies on, and vice versa.
+    //
+    // Driven through the **real binary** on both sides, because the two really are two
+    // call sites (`collect_wiring_errors` and `load_and_build`) rather than one.
+    for (step, needle) in [
+        ("run_plugin linerr comment { text \"t\" }", "linerr"),
+        ("run_plugin linear commnt { text \"t\" }", "commnt"),
+        (
+            "run_plugin linear comment { text \"t\"; labl \"x\" }",
+            "labl",
+        ),
+    ] {
+        let dir = dir_with_config(&command_config(&format!("    {step}")));
+        install(dir.path(), "linear", &manifest());
+
+        let (out, err, code) = run(dir.path(), &["validate"]);
+        let validated = format!("{out}{err}");
+        assert_eq!(code, Some(1), "validate: {validated}");
+        assert!(validated.contains(needle), "validate: {validated}");
+
+        // The run path's own up-front gate (bare `afkd`), which renders its card and never
+        // starts the supervisor.
+        let (out, err, code) = run(dir.path(), &[]);
+        let ran = format!("{out}{err}");
+        assert_eq!(code, Some(1), "run: {ran}");
+        assert!(ran.contains(needle), "run: {ran}");
+    }
+}
+
+#[test]
+fn validate_and_doctor_never_spawn_a_run_plugin_step() {
+    //
+    // Both surfaces, over both a **bad** config and a **good** one: a bad config must be
+    // refused without a spawn, and a good one must be *resolved* without one — the second
+    // being the case a "we refused early" implementation would pass vacuously.
+    // The service names the plugin's **trigger** too, so `doctor` reaches its readiness
+    // probe: a `doctor` that refused the config before probing would make the absent
+    // sentinel vacuous.
+    let good = "service cards {\n\
+                \x20 trigger linear { api_key \"k\"; team \"media\" }\n\
+                \x20 run { run_plugin linear comment { text \"t\" } }\n\
+                }\n";
+    let dir = dir_with_config(good);
+    install(dir.path(), "linear", &manifest());
+    let exec = plugins_root(dir.path()).join("linear").join("afkd-linear");
+    let sentinel = dir.path().join("linear.spawned");
+    std::fs::write(&exec, format!("#!/bin/sh\ntouch {}\n", sentinel.display()))
+        .expect("write the plugin executable");
+    set_executable(&exec);
+    // The positive control: the script works when run.
+    assert!(
+        std::process::Command::new(&exec)
+            .status()
+            .expect("run the plugin executable directly")
+            .success(),
+        "the probe script itself must run"
+    );
+    assert!(sentinel.exists(), "the probe writes its sentinel");
+    std::fs::remove_file(&sentinel).expect("clear the sentinel");
+
+    // The good config, through both surfaces.
+    let (out, err, code) = run(dir.path(), &["validate"]);
+    assert_eq!(code, Some(0), "validate: {out}{err}");
+    assert!(
+        !sentinel.exists(),
+        "validate spawned the plugin: {out}{err}"
+    );
+    let (out, err, _) = run(dir.path(), &["doctor"]);
+    assert!(
+        format!("{out}{err}").contains("linear-cli"),
+        "doctor never reached the readiness probe: {out}{err}"
+    );
+    assert!(!sentinel.exists(), "doctor spawned the plugin: {out}{err}");
+
+    // …and each bad shape, which `doctor` reaches through `load_and_build` rather than
+    // through `validate`'s collecting path — the two seams the check is wired at.
+    for step in [
+        "run_plugin linerr comment { text \"t\" }",
+        "run_plugin linear commnt { text \"t\" }",
+        "run_plugin linear comment { labl \"x\" }",
+    ] {
+        std::fs::write(
+            main_conf(dir.path()),
+            command_config(&format!("    {step}")),
+        )
+        .expect("rewrite the config");
+        for verb in ["validate", "doctor"] {
+            let (out, err, code) = run(dir.path(), &[verb]);
+            assert_eq!(code, Some(1), "{verb} over {step}: {out}{err}");
+            assert!(
+                !sentinel.exists(),
+                "{verb} spawned the plugin over {step}: {out}{err}"
+            );
+        }
+    }
+}
+
+/// A plugin executable that greets, records both request lines to `<home>/calls.jsonl`,
+/// and answers the one command it is asked for: `is_stale` refuses with a reason,
+/// everything else succeeds.
+///
+/// **One exchange, not a loop** — a command child is per invocation, so a script that
+/// looped would be modelling the trigger's lifetime instead of this one's.
+fn command_plugin_exec(home: &Path) -> String {
+    format!(
+        "#!/bin/sh\n         read -r hello\n         printf '%s\\n' \"$hello\" >> '{calls}'\n         printf '%s\\n' '{{\"ok\":true,\"proto\":1}}'\n         read -r command\n         printf '%s\\n' \"$command\" >> '{calls}'\n         case \"$command\" in\n         \x20 *is_stale*) printf '%s\\n'          '{{\"ok\":false,\"reason\":\"the 課題 was updated 2 minutes ago\"}}' ;;\n         \x20 *) printf '%s\\n' '{{\"ok\":true}}' ;;\n         esac\n",
+        calls = home.join("calls.jsonl").display()
+    )
+}
+
+/// Install `linear` under `home` with `body` as its executable.
+fn install_command_plugin(home: &Path, body: &str) {
+    install(home, "linear", &manifest());
+    let exec = plugins_root(home).join("linear").join("afkd-linear");
+    std::fs::write(&exec, body).expect("write the plugin executable");
+    set_executable(&exec);
+}
+
+#[test]
+fn a_run_plugin_step_dispatches_in_a_real_run() {
+    // The whole chain at the surface, with a real headless daemon — the only place it is
+    // observable: a `run_plugin` statement dispatches and proceeds, and a guard leaf
+    // collapses to false without faulting.
+    //
+    // The plugin records every request line, so what afkd wrote is read back rather than
+    // inferred: two whole invocations, each greeting its own child.
+    let dir = dir_with_config("");
+    let root = dir.path().to_path_buf();
+    std::fs::write(
+        main_conf(&root),
+        format!(
+            "service ship {{\n             \x20 work_dir \"{root}\"\n             \x20 trigger interval {{ every 200ms }}\n             \x20 run {{\n             \x20   if run_cmd \"test -f fired.marker\" {{ break }}\n             \x20   run_cmd \"touch fired.marker\"\n             \x20   if not run_plugin linear is_stale {{\n             \x20     run_plugin linear comment {{\n             \x20       text \"handled 媒体 in @{{run:name}}\"\n             \x20       label triaged\n             \x20       label 媒体\n             \x20     }}\n             \x20   }}\n             \x20 }}\n             }}\n",
+            root = root.display()
+        ),
+    )
+    .expect("write the config");
+    install_command_plugin(&root, &command_plugin_exec(&root));
+
+    let observed = run_observing(&root, "fired.marker");
+    assert_eq!(
+        observed.status.code(),
+        Some(0),
+        "graceful drain exits 0; stderr=\n{}",
+        String::from_utf8_lossy(&observed.stderr)
+    );
+    let narration = String::from_utf8_lossy(&observed.stderr);
+    // The guard leaf's refusal read **false** and faulted nothing, so the `if not` body
+    // ran — and the statement inside it completed. A leaf that faulted the run would have
+    // ended the body before this `[OK]` printed.
+    assert!(
+        narration.contains("[if] not run_plugin linear is_stale -> true"),
+        "a guard leaf's `ok:false` is false, not a fault: {narration}"
+    );
+    assert!(
+        narration.contains("[OK] run_plugin: linear comment"),
+        "the statement step completed: {narration}"
+    );
+
+    // What afkd actually wrote: two whole invocations, each with its own `hello`, and the
+    // bag lowered by the verb's declared vocabulary — `label`, declared `repeatable`, is
+    // an array, and the `@{run:name}` in `text` arrived **late-bound**.
+    let calls = plugin_calls(&root);
+    let hellos: Vec<&serde_json::Value> = calls.iter().filter(|c| c["call"] == "hello").collect();
+    assert_eq!(hellos.len(), 2, "one child per invocation: {calls:?}");
+    assert_eq!(hellos[0]["verb"], "is_stale");
+    assert_eq!(hellos[1]["verb"], "comment");
+    let comment = calls
+        .iter()
+        .find(|c| c["call"] == "command" && c["verb"] == "comment")
+        .unwrap_or_else(|| panic!("no `comment` call: {calls:?}"));
+    assert_eq!(
+        comment["args"]["label"],
+        serde_json::json!(["triaged", "媒体"])
+    );
+    let text = comment["args"]["text"].as_str().expect("a text argument");
+    assert!(
+        text.starts_with("handled 媒体 in ") && !text.contains("@{run:"),
+        "the bag late-binds against the run: {text}"
+    );
+    // The bagless verb sends `{}`, never `null`.
+    let stale = calls
+        .iter()
+        .find(|c| c["call"] == "command" && c["verb"] == "is_stale")
+        .unwrap_or_else(|| panic!("no `is_stale` call: {calls:?}"));
+    assert_eq!(stale["args"], serde_json::json!({}));
+}
+
+#[test]
+fn a_refused_run_plugin_statement_faults_the_run_with_the_plugins_reason() {
+    let dir = dir_with_config("");
+    let root = dir.path().to_path_buf();
+    std::fs::write(
+        main_conf(&root),
+        format!(
+            "service ship {{\n             \x20 work_dir \"{root}\"\n             \x20 trigger interval {{ every 200ms }}\n             \x20 run {{\n             \x20   if run_cmd \"test -f fired.marker\" {{ break }}\n             \x20   run_cmd \"touch fired.marker\"\n             \x20   run_plugin linear is_stale\n             \x20   run_cmd \"touch never.marker\"\n             \x20 }}\n             }}\n",
+            root = root.display()
+        ),
+    )
+    .expect("write the config");
+    install_command_plugin(&root, &command_plugin_exec(&root));
+
+    let observed = run_observing(&root, "fired.marker");
+    let narration = String::from_utf8_lossy(&observed.stderr);
+    let log = wait_for_log(&root, "ship", "run_plugin", Duration::from_secs(10));
+    assert!(
+        log.contains("[ERR] run_plugin: linear is_stale")
+            && log.contains("the 課題 was updated 2 minutes ago"),
+        "the plugin's own reason reaches the service sink:\n{log}\n{narration}"
+    );
+    assert!(
+        !root.join("never.marker").exists(),
+        "a faulted statement ends the body: {narration}"
     );
 }
 

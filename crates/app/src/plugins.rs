@@ -122,6 +122,39 @@ struct Manifest {
     trigger: Vec<KindDecl>,
     #[serde(default)]
     worker: Vec<KindDecl>,
+    /// The `[[command]]` tables: the verbs a `run_plugin NAME VERB` step may name
+    /// (ADR-0082, amending §3). Shape-conditional like `exec` and `[config]`: only a
+    /// `provider` supplies a command, because a companion is already reachable over
+    /// the control socket and a conf pack runs nothing.
+    #[serde(default)]
+    command: Vec<CommandDecl>,
+}
+
+/// One `[[command]]` table: a verb a `run_plugin NAME VERB { … }` step may name, and the
+/// vocabulary of the prop bag it takes (ADR-0082, amending §3).
+///
+/// It carries the three lists a [`KindDecl`] carries, plus `[[command.block]]` for the
+/// nested levels — and deliberately **not** `durations` or `requires`: a step bag is
+/// lowered to one JSON call and never compared across a reload (which is what `durations`
+/// is for), and the host tools a *kind* needs are already probed through the kind that
+/// declares them.
+#[derive(Debug, Deserialize)]
+struct CommandDecl {
+    /// The verb as a config writes it (`run_plugin linear comment`).
+    verb: String,
+    /// Every setting the verb's prop bag may carry.
+    #[serde(default)]
+    settings: Vec<String>,
+    /// The settings the bag must carry.
+    #[serde(default)]
+    required: Vec<String>,
+    /// The settings that may be written more than once (read as a sequence).
+    #[serde(default)]
+    repeatable: Vec<String>,
+    /// The `[[command.block]]` tables: the vocabulary of every **nested** block the bag
+    /// may carry, read by the same resolver a kind's `[[block]]` goes through.
+    #[serde(default)]
+    block: Vec<BlockDecl>,
 }
 
 /// The `[config]` table: a companion's own settings vocabulary, declared with exactly the
@@ -413,6 +446,12 @@ pub(crate) struct Plugins {
     installed: Vec<InstalledPlugin>,
     triggers: BTreeMap<String, PluginKind>,
     workers: BTreeMap<String, PluginKind>,
+    /// The commands the installed providers supply (ADR-0082, amending §3), keyed
+    /// `(plugin, verb)`. A **tuple** key rather than a joined string: a scoped plugin
+    /// name already contains `/`, so any separator would be ambiguous — and unlike a
+    /// kind, a verb is namespaced by its plugin, so two plugins may both declare
+    /// `comment`.
+    commands: BTreeMap<(String, String), PluginKind>,
 }
 
 /// The compiled-in kind vocabulary a manifest may not shadow, passed **in** so this module
@@ -602,6 +641,16 @@ impl Plugins {
                 manifest.shape
             ));
         }
+        // The same rule for `[[command]]`, and for the same reason: a `run_plugin` step
+        // dispatches to a per-invocation child, which a conf pack has not got and a
+        // companion does not need — it is already a control-socket client.
+        if !manifest.command.is_empty() && manifest.shape != Shape::Provider {
+            return Err(format!(
+                "declares commands, but its shape is `{}`; only a `provider` supplies \
+                 a command",
+                manifest.shape
+            ));
+        }
 
         // What the shape says about a `[config]` table, exactly as the `exec` rule above
         // says what it says about an executable: a `plugin NAME { … }` block says "run
@@ -661,18 +710,22 @@ impl Plugins {
         // shape with an `exec` reaches the check at all: a kind names the program it
         // spawns, and the one shape without an executable is the one the check above has
         // already refused for declaring kinds, so both lists are empty by construction.
-        let (triggers, workers) = match &exec {
+        let (triggers, workers, commands) = match &exec {
             Some(exec) => (
                 self.check_kinds(&manifest, &manifest.trigger, "trigger", builtins, exec)?,
                 self.check_kinds(&manifest, &manifest.worker, "worker", builtins, exec)?,
+                check_commands(&manifest, exec)?,
             ),
-            None => (Vec::new(), Vec::new()),
+            None => (Vec::new(), Vec::new(), Vec::new()),
         };
 
         let kinds = triggers
             .iter()
             .map(|decl| format!("trigger {}", decl.kind))
             .chain(workers.iter().map(|decl| format!("worker {}", decl.kind)))
+            // A command is listed beside the kinds, worded as a config reaches it, so
+            // `afkd plugins` shows the whole surface a provider offers.
+            .chain(commands.iter().map(|decl| format!("command {}", decl.kind)))
             .collect();
         // The skills it supplies (ADR-0082 amendment), read off the **tree**: a skill
         // directory is already self-describing through its `SKILL.md`, so a second
@@ -695,6 +748,10 @@ impl Plugins {
         }
         for decl in workers {
             self.workers.insert(decl.kind.clone(), decl);
+        }
+        for decl in commands {
+            self.commands
+                .insert((decl.plugin.clone(), decl.kind.clone()), decl);
         }
         Ok(())
     }
@@ -789,6 +846,28 @@ impl Plugins {
     /// The plugin-provided worker kind `kind`, if one provides it.
     pub(crate) fn worker(&self, kind: &str) -> Option<&PluginKind> {
         self.workers.get(kind)
+    }
+
+    /// The command `verb` plugin `name` supplies, if it declares one (ADR-0082,
+    /// amending §3).
+    pub(crate) fn command(&self, name: &str, verb: &str) -> Option<&PluginKind> {
+        self.commands.get(&(name.to_string(), verb.to_string()))
+    }
+
+    /// Every verb plugin `name` declares, sorted — the candidate set for a "did you
+    /// mean …?" on a `run_plugin` step naming a verb it does not.
+    pub(crate) fn command_verbs(&self, name: &str) -> Vec<&str> {
+        self.commands
+            .keys()
+            .filter(|(plugin, _)| plugin == name)
+            .map(|(_, verb)| verb.as_str())
+            .collect()
+    }
+
+    /// Every command the installed providers supply, keyed `(plugin, verb)` — the table
+    /// the dispatch adapter is built over, so it resolves a step with no registry borrow.
+    pub(crate) fn commands(&self) -> &BTreeMap<(String, String), PluginKind> {
+        &self.commands
     }
 
     /// Every plugin-provided trigger kind, sorted (the map is a `BTreeMap`).
@@ -1176,6 +1255,60 @@ fn check_blocks(
         }
     }
     Ok(blocks)
+}
+
+/// Validate one manifest's `[[command]]` tables and lower them to [`PluginKind`]s —
+/// or the one-line problem that refuses the whole manifest (ADR-0082, amending §3).
+///
+/// A free function, not a `Plugins` method like [`Plugins::check_kinds`], because a verb
+/// is namespaced by its plugin: there is no cross-plugin collision to consult the loaded
+/// set about, and no built-in vocabulary to shadow. Two plugins may both declare
+/// `comment`, and a verb spelled like a step keyword is fine too — `run_plugin linear
+/// break` names the plugin, so nothing is ambiguous.
+///
+/// The lowering reuses [`PluginKind`] verbatim, with `kind = verb`: the record already
+/// carries exactly the four things a bag needs judging against, so
+/// [`validate_plugin_settings`](crate::factories) judges a command bag with no second
+/// validator. `durations`/`requires` are left empty — a `[[command]]` declares neither.
+fn check_commands(manifest: &Manifest, exec: &Path) -> Result<Vec<PluginKind>, String> {
+    let mut out: Vec<PluginKind> = Vec::with_capacity(manifest.command.len());
+    for decl in &manifest.command {
+        if decl.verb.trim().is_empty() {
+            return Err("declares a command with an empty `verb`".to_string());
+        }
+        if let Some(twin) = out.iter().find(|held| held.kind == decl.verb) {
+            return Err(format!("declares command `{}` twice", twin.kind));
+        }
+        // The same subset rule a kind is held to: a `required`/`repeatable` key outside
+        // `settings` is a typo or a key nobody allows, and a stray `repeatable` would
+        // trip `reject_unknown`'s own subset `debug_assert` at the first config using it.
+        for (label, keys) in [
+            ("required", &decl.required),
+            ("repeatable", &decl.repeatable),
+        ] {
+            if let Some(stray) = stray_setting(keys, &decl.settings) {
+                return Err(format!(
+                    "declares command `{}` with `{label}` key `{stray}`, \
+                     which is not one of its `settings`",
+                    decl.verb
+                ));
+            }
+        }
+        let blocks = check_blocks(&decl.block, &decl.settings)
+            .map_err(|problem| format!("declares command `{}` with {problem}", decl.verb))?;
+        out.push(PluginKind {
+            plugin: manifest.name.clone(),
+            kind: decl.verb.clone(),
+            exec: exec.to_path_buf(),
+            settings: decl.settings.clone(),
+            required: decl.required.clone(),
+            repeatable: decl.repeatable.clone(),
+            durations: Vec::new(),
+            requires: Vec::new(),
+            blocks,
+        });
+    }
+    Ok(out)
 }
 
 /// Fold a multi-line complaint onto one line, so it fits the single-line column contract

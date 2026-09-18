@@ -1721,6 +1721,21 @@ fn walk_step(
             subst_scalar(path, resolver, names, &at(def_line), errors);
             walk_settings(props, resolver, names, ctx, errors);
         }
+        Step::RunPlugin {
+            name,
+            verb,
+            props,
+            line,
+        } => {
+            // Both operands are bare-or-quoted words, so `@CONST` substitutes in
+            // each exactly as `run_workflow`'s name does — a word with no `@` is a
+            // no-op, and a rule that applied to one of two adjacent operands would
+            // be the surprising one. The step carries its own line, so its
+            // references locate to it rather than the enclosing definition.
+            subst_scalar(name, resolver, names, &at(*line), errors);
+            subst_scalar(verb, resolver, names, &at(*line), errors);
+            walk_settings(props, resolver, names, ctx, errors);
+        }
         Step::Break { .. }
         | Step::AfkdQuit { .. }
         | Step::AfkdReload { .. }

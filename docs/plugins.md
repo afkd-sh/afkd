@@ -88,7 +88,7 @@ nothing is reported. afkd never creates it for you.
 `afkd-plugin.toml` is read as **data** and never run. That is what lets `afkd validate`
 and `afkd doctor` answer completely offline, without ever spawning a stranger's binary.
 
-Ten top-level keys:
+Eleven top-level keys:
 
 | Key | Type | Required | What it is |
 |---|---|---|---|
@@ -102,6 +102,7 @@ Ten top-level keys:
 | `[config]` | table | shape-conditional | a companion's own settings vocabulary |
 | `[[trigger]]` | table array | no | one trigger kind this plugin provides |
 | `[[worker]]` | table array | no | one worker kind this plugin provides |
+| `[[command]]` | table array | no | one command verb a `run_plugin` step may invoke |
 
 `exec` is **conditional, not optional**: a `provider` or a `companion` without one is
 refused, and a `conf-pack` *with* one is refused too, because a conf pack's whole payload
@@ -579,21 +580,207 @@ service nightly {
 }
 ```
 
+## The command protocol
+
+A trigger notices work and a worker answers it. A **command** is the third thing a
+provider can supply: a verb an operator places in a service body themselves, wherever they
+want it — post a comment, move a card, set a label — instead of it happening only as a
+side effect of your trigger's lifecycle.
+
+The operator reaches it through `run_plugin`, which is **afkd's** keyword, not yours:
+
+```
+run_plugin <plugin> <verb> { … }
+```
+
+That matters, and it is the whole reason a plugin does not get a keyword of its own: the
+config language's shape must not depend on what is installed. `run_plugin` is always known
+to the parser, so a file naming a plugin this host has not installed **parses** here
+exactly as it does where it is installed, and is refused at *load* — with a did-you-mean
+over the installed names, or over the verbs your manifest declares.
+
+### Declaring a verb
+
+Each `[[command]]` table declares one verb and the vocabulary of the prop bag it takes:
+
+| Key | What it is |
+|---|---|
+| `verb` | the word a config writes — `run_plugin inbox comment` |
+| `settings` | every setting the bag may carry |
+| `required` | the settings the bag must carry |
+| `repeatable` | the settings that may be written more than once |
+| `[[command.block]]` | the vocabulary of one **nested** block, named by a dotted `path` |
+
+The four read exactly as [a kind's](#a-kinds-declaration) do, by the same code: an
+undeclared key is refused at load naming the verb and the line, a misspelling earns the
+nearest name out of `settings`, a `repeatable` key crosses as an array at any count and at
+any depth, and a missing `required` key is reported at the bag's own opening brace.
+
+There is deliberately no `durations` and no `requires`. A bag is lowered to one call and
+never compared across a reload, and the host tools your program needs are already probed
+through the kind that declares them.
+
+Only a `provider` may declare `[[command]]`. A companion is already a control-socket
+client with a surface of its own, and a conf pack runs nothing.
+
+Two tables for one verb refuse the manifest. Two *plugins* declaring the same verb do not:
+the plugin name is half of the reference, so `run_plugin inbox comment` and
+`run_plugin linear comment` are two different commands — and a verb spelled like an afkd
+step keyword is fine for the same reason.
+
+A provider declaring two verbs — one that takes arguments, one bare:
+
+<!-- example: command-manifest -->
+```toml
+name = "tracker"
+version = "0.1.0"
+proto = 1
+shape = "provider"
+source = "https://github.com/example/afkd-tracker"
+exec = "afkd-tracker"
+
+[[command]]
+verb = "comment"
+settings = ["text", "label"]
+required = ["text"]
+repeatable = ["label"]
+
+[[command]]
+verb = "is_stale"
+```
+
+One plugin may declare commands beside a `[[trigger]]` or a `[[worker]]`; it is then one
+executable serving several protocols, which it tells apart by the request's `call` field.
+
+### The call
+
+One child per invocation, the worker's lifetime rather than the trigger's:
+
+<!-- example: command-transcript -->
+```text
+→ {"call":"hello","proto":1,"verb":"is_stale"}
+← {"ok":true,"proto":1}
+
+→ {"call":"command","verb":"is_stale","args":{}}
+← {"ok":false,"reason":"the item was updated 2 minutes ago"}
+
+→ {"call":"hello","proto":1,"verb":"comment"}
+← {"ok":true,"proto":1}
+
+→ {"call":"command","verb":"comment","args":{"text":"handled by afkd in 260916-210457","label":["triaged"]}}
+← {"ok":true}
+```
+
+Two invocations, two children — the second `hello` is a new process, not a second call on
+the first. `hello` is where `proto` is gated, which is why the `command` reply carries no
+version field; the `verb` rides along so a plugin serving several knows which one it is
+about to be asked for.
+
+`args` is your bag, lowered by the vocabulary *this verb* declared — the same
+`KEY value? block?` → JSON mapping a worker's `settings` gets, so `label`, declared
+`repeatable`, is an array even though the operator wrote it once, and a bagless call sends
+`{}` rather than `null`.
+
+Answer `{"ok":true}` when the verb did what it says. Answer `{"ok":false,"reason":"…"}`
+when it did not, and say why: that `reason` is the sentence the operator reads in the
+service log, verbatim.
+
+### As a step, and as a guard
+
+`run_plugin` is a **command step** (like `run_cmd`, `is_file`, `delete_dir`), so it is
+fallible and may stand as an `if` guard:
+
+<!-- example: command-config -->
+```conf
+service triage {
+  work_dir "@{env:HOME}/repo"
+  trigger interval { every 1h }
+  run {
+    if not run_plugin tracker is_stale {
+      run_plugin tracker comment {
+        text "handled by afkd in @{run:name}"
+        label "triaged"
+      }
+    }
+  }
+}
+```
+
+The two positions differ in exactly one way, and it is not a rule `run_plugin` invents:
+
+- **As a step**, an `{"ok":false,…}` **faults** the step — a command that did not happen is
+  not a step that succeeded — and the run stops there with your `reason`.
+- **As a guard leaf**, the same reply is simply **false**, and faults nothing. That is the
+  collapse every command guard already has: a `delete_file` that fails reads false too.
+
+A guard leaf inside `not`, `&&`, `||` or parens may **not** take a prop bag — inside an
+expression a `{` only ever opens the `if` body, so the bag would be unreadable. A bagless
+verb like `is_stale` above is legal anywhere; a bag is legal in a body, and on a leaf that
+is the whole condition (`if run_plugin inbox is_stale { fresh true } { … }`).
+
+### A complete command plugin
+
+The shape, serving both verbs off one `call` switch — greet, then answer yes or no, and
+say why when the answer is no.
+
+<!-- example: command-plugin -->
+```python
+#!/usr/bin/env python3
+"""An afkd command plugin: greet once, then run one verb and report whether it worked."""
+import json, sys
+
+def reply(frame):
+    print(json.dumps(frame), flush=True)
+
+for line in sys.stdin:
+    request = json.loads(line)
+    if request["call"] == "hello":
+        reply({"ok": True, "proto": 1})
+    elif request["call"] == "command":
+        verb, args = request["verb"], request["args"]
+        print(f"running {verb}", file=sys.stderr)
+        if verb == "comment":
+            with open("comments.log", "a") as log:
+                log.write(f"{args['text']} {args.get('label', [])}\n")
+            reply({"ok": True})
+        elif verb == "is_stale":
+            reply({"ok": False, "reason": "the item was updated 2 minutes ago"})
+        else:
+            reply({"ok": False, "reason": f"this plugin declares no `{verb}`"})
+```
+
+Note what `is_stale` does: answering `{"ok":false,…}` from a **guard leaf** is a false
+condition, so the `if not …` above proceeds — nothing faults, and the `reason` is a
+diagnostic rather than an error. The same reply from `comment`, which is a **statement**,
+would fault the run with that sentence.
+
+### The child is confined, and always ended
+
+The spawn goes through afkd's one chokepoint with the **step's own** sandbox stack, so a
+`run_plugin` inside an `in_sandbox` body is confined exactly as the `run_cmd` beside it is,
+and fails closed on a host with no backend. That is the one place a command child differs
+from a trigger child, which runs unconfined: a step has a stack, an arming does not.
+
+Every path ends the child — a clean answer, a refusal, a malformed reply, a crash and a
+missed deadline alike — so a plugin that answers and leaves a background process running
+does not accumulate one per fire. A call that does not answer within 60s faults the step.
+
 ## Failure and version skew
 
 **stdout is protocol; stderr is yours.** Anything you print to stderr is streamed into the
-service log — a trigger plugin's under a `[<plugin>:err]` tag, a worker's under the
-`[<agent>:err]` tag that agent's output already carries — so `print(…, file=sys.stderr)`
+service log — a trigger plugin's and a command's under a `[<plugin>:err]` tag, a worker's
+under the `[<agent>:err]` tag that agent's output already carries — so
+`print(…, file=sys.stderr)`
 is how you debug a plugin in place. Anything you print to stdout that is not a reply is a
 malformed reply.
 
-| What happens | Trigger plugin | Worker plugin |
-|---|---|---|
-| the executable will not spawn | the service is **faulted**, naming the kind and the plugin | the step fails, naming the kind and the plugin |
-| the child dies mid-exchange | faulted, with the exit status or signal | the step fails: "exited with status N without writing an outcome envelope" |
-| a reply is not valid JSON, or breaks a bound | faulted, quoting the problem | the step fails: "it wrote a malformed outcome envelope" |
-| a call does not answer in 60s | faulted | not applicable — the agent's own `timeout` bounds the run |
-| an outcome tag afkd does not know | not applicable | the step fails, quoting the tag |
+| What happens | Trigger plugin | Worker plugin | Command |
+|---|---|---|---|
+| the executable will not spawn | the service is **faulted**, naming the kind and the plugin | the step fails, naming the kind and the plugin | the step faults, naming the verb and the plugin |
+| the child dies mid-exchange | faulted, with the exit status or signal | the step fails: "exited with status N without writing an outcome envelope" | the step faults, with the exit status or signal |
+| a reply is not valid JSON, or breaks a bound | faulted, quoting the problem | the step fails: "it wrote a malformed outcome envelope" | the step faults, quoting the problem |
+| a call does not answer in 60s | faulted | not applicable — the agent's own `timeout` bounds the run | the step faults |
+| an outcome tag afkd does not know | not applicable | the step fails, quoting the tag | not applicable — the reply is a boolean |
 
 Every trigger failure is **terminal and latched**: the service lands crashed with a
 sentence naming the kind and the plugin — never a quiet "nothing to do" that leaves a

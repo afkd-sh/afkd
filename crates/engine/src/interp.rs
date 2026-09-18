@@ -20,12 +20,14 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;
 
 use afkd_config::{
-    instance_base, Agent, EnvBinding, Guard, LifecycleAction, LifecycleTarget, Prompt, Step,
-    Workflow,
+    instance_base, Agent, EnvBinding, Guard, LifecycleAction, LifecycleTarget, Prompt,
+    SettingsEntry, SettingsTree, SettingsValue, Step, Workflow,
 };
 
 use crate::clock::Clock;
-use crate::command::{CommandOutcome, CommandRunner, CommandStatus};
+use crate::command::{
+    CommandOutcome, CommandRunner, CommandStatus, PluginCommandOutcome, PluginCommandRunner,
+};
 use crate::context::RunContext;
 use crate::control::{LifecycleOutcome, ServiceControl};
 use crate::filesystem::FileSystem;
@@ -85,6 +87,13 @@ pub struct Interpreter<'a> {
     // already were. The real adapters are `Sync`; the test doubles use interior
     // mutability behind a `Mutex` (not `RefCell`) for the same reason.
     commands: &'a (dyn CommandRunner + Sync),
+    /// The plugin-command seam a `run_plugin` step dispatches through (ADR-0082,
+    /// amending §3), beside `commands` as the other "run something outside the
+    /// engine" boundary. The default
+    /// [`NoopPluginCommands`](crate::command::NoopPluginCommands) faults every call,
+    /// so a service built without the app's adapter never *succeeds* a step it could
+    /// not have run.
+    plugin_commands: &'a (dyn PluginCommandRunner + Sync),
     fs: &'a (dyn FileSystem + Sync),
     worktrees: &'a (dyn Worktrees + Sync),
     process: &'a (dyn ProcessGroups + Sync),
@@ -279,6 +288,17 @@ fn bind_step<'a>(step: &'a Step, ctx: &RunContext) -> Result<Cow<'a, Step>, Stri
             path: bind(path)?,
             props: props.clone(),
         },
+        Step::RunPlugin {
+            name,
+            verb,
+            props,
+            line,
+        } => Step::RunPlugin {
+            name: name.clone(),
+            verb: verb.clone(),
+            props: bind_settings(props, ctx)?,
+            line: *line,
+        },
         Step::RunAgent { name, over } => {
             let mut over = over.clone();
             over.prompt = match &over.prompt {
@@ -333,6 +353,10 @@ fn step_has_ref(step: &Step) -> bool {
         | Step::DeleteFile { path, .. }
         | Step::DeleteDir { path, .. }
         | Step::CreateDir { path, .. } => has(path),
+        // The one command step that binds its **bag**: its values are the plugin's
+        // call arguments, where `@{run:name}` is the point (the boolean bags of the
+        // filesystem verbs carry nothing bindable).
+        Step::RunPlugin { props, .. } => settings_have_ref(props),
         Step::RunAgent { over, .. } => prompt_has_ref(&over.prompt),
         Step::InEnv { bindings, .. } => bindings.iter().any(|b| has(&b.value)),
         Step::If { guard, .. } => guard_has_ref(guard),
@@ -376,6 +400,61 @@ fn guard_has_ref(guard: &Guard) -> bool {
     }
 }
 
+/// Whether any value atom in `tree` carries a run-context reference, recursing into
+/// nested blocks — [`step_has_ref`]'s `run_plugin` arm, the cheap filter that keeps a
+/// reference-free bag from being rebuilt.
+fn settings_have_ref(tree: &SettingsTree) -> bool {
+    tree.entries().iter().any(|entry| {
+        let inline = match &entry.value {
+            Some(SettingsValue::Scalar(s)) => afkd_config::has_context_ref(s),
+            Some(SettingsValue::List(atoms)) => {
+                atoms.iter().any(|a| afkd_config::has_context_ref(a))
+            }
+            None => false,
+        };
+        inline || entry.block.as_ref().is_some_and(settings_have_ref)
+    })
+}
+
+/// Rebuild `tree` with every value atom late-bound against the run context, recursing
+/// into nested blocks — [`bind_step`]'s `run_plugin` arm. Keys and lines are structure,
+/// not values, so they are carried through untouched.
+///
+/// # Errors
+///
+/// As [`bind_step`]: a message naming a run-context key this run has no value for.
+fn bind_settings(tree: &SettingsTree, ctx: &RunContext) -> Result<SettingsTree, String> {
+    let entries = tree
+        .entries()
+        .iter()
+        .map(|entry| {
+            let value = match &entry.value {
+                Some(SettingsValue::Scalar(s)) => {
+                    Some(SettingsValue::Scalar(ctx.bind_run_context(s)?))
+                }
+                Some(SettingsValue::List(atoms)) => Some(SettingsValue::List(
+                    atoms
+                        .iter()
+                        .map(|a| ctx.bind_run_context(a))
+                        .collect::<Result<Vec<_>, String>>()?,
+                )),
+                None => None,
+            };
+            let block = match &entry.block {
+                Some(inner) => Some(bind_settings(inner, ctx)?),
+                None => None,
+            };
+            Ok(SettingsEntry {
+                key: entry.key.clone(),
+                line: entry.line,
+                value,
+                block,
+            })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    Ok(SettingsTree::from_entries(entries))
+}
+
 /// Whether a [`Prompt`]'s text or path carries a run-context reference — the
 /// [`bind_step`] guard for the `run_agent` arm.
 fn prompt_has_ref(prompt: &Prompt) -> bool {
@@ -398,6 +477,13 @@ fn trace_descriptor(step: &Step) -> Option<(NodeKind, String, String)> {
             prompt_token(&over.prompt).trim().to_string(),
         ),
         Step::RunCmd { cmd, .. } => (NodeKind::Cmd, cmd.clone(), String::new()),
+        // `NodeKind::Cmd` is reused rather than minted anew: a plugin command *is* a
+        // command step, and the tree, the trace wire and the TUI all read the kind.
+        Step::RunPlugin { name, verb, .. } => (
+            NodeKind::Cmd,
+            format!("run_plugin {name} {verb}"),
+            String::new(),
+        ),
         Step::PathExists { .. }
         | Step::IsFile { .. }
         | Step::IsDir { .. }
@@ -492,6 +578,7 @@ fn step_label(step: &Step) -> &'static str {
         Step::RunAgent { .. } => "run_agent",
         Step::RunWorkflow { .. } => "run_workflow",
         Step::RunCmd { .. } => "run_cmd",
+        Step::RunPlugin { .. } => "run_plugin",
         Step::PathExists { .. } => "path_exists",
         Step::IsFile { .. } => "is_file",
         Step::IsDir { .. } => "is_dir",
@@ -529,6 +616,9 @@ fn guard_display(step: &Step) -> String {
         Step::DeleteFile { path, .. } => format!("delete_file {path}"),
         Step::DeleteDir { path, .. } => format!("delete_dir {path}"),
         Step::CreateDir { path, .. } => format!("create_dir {path}"),
+        // Name and verb only: a bagless leaf is the one form a compound guard admits
+        // (ADR-0053 §5), and a solo guard's bag is its arguments, not its identity.
+        Step::RunPlugin { name, verb, .. } => format!("run_plugin {name} {verb}"),
         other => step_label(other).to_string(),
     }
 }
@@ -624,14 +714,15 @@ impl<'a> Interpreter<'a> {
     /// reason as `worker`.
     ///
     /// The parameter count is the seam roster itself — one positional per seam
-    /// the interpreter borrows (worker, commands, fs, worktrees, process, clock)
-    /// plus the two registries — so the lint's "bundle into a struct" advice would
+    /// the interpreter borrows (worker, commands, plugin commands, fs, worktrees,
+    /// process, clock) plus the two registries — so the lint's "bundle into a struct" advice would
     /// only move the same list behind a parallel type. Each is a distinct concept
     /// seam (ADR-0005 decision 8), so they stay positional.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         worker: &'a (dyn Worker + Sync),
         commands: &'a (dyn CommandRunner + Sync),
+        plugin_commands: &'a (dyn PluginCommandRunner + Sync),
         fs: &'a (dyn FileSystem + Sync),
         worktrees: &'a (dyn Worktrees + Sync),
         workflows: &'a [Workflow],
@@ -644,6 +735,7 @@ impl<'a> Interpreter<'a> {
         Self {
             worker,
             commands,
+            plugin_commands,
             fs,
             worktrees,
             process,
@@ -1162,6 +1254,30 @@ impl<'a> Interpreter<'a> {
                         Flow::of(Signal::Fault(format!("command failed: {cmd}")))
                             .timed(outcome.elapsed)
                             .with_out(out)
+                    }
+                }
+            }
+            Step::RunPlugin {
+                name, verb, props, ..
+            } => {
+                // The adapter owns the spawn and the wire; the interpreter owns the
+                // narration, because a plugin child writes to the run log but never
+                // narrates a step of its own (unlike the command runner, which does).
+                // `<keyword>: <operand>`, the shape the two other "run something outside
+                // afkd" steps take (`run_agent: <name>`, `run_cmd: <cmd>`).
+                let label = format!("run_plugin: {name} {verb}");
+                self.narrate(ctx, "RUN", &label);
+                match self.plugin_commands.run(name, verb, props, ctx) {
+                    PluginCommandOutcome::Ok => {
+                        self.narrate(ctx, "OK", &label);
+                        Flow::proceed()
+                    }
+                    // The sentence is the adapter's, whole: a plugin's own `reason`
+                    // and a transport failure are both already worded there. It rides a
+                    // parenthetical, the shape a faulting `delete_file` uses.
+                    PluginCommandOutcome::Fault(reason) => {
+                        self.narrate(ctx, "ERR", &format!("{label} ({reason})"));
+                        Flow::of(Signal::Fault(reason))
                     }
                 }
             }
@@ -1895,12 +2011,13 @@ impl<'a> Interpreter<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::command::CommandStatus;
+    use crate::command::{CommandStatus, NoopPluginCommands};
     use crate::context::{RunToken, ENV_SCRATCH_DIR};
     use crate::control::ControlScope;
     use crate::sync::StopToken;
     use crate::testutil::{
-        agent, FakeClock, MockCommands, MockFs, MockProcessGroups, MockWorktrees, Tick,
+        agent, FakeClock, MockCommands, MockFs, MockPluginCommands, MockProcessGroups,
+        MockWorktrees, Tick,
     };
     use crate::trace::{TraceEvent, TraceHandle, TraceSink};
     use crate::worker::MockWorker;
@@ -2013,6 +2130,7 @@ mod tests {
     struct Parts {
         worker: MockWorker,
         commands: MockCommands,
+        plugin_commands: MockPluginCommands,
         fs: MockFs,
         worktrees: MockWorktrees,
         process: MockProcessGroups,
@@ -2036,6 +2154,7 @@ mod tests {
             Self {
                 worker: MockWorker::new(),
                 commands: MockCommands::new(),
+                plugin_commands: MockPluginCommands::new(),
                 fs: MockFs::new(),
                 worktrees: MockWorktrees::new(),
                 process: MockProcessGroups::new(),
@@ -2053,6 +2172,7 @@ mod tests {
             Interpreter::new(
                 &self.worker,
                 &self.commands,
+                &self.plugin_commands,
                 &self.fs,
                 &self.worktrees,
                 &self.workflows,
@@ -2277,6 +2397,7 @@ mod tests {
         let interp = Interpreter::new(
             &worker,
             &commands,
+            &NoopPluginCommands,
             &fs,
             &worktrees,
             &workflows,
@@ -2340,6 +2461,7 @@ mod tests {
         let interp = Interpreter::new(
             &worker,
             &commands,
+            &NoopPluginCommands,
             &fs,
             &worktrees,
             &workflows,
@@ -2424,6 +2546,7 @@ mod tests {
         let interp = Interpreter::new(
             &worker,
             &commands,
+            &NoopPluginCommands,
             &fs,
             &worktrees,
             &workflows,
@@ -2650,6 +2773,7 @@ mod tests {
         let interp = Interpreter::new(
             &worker,
             &commands,
+            &NoopPluginCommands,
             &fs,
             &worktrees,
             &workflows,
@@ -2775,6 +2899,186 @@ mod tests {
         assert_eq!(
             only_close(&events),
             (NodeStatus::Failed, Some(OutSize::Lines(2)))
+        );
+    }
+
+    // --- `run_plugin` (ADR-0082, amending §3) ---------------------------------
+
+    /// A `run_plugin` step with `props` and a 0 line — the shape every test below drives.
+    fn run_plugin(name: &str, verb: &str, props: SettingsTree) -> Step {
+        Step::RunPlugin {
+            name: name.to_string(),
+            verb: verb.to_string(),
+            props,
+            line: 0,
+        }
+    }
+
+    /// A one-entry bag, so a test can assert the tree the seam was handed.
+    fn one_setting(key: &str, value: &str) -> SettingsTree {
+        SettingsTree::from_entries(vec![SettingsEntry {
+            key: key.to_string(),
+            line: 0,
+            value: Some(SettingsValue::Scalar(value.to_string())),
+            block: None,
+        }])
+    }
+
+    /// The step dispatches name, verb and the whole bag to the seam, and narrates the
+    /// `[RUN]`/`[OK]` pair under the `<keyword>: <operand>` shape `run_agent` uses.
+    #[test]
+    fn run_plugin_dispatches_the_bag_and_narrates_the_pair() {
+        let p = Parts::new();
+        // A wide-glyph scoped name, a wide verb, and a bag value carrying a run
+        // reference — the shapes a `foo`/`bar` fixture would not exercise.
+        let step = run_plugin("@媒体/linear", "記録", one_setting("text", "handled 媒体"));
+        let lines = p.narrated(std::slice::from_ref(&step));
+        assert_eq!(
+            p.plugin_commands.seen(),
+            vec![(
+                "@媒体/linear".to_string(),
+                "記録".to_string(),
+                one_setting("text", "handled 媒体"),
+            )]
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("[RUN] run_plugin: @媒体/linear 記録"))
+                && lines
+                    .iter()
+                    .any(|l| l.contains("[OK] run_plugin: @媒体/linear 記録")),
+            "{lines:?}"
+        );
+    }
+
+    /// A plugin's `ok:false` faults the step with the adapter's
+    /// whole sentence, the run stops there, and the node closes `Failed`.
+    #[test]
+    fn a_refused_run_plugin_faults_the_step_with_the_plugins_reason() {
+        let p = Parts::new();
+        p.plugin_commands.push(PluginCommandOutcome::Fault(
+            "command `記録` on plugin `linear`: the issue is closed".to_string(),
+        ));
+        let body = vec![
+            run_plugin("linear", "記録", SettingsTree::default()),
+            Step::RunCmd {
+                cmd: "after".into(),
+                timeout: None,
+                detached: false,
+            },
+        ];
+        assert_eq!(
+            p.run(&body),
+            Signal::Fault("command `記録` on plugin `linear`: the issue is closed".to_string())
+        );
+        // The sequence really stopped: the step after it never ran.
+        assert!(p.commands.seen().is_empty(), "{:?}", p.commands.seen());
+
+        let p = Parts::new();
+        p.plugin_commands
+            .push(PluginCommandOutcome::Fault("nope".to_string()));
+        assert_eq!(
+            only_close(&p.traced(&[run_plugin("linear", "記録", SettingsTree::default())])).0,
+            NodeStatus::Failed
+        );
+    }
+
+    /// As a **leaf** the
+    /// refusal is simply false, the `if` takes its else branch, and the run finishes
+    /// clean. The pair is what pins "a statement faults, a guard does not".
+    #[test]
+    fn the_same_refusal_as_a_guard_leaf_is_false_and_faults_nothing() {
+        let p = Parts::new();
+        p.plugin_commands.push(PluginCommandOutcome::Fault(
+            "command `記録` on plugin `linear`: the issue is closed".to_string(),
+        ));
+        let signal = p.run(&[Step::If {
+            guard: Guard::Cmd(Box::new(run_plugin(
+                "linear",
+                "記録",
+                SettingsTree::default(),
+            ))),
+            body: vec![Step::RunCmd {
+                cmd: "then".into(),
+                timeout: None,
+                detached: false,
+            }],
+            else_body: vec![Step::RunCmd {
+                cmd: "else".into(),
+                timeout: None,
+                detached: false,
+            }],
+        }]);
+        assert_eq!(signal, Signal::Proceed);
+        assert_eq!(p.commands.seen(), vec!["else".to_string()]);
+    }
+
+    /// The bag late-binds: a `@{run:…}` in a value reaches the seam **resolved**, which is
+    /// the whole reason this one command step binds its bag at all. Nested blocks and list
+    /// atoms bind too, so a `[[command.block]]` value is not a blind spot.
+    #[test]
+    fn a_run_plugin_bag_reaches_the_seam_late_bound() {
+        let p = Parts::new();
+        let props = SettingsTree::from_entries(vec![
+            SettingsEntry {
+                key: "text".into(),
+                line: 0,
+                value: Some(SettingsValue::Scalar("ran in @{run:name}".into())),
+                block: None,
+            },
+            SettingsEntry {
+                key: "paths".into(),
+                line: 0,
+                value: Some(SettingsValue::List(vec![
+                    "@{run:scratch_dir}/a".into(),
+                    "plain".into(),
+                ])),
+                block: None,
+            },
+            SettingsEntry {
+                key: "move_to".into(),
+                line: 0,
+                value: None,
+                block: Some(one_setting("at", "@{run:name}")),
+            },
+        ]);
+        let c = ctx();
+        p.run_in(&[run_plugin("linear", "記録", props)], &c);
+        let (_, _, seen) = p.plugin_commands.seen().remove(0);
+        assert_eq!(seen.opt_scalar("text"), Some("ran in run1"));
+        assert_eq!(
+            seen.entries()[1].value,
+            Some(SettingsValue::List(vec![
+                format!("{}/a", c.scratch_dir.display()),
+                "plain".to_string(),
+            ]))
+        );
+        assert_eq!(
+            seen.entries()[2]
+                .block
+                .as_ref()
+                .and_then(|b| b.opt_scalar("at")),
+            Some("run1")
+        );
+    }
+
+    /// An interpreter built with no plugin
+    /// adapter **faults** rather than silently succeeding a step it could not have run.
+    #[test]
+    fn the_unwired_plugin_seam_faults_naming_the_plugin() {
+        let outcome = crate::command::NoopPluginCommands.run(
+            "linear",
+            "記録",
+            &SettingsTree::default(),
+            &ctx(),
+        );
+        let PluginCommandOutcome::Fault(sentence) = outcome else {
+            panic!("an unavailable seam must not succeed");
+        };
+        assert!(
+            sentence.contains("linear") && sentence.contains("記録"),
+            "{sentence}"
         );
     }
 
@@ -5057,6 +5361,7 @@ mod tests {
         let interp = Interpreter::new(
             &worker,
             &commands,
+            &NoopPluginCommands,
             &fs,
             &worktrees,
             &workflows,
@@ -5116,6 +5421,7 @@ mod tests {
         let interp = Interpreter::new(
             &worker,
             &commands,
+            &NoopPluginCommands,
             &fs,
             &worktrees,
             &workflows,
@@ -5197,6 +5503,7 @@ mod tests {
         let interp = Interpreter::new(
             &worker,
             &commands,
+            &NoopPluginCommands,
             &fs,
             &worktrees,
             &workflows,
@@ -5669,6 +5976,7 @@ mod tests {
         let interp = Interpreter::new(
             &worker,
             &commands,
+            &NoopPluginCommands,
             &fs,
             &worktrees,
             &workflows,
@@ -6082,6 +6390,7 @@ mod tests {
         let interp = Interpreter::new(
             &worker,
             &commands,
+            &NoopPluginCommands,
             &fs,
             &worktrees,
             &workflows,
@@ -6320,6 +6629,7 @@ mod tests {
         let interp = Interpreter::new(
             &worker,
             &p.commands,
+            &p.plugin_commands,
             &p.fs,
             &p.worktrees,
             &p.workflows,

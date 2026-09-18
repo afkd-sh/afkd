@@ -307,8 +307,10 @@ struct LiveChild {
     readers: Vec<JoinHandle<()>>,
 }
 
-/// The sentence a child that spoke with no call outstanding is refused with.
-const OUT_OF_TURN: &str = "it wrote a line with no call outstanding";
+/// The sentence a child that spoke with no call outstanding is refused with. Shared with
+/// [`plugincommand`](crate::plugincommand): the one-in-one-out rule is one rule for every
+/// child afkd speaks this protocol to, and so is the sentence that reports breaking it.
+pub(crate) const OUT_OF_TURN: &str = "it wrote a line with no call outstanding";
 
 /// What the pre-call drain found on the wire — the one-in-one-out rule, as a value.
 ///
@@ -316,8 +318,12 @@ const OUT_OF_TURN: &str = "it wrote a line with no call outstanding";
 /// failing arms are what keep a stray line from shifting every later reply by one, and
 /// that is worth pinning directly rather than only through a fixture whose two legal
 /// interleavings both end in a fault.
+///
+/// Shared with [`plugincommand`](crate::plugincommand), whose per-invocation child obeys
+/// the same rule: one-in-one-out is one rule for every child afkd speaks this protocol
+/// to, and a second copy of it could drift.
 #[derive(Debug, PartialEq, Eq)]
-enum Precall {
+pub(crate) enum Precall {
     /// Nothing waiting: this call's reply is the next line to arrive.
     Clear,
     /// The child wrote with no call outstanding. Not consumable — reading it as this
@@ -328,7 +334,8 @@ enum Precall {
 }
 
 impl Precall {
-    fn of(found: Result<ReplyLine, mpsc::TryRecvError>) -> Self {
+    /// Classify what a pre-call [`try_recv`](mpsc::Receiver::try_recv) found.
+    pub(crate) fn of(found: Result<ReplyLine, mpsc::TryRecvError>) -> Self {
         match found {
             Ok(_) => Self::Spoke,
             Err(mpsc::TryRecvError::Disconnected) => Self::Gone,

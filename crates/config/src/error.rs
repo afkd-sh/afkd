@@ -388,6 +388,42 @@ pub enum ConfigError {
         line: usize,
     },
 
+    /// A `run_plugin NAME VERB` step named a verb the plugin's manifest does not
+    /// declare (ADR-0082, amending §3).
+    ///
+    /// Raised by the wiring layer for the reason [`Self::UnknownPlugin`] is: the
+    /// grammar keeps `run_plugin` closed and vendor-blind, so the *parse* is the same
+    /// on every host and only the app, which reads the manifests, knows a plugin's
+    /// declared vocabulary. The suggestion is drawn from that one plugin's declared
+    /// verbs — no other plugin's verb would be a usable hint.
+    #[error("unknown command `{verb}` on plugin {plugin} (line {line})")]
+    UnknownPluginCommand {
+        /// The plugin the step named, verbatim.
+        plugin: String,
+        /// The verb the step named, verbatim.
+        verb: String,
+        /// Line the `run_plugin` keyword appears on.
+        line: usize,
+        /// The nearest verb that plugin **declares**, when `verb` is a plausible typo.
+        suggestion: Option<String>,
+    },
+
+    /// A `run_plugin NAME VERB` step named an installed plugin that is not a
+    /// **provider** (ADR-0082, amending §3) — the mirror of [`Self::PluginNotCompanion`].
+    ///
+    /// Only a provider declares commands, so naming a companion or a conf pack here is
+    /// a shape mistake, not a typo'd verb: reporting an unknown verb would send the
+    /// operator hunting for a spelling that can never exist.
+    #[error("plugin {name} is a {shape}; only a provider can supply a command (line {line})")]
+    NotACommandProvider {
+        /// The plugin the step named, verbatim.
+        name: String,
+        /// The shape it actually is (`companion` / `conf-pack`), as the manifest spells it.
+        shape: String,
+        /// Line the `run_plugin` keyword appears on.
+        line: usize,
+    },
+
     /// A `run_agent` call-site override's `worker { … }` named a kind (e.g.
     /// `worker other-worker { … }`). The worker kind is the agent's *type* and
     /// cannot be changed at the call site (ADR-0007 §4.2): in an override,
@@ -1380,6 +1416,7 @@ impl ConfigError {
             | ConfigError::UnknownDefinitionKind { suggestion, .. }
             | ConfigError::UnknownKind { suggestion, .. }
             | ConfigError::UnknownPlugin { suggestion, .. }
+            | ConfigError::UnknownPluginCommand { suggestion, .. }
             | ConfigError::UnknownWorkflow { suggestion, .. }
             | ConfigError::UnknownAgent { suggestion, .. }
             | ConfigError::UnknownSandbox { suggestion, .. }
@@ -1450,6 +1487,8 @@ impl ConfigError {
             | ConfigError::UnknownKind { line, .. }
             | ConfigError::UnknownPlugin { line, .. }
             | ConfigError::PluginNotCompanion { line, .. }
+            | ConfigError::UnknownPluginCommand { line, .. }
+            | ConfigError::NotACommandProvider { line, .. }
             | ConfigError::WorkerKindAtCallSite { line }
             | ConfigError::UnknownWorkflow { line, .. }
             | ConfigError::UnknownAgent { line, .. }
@@ -1621,6 +1660,12 @@ impl ConfigError {
             ConfigError::UnknownPlugin { name, .. } => format!("Unknown plugin `{name}`"),
             ConfigError::PluginNotCompanion { name, shape, .. } => {
                 format!("`{name}` is a {shape}; only a companion takes a `plugin` block")
+            }
+            ConfigError::UnknownPluginCommand { plugin, verb, .. } => {
+                format!("Unknown command `{verb}` on plugin `{plugin}`")
+            }
+            ConfigError::NotACommandProvider { name, shape, .. } => {
+                format!("`{name}` is a {shape}; only a provider can supply a command")
             }
             ConfigError::WorkerKindAtCallSite { .. } => {
                 "A worker kind cannot be set in a `run_agent` override".to_string()
@@ -2124,6 +2169,27 @@ impl ConfigError {
                     format!("{hint} ({base})")
                 }
             }
+            // The did-you-mean over the plugin's declared verbs is the whole note when
+            // there is one; otherwise point at where the vocabulary is actually written,
+            // which is the manifest and not afkd.
+            ConfigError::UnknownPluginCommand { plugin, .. } => {
+                let hint = did_you_mean();
+                let base = format!("Plugin `{plugin}` declares no command by that name");
+                if hint.is_empty() {
+                    base
+                } else {
+                    format!("{hint} ({base})")
+                }
+            }
+            // Shape-conditional, the mirror of `PluginNotCompanion` below: neither
+            // non-provider shape has any command vocabulary at all, so each note says
+            // what that shape *is* reached by instead.
+            ConfigError::NotACommandProvider { shape, .. } => match shape.as_str() {
+                "conf-pack" => "A conf pack's fragments are read by an `include` line".to_string(),
+                _ => "A companion is run by a `plugin` block and speaks over the control \
+                      socket"
+                    .to_string(),
+            },
             // Shape-conditional, because the two non-companion shapes are configured in
             // two different places and neither is a `plugin` block.
             ConfigError::PluginNotCompanion { shape, .. } => match shape.as_str() {
@@ -2820,8 +2886,8 @@ mod tests {
         );
         assert_eq!(
             guard_word.fix_note(),
-            "Guard commands: run_cmd, path_exists, is_file, is_dir, delete_file, delete_dir, \
-             create_dir"
+            "Guard commands: run_cmd, run_plugin, path_exists, is_file, is_dir, delete_file, \
+             delete_dir, create_dir"
         );
 
         // The removed bare-string form keeps the migration message + fix.
@@ -3382,6 +3448,8 @@ mod tests {
             ConfigError::UnknownKind { .. } => "UnknownKind",
             ConfigError::UnknownPlugin { .. } => "UnknownPlugin",
             ConfigError::PluginNotCompanion { .. } => "PluginNotCompanion",
+            ConfigError::UnknownPluginCommand { .. } => "UnknownPluginCommand",
+            ConfigError::NotACommandProvider { .. } => "NotACommandProvider",
             ConfigError::WorkerKindAtCallSite { .. } => "WorkerKindAtCallSite",
             ConfigError::UnknownWorkflow { .. } => "UnknownWorkflow",
             ConfigError::UnknownAgent { .. } => "UnknownAgent",
@@ -3449,7 +3517,7 @@ mod tests {
     }
 
     /// The number of [`ConfigError`] variants [`specimens`] must witness.
-    const VARIANT_COUNT: usize = 85;
+    const VARIANT_COUNT: usize = 87;
 
     /// The five **path-located** variants: [`ConfigError::line`] answers `None` and a
     /// [`Finding`](crate::Finding) renders their location as the bare path.
@@ -3592,6 +3660,33 @@ mod tests {
                 line: 21,
             },
             ConfigError::PluginNotCompanion {
+                name: "媒体-house-style".into(),
+                shape: "conf-pack".into(),
+                line: 21,
+            },
+            // Both suggestion branches of the `run_plugin` unknown-verb fault, over a
+            // scoped plugin name, so a wording that shears `@`/`/` off either operand
+            // shows up here.
+            ConfigError::UnknownPluginCommand {
+                plugin: "@testplugs/媒体-linear".into(),
+                verb: "commnt".into(),
+                line: 21,
+                suggestion: Some("comment".into()),
+            },
+            ConfigError::UnknownPluginCommand {
+                plugin: "媒体-linear".into(),
+                verb: "媒体".into(),
+                line: 21,
+                suggestion: None,
+            },
+            // Both shapes a `run_plugin` step may not name, each worded to what that
+            // shape is reached by instead.
+            ConfigError::NotACommandProvider {
+                name: "媒体-webui".into(),
+                shape: "companion".into(),
+                line: 21,
+            },
+            ConfigError::NotACommandProvider {
                 name: "媒体-house-style".into(),
                 shape: "conf-pack".into(),
                 line: 21,

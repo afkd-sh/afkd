@@ -376,6 +376,17 @@ impl ChildProcessGroups {
         lock(&self.groups).retain(|g| g.pgid != pgid);
     }
 
+    /// How many child groups are tracked right now — a read-only census.
+    ///
+    /// The one observable that makes "this adapter leaks no group" assertable from
+    /// outside this crate: a per-invocation child (a `run_plugin` dispatch) must leave
+    /// the record exactly as it found it, on the clean path and every failing one, or the
+    /// daemon accumulates a row per fire for its whole life. Exposes no pgid and no
+    /// token, so it is a count and not a handle.
+    pub fn tracked_groups(&self) -> usize {
+        lock(&self.groups).len()
+    }
+
     /// **The single process-spawn chokepoint** (ADR-0011 §7): build the child
     /// `Command` from `spec`, confine it under the composed `sandbox` stack, put it
     /// in its own process group, spawn it, register the child under `token`, and
@@ -555,6 +566,23 @@ impl ChildProcessGroups {
         let output = child.wait_with_output();
         self.deregister(pgid);
         output
+    }
+
+    /// SIGKILL **one** group, by pgid — the caller-scoped sibling of the
+    /// token-scoped [`ProcessGroups::kill_group_now`]. Best-effort: a group already
+    /// gone errors and is ignored.
+    ///
+    /// Inherent rather than a `ProcessGroups` method, and precise rather than
+    /// token-scoped, because of what a run token actually covers: an `in_parallel`
+    /// fans its branches under the **one** `ctx.run_token`, so a step that tore its
+    /// own child down by token would SIGKILL whatever a sibling branch was running.
+    /// The caller that wants this is a per-invocation child of a single step (a
+    /// `run_plugin` dispatch) that has already given its answer, or forfeited it, and
+    /// so has no side effect left to flush — the one condition that selects an
+    /// immediate kill over [`ProcessGroups::kill_group`]'s escalation ladder, which
+    /// would otherwise hold the step for seconds on a child that ignores SIGINT.
+    pub fn kill_pgid_now(&self, pgid: Pid) {
+        let _ = killpg(pgid, Signal::SIGKILL);
     }
 }
 

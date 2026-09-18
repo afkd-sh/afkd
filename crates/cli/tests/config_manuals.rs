@@ -234,13 +234,14 @@ const MIN_CONF_SNIPPETS: usize = 12;
 /// the [`Seed`] its fences need under the temp `$HOME` first.
 const SNIPPET_PAGES: &[(&str, &str, usize, Option<Seed>)] = &[
     ("llms.txt", LLMS_TXT, MIN_CONF_SNIPPETS, None),
-    // Its `plugin` fence names an installed companion, so — like the plugin guide's two
-    // rows — the page needs one planted before the binary can read it.
+    // Its `plugin` fence names an installed companion and its `run_plugin` fences a
+    // provider's command verbs, so — like the plugin guide's two rows — the page needs
+    // both planted before the binary can read it.
     (
         "docs/configuration.md",
         CONFIGURATION_MD,
-        41,
-        Some(seed_companion_plugin),
+        43,
+        Some(seed_configuration_plugins),
     ),
     // The front door keeps exactly two: the config example a stranger reads first, and the
     // `welcome` service the first run seeds. The worked examples it used to hold belong to
@@ -248,14 +249,15 @@ const SNIPPET_PAGES: &[(&str, &str, usize, Option<Seed>)] = &[
     // reader who wants more than a shape.
     ("README.md", README, 2, None),
     ("docs/concepts.md", CONCEPTS_MD, 3, None),
-    // Three: the service that names the guide's trigger kind, the agent that names its
-    // worker kind, and the `plugin` block that names its companion. The first two resolve
-    // only against the guide's **own** manifest examples, and the third against the same
-    // `webui` the configuration manual's fence uses — all planted first.
+    // Four: the service that names the guide's trigger kind, the agent that names its
+    // worker kind, the `plugin` block that names its companion, and the service whose
+    // body invokes the guide's own `[[command]]` verbs. All but the third resolve against
+    // the guide's **own** manifest examples; the third names the same `webui` the
+    // configuration manual's fence uses — all planted first.
     (
         "docs/plugins.md",
         PLUGINS_MD,
-        3,
+        4,
         Some(seed_documented_plugins),
     ),
 ];
@@ -278,7 +280,13 @@ fn seed_documented_plugins(home: &std::path::Path) {
     // …and the companion its own `plugin` fence configures, which is the *same* `webui` the
     // configuration manual's fence names, so one table serves both pages.
     seed_companion_plugin(home);
-    for (name, example) in [("inbox", "trigger-manifest"), ("echoer", "worker-manifest")] {
+    for (name, example) in [
+        ("inbox", "trigger-manifest"),
+        ("echoer", "worker-manifest"),
+        // …and the provider whose `[[command]]` verbs the guide's own `run_plugin` fence
+        // invokes, which the configuration manual's fences name too.
+        ("tracker", "command-manifest"),
+    ] {
         let dir = config_dir(home).join("plugins").join(name);
         std::fs::create_dir_all(&dir).expect("mk the documented plugin's dir");
         std::fs::write(
@@ -298,6 +306,25 @@ fn seed_documented_plugins(home: &std::path::Path) {
         "---\nname: triage\ndescription: Sort an inbox item onto the right queue.\n---\n",
     )
     .expect("write the documented SKILL.md");
+}
+
+/// Plant what the configuration manual's own ```` ```conf ```` fences name: the `webui`
+/// companion its `plugin` fence configures, and the `tracker` provider whose command verbs
+/// its two `run_plugin` fences invoke.
+///
+/// `tracker`'s manifest is **lifted from the plugin guide**, exactly as
+/// [`seed_documented_plugins`] lifts `inbox`'s: the two pages then share one declaration,
+/// so a verb renamed in the guide and not in the manual — or a bag key the manual writes
+/// that the guide never declared — reds here rather than drifting.
+fn seed_configuration_plugins(home: &std::path::Path) {
+    seed_companion_plugin(home);
+    let dir = config_dir(home).join("plugins").join("tracker");
+    std::fs::create_dir_all(&dir).expect("mk the documented provider's dir");
+    std::fs::write(
+        dir.join("afkd-plugin.toml"),
+        doc_example(PLUGINS_MD, "command-manifest"),
+    )
+    .expect("write the documented provider's manifest");
 }
 
 /// Plant the `webui` companion the configuration manual's `plugin` fence configures.
@@ -390,6 +417,7 @@ const KEY_INVENTORY: &[(&str, &[&str])] = &[
         "grammar.rs: step keywords",
         &[
             "run_cmd",
+            "run_plugin",
             "run_agent",
             "run_workflow",
             "create_dir",

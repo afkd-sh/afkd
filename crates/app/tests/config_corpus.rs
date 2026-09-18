@@ -204,6 +204,7 @@ fn step_label(step: &Step) -> &'static str {
         Step::RunAgent { .. } => "run_agent",
         Step::RunWorkflow { .. } => "run_workflow",
         Step::RunCmd { .. } => "run_cmd",
+        Step::RunPlugin { .. } => "run_plugin",
         Step::PathExists { .. } => "path_exists",
         Step::IsFile { .. } => "is_file",
         Step::IsDir { .. } => "is_dir",
@@ -271,6 +272,7 @@ fn collect_steps<'a>(
             | Step::ForEach { body, .. } => collect_steps(body, config, seen, labels),
             Step::RunAgent { .. }
             | Step::RunCmd { .. }
+            | Step::RunPlugin { .. }
             | Step::PathExists { .. }
             | Step::IsFile { .. }
             | Step::IsDir { .. }
@@ -358,6 +360,8 @@ fn error_category(err: &ConfigError) -> &'static str {
         ConfigError::UnknownKind { .. } => "UnknownKind",
         ConfigError::UnknownPlugin { .. } => "UnknownPlugin",
         ConfigError::PluginNotCompanion { .. } => "PluginNotCompanion",
+        ConfigError::UnknownPluginCommand { .. } => "UnknownPluginCommand",
+        ConfigError::NotACommandProvider { .. } => "NotACommandProvider",
         ConfigError::WorkerKindAtCallSite { .. } => "WorkerKindAtCallSite",
         ConfigError::UnknownWorkflow { .. } => "UnknownWorkflow",
         ConfigError::UnknownAgent { .. } => "UnknownAgent",

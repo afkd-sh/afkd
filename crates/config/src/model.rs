@@ -252,6 +252,32 @@ pub enum Step {
         /// `create_parents`. Empty when no bag was written.
         props: SettingsTree,
     },
+    /// Dispatch one command to an installed plugin (ADR-0082, amending §3).
+    ///
+    /// The **only** plugin-dispatch step, and afkd's own keyword: the grammar
+    /// stays closed and vendor-blind (ADR-0006 §6), so a config naming a plugin
+    /// that is not installed still parses identically on every host and faults at
+    /// load/wire time instead. A member of the command steps (ADR-0033 §2), so it
+    /// is fallible and may stand as an `if` guard (ADR-0038).
+    RunPlugin {
+        /// Name of the plugin to dispatch to, flat or scoped (ADR-0082 §9).
+        /// Resolved against the installed plugins by the wiring layer; an
+        /// uninstalled name is a load-time fault.
+        name: String,
+        /// The verb to invoke, one of those the plugin's manifest declares.
+        /// Resolved with `name`; an undeclared verb is a load-time fault.
+        verb: String,
+        /// The command's prop bag, lowered to the plugin's `args`. Unlike the
+        /// boolean bags of the filesystem verbs its vocabulary lives in the
+        /// plugin's manifest, so it is a generic settings tree validated at load
+        /// time against the verb's declaration. Empty when no bag was written.
+        props: SettingsTree,
+        /// Source line of the `run_plugin` keyword. Carried because the load-time
+        /// faults for an unknown plugin or verb must point at the step itself —
+        /// the enclosing definition's line would send the operator to the wrong
+        /// place in a long body.
+        line: usize,
+    },
     /// Break out of the enclosing [`Step::Repeat`].
     ///
     /// Carries its source line purely for one load-time diagnostic: a `break`

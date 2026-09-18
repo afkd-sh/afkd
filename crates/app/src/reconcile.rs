@@ -290,6 +290,15 @@ pub(crate) fn collect_reachable_refs<'a>(
             | Step::DeleteFile { path: _, props: _ }
             | Step::DeleteDir { path: _, props: _ }
             | Step::CreateDir { path: _, props: _ }
+            // A plugin name is not a *config* definition — it names a directory under
+            // the plugins root, which no reload closes over — so `run_plugin` joins
+            // the leaves that reference nothing shared.
+            | Step::RunPlugin {
+                name: _,
+                verb: _,
+                props: _,
+                line: _,
+            }
             | Step::Break { line: _ }
             | Step::AfkdQuit { line: _ }
             | Step::AfkdReload { line: _ }

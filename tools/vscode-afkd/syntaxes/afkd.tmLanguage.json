@@ -60,7 +60,7 @@
     },
 
     "step": {
-      "match": "\\b(run_agent|run_workflow|run_cmd|path_exists|is_file|is_dir|delete_file|delete_dir|create_dir|afkd_quit|afkd_reload|afkd_queue|afkd_start|afkd_stop|afkd_restart|afkd_trigger)\\b",
+      "match": "\\b(run_agent|run_workflow|run_cmd|run_plugin|path_exists|is_file|is_dir|delete_file|delete_dir|create_dir|afkd_quit|afkd_reload|afkd_queue|afkd_start|afkd_stop|afkd_restart|afkd_trigger)\\b",
       "name": "support.function.afkd"
     },
 

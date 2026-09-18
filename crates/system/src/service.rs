@@ -26,6 +26,7 @@ use std::sync::Arc;
 
 use afkd_config::{Agent, EnvBinding, Step, Workflow};
 use afkd_engine::active_runs::ActiveRuns;
+use afkd_engine::command::{NoopPluginCommands, PluginCommandRunner};
 use afkd_engine::context::{RunContext, RunToken, ENV_SCRATCH_DIR};
 use afkd_engine::filesystem::FileSystem;
 use afkd_engine::interp::Interpreter;
@@ -154,6 +155,13 @@ pub struct ServiceRunner {
     /// handed to every fire's interpreter. Empty by default (no roots/kinds) ⇒
     /// skill staging is a no-op, so a config that names no skills is unaffected.
     skill_prep: SkillPrep,
+    /// The plugin-command seam a `run_plugin` step dispatches through (ADR-0082,
+    /// amending §3). Injected by the wiring, which is where the plugins root and the
+    /// manifests are known; the default
+    /// [`NoopPluginCommands`](afkd_engine::command::NoopPluginCommands) faults every
+    /// dispatch, so a runner built without it never silently succeeds a step it could
+    /// not have run.
+    plugin_commands: Arc<dyn PluginCommandRunner + Send + Sync>,
     /// The per-fire captured-output payload stamped onto every fire's context
     /// (ADR-0027): the service's capturing sink plus its rendered `[name]` prefix, so a
     /// `run_agent` worker streams its child stdout/stderr into the same scrollback the
@@ -268,6 +276,7 @@ impl ServiceRunner {
             sandboxes: Vec::new(),
             service_env,
             skill_prep: SkillPrep::default(),
+            plugin_commands: Arc::new(NoopPluginCommands),
             worker_capture: None,
             narration: None,
             naming_clock: Arc::new(SystemLogClock::new()),
@@ -293,6 +302,17 @@ impl ServiceRunner {
     /// skill staging is a no-op.
     pub fn with_skill_prep(mut self, skill_prep: SkillPrep) -> Self {
         self.skill_prep = skill_prep;
+        self
+    }
+
+    /// Set the seam a `run_plugin` step dispatches through (ADR-0082, amending §3).
+    /// Injected by the wiring, which resolves each `(plugin, verb)` against the
+    /// installed manifests; left as the faulting no-op default otherwise.
+    pub fn with_plugin_commands(
+        mut self,
+        plugin_commands: Arc<dyn PluginCommandRunner + Send + Sync>,
+    ) -> Self {
+        self.plugin_commands = plugin_commands;
         self
     }
 
@@ -762,6 +782,7 @@ impl StepsRunner for ServiceRunner {
             Interpreter::new(
                 &*self.worker,
                 &self.commands,
+                &*self.plugin_commands,
                 &self.fs,
                 &self.worktrees,
                 &self.workflows,
@@ -829,6 +850,7 @@ impl StepsRunner for ServiceRunner {
             Interpreter::new(
                 &*self.worker,
                 &self.commands,
+                &*self.plugin_commands,
                 &self.fs,
                 &self.worktrees,
                 &self.workflows,

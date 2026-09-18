@@ -7,6 +7,8 @@
 
 use std::time::Duration;
 
+use afkd_config::SettingsTree;
+
 use crate::context::RunContext;
 use crate::trace::OutSize;
 
@@ -104,6 +106,68 @@ pub trait CommandRunner {
     /// A `bool` (not [`CommandStatus`]) because there is no exit code to observe —
     /// the only fact is "did it launch?" (ADR-0040 OQ4).
     fn spawn_detached(&self, cmd: &str, ctx: &RunContext) -> bool;
+}
+
+/// The result of dispatching one `run_plugin` command (ADR-0082, amending §3).
+///
+/// Two states, not three: a plugin's own refusal (`{"ok":false,"reason":"…"}`) and a
+/// transport failure (a crashed child, a malformed reply, a missed deadline) differ
+/// only in the **sentence** they carry, which is the only thing an operator observes —
+/// the contract [`WorkerError::Unavailable`](crate::worker::WorkerError::Unavailable)
+/// already states. As a guard leaf every non-`Proceed` signal collapses to `false`
+/// anyway, so a third variant could change nothing there either.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PluginCommandOutcome {
+    /// The plugin ran the verb and reported success.
+    Ok,
+    /// The step faulted, carrying the whole operator-facing sentence (composed by
+    /// the wiring layer, which knows the plugin, the verb and what went wrong).
+    Fault(String),
+}
+
+/// Dispatches one command verb to an installed plugin — the `run_plugin` seam
+/// (ADR-0082, amending §3).
+///
+/// A sibling of [`CommandRunner`] and, like it, a boundary the pure engine calls but
+/// never satisfies: resolving a plugin name against the plugins root, spawning its
+/// `exec`, and speaking the newline-delimited JSON protocol all live in the app crate,
+/// exactly as [`Worker`](crate::worker::Worker) is implemented there. The engine
+/// carries no serde and never learns the wire.
+pub trait PluginCommandRunner {
+    /// Dispatch `verb` to plugin `name` with `props` as its arguments, in `ctx`.
+    ///
+    /// `props` arrives already late-bound, so a `@{run:name}` a bag value carried is
+    /// this fire's value by the time the adapter lowers it.
+    fn run(
+        &self,
+        name: &str,
+        verb: &str,
+        props: &SettingsTree,
+        ctx: &RunContext,
+    ) -> PluginCommandOutcome;
+}
+
+/// The default [`PluginCommandRunner`]: every dispatch faults, naming the plugin.
+///
+/// The seam is only wired in the app, so a service built without it (a unit test, a
+/// headless embedding) must not silently *succeed* a `run_plugin` — an unavailable
+/// seam is a fault, the shape
+/// [`NoneTrigger`](crate::trigger::NoneTrigger)/[`NoopReporter`](crate::report::NoopReporter)
+/// take for their own "nothing is wired here" defaults.
+pub struct NoopPluginCommands;
+
+impl PluginCommandRunner for NoopPluginCommands {
+    fn run(
+        &self,
+        name: &str,
+        verb: &str,
+        _props: &SettingsTree,
+        _ctx: &RunContext,
+    ) -> PluginCommandOutcome {
+        PluginCommandOutcome::Fault(format!(
+            "plugin commands are not available: cannot run `{verb}` on plugin `{name}`"
+        ))
+    }
 }
 
 #[cfg(test)]
