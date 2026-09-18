@@ -372,6 +372,12 @@ impl Sse {
             id.chars().all(|c| c.is_ascii_hexdigit()),
             "the id is hex: {id}"
         );
+        // The ring bound the page's fold needs before the first frame lands, settled from
+        // `log_lines` — so a page never has to guess how far back it may scroll.
+        assert!(
+            payload["log_lines"].as_u64().is_some_and(|n| n > 0),
+            "the id comes with the fold's ring bound: {payload}"
+        );
         let (event, welcome) = self.named(BUDGET);
         assert_eq!(
             event, "welcome",
@@ -630,7 +636,8 @@ impl Wire {
 #[test]
 fn the_verbs_accept_the_shipped_manifest() {
     // The manifest, in both directions. `install` places the tree, `plugins` reads it
-    // back, `validate` takes a block naming all four settings and refuses a fifth, and
+    // back, `validate` takes a block naming every declared setting and refuses one it does
+    // not declare, and
     // `doctor` is the surface that sees the plugin: silent and **green** while the manifest
     // is sound, and the thing that names the file the moment it is not.
     //
@@ -669,7 +676,16 @@ fn the_verbs_accept_the_shipped_manifest() {
     // The tree is placed whole, two levels down, with the program still executable — and
     // there is no build step, so what is placed is what runs.
     let placed = plugins_root(dir.path()).join("@afkd").join("web-top");
-    for leaf in ["afkd-plugin.toml", "README.md", "index.html", "top.mjs"] {
+    for leaf in [
+        "afkd-plugin.toml",
+        "README.md",
+        "index.html",
+        "top.mjs",
+        // The fold and its recorded captures travel with the plugin: a shipped file nothing
+        // asserts is installed can silently stop shipping.
+        "fold.mjs",
+        "fixtures/snapshot.jsonl",
+    ] {
         assert!(placed.join(leaf).is_file(), "the install placed {leaf}");
     }
     let exec = placed.join("web-top");
@@ -686,14 +702,14 @@ fn the_verbs_accept_the_shipped_manifest() {
 
     // Every declared setting validates, and a key the manifest does not declare does not.
     let full = config_with_block(
-        "  port 8771\n  bind \"127.0.0.1\"\n  max_clients 4\n  runs_dir \"/tmp/afkd-runs\"\n",
+        "  port 8771\n  bind \"127.0.0.1\"\n  max_clients 4\n  runs_dir \"/tmp/afkd-runs\"\n  log_lines 500\n",
     );
     std::fs::write(main_conf(dir.path()), &full).expect("write the config");
     let ok = run_subcommand_args(dir.path(), &["validate"]);
     assert_eq!(
         ok.status.code(),
         Some(0),
-        "all four settings validate: {}{}",
+        "every declared setting validates: {}{}",
         String::from_utf8_lossy(&ok.stdout),
         String::from_utf8_lossy(&ok.stderr)
     );
@@ -1051,6 +1067,7 @@ fn the_static_allowlist_serves_two_extensions_and_nothing_else() {
         ("/", "text/html"),
         ("/index.html", "text/html"),
         ("/top.mjs", "text/javascript"),
+        ("/fold.mjs", "text/javascript"),
     ] {
         let (status, head, body) = get(port, path);
         assert_eq!(status, 200, "GET {path}: {body}");
@@ -1141,6 +1158,9 @@ fn a_bad_setting_is_one_sentence_and_exit_one() {
         (serde_json::json!({"max_clients": "65"}), "max_clients"),
         (serde_json::json!({"bind": ""}), "bind"),
         (serde_json::json!({"runs_dir": "runs"}), "runs_dir"),
+        (serde_json::json!({"log_lines": "0"}), "log_lines"),
+        (serde_json::json!({"log_lines": "100001"}), "log_lines"),
+        (serde_json::json!({"log_lines": "lots"}), "log_lines"),
     ] {
         let mut stub = Stub::spawn_with(settings.clone());
         assert_eq!(
@@ -1340,5 +1360,66 @@ fn the_plugin_tree_imports_nothing_outside_the_standard_library() {
     assert!(
         outside.is_empty(),
         "this test's allowlist names {outside}, which python does not ship"
+    );
+}
+
+/// Whether `node` is on PATH — the `python3_available` idiom, so a node-less CI image skips
+/// this leg loudly rather than reddening. `node --test` is the only runner the plugin's
+/// javascript has, and this is the only place `cargo test` reaches it.
+fn node_available() -> bool {
+    Command::new("node")
+        .arg("--version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+#[test]
+fn the_folds_own_suite_runs_under_node() {
+    // The plugin's fold (`fold.mjs`) is javascript, and nothing in `ci.yml` runs javascript.
+    // Rather than grow the workflow a node step for one file, the gate lives here: `cargo
+    // test` shells out to `node --test` over the plugin's own suite and fails on its exit
+    // code, so a broken fold reddens the same run a broken crate does.
+    //
+    // The suite is fixture-driven — every expectation comes off the recorded captures under
+    // `fixtures/` — so this leg also proves those files are still readable and still hold
+    // the variety each test opens by asserting.
+    if !node_available() {
+        eprintln!("skipping: node is not on PATH, and the fold's suite is javascript");
+        return;
+    }
+    let suite = plugin_root().join("fold.test.mjs");
+    assert!(suite.is_file(), "the fold's suite ships beside the fold");
+
+    let out = Command::new("node")
+        .arg("--test")
+        .arg(&suite)
+        .current_dir(plugin_root())
+        .output()
+        .expect("run node --test");
+    let report =
+        String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "`node --test {}` is red:\n{report}",
+        suite.display()
+    );
+    // A runner that found no test file exits 0 with nothing run, which would make this leg a
+    // silent pass forever.
+    let passed = report
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("# pass "))
+        .or_else(|| {
+            report
+                .lines()
+                .find_map(|line| line.trim().strip_prefix("ℹ pass "))
+        })
+        .and_then(|n| n.trim().parse::<u32>().ok())
+        .unwrap_or_else(|| panic!("node --test reported no pass count:\n{report}"));
+    assert!(
+        passed >= 20,
+        "the suite really ran ({passed} tests):\n{report}"
     );
 }

@@ -41,6 +41,10 @@ MAX_LINE = 64 * 1024
 DEFAULT_PORT = 8771
 DEFAULT_BIND = "127.0.0.1"
 DEFAULT_MAX_CLIENTS = 8
+# How many log lines the page's fold keeps per service. `LOG_RING_CAPACITY` in
+# `crates/tui/src/logring.rs` — the terminal dashboard's own bound, so a browser and a
+# terminal watching the same daemon scroll back the same distance.
+DEFAULT_LOG_LINES = 2000
 
 # How long an idle stream waits before it writes a comment, so a proxy in the middle never
 # reads the quiet as a dead connection. It is also the attach's socket timeout: the reader
@@ -251,13 +255,17 @@ class Attaches:
 class Relay:
     """What the handler threads share: where the daemon is, who is attached, and the latch.
 
-    There is nothing else — no folded board, no cached frame. `runs_dir` is read, range-
-    checked and held here for the run trees; nothing is opened under it.
+    There is nothing else — no folded board, no cached frame. The **page** folds, in
+    `fold.mjs`; this process forwards. `runs_dir` is read, range-checked and held here for
+    the run trees; nothing opens anything under it yet, and `log_lines` is
+    likewise only carried — it is handed to the page on its `stream` event, because the ring
+    it bounds lives in the browser.
     """
 
-    def __init__(self, socket_path, runs_dir, max_clients):
+    def __init__(self, socket_path, runs_dir, max_clients, log_lines):
         self.socket_path = socket_path
         self.runs_dir = runs_dir
+        self.log_lines = log_lines
         self.attaches = Attaches(max_clients)
         self.stopping = threading.Event()
 
@@ -391,8 +399,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             self.close_connection = True
             # The id first, so a page can post a command the moment it has one — before
-            # the welcome, which is the slower half.
-            self.event("stream", json.dumps({"id": attach.id}).encode("utf-8"))
+            # the welcome, which is the slower half. `log_lines` rides along because the
+            # page's fold needs it before the first frame arrives.
+            hello = {"id": attach.id, "log_lines": relay.log_lines}
+            self.event("stream", json.dumps(hello).encode("utf-8"))
             if self.handshake(attach):
                 self.forward(attach)
         except OSError:
@@ -632,12 +642,13 @@ def main():
     runs_dir = setting_dir(
         settings, "runs_dir", os.path.join(os.path.dirname(socket_path), "runs")
     )
+    log_lines = setting_int(settings, "log_lines", DEFAULT_LOG_LINES, 1, 100000)
     check_socket(socket_path)
 
     sys.stdout.write(json.dumps({"ok": True, "proto": PLUGIN_PROTO}) + "\n")
     sys.stdout.flush()
 
-    relay = Relay(socket_path, runs_dir, max_clients)
+    relay = Relay(socket_path, runs_dir, max_clients, log_lines)
     try:
         httpd = Server((bind, port), Handler)
     except OSError as err:
