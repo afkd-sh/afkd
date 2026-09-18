@@ -37,11 +37,13 @@ to guess.
 ```sh
 git clone https://github.com/afkd-sh/afkd afkd
 cd afkd
-cargo install --path crates/cli      # provides the `afkd` command
-afkd                                  # seeds ~/.config/afkd/afkd.conf, then supervises
+# provides the `afkd` command
+cargo install --path crates/cli
+# seeds ~/.config/afkd/afkd.conf, then supervises
+afkd
 ```
 
-That fourth line is the whole first run. With no config in place, afkd writes one
+That last line is the whole first run. With no config in place, afkd writes one
 for you and immediately starts supervising it; `Ctrl-C` stops it again, draining
 any work still in flight.
 

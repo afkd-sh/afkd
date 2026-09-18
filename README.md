@@ -83,11 +83,13 @@ region. `afkd doctor` reports which of them *your* config wants.
 ```sh
 git clone https://github.com/afkd-sh/afkd afkd
 cd afkd
-cargo install --path crates/cli      # provides the `afkd` command
-afkd                                  # seeds ~/.config/afkd/afkd.conf, then supervises
+# provides the `afkd` command
+cargo install --path crates/cli
+# seeds ~/.config/afkd/afkd.conf, then supervises
+afkd
 ```
 
-That fourth line is the whole first run: with no config in place afkd writes one
+That last line is the whole first run: with no config in place afkd writes one
 and starts supervising it. Config lives under `~/.config/afkd/`, state and the run
 corpus under `~/.local/state/afkd/` (ADR-0075 has the full split). The seeded
 config arms one service, deliberately inert — it works in `/tmp`, writes no files,

@@ -2749,8 +2749,10 @@ fn the_readme_reprints_the_install_lines_and_the_dashboard_frame_verbatim() {
         // Non-vacuity: an empty fence or a one-liner would satisfy the equality below while
         // proving nothing. The floor is a constant rather than the canonical block's own
         // length, which would make it tautological — `docs/getting-started.md`'s install is
-        // exactly four lines, so for that row the floor *is* the datum and must not be
-        // raised; the frame clears it with three to spare.
+        // six lines (four commands, each `cargo install` onward preceded by its own comment
+        // line), so both rows clear the floor with room; it is a floor and not the datum,
+        // and raising it to whatever the blocks happen to measure is what would make it
+        // tautological.
         assert!(
             readme.lines().count() >= 4,
             "the README's ```{lang} block containing {needle:?} folds to {} line(s) — it is \
