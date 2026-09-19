@@ -15,7 +15,8 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { fold, seed } from "./fold.mjs";
-import { ROLES, TREND_LADDER, formatElapsed, layout, textWidth } from "./layout.mjs";
+import { DEFAULT_KEYS, DESCRIPTIONS, SCOPES, all, idOf } from "./keymap.mjs";
+import { ROLES, TREND_LADDER, bodyHeight, formatElapsed, layout, scrollOffset, textWidth, visibleRows } from "./layout.mjs";
 
 const HERE = import.meta.dirname;
 const REPO = join(HERE, "..", "..", "..");
@@ -645,4 +646,493 @@ test("durations spell the two largest units", () => {
   assert.equal(formatElapsed(14_580_000), "4h 3m");
   assert.equal(formatElapsed(3_600_000), "1h");
   assert.equal(formatElapsed(273_600_000), "3d 4h");
+});
+
+// --- the cursor ------------------------------------------------------------------------
+//
+// The cursor's three surfaces: the band it wears, the footer arm it selects, and the rows a
+// fold hides under it. One golden per row **kind**, because each selects a different footer
+// arm and a screen that agreed with itself on one of them would say nothing about the others.
+
+test("the cursor on a service row mid-board", () => {
+  // Row 7 is `archivist` — a root peer below the whole `ops` subtree, so the band sits past
+  // two group headers and the nesting, where an off-by-one in the row sequence would show.
+  const { board, at } = liveBoard();
+  const rows = layout(board, { cols: 100, rows: 30, now: at + 1000, version: "0.2.123", selected: 7 });
+  assertGrid(rows, 100, 30);
+  assertGolden("cursor-service-100x30.txt", rows);
+  const lines = screenText(rows).split("\n");
+  const banded = rows.findIndex((row) => row.some((c) => c.bg === "selection"));
+  assert.ok(lines[banded].includes("archivist"), "the band is on the row the index names");
+  // `archivist` is `Idle`, so the footer's four operator cells read off *its* badge: stop,
+  // trigger and restart are live, start is not.
+  const footer = footerOf(rows, 3).join("\n");
+  for (const cell of ["s start", "x stop", "t trigger", "r restart"]) {
+    assert.ok(footer.includes(cell), `the footer carries ${cell}`);
+  }
+});
+
+test("the cursor on a group header, with its subtree folded away", () => {
+  // The fold and the group footer arm in one screen: `ops` is collapsed, so its chevron flips,
+  // its four members are gone, and the footer names `expand` rather than `collapse` — the verb
+  // the key would do **next**.
+  const { board, at } = liveBoard();
+  const rows = layout(board, {
+    cols: 100,
+    rows: 30,
+    now: at + 1000,
+    version: "0.2.123",
+    selected: 1,
+    collapsed: new Set(["ops"]),
+  });
+  assertGrid(rows, 100, 30);
+  assertGolden("cursor-group-100x30.txt", rows);
+  const text = screenText(rows);
+  assert.ok(text.includes("⊞ 📦 ops"), "the folded header wears the squared plus");
+  assert.ok(!text.includes("⊟ 📦 ops"), "…and not the squared minus");
+  for (const gone of ["nightly", "sleeper", "broken", "vacuum", "⊟ 📦 db"]) {
+    assert.ok(!text.includes(gone), `${gone} is folded away, header and all`);
+  }
+  assert.ok(text.includes("janitor") && text.includes("archivist"), "the root peers stay");
+  // The group row still carries its transitive rollup: a crash three levels down surfaces on
+  // the header that is now hiding it, which is the whole point of folding transitively.
+  const header = screenText(rows).split("\n").find((l) => l.includes("⊞ 📦 ops"));
+  assert.match(header, /✕ Crashed/, "the hidden crash still reaches the header");
+  const footer = footerOf(rows, 3).join("\n");
+  assert.ok(footer.includes("expand"), "the collapse hint names the verb the key would do next");
+  assert.ok(!footer.includes("collapse"), "…and not the one it just did");
+});
+
+test("the cursor on a queue lane", () => {
+  const { board, at } = liveBoard();
+  const rows = layout(board, { cols: 100, rows: 30, now: at + 1000, version: "0.2.123", selected: 14 });
+  assertGrid(rows, 100, 30);
+  assertGolden("cursor-lane-100x30.txt", rows);
+  const banded = rows.findIndex((row) => row.some((c) => c.bg === "selection"));
+  assert.ok(screenText(rows).split("\n")[banded].includes("🧵 heavy"), "the band is on the lane");
+  // A lane row's footer is the `queues` scope's two cells and no operator verb: a lane is not a
+  // card, and `h`/`l` there are the lane's own width keys.
+  const footer = footerOf(rows, 3).join("\n");
+  for (const cell of ["h narrow", "l widen"]) assert.ok(footer.includes(cell), `the footer carries ${cell}`);
+  for (const gone of ["s start", "t trigger", "r restart"]) {
+    assert.ok(!footer.includes(gone), `${gone} needs a card, so a lane row does not advertise it`);
+  }
+});
+
+test("the body scrolls to keep the cursor on screen", () => {
+  // A viewport far shorter than the board. There is no wrap and no jump: the offset is the
+  // minimal clamp, so walking down pushes one row at a time and `g` comes straight back.
+  const { board, at } = liveBoard();
+  const listRows = visibleRows(board, {});
+  // The height is read **at the selection**, because the footer's own ladder is
+  // selection-aware: a lane row's legend is one line where a service row's is three, and a
+  // scroll clamped against the wrong height would leave the cursor half a screen away.
+  const heightAt = (selected) => bodyHeight(board, { cols: 100, rows: 12, now: at, selected });
+  assert.ok(heightAt(0) > 0 && heightAt(0) < listRows.length, "a 12-row viewport is shorter than the board");
+  const shown = (selected, offset) =>
+    screenText(layout(board, { cols: 100, rows: 12, now: at + 1000, version: "0.2.123", selected, offset }))
+      .split("\n")
+      .slice(4, 4 + heightAt(selected));
+  // `G`: the last row is on screen, the first is not.
+  const last = listRows.length - 1;
+  const bottom = shown(last, scrollOffset(0, last, listRows.length, heightAt(last)));
+  assert.ok(bottom.some((l) => l.includes("🧵 heavy")), "the last row is visible after G");
+  assert.ok(!bottom.some((l) => l.includes("janitor")), "…and the first has scrolled off");
+  // `g`: straight back to the top.
+  const top = shown(0, scrollOffset(scrollOffset(0, last, listRows.length, heightAt(last)), 0, listRows.length, heightAt(0)));
+  assert.ok(top.some((l) => l.includes("janitor")), "g brings the first row back");
+  // The offset never strands the body: at every cursor position the selected row is on screen
+  // and the screen is still a whole 12 rows.
+  let offset = 0;
+  for (let selected = 0; selected < listRows.length; selected += 1) {
+    offset = scrollOffset(offset, selected, listRows.length, heightAt(selected));
+    const rows = layout(board, { cols: 100, rows: 12, now: at + 1000, version: "0.2.123", selected, offset });
+    assertGrid(rows, 100, 12);
+    assert.equal(
+      rows.filter((row) => row.some((c) => c.bg === "selection")).length,
+      1,
+      `the cursor's row is on screen at selected=${selected}`,
+    );
+  }
+  // A stale offset from a taller viewport is clamped into range rather than blanking the body:
+  // it lands on the last screenful, not past the end. (The cursor is never stranded there in
+  // practice — `scrollOffset` pulls the offset back down to a selection above it — but the
+  // layout takes the number it is handed, and the number can be stale by a resize.)
+  const stale = layout(board, { cols: 100, rows: 12, now: at + 1000, version: "0.2.123", selected: 0, offset: 999 });
+  assertGrid(stale, 100, 12);
+  assert.ok(screenText(stale).includes("🧵 heavy"), "the last screenful, not an empty body");
+  assert.equal(scrollOffset(999, 0, listRows.length, heightAt(0)), 0, "…and a real scroll would have come back");
+});
+
+// --- the confirm modal ---------------------------------------------------------------------
+
+/// The board `noise.jsonl` folds to at its first `service_stopping` — the only fixture that
+/// carries one before the drain. `janitor` is wedged in `Stopping` there, which is the one
+/// badge that makes the force gate reachable.
+function wedgedBoard() {
+  let board = seed({ logLines: 2000 });
+  let at = BASE;
+  let n = 0;
+  for (const line of readFileSync(join(HERE, "fixtures", "noise.jsonl"), "utf8").split("\n")) {
+    if (line === "") continue;
+    board = fold(board, JSON.parse(line), (at += STEP));
+    n += 1;
+    if (n >= 25) break;
+  }
+  return { board, at };
+}
+
+test("the force modal states what force does before it asks", () => {
+  const { board, at } = wedgedBoard();
+  assert.equal(board.services["janitor"].badge, "Stopping", "the capture's own wedged service");
+  const confirm = { verb: "force", targets: ["janitor"], skipped: 0 };
+  const rows = layout(board, { cols: 100, rows: 30, now: at + 1000, version: "0.2.123", confirm });
+  assertGrid(rows, 100, 30);
+  assertGolden("force-100x30.txt", rows);
+  const text = screenText(rows);
+  // The title is Sentence case (§8) and the body asks with the `stuck` qualifier that only
+  // fits there.
+  assert.ok(text.includes("┌ Force-stop "), "the title is Sentence case, in the border");
+  assert.ok(text.includes("Force-stop 1 stuck service?"), "the body asks, singular");
+  assert.ok(text.includes("🧹 janitor"), "the target is listed with its own status icon");
+  // **Both** honesty halves, before the `y`: what force ends, and what it leaves behind. A
+  // future edit that drops either fails here.
+  assert.ok(text.includes("Force kills the running work & abandons the wedged thread"), "the reach");
+  assert.ok(text.includes("The service reclaims once the abandoned thread finishes"), "the limitation");
+  // The hints are the `confirm` scope's own glyphs, unbracketed like every other hint on the
+  // page, and the accept label is the bare verb.
+  assert.ok(text.includes("y force  n cancel"), "y force  n cancel");
+  assert.ok(!text.includes("[y]") && !text.includes("[n]"), "no bracket dresses a key");
+});
+
+test("the fan-out modal names its verb, its count and what it skipped", () => {
+  // The four operator gates share one body, so the verb picks two words and the four modals
+  // cannot drift apart. Driven over a group whose members are a mix, so `skipped` is real.
+  const { board, at } = liveBoard();
+  const members = board.order.map((n) => board.services[n]).filter((s) => s.group.startsWith("ops"));
+  // `stop` is the verb this capture really splits on: three members are live and one is
+  // `Crashed`, which `can_stop` refuses — so the modal has both a list and a skipped count.
+  const eligible = members.filter((s) => s.badge !== "Crashed").map((s) => s.name);
+  assert.ok(eligible.length > 1 && eligible.length < members.length, "a real mix of eligible and not");
+  const confirm = { verb: "stop", targets: eligible, skipped: members.length - eligible.length };
+  const rows = layout(board, { cols: 100, rows: 30, now: at + 1000, version: "0.2.123", confirm });
+  assertGrid(rows, 100, 30);
+  assertGolden("fanout-100x30.txt", rows);
+  const text = screenText(rows);
+  assert.ok(text.includes(`┌ Stop ${eligible.length} services? `), "the title asks, and its count is the list's");
+  for (const name of eligible) assert.ok(text.includes(name), `${name} is listed`);
+  assert.ok(text.includes(`${confirm.skipped} skipped`), "the ineligible are counted, not silently dropped");
+  assert.ok(text.includes("y stop  n cancel"), "the accept label is the bare verb");
+  // The name cap lives in the **content**, not in the clipping: past ten targets the modal says
+  // how many it did not list.
+  const many = Array.from({ length: 14 }, (_, i) => `service-${i}`);
+  const capped = screenText(
+    layout(board, {
+      cols: 100,
+      rows: 30,
+      now: at + 1000,
+      version: "0.2.123",
+      confirm: { verb: "start", targets: many, skipped: 0 },
+    }),
+  );
+  assert.ok(capped.includes("service-9"), "the tenth is listed");
+  assert.ok(!capped.includes("service-10"), "the eleventh is not");
+  assert.ok(capped.includes("… and 4 more"), "…and is counted instead");
+  assert.ok(capped.includes("┌ Start 14 services? "), "the title's count is the whole set, not the shown one");
+});
+
+// --- the `?` overlay -------------------------------------------------------------------------
+
+test("the overlay lists every bound action, grouped by scope", () => {
+  // At a viewport that can hold the whole table. 51 rows of prose across eight scopes needs
+  // room; the next test is what happens when there is none.
+  const { board, at } = liveBoard();
+  const rows = layout(board, { cols: 160, rows: 44, now: at + 1000, version: "0.2.123", help: true });
+  assertGrid(rows, 160, 44);
+  assertGolden("help-160x44.txt", rows);
+  const text = screenText(rows);
+  // Every scope heading and every one of the 51 rows, once, in **reading order** — each
+  // category runs down its own column and the columns sit side by side, so the sequence is
+  // read column by column rather than line by line. Read off the *cells*, because two scopes
+  // may legitimately spell one row the same way (`g Top` is both `output.tree.first` and
+  // `output.log.top`) and a substring scan would count one twice and the other never.
+  const expected = [];
+  for (const scope of SCOPES) {
+    expected.push(scope);
+    for (const row of DEFAULT_KEYS.filter((r) => r.scope === scope)) {
+      expected.push(`${all(idOf(row))} ${DESCRIPTIONS[idOf(row)]}`);
+    }
+  }
+  assert.deepEqual(overlayReading(rows), expected, "every scope and every row, once, in table order");
+  assert.equal(overlayRows(rows).length, DEFAULT_KEYS.length, "all 51 rows are laid out");
+  assert.ok(!text.includes("more keys"), "nothing was shed at this size");
+  // The unhandled rows are dim and carry their reason; the handled ones are not dim.
+  const dimOf = (label) => {
+    for (const row of rows) {
+      const at_ = row.findIndex((c) => c.fg === "legend" && c.text === label);
+      if (at_ !== -1) return row[at_].dim;
+    }
+    return null;
+  };
+  assert.equal(dimOf("Move selection up"), false, "a key this page takes is lit");
+  assert.equal(dimOf("Output"), true, "one it has no surface for is dim");
+  assert.equal(dimOf("Widen the service's lane"), true);
+  // …and the reason is beside it, once per scope where a whole scope shares one.
+  assert.ok(text.includes("Output — No run view on this page"), "the per-row reason");
+  assert.ok(text.includes("output.tree — No run view on this page"), "the per-scope one, on the heading");
+  assert.equal(
+    text.split("No run view on this page").length - 1,
+    4,
+    "the three output scopes say it once each, plus the overview's own `o` — not twenty times",
+  );
+  // The two page-level facts.
+  assert.ok(text.includes("a rebound `keys { … }` block is not mirrored here"), "the rebind caveat");
+  assert.ok(text.includes("Ctrl+R is afkd's reload"), "the interception, stated where the keys are");
+  // The partial action carries its boundary rather than reading as fully live.
+  assert.ok(text.includes("Toggle group — Groups only — no activity peek"));
+});
+
+test("an overlay too big for the viewport sheds and says how much", () => {
+  // The honest failure. 51 rows of prose do not fit 100×30 at any rung, so the overlay shows
+  // the columns that fit and states the count it could not — never quietly claiming to be the
+  // whole keymap when a column of it is off the edge.
+  const { board, at } = liveBoard();
+  const rows = layout(board, { cols: 100, rows: 30, now: at + 1000, version: "0.2.123", help: true });
+  assertGrid(rows, 100, 30);
+  const text = screenText(rows);
+  const shed = text.match(/… and (\d+) more keys — widen the viewport/);
+  assert.notEqual(shed, null, "it says how many it could not lay out");
+  assert.equal(overlayRows(rows).length + Number(shed[1]), DEFAULT_KEYS.length, "shown + shed is the whole table");
+  // The preamble survives the shed: the two facts are page-level and are not one of the rows.
+  assert.ok(text.includes("Ctrl+R is afkd's reload"));
+  // A wider viewport sheds strictly less — the ladder goes one way.
+  const wider = screenText(layout(board, { cols: 130, rows: 34, now: at + 1000, version: "0.2.123", help: true }));
+  const widerShed = wider.match(/… and (\d+) more keys/);
+  assert.ok(widerShed === null || Number(widerShed[1]) < Number(shed[1]), "a bigger viewport sheds less");
+});
+
+// --- §8: what a popup owes the screen behind it ------------------------------------------------
+
+test("a popup recedes the frame behind it and changes nothing else", () => {
+  // The differential: the same board, rendered with and without the overlay. Every cell outside
+  // the popup must differ in exactly one bit — `dim` — and a bold cell must lose its weight
+  // rather than carry both, which the golden planes could not spell.
+  const { board, at } = liveBoard();
+  const options = { cols: 100, rows: 30, now: at + 1000, version: "0.2.123", selected: 3 };
+  const plain = layout(board, options);
+  const withPopup = layout(board, { ...options, confirm: { verb: "force", targets: ["janitor"], skipped: 0 } });
+  assertGrid(withPopup, 100, 30);
+  // The rows above and below the box are the backdrop whole, so they are the clean comparison.
+  const boxed = withPopup.map((row) => row.some((c) => c.fg === "recede" && c.text.startsWith("│")));
+  let compared = 0;
+  withPopup.forEach((row, i) => {
+    if (boxed[i] || row.some((c) => c.text.includes("┌") || c.text.includes("└"))) return;
+    compared += 1;
+    assert.deepEqual(
+      row.map((c) => ({ ...c, dim: null, bold: null })),
+      plain[i].map((c) => ({ ...c, dim: null, bold: null })),
+      `row ${i} is the same cells behind the popup`,
+    );
+    for (const c of row) assert.equal(c.dim, true, `row ${i}: every backdrop cell recedes`);
+    for (const c of row) assert.equal(c.bold, false, `row ${i}: a receded cell is dim, never dim and bold`);
+  });
+  assert.ok(compared >= 4, `the differential really compared some rows (${compared})`);
+  // The column header is the page's one bold band, and it is one of the rows above the box —
+  // so "a bold cell recedes to dim alone" is exercised rather than assumed.
+  assert.ok(plain[3].some((c) => c.bold), "the column header is bold on a bare frame");
+});
+
+test("every popup owns exactly one gutter row and two gutter columns at each end", () => {
+  // §8's gutter, over the inputs that break a hand-padded one: a very long name, a wide-CJK
+  // one, and one carrying a combining mark. The rule is that no call site pads its own body —
+  // the frame does — so the geometry must not move with the content.
+  //
+  // The box is found by its **cells**, not by scanning for a corner glyph: a tree connector
+  // spells `└─ ` too, and a text scan would find the `ops::db` row before the border.
+  const { board, at } = liveBoard();
+  const names = [
+    "ops::a-very-long-service-name-that-runs-past-any-reasonable-column",
+    "ops::監視サービス",
+    "ops::café́",
+    "ops::x",
+  ];
+  for (const name of names) {
+    const moved = renamed(board, "ops::nightly", name);
+    const confirm = { verb: "fire", targets: [name], skipped: 0 };
+    const rows = layout(moved, { cols: 100, rows: 30, now: at + 1000, version: "0.2.123", confirm });
+    assertGrid(rows, 100, 30);
+    const corner = (glyph) => rows.findIndex((row) => row.some((c) => c.fg === "recede" && c.text === glyph));
+    const top = corner("┌");
+    const bottom = corner("└");
+    assert.ok(top !== -1 && bottom > top, `${name}: the box has both borders`);
+    // The body rows sit between them, bounded by the two `│` cells. Sliced in **cells**, so a
+    // wide grapheme inside the box is measured the way the box was sized.
+    const body = rows.slice(top + 1, bottom).map((row) => {
+      let atCell = 0;
+      const edges = [];
+      for (const c of row) {
+        if (c.fg === "recede" && c.text === "│") edges.push(atCell);
+        atCell += c.width;
+      }
+      assert.equal(edges.length, 2, `${name}: a body row has exactly two vertical borders`);
+      return { row, left: edges[0] + 1, right: edges[1] };
+    });
+    assert.ok(body.length >= 3, `${name}: a body with a gutter at each end and content between`);
+    /// One body row's inside, as text.
+    const inside = ({ row, left, right }) => {
+      let atCell = 0;
+      let out = "";
+      for (const c of row) {
+        if (atCell >= left && atCell + c.width <= right) out += c.text;
+        atCell += c.width;
+      }
+      return out;
+    };
+    assert.equal(inside(body[0]).trim(), "", `${name}: one blank row inside the top border`);
+    assert.equal(inside(body[body.length - 1]).trim(), "", `${name}: and one inside the bottom`);
+    assert.notEqual(inside(body[1]).trim(), "", `${name}: exactly one — the row below it is content`);
+    assert.notEqual(inside(body[body.length - 2]).trim(), "", `${name}: and the row above the bottom is too`);
+    // Two blank columns inside each vertical border, on every content row — the gutter the
+    // frame owns, which is why a name of any width leaves it alone.
+    for (const line of body) {
+      const text = inside(line);
+      if (text.trim() === "") continue;
+      assert.equal(text.slice(0, 2), "  ", `${name}: two gutter columns on the left`);
+      assert.equal(text.slice(-2), "  ", `${name}: two on the right`);
+    }
+    // …and the name really is inside, whole: the cap is about count, not about width.
+    assert.ok(body.some((line) => inside(line).includes(name)), `${name} is listed whole`);
+  }
+});
+
+/// The overlay read in its own reading order: each category runs **down** a column and the
+/// columns sit side by side, so the sequence is `(column, row)` rather than `(row, column)`.
+/// Returns one string per entry — a scope heading, or `keys label` for a row — which is the
+/// projection a table-order assertion can be written against.
+function overlayReading(rows) {
+  const wanted = new Set(Object.values(DESCRIPTIONS));
+  const found = [];
+  rows.forEach((row, r) => {
+    let col = 0;
+    for (let i = 0; i < row.length; i += 1) {
+      const c = row[i];
+      // A heading: the one bold cell the overlay mints. The backdrop's own bold column header
+      // cannot collide, because a receded cell loses its weight.
+      if (c.bold && c.fg === "bright" && c.text.trim() !== "") found.push({ col, r, text: c.text.trim() });
+      else if (
+        c.fg === "bright" &&
+        row[i + 1]?.text === " " &&
+        row[i + 2]?.fg === "legend" &&
+        wanted.has(row[i + 2].text)
+      ) {
+        found.push({ col, r, text: `${c.text.trim()} ${row[i + 2].text}` });
+      }
+      col += c.width;
+    }
+  });
+  found.sort((a, b) => (a.col === b.col ? a.r - b.r : a.col - b.col));
+  return found.map((f) => f.text);
+}
+
+/// The `?` overlay's rows as `{keys, label}` pairs, read off the rendered cells: a bright key
+/// cell, the one joining space, and the legend label beside it — the three `overlayCells` mints
+/// from one row. Only pairs whose label is a **description** count, so the footer's own
+/// lower-case hints below the popup cannot drift into the tally.
+function overlayRows(rows) {
+  const wanted = new Set(Object.values(DESCRIPTIONS));
+  const out = [];
+  for (const row of rows) {
+    for (let i = 0; i + 2 < row.length; i += 1) {
+      if (row[i].fg !== "bright" || row[i + 1].text !== " " || row[i + 2].fg !== "legend") continue;
+      if (!wanted.has(row[i + 2].text)) continue;
+      out.push({ keys: row[i].text.trim(), label: row[i + 2].text });
+    }
+  }
+  return out;
+}
+
+test("the key glyphs are canonical on every surface, not only the footer", () => {
+  // `legend::assert_canonical_key_glyphs`, widened to the two popups. A modal and an overlay
+  // are full of key cells, and a bracketed or lower-cased one there would be as wrong as in the
+  // footer.
+  const { board, at } = wedgedBoard();
+  const screens = [
+    layout(board, { cols: 100, rows: 30, now: at + 1000, version: "0.2.123", confirm: { verb: "force", targets: ["janitor"], skipped: 0 } }),
+    layout(board, { cols: 160, rows: 44, now: at + 1000, version: "0.2.123", help: true }),
+  ];
+  for (const rows of screens) {
+    // The key cells **structurally** — `bright`-toned runs, which is what the whitening is —
+    // rather than words scraped back out of the rendered line.
+    const keys = rows.flat().filter((c) => c.fg === "bright" && c.text.trim() !== "").map((c) => c.text.trim());
+    assert.ok(keys.length > 0, "the surface carries key cells");
+    for (const key of keys) {
+      for (const bad of ["[", "]", "ctrl-"]) {
+        assert.ok(!key.includes(bad), `${JSON.stringify(key)} spells no ${bad}`);
+      }
+      for (const bad of ["enter", "esc", "pgup", "pgdn", "space", "tab", "backspace"]) {
+        assert.ok(!key.split("/").includes(bad), `${JSON.stringify(key)} takes ${bad}'s Title-case form`);
+      }
+    }
+  }
+  // …and the overlay really does carry the Title-case ones, so the scan above is not vacuous.
+  const overlay = screenText(screens[1]);
+  for (const glyph of ["Enter/Space", "Ctrl+R", "PgUp", "PgDn", "Esc", "Tab", "↑", "↓", "←", "→"]) {
+    assert.ok(overlay.includes(glyph), `the overlay spells ${glyph}`);
+  }
+  // A dialog's title is Sentence case: a leading capital and no Title Case run.
+  const titles = screenText(screens[0]).split("\n").concat(overlay.split("\n"))
+    .map((l) => l.match(/┌ (.+?) ─/))
+    .filter((m) => m !== null)
+    .map((m) => m[1]);
+  assert.deepEqual(titles, ["Force-stop", "Help"], "the two titles on screen");
+  for (const title of titles) assert.match(title, /^[A-Z][^A-Z]*$/, `${title} is Sentence case`);
+});
+
+// --- the flash -------------------------------------------------------------------------------
+
+test("a flash owns the footer for four seconds and reverts byte for byte", () => {
+  const { board, at } = liveBoard();
+  const options = { cols: 100, rows: 30, now: at + 1000, version: "0.2.123", selected: 7 };
+  const before = layout(board, options);
+  const flashed = layout(board, { ...options, flash: "Fired ops::nightly" });
+  assertGrid(flashed, 100, 30);
+  // The flash **is** the footer, at precedence 2: one line, replacing the contextual legend
+  // rather than sitting under it.
+  const footer = footerOf(flashed, 1)[0];
+  assert.ok(footer.startsWith("Fired ops::nightly"), "the flash is the footer's own line");
+  assert.ok(!screenText(flashed).includes("? help"), "…and the contextual hints are not beside it");
+  // A footer of one row leaves the body two rows taller, which is why expiry has to revert
+  // exactly rather than approximately.
+  assert.deepEqual(
+    screenText(layout(board, { ...options, flash: null })),
+    screenText(before),
+    "with no flash the screen is the one it was before, byte for byte",
+  );
+  // Precedence 1 beats it: while typing, the prompt owns the footer.
+  const typing = layout(board, { ...options, flash: "Fired ops::nightly", typing: "night" });
+  assertGrid(typing, 100, 30);
+  const prompt = footerOf(typing, 1)[0];
+  assert.ok(prompt.startsWith("/ filter: night_"), "the prompt, with its own key glyph and its caret");
+  assert.ok(!prompt.includes("Fired"), "…and the flash is not on screen at all");
+  // An overlong message is cut to the row by **measured width**, not by UTF-16 unit: a daemon's
+  // refusal is its own sentence and can carry a wide grapheme at the edge.
+  const long = `監視サービス ${"x".repeat(200)}`;
+  const cut = layout(board, { ...options, flash: long });
+  assertGrid(cut, 100, 30);
+  assert.ok(footerOf(cut, 1)[0].startsWith("監視サービス"), "the wide head survives");
+  // …and one made **entirely** of wide graphemes, so the cut lands mid-cluster rather than
+  // conveniently between two.
+  const wide = layout(board, { ...options, flash: "監".repeat(120) });
+  assertGrid(wide, 100, 30);
+});
+
+test("a flash and a filter affordance are the two the footer arms on", () => {
+  // The `Active` affordance is precedence 3's, and a live flash outranks it — so a needle set
+  // while a flash is up does not put two answers on one row.
+  const { board, at } = liveBoard();
+  const options = { cols: 100, rows: 30, now: at + 1000, version: "0.2.123", filter: "ops" };
+  assert.ok(screenText(layout(board, options)).includes("/ops (esc)"), "the affordance, with no flash");
+  const both = layout(board, { ...options, flash: "Starting archivist" });
+  assertGrid(both, 100, 30);
+  assert.equal(footerOf(both, 1)[0].trim(), "Starting archivist", "the flash alone");
 });

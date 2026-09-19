@@ -681,11 +681,15 @@ fn the_verbs_accept_the_shipped_manifest() {
         "README.md",
         "index.html",
         "top.mjs",
-        // The fold, the layout, the painter, the stylesheet, the recorded captures and the
-        // golden screens all travel with the plugin: a shipped file nothing asserts is
-        // installed can silently stop shipping.
+        // The fold, the keymap, the layout, the session, the key seam, the painter, the
+        // stylesheet, the recorded captures and the golden screens all travel with the
+        // plugin: a shipped file nothing asserts is installed can silently stop shipping,
+        // and a page whose `import` lands on a 404 is a blank screen.
         "fold.mjs",
+        "keymap.mjs",
         "layout.mjs",
+        "session.mjs",
+        "input.mjs",
         "paint.mjs",
         "dashboard.css",
         "fixtures/snapshot.jsonl",
@@ -1073,7 +1077,10 @@ fn the_static_allowlist_serves_three_extensions_and_nothing_else() {
         ("/index.html", "text/html"),
         ("/top.mjs", "text/javascript"),
         ("/fold.mjs", "text/javascript"),
+        ("/keymap.mjs", "text/javascript"),
         ("/layout.mjs", "text/javascript"),
+        ("/session.mjs", "text/javascript"),
+        ("/input.mjs", "text/javascript"),
         ("/paint.mjs", "text/javascript"),
         ("/dashboard.css", "text/css"),
     ] {
@@ -1386,21 +1393,30 @@ fn node_available() -> bool {
 
 #[test]
 fn the_plugins_own_suites_run_under_node() {
-    // The plugin's fold, its layout and its painter are javascript, and nothing in `ci.yml`
-    // runs javascript. Rather than grow the workflow a node step, the gate lives here: `cargo
+    // The plugin's fold, its keymap, its layout, its session, its key seam and its painter are
+    // javascript, and nothing in `ci.yml` runs javascript. Rather than grow the workflow a node step, the gate lives here: `cargo
     // test` shells out to `node --test` over each of the plugin's own suites and fails on its
     // exit code, so a broken fold — or a dashboard that stopped laying out the way its
     // committed golden screens say it does — reddens the same run a broken crate does.
     //
-    // All three are fixture-driven — every expectation comes off the recorded captures under
+    // All six are fixture-driven — every expectation comes off the recorded captures under
     // `fixtures/` — so this leg also proves those files are still readable and still hold the
-    // variety each test opens by asserting.
+    // variety each test opens by asserting. Two of them reach further still: `keymap.test.mjs`
+    // reads `crates/config/src/keymap.rs` and holds the page's transcription of `DEFAULT_KEYS`
+    // to it row for row, so a rebind in the Rust reddens the javascript in the same run.
     if !node_available() {
         eprintln!("skipping: node is not on PATH, and the plugin's suites are javascript");
         return;
     }
     let mut passed = 0u32;
-    for name in ["fold.test.mjs", "layout.test.mjs", "paint.test.mjs"] {
+    for name in [
+        "fold.test.mjs",
+        "keymap.test.mjs",
+        "layout.test.mjs",
+        "paint.test.mjs",
+        "session.test.mjs",
+        "input.test.mjs",
+    ] {
         let suite = plugin_root().join(name);
         assert!(suite.is_file(), "{name} ships beside the module it covers");
 
@@ -1430,7 +1446,7 @@ fn the_plugins_own_suites_run_under_node() {
             .and_then(|n| n.trim().parse::<u32>().ok())
             .unwrap_or_else(|| panic!("node --test reported no pass count for {name}:\n{report}"));
     }
-    // A floor over all three suites, so it only ever under-counts: a test added to any of
-    // them is not a reason to touch this number, and a suite that stopped running is.
-    assert!(passed >= 44, "the suites really ran ({passed} tests)");
+    // A floor over all six suites, so it only ever under-counts: a test added to any of them
+    // is not a reason to touch this number, and a suite that stopped running is.
+    assert!(passed >= 106, "the suites really ran ({passed} tests)");
 }

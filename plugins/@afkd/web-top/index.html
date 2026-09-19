@@ -11,5 +11,10 @@
      height — measured rather than assumed, because the grid is sized in cells and a cell is
      whatever this visitor's monospace stack turns out to be. -->
 <span id="probe">0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000</span>
-<div id="screen"></div>
+<!-- The grid takes focus so it can take keys: `tabindex` makes it focusable at all and
+     `autofocus` hands it the keyboard on load, so a page that just opened is already
+     pressable. Keys are captured, never stolen — `input.mjs` reads a keydown only while this
+     element is the document's active one, so the address bar and every browser chord keep
+     working. -->
+<div id="screen" tabindex="0" autofocus></div>
 <script type="module" src="/top.mjs"></script>

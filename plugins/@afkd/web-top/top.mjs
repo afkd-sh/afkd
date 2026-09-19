@@ -5,11 +5,15 @@
 // the board (pure, DOM-free, clock-free) and `layout.mjs` is the screen (pure, DOM-free,
 // cells rather than pixels). This module is the shell around them — the connection, the
 // clock, the cell probe and the resize — and it is deliberately the only file here that names
-// `document` or `window`.
+// `document` or `window`. `session.mjs` is the third pure module (this tab's cursor, folds,
+// filter, modal, overlay and flash) and `input.mjs` the key seam, which reaches the DOM only
+// through the one element it is handed.
 
 import { fold, seed } from "./fold.mjs";
-import { cell, layout, textWidth, truncateWidth } from "./layout.mjs";
+import { installKeys } from "./input.mjs";
+import { bodyHeight, cell, layout, textWidth, truncateWidth } from "./layout.mjs";
 import { paint } from "./paint.mjs";
+import { flashOf, needleOf, newSession, noteFrame, rowsOf, selectedIndex, typingOf } from "./session.mjs";
 
 const probe = document.getElementById("probe");
 const screen = document.getElementById("screen");
@@ -26,6 +30,10 @@ const REPAINT_MS = 250;
 const HEARTBEAT_MS = 1000;
 
 let board = seed();
+// This tab's own cursor, folds, filter, modal, overlay and flash. It is per **subscriber**:
+// every browser gets its own attach from the relay, so every browser gets its own session, and
+// nothing here is persisted or pushed back to the daemon.
+let session = newSession();
 let streamId = null;
 let version = "";
 let notice = "connecting";
@@ -53,10 +61,29 @@ function grid() {
   };
 }
 
+/// The options `layout()` and `bodyHeight()` are both read through — one description of what
+/// this tab is looking at, so the height a scroll is clamped against is the height that paints.
+function view(cols, rows, now) {
+  return {
+    cols,
+    rows,
+    now,
+    version,
+    selected: selectedIndex(session, rowsOf(session, board)) ?? -1,
+    offset: session.offset,
+    filter: needleOf(session),
+    collapsed: session.collapsed,
+    typing: typingOf(session),
+    flash: flashOf(session, now),
+    confirm: session.confirm,
+    help: session.help,
+  };
+}
+
 /// Lay the board out at whatever the viewport currently measures and paint it.
 function render() {
   const { cols, rows } = grid();
-  const rendered = layout(board, { cols, rows, now: performance.now(), version });
+  const rendered = layout(board, view(cols, rows, performance.now()));
   // The connection's own state is not board state — the fold paints nothing and knows nothing
   // about a socket — so it is overwritten onto the screen's last row, where a terminal would
   // put a flash. It is the one string on the page the layout did not produce.
@@ -114,7 +141,11 @@ stream.addEventListener("message", (e) => {
   } catch {
     return;
   }
-  board = fold(board, frame, performance.now());
+  const now = performance.now();
+  board = fold(board, frame, now);
+  // The two frames `fold.mjs` will not fold, because they are not board state: a reload's
+  // summary and a daemon refusal are footer lines, and this is where they become one.
+  session = noteFrame(session, frame, now);
   schedulePaint();
 });
 
@@ -149,6 +180,36 @@ setInterval(render, HEARTBEAT_MS);
 document.fonts.ready.then(render);
 render();
 
-// The stream handle, so a console (and the card that puts keys on this page) can reach this
-// subscriber's own attach.
+installKeys({
+  element: screen,
+  read: () => {
+    const { cols, rows } = grid();
+    return { session, board, streamId, bodyHeight: bodyHeight(board, view(cols, rows, performance.now())) };
+  },
+  write: (next) => {
+    session = next;
+  },
+  post: (body) =>
+    fetch("/command", { method: "POST", body: JSON.stringify(body) })
+      .then((reply) => (reply.ok ? { ok: true, message: "" } : reply.text().then((text) => ({ ok: false, message: faultOf(text) }))))
+      // A fetch that never reached the relay is a refusal too, and a silent one would leave the
+      // ack on screen claiming a command that was never posted.
+      .catch((err) => ({ ok: false, message: `the command did not reach the relay: ${err.message}` })),
+  now: () => performance.now(),
+  // A key press repaints at once rather than waiting on the throttle: the throttle is there to
+  // survive an attach burst, and an operator's own keystroke is not one.
+  repaint: render,
+});
+
+/// The relay's fault sentence out of its JSON body, or the body itself when it is not JSON —
+/// the page never guesses at a refusal it was told about.
+function faultOf(text) {
+  try {
+    return JSON.parse(text).message ?? text;
+  } catch {
+    return text;
+  }
+}
+
+// The stream handle, so a console can reach this subscriber's own attach.
 window.afkdStream = () => streamId;

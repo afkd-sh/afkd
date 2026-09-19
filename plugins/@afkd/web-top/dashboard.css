@@ -91,6 +91,20 @@ body {
   overflow: hidden;
 }
 
+/* The focus ring. The UA outline is drawn *outside* the box, and this box is the viewport, so
+   the default would be painted off-screen entirely — the one affordance saying "this grid has
+   the keyboard" would be invisible. An inset ring in the accent hue puts it back on the grid,
+   and `:focus-visible` keeps it off a pointer click, which is the convention every browser
+   holds. It costs no cell: an inset box-shadow paints over the ground, not in the flow. */
+#screen:focus {
+  outline: none;
+}
+
+#screen:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 1px var(--term-accent-dim);
+}
+
 /* One row, one line. `height` rather than `line-height` alone so a row with no ink (the
    spacer, a short body) occupies exactly the cell height the probe measured, and `overflow`
    so a tall fallback glyph cannot grow the row under the ones below it. */

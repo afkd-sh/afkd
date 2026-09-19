@@ -27,6 +27,17 @@
 // of one clock.
 
 import { queues } from "./fold.mjs";
+import {
+  DEFAULT_KEYS,
+  DESCRIPTIONS,
+  HANDLED,
+  NOTES,
+  REFUSED_WHILE_QUITTING,
+  SCOPES,
+  all,
+  glyphs,
+  idOf,
+} from "./keymap.mjs";
 
 // --- measurement -------------------------------------------------------------------
 //
@@ -736,10 +747,11 @@ const TREE_CONNECTOR_LAST = "└─ ";
 const TREE_GUIDE_BAR = "│  ";
 const TREE_GUIDE_BLANK = "   ";
 const TREE_TOP_LEVEL_INDENT = "  ";
-/// `layout::TREE_CHEVRON_EXPANDED` — a squared minus, not a triangle: a collapsed group must
-/// not share a silhouette with the `▶` running badge. Nothing on this page collapses yet (no
-/// keys), so only the expanded spelling is reachable.
+/// `layout::TREE_CHEVRON_EXPANDED` / `TREE_CHEVRON_COLLAPSED` — a squared minus and a squared
+/// plus, not triangles: a collapsed group must not share a silhouette with the `▶` running
+/// badge.
 const TREE_CHEVRON_EXPANDED = "⊟";
+const TREE_CHEVRON_COLLAPSED = "⊞";
 
 /// `layout::DEFAULT_ICON` and its three twins — the 2×2 over (trouble, executing), plus the
 /// stopped refinement of the clean-and-parked cell.
@@ -912,7 +924,17 @@ function groupRollup(members, path) {
 /// alike) beneath it in first-appearance config order, and a bare un-namespaced service as a
 /// root peer row taking its place in that same sequence. Every visible service appears
 /// exactly once, contiguous under its group's header.
-function buildRows(board, filter) {
+///
+/// The **flat** arm (`v`) is not modelled: this page paints the grouped board and `v` is
+/// listed-but-inert (`keymap.mjs`'s `NOTES`).
+///
+/// `collapsed` is the set of group paths whose descendants are folded away — the page's
+/// inversion of `DashboardModel`'s `expanded` set, and the reason is D3: the terminal boots
+/// flat, so its collapse default is never the first thing an operator sees, while this page
+/// has no flat arm and an expanded-set default would boot to nothing but headers. A non-empty
+/// `filter` force-expands the survivors for display without writing the set, which is
+/// `visible_rows`'s own rule.
+function buildRows(board, filter, collapsed) {
   const keep = (name) => keptByFilter(name, filter);
   // Insert: each card walks the `::` boundaries of its group, find-or-creating one node per
   // prefix path, and lands as a leaf in the deepest node. Find-or-create appends on first
@@ -942,6 +964,7 @@ function buildRows(board, filter) {
   // header, the rollup its members fold to. A root row draws no connector, so its `last` is
   // moot — pinned true, the spelling a bare top-level row has always carried.
   const rows = [];
+  const folded = (path) => filter === "" && collapsed.has(path);
   const walk = (level, depth, guides) => {
     level.forEach((entry, i) => {
       const last = depth === 0 || i + 1 === level.length;
@@ -949,13 +972,49 @@ function buildRows(board, filter) {
       if (entry.kind === "service") {
         rows.push({ kind: "service", svc: entry.svc, depth, prefix });
       } else {
-        rows.push({ kind: "group", path: entry.path, depth, prefix });
+        rows.push({ kind: "group", path: entry.path, depth, prefix, collapsed: folded(entry.path) });
+        if (folded(entry.path)) return;
         walk(entry.children, depth + 1, depth === 0 ? [] : guides.concat([last ? TREE_GUIDE_BLANK : TREE_GUIDE_BAR]));
       }
     });
   };
   walk(roots, 0, []);
   return rows;
+}
+
+/**
+ * The whole visible row sequence at one filter and one fold set — the service and group rows,
+ * then the `Queues` section's blank spacer, header and lanes. `layout()` builds the body from
+ * exactly this, and the cursor indexes exactly this, so the row a key acts on is the row that
+ * paints and there is no second sequence to drift.
+ *
+ * `options.filter` is the `/` needle (default none) and `options.collapsed` the folded group
+ * paths (default none).
+ */
+export function visibleRows(board, options = {}) {
+  const rows = buildRows(board, options.filter ?? "", options.collapsed ?? new Set());
+  const lanes = queues(board);
+  if (lanes.length > 0) {
+    if (rows.length > 0) rows.push({ kind: "spacer" });
+    rows.push({ kind: "queuesHeader" });
+    for (const lane of lanes) rows.push({ kind: "queue", lane });
+  }
+  return rows;
+}
+
+/**
+ * One row's identity — `model::row_key`: a group by its full path, a service by its qualified
+ * name, a lane by its canonical name, and `null` for the section's spacer and header, which
+ * are the two rows the cursor may not sit on. The cursor holds one of these rather than an
+ * index, so a fold that adds or drops a service cannot slide it onto a neighbour.
+ */
+export function rowKey(row) {
+  if (row === undefined) return null;
+  if (row.kind === "group") return { kind: "group", key: row.path };
+  if (row.kind === "service") return { kind: "service", key: row.svc.name };
+  // A lane’s identity is its canonical name, which `queues()` spells `lane`.
+  if (row.kind === "queue") return { kind: "queue", key: row.lane.lane };
+  return null;
 }
 
 /// The identity parts of one list row — the tree prefix, the icon-and-markers body and the
@@ -968,7 +1027,7 @@ function identityOf(row) {
     // tint of its own: a crashed member surfaces through the `State` cell's own badge.
     return {
       prefix: row.prefix,
-      body: `${TREE_CHEVRON_EXPANDED} ${groupIcon(row.path)} `,
+      body: `${row.collapsed ? TREE_CHEVRON_COLLAPSED : TREE_CHEVRON_EXPANDED} ${groupIcon(row.path)} `,
       name: leafSegment(row.path),
       tint: "ink",
     };
@@ -1149,55 +1208,10 @@ function queueCompose(cols, groupsOfCells) {
 // `crates/tui/src/layout.rs`'s `footer` (which cells each selection composes) and
 // `crates/tui/src/keys.rs` (where every advertised glyph comes from).
 //
-// The keymap is **not on the wire** — `crates/app/src/proto.rs` carries no keys field — so
-// this table is the *stock* one, a mirror of `afkd_config`'s `DEFAULT_KEYS` restricted to the
-// three scopes the overview lives in, spelled with `keys::glyph`'s vocabulary. An operator
-// who rebinds `x` sees `x` here and a different key in their terminal; that is stated in the
-// README rather than hidden.
-
-const DEFAULT_CHORDS = {
-  "global.quit": ["q", "Ctrl+C"],
-  "global.reload": ["Ctrl+R"],
-  "global.help": ["?"],
-  "overview.service_start": ["s"],
-  "overview.service_stop": ["x"],
-  "overview.service_fire": ["t"],
-  "overview.service_restart": ["r"],
-  "overview.service_peek": ["Enter", "Space"],
-  "overview.show_output": ["o"],
-  "overview.show_info": ["i"],
-  "overview.group_collapse": ["h", "←"],
-  "overview.group_expand": ["l", "→"],
-  "overview.group_collapse_all": ["H"],
-  "overview.group_expand_all": ["L"],
-  "overview.view": ["v"],
-  "overview.up": ["k", "↑"],
-  "overview.down": ["j", "↓"],
-  "overview.first": ["g"],
-  "overview.last": ["G"],
-  "overview.filter": ["/"],
-  "overview.filter_clear": ["Esc"],
-  "overview.filter_busy": ["b"],
-  "overview.queue_widen": ["+"],
-  "overview.queue_narrow": ["-"],
-  "queues.narrow": ["h", "←"],
-  "queues.widen": ["l", "→"],
-};
-
-/// `keys::REFUSED_WHILE_QUITTING` — the display half of the daemon's blanket drain refusal.
-/// A refused action reads as **unbound**, so every composer below drops its cell by the
-/// existing "no chord ⇒ no hint" rule and no call site has to know about the drain.
-const REFUSED_WHILE_QUITTING = [
-  "overview.service_start",
-  "overview.service_stop",
-  "overview.service_fire",
-  "overview.service_restart",
-  "overview.queue_widen",
-  "overview.queue_narrow",
-  "queues.narrow",
-  "queues.widen",
-  "global.reload",
-];
+// The chords themselves live in `keymap.mjs` — the whole 51-row transcription of afkd's
+// `DEFAULT_KEYS`, pinned against the Rust by its own suite — because the input side reads the
+// same table. What this file spends it on is one rule: an action with no chord renders no hint
+// at all, because a footer must never advertise an unpressable key.
 
 /// `legend::HELP_LABEL` — matched by the hide rung to find the one key it keeps, so the match
 /// cannot drift from what the builders emit.
@@ -1208,8 +1222,7 @@ const POISON_RECOVERY = "force-abandoned; its thread has not finished yet";
 
 /// The `Keys` display view (`keys::Keys`): the chord table plus this frame's drain bit.
 function keysOf(quitting) {
-  const chords = (action) =>
-    quitting && REFUSED_WHILE_QUITTING.includes(action) ? [] : (DEFAULT_CHORDS[action] ?? []);
+  const chords = (action) => (quitting && REFUSED_WHILE_QUITTING.includes(action) ? [] : glyphs(action));
   const primary = (action) => chords(action)[0] ?? null;
   return {
     primary,
@@ -1520,8 +1533,16 @@ function groupControlHints(keys, members) {
 ///
 /// The seams (`BREAK`) cut the same way the terminal cuts them — act on this · inspect it ·
 /// move around · the daemon — so the grid runs each category down its own column.
-function planFooter(board, rows, selected, filter, quitting) {
+function planFooter(board, rows, selected, filter, quitting, typing, flash) {
   const keys = keysOf(quitting);
+  // Precedence 1 — while typing, the prompt owns the footer. Its leading glyph is the
+  // `filter` key itself, so a prose-embedded key still tracks the table.
+  if (typing !== null) {
+    return [bare(`${keys.primary("overview.filter") ?? ""} filter: ${typing}_`)];
+  }
+  // Precedence 2 — a live flash replaces the contextual footer. Placed **before** the
+  // contextual build so expiry reverts to the byte-for-byte same line.
+  if (flash !== null) return [bare(flash)];
   const push = (into, hint) => {
     if (hint !== null) into.push(hint);
   };
@@ -1576,9 +1597,15 @@ function planFooter(board, rows, selected, filter, quitting) {
       .filter((svc) => svc !== undefined && inSubtree(svc.group, row.path));
     hints.push(...groupControlHints(keys, members));
     hints.push(BREAK);
-    // The collapse hint names both `Enter` and the directional key for the current state; the
-    // page's groups are all expanded, so the verb it names is `collapse`.
-    push(hints, keys.hintPair("overview.service_peek", "overview.group_collapse", "collapse"));
+    // The collapse hint names both `Enter` and the directional key, and the verb it names is
+    // the one the key would *do* next — `expand` over a folded header, `collapse` over an
+    // open one, the `Tab tree`/`Tab log` destination convention.
+    push(
+      hints,
+      row.collapsed
+        ? keys.hintPair("overview.service_peek", "overview.group_expand", "expand")
+        : keys.hintPair("overview.service_peek", "overview.group_collapse", "collapse"),
+    );
     push(hints, keys.hintPair("overview.group_collapse_all", "overview.group_expand_all", "fold all"));
     push(hints, keys.hint("overview.view", "flat"));
     push(hints, keys.hintPair("overview.first", "overview.last", "first/last"));
@@ -1613,6 +1640,420 @@ function inSubtree(group, path) {
   return group === path || group.startsWith(`${path}::`);
 }
 
+// --- the body's height and its scroll ------------------------------------------------
+
+/// `shell::LIST_TITLE_ROWS` plus the column header — the four rows pinned above the body.
+const LIST_CHROME_ROWS = 4;
+
+/**
+ * How many body rows a `cols × rows` viewport leaves for `board` — the chrome above plus the
+ * footer the legend ladder settles on, subtracted from the height.
+ *
+ * It plans the footer a second time per repaint, deliberately: the alternative is a
+ * return-shape change to `layout()` that would churn the painter, every golden and three
+ * suites for an allocation at 4 Hz. The shell needs the number *before* it lays out, because
+ * the scroll offset is an input to the very layout that would otherwise report it.
+ */
+export function bodyHeight(board, options) {
+  const cols = Math.max(1, Math.trunc(options.cols));
+  const rows = Math.max(1, Math.trunc(options.rows));
+  const listRows = visibleRows(board, options);
+  const footer = footerRows(
+    planFooter(
+      board,
+      listRows,
+      options.selected ?? 0,
+      options.filter ?? "",
+      board.quittingSince !== null,
+      options.typing ?? null,
+      options.flash ?? null,
+    ),
+    cols,
+    rows,
+  );
+  return Math.max(0, rows - LIST_CHROME_ROWS - footer.length);
+}
+
+/**
+ * The body's scroll top after the cursor moved to `selected` — ratatui's **minimal** clamp,
+ * which is what `TableState` gives the terminal through `get_row_bounds` (named at
+ * `shell.rs:1418`): scroll only far enough to bring the selection back into view, then stay
+ * put. Deliberately **not** `peek_floor_offset`, the downward bias that keeps a selected
+ * service's expanded peek tail off the viewport floor — this page has no peek surface, so
+ * transcribing that would scroll for a row that does not exist.
+ *
+ * Clamped into `0..=count-height` at the end, so a shrunk board or a grown viewport never
+ * leaves blank rows above real ones.
+ */
+export function scrollOffset(prev, selected, count, height) {
+  if (height <= 0) return 0;
+  let offset = Math.max(0, Math.trunc(prev));
+  if (selected < offset) offset = selected;
+  else if (selected >= offset + height) offset = selected - height + 1;
+  return Math.min(Math.max(0, offset), Math.max(0, count - height));
+}
+
+// --- the popups -----------------------------------------------------------------------
+//
+// `shell::render_popup` and the two surfaces it frames: the verb-carrying confirm modal
+// (ADR-0026) and the `?` overlay. One frame, so no call site pads its own body — the bug
+// `docs/tui-style.md` §8's gutter rule was written for.
+
+/// §8's gutter: two blank columns inside each vertical border, one blank row inside each
+/// horizontal one. `render_popup`'s `Padding::new(2, 2, 1, 1)`.
+const POPUP_PAD_X = 2;
+const POPUP_PAD_Y = 1;
+/// The box-drawing frame, in `layout::BORDER`'s own vocabulary.
+const POPUP_BORDER = { tl: "┌", tr: "┐", bl: "└", br: "┘", h: "─", v: "│" };
+
+/// `render_popup`'s `Padding` indent for a dialog's **listed** item (`shell::DIALOG_ITEM_INDENT`):
+/// a target name and the `… and N more` tail sit one step in from the flush prose; a note, the
+/// force consequence lines and the hint legend all stay at the gutter.
+const DIALOG_ITEM_INDENT = "  ";
+
+/// `cells` from cell `start` to cell `end`. A grapheme straddling either edge is replaced by
+/// blanks of the width it covered — a terminal's own answer when a popup lands mid-glyph, and
+/// the reason the rows this composes still sum to exactly `cols`.
+function sliceCells(cells, start, end) {
+  const out = [];
+  let at = 0;
+  for (const c of cells) {
+    const from = at;
+    const to = at + c.width;
+    at = to;
+    if (to <= start || from >= end) continue;
+    if (from >= start && to <= end) {
+      out.push(c);
+      continue;
+    }
+    // Partially covered: keep the whole clusters inside the window, blank the straddlers.
+    let cursor = from;
+    let text = "";
+    let lead = 0;
+    let tail = 0;
+    for (const { segment } of GRAPHEMES.segment(c.text)) {
+      const w = clusterWidth(segment);
+      if (cursor >= start && cursor + w <= end) text += segment;
+      else if (cursor < start) lead += Math.max(0, Math.min(cursor + w, end) - Math.max(cursor, start));
+      else tail += Math.max(0, Math.min(cursor + w, end) - Math.max(cursor, start));
+      cursor += w;
+    }
+    if (lead > 0) out.push(blank(lead, { fg: c.fg, bg: c.bg, dim: c.dim }));
+    if (text !== "") out.push({ ...c, text, width: textWidth(text) });
+    if (tail > 0) out.push(blank(tail, { fg: c.fg, bg: c.bg, dim: c.dim }));
+  }
+  return out;
+}
+
+/// `BACKDROP_RECEDE` — the whole frame behind a popup dims. ratatui *unions* `DIM` into the
+/// modifier, which over a bold column header would leave a cell both bold and dim; this page's
+/// golden planes spell one weight per cell and `assertGrid` refuses that pair, so a receded
+/// cell takes `dim` alone.
+function recede(cells) {
+  return cells.map((c) => ({ ...c, dim: true, bold: false }));
+}
+
+/**
+ * Lay `popup` — `{title, lines}`, each line an array of cells — centered over `frame`, with
+ * everything behind it receded. Returns the new screen; `frame` is not written through.
+ *
+ * The box is sized from the content, so the gutter is this function's and never a call site's:
+ * `content + 2 gutter each side + 2 borders` wide, `lines + 1 blank row each side + 2 borders`
+ * tall, clamped to the viewport.
+ */
+function renderPopup(frame, popup, cols, rows) {
+  const lines = popup.lines;
+  const content = lines.reduce((w, line) => Math.max(w, rowWidth(line)), textWidth(popup.title));
+  const width = Math.min(cols, content + 2 * POPUP_PAD_X + 2);
+  const height = Math.min(rows, lines.length + 2 * POPUP_PAD_Y + 2);
+  const left = Math.max(0, Math.floor((cols - width) / 2));
+  const top = Math.max(0, Math.floor((rows - height) / 2));
+  const inner = width - 2;
+  // The title rides the top border as ` Title `, bright, the weight `render_popup` gives it.
+  const titleText = clipWidth(` ${popup.title} `, Math.max(0, inner));
+  const titleRow = [
+    cell(POPUP_BORDER.tl, { fg: "recede" }),
+    cell(titleText, { fg: "bright" }),
+    cell(POPUP_BORDER.h.repeat(Math.max(0, inner - textWidth(titleText))), { fg: "recede" }),
+    cell(POPUP_BORDER.tr, { fg: "recede" }),
+  ];
+  const bottomRow = [
+    cell(POPUP_BORDER.bl, { fg: "recede" }),
+    cell(POPUP_BORDER.h.repeat(Math.max(0, inner)), { fg: "recede" }),
+    cell(POPUP_BORDER.br, { fg: "recede" }),
+  ];
+  /// One framed body row: border, gutter, the line clipped to the content width, gutter, border.
+  const bodyRow = (line) => {
+    const budget = Math.max(0, inner - 2 * POPUP_PAD_X);
+    const kept = sliceCells(line, 0, budget);
+    return [
+      cell(POPUP_BORDER.v, { fg: "recede" }),
+      blank(POPUP_PAD_X),
+      ...kept,
+      blank(budget - rowWidth(kept)),
+      blank(POPUP_PAD_X),
+      cell(POPUP_BORDER.v, { fg: "recede" }),
+    ];
+  };
+  const box = [titleRow];
+  for (let i = 0; i < POPUP_PAD_Y; i += 1) box.push(bodyRow([]));
+  for (const line of lines) box.push(bodyRow(line));
+  for (let i = 0; i < POPUP_PAD_Y; i += 1) box.push(bodyRow([]));
+  box.push(bottomRow);
+
+  return frame.map((row, i) => {
+    const receded = recede(row);
+    const at = i - top;
+    if (at < 0 || at >= height || box[at] === undefined) return receded;
+    return fitRow(
+      [
+        ...sliceCells(receded, 0, left),
+        ...sliceCells(box[at], 0, width),
+        ...sliceCells(receded, left + width, cols),
+      ],
+      cols,
+    );
+  });
+}
+
+/// A popup body line of plain prose, in the calm legend tone the dialogs paint.
+function dialogLine(text) {
+  return text === "" ? [] : [cell(text, { fg: "legend" })];
+}
+
+/// `shell::dialog_item_line` — one listed item, indented inside the gutter. The name is plain
+/// by construction: a name may never dress as a key.
+function dialogItem(text) {
+  return [cell(`${DIALOG_ITEM_INDENT}${text}`, { fg: "ink" })];
+}
+
+/// `shell::confirm_hints` rendered as one line — `y <verb>  n cancel`, both glyphs from the
+/// `confirm` scope so the modal cannot advertise a key the dispatch would ignore, and
+/// unbracketed like every other hint on the page.
+function confirmHints(keys, acceptLabel) {
+  const out = [];
+  const accept = keys.hint("confirm.accept", acceptLabel);
+  const cancel = keys.hint("confirm.cancel", "cancel");
+  if (accept !== null) out.push(accept);
+  if (cancel !== null) out.push(cancel);
+  return hintRowCells(wrapHints(out, Number.MAX_SAFE_INTEGER)[0]);
+}
+
+/// The title word and the hint's verb for each confirmable verb — the Sentence-case one for
+/// the title (§8), the lower-case one for the key legend.
+const CONFIRM_WORDS = {
+  force: { title: "Force-stop", accept: "force" },
+  fire: { title: "Fire", accept: "fire" },
+  start: { title: "Start", accept: "start" },
+  stop: { title: "Stop", accept: "stop" },
+  restart: { title: "Restart", accept: "restart" },
+};
+
+/// `shell::fanout_confirm_modal`'s `NAME_CAP` — the cap lives in the content, never in the
+/// clipping, so the modal says how many it did not list.
+const CONFIRM_NAME_CAP = 10;
+
+/// The confirm modal (ADR-0026): the force-stop gate and the four operator fan-out gates,
+/// transcribed from `shell::render_overlays`' `ConfirmVerb` arms. The force arm asks in its
+/// first body line, where its `stuck` qualifier fits; the fan-out arms ask in the title, which
+/// is their only prompt — the accepted divergence `docs/tui-style.md` §8 records.
+function confirmModal(board, confirm, quitting) {
+  const keys = keysOf(quitting);
+  const words = CONFIRM_WORDS[confirm.verb] ?? CONFIRM_WORDS.force;
+  const count = confirm.targets.length;
+  const noun = count === 1 ? "service" : "services";
+  const icon = (name) => {
+    const svc = board.services[name];
+    return svc === undefined ? name : `${cardIcon(svc)} ${name}`;
+  };
+  if (confirm.verb === "force") {
+    // Two honesty lines before the `y`, because the "do not oversell it" bar wants both the
+    // reach and the limitation stated: what force ends, and what it leaves behind.
+    return {
+      title: words.title,
+      lines: [
+        dialogLine(`Force-stop ${count} stuck ${noun}?`),
+        dialogLine(""),
+        ...confirm.targets.map((name) => dialogItem(icon(name))),
+        dialogLine(""),
+        dialogLine("Force kills the running work & abandons the wedged thread"),
+        dialogLine("The service reclaims once the abandoned thread finishes"),
+        dialogLine(""),
+        confirmHints(keys, words.accept),
+      ],
+    };
+  }
+  const lines = confirm.targets.slice(0, CONFIRM_NAME_CAP).map((name) => dialogItem(icon(name)));
+  if (count > CONFIRM_NAME_CAP) lines.push(dialogItem(`… and ${count - CONFIRM_NAME_CAP} more`));
+  if ((confirm.skipped ?? 0) > 0) {
+    // A bare note, so the shorter list does not read as a bug.
+    lines.push(dialogLine(""));
+    lines.push(dialogLine(`${confirm.skipped} skipped`));
+  }
+  lines.push(dialogLine(""));
+  lines.push(confirmHints(keys, words.accept));
+  return { title: `${words.title} ${count} ${noun}?`, lines };
+}
+
+// --- the `?` overlay --------------------------------------------------------------------
+
+/// The two page-level facts the overlay states before it lists anything: that this is the
+/// stock keymap and a rebind is not mirrored, and that `Ctrl+R` is afkd's reload and is taken
+/// from the browser rather than left to it.
+const OVERLAY_PREAMBLE = [
+  "These are afkd's stock keys — a rebound `keys { … }` block is not mirrored here.",
+  "Ctrl+R is afkd's reload: the page takes it, so the browser does not reload the tab.",
+];
+
+/// The gutter between two overlay columns — `legend::CATEGORY_GUTTER`, the same seam the
+/// footer's grid reads as a break without a rule or a label.
+const OVERLAY_GUTTER = CATEGORY_GUTTER;
+
+/// The overlay's entries in reading order: one heading per scope, then that scope's rows, an
+/// unhandled one carrying the note saying why this page does not take it (D2 — the rule is
+/// still "no binding ⇒ no row"; every one of these *has* a binding).
+///
+/// A scope whose rows share **one** reason carries it on the heading instead, once: the four
+/// output/info scopes are unreachable here wholesale, and twenty repetitions of one sentence
+/// would set the column's width for nothing.
+function overlayEntries() {
+  const out = [];
+  for (const scope of SCOPES) {
+    const rows = DEFAULT_KEYS.filter((row) => row.scope === scope);
+    if (rows.length === 0) continue;
+    const notes = new Set(rows.map((row) => NOTES[idOf(row)] ?? null));
+    const shared = notes.size === 1 && !notes.has(null) ? [...notes][0] : null;
+    if (out.length > 0) out.push({ kind: "blank" });
+    out.push({ kind: "heading", text: scope, note: shared });
+    for (const row of rows) {
+      const id = idOf(row);
+      out.push({
+        kind: "row",
+        keys: all(id) ?? "",
+        label: DESCRIPTIONS[id],
+        note: shared === null ? (NOTES[id] ?? null) : null,
+        live: HANDLED.has(id),
+      });
+    }
+  }
+  return out;
+}
+
+/// One entry's cells at a column width — a heading bold with its shared note beside it, a live
+/// row's glyph bright and its label calm, an unhandled row's whole cell dim with its own note
+/// trailing at the same weight.
+function overlayCells(entry, keyWidth) {
+  if (entry.kind === "blank") return [];
+  if (entry.kind === "heading") {
+    const out = [cell(entry.text, { fg: "bright", bold: true })];
+    // The note is **not** bold: it explains the scope, it does not title it. Dim rather than
+    // plain, because everything it covers is dim.
+    if (entry.note !== null) out.push(cell(` — ${entry.note}`, { fg: "legend", dim: true }));
+    return out;
+  }
+  const out = [
+    cell(padWidth(entry.keys, keyWidth), { fg: "bright", dim: !entry.live }),
+    blank(1),
+    cell(entry.label, { fg: "legend", dim: !entry.live }),
+  ];
+  if (entry.note !== null) out.push(cell(` — ${entry.note}`, { fg: "legend", dim: true }));
+  return out;
+}
+
+/// The overlay's body laid into columns: the entries flow down a column and on into the next,
+/// never orphaning a scope heading at a column's foot. `height` rows a column, as many columns
+/// as the entries need; the caller picks the height that fits.
+function overlayColumns(entries, height) {
+  const columns = [];
+  let current = [];
+  for (let i = 0; i < entries.length; i += 1) {
+    const entry = entries[i];
+    // A heading with no room for at least one of its rows moves down with them.
+    const orphan = entry.kind === "heading" && current.length + 1 >= height;
+    if (current.length >= height || orphan) {
+      columns.push(current);
+      current = [];
+    }
+    // A column never opens on a blank: the seam between two scopes is the column edge itself.
+    if (entry.kind === "blank" && current.length === 0) continue;
+    current.push(entry);
+  }
+  if (current.length > 0) columns.push(current);
+  return columns;
+}
+
+/// The `?` overlay: every bound action in every scope, grouped by scope, in table order. It
+/// lists all 51 rows at any viewport that can hold them and, at one that cannot, says how many
+/// it could not show rather than clipping into silence.
+function helpOverlay(cols, rows) {
+  const entries = overlayEntries();
+  const keyWidth = entries.reduce((w, e) => (e.kind === "row" ? Math.max(w, textWidth(e.keys)) : w), 0);
+  const budgetW = Math.max(1, cols - 2 * POPUP_PAD_X - 2);
+  const budgetH = Math.max(1, rows - 2 * POPUP_PAD_Y - 2 - OVERLAY_PREAMBLE.length - 1);
+  /// One candidate shape at a column height: the painted rows, and how many **rows** of the
+  /// table had to be shed because their column did not fit `budget`.
+  const shapeAt = (height, budget) => {
+    const columns = overlayColumns(entries, height).map((column) => ({
+      entries: column,
+      cells: column.map((entry) => overlayCells(entry, keyWidth)),
+    }));
+    const widths = columns.map((c) => c.cells.reduce((w, line) => Math.max(w, rowWidth(line)), 0));
+    let kept = 0;
+    let spent = 0;
+    for (let i = 0; i < columns.length; i += 1) {
+      const next = spent + widths[i] + (i > 0 ? OVERLAY_GUTTER : 0);
+      // The first column always lands, even where it overruns: an overlay with nothing in it
+      // would be worse than one clipped at the edge.
+      if (next > budget && i > 0) break;
+      spent = next;
+      kept += 1;
+    }
+    const dropped = columns
+      .slice(kept)
+      .reduce((n, c) => n + c.entries.filter((e) => e.kind === "row").length, 0);
+    const shown = columns.slice(0, kept);
+    const out = [];
+    for (let r = 0; r < height; r += 1) {
+      const line = [];
+      shown.forEach((column, i) => {
+        if (i > 0) line.push(blank(OVERLAY_GUTTER));
+        const cells = column.cells[r] ?? [];
+        line.push(...cells, blank(widths[i] - rowWidth(cells)));
+      });
+      out.push(sliceCells(line, 0, budget));
+    }
+    // A shape whose tail columns are empty (the last rung often is) paints no blank rows.
+    while (out.length > 0 && rowWidth(out[out.length - 1]) === 0) out.pop();
+    return { rows: out, dropped };
+  };
+  // The fewest rows whose block fits the width — the footer grid's own ladder, walked over a
+  // taller range because eight scopes of prose never fit three rows.
+  let shape = null;
+  for (let height = 1; height <= budgetH; height += 1) {
+    const candidate = shapeAt(height, budgetW);
+    if (candidate.dropped === 0) {
+      shape = candidate;
+      break;
+    }
+  }
+  // Past the tallest rung the block still overruns the width: take the tallest shape and shed
+  // whole columns off the right, which loses the fewest entries and keeps the ones it shows
+  // readable.
+  if (shape === null) shape = shapeAt(budgetH, budgetW);
+  const lines = [
+    ...OVERLAY_PREAMBLE.map((text) => dialogLine(text)),
+    [],
+    ...shape.rows,
+  ];
+  // What a too-narrow viewport could not lay out, stated as **content**: the overlay must
+  // never quietly claim to be the whole keymap when a column of it is off the right edge.
+  if (shape.dropped > 0) {
+    lines.push([]);
+    lines.push(dialogLine(`… and ${shape.dropped} more keys — widen the viewport`));
+  }
+  return { title: "Help", lines };
+}
+
 // --- the whole screen --------------------------------------------------------------
 
 /**
@@ -1628,16 +2069,22 @@ function inSubtree(group, path) {
  * Options:
  * - `selected` — the cursor's index over the body sequence. Out of range means no selection,
  *   which is a real footer arm (`layout::footer`'s `None`), not a fault.
- * - `filter` — the `/` needle, matched as a substring over the qualified name. Nothing on the
- *   page sets it yet; the parameter exists because the signature names it and because the
- *   footer's `Active` affordance and the column measurement both read it.
+ * - `offset` — the body's scroll top, the index of the first row painted. `scrollOffset()`
+ *   computes it; the shell holds it between frames because a scroll position is per tab.
+ * - `filter` — the `/` needle, matched as a substring over the qualified name.
+ * - `collapsed` — the folded group paths (a `Set`), absent meaning expanded.
+ * - `typing` — the needle being typed, or `null`. It owns the footer while set.
+ * - `flash` — the transient one-line message, or `null`. Second in the footer's precedence.
+ * - `confirm` — `{verb, targets, skipped}`, the pending confirm modal, or `null`.
+ * - `help` — whether the `?` overlay is up.
  * - `version` — the daemon's version for the title bar's identity prefix. The fold ignores
  *   the handshake frame (it is not a wire frame), so the shell reads it off the `welcome`
  *   event and hands it in here, exactly as it reads `log_lines` off `stream` and hands it to
  *   `seed()`. Absent, the prefix is a bare `afkd · `.
  *
- * **Height clips, it does not scroll** — the body takes what the pinned bands leave and is
- * cut at that.
+ * **The body scrolls, the popups do not.** The body takes what the pinned bands leave and is
+ * sliced from `offset`; a popup is centered on the finished frame and clipped to it, with
+ * everything behind it receded (`shell::render_popup`).
  */
 export function layout(board, options) {
   const cols = Math.max(1, Math.trunc(options.cols));
@@ -1645,16 +2092,14 @@ export function layout(board, options) {
   const now = options.now;
   const selected = options.selected ?? 0;
   const filter = options.filter ?? "";
+  const collapsed = options.collapsed ?? new Set();
+  const typing = options.typing ?? null;
+  const flash = options.flash ?? null;
   const version = options.version ?? "";
   const quitting = board.quittingSince !== null;
 
-  const listRows = buildRows(board, filter);
+  const listRows = visibleRows(board, { filter, collapsed });
   const lanes = queues(board);
-  if (lanes.length > 0) {
-    if (listRows.length > 0) listRows.push({ kind: "spacer" });
-    listRows.push({ kind: "queuesHeader" });
-    for (const lane of lanes) listRows.push({ kind: "queue", lane });
-  }
 
   // The `Service` column's content fit, folded over the **same** rows that render and
   // through the same composition, so the measured content is exactly what is drawn.
@@ -1676,10 +2121,17 @@ export function layout(board, options) {
     if (row.kind === "group") rollups[row.path] = groupRollup(members, row.path);
   }
 
-  const footer = footerRows(planFooter(board, listRows, selected, filter, quitting), cols, rows);
+  const footer = footerRows(
+    planFooter(board, listRows, selected, filter, quitting, typing, flash),
+    cols,
+    rows,
+  );
   // The title band and the column header are pinned above, the footer below; the body flexes
   // into whatever is left, and takes nothing when the viewport cannot hold the chrome.
-  const bodyHeight = Math.max(0, rows - 3 - 1 - footer.length);
+  const height = Math.max(0, rows - LIST_CHROME_ROWS - footer.length);
+  // Clamped here as well as in `scrollOffset`, because a caller that never scrolled still
+  // hands in the `0` default and a stale offset from a taller viewport must not blank the body.
+  const offset = Math.min(Math.max(0, Math.trunc(options.offset ?? 0)), Math.max(0, listRows.length - height));
 
   const screen = [];
   screen.push(fitRow(planHeader(headerView(board, now, version), cols), cols));
@@ -1687,17 +2139,26 @@ export function layout(board, options) {
   screen.push(fitRow(strip ?? [], cols));
   screen.push(fitRow([], cols));
   screen.push(fitRow(columnHeaderCells(visible, widths), cols));
-  for (let i = 0; i < bodyHeight; i += 1) {
-    const row = listRows[i];
+  for (let i = 0; i < height; i += 1) {
+    const at = offset + i;
+    const row = listRows[at];
     if (row === undefined) {
       screen.push(fitRow([], cols));
       continue;
     }
     const cells = fitRow(bodyRowCells(row, visible, widths, laneCols, rollups, now), cols);
-    screen.push(i === selected ? selectRow(cells) : cells);
+    screen.push(at === selected ? selectRow(cells) : cells);
   }
   for (const row of footer) screen.push(fitRow(hintRowCells(row), cols));
-  return screen.slice(0, rows);
+  const frame = screen.slice(0, rows);
+
+  // The overlays, highest precedence first — `shell::render_overlays`' own order, minus the
+  // disconnected notice, which on this page is the connection `notice` the shell overwrites
+  // the last row with. The confirm modal outranks help: it captures the keys, so it must own
+  // the screen too.
+  if (options.confirm != null) return renderPopup(frame, confirmModal(board, options.confirm, quitting), cols, rows);
+  if (options.help === true) return renderPopup(frame, helpOverlay(cols, rows), cols, rows);
+  return frame;
 }
 
 /// The column header row — the visible labels in their own columns, painted bold, the same
