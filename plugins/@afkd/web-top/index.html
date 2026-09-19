@@ -5,19 +5,11 @@
 <title>afkd top</title>
 <!-- An empty data URI, so a browser does not ask for a favicon the allowlist refuses. -->
 <link rel="icon" href="data:,">
-<style>
-  :root { color-scheme: light dark; }
-  body { font: 14px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; margin: 2rem; }
-  h1 { font-size: 1.2rem; font-family: system-ui, sans-serif; }
-  h2 { font-size: 1rem; font-family: system-ui, sans-serif; margin-top: 1.6rem; }
-  pre { background: #8881; padding: .6rem; overflow-x: auto; }
-  #board { max-height: 60vh; overflow-y: auto; }
-</style>
-<h1>afkd top</h1>
-<p>The frames are folded into the board <code>afkd top</code> draws — per-service state, run
-tallies, log rings, run trees, groups and queue lanes. Nothing is painted yet: what follows
-is that board as JSON, and the columns and trends come later.</p>
-<pre id="status">connecting</pre>
-<h2>the folded board</h2>
-<pre id="board">nothing folded yet</pre>
+<link rel="stylesheet" href="/dashboard.css">
+<!-- The probe the page measures its own cell with: a hundred `0`s in the grid's own face,
+     laid out but out of view. The advance is its width over a hundred, the line height its
+     height — measured rather than assumed, because the grid is sized in cells and a cell is
+     whatever this visitor's monospace stack turns out to be. -->
+<span id="probe">0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000</span>
+<div id="screen"></div>
 <script type="module" src="/top.mjs"></script>

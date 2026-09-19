@@ -67,8 +67,11 @@ sentence when it fails.
 | Route | What it is |
 |---|---|
 | `GET /` | the page, from `index.html` beside this file |
-| `GET /top.mjs` | the client module: the connection, the clock, and the JSON dump |
+| `GET /top.mjs` | the client shell: the connection, the clock, the cell probe and the resize |
 | `GET /fold.mjs` | the **fold** — a pure, DOM-free, clock-free reducer from wire frames to the board `afkd top` draws |
+| `GET /layout.mjs` | the **layout** — a pure, DOM-free function from that board to a grid of cells |
+| `GET /paint.mjs` | the **painter** — those cells as DOM text, and nothing else |
+| `GET /dashboard.css` | the palette and the grid's type |
 | `GET /stream` | this subscriber's own attach, as an event stream |
 | `POST /command` | `{"stream":"<id>","command":"fire","service":"nightly"}` → one `command` frame |
 
@@ -118,7 +121,9 @@ smuggle a field onto the wire. A verb outside the control wire's vocabulary is a
 is a pure reducer from the wire's `meta.snapshot` + `event` / `log` / `trace` / `meta`
 stream to per-service state — the state word and its badge, the trigger and queue metadata,
 the four countdown anchors, the run and usage tallies, a bounded log ring and a bounded run
-tree — plus `groups(board)` and `queues(board)`, the two rollups a renderer reads. The tui's
+tree — plus `queues(board)`, the lane rollup the layout reads, and `groups(board)`, its flat
+bucketing of the same (the *transitive* group fold belongs with the paint, and lives in
+`layout.mjs`). The tui's
 own arms are mirrored one for one, and each cites the file it was read off, because the two
 can drift and the citation is what makes that findable.
 
@@ -137,11 +142,61 @@ Its suite is `fold.test.mjs`, driven by JSONL captured off a real daemon under
 recorded and what it holds. Run it with `node --test plugins/@afkd/web-top/fold.test.mjs`;
 `cargo test` runs it too, and skips loudly on a host with no `node`.
 
+## The layout
+
+`layout.mjs` is the second half of the same idea: `layout(board, {cols, rows, selected,
+filter, now, version})` returns one array of `{text, fg, bg, dim, bold, width}` cells per
+screen row — the title bar and its shed ladder, the host-load strip and its four trend lanes,
+the five columns and *their* shed ladder, the service and group rows with their icons,
+badges, markers, cadences, ages and countdowns, the `Queues` section, and the footer legend
+laid out as the terminal's own column grid. It is `crates/tui/src/layout.rs`, `legend.rs` and
+`shell.rs`'s width family, restated the way the fold restates `model.rs`, with the same
+per-arm citations.
+
+Three properties, and the reason for each:
+
+- **Cells, never pixels.** A `width` is a count of *terminal* cells — a wide grapheme carries
+  `2` — and every row sums to exactly `cols`. So the painter sizes a row in cells rather than
+  trusting the browser's font metrics, and "nothing wraps into a broken row" is a property
+  rather than a hope.
+- **Roles, never hexes.** A cell names a palette role; `dashboard.css` is the only file that
+  turns one into a colour.
+- **DOM-free.** It names neither `document` nor `window`; `paint.mjs` does the DOM work and
+  makes no layout decision. That split is what lets the whole dashboard be rendered to text
+  and diffed against the committed golden screens under `goldens/`.
+
+**The page measures its own cell.** On load, on resize and once the font is ready it probes a
+hundred-character span for the monospace advance and the line height, derives `(cols, rows)`
+from the viewport, and re-lays out. The terminal sheds against whatever pane it has; this
+does the same against the browser window.
+
+Its suite is `layout.test.mjs`, fixture-driven the same way and gated by the same `cargo
+test` bridge. A golden holds the screen as **three planes** — what it says, the palette role
+each cell says it in, and its weight-or-band, one letter per cell so the planes read under the
+text in any terminal. A cell's look is half its meaning here (the gated footer hints, the
+trend lanes' recession, the bold column header, the selection bar), and a text-only golden
+would pass over a page painted flat. They are regenerated deliberately — `node
+plugins/@afkd/web-top/layout.test.mjs --write-goldens` — never by the test run.
+`paint.test.mjs` covers the other side against a **stub** DOM: a painter that makes no layout
+decision should need no layout engine to test, and the stub is the sharpest way to say so.
+
 ## What the page deliberately does not do
 
-- **No paint.** The board is folded and dumped as JSON.
-- **No `keys { … }` mirroring.** The operator's rebound keymap is the terminal dashboard's;
-  the page does not read it and does not mirror it.
+- **No keys.** Height therefore **clips** rather than scrolling: a viewport shorter than the
+  board shows fewer services, which is what a terminal with no cursor does too.
+- **No info view, no run view, no overlay.** The fold keeps the log rings and the run trees;
+  nothing paints them yet.
+- **The keymap is the stock one, and no `keys { … }` rebind is mirrored.** The keymap is not
+  on the control wire, so `layout.mjs` ships a frozen mirror of afkd's `DEFAULT_KEYS` for the
+  three overview scopes. What that *does* buy is the rule it has to keep: an action with no
+  chord renders **no hint at all** — including every operator verb while the daemon is
+  draining, which the input side refuses — because a footer must never advertise an
+  unpressable key. What it costs is that an operator who rebinds `x` sees `x` here and a
+  different key in their terminal.
+- **One row cell has no twin in `afkd top`.** The confinement marker: the terminal spells
+  confinement on its info view (`Sandbox scoped`) and reserves nothing for it on a list row,
+  where this page draws the run tree's own 🔒 hard against the name, on the reconcile markers'
+  terms — nothing reserved unless the row has one.
 - **No TCP, no password, on the daemon side.** It attaches to the local unix socket, where
   `auth` is `none`. The `challenge`/password leg of the handshake is not implemented.
 - **No reconnect.** A stream that ends is ended. The page says which way it went and waits

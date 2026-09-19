@@ -681,10 +681,15 @@ fn the_verbs_accept_the_shipped_manifest() {
         "README.md",
         "index.html",
         "top.mjs",
-        // The fold and its recorded captures travel with the plugin: a shipped file nothing
-        // asserts is installed can silently stop shipping.
+        // The fold, the layout, the painter, the stylesheet, the recorded captures and the
+        // golden screens all travel with the plugin: a shipped file nothing asserts is
+        // installed can silently stop shipping.
         "fold.mjs",
+        "layout.mjs",
+        "paint.mjs",
+        "dashboard.css",
         "fixtures/snapshot.jsonl",
+        "goldens/overview-100x30.txt",
     ] {
         assert!(placed.join(leaf).is_file(), "the install placed {leaf}");
     }
@@ -1043,7 +1048,7 @@ fn killing_the_daemon_ends_every_stream_and_a_restart_reconnects() {
 }
 
 #[test]
-fn the_static_allowlist_serves_two_extensions_and_nothing_else() {
+fn the_static_allowlist_serves_three_extensions_and_nothing_else() {
     // This needs an oracle of its own: the relay runs unconfined with the daemon's
     // privileges, so what a browser can read out of its directory is a security-shaped
     // claim. The allowlist is by extension **and** by segment — a nested path, a traversal,
@@ -1068,6 +1073,9 @@ fn the_static_allowlist_serves_two_extensions_and_nothing_else() {
         ("/index.html", "text/html"),
         ("/top.mjs", "text/javascript"),
         ("/fold.mjs", "text/javascript"),
+        ("/layout.mjs", "text/javascript"),
+        ("/paint.mjs", "text/javascript"),
+        ("/dashboard.css", "text/css"),
     ] {
         let (status, head, body) = get(port, path);
         assert_eq!(status, 200, "GET {path}: {body}");
@@ -1377,49 +1385,52 @@ fn node_available() -> bool {
 }
 
 #[test]
-fn the_folds_own_suite_runs_under_node() {
-    // The plugin's fold (`fold.mjs`) is javascript, and nothing in `ci.yml` runs javascript.
-    // Rather than grow the workflow a node step for one file, the gate lives here: `cargo
-    // test` shells out to `node --test` over the plugin's own suite and fails on its exit
-    // code, so a broken fold reddens the same run a broken crate does.
+fn the_plugins_own_suites_run_under_node() {
+    // The plugin's fold, its layout and its painter are javascript, and nothing in `ci.yml`
+    // runs javascript. Rather than grow the workflow a node step, the gate lives here: `cargo
+    // test` shells out to `node --test` over each of the plugin's own suites and fails on its
+    // exit code, so a broken fold — or a dashboard that stopped laying out the way its
+    // committed golden screens say it does — reddens the same run a broken crate does.
     //
-    // The suite is fixture-driven — every expectation comes off the recorded captures under
-    // `fixtures/` — so this leg also proves those files are still readable and still hold
-    // the variety each test opens by asserting.
+    // All three are fixture-driven — every expectation comes off the recorded captures under
+    // `fixtures/` — so this leg also proves those files are still readable and still hold the
+    // variety each test opens by asserting.
     if !node_available() {
-        eprintln!("skipping: node is not on PATH, and the fold's suite is javascript");
+        eprintln!("skipping: node is not on PATH, and the plugin's suites are javascript");
         return;
     }
-    let suite = plugin_root().join("fold.test.mjs");
-    assert!(suite.is_file(), "the fold's suite ships beside the fold");
+    let mut passed = 0u32;
+    for name in ["fold.test.mjs", "layout.test.mjs", "paint.test.mjs"] {
+        let suite = plugin_root().join(name);
+        assert!(suite.is_file(), "{name} ships beside the module it covers");
 
-    let out = Command::new("node")
-        .arg("--test")
-        .arg(&suite)
-        .current_dir(plugin_root())
-        .output()
-        .expect("run node --test");
-    let report =
-        String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
-    assert!(
-        out.status.success(),
-        "`node --test {}` is red:\n{report}",
-        suite.display()
-    );
-    // A runner that found no test file exits 0 with nothing run, which would make this leg a
-    // silent pass forever.
-    let passed = report
-        .lines()
-        .find_map(|line| line.trim().strip_prefix("# pass "))
-        .or_else(|| {
-            report
-                .lines()
-                .find_map(|line| line.trim().strip_prefix("ℹ pass "))
-        })
-        .and_then(|n| n.trim().parse::<u32>().ok())
-        .unwrap_or_else(|| panic!("node --test reported no pass count:\n{report}"));
-    assert!(
-        passed >= 20,
-        "the suite really ran ({passed} tests):\n{report}"
-    );
+        let out = Command::new("node")
+            .arg("--test")
+            .arg(&suite)
+            .current_dir(plugin_root())
+            .output()
+            .expect("run node --test");
+        let report = String::from_utf8_lossy(&out.stdout).into_owned()
+            + &String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success(),
+            "`node --test {}` is red:\n{report}",
+            suite.display()
+        );
+        // A runner that found no test file exits 0 with nothing run, which would make this
+        // leg a silent pass forever.
+        passed += report
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("# pass "))
+            .or_else(|| {
+                report
+                    .lines()
+                    .find_map(|line| line.trim().strip_prefix("ℹ pass "))
+            })
+            .and_then(|n| n.trim().parse::<u32>().ok())
+            .unwrap_or_else(|| panic!("node --test reported no pass count for {name}:\n{report}"));
+    }
+    // A floor over all three suites, so it only ever under-counts: a test added to any of
+    // them is not a reason to touch this number, and a suite that stopped running is.
+    assert!(passed >= 44, "the suites really ran ({passed} tests)");
 }
