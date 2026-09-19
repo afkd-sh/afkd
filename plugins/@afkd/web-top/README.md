@@ -205,6 +205,8 @@ does. `input.mjs` is the browser half, and the only file here that touches an ev
 | `/`, `Esc` | type a needle (the rows narrow as you type), and clear it |
 | `s` `x` `t` `r` | start, stop, trigger and restart the selected service — or, on a group header, every eligible member behind a confirm |
 | `x` on a wedged service | the force-stop gate: `y` sends one `force`, `n` and `Esc` send nothing |
+| `i` | open the selected **service**'s info page; `i` or `Esc` closes it |
+| the wheel, on an open info page | scroll it — see below |
 | `Ctrl+R` | reload the daemon's config. The page intercepts this chord — see below |
 | `?` | the overlay: every bound action in all eight scopes, grouped by scope |
 
@@ -229,15 +231,55 @@ needle and fold set. Nothing is persisted and nothing is pushed back to the daem
 top` makes folds daemon-held with a `view` frame, and sending one would make two tabs share
 one cursor.
 
+## The info page
+
+`i` on a service opens its detail page: the five `docs/tui-style.md` §1 sections — `Overview`,
+`Trigger`, `Activity`, `Usage`, `Health` — over a full-width `About` band when the service
+names a `description`, and none at all when it does not. Two columns at 100 cells and wider,
+sections packed greedily onto the shorter one, a single column below that. While it is open the
+page owns the key surface: the `global` keys live under it, `i` and `Esc` both return to the
+list, and everything else is captured and inert, exactly as `translate_info_key` has it.
+
+It diverges from `shell::render_info` on four points, deliberately, because it follows §1
+rather than the Rust, whose layout is no longer the one §1 describes. The divergences are:
+
+- **Borderless, with one page-wide label column.** The terminal draws bordered panels and
+  aligns each panel's values to that panel's own widest label. Here a bold header and a blank
+  spacer do the grouping and every value on the page aligns to one column. The cost is visible
+  and is in the committed golden: `Diagnostics (swallowed)` is 23 cells, so a 49-cell column
+  leaves 23 for a value and `State` and `Queue` really do wrap at 100 cells.
+- **A long value wraps; it is never elided.** `section_body_lines` ellipsizes inside its panel.
+  Nothing here does, at any width — which is what makes "no value is clipped" a property rather
+  than a hope, and why a URL-shaped trigger value keeps its scheme where `infoview::trim_url_tail`
+  would shorten it: §1 says a structured trigger value is echoed from the config, verbatim.
+- **The page scrolls, on the wheel.** The terminal's info view is a static page. This one wraps,
+  so it overflows a 24-row viewport in its single-column form, and the wheel moves it. The
+  gesture is the wheel rather than a key because the `info` scope binds no nav action and
+  inventing one would make `keymap.mjs`'s transcription of afkd's table a lie.
+- **The phrases are elapsed-only.** `ServiceState`'s four anchors are all *durations*, so
+  `afkd @<ip:port> top` never imports the daemon's clock skew — which means no time-of-day
+  anchor and no last-fire record cross this wire. So `State` reads `Stopped for 5m` where the
+  terminal reads `Stopped since 14:03 (5m ago)`, `Next run` reads `in 59m 55s` without its
+  `HH:MM` prefix, and the `Started` and `Last run` rows are **absent** rather than guessed at.
+  `Activity` spends its rows on what the wire does carry: `Last activity`, `Avg run time` and
+  `Total run time`.
+
+One row is here that `infoview.rs` has nowhere: a **stale** service's `Config` row.
+`docs/tui-style.md` §7 already says the `(orphan)`/`(stale)` words live in the help legend and
+the info view's `Config` row, and the Rust carries only the orphan half; the stale sentence is
+written to the same `tag - actionable sentence` shape from the same vocabulary the 🕸️ legend
+note uses. Reconciling the terminal's own two surfaces is not this page's to do.
+
 ## What the page deliberately does not do
 
-- **No info view and no run view, so a third of the keymap is bound and inert.** The fold
-  keeps the log rings and the run trees; nothing paints them yet, so `o`, `i`, `v`, `b`, the
-  two lane-width pairs and the whole of the `output*` and `info` scopes resolve to an action
-  this page has nowhere to send. They are **listed** in the `?` overlay all the same, dim and
-  with the reason beside them — a chord with a binding is part of the keymap whether or not
-  this surface can act on it — and they are reported unhandled, so the browser keeps them.
-  `q` is one of these: a page cannot close itself, and `Ctrl+C` is the browser's copy.
+- **No run view, so a quarter of the keymap is bound and inert.** The fold keeps the log rings
+  and the run trees; nothing paints them yet, so `o`, `v`, `b`, the two lane-width pairs and the
+  whole of the `output*` scopes resolve to an action this page has nowhere to send. They are
+  **listed** in the `?` overlay all the same, dim and with the reason beside them — a chord with
+  a binding is part of the keymap whether or not this surface can act on it — and they are
+  reported unhandled, so the browser keeps them. `q` is one of these: a page cannot close
+  itself, and `Ctrl+C` is the browser's copy. `i` on a group header or a lane row is the same
+  shape of refusal: `toggle_info_view` opens on the selected *card*, so there is no subject.
 - **The keymap is the stock one, and no `keys { … }` rebind is mirrored.** The keymap is not
   on the control wire, so `keymap.mjs` ships a transcription of afkd's `DEFAULT_KEYS` — all 51
   rows, all eight scopes, alternates included — pinned to `crates/config/src/keymap.rs` by

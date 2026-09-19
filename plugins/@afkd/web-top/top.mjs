@@ -11,7 +11,7 @@
 
 import { fold, seed } from "./fold.mjs";
 import { installKeys } from "./input.mjs";
-import { bodyHeight, cell, layout, textWidth, truncateWidth } from "./layout.mjs";
+import { bodyHeight, cell, infoScrollMax, layout, textWidth, truncateWidth } from "./layout.mjs";
 import { paint } from "./paint.mjs";
 import { flashOf, needleOf, newSession, noteFrame, rowsOf, selectedIndex, typingOf } from "./session.mjs";
 
@@ -77,6 +77,8 @@ function view(cols, rows, now) {
     flash: flashOf(session, now),
     confirm: session.confirm,
     help: session.help,
+    info: session.info,
+    infoOffset: session.infoOffset,
   };
 }
 
@@ -184,7 +186,16 @@ installKeys({
   element: screen,
   read: () => {
     const { cols, rows } = grid();
-    return { session, board, streamId, bodyHeight: bodyHeight(board, view(cols, rows, performance.now())) };
+    const at = view(cols, rows, performance.now());
+    return {
+      session,
+      board,
+      streamId,
+      bodyHeight: bodyHeight(board, at),
+      // The info page's own ceiling, threaded exactly as the list's height is: the scroll is
+      // clamped against the arithmetic that paints, not against a second count of the rows.
+      infoMax: infoScrollMax(board, at),
+    };
   },
   write: (next) => {
     session = next;

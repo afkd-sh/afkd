@@ -18,6 +18,7 @@ import test from "node:test";
 import { fold, seed } from "./fold.mjs";
 import { RESERVED, chordOf, installKeys } from "./input.mjs";
 import { DEFAULT_KEYS } from "./keymap.mjs";
+import { infoScrollMax } from "./layout.mjs";
 import { flashOf, newSession } from "./session.mjs";
 
 const HERE = import.meta.dirname;
@@ -76,6 +77,11 @@ function liveBoard(file = "snapshot.jsonl") {
   return { board, at };
 }
 
+/// The viewport the stub reports, in cells — narrow and short enough that the info page
+/// overflows it by more than one notch of a wheel, so the gesture's own arithmetic is what the
+/// assertions below read rather than the clamp.
+const VIEWPORT = { cols: 60, rows: 16 };
+
 /**
  * A wired-up grid: the stub element, a recording `post`, and the session the presses move.
  * `post` resolves to acceptance unless a test hands `reply` something else, which is the
@@ -93,7 +99,20 @@ function wire({ board, session = newSession(), reply = { ok: true, message: "" }
   };
   installKeys({
     element: el,
-    read: () => ({ session: state.session, board, streamId: "9f1c", bodyHeight: 20 }),
+    read: () => ({
+      session: state.session,
+      board,
+      streamId: "9f1c",
+      bodyHeight: 20,
+      // The ceiling the shell really threads — `infoScrollMax` over the same options
+      // `layout()` paints from — rather than a number picked to make a wheel test pass.
+      infoMax: infoScrollMax(board, {
+        cols: VIEWPORT.cols,
+        rows: VIEWPORT.rows,
+        now: BASE,
+        info: state.session.info,
+      }),
+    }),
     write: (next) => {
       state.session = next;
     },
@@ -247,10 +266,11 @@ test("preventDefault is called exactly when the press was handled", () => {
     ["j", {}, true],
     ["ArrowDown", {}, true],
     ["?", {}, true],
+    // `i` opens the selected service's info page, so it is this page's key now.
+    ["i", {}, true],
     // A bound key that resolves to an action with **no surface here** — it must not prevent, or
     // the page would eat a chord it does nothing with.
     ["o", {}, false],
-    ["i", {}, false],
     ["v", {}, false],
     ["b", {}, false],
     ["q", {}, false],
@@ -380,4 +400,86 @@ test("input.mjs names no browser global", () => {
       `input.mjs names \`${forbidden}\`: every effect it has must arrive as a dependency`,
     );
   }
+});
+
+// --- the wheel: the info page's scroll gesture -----------------------------------------------
+
+/// One `wheel`, as a browser would deliver it. `deltaMode` is the browser's own unit axis —
+/// `0` pixels, `1` lines, `2` pages — and getting it wrong is the classic way a wheel handler
+/// scrolls a hundred rows per notch, so all three are delivered here.
+function wheel(deltaY, deltaMode = 0) {
+  return {
+    deltaY,
+    deltaMode,
+    prevented: false,
+    preventDefault() {
+      this.prevented = true;
+    },
+  };
+}
+
+test("the wheel scrolls the info page and nothing else", () => {
+  const { board } = liveBoard();
+  // A viewport the page really overflows, so the gesture has somewhere to go.
+  const max = infoScrollMax(board, { cols: VIEWPORT.cols, rows: VIEWPORT.rows, now: BASE, info: "janitor" });
+  assert.ok(max > 10, `the page overflows the viewport by more than one notch (${max})`);
+
+  // Over the **list**, a wheel is the browser's: the page has no scroll surface there (the
+  // cursor is what moves the body), so the flick must scroll the tab.
+  const list = wire({ board });
+  list.element.focus();
+  const overList = list.element.dispatch("wheel", wheel(120));
+  assert.equal(overList.prevented, false, "a wheel over the list stays the browser's");
+  assert.deepEqual(list.session, newSession(), "…and moves nothing");
+
+  // Over the page it scrolls, in **rows**: 120 pixels is the browser's three lines here, not
+  // a hundred and twenty.
+  const grid = wire({ board, session: { ...newSession(), info: "janitor" } });
+  grid.element.focus();
+  const down = grid.element.dispatch("wheel", wheel(120));
+  assert.equal(down.prevented, true, "the page takes the gesture it acted on");
+  assert.equal(grid.session.infoOffset, 8, "120px is eight rows at 16px a row");
+  grid.element.dispatch("wheel", wheel(-120));
+  assert.equal(grid.session.infoOffset, 0, "…and back up again");
+});
+
+test("the wheel honours the browser's own delta unit", () => {
+  const { board } = liveBoard();
+  for (const [delta, mode, want] of [
+    [32, 0, 2], // pixels: two rows
+    [3, 1, 3], // lines: already rows
+    [1, 2, 10], // pages
+    [1, 0, 1], // a flick smaller than a row still moves one, rather than nothing
+    [-1, 0, 0], // …and one upward at the floor is refused, not rounded to zero and eaten
+  ]) {
+    const grid = wire({ board, session: { ...newSession(), info: "janitor" } });
+    grid.element.focus();
+    grid.element.dispatch("wheel", wheel(delta, mode));
+    assert.equal(grid.session.infoOffset, want, `deltaY ${delta} in mode ${mode} is ${want} rows`);
+  }
+});
+
+test("a wheel that moves nothing is handed back to the browser", () => {
+  // At either end of the page the gesture is the browser's again, so an over-scrolled page does
+  // not silently eat the flick — the one thing a hijacked wheel must never do.
+  const { board } = liveBoard();
+  const max = infoScrollMax(board, { cols: VIEWPORT.cols, rows: VIEWPORT.rows, now: BASE, info: "janitor" });
+  const atTop = wire({ board, session: { ...newSession(), info: "janitor" } });
+  atTop.element.focus();
+  assert.equal(atTop.element.dispatch("wheel", wheel(-120)).prevented, false, "up at the top is not taken");
+  const atFoot = wire({ board, session: { ...newSession(), info: "janitor", infoOffset: max } });
+  atFoot.element.focus();
+  assert.equal(atFoot.element.dispatch("wheel", wheel(120)).prevented, false, "down at the foot is not taken");
+  assert.equal(atFoot.session.infoOffset, max, "…and neither moved the page");
+});
+
+test("a wheel while the grid is not focused does nothing at all", () => {
+  // The same focus gate the keydown listener holds: a flick while the operator is scrolling some
+  // other part of the page is not this grid's.
+  const { board } = liveBoard();
+  const grid = wire({ board, session: { ...newSession(), info: "janitor" } });
+  grid.element.ownerDocument.activeElement = { somethingElse: true };
+  const event = grid.element.dispatch("wheel", wheel(120));
+  assert.equal(event.prevented, false, "no interception");
+  assert.equal(grid.session.infoOffset, 0, "no scroll");
 });

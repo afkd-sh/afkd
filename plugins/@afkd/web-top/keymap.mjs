@@ -292,6 +292,7 @@ export const HANDLED = new Set([
   "overview.service_fire",
   "overview.service_restart",
   "overview.service_peek",
+  "overview.show_info",
   "overview.group_collapse",
   "overview.group_expand",
   "overview.group_collapse_all",
@@ -302,6 +303,7 @@ export const HANDLED = new Set([
   "overview.last",
   "overview.filter",
   "overview.filter_clear",
+  "info.back",
   "confirm.accept",
   "confirm.cancel",
 ]);
@@ -313,7 +315,7 @@ export const NOTES = {
   "global.quit": "The browser owns Ctrl+C",
   "overview.service_peek": "Groups only — no activity peek",
   "overview.show_output": "No run view on this page",
-  "overview.show_info": "No info view on this page",
+  "overview.show_info": "Services only — a group has no info page",
   "overview.view": "No flat view on this page",
   "overview.filter_busy": "No busy lens on this page",
   "overview.queue_widen": "The relay has no lane verb",
@@ -342,13 +344,14 @@ export const NOTES = {
   "output.log.top": "No run view on this page",
   "output.log.bottom": "No run view on this page",
   "output.log.follow": "No run view on this page",
-  "info.back": "No info view on this page",
 };
 
-/// The one action that is in **both** sets: `Enter`/`Space` folds a group header here, and on
-/// a service row — where the terminal opens an activity peek — it does nothing. Named rather
-/// than inferred, so the assert below can hold every other action to exactly one side.
-export const PARTIAL = ["overview.service_peek"];
+/// The two actions that are in **both** sets, in table order. `Enter`/`Space` folds a group
+/// header here and, on a service row — where the terminal opens an activity peek — does
+/// nothing; `i` opens a **service**'s info page and, on a group header or a lane row, has no
+/// subject to open. Named rather than inferred, so the assert below can hold every other action
+/// to exactly one side.
+export const PARTIAL = ["overview.service_peek", "overview.show_info"];
 
 // Every row is described, and is either handled or noted — so a row a future transcription
 // adds cannot land with no description, no dispatch and no explanation. The intersection is

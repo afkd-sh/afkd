@@ -26,6 +26,7 @@ import {
   noteFrame,
   press,
   rowsOf,
+  scrollInfo,
   selectedIndex,
   typingOf,
 } from "./session.mjs";
@@ -772,8 +773,10 @@ test("a lane row's h narrows the lane rather than folding a group — and this p
 
 test("the actions this page has no surface for are inert and unprevented", () => {
   const { board, at } = liveBoard();
-  // Every action `keymap.mjs` notes as unreachable here, pressed at its own primary chord.
-  for (const chord of [key("o"), key("i"), key("v"), key("b"), key("+"), key("-"), key("q"), ctrl("c")]) {
+  // Every action `keymap.mjs` notes as unreachable here, pressed at its own primary chord. `i`
+  // is **not** among them any more — it opens a service's info page — and its own partial
+  // boundary (a group header, a lane row) is asserted with the page's other keys below.
+  for (const chord of [key("o"), key("v"), key("b"), key("+"), key("-"), key("q"), ctrl("c")]) {
     const out = press(newSession(), board, chord, { now: at, bodyHeight: 20 });
     assert.deepEqual(out.commands, [], `${chord.key} sends nothing`);
     assert.equal(out.handled, false, `${chord.key} is left to the browser`);
@@ -783,4 +786,112 @@ test("the actions this page has no surface for are inert and unprevented", () =>
   const unbound = press(newSession(), board, key("z"), { now: at, bodyHeight: 20 });
   assert.equal(unbound.handled, false);
   assert.deepEqual(unbound.commands, []);
+});
+
+// --- the info page --------------------------------------------------------------------------
+
+test("i opens the selected service's page, and i or Esc closes it", () => {
+  const { board } = liveBoard();
+  // The cursor starts on `janitor`, the first selectable row.
+  const opened = press(newSession(), board, key("i"), { now: BASE, bodyHeight: 20 });
+  assert.equal(opened.handled, true, "`i` is this page's key on a service row");
+  assert.deepEqual(opened.commands, [], "…and it posts nothing: a detail page is a local view");
+  assert.equal(opened.session.info, "janitor", "the page names the **service**, not a row index");
+  assert.equal(opened.session.infoOffset, 0);
+
+  // Both keys the `info.back` action binds close it, and each leaves the session it opened from.
+  for (const chord of [key("i"), key("esc")]) {
+    const closed = press(opened.session, board, chord, { now: BASE, bodyHeight: 20 });
+    assert.equal(closed.handled, true, `${chord.key} closes the page`);
+    assert.equal(closed.session.info, null);
+    assert.deepEqual(closed.session, newSession(), `${chord.key} leaves nothing behind`);
+  }
+});
+
+test("the page follows the cursor, and a group or a lane has none to open", () => {
+  const { board } = liveBoard();
+  // Walked to a member of a nested group, so the name the page holds is the qualified one.
+  const onMember = type(newSession(), board, [key("j"), key("j")]).session;
+  assert.deepEqual(cursorOn(onMember, board), { kind: "service", key: "ops::nightly" });
+  assert.equal(press(onMember, board, key("i"), { now: BASE, bodyHeight: 20 }).session.info, "ops::nightly");
+
+  // `toggle_info_view` opens on `selected_card()`, so a group header and a lane row have no
+  // subject — the key is a no-op there and is reported **unhandled**, so the browser keeps it.
+  const onGroup = press(newSession(), board, key("j"), { now: BASE, bodyHeight: 20 }).session;
+  assert.deepEqual(cursorOn(onGroup, board), { kind: "group", key: "ops" });
+  const group = press(onGroup, board, key("i"), { now: BASE, bodyHeight: 20 });
+  assert.equal(group.handled, false, "a group header has no info page");
+  assert.equal(group.session.info, null);
+
+  const onLane = { ...newSession(), cursor: { kind: "queue", key: "heavy" }, cursorRow: 14 };
+  assert.equal(cursorOn(onLane, board).kind, "queue");
+  const lane = press(onLane, board, key("i"), { now: BASE, bodyHeight: 20 });
+  assert.equal(lane.handled, false, "nor does a lane row");
+  assert.equal(lane.session.info, null);
+});
+
+test("the open page owns its key surface", () => {
+  // `translate_info_key`: the `global` keys live under it, `info.back` returns, everything else
+  // is inert **and captured** — a key this surface has no arm for must not reach the list.
+  const { board } = liveBoard();
+  const open = press(newSession(), board, key("i"), { now: BASE, bodyHeight: 20 }).session;
+
+  // The two globals it forwards, and the commands each does or does not post.
+  const reload = press(open, board, ctrl("r"), { now: BASE, bodyHeight: 20 });
+  assert.deepEqual(reload.commands, [{ command: "reload" }], "Ctrl+R still reloads the daemon's config");
+  assert.equal(reload.session.info, "janitor", "…without closing the page");
+  const help = press(open, board, key("?"), { now: BASE, bodyHeight: 20 });
+  assert.equal(help.session.help, true, "`?` raises the overlay over the page");
+  assert.equal(help.session.info, "janitor", "…and the page is still underneath it");
+
+  // The list's verbs and its navigation are **not** reachable through the page: `t` would fire
+  // a service, `j` would move a cursor the page does not show, `/` would open a filter the page
+  // has no row set for. Each is captured and each moves nothing.
+  for (const chord of [key("t"), key("x"), key("s"), key("r"), key("j"), key("k"), key("/"), key("H")]) {
+    const out = press(open, board, chord, { now: BASE, bodyHeight: 20 });
+    assert.equal(out.handled, true, `${chord.key} is captured by the page`);
+    assert.deepEqual(out.commands, [], `${chord.key} posts nothing`);
+    assert.deepEqual(out.session, open, `${chord.key} moves nothing`);
+  }
+  // `q` is the browser's here as it is on the list — the page does not start swallowing it.
+  assert.equal(press(open, board, ctrl("c"), { now: BASE, bodyHeight: 20 }).session, open);
+});
+
+test("the drain refuses a reload from the page, as it does from the list", () => {
+  // One table refuses on both sides (`keys::REFUSED_WHILE_QUITTING`), so the page cannot send a
+  // verb the footer has stopped advertising.
+  const { board } = drainedBoard();
+  const open = { ...newSession(), info: "janitor" };
+  const out = press(open, board, ctrl("r"), { now: BASE, bodyHeight: 20 });
+  assert.deepEqual(out.commands, [], "no reload crosses the drain");
+  assert.equal(out.handled, true, "…and the key is still the page's, not the browser's");
+});
+
+test("the page scrolls between its floor and its ceiling", () => {
+  const open = { ...newSession(), info: "janitor" };
+  assert.equal(scrollInfo(open, 3, 9).infoOffset, 3);
+  assert.equal(scrollInfo(open, -1, 9).infoOffset, 0, "the floor holds");
+  assert.equal(scrollInfo(open, 40, 9).infoOffset, 9, "…and so does the ceiling");
+  // A gesture that moves nothing returns the **same** session, which is what lets the caller
+  // hand the flick back to the browser rather than eating it.
+  assert.equal(scrollInfo(open, -5, 9), open, "at the floor, nothing moved");
+  const atCeiling = { ...open, infoOffset: 9 };
+  assert.equal(scrollInfo(atCeiling, 5, 9), atCeiling, "at the ceiling, nothing moved either");
+  // A ceiling that fell under the offset — a wider viewport, a shorter page — pulls it back.
+  assert.equal(scrollInfo({ ...open, infoOffset: 9 }, 0, 2).infoOffset, 2);
+  // Closing the page resets the scroll: a page reopened is a page at its top.
+  const { board } = liveBoard();
+  const scrolled = { ...open, infoOffset: 4 };
+  assert.equal(press(scrolled, board, key("esc"), { now: BASE, bodyHeight: 20 }).session.infoOffset, 0);
+});
+
+test("a quitting frame leaves the page open", () => {
+  // `begin_quitting` drops the overlay, the modal and any filter typing because the drain frame
+  // owns the screen. The info page is not one of those: it is a base view, and a drain the
+  // operator is watching a service through must not throw them back to the list.
+  const { board, at } = liveBoard();
+  const open = press(newSession(), board, key("i"), { now: at, bodyHeight: 20 }).session;
+  const drained = noteFrame({ ...open, help: true }, { type: "meta", meta: "quitting" }, at);
+  assert.equal(drained.info, "janitor", "the page survives the drain frame");
+  assert.equal(drained.help, false, "…the overlay over it does not");
 });

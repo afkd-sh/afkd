@@ -179,13 +179,15 @@ test("every action is described, and either handled or noted", () => {
   for (const id of [...HANDLED, ...Object.keys(NOTES), ...Object.keys(DESCRIPTIONS)]) {
     assert.ok(ACTIONS.includes(id), `${id} is a row of the table`);
   }
-  // The one deliberately partial action, named rather than inferred.
+  // The deliberately partial actions, named rather than inferred: `Enter`/`Space` folds a group
+  // header and does nothing on a service row, `i` opens a service's info page and does nothing
+  // on a group header or a lane row.
   assert.deepEqual(
     ACTIONS.filter((id) => HANDLED.has(id) && NOTES[id] !== undefined),
     PARTIAL,
     "only the declared PARTIAL actions are both handled and noted",
   );
-  assert.deepEqual(PARTIAL, ["overview.service_peek"]);
+  assert.deepEqual(PARTIAL, ["overview.service_peek", "overview.show_info"]);
 });
 
 test("the drain refuses exactly the actions keys.rs refuses", () => {

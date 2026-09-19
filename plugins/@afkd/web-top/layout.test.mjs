@@ -15,8 +15,8 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { fold, seed } from "./fold.mjs";
-import { DEFAULT_KEYS, DESCRIPTIONS, SCOPES, all, idOf } from "./keymap.mjs";
-import { ROLES, TREND_LADDER, bodyHeight, formatElapsed, layout, scrollOffset, textWidth, visibleRows } from "./layout.mjs";
+import { DEFAULT_KEYS, DESCRIPTIONS, SCOPES, all, idOf, primary } from "./keymap.mjs";
+import { ROLES, TREND_LADDER, bodyHeight, formatElapsed, infoScrollMax, infoView, layout, scrollOffset, textWidth, visibleRows } from "./layout.mjs";
 
 const HERE = import.meta.dirname;
 const REPO = join(HERE, "..", "..", "..");
@@ -875,6 +875,7 @@ test("the overlay lists every bound action, grouped by scope", () => {
     return null;
   };
   assert.equal(dimOf("Move selection up"), false, "a key this page takes is lit");
+  assert.equal(dimOf("Info view"), false, "…including the one that opens the info page");
   assert.equal(dimOf("Output"), true, "one it has no surface for is dim");
   assert.equal(dimOf("Widen the service's lane"), true);
   // …and the reason is beside it, once per scope where a whole scope shares one.
@@ -888,8 +889,18 @@ test("the overlay lists every bound action, grouped by scope", () => {
   // The two page-level facts.
   assert.ok(text.includes("a rebound `keys { … }` block is not mirrored here"), "the rebind caveat");
   assert.ok(text.includes("Ctrl+R is afkd's reload"), "the interception, stated where the keys are");
-  // The partial action carries its boundary rather than reading as fully live.
+  // The partial actions carry their boundary rather than reading as fully live.
   assert.ok(text.includes("Toggle group — Groups only — no activity peek"));
+  assert.ok(text.includes("Info view — Services only — a group has no info page"));
+  // The `info` scope is **handled** now, so neither its heading nor its row carries a reason —
+  // the note that said this page had no info view would be an explanation of nothing.
+  assert.ok(!text.includes("No info view on this page"), "the info scope's old note is gone");
+  assert.match(overlayReading(rows).find((e) => e === "info") ?? "", /^info$/u, "its heading stands bare");
+  // Two rows spell `Back to list` — `output.back` and `info.back` — and they now differ in
+  // weight: the run view still has no surface here, the info page does. Counted rather than
+  // looked up by name, because `dimOf` finds whichever sits higher on the screen.
+  const backs = rows.flatMap((row) => row.filter((c) => c.fg === "legend" && c.text === "Back to list"));
+  assert.deepEqual(backs.map((c) => c.dim).sort(), [false, true], "one back is lit, the other still dim");
 });
 
 test("an overlay too big for the viewport sheds and says how much", () => {
@@ -1135,4 +1146,441 @@ test("a flash and a filter affordance are the two the footer arms on", () => {
   const both = layout(board, { ...options, flash: "Starting archivist" });
   assertGrid(both, 100, 30);
   assert.equal(footerOf(both, 1)[0].trim(), "Starting archivist", "the flash alone");
+});
+
+// --- the info page ------------------------------------------------------------------------
+//
+// `i` on a service opens its detail page: the five `docs/tui-style.md` §1 sections laid into a
+// responsive grid over the board the fold already holds. Every board below is a fixture's, and
+// the two cases no capture carries are made by **moving one field** on a folded board — a width
+// or a wire-skew property, not a wire behaviour, which is the precedent `renamed()` sets above.
+
+/// The info page's options at a viewport — one description of what the tab is looking at, the
+/// same object the shell threads through `layout()` and `infoScrollMax()` alike.
+function infoAt(name, cols, rows, at, extra = {}) {
+  return { cols, rows, now: at + 1000, version: "0.2.123", info: name, infoOffset: 0, ...extra };
+}
+
+/// The board with one service's fields moved — a one-field edit on a fixture-folded board, the
+/// way `renamed()` makes a width case: these are wire *skews* (a level the daemon did not send,
+/// a kind outside the expansion set), not behaviours the fold would produce differently.
+function moved(board, name, patch) {
+  return { ...board, services: { ...board.services, [name]: { ...board.services[name], ...patch } } };
+}
+
+/// The cell a row starts at exactly `x` cells in, or `null`. Read off the composed row rather
+/// than scraped back out of its text, so a pad and a value are distinguishable.
+function cellAt(row, x) {
+  let at = 0;
+  for (const c of row) {
+    if (at === x) return c;
+    if (at > x) return null;
+    at += c.width;
+  }
+  return null;
+}
+
+/**
+ * The whole value the page spells for `label`, reassembled from the lines it wrapped onto: the
+ * first line's value cell plus every continuation below it, which is the row whose label column
+ * is blank and whose value column is not.
+ *
+ * This is what makes "nothing is clipped" assertable. Comparing the reassembly against the
+ * model's own string catches a lost tail, a dropped continuation and an ellipsis alike —
+ * whereas a golden regenerated over a page that lost half a value would agree with itself.
+ */
+function valueOf(rows, label) {
+  for (let r = 0; r < rows.length; r += 1) {
+    let x = 0;
+    for (const c of rows[r]) {
+      if (!(c.dim && c.text.startsWith(label) && c.text.trimEnd() === label)) {
+        x += c.width;
+        continue;
+      }
+      const head = cellAt(rows[r], x + c.width);
+      // The badge glyph rides its own styled cell ahead of the value on the one accented row.
+      const glyphW = head !== null && head.width === 2 && head.text.endsWith(" ") ? 2 : 0;
+      const valueX = x + c.width + glyphW;
+      const parts = [cellAt(rows[r], valueX)?.text ?? ""];
+      for (let n = r + 1; n < rows.length; n += 1) {
+        const pad = cellAt(rows[n], x);
+        const next = cellAt(rows[n], valueX);
+        if (pad === null || next === null || pad.text.trim() !== "") break;
+        parts.push(next.text);
+      }
+      return parts.join(" ");
+    }
+  }
+  return null;
+}
+
+/// Every `(label, value)` the page's own model holds — `InfoView::rows`, the flat cell stream a
+/// `Pair`'s two scalars are found in exactly like a `Field`'s.
+function modelCells(board, options) {
+  return infoView(board, options).sections.flatMap((s) =>
+    s.rows.flatMap((r) =>
+      r.kind === "field" ? [[r.label, r.value]] : r.cells.map((c) => [c.label, c.value]),
+    ),
+  );
+}
+
+/// Whitespace-blind equality: a hard break inside one over-long token puts a line end where
+/// there was no space, so the reassembly is compared on what it *says*, not where it broke.
+function sameText(a, b) {
+  return a.replace(/\s+/gu, "") === b.replace(/\s+/gu, "");
+}
+
+const INFO_HEADERS = ["Overview", "Trigger", "Activity", "Usage", "Health"];
+
+test("i opens a service's page with all five sections", () => {
+  const { board, at } = liveBoard();
+  const rows = layout(board, infoAt("ops::nightly", 100, 30, at));
+  assertGrid(rows, 100, 30);
+  assertGolden("info-nightly-100x30.txt", rows);
+  const lines = screenText(rows).split("\n");
+
+  assert.equal(lines[0].trimEnd(), "afkd › ops::nightly · Queued", "the title names the card and its state");
+  // Every section header, once, bold, in §1's order — read off the **cells**, so a value that
+  // happened to spell `Health` could not stand in for the header.
+  const headers = rows.flatMap((row, i) =>
+    row.filter((c) => c.bold && c.fg === "bright" && INFO_HEADERS.includes(c.text)).map((c) => [c.text, i]),
+  );
+  assert.deepEqual(
+    headers.map(([h]) => h).sort(),
+    [...INFO_HEADERS].sort(),
+    "all five section headers, once each",
+  );
+  // The list is **gone**: its column header and its rows do not bleed through behind the page.
+  for (const label of ["Last Activity", "Next Run", "⊟ 📦 ops", "🧵 heavy"]) {
+    assert.ok(!screenText(rows).includes(label), `the list's ${label} is not on the info page`);
+  }
+  // The footer is `infoview::footer`'s three hints, and `back` teaches **both** keys the
+  // `info.back` action binds rather than only the first.
+  const footer = lines[lines.length - 1];
+  // Derived from the keymap, not written down: `back` teaches **every** chord `info.back`
+  // binds (`Keys::all`, no `Ctrl+` elision), so a rebind moves this hint with the table.
+  assert.equal(
+    footer.trimEnd(),
+    `${all("info.back")} back  ${primary("global.help")} help  ${primary("global.quit")} quit`,
+    "the footer is `infoview::footer`'s three hints, sourced from the keymap",
+  );
+});
+
+test("two columns when the surface is wide, one when it is narrow", () => {
+  const { board, at } = liveBoard();
+  const wide = layout(board, infoAt("ops::nightly", 100, 30, at));
+  const narrow = layout(board, infoAt("ops::nightly", 60, 30, at));
+  assertGrid(narrow, 60, 30);
+  assertGolden("info-nightly-60x30.txt", narrow);
+
+  /// The x-origin of every section header on a screen — the grid's shape, read structurally
+  /// rather than off a golden that could agree with a page that lost a column.
+  const headerOrigins = (screen) => {
+    const out = [];
+    for (const row of screen) {
+      let x = 0;
+      for (const c of row) {
+        if (c.bold && INFO_HEADERS.includes(c.text)) out.push(x);
+        x += c.width;
+      }
+    }
+    return out;
+  };
+  const wideOrigins = new Set(headerOrigins(wide));
+  assert.equal(wideOrigins.size, 2, `a wide surface lays two columns, not ${[...wideOrigins]}`);
+  assert.deepEqual([...wideOrigins].sort((a, b) => a - b), [0, 51], "column 0 and, past the gutter, column 1");
+  assert.deepEqual([...new Set(headerOrigins(narrow))], [0], "a narrow one stacks in a single column");
+
+  // The boundary, walked rather than asserted at one width: two columns at exactly 100, one at
+  // 99, which is `shell::INFO_TWO_COL_MIN_WIDTH` and not a number this file chose.
+  assert.equal(new Set(headerOrigins(layout(board, infoAt("ops::nightly", 100, 40, at)))).size, 2);
+  assert.equal(new Set(headerOrigins(layout(board, infoAt("ops::nightly", 99, 40, at)))).size, 1);
+});
+
+test("no value is clipped at any width", () => {
+  // The adversarial board: a CJK service name, a description carrying wide glyphs and an emoji,
+  // a multi-word trigger key and a value with no space in it at all — a board URL, which is the
+  // one token wider than any column here, so the hard break is exercised rather than described.
+  const { board, at } = liveBoard();
+  const adversarial = moved(renamed(board, "ops::nightly", "ops::監視サービス"), "ops::監視サービス", {
+    description: "掃除します 🧹 between passes, and keeps the scratch tree small enough to walk",
+    triggerDetail: "trello · board https://trello.com/b/BOARDID/noodles",
+    triggerFields: [
+      ["board", "https://trello.com/b/BOARDID/noodles"],
+      ["pick_from", "Up for Grabs"],
+      ["require_member", "false"],
+    ],
+  });
+  // Tall enough that the whole body is on screen at every width — at 30 cells the page-wide
+  // label column leaves four cells for a value and the wrapping is extreme, which is the point:
+  // extreme and **lossless** is the property, and a viewport that cut it off would hide that.
+  for (const cols of [100, 60, 30]) {
+    const options = infoAt("ops::監視サービス", cols, 200, at);
+    const rows = layout(adversarial, options);
+    assertGrid(rows, cols, 200);
+    const text = screenText(rows);
+    assert.ok(!text.includes("…"), `nothing is elided at ${cols} cells`);
+    for (const [label, value] of modelCells(adversarial, options)) {
+      const got = valueOf(rows, label);
+      assert.notEqual(got, null, `${label} is on screen at ${cols} cells`);
+      assert.ok(sameText(got, value), `${label} reads ${JSON.stringify(got)} at ${cols}, not ${JSON.stringify(value)}`);
+    }
+    // The band is not a row, so it is checked on its own: it wraps whole, scheme and all.
+    assert.ok(
+      text.replace(/\s+/gu, "").includes(adversarial.services["ops::監視サービス"].description.replace(/\s+/gu, "")),
+      `the About band wraps whole at ${cols}`,
+    );
+  }
+});
+
+test("the page scrolls rather than truncating", () => {
+  // A 24-row terminal, the height the single-column form really overflows at.
+  const { board, at } = liveBoard();
+  const options = infoAt("ops::nightly", 60, 24, at);
+  const max = infoScrollMax(board, options);
+  assert.ok(max > 0, "the single-column page overflows a 24-row viewport");
+  const top = layout(board, options);
+  const body = (screen) => screenText(screen).split("\n").slice(2, -1);
+
+  // One row of offset drops exactly the first body row and reveals exactly one new one — the
+  // page moves by a row, it does not re-lay out.
+  const one = layout(board, infoAt("ops::nightly", 60, 24, at, { infoOffset: 1 }));
+  assertGrid(one, 60, 24);
+  assert.deepEqual(body(one).slice(0, -1), body(top).slice(1), "offset 1 is the same page, one row down");
+
+  // The last reachable offset shows the final body row: nothing below the fold is unreachable,
+  // which is the whole claim a scrolling surface makes.
+  const last = layout(board, infoAt("ops::nightly", 60, 24, at, { infoOffset: max }));
+  assertGrid(last, 60, 24);
+  assert.ok(body(last).some((l) => l.startsWith("Sandbox")), "the final row is reachable");
+  // …and an offset past the end is clamped rather than blanking the page.
+  const past = layout(board, infoAt("ops::nightly", 60, 24, at, { infoOffset: max + 50 }));
+  assert.deepEqual(screenText(past), screenText(last), "an over-scrolled offset clamps to the last page");
+  // A page that fits does not scroll at all.
+  assert.equal(infoScrollMax(board, infoAt("ops::nightly", 100, 40, at)), 0);
+});
+
+test("the Trigger section names the kind, then its structured keys", () => {
+  const { board, at } = liveBoard();
+  const rows = layout(board, infoAt("ops::nightly", 100, 30, at));
+  assert.equal(valueOf(rows, "Kind"), "interval", "the bare kind, off the flat detail's lead segment");
+  assert.equal(valueOf(rows, "Every"), "1h", "…then the config key on its own row, value verbatim");
+  assert.ok(!screenText(rows).includes("interval · every 1h"), "and not the ` · `-joined line");
+
+  // A multi-word key and a URL value — the prettified label, and the value **untrimmed**: §1's
+  // lowercase-data exemption says a structured trigger value is echoed from the config, so
+  // `trim_url_tail`'s `…/b/…` shortening is deliberately not transcribed here.
+  const trello = moved(board, "ops::nightly", {
+    triggerDetail: "trello · board noodles · pick_from Up for Grabs",
+    triggerFields: [
+      ["board", "https://trello.com/b/BOARDID/noodles"],
+      ["pick_from", "Up for Grabs"],
+      ["require_member", "false"],
+    ],
+  });
+  const structured = layout(trello, infoAt("ops::nightly", 100, 30, at));
+  assert.equal(valueOf(structured, "Kind"), "trello");
+  assert.ok(sameText(valueOf(structured, "Board"), "https://trello.com/b/BOARDID/noodles"), "scheme and host kept");
+  assert.equal(valueOf(structured, "Pick from"), "Up for Grabs", "`pick_from` → `Pick from`, value verbatim");
+  assert.equal(valueOf(structured, "Require member"), "false", "…only the first character is cased");
+
+  // The fallback: a kind outside the expansion set (or an older daemon) sends no fields, and the
+  // section degrades to a lone `Kind` row carrying the flat line. That is the wire contract.
+  const flat = moved(board, "ops::nightly", { triggerFields: [] });
+  const degraded = layout(flat, infoAt("ops::nightly", 100, 30, at));
+  assert.equal(valueOf(degraded, "Kind"), "interval · every 1h", "the flat detail line");
+  assert.equal(valueOf(degraded, "Every"), null, "…and no structured row beside it");
+});
+
+test("the Queue row carries the lane, its level and its live parallelism", () => {
+  const { board, at } = liveBoard();
+  const lane = layout(board, infoAt("ops::nightly", 100, 30, at));
+  assert.equal(valueOf(lane, "Queue"), "heavy (high) · parallelism 2");
+
+  // A lane-less service spends no row on one: the row's **presence** is the fact.
+  const none = layout(board, infoAt("janitor", 100, 30, at));
+  assert.equal(valueOf(none, "Queue"), null, "no lane, no `Queue` row at all");
+
+  // Zero is a real lane width (ADR-0079 §2h) — a paused lane — and must not read as silence.
+  const paused = moved(board, "ops::nightly", { queueParallelism: 0 });
+  assert.equal(valueOf(layout(paused, infoAt("ops::nightly", 100, 30, at)), "Queue"), "heavy (high) · parallelism 0");
+  // A width the daemon did not send drops the suffix, rather than printing a trailing ` · `.
+  const unknown = moved(board, "ops::nightly", { queueParallelism: null });
+  assert.equal(valueOf(layout(unknown, infoAt("ops::nightly", 100, 30, at)), "Queue"), "heavy (high)");
+  // …and a level it did not send drops the parenthetical rather than printing an empty one.
+  const levelless = moved(board, "ops::nightly", { queuePriority: "" });
+  assert.equal(valueOf(layout(levelless, infoAt("ops::nightly", 100, 30, at)), "Queue"), "heavy · parallelism 2");
+});
+
+test("a service with no description draws no About band", () => {
+  const { board, at } = liveBoard();
+  const withBand = layout(board, infoAt("janitor", 100, 30, at));
+  assertGolden("info-janitor-100x30.txt", withBand);
+  assertGrid(withBand, 100, 30);
+  const banded = screenText(withBand).split("\n");
+  assert.equal(banded[2], "About".padEnd(100), "the band's own bold header");
+  assert.equal(banded[3].trimEnd(), "sweeps the scratch tree between passes", "…and the service's own sentence");
+
+  // The one with none: no header, and the band costs **zero** rows rather than an empty box —
+  // the first section header sits exactly where the banded page's sits, minus the band's rows.
+  const without = layout(board, infoAt("ops::nightly", 100, 30, at));
+  const plain = screenText(without).split("\n");
+  assert.ok(!plain.includes("About".padEnd(100)), "no band");
+  assert.equal(banded.findIndex((l) => l.startsWith("Overview")), 5);
+  assert.equal(plain.findIndex((l) => l.startsWith("Overview")), 2, "the band's three rows, and not one more");
+
+  // A sentence long enough to wrap several times wraps **whole** — the terminal's two-row cap
+  // protects a height budget a scrolling surface does not have.
+  const long = "sweeps the scratch tree between passes, prunes every run directory older than the "
+    + "retention window, and re-checks the worktree union so a stale mount never outlives the "
+    + "service that asked for it";
+  const wrapped = layout(moved(board, "janitor", { description: long }), infoAt("janitor", 100, 40, at));
+  assertGrid(wrapped, 100, 40);
+  const text = screenText(wrapped);
+  assert.ok(!text.includes("…"), "nothing is elided out of the band");
+  assert.ok(text.replace(/\s+/gu, "").includes(long.replace(/\s+/gu, "")), "the whole sentence is on screen");
+});
+
+test("orphan and stale each read their own tag under Health", () => {
+  // One fixture board carrying **both** verdicts — `reload.jsonl`'s live board has `spare`
+  // orphaned and `noisy` stale off real reconcile frames. Asserted as a pair over that one
+  // board rather than as two hand-written strings, so the two cannot drift apart or converge.
+  const { board, at } = liveBoard("reload.jsonl");
+  const orphan = layout(board, infoAt("spare", 100, 30, at));
+  const stale = layout(board, infoAt("noisy", 100, 30, at));
+  assertGrid(orphan, 100, 30);
+  assertGolden("info-orphan-100x30.txt", orphan);
+
+  const tags = [valueOf(orphan, "Config"), valueOf(stale, "Config")];
+  for (const value of tags) {
+    assert.notEqual(value, null, "both verdicts render on a `Config` row");
+    assert.match(value, /^[a-z]/, `the tag is lowercase inline data, not a label: ${value}`);
+  }
+  assert.ok(tags[0].startsWith("orphan "), `the orphan's own tag: ${tags[0]}`);
+  assert.ok(tags[1].startsWith("stale "), `the stale one's: ${tags[1]}`);
+  assert.notEqual(tags[0], tags[1], "each carries its own sentence, not the other's");
+  for (const value of tags) assert.match(value, / - .*[a-z]/, "…and an actionable sentence after it");
+
+  // The `Config` row is under **Health**, not loose: its label column sits below that header
+  // and above nothing else. Read off the composed row, so a value spelling `Health` cannot lie.
+  const headerRow = orphan.findIndex((row) => row.some((c) => c.bold && c.text === "Health"));
+  const configRow = orphan.findIndex((row) => row.some((c) => c.dim && c.text.trimEnd() === "Config"));
+  assert.ok(headerRow !== -1 && configRow > headerRow, "the `Config` row is inside the Health section");
+
+  // A healthy service has none at all — the fixed-label contract sees the row only when set.
+  assert.equal(valueOf(layout(board, infoAt("reports", 100, 30, at)), "Config"), null);
+  assert.equal(valueOf(layout(board, infoAt("reports", 100, 30, at)), "Recovery"), null, "…nor a Recovery row");
+});
+
+test("the page and the list read one value for one datum", () => {
+  // The duplicated-surface rule (`docs/agents/10-code.md`): the list row and the info
+  // page fold the same three anchors, so they are read off **both rendered surfaces** over one
+  // fixture board rather than against two hand-written expectations.
+  const { board, at } = liveBoard();
+  const name = "ops::nightly";
+  const listRows = layout(board, { cols: 100, rows: 30, now: at + 1000, version: "0.2.123" });
+  const page = layout(board, infoAt(name, 100, 30, at));
+  const listRow = listRows.find((row) => row.map((c) => c.text).join("").includes("nightly"));
+  assert.notEqual(listRow, undefined, "the service has a list row");
+  const listText = listRow.map((c) => c.text).join("");
+
+  // `State`: the list cell is `<glyph> <Badge> <elapsed>`, the page's phrase `<Badge> for
+  // <elapsed>` — the same badge and the same elapsed off the same anchor.
+  const state = valueOf(page, "State");
+  const elapsed = state.match(/(\d+[smhd](?: \d+[smhd])?)/u)[1];
+  assert.ok(listText.includes(`▷ Queued ${elapsed}`), `the list says ${JSON.stringify(listText)}, the page ${state}`);
+
+  // `Last activity`: byte for byte the list's `Last Activity` cell, through `livenessCell`.
+  const activity = valueOf(page, "Last activity");
+  assert.ok(listText.includes(activity), `the list's activity cell carries ${activity}`);
+
+  // `Next run`: the page prefixes `in `, and the countdown behind it is the `Next` cell's own.
+  // Taken on a service that really has a deadline, so the assertion is not vacuous.
+  const armed = layout(board, infoAt("archivist", 100, 30, at));
+  const next = valueOf(armed, "Next run");
+  assert.match(next, /^in \d/u, `an armed service counts down: ${next}`);
+  const armedRow = listRows.find((row) => row.map((c) => c.text).join("").includes("archivist"));
+  assert.ok(armedRow.map((c) => c.text).join("").trimEnd().endsWith(next.slice(3)), "the same countdown as the list");
+});
+
+test("a viewport too short for the info page still composes a whole screen", () => {
+  // The degenerate end, the list's own twin: at three rows the title band and the footer take
+  // everything and the body takes nothing — and the screen is still exactly three whole rows
+  // rather than a fault. `janitor` is the adversarial subject: its `About` band alone is taller
+  // than several of these viewports, and a band that overran would break the `rows` contract
+  // every golden rests on.
+  const { board, at } = liveBoard();
+  for (const cols of [100, 60]) {
+    for (const height of [1, 3, 5, 8, 14]) {
+      assertGrid(layout(board, infoAt("janitor", cols, height, at)), cols, height);
+      assertGrid(layout(board, infoAt("ops::nightly", cols, height, at)), cols, height);
+    }
+  }
+});
+
+test("a page whose service vanished falls back to the list", () => {
+  // `draw_info`'s own arm: `info_view()` returns `None` and the list is drawn, while the key
+  // table stays the info one. The session deliberately does not clear `info`, so a service that
+  // comes back comes back to its page.
+  const { board, at } = liveBoard();
+  const gone = layout(board, infoAt("no-such-service", 100, 30, at));
+  assertGrid(gone, 100, 30);
+  assert.deepEqual(
+    screenText(gone),
+    screenText(layout(board, { cols: 100, rows: 30, now: at + 1000, version: "0.2.123" })),
+    "the list, byte for byte",
+  );
+  assert.equal(infoScrollMax(board, infoAt("no-such-service", 100, 30, at)), 0, "and nothing to scroll");
+});
+
+test("the overlays still outrank the info page", () => {
+  // `shell.rs` puts `render_overlays` above the view choice, so the confirm modal and the `?`
+  // overlay rise over the info page exactly as they rise over the list. An overlay that only
+  // rose over one of them would be an overlay the operator can hide behind.
+  const { board, at } = liveBoard();
+  const help = layout(board, infoAt("ops::nightly", 160, 44, at, { help: true }));
+  assertGrid(help, 160, 44);
+  assert.ok(screenText(help).includes("Ctrl+R is afkd's reload"), "the `?` overlay is up over the page");
+  const confirm = layout(board, infoAt("ops::nightly", 100, 30, at, {
+    confirm: { verb: "force", targets: ["ops::sleeper"], skipped: 0 },
+  }));
+  assertGrid(confirm, 100, 30);
+  assert.ok(screenText(confirm).includes("Force"), "and so is the confirm modal");
+});
+
+test("a flash still owns the info page's footer", () => {
+  // The footer's precedence is the terminal's: a daemon refusal must not be buried by a legend,
+  // so the flash outranks the info hints and the hints come back byte for byte when it expires.
+  const { board, at } = liveBoard();
+  const quiet = layout(board, infoAt("ops::nightly", 100, 30, at));
+  const flashed = layout(board, infoAt("ops::nightly", 100, 30, at, { flash: "reloaded: 1 changed" }));
+  assertGrid(flashed, 100, 30);
+  const lastOf = (screen) => screenText(screen).split("\n").at(-1);
+  assert.equal(lastOf(flashed).trimEnd(), "reloaded: 1 changed");
+  assert.match(lastOf(quiet), /^i\/Esc back/u, "…and the hints are back once it ages out");
+});
+
+test("a wide glyph on the info page costs the cells it costs", () => {
+  // The same twelve-cell pair the list's own width test uses: measured by `length` a CJK name
+  // would cost six and every row would run short; taken for four cells it would overrun.
+  const { board, at } = liveBoard();
+  const wide = renamed(board, "ops::nightly", "ops::監視サービス");
+  const ascii = renamed(board, "ops::nightly", "ops::abcdefghijkl");
+  for (const cols of [100, 60]) {
+    const a = layout(wide, infoAt("ops::監視サービス", cols, 30, at));
+    const b = layout(ascii, infoAt("ops::abcdefghijkl", cols, 30, at));
+    assertGrid(a, cols, 30);
+    assertGrid(b, cols, 30);
+    // With the two names cut out of the title, the two screens are the **same** text: every
+    // pad, every column origin and every wrap below is where it was.
+    const strip = (screen) => screenText(screen).replace(/監視サービス|abcdefghijkl/gu, "");
+    assert.equal(strip(a), strip(b), `a wide name moves nothing at ${cols} cells`);
+  }
+  // …and a value carrying a wide grapheme breaks on a **cell** boundary, never inside a cluster.
+  const cjk = moved(board, "ops::nightly", {
+    triggerFields: [["pick_from", "監視サービスの担当者を選ぶ列 Up for Grabs"]],
+  });
+  const rows = layout(cjk, infoAt("ops::nightly", 100, 30, at));
+  assertGrid(rows, 100, 30);
+  assert.ok(sameText(valueOf(rows, "Pick from"), "監視サービスの担当者を選ぶ列 Up for Grabs"), "the value reads whole");
 });

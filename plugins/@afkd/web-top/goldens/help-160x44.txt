@@ -3,40 +3,40 @@ CPU                          ▁▁▁   1% · Mem                          ▁�
                                                                                                                                                                 
 Service                                                                        State                 Trigger                            Last Activity   Next Run
   🧹 janitor                                                                   □ Stopped             Every 1h                                                   
-⊟  ┌ Help ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐    
-├─ │                                                                                                                                                       │    
-├─ │  These are afkd's stock keys — a rebound `keys { … }` block is not mirrored here.                                                                     │    
-├─ │  Ctrl+R is afkd's reload: the page takes it, so the browser does not reload the tab.                                                                  │    
-└─ │                                                                                                                                                       │    
-   │  global                                                                queues — The relay has no lane verb          PgDn        Page down             │    
-   │  q/Ctrl+C    Quit — The browser owns Ctrl+C                            h/←         Narrow the lane at the cursor    g           Top                   │47s 
-   │  Ctrl+R      Reload config                                             l/→         Widen the lane at the cursor     G           Bottom                │47s 
-   │  ?           Close help                                                                                             f           Toggle follow         │47s 
-   │                                                                        output — No run view on this page                                              │52s 
-   │  overview                                                              Tab         Show the other pane              info — No info view on this page  │47s 
-   │  s           Start service                                             s           Scope log to node / all          i/Esc       Back to list          │    
-Que│  x           Stop service                                              o/Esc       Back to list                                                       │ting
-🧵 │  t           Trigger an idle service                                                                                confirm                           │    
-   │  r           Restart service                                           output.tree — No run view on this page       y           Confirm               │    
-   │  Enter/Space Toggle group — Groups only — no activity peek             k/↑         Move cursor up                   n/Esc       Cancel                │    
-   │  o           Output — No run view on this page                         j/↓         Move cursor down                                                   │    
-   │  i           Info view — No info view on this page                     Enter/Space Toggle collapse / output                                           │    
-   │  h/←         Collapse group                                            h/←         Collapse / to parent                                               │    
-   │  l/→         Expand group                                              l/→         Expand / to child                                                  │    
-   │  H           Collapse all groups                                       g           Top                                                                │    
-   │  L           Expand all groups                                         f           Toggle follow                                                      │    
-   │  v           Flat view — No flat view on this page                     G           Follow the frontier                                                │    
-   │  k/↑         Move selection up                                         L           Expand all                                                         │    
-   │  j/↓         Move selection down                                       H           Collapse all                                                       │    
-   │  g           First row                                                                                                                                │    
-   │  G           Last row                                                  output.log — No run view on this page                                          │    
-   │  /           Find (filter)                                             k/↑         Scroll up a line                                                   │    
-   │  Esc         Clear filter                                              j/↓         Scroll down a line                                                 │    
-   │  b           Show only busy services — No busy lens on this page       Ctrl+U      Half page up                                                       │    
-   │  +           Widen the service's lane — The relay has no lane verb     Ctrl+D      Half page down                                                     │    
-   │  -           Narrow the service's lane — The relay has no lane verb    PgUp        Page up                                                            │    
-   │                                                                                                                                                       │    
-   └───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘    
+⊟ 📦 op┌ Help ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐       
+├─ 🔹 n│                                                                                                                                                │       
+├─ 🔷 s│  These are afkd's stock keys — a rebound `keys { … }` block is not mirrored here.                                                              │       
+├─ 🔸 b│  Ctrl+R is afkd's reload: the page takes it, so the browser does not reload the tab.                                                           │       
+└─ ⊟ 📦│                                                                                                                                                │       
+   └─  │  global                                                                queues — The relay has no lane verb          PgDn        Page down      │       
+  🔹 🔒│  q/Ctrl+C    Quit — The browser owns Ctrl+C                            h/←         Narrow the lane at the cursor    g           Top            │9m 47s 
+  🔹 no│  Ctrl+R      Reload config                                             l/→         Widen the lane at the cursor     G           Bottom         │9m 47s 
+  🔹 fl│  ?           Close help                                                                                             f           Toggle follow  │9m 47s 
+  🔹 de│                                                                        output — No run view on this page                                       │9m 52s 
+  🔹 sp│  overview                                                              Tab         Show the other pane              info                       │9m 47s 
+       │  s           Start service                                             s           Scope log to node / all          i/Esc       Back to list   │       
+Queue  │  x           Stop service                                              o/Esc       Back to list                                                │Waiting
+🧵 heav│  t           Trigger an idle service                                                                                confirm                    │1      
+       │  r           Restart service                                           output.tree — No run view on this page       y           Confirm        │       
+       │  Enter/Space Toggle group — Groups only — no activity peek             k/↑         Move cursor up                   n/Esc       Cancel         │       
+       │  o           Output — No run view on this page                         j/↓         Move cursor down                                            │       
+       │  i           Info view — Services only — a group has no info page      Enter/Space Toggle collapse / output                                    │       
+       │  h/←         Collapse group                                            h/←         Collapse / to parent                                        │       
+       │  l/→         Expand group                                              l/→         Expand / to child                                           │       
+       │  H           Collapse all groups                                       g           Top                                                         │       
+       │  L           Expand all groups                                         f           Toggle follow                                               │       
+       │  v           Flat view — No flat view on this page                     G           Follow the frontier                                         │       
+       │  k/↑         Move selection up                                         L           Expand all                                                  │       
+       │  j/↓         Move selection down                                       H           Collapse all                                                │       
+       │  g           First row                                                                                                                         │       
+       │  G           Last row                                                  output.log — No run view on this page                                   │       
+       │  /           Find (filter)                                             k/↑         Scroll up a line                                            │       
+       │  Esc         Clear filter                                              j/↓         Scroll down a line                                          │       
+       │  b           Show only busy services — No busy lens on this page       Ctrl+U      Half page up                                                │       
+       │  +           Widen the service's lane — The relay has no lane verb     Ctrl+D      Half page down                                              │       
+       │  -           Narrow the service's lane — The relay has no lane verb    PgUp        Page up                                                     │       
+       │                                                                                                                                                │       
+       └────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘       
                                                                                                                                                                 
                                                                                                                                                                 
                                                                                                                                                                 
@@ -49,40 +49,40 @@ nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn
 nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn
 bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbnnnbbbbbbbbbbbbbbbbbbbnnnbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbnnnbbbbbbbbbbbbbnnnbbbbbbbb
 rrmmmmmmmmmmnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnmmmmmmmmmnnnnnnnnnnnnnmmmmmmmmnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn
-nnnrbbbbbbrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrnnnn
-rrrrnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnrnnnn
-rrrrnnllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnrnnnn
-rrrrnnlllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnrnnnn
-rrrrnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnrnnnn
-rrrrnnbbbbbbnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnbbbbbblllllllllllllllllllllllllllllnnnnnnnnnnbbbbbbbbbbbnlllllllllnnnnnnnnnnnnnrnnnn
-rrnrnnbbbbbbbbbbbnllllllllllllllllllllllllllllllnnnnnnnnnnnnnnnnnnnnnnnnnnnnbbbbbbbbbbbnlllllllllllllllllllllllllllllnnnnbbbbbbbbbbbnlllnnnnnnnnnnnnnnnnnnnrrrrn
-rrnrnnbbbbbbbbbbbnlllllllllllllnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnbbbbbbbbbbbnllllllllllllllllllllllllllllnnnnnbbbbbbbbbbbnllllllnnnnnnnnnnnnnnnnrrrrn
-rrnrnnbbbbbbbbbbbnllllllllllnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnbbbbbbbbbbbnlllllllllllllnnnnnnnnnrrrrn
-rrnrnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnbbbbbblllllllllllllllllllllllllllnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnrrrrn
-rrnrnnbbbbbbbbnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnbbbbbbbbbbbnlllllllllllllllllllnnnnnnnnnnnnnnbbbbllllllllllllllllllllllllllllnnrrrrn
-nnnrnnbbbbbbbbbbbnlllllllllllllnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnbbbbbbbbbbbnlllllllllllllllllllllllnnnnnnnnnnbbbbbbbbbbbnllllllllllllnnnnnnnnnnrnnnn
-bbbrnnbbbbbbbbbbbnllllllllllllnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnbbbbbbbbbbbnllllllllllllnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnrbbbb
-nnnrnnbbbbbbbbbbbnlllllllllllllllllllllllnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnbbbbbbbnnnnnnnnnnnnnnnnnnnnnnnnnnnrnnnn
-nnnrnnbbbbbbbbbbbnlllllllllllllllnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnbbbbbbbbbbblllllllllllllllllllllllllllnnnnnnnbbbbbbbbbbbnlllllllnnnnnnnnnnnnnnnrnnnn
-nnnrnnbbbbbbbbbbbnlllllllllllllllllllllllllllllllllllllllllllllnnnnnnnnnnnnnbbbbbbbbbbbnllllllllllllllnnnnnnnnnnnnnnnnnnnbbbbbbbbbbbnllllllnnnnnnnnnnnnnnnnrnnnn
-nnnrnnbbbbbbbbbbbnlllllllllllllllllllllllllllllllllnnnnnnnnnnnnnnnnnnnnnnnnnbbbbbbbbbbbnllllllllllllllllnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnrnnnn
-nnnrnnbbbbbbbbbbbnlllllllllllllllllllllllllllllllllllllnnnnnnnnnnnnnnnnnnnnnbbbbbbbbbbbnllllllllllllllllllllllllnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnrnnnn
-nnnrnnbbbbbbbbbbbnllllllllllllllnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnbbbbbbbbbbbnllllllllllllllllllllnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnrnnnn
-nnnrnnbbbbbbbbbbbnllllllllllllnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnbbbbbbbbbbbnlllllllllllllllllnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnrnnnn
-nnnrnnbbbbbbbbbbbnlllllllllllllllllllnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnbbbbbbbbbbbnlllnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnrnnnn
-nnnrnnbbbbbbbbbbbnlllllllllllllllllnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnbbbbbbbbbbbnlllllllllllllnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnrnnnn
-nnnrnnbbbbbbbbbbbnlllllllllllllllllllllllllllllllllllllnnnnnnnnnnnnnnnnnnnnnbbbbbbbbbbbnlllllllllllllllllllnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnrnnnn
-nnnrnnbbbbbbbbbbbnlllllllllllllllllnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnbbbbbbbbbbbnllllllllllnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnrnnnn
-nnnrnnbbbbbbbbbbbnlllllllllllllllllllnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnbbbbbbbbbbbnllllllllllllnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnrnnnn
-nnnrnnbbbbbbbbbbbnlllllllllnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnrnnnn
-nnnrnnbbbbbbbbbbbnllllllllnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnbbbbbbbbbblllllllllllllllllllllllllllnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnrnnnn
-nnnrnnbbbbbbbbbbbnlllllllllllllnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnbbbbbbbbbbbnllllllllllllllllnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnrnnnn
-nnnrnnbbbbbbbbbbbnllllllllllllnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnbbbbbbbbbbbnllllllllllllllllllnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnrnnnn
-nnnrnnbbbbbbbbbbbnlllllllllllllllllllllllllllllllllllllllllllllllllllnnnnnnnbbbbbbbbbbbnllllllllllllnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnrnnnn
-nnnrnnbbbbbbbbbbbnlllllllllllllllllllllllllllllllllllllllllllllllllllllnnnnnbbbbbbbbbbbnllllllllllllllnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnrnnnn
-nnnrnnbbbbbbbbbbbnllllllllllllllllllllllllllllllllllllllllllllllllllllllnnnnbbbbbbbbbbbnlllllllnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnrnnnn
-nnnrnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnrnnnn
-nnnrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrnnnn
+nnnnnnnrbbbbbbrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrnnnnnnn
+rrrnnnnrnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnrnnnnnnn
+rrrnnnnrnnllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnrnnnnnnn
+rrrnnnnrnnlllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnrnnnnnnn
+rrrnnnnrnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnrnnnnnnn
+rrrrrrnrnnbbbbbbnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnbbbbbblllllllllllllllllllllllllllllnnnnnnnnnnbbbbbbbbbbbnlllllllllnnnnnnrnnnnnnn
+rrnnnnnrnnbbbbbbbbbbbnllllllllllllllllllllllllllllllnnnnnnnnnnnnnnnnnnnnnnnnnnnnbbbbbbbbbbbnlllllllllllllllllllllllllllllnnnnbbbbbbbbbbbnlllnnnnnnnnnnnnrrrrrrrn
+rrnnnnnrnnbbbbbbbbbbbnlllllllllllllnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnbbbbbbbbbbbnllllllllllllllllllllllllllllnnnnnbbbbbbbbbbbnllllllnnnnnnnnnrrrrrrrn
+rrnnnnnrnnbbbbbbbbbbbnllllllllllnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnbbbbbbbbbbbnlllllllllllllnnrrrrrrrn
+rrnnnnnrnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnbbbbbblllllllllllllllllllllllllllnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnrrrrrrrn
+rrnnnnnrnnbbbbbbbbnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnbbbbbbbbbbbnlllllllllllllllllllnnnnnnnnnnnnnnbbbbnnnnnnnnnnnnnnnnnnnnnnnrrrrrrrn
+nnnnnnnrnnbbbbbbbbbbbnlllllllllllllnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnbbbbbbbbbbbnlllllllllllllllllllllllnnnnnnnnnnbbbbbbbbbbbnllllllllllllnnnrnnnnnnn
+bbbbbnnrnnbbbbbbbbbbbnllllllllllllnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnbbbbbbbbbbbnllllllllllllnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnrbbbbbbb
+nnnnnnnrnnbbbbbbbbbbbnlllllllllllllllllllllllnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnbbbbbbbnnnnnnnnnnnnnnnnnnnnrnnnnnnn
+nnnnnnnrnnbbbbbbbbbbbnlllllllllllllllnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnbbbbbbbbbbblllllllllllllllllllllllllllnnnnnnnbbbbbbbbbbbnlllllllnnnnnnnnrnnnnnnn
+nnnnnnnrnnbbbbbbbbbbbnlllllllllllllllllllllllllllllllllllllllllllllnnnnnnnnnnnnnbbbbbbbbbbbnllllllllllllllnnnnnnnnnnnnnnnnnnnbbbbbbbbbbbnllllllnnnnnnnnnrnnnnnnn
+nnnnnnnrnnbbbbbbbbbbbnlllllllllllllllllllllllllllllllllnnnnnnnnnnnnnnnnnnnnnnnnnbbbbbbbbbbbnllllllllllllllllnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnrnnnnnnn
+nnnnnnnrnnbbbbbbbbbbbnllllllllllllllllllllllllllllllllllllllllllllllllllllnnnnnnbbbbbbbbbbbnllllllllllllllllllllllllnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnrnnnnnnn
+nnnnnnnrnnbbbbbbbbbbbnllllllllllllllnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnbbbbbbbbbbbnllllllllllllllllllllnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnrnnnnnnn
+nnnnnnnrnnbbbbbbbbbbbnllllllllllllnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnbbbbbbbbbbbnlllllllllllllllllnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnrnnnnnnn
+nnnnnnnrnnbbbbbbbbbbbnlllllllllllllllllllnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnbbbbbbbbbbbnlllnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnrnnnnnnn
+nnnnnnnrnnbbbbbbbbbbbnlllllllllllllllllnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnbbbbbbbbbbbnlllllllllllllnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnrnnnnnnn
+nnnnnnnrnnbbbbbbbbbbbnlllllllllllllllllllllllllllllllllllllnnnnnnnnnnnnnnnnnnnnnbbbbbbbbbbbnlllllllllllllllllllnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnrnnnnnnn
+nnnnnnnrnnbbbbbbbbbbbnlllllllllllllllllnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnbbbbbbbbbbbnllllllllllnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnrnnnnnnn
+nnnnnnnrnnbbbbbbbbbbbnlllllllllllllllllllnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnbbbbbbbbbbbnllllllllllllnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnrnnnnnnn
+nnnnnnnrnnbbbbbbbbbbbnlllllllllnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnrnnnnnnn
+nnnnnnnrnnbbbbbbbbbbbnllllllllnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnbbbbbbbbbblllllllllllllllllllllllllllnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnrnnnnnnn
+nnnnnnnrnnbbbbbbbbbbbnlllllllllllllnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnbbbbbbbbbbbnllllllllllllllllnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnrnnnnnnn
+nnnnnnnrnnbbbbbbbbbbbnllllllllllllnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnbbbbbbbbbbbnllllllllllllllllllnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnrnnnnnnn
+nnnnnnnrnnbbbbbbbbbbbnlllllllllllllllllllllllllllllllllllllllllllllllllllnnnnnnnbbbbbbbbbbbnllllllllllllnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnrnnnnnnn
+nnnnnnnrnnbbbbbbbbbbbnlllllllllllllllllllllllllllllllllllllllllllllllllllllnnnnnbbbbbbbbbbbnllllllllllllllnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnrnnnnnnn
+nnnnnnnrnnbbbbbbbbbbbnllllllllllllllllllllllllllllllllllllllllllllllllllllllnnnnbbbbbbbbbbbnlllllllnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnrnnnnnnn
+nnnnnnnrnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnrnnnnnnn
+nnnnnnnrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrnnnnnnn
 nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn
 nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn
 nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn
@@ -95,40 +95,40 @@ dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd
 dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd
 dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd
 DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD
-ddd.........................................................................................................................................................dddd
-ddd.........................................................................................................................................................dddd
-ddd.........................................................................................................................................................dddd
-ddd.........................................................................................................................................................dddd
-ddd.........................................................................................................................................................dddd
-ddd...bbbbbb................................................................bbbbbbddddddddddddddddddddddddddddd..........ddddddddddd.ddddddddd..............dddd
-ddd...ddddddddddd.dddddddddddddddddddddddddddddd............................ddddddddddd.ddddddddddddddddddddddddddddd....ddddddddddd.ddd....................dddd
-ddd.........................................................................ddddddddddd.dddddddddddddddddddddddddddd.....ddddddddddd.dddddd.................dddd
-ddd......................................................................................................................ddddddddddd.ddddddddddddd..........dddd
-ddd.........................................................................bbbbbbddddddddddddddddddddddddddd...............................................dddd
-ddd...bbbbbbbb..............................................................ddddddddddd.ddddddddddddddddddd..............bbbbdddddddddddddddddddddddddddd...dddd
-ddd.........................................................................ddddddddddd.ddddddddddddddddddddddd..........ddddddddddd.dddddddddddd...........dddd
-ddd.........................................................................ddddddddddd.dddddddddddd........................................................dddd
-ddd......................................................................................................................bbbbbbb............................dddd
-ddd.........................................................................bbbbbbbbbbbddddddddddddddddddddddddddd..........................................dddd
-ddd...........................ddddddddddddddddddddddddddddddddd.............ddddddddddd.dddddddddddddd......................................................dddd
-ddd...ddddddddddd.ddddddddddddddddddddddddddddddddd.........................ddddddddddd.dddddddddddddddd....................................................dddd
-ddd...ddddddddddd.ddddddddddddddddddddddddddddddddddddd.....................ddddddddddd.dddddddddddddddddddddddd............................................dddd
-ddd.........................................................................ddddddddddd.dddddddddddddddddddd................................................dddd
-ddd.........................................................................ddddddddddd.ddddddddddddddddd...................................................dddd
-ddd.........................................................................ddddddddddd.ddd.................................................................dddd
-ddd.........................................................................ddddddddddd.ddddddddddddd.......................................................dddd
-ddd...ddddddddddd.ddddddddddddddddddddddddddddddddddddd.....................ddddddddddd.ddddddddddddddddddd.................................................dddd
-ddd.........................................................................ddddddddddd.dddddddddd..........................................................dddd
-ddd.........................................................................ddddddddddd.dddddddddddd........................................................dddd
-ddd.........................................................................................................................................................dddd
-ddd.........................................................................bbbbbbbbbbddddddddddddddddddddddddddd...........................................dddd
-ddd.........................................................................ddddddddddd.dddddddddddddddd....................................................dddd
-ddd.........................................................................ddddddddddd.dddddddddddddddddd..................................................dddd
-ddd...ddddddddddd.ddddddddddddddddddddddddddddddddddddddddddddddddddd.......ddddddddddd.dddddddddddd........................................................dddd
-ddd...ddddddddddd.ddddddddddddddddddddddddddddddddddddddddddddddddddddd.....ddddddddddd.dddddddddddddd......................................................dddd
-ddd...ddddddddddd.dddddddddddddddddddddddddddddddddddddddddddddddddddddd....ddddddddddd.ddddddd.............................................................dddd
-ddd.........................................................................................................................................................dddd
-ddd.........................................................................................................................................................dddd
+ddddddd..................................................................................................................................................ddddddd
+ddddddd..................................................................................................................................................ddddddd
+ddddddd..................................................................................................................................................ddddddd
+ddddddd..................................................................................................................................................ddddddd
+ddddddd..................................................................................................................................................ddddddd
+ddddddd...bbbbbb................................................................bbbbbbddddddddddddddddddddddddddddd..........ddddddddddd.ddddddddd.......ddddddd
+ddddddd...ddddddddddd.dddddddddddddddddddddddddddddd............................ddddddddddd.ddddddddddddddddddddddddddddd....ddddddddddd.ddd.............ddddddd
+ddddddd.........................................................................ddddddddddd.dddddddddddddddddddddddddddd.....ddddddddddd.dddddd..........ddddddd
+ddddddd......................................................................................................................ddddddddddd.ddddddddddddd...ddddddd
+ddddddd.........................................................................bbbbbbddddddddddddddddddddddddddd........................................ddddddd
+ddddddd...bbbbbbbb..............................................................ddddddddddd.ddddddddddddddddddd..............bbbb........................ddddddd
+ddddddd.........................................................................ddddddddddd.ddddddddddddddddddddddd......................................ddddddd
+ddddddd.........................................................................ddddddddddd.dddddddddddd.................................................ddddddd
+ddddddd......................................................................................................................bbbbbbb.....................ddddddd
+ddddddd.........................................................................bbbbbbbbbbbddddddddddddddddddddddddddd...................................ddddddd
+ddddddd...........................ddddddddddddddddddddddddddddddddd.............ddddddddddd.dddddddddddddd...............................................ddddddd
+ddddddd...ddddddddddd.ddddddddddddddddddddddddddddddddd.........................ddddddddddd.dddddddddddddddd.............................................ddddddd
+ddddddd........................ddddddddddddddddddddddddddddddddddddddddddd......ddddddddddd.dddddddddddddddddddddddd.....................................ddddddd
+ddddddd.........................................................................ddddddddddd.dddddddddddddddddddd.........................................ddddddd
+ddddddd.........................................................................ddddddddddd.ddddddddddddddddd............................................ddddddd
+ddddddd.........................................................................ddddddddddd.ddd..........................................................ddddddd
+ddddddd.........................................................................ddddddddddd.ddddddddddddd................................................ddddddd
+ddddddd...ddddddddddd.ddddddddddddddddddddddddddddddddddddd.....................ddddddddddd.ddddddddddddddddddd..........................................ddddddd
+ddddddd.........................................................................ddddddddddd.dddddddddd...................................................ddddddd
+ddddddd.........................................................................ddddddddddd.dddddddddddd.................................................ddddddd
+ddddddd..................................................................................................................................................ddddddd
+ddddddd.........................................................................bbbbbbbbbbddddddddddddddddddddddddddd....................................ddddddd
+ddddddd.........................................................................ddddddddddd.dddddddddddddddd.............................................ddddddd
+ddddddd.........................................................................ddddddddddd.dddddddddddddddddd...........................................ddddddd
+ddddddd...ddddddddddd.ddddddddddddddddddddddddddddddddddddddddddddddddddd.......ddddddddddd.dddddddddddd.................................................ddddddd
+ddddddd...ddddddddddd.ddddddddddddddddddddddddddddddddddddddddddddddddddddd.....ddddddddddd.dddddddddddddd...............................................ddddddd
+ddddddd...ddddddddddd.dddddddddddddddddddddddddddddddddddddddddddddddddddddd....ddddddddddd.ddddddd......................................................ddddddd
+ddddddd..................................................................................................................................................ddddddd
+ddddddd..................................................................................................................................................ddddddd
 dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd
 dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd
 dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd

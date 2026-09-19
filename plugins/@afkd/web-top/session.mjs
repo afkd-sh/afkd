@@ -37,6 +37,13 @@ export const FLASH_TIMEOUT = 4000;
  * keyed row has vanished entirely. `collapsed` holds the **folded** group paths — absent means
  * expanded, the inversion of the terminal's `expanded` set and the reason is in `layout.mjs`'s
  * `buildRows`.
+ *
+ * `info` is the **name** of the service whose info page is open, or `null` for the list —
+ * `model::info_service`, a name rather than a row index for the same reason the cursor is a key:
+ * a fold that adds or drops a service must not slide the page onto a neighbour. It is
+ * deliberately **not** cleared when that service vanishes: `layout()` falls back to the list for
+ * a page with no subject (`draw_info`'s own arm) while the key surface stays the info one, so a
+ * service that comes back comes back to its page. `infoOffset` is that page's scroll top.
  */
 export function newSession() {
   return {
@@ -48,6 +55,8 @@ export function newSession() {
     confirm: null,
     help: false,
     flash: null,
+    info: null,
+    infoOffset: 0,
   };
 }
 
@@ -297,6 +306,40 @@ function pressHelp(session, chord) {
   return { session, commands: [], handled: true };
 }
 
+/// The info page's arm — `translate_info_key`. The page owns its key surface while it is open
+/// (ADR-0030): the `global` keys live in every base view, then the `info` scope's `back` — `i`
+/// **or** `Esc`, one action since `info.back` collapsed the old toggle/exit split — returns to
+/// the list. Everything else is inert *and reported handled*, the same capture `pressHelp`
+/// makes: a key this surface has no arm for must not fall through to the list underneath it.
+///
+/// The two globals it forwards are the two the list takes; `global.quit` is the browser's here
+/// as it is there, and a `global.reload` refused by the drain is dropped by the same table the
+/// footer stops advertising it from.
+function pressInfo(session, board, chord) {
+  const id = resolve(["global", "info"], chord);
+  if (id === "info.back") {
+    return { session: { ...session, info: null, infoOffset: 0 }, commands: [], handled: true };
+  }
+  if (id === "global.help") return { session: { ...session, help: true }, commands: [], handled: true };
+  if (id === "global.reload" && !refused(board, id)) {
+    return { session, commands: [{ command: "reload" }], handled: true };
+  }
+  return { session, commands: [], handled: true };
+}
+
+/**
+ * The info page scrolled by `lines` rows, clamped into `[0, max]` — the wheel's one effect.
+ *
+ * The `info` scope binds no nav key and this page invents none: a key not in afkd's table would
+ * make `keymap.mjs`'s pinning of `DEFAULT_KEYS` a lie. The wheel is a browser affordance in the
+ * same register as `RESERVED`/`pointerdown` focus, and costs no keymap row.
+ */
+export function scrollInfo(session, lines, max) {
+  const ceiling = Math.max(0, Math.trunc(max));
+  const at = Math.min(Math.max(0, Math.trunc(session.infoOffset + lines)), ceiling);
+  return at === session.infoOffset ? session : { ...session, infoOffset: at };
+}
+
 /// Filter typing — `translate_filter_key`, the one **non-rebindable** surface: every printable
 /// key is literal input, so it consults no keymap. A control-modified char is inert (so
 /// `Ctrl+R` while typing never inserts an `r`), `Esc` clears and leaves, `Enter` confirms and
@@ -337,13 +380,16 @@ function pressTyping(session, chord) {
  * decides `preventDefault`, so an unbound key keeps whatever the browser does with it.
  *
  * Precedence is `translate_key`'s, as early returns: the confirm modal, then the help overlay
- * (both capturing), then filter typing, then the list.
+ * (both capturing), then the info page (capturing too), then filter typing, then the list.
+ * Filter typing sits below the info page exactly as it does in the Rust — the filter is a
+ * list-only affordance, so the two can never be open at once.
  */
 export function press(session, board, chord, options) {
   const now = options.now;
   const height = Math.max(0, options.bodyHeight ?? 0);
   if (session.confirm !== null) return pressConfirm(session, chord, now);
   if (session.help) return pressHelp(session, chord);
+  if (session.info !== null) return pressInfo(session, board, chord);
   if (session.filter.mode === "typing") return pressTyping(session, chord);
 
   const rows = rowsOf(session, board);
@@ -469,6 +515,12 @@ export function press(session, board, chord, options) {
       const out = verbFor(session, board, wedged ? "force" : "stop", row, now);
       return { ...out, handled: true };
     }
+    case "overview.show_info":
+      // `toggle_info_view` opens on `selected_card()`, so a group header and a lane row have no
+      // subject and the key is a no-op there — reported unhandled, like every other row-shaped
+      // refusal here, so the browser keeps whatever it would have done with an `i`.
+      if (row?.kind !== "service") return nothingToDo;
+      return { session: { ...session, info: row.svc.name, infoOffset: 0 }, commands: [], handled: true };
     case "global.reload":
       // The one global verb: no selection needed, and no press-time ack — the daemon's own
       // `meta.reloaded.message` owns that line.

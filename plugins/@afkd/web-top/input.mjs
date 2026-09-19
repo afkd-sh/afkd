@@ -13,7 +13,7 @@
 // `Ctrl+R` is intercepted, and `Ctrl+T`/`Ctrl+W`/`Ctrl+L`/`Ctrl+N`/`Ctrl+C`/`F5` are left to
 // the browser untouched.
 
-import { flash, press } from "./session.mjs";
+import { flash, press, scrollInfo } from "./session.mjs";
 
 /// `event.key`'s spelling of each named key the binding table uses, mapped to the table's own
 /// token. The browser twin of `shell::chord_of`, which does the same job from crossterm's
@@ -105,7 +105,8 @@ function bodyOf(streamId, command) {
  *
  * - `element` — the grid. It takes focus on load and on `pointerdown`, and the `keydown`
  *   listener sits on it, so nothing is captured while the operator is elsewhere.
- * - `read()` → `{session, board, streamId, bodyHeight}`, the state a press is resolved against.
+ * - `read()` → `{session, board, streamId, bodyHeight, infoMax}`, the state a press is resolved
+ *   against.
  * - `write(session)` — store the next session.
  * - `post(body)` → `Promise<{ok, message}>`; the `POST /command` call.
  * - `now()` — the clock the flash is stamped against.
@@ -130,6 +131,44 @@ export function installKeys({ element, read, write, post, now, repaint }) {
     for (const command of out.commands) send(command, streamId, { read, write, post, now, repaint });
     repaint();
   });
+  // The info page's scroll gesture. It is the **wheel** rather than a key because the `info`
+  // scope binds no nav action and inventing one would make `keymap.mjs`'s transcription of
+  // afkd's table a lie; a wheel is a browser affordance, the same register as the `RESERVED`
+  // table and `pointerdown` focus, and it costs no keymap row. Gated on the page being open, so
+  // a wheel over the list is still the browser's.
+  element.addEventListener("wheel", (event) => {
+    if (!focused(element)) return;
+    const { session, infoMax } = read();
+    if (session.info === null) return;
+    const next = scrollInfo(session, wheelRows(event), infoMax ?? 0);
+    // Only a wheel that actually moved the page is taken: at either end the gesture is the
+    // browser's again, so a page already at its floor does not silently eat the flick.
+    if (next === session) return;
+    write(next);
+    event.preventDefault();
+    repaint();
+  });
+}
+
+/// One wheel event in **rows**, honouring `WheelEvent.deltaMode`: `0` is pixels (a line is the
+/// browser's ~16, and one screen row is one line here), `1` is already lines, `2` is pages.
+///
+/// The magnitude is rounded and the sign re-applied, rather than rounding the signed number:
+/// `Math.round` breaks a half toward `+∞`, so a notch worth 7.5 rows would scroll eight down and
+/// seven up and the page would creep. Rounded **away from zero** at the floor as well, so the
+/// smallest trackpad flick still moves a row rather than nothing.
+const WHEEL_PIXELS_PER_ROW = 16;
+const WHEEL_ROWS_PER_PAGE = 10;
+function wheelRows(event) {
+  const delta = event.deltaY ?? 0;
+  if (delta === 0) return 0;
+  const rows =
+    event.deltaMode === 1
+      ? delta
+      : event.deltaMode === 2
+        ? delta * WHEEL_ROWS_PER_PAGE
+        : delta / WHEEL_PIXELS_PER_ROW;
+  return Math.sign(rows) * Math.max(1, Math.round(Math.abs(rows)));
 }
 
 /// Post one command and, if the relay refused it, say so where the ack was.

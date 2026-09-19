@@ -1239,6 +1239,18 @@ function keysOf(quitting) {
       const key = primary(action);
       return key === null ? null : { kind: "key", keys: key, label, live };
     },
+    /// `Keys::hint_all` — `Keys::all` in a key cell: every glyph bound to one action,
+    /// `/`-joined (`i/Esc`), for a cell that deliberately teaches both spellings. The info
+    /// footer's `back` is its one caller, because the two keys that close the page are equally
+    /// canonical and advertising one would leave the other undiscoverable.
+    ///
+    /// Deliberately **no** shared-`Ctrl+` elision: `hint_pair` does that for two *different*
+    /// actions sharing a cell, and `all` does not. Read through the same drain-aware `chords`
+    /// every builder here reads, so a refused action yields nothing rather than a whole cell.
+    hintAll(action, label) {
+      const bound = chords(action);
+      return bound.length === 0 ? null : { kind: "key", keys: bound.join("/"), label, live: true };
+    },
     /// `Keys::hint_pair` — two actions in one cell as `a/b`, with a shared `Ctrl+` elided on
     /// the second glyph. Nothing when **either** is unbound: half a pair would advertise an
     /// unpressable key.
@@ -1533,7 +1545,7 @@ function groupControlHints(keys, members) {
 ///
 /// The seams (`BREAK`) cut the same way the terminal cuts them — act on this · inspect it ·
 /// move around · the daemon — so the grid runs each category down its own column.
-function planFooter(board, rows, selected, filter, quitting, typing, flash) {
+function planFooter(board, rows, selected, filter, quitting, typing, flash, info) {
   const keys = keysOf(quitting);
   // Precedence 1 — while typing, the prompt owns the footer. Its leading glyph is the
   // `filter` key itself, so a prose-embedded key still tracks the table.
@@ -1543,6 +1555,17 @@ function planFooter(board, rows, selected, filter, quitting, typing, flash) {
   // Precedence 2 — a live flash replaces the contextual footer. Placed **before** the
   // contextual build so expiry reverts to the byte-for-byte same line.
   if (flash !== null) return [bare(flash)];
+  // Precedence 3 — the info page owns its key surface while it is open, so it owns the line
+  // that teaches it: `infoview::footer`'s three hints and nothing else. It sits *below* the
+  // flash for the same reason the list's contextual footer does — a daemon refusal must not be
+  // buried by a legend — and above the list's arms because there is no selection to describe.
+  if (info === true) {
+    return [
+      keys.hintAll("info.back", "back"),
+      keys.hint("global.help", HELP_LABEL),
+      keys.hint("global.quit", "quit"),
+    ].filter((hint) => hint !== null);
+  }
   const push = (into, hint) => {
     if (hint !== null) into.push(hint);
   };
@@ -1667,6 +1690,7 @@ export function bodyHeight(board, options) {
       board.quittingSince !== null,
       options.typing ?? null,
       options.flash ?? null,
+      (options.info ?? null) !== null,
     ),
     cols,
     rows,
@@ -2054,6 +2078,434 @@ function helpOverlay(cols, rows) {
   return { title: "Help", lines };
 }
 
+// --- the info surface --------------------------------------------------------------------
+//
+// `crates/tui/src/infoview.rs` — the pure row model (the five sections, every value phrase,
+// `pretty_key`, the conditional `Queue`/`Config`/`Recovery` rows) — and `shell::render_info`,
+// which is the geometry. `render_info` and `docs/tui-style.md` §1 **disagree**, and this
+// surface follows §1, on four points. Naming them is the point of citing both:
+//
+// - **Borderless, page-wide labels.** §1 says bold section header, a blank spacer before every
+//   section but the first in its column, and every value aligned to one *page-wide* label
+//   column. `render_info` draws bordered panels and aligns per panel, a later layout that §1
+//   does not describe.
+// - **Greedy packing, not a fixed assignment.** §1 packs sections onto the shorter column;
+//   `info_section_column` pins Trigger/Usage right.
+// - **Wrapping, never ellipsis.** `section_body_lines` ellipsizes a value inside its panel.
+//   Here a long value wraps and the page scrolls, which is what makes "no value clipped at
+//   either width" true at all. `trim_url_tail` is deliberately **not** transcribed for the same
+//   reason: §1 says a structured trigger value is echoed verbatim from the config.
+// - **Elapsed-only phrases.** The relay carries no time-of-day anchor and no last-fire record
+//   — `ServiceState`'s four anchors are all *durations*, so `afkd @<ip:port> top` never imports
+//   the daemon's clock skew — so `Started`, `Last run` and every `HH:MM` the terminal projects
+//   have nothing to project from. The `Activity` section spends its rows on what the wire does
+//   carry, and says so rather than printing a clock it guessed.
+
+/// `shell::INFO_TWO_COL_MIN_WIDTH` — at or above this the page opens a second column, below it
+/// the sections stack in one. Read off the terminal so the two surfaces break at one width.
+const INFO_TWO_COL_MIN = 100;
+/// `shell::INFO_COL_GUTTER` — the seam between the grid's two columns. No perimeter inset: the
+/// terminal's 1-col margin exists to keep panel borders off the edge, and there are no borders.
+const INFO_COL_GUTTER = 2;
+/// `section_body_lines`' label→value gutter, the three spaces a padded label is followed by.
+const INFO_LABEL_GUTTER = 3;
+/// `shell::TITLE_ROWS` — the title line plus its spacer, pinned above the band and the body.
+const INFO_TITLE_ROWS = 2;
+/// `infoview::ABOUT_HEADER` — the full-width band above the grid. **Uncapped** here:
+/// `ABOUT_MAX_ROWS` protects a height budget a scrolling surface does not have.
+const ABOUT_HEADER = "About";
+/// `infoview::sandbox_label` — the scope a service applies, seeded from config and never probed.
+const SANDBOX_SCOPED = "scoped";
+const SANDBOX_HOST = "host";
+/// The ADR-0028 reconcile verdicts, on one `Config` row. The orphan sentence is
+/// `infoview.rs`'s verbatim; the stale one is written to the same `tag - actionable sentence`
+/// shape from the same vocabulary the 🕸️ legend note uses ("restart to adopt"), because
+/// `infoview.rs` carries no stale row at all and `docs/tui-style.md` §7 says this row is where
+/// both words live. The two are mutually exclusive on the wire, and `reconcileMarker` above
+/// already encodes orphan winning the tie, so this reads the verdict the same way round.
+const CONFIG_ORPHAN = "orphan - removed from config; restart to stop, or re-add it";
+const CONFIG_STALE = "stale - new config staged; restart to adopt it";
+
+/// `infoview::group_label` (ADR-0066) — an un-namespaced service is a top-level row, not a
+/// bucket header, so an empty group reads as the word rather than as a blank.
+function groupLabel(svc) {
+  return svc.group === "" ? "top-level" : svc.group;
+}
+
+/// `infoview::state_phrase`, minus its two wall-clock arms: `Stopped`/`Crashed` read
+/// `<Word> for <elapsed>` like the transitional badges rather than `since <HH:MM>`, because no
+/// time-of-day anchor crosses this wire. The elapsed is the **same** anchor the list `State`
+/// cell reads for this badge (`stateText`), so the two surfaces cannot drift.
+function statePhrase(svc, now) {
+  const since = svc.badge === "Busy" && svc.inFlightSince !== null ? svc.inFlightSince : svc.stateEnteredAt;
+  const elapsed = formatElapsed(Math.max(0, now - since));
+  if (svc.badge === "Busy") return `Busy ${elapsed} (running)`;
+  // An empty parenthetical says less than none: a husk card the snapshot never seeded with
+  // config metadata is `Queued` on a lane it cannot name.
+  if (svc.badge === "Queued" && svc.queue !== "") {
+    return `Queued for ${elapsed} (waiting on ${svc.queue})`;
+  }
+  return `${svc.badge} for ${elapsed}`;
+}
+
+/// `infoview::next_run_phrase` minus its `HH:MM` prefix: the countdown to a **parked**
+/// service's next fire, gated exactly as the list's `nextCell` is (an `Idle` card carrying a
+/// deadline), every other case a calm `none`. One formatter with the list cell, so the info
+/// countdown and the `Next Run` column cannot spell one instant two ways.
+function nextRunPhrase(svc, now) {
+  const next = nextCell(svc, now);
+  return next.text === "" ? "none" : `in ${next.text}`;
+}
+
+/// `infoview::overview_rows`' conditional `Queue` value: the daemon's resolved lane name, the
+/// level it waits at as a parenthetical, and the lane's **live** parallelism on a ` · ` suffix.
+/// A level the daemon did not send drops the parenthetical rather than printing an empty one; a
+/// parallelism it did not send drops the suffix. A width of `0` is **not** that case — it is a
+/// width the lane holds, so it reads `· parallelism 0` (ADR-0079 §2h).
+function queueValue(svc) {
+  let lane = svc.queuePriority === "" ? svc.queue : `${svc.queue} (${svc.queuePriority})`;
+  if (svc.queueParallelism !== null) lane += ` · parallelism ${svc.queueParallelism}`;
+  return lane;
+}
+
+/// `infoview::trigger_kind` — the bare kind off the flat detail's leading segment
+/// (`"trello · board …"` → `"trello"`), which the app always builds as `<kind>` + ` · <key>
+/// <value>` pairs, so the two projections name one kind by construction.
+function triggerKind(svc) {
+  return svc.triggerDetail.split(" · ")[0] ?? svc.triggerDetail;
+}
+
+/// `infoview::pretty_key` — a raw config key as a field label: `_`→space and the first
+/// character upper-cased (`pick_from`→`Pick from`). Only the first: an already-lowercase
+/// remainder is a word, not an acronym, so `poll_interval`→`Poll interval`.
+function prettyKey(key) {
+  const spaced = key.replace(/_/g, " ");
+  return spaced === "" ? spaced : spaced[0].toUpperCase() + spaced.slice(1);
+}
+
+/// `infoview::trigger_rows` — the kind on its own `Kind` row, then one row per structured
+/// config key, each label prettified and each **value echoed verbatim** (the lowercase-data
+/// exemption `docs/tui-style.md` §1 names). A card carrying no `trigger_fields` — a kind
+/// outside the expansion set, or an older daemon — degrades to a lone `Kind` row holding the
+/// flat `trigger_detail` line. That fallback is in the wire contract, not an invention.
+function triggerRows(svc) {
+  if (svc.triggerFields.length === 0) return [field("Kind", svc.triggerDetail)];
+  return [
+    field("Kind", triggerKind(svc)),
+    ...svc.triggerFields.map(([key, value]) => field(prettyKey(key), value)),
+  ];
+}
+
+/// `infoview::avg_run_phrase` — the mean wall time of a **successful** run over the daemon's
+/// whole run history. Successful only: a failed run's wall time still counts toward
+/// `Total run time` and toward `Failures`, but not toward how long a run usually takes, so a
+/// service whose every run failed reads `n/a` rather than a misleading `0s`.
+function avgRunPhrase(runs, failures, okRunTimeTotalMs) {
+  const ok = Math.max(0, runs - failures);
+  return ok === 0 ? "n/a" : formatElapsed(okRunTimeTotalMs / ok);
+}
+
+/// `infoview::stats_phrase` — the ok/fail success rate as `<pct>% ok`, a cheap fold of the two
+/// counters. No run on record reads `n/a`; counters that arrive off the wire impossible
+/// (`failures > runs`) read `0% ok` rather than a negative percentage, the clamp the Rust's
+/// `saturating_sub` is there for.
+function statsPhrase(runs, failures) {
+  if (runs === 0) return "n/a";
+  return `${Math.floor((Math.max(0, runs - failures) * 100) / runs)}% ok`;
+}
+
+/// One `Field` row. `badge` names the card's badge on the lone `State` row, which is the page's
+/// **one** coloured accent — every other value is neutral, exactly as `render_info` has it.
+function field(label, value, badge = null) {
+  return { kind: "field", label, value, badge };
+}
+/// One `Pair` row — two short scalars two-up on one line (`infoview::Row::Pair`).
+function pair(la, va, lb, vb) {
+  return { kind: "pair", cells: [{ label: la, value: va }, { label: lb, value: vb }] };
+}
+
+/// `infoview::info_view`'s five sections, in `docs/tui-style.md` §1's order and vocabulary.
+function infoSections(svc, now) {
+  const overview = [field("State", statePhrase(svc, now), svc.badge), field("Group", groupLabel(svc))];
+  // Only when the service joined a lane — a lane-less service is the common case and a `none`
+  // row would be noise, the same "empty means absent" key the `About` band folds on.
+  if (svc.queue !== "") overview.push(field("Queue", queueValue(svc)));
+  overview.push(field("Next run", nextRunPhrase(svc, now)));
+
+  // The total folds the live tail of an in-flight fire on top of the completed-fire total, so
+  // a service mid-run reads an honest running total rather than the `0s` its history holds.
+  const inFlight = svc.inFlightSince === null ? 0 : Math.max(0, now - svc.inFlightSince);
+  const activity = livenessCell(svc.lastActivityAt, now);
+  const health = [
+    field("Failures", `${svc.failures}`),
+    field("Diagnostics (swallowed)", `${svc.errors}`),
+    field("Last error", svc.lastError ?? "none"),
+    field("Sandbox", svc.confined ? SANDBOX_SCOPED : SANDBOX_HOST),
+  ];
+  // A healthy service has no `Config` row at all, so the row's presence *is* the verdict.
+  if (svc.orphan) health.push(field("Config", CONFIG_ORPHAN));
+  else if (svc.stale) health.push(field("Config", CONFIG_STALE));
+  // Independent of the reconcile branch — the two are orthogonal.
+  if (svc.poisoned) health.push(field("Recovery", POISON_RECOVERY));
+
+  return [
+    { header: "Overview", rows: overview },
+    { header: "Trigger", rows: triggerRows(svc) },
+    {
+      header: "Activity",
+      rows: [
+        // `Started` and `Last run` are **absent**, not forgotten: both are wall-clock rows the
+        // terminal projects from `started_tod`, and no such anchor crosses this wire. The value
+        // here is the one the list's `Last Activity` cell shows, through the same seam.
+        field("Last activity", activity.text === "" ? "none" : activity.text),
+        field("Avg run time", avgRunPhrase(svc.runs, svc.failures, svc.okRunTimeTotalMs)),
+        field("Total run time", formatElapsed(svc.runTimeTotalMs + inFlight)),
+      ],
+    },
+    {
+      header: "Usage",
+      rows: [
+        pair("Runs", `${svc.runs}`, "Tokens", formatTokens(svc.tokens)),
+        pair("Cost", `$${svc.cost.toFixed(2)}`, "Stats", statsPhrase(svc.runs, svc.failures)),
+      ],
+    },
+    { header: "Health", rows: health },
+  ];
+}
+
+/// `text` split at `budget` cells on a **grapheme** boundary — the prefix that fits and the
+/// rest — so a hard break never lands inside a cluster or between a base and its mark.
+function splitWidth(text, budget) {
+  const head = clipWidth(text, budget);
+  return [head, text.slice(head.length)];
+}
+
+/**
+ * `text` wrapped into lines of at most `budget` cells: greedy word wrap, then a grapheme-safe
+ * **hard break** for a single token still wider than the column (a board URL, a long lane
+ * name). Nothing is ever elided — which is the whole reason this surface wraps at all, and
+ * what makes "no value clipped at either width" a property rather than a hope.
+ *
+ * Width is **display** width, so a CJK or emoji value breaks where it paints.
+ */
+function wrapValue(text, budget) {
+  const width = Math.max(2, budget);
+  const words = text.split(/\s+/).filter((w) => w !== "");
+  if (words.length === 0) return [""];
+  const wrapped = [];
+  let current = "";
+  for (const word of words) {
+    const addition = textWidth(current) + 1 + textWidth(word);
+    if (current === "" || addition > width) {
+      if (current !== "") wrapped.push(current);
+      current = word;
+      continue;
+    }
+    current = `${current} ${word}`;
+  }
+  wrapped.push(current);
+  const out = [];
+  for (let line of wrapped) {
+    while (textWidth(line) > width) {
+      const [head, rest] = splitWidth(line, width);
+      out.push(head);
+      line = rest;
+    }
+    out.push(line);
+  }
+  return out;
+}
+
+/// One `Field` row's lines at a column width: the dim label padded to the **page-wide** label
+/// column, the gutter, then the value wrapped into what is left. A continuation line indents to
+/// the value's own origin, so a wrapped value reads as one block rather than as new fields.
+/// The `State` row's badge glyph rides in its own styled cell ahead of the value and eats two
+/// cells of the budget, exactly as `section_body_lines` spends them.
+function infoFieldLines(row, labelW, width) {
+  const style = row.badge === null ? { fg: "ink" } : (BADGE_STYLE[row.badge] ?? BADGE_STYLE.Idle);
+  const glyphW = row.badge === null ? 0 : 2;
+  const lead = labelW + INFO_LABEL_GUTTER;
+  const budget = width - lead - glyphW;
+  return wrapValue(row.value, budget).map((text, i) => {
+    if (i > 0) return [blank(lead + glyphW), cell(text, style)];
+    const cells = [cell(padWidth(row.label, labelW) + " ".repeat(INFO_LABEL_GUTTER), { fg: "legend", dim: true })];
+    if (row.badge !== null) cells.push(cell(`${BADGE_GLYPH[row.badge] ?? BADGE_GLYPH.Idle} `, style));
+    cells.push(cell(text, style));
+    return cells;
+  });
+}
+
+/// `section_body_lines`' two-up arithmetic for a `Pair` row: `la va`, a gap to the aligned
+/// second column, then `lb vb`. Both labels dim and both values neutral — the `State` accent is
+/// a `Field`, never a paired scalar.
+function infoPairLine(row, pairLabelW, pairFirstW) {
+  const [a, b] = row.cells;
+  const used = pairLabelW + 1 + textWidth(a.value);
+  const gap = Math.max(0, pairFirstW - used) + INFO_LABEL_GUTTER;
+  return [
+    cell(`${padWidth(a.label, pairLabelW)} `, { fg: "legend", dim: true }),
+    cell(a.value),
+    blank(gap),
+    cell(`${padWidth(b.label, pairLabelW)} `, { fg: "legend", dim: true }),
+    cell(b.value),
+  ];
+}
+
+/// The label widths the whole page aligns to — **page-wide**, across every section, which is
+/// §1's bolded ask and the one thing that makes two columns read as one page. The `Pair` widths
+/// are computed the same way for the same reason.
+function infoLabelWidths(sections) {
+  let labelW = 0;
+  let pairLabelW = 0;
+  let pairFirstW = 0;
+  for (const section of sections) {
+    for (const row of section.rows) {
+      if (row.kind === "field") labelW = Math.max(labelW, textWidth(row.label));
+      else for (const c of row.cells) pairLabelW = Math.max(pairLabelW, textWidth(c.label));
+    }
+  }
+  for (const section of sections) {
+    for (const row of section.rows) {
+      if (row.kind === "pair") {
+        pairFirstW = Math.max(pairFirstW, pairLabelW + 1 + textWidth(row.cells[0].value));
+      }
+    }
+  }
+  return { labelW, pairLabelW, pairFirstW };
+}
+
+/// One section rendered to lines at `width`: the bold header, then its rows. A `Pair` whose
+/// composed width overruns the column **degrades to two `Field` rows** rather than clipping, so
+/// the no-clipping rule has no exception at any width.
+function infoSectionLines(section, width, widths) {
+  const lines = [[cell(section.header, { fg: "bright", bold: true })]];
+  for (const row of section.rows) {
+    if (row.kind === "pair") {
+      const line = infoPairLine(row, widths.pairLabelW, widths.pairFirstW);
+      if (rowWidth(line) <= width) {
+        lines.push(line);
+        continue;
+      }
+      for (const c of row.cells) lines.push(...infoFieldLines(field(c.label, c.value), widths.labelW, width));
+      continue;
+    }
+    lines.push(...infoFieldLines(row, widths.labelW, width));
+  }
+  return lines;
+}
+
+/**
+ * The page's body: the five sections laid into one or two columns and zipped side by side.
+ *
+ * Two columns at `INFO_TWO_COL_MIN` cells and wider, one below it. Sections are packed
+ * **greedily onto the shorter column** in display order, ties to the left, and a blank spacer
+ * sits before every section but the first *in its column* — §1's rule, not `render_info`'s
+ * fixed Trigger/Usage-right assignment. The left column is fitted to its own width before the
+ * gutter, so a value that wrapped cannot smear into the right one.
+ */
+function infoBody(sections, cols) {
+  const widths = infoLabelWidths(sections);
+  if (cols < INFO_TWO_COL_MIN) {
+    const out = [];
+    for (const section of sections) {
+      if (out.length > 0) out.push([]);
+      out.push(...infoSectionLines(section, cols, widths));
+    }
+    return out;
+  }
+  const left = Math.floor((cols - INFO_COL_GUTTER) / 2);
+  const right = cols - INFO_COL_GUTTER - left;
+  const columns = [[], []];
+  for (const section of sections) {
+    const at = columns[1].length < columns[0].length ? 1 : 0;
+    const lines = infoSectionLines(section, at === 0 ? left : right, widths);
+    if (columns[at].length > 0) columns[at].push([]);
+    columns[at].push(...lines);
+  }
+  const height = Math.max(columns[0].length, columns[1].length);
+  const out = [];
+  for (let i = 0; i < height; i += 1) {
+    const tail = columns[1][i] ?? [];
+    out.push([...fitRow(columns[0][i] ?? [], left), blank(INFO_COL_GUTTER), ...tail]);
+  }
+  return out;
+}
+
+/// The full-width `About` band: its bold header, the service's own sentence wrapped whole, and
+/// the spacer below it. A service naming no `description` gets **no rows at all** — the band
+/// costs zero, rather than drawing an empty box (`infoview`'s `about: None`).
+function infoBandRows(about, cols) {
+  if (about === null) return [];
+  return [
+    [cell(ABOUT_HEADER, { fg: "bright", bold: true })],
+    ...wrapValue(about, cols).map((text) => [cell(text)]),
+    [],
+  ];
+}
+
+/**
+ * The info page for `options.info`, or `null` when it names no service on this board — the
+ * `info_view(…) -> Option<InfoView>` seam. `null` is a real arm, not a fault: a service that
+ * vanished under an open page falls back to the list, exactly as `draw_info` does.
+ */
+export function infoView(board, options) {
+  const name = options.info ?? null;
+  if (name === null) return null;
+  const svc = board.services[name];
+  if (svc === undefined) return null;
+  return {
+    title: `afkd › ${svc.name} · ${svc.badge}`,
+    // The card's own sentence, when it has one — the same "empty means absent" key the
+    // conditional `Queue` row folds on.
+    about: svc.description === "" ? null : svc.description,
+    sections: infoSections(svc, options.now),
+  };
+}
+
+/// The page's parts at a viewport: the band, the whole unbounded body, the footer, and how many
+/// body rows the viewport leaves between them. `null` when there is no page to draw.
+function infoPlan(board, options) {
+  const view = infoView(board, options);
+  if (view === null) return null;
+  const cols = Math.max(1, Math.trunc(options.cols));
+  const rows = Math.max(1, Math.trunc(options.rows));
+  const footer = footerRows(
+    planFooter(board, [], -1, "", board.quittingSince !== null, null, options.flash ?? null, true),
+    cols,
+    rows,
+  );
+  const band = infoBandRows(view.about, cols);
+  const body = infoBody(view.sections, cols);
+  const height = Math.max(0, rows - INFO_TITLE_ROWS - band.length - footer.length);
+  return { view, band, body, footer, height, cols, rows };
+}
+
+/**
+ * How far the info page can scroll at this viewport — the twin of [`bodyHeight`], so the shell
+ * clamps against the same arithmetic that paints. `0` when the page fits (or when there is no
+ * page), which is what makes the wheel inert on a page with nothing below the fold.
+ */
+export function infoScrollMax(board, options) {
+  const plan = infoPlan(board, options);
+  if (plan === null) return 0;
+  return Math.max(0, plan.body.length - plan.height);
+}
+
+/// The info page composed onto a `cols × rows` grid: the title band and the `About` band pinned
+/// above, the body sliced from a clamped `infoOffset`, the footer pinned below.
+function infoFrame(plan, options) {
+  const { cols, rows } = plan;
+  const offset = Math.min(
+    Math.max(0, Math.trunc(options.infoOffset ?? 0)),
+    Math.max(0, plan.body.length - plan.height),
+  );
+  const screen = [fitRow([cell(`${plan.view.title} `)], cols), fitRow([], cols)];
+  for (const line of plan.band) screen.push(fitRow(line, cols));
+  for (let i = 0; i < plan.height; i += 1) screen.push(fitRow(plan.body[offset + i] ?? [], cols));
+  for (const row of plan.footer) screen.push(fitRow(hintRowCells(row), cols));
+  return screen.slice(0, rows);
+}
+
 // --- the whole screen --------------------------------------------------------------
 
 /**
@@ -2089,6 +2541,13 @@ function helpOverlay(cols, rows) {
 export function layout(board, options) {
   const cols = Math.max(1, Math.trunc(options.cols));
   const rows = Math.max(1, Math.trunc(options.rows));
+  // The info page replaces the list, but not the overlays: the confirm modal and the `?`
+  // overlay outrank it, exactly as `shell.rs` puts `render_overlays` above the view choice. A
+  // page whose service has vanished under it returns `null` and the list is drawn instead —
+  // `draw_info`'s own fallback — while the session keeps the page open, so a service that
+  // comes back comes back to its page.
+  const info = infoPlan(board, options);
+  if (info !== null) return withOverlays(infoFrame(info, options), board, options, cols, rows);
   const now = options.now;
   const selected = options.selected ?? 0;
   const filter = options.filter ?? "";
@@ -2122,7 +2581,7 @@ export function layout(board, options) {
   }
 
   const footer = footerRows(
-    planFooter(board, listRows, selected, filter, quitting, typing, flash),
+    planFooter(board, listRows, selected, filter, quitting, typing, flash, false),
     cols,
     rows,
   );
@@ -2156,7 +2615,18 @@ export function layout(board, options) {
   // disconnected notice, which on this page is the connection `notice` the shell overwrites
   // the last row with. The confirm modal outranks help: it captures the keys, so it must own
   // the screen too.
-  if (options.confirm != null) return renderPopup(frame, confirmModal(board, options.confirm, quitting), cols, rows);
+  return withOverlays(frame, board, options, cols, rows);
+}
+
+/// `shell::render_overlays`' own order over a finished frame, minus the disconnected notice
+/// (on this page that is the connection `notice` the shell overwrites the last row with). The
+/// confirm modal outranks help: it captures the keys, so it must own the screen too. Hoisted
+/// out of [`layout`] because the info page and the list share it — both are base views, and an
+/// overlay that only rose over one of them would be an overlay the operator can hide behind.
+function withOverlays(frame, board, options, cols, rows) {
+  if (options.confirm != null) {
+    return renderPopup(frame, confirmModal(board, options.confirm, board.quittingSince !== null), cols, rows);
+  }
   if (options.help === true) return renderPopup(frame, helpOverlay(cols, rows), cols, rows);
   return frame;
 }
