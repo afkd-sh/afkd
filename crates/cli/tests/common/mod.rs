@@ -460,6 +460,33 @@ impl CapturedTui {
             .collect()
     }
 
+    /// Screen row `row` as one string **per column**, left to right — the read a test needs
+    /// when it has to compare this screen against another surface's, column against column.
+    ///
+    /// It is not [`row_cells`](Self::row_cells) with the colours dropped, because that reader
+    /// hands back a cell's raw `contents()` and two very different cells spell themselves the
+    /// same way there: a blank the renderer never had to emit (ratatui diffs against a blank
+    /// buffer, so an unchanged space is never written) and the covered half of a wide glyph
+    /// both come back empty. Here the first becomes `" "` and only the second stays `""`, so
+    /// the index **is** the screen column and a `監視` occupies exactly the two it paints on.
+    pub(crate) fn row_grid(&self, row: u16) -> Vec<String> {
+        let parser = self.parser.lock().expect("parser mutex");
+        let screen = parser.screen();
+        let (_, cols) = screen.size();
+        (0..cols)
+            .map(|c| {
+                screen.cell(row, c).map_or_else(
+                    || " ".to_string(),
+                    |cell| match cell.contents() {
+                        "" if cell.is_wide_continuation() => String::new(),
+                        "" => " ".to_string(),
+                        text => text.to_string(),
+                    },
+                )
+            })
+            .collect()
+    }
+
     /// Whether the cell at `(row, col)` carries `DIM` (SGR 2) — the one badge attribute
     /// [`row_cells`](Self::row_cells) drops, and the weight half of the state ladder. A hue
     /// assertion alone cannot tell "a new colour was added" from "the colour was swapped in

@@ -359,6 +359,14 @@ impl Sse {
     /// This subscriber's handshake: its id, and the welcome. The two things every stream
     /// opens with, in the order the relay fixes.
     fn handshake(&mut self) -> String {
+        self.handshake_with_welcome().0
+    }
+
+    /// [`handshake`](Self::handshake), keeping the welcome itself rather than dropping it.
+    /// The drift leg renders the page's header off `welcome["daemon"]` — the one field
+    /// `top.mjs` reads off the handshake — so the version it holds against `afkd top`'s is
+    /// the daemon's own answer and not a literal this file would have to bump.
+    fn handshake_with_welcome(&mut self) -> (String, serde_json::Value) {
         let (event, payload) = self.named(BUDGET);
         assert_eq!(event, "stream", "a stream opens with its own id: {payload}");
         let id = payload["id"]
@@ -389,7 +397,39 @@ impl Sse {
             welcome["afkd"], "welcome",
             "the welcome crosses verbatim: {welcome}"
         );
-        id
+        (id, welcome)
+    }
+
+    /// Collect every verbatim wire frame this stream forwards, appending each one's raw
+    /// payload to `into`, until `pred` holds over one or `budget` elapses. Returns whether
+    /// `pred` ever held.
+    ///
+    /// Raw, because the drift leg's whole input is the JSONL a browser's fold would have
+    /// seen — a re-serialization would be this file's spelling of the wire rather than the
+    /// daemon's. Named events are counted out: they are the relay's own signals, and the
+    /// page hands them nowhere near `fold`.
+    fn collect_frames(
+        &mut self,
+        budget: Duration,
+        into: &mut Vec<String>,
+        pred: impl Fn(&serde_json::Value) -> bool,
+    ) -> bool {
+        let deadline = Instant::now() + budget;
+        while Instant::now() < deadline {
+            let Some((named, payload)) = self.next(Duration::from_millis(250)) else {
+                continue;
+            };
+            if named.is_some() {
+                continue;
+            }
+            let frame: serde_json::Value = serde_json::from_str(&payload)
+                .unwrap_or_else(|e| panic!("a forwarded frame is not JSON ({e}): {payload}"));
+            into.push(payload);
+            if pred(&frame) {
+                return true;
+            }
+        }
+        false
     }
 
     /// Whether the stream ends inside `budget`, taking any final event on the way.
@@ -1787,4 +1827,633 @@ fn the_plugins_own_suites_run_under_node() {
     // A floor over all six suites, so it only ever under-counts: a test added to any of them
     // is not a reason to touch this number, and a suite that stopped running is.
     assert!(passed >= 106, "the suites really ran ({passed} tests)");
+}
+
+// --- the drift leg: the plugin's screen against the terminal's own ----------------------
+
+/// The grid both screens are captured on. Wide enough that all five list columns render —
+/// the list sheds `Last Activity` and `Next Run` on a narrow terminal — and tall enough to
+/// hold the whole footer legend, which is one of the things compared.
+const DRIFT_COLS: u16 = 100;
+const DRIFT_ROWS: u16 = 30;
+
+/// The board the drift leg diffs, chosen for what the comparison has to carry rather than
+/// for what a daemon does:
+///
+/// - `janitor` — a custom `icon` and a cadence, so the `Service` cell opens with a glyph
+///   each surface has to measure for itself and the `Trigger`/`Next Run` cells are full;
+/// - `ops::監視` — namespaced **and** wide-glyph, so a name either side mis-measures pushes
+///   its own row's later cells out of the spans the column header marks out;
+/// - `ops::backup` — the group's second member, so both tree connectors are on screen;
+/// - `never` — `trigger none`, and the one the leg stops, so a second badge (`□ Stopped`)
+///   and a `1 down` segment of the header are on the board.
+///
+/// No `queue` block: with no lanes configured neither surface draws a `Queues` section, so
+/// the one part of the overview the plugin diverges on by design is absent by construction
+/// rather than suppressed. Closing that divergence is its own change.
+const DRIFT_SERVICES: &str = r#"service janitor {
+  icon "🧹"
+  description "sweeps the floor"
+  trigger interval { every "1h" }
+  run { run_cmd "true" }
+}
+
+service ops::監視 {
+  description "ウェブ — the wide one"
+  trigger interval { every "1h" }
+  run { run_cmd "true" }
+}
+
+service ops::backup {
+  trigger interval { every "1h" }
+  run { run_cmd "true" }
+}
+
+service never {
+  trigger none
+  run { run_cmd "true" }
+}
+"#;
+
+/// The service the drift leg stops, so the board it compares carries two distinct badges.
+const STOPPED: &str = "never";
+
+/// What has to be on a screen before comparing it means anything: the fixture's five rows,
+/// two distinct badges among them, and the whole footer legend. They are the floors [`drift`]
+/// closes with **and** the condition the terminal's own capture waits for, deliberately the
+/// same numbers — a screen caught mid-paint then fails the wait, with itself printed, rather
+/// than reading downstream as a row or a hint the plugin is missing.
+const SERVICE_ROW_FLOOR: usize = 5;
+const BADGE_FLOOR: usize = 2;
+const FOOTER_HINT_FLOOR: usize = 12;
+
+/// One reconstructed screen as **columns**: `grid[row][col]` is that cell's contents, and a
+/// wide glyph's covered cell is the empty string beside it.
+///
+/// Columns rather than characters because a char-index slice cannot survive `監視` or `🧹`:
+/// the terminal's grid and the plugin's own `textWidth` both put a wide glyph in one cell
+/// and leave the next empty, and this is the one shape in which the two are comparable.
+struct Screen {
+    grid: Vec<Vec<String>>,
+}
+
+impl Screen {
+    /// Row `at` as one string — for a human reading a failure, and for the blank-row tests
+    /// the readers below key off.
+    fn row_text(&self, at: usize) -> String {
+        self.grid[at].concat()
+    }
+
+    /// The index of the column header — the first row whose leading segment is `Service`.
+    /// `None` when the screen has no list on it at all, which is a failure with its own
+    /// sentence rather than a panic that would print only one of the two screens.
+    fn column_header_row(&self) -> Option<usize> {
+        (0..self.grid.len()).find(|&at| {
+            segments(&self.grid[at])
+                .first()
+                .is_some_and(|(label, _)| label == "Service")
+        })
+    }
+
+    /// The column header's labels, each with the screen column it starts at.
+    fn column_header(&self) -> Option<Vec<(String, usize)>> {
+        self.column_header_row().map(|at| segments(&self.grid[at]))
+    }
+
+    /// The service rows: everything between the column header and the first blank row under
+    /// it. A blank row is the list's own end on both surfaces — the terminal pads the body
+    /// out to the footer, and so does `layout()`.
+    fn service_rows(&self) -> Vec<&[String]> {
+        let Some(header) = self.column_header_row() else {
+            return Vec::new();
+        };
+        (header + 1..self.grid.len())
+            .take_while(|&at| !self.row_text(at).trim().is_empty())
+            .map(|at| self.grid[at].as_slice())
+            .collect()
+    }
+
+    /// The footer's hints, sorted: the maximal trailing run of non-blank rows, each split on
+    /// the runs of two-or-more blanks that separate one hint from the next.
+    fn footer_hints(&self) -> Vec<String> {
+        let mut rows: Vec<usize> = Vec::new();
+        for at in (0..self.grid.len()).rev() {
+            if self.row_text(at).trim().is_empty() {
+                break;
+            }
+            rows.push(at);
+        }
+        let mut hints: Vec<String> = rows
+            .iter()
+            .flat_map(|&at| segments(&self.grid[at]).into_iter().map(|(text, _)| text))
+            .collect();
+        hints.sort();
+        hints
+    }
+
+    /// The whole screen as numbered rows, for a failure message. Both screens go into every
+    /// one: a drift is only readable next to the thing it drifted from.
+    fn render(&self) -> String {
+        self.grid
+            .iter()
+            .enumerate()
+            .map(|(at, row)| format!("{at:2} |{}|", row.concat().trim_end()))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+}
+
+/// Whether a grid cell is background — a **rendered** blank. The empty string is not one: it
+/// is the cell a wide glyph covers, and counting it as a gap would split a name in two.
+fn is_gap(cell: &str) -> bool {
+    !cell.is_empty() && cell.chars().all(char::is_whitespace)
+}
+
+/// A row's ink, split into segments at every run of two-or-more rendered blanks, each paired
+/// with the screen column it starts at. One space inside a segment is kept, which is what
+/// keeps `Last Activity` and `Ctrl+R reload` whole while `Service`/`State` stay apart.
+fn segments(row: &[String]) -> Vec<(String, usize)> {
+    let mut out: Vec<(String, usize)> = Vec::new();
+    let mut start: Option<usize> = None;
+    let mut text = String::new();
+    let mut gap = 0usize;
+    for (at, cell) in row.iter().enumerate() {
+        if is_gap(cell) {
+            gap += 1;
+            if gap >= 2 {
+                if let Some(from) = start.take() {
+                    out.push((text.trim_end().to_string(), from));
+                    text.clear();
+                }
+            } else if start.is_some() {
+                text.push_str(cell);
+            }
+            continue;
+        }
+        // The covered half of a wide glyph carries no ink and opens no gap.
+        if cell.is_empty() {
+            continue;
+        }
+        gap = 0;
+        start.get_or_insert(at);
+        text.push_str(cell);
+    }
+    if let Some(from) = start {
+        out.push((text.trim_end().to_string(), from));
+    }
+    out
+}
+
+/// Whether `token` is a duration as both surfaces spell one — `0s`, `59m`, `1h`, `3d`,
+/// `120ms`. `format_elapsed` and `formatElapsed` each emit at most two of these side by side
+/// (`59m 54s`), so every token normalises on its own.
+fn is_duration(token: &str) -> bool {
+    let digits = token.chars().take_while(char::is_ascii_digit).count();
+    let (head, unit) = token.split_at(digits);
+    !head.is_empty() && !unit.is_empty() && unit.chars().all(|c| matches!(c, 'd' | 'h' | 'm' | 's'))
+}
+
+/// Every reading that moves between the two captures, replaced by a placeholder: elapseds,
+/// countdowns, the token tally and the cost.
+///
+/// The two screens are seconds apart by construction — one is a live terminal, the other a
+/// fold of the frames captured before it attached — so asserting on any of these would make
+/// the leg flap rather than gate anything. Whitespace collapses on the way through, which is
+/// what makes a cell's *content* the claim and its padding not.
+fn normalise(text: &str) -> String {
+    let tokens: Vec<&str> = text.split_whitespace().collect();
+    tokens
+        .iter()
+        .enumerate()
+        .map(|(at, token)| {
+            if is_duration(token) {
+                "<t>".to_string()
+            } else if token.starts_with('$') {
+                "<cost>".to_string()
+            } else if tokens.get(at + 1) == Some(&"tok") {
+                "<tok>".to_string()
+            } else {
+                (*token).to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The header line reduced to its shape: its segments normalised and rejoined with one
+/// marker, so `afkd <version> · ● Running <t> · 3 up · 1 down ‖ <tok> tok · <cost>` is what
+/// the two are held to — the counts and the version exactly, the readings not at all.
+fn header_shape(row: &[String]) -> String {
+    segments(row)
+        .into_iter()
+        .map(|(text, _)| normalise(&text))
+        .collect::<Vec<_>>()
+        .join(" ‖ ")
+}
+
+/// Each column header label with the screen columns it owns: from its own start to the next
+/// label's, the last one to the right edge.
+fn column_spans(header: &[(String, usize)], cols: usize) -> Vec<(String, (usize, usize))> {
+    header
+        .iter()
+        .enumerate()
+        .map(|(at, (label, start))| {
+            let end = header.get(at + 1).map_or(cols, |(_, next)| *next);
+            (label.clone(), (*start, end))
+        })
+        .collect()
+}
+
+/// One column's cell off a row: the slice its column header's span marks out, trimmed, its
+/// internal whitespace collapsed, its durations normalised.
+///
+/// The collapse is a **tolerance**, and a narrow one. Both cards carry the instruction to
+/// tighten this to an untrimmed slice once they land.
+fn cell_text(row: &[String], (from, to): (usize, usize)) -> String {
+    normalise(&row[from.min(row.len())..to.min(row.len())].concat())
+}
+
+/// The distinct badges a screen's service rows carry, deduped — the `State` column's own
+/// cells, so a board that never left one state is visible as such.
+fn badges(rows: &[&[String]], spans: &[(String, (usize, usize))]) -> Vec<String> {
+    let mut seen: Vec<String> = rows
+        .iter()
+        .map(|row| cell_text(row, span_of(spans, "State")))
+        .filter(|badge| !badge.is_empty())
+        .collect();
+    seen.sort();
+    seen.dedup();
+    seen
+}
+
+/// The one span of `label`, or a panic: every caller reads a label the comparison already
+/// proved is on both screens.
+fn span_of(spans: &[(String, (usize, usize))], label: &str) -> (usize, usize) {
+    spans
+        .iter()
+        .find_map(|(name, span)| (name == label).then_some(*span))
+        .unwrap_or_else(|| panic!("the column header has no `{label}` column: {spans:?}"))
+}
+
+/// Diff the terminal's overview against the plugin's, on the stable fields.
+///
+/// A `Result` rather than a wall of assertions, because the leg's negative arm has to be
+/// able to *demand* a failure and read what it says. Every message carries both whole
+/// screens: a drift that only names a cell is not diagnosable.
+///
+/// The order is the order a reader wants it in — the header, the load strip's identity, the
+/// column header, every service row, the footer's hints — and the non-vacuity floors come
+/// last, so an honest disagreement is always reported before "there was nothing on screen".
+fn drift(top: &Screen, plugin: &Screen) -> Result<(), String> {
+    let both = format!(
+        "\n\n--- afkd top, {DRIFT_COLS}x{DRIFT_ROWS} ---\n{}\n\n--- {NAME}, {DRIFT_COLS}x{DRIFT_ROWS} ---\n{}",
+        top.render(),
+        plugin.render()
+    );
+
+    let (top_head, plugin_head) = (header_shape(&top.grid[0]), header_shape(&plugin.grid[0]));
+    if top_head != plugin_head {
+        return Err(format!(
+            "the header line differs:\n  afkd top: {top_head}\n  web-top:  {plugin_head}{both}"
+        ));
+    }
+
+    // The load strip's *identity*, not its readings: the two trend lanes hold different
+    // sample counts by construction — the terminal's ring is as old as the daemon, the
+    // plugin's as old as the capture — so only the fact that both draw one is a claim.
+    for (whose, screen) in [("afkd top", top), ("web-top", plugin)] {
+        let strip = screen.row_text(1);
+        if !strip.trim_start().starts_with("CPU") {
+            return Err(format!(
+                "{whose}'s load strip does not open with CPU: {strip:?}{both}"
+            ));
+        }
+    }
+
+    let (Some(top_header), Some(plugin_header)) = (top.column_header(), plugin.column_header())
+    else {
+        return Err(format!(
+            "one of the two screens has no column header on it{both}"
+        ));
+    };
+    if top_header != plugin_header {
+        return Err(format!(
+            "the column header differs:\n  afkd top: {top_header:?}\n  web-top:  {plugin_header:?}{both}"
+        ));
+    }
+    let spans = column_spans(&top_header, usize::from(DRIFT_COLS));
+
+    let (top_rows, plugin_rows) = (top.service_rows(), plugin.service_rows());
+    if top_rows.len() != plugin_rows.len() {
+        return Err(format!(
+            "afkd top lists {} service rows, web-top {}{both}",
+            top_rows.len(),
+            plugin_rows.len()
+        ));
+    }
+    for (at, (top_row, plugin_row)) in top_rows.iter().zip(&plugin_rows).enumerate() {
+        for (label, span) in &spans {
+            let (mine, theirs) = (cell_text(top_row, *span), cell_text(plugin_row, *span));
+            if mine != theirs {
+                return Err(format!(
+                    "service row {at}'s `{label}` cell differs:\n  afkd top: {mine:?}\n  web-top:  {theirs:?}{both}"
+                ));
+            }
+        }
+    }
+
+    let (top_hints, plugin_hints) = (top.footer_hints(), plugin.footer_hints());
+    if top_hints != plugin_hints {
+        return Err(format!(
+            "the footer's hint set differs:\n  afkd top: {top_hints:?}\n  web-top:  {plugin_hints:?}{both}"
+        ));
+    }
+
+    // …and the floors, so a leg that captured an empty board cannot agree with an empty
+    // renderer and call it parity.
+    if top_rows.len() < SERVICE_ROW_FLOOR {
+        return Err(format!(
+            "only {} service rows were on screen; the fixture ships {SERVICE_ROW_FLOOR}{both}",
+            top_rows.len()
+        ));
+    }
+    if badges(&top_rows, &spans).len() < BADGE_FLOOR {
+        return Err(format!(
+            "the board carried one badge; the fixture stops a service so it carries two{both}"
+        ));
+    }
+    if !top_rows
+        .iter()
+        .any(|row| cell_text(row, span_of(&spans, "Service")).contains('├'))
+    {
+        return Err(format!(
+            "no group connector was on screen, so the grouped tree was never compared{both}"
+        ));
+    }
+    if top_hints.len() < FOOTER_HINT_FLOOR {
+        return Err(format!(
+            "only {} footer hints were on screen{both}",
+            top_hints.len()
+        ));
+    }
+    Ok(())
+}
+
+/// Poll the terminal until its screen holds everything the comparison needs to mean
+/// something — the fixture's rows, both badges, the whole hint legend — and hand that screen
+/// back. Gives up at [`BUDGET`] with the screen printed.
+///
+/// Read through the very readers [`drift`] compares with, and against the very floors it
+/// closes on, so this waits for the *thing being asserted* rather than for a string. A
+/// half-painted frame, or a flash sitting over a hint row, fails **here** with the terminal's
+/// own screen to look at; nothing about the terminal's wording is pinned on the way.
+fn settled_terminal(tui: &CapturedTui) -> Screen {
+    let deadline = Instant::now() + BUDGET;
+    loop {
+        let screen = Screen {
+            grid: (0..DRIFT_ROWS).map(|row| tui.row_grid(row)).collect(),
+        };
+        let ready = {
+            let rows = screen.service_rows();
+            screen.column_header().is_some_and(|header| {
+                let spans = column_spans(&header, usize::from(DRIFT_COLS));
+                rows.len() >= SERVICE_ROW_FLOOR && badges(&rows, &spans).len() >= BADGE_FLOOR
+            }) && screen.footer_hints().len() >= FOOTER_HINT_FLOOR
+                // The load strip is drawn only once a `host_load` sample has landed, a
+                // second after the attach — so it is waited for as ink on its row rather
+                // than asserted as a string here, and [`drift`] says what that ink has to be.
+                && !screen.row_text(1).trim().is_empty()
+        };
+        if ready {
+            return screen;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the terminal never settled onto a board worth comparing:\n{}",
+            screen.render()
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// The node driver that renders a captured JSONL through the plugin's own modules.
+fn screen_driver() -> PathBuf {
+    PathBuf::from(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/web_top_screen.mjs"
+    ))
+}
+
+/// Render `frames` through the plugin tree at `plugin`, on the grid the terminal was
+/// captured on, and read the driver's column-faithful output back as a [`Screen`].
+///
+/// `plugin` is a parameter rather than [`plugin_root`] so the negative arm can point this at
+/// a mutated copy without touching the shipped tree.
+fn render_through_plugin(plugin: &Path, frames: &Path, version: &str, keys: &str) -> Screen {
+    let out = Command::new("node")
+        .arg(screen_driver())
+        .args(["--plugin", &plugin.display().to_string()])
+        .args(["--frames", &frames.display().to_string()])
+        .args(["--cols", &DRIFT_COLS.to_string()])
+        .args(["--rows", &DRIFT_ROWS.to_string()])
+        .args(["--version", version])
+        .args(["--keys", keys])
+        .output()
+        .expect("run the plugin's renderer under node");
+    assert!(
+        out.status.success(),
+        "the plugin's renderer is red:\n{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = String::from_utf8(out.stdout).expect("the driver writes UTF-8");
+    let grid: Vec<Vec<String>> = text
+        .lines()
+        .map(|line| line.split('\u{1f}').map(str::to_string).collect())
+        .collect();
+    assert_eq!(
+        grid.len(),
+        usize::from(DRIFT_ROWS),
+        "the renderer laid out {} rows, not {DRIFT_ROWS}",
+        grid.len()
+    );
+    Screen { grid }
+}
+
+#[test]
+fn the_plugins_overview_matches_afkd_tops_own_screen() {
+    // The relay's page re-derives `afkd top`'s board in its own javascript, since the layout
+    // is Rust inside afkd, so nothing but this leg holds the two together, and the day a
+    // badge, a column or a footer hint moves in `crates/tui/` the plugin would go on painting
+    // yesterday's dashboard in silence. The plugin's own `node --test` goldens only prove it
+    // agrees with itself.
+    //
+    // The scope is the **overview**, deliberately. The `Queues` section, the info page and
+    // the run view each diverge from the terminal on purpose and say so in the plugin's own
+    // source (`layout.mjs`'s lane priority, its two-column info grid), and the flat arm is
+    // not modelled there at all — which is why the terminal is brought onto the grouped arm
+    // below rather than the plugin onto the flat one.
+    if !python3_available() {
+        eprintln!("skipping the drift leg: python3 is not on PATH, and the relay that carries the frames is python");
+        return;
+    }
+    if !node_available() {
+        eprintln!(
+            "skipping the drift leg: node is not on PATH, and the plugin's renderer is javascript"
+        );
+        return;
+    }
+    let config = format!("{DRIFT_SERVICES}\nplugin {NAME} {{\n  port 0\n}}\n");
+    let (_daemon, dir, port) = daemon_serving(&config);
+    let scratch = TempDir::new().expect("a tempdir for the capture");
+
+    // One stream serves all three duties — the snapshot, the stop's own events, and the
+    // capture the renderer folds — which is why the order below is fixed: the snapshot lands
+    // before the stop, so the fold reaches the same stopped board the terminal's own later
+    // attach starts from. It is also the page's real input (the relay forwards every wire
+    // frame verbatim), so the renderer is fed exactly what a browser gets.
+    let mut sse = Sse::admitted(port);
+    let (id, welcome) = sse.handshake_with_welcome();
+    let version = welcome["daemon"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the welcome names the daemon's version: {welcome}"))
+        .to_string();
+
+    let mut frames: Vec<String> = Vec::new();
+    assert!(
+        sse.collect_frames(BUDGET, &mut frames, |f| f["meta"] == "snapshot"),
+        "the attach snapshot never arrived; the stream carried {frames:?}"
+    );
+    let (status, body) = post_command(
+        port,
+        &serde_json::json!({"stream": id, "command": "stop", "service": STOPPED}),
+    );
+    assert_eq!(status, 200, "POST /command stop: {body}");
+    assert!(
+        sse.collect_frames(BUDGET, &mut frames, |f| f["event"] == "service_paused"
+            && f["service"] == STOPPED
+            && f["paused"] == true),
+        "the stop never settled on the stream; it carried {frames:?}"
+    );
+
+    let tui = spawn_captured_sized(dir.path(), &["top"], &[], DRIFT_COLS, DRIFT_ROWS);
+    // `afkd top` boots **flat** and the plugin models only the grouped tree, so the two are
+    // brought onto the same arm before anything is compared — verified rather than assumed,
+    // because the daemon holds the view state across attaches and a blind press would be a
+    // coin flip against a home that had been driven before.
+    tui.send(b"v");
+    if !tui.wait_until(Duration::from_secs(5), |s| s.contains('├')) {
+        tui.send(b"v");
+        assert!(
+            tui.wait_until(BUDGET, |s| s.contains('├')),
+            "two `v` presses and the terminal is still not on the grouped tree:\n{}",
+            tui.screen()
+        );
+    }
+    tui.send(b"g");
+    let terminal = settled_terminal(&tui);
+    // …and the daemon's once-a-second host reading, so the renderer draws a load strip too:
+    // the terminal's own ring is seeded from the same broadcast, and a capture that ended
+    // before one arrived would leave the two screens disagreeing about a row neither is at
+    // fault for.
+    assert!(
+        sse.collect_frames(BUDGET, &mut frames, |f| f["meta"] == "host_load"),
+        "no host reading crossed the stream; the capture carried {} frames",
+        frames.len()
+    );
+
+    let capture = scratch.path().join("frames.jsonl");
+    std::fs::write(&capture, frames.join("\n") + "\n").expect("write the captured frames");
+    // `g` on the plugin too: the cursor is style-only on both surfaces, but entering from
+    // the same row is what keeps it that way if either ever grows a marker.
+    let page = render_through_plugin(&plugin_root(), &capture, &version, "g");
+    if let Err(fault) = drift(&terminal, &page) {
+        panic!("{fault}");
+    }
+
+    // The negative arm, on the same capture: a column header renamed in a **copy** of the
+    // plugin has to redden this leg, and the failure has to be readable. `Cadence` is the
+    // same seven cells as `Trigger`, so the width shed is untouched and the label is the
+    // only thing that moved.
+    let mutated = TempDir::new().expect("a tempdir for the mutated copy");
+    let copy = mutated.path().join("web-top");
+    copy_tree(&plugin_root(), &copy);
+    let layout = copy.join("layout.mjs");
+    let before = std::fs::read_to_string(&layout).expect("the copy's layout module");
+    const COLUMN: &str = r#"{ key: "trigger", label: "Trigger" }"#;
+    // An arm that mutated nothing would pass this whole block by comparing the shipped tree
+    // against itself and calling the agreement a refusal, so the edit proves it landed —
+    // once, in the declaration, and not in some doc comment quoting it.
+    assert_eq!(
+        before.matches(COLUMN).count(),
+        1,
+        "`layout.mjs` spells its `Trigger` column once; this arm's rewrite is no longer \
+         aimed at the one declaration"
+    );
+    let renamed = before.replace(COLUMN, r#"{ key: "trigger", label: "Cadence" }"#);
+    std::fs::write(&layout, &renamed).expect("write the mutated layout module");
+    let drifted = render_through_plugin(&copy, &capture, &version, "g");
+    let fault = drift(&terminal, &drifted)
+        .expect_err("a renamed column header is drift, and this leg has to say so");
+    assert!(
+        fault.contains("Trigger") && fault.contains("Cadence"),
+        "the failure names the label that moved and what it moved to: {fault}"
+    );
+    assert!(
+        fault.contains(&format!("--- afkd top, {DRIFT_COLS}x{DRIFT_ROWS} ---"))
+            && fault.contains(&format!("--- {NAME}, {DRIFT_COLS}x{DRIFT_ROWS} ---"))
+            && fault.matches("監視").count() == 2,
+        "the failure prints both screens, so a drift is diagnosable from the output alone: {fault}"
+    );
+}
+
+/// The field names of a `view` object literal, read out of `source` between `opener` and
+/// `closer` — the two spellings the page and the driver each use for the same shape.
+fn view_fields(source: &str, opener: &str, closer: &str) -> Vec<String> {
+    let body = source
+        .split_once(opener)
+        .unwrap_or_else(|| panic!("this source has no `{opener}`"))
+        .1
+        .split_once(closer)
+        .unwrap_or_else(|| panic!("the view literal after `{opener}` never closes"))
+        .0;
+    let mut fields: Vec<String> = body
+        .lines()
+        .filter_map(|line| {
+            let name = line.trim().split([':', ',']).next()?.to_string();
+            (!name.is_empty() && name.chars().all(char::is_alphanumeric)).then_some(name)
+        })
+        .collect();
+    fields.sort();
+    fields
+}
+
+#[test]
+fn the_drift_drivers_view_matches_the_pages_own() {
+    // The drift leg only means anything while its driver reads `layout()` through the **same**
+    // view the page does. Nothing enforces that at run time: an option `top.mjs` grows and
+    // `web_top_screen.mjs` does not would simply render a different screen, and the leg would
+    // report it as the terminal disagreeing with the plugin — blaming the two surfaces for a
+    // gap in the harness between them. So the two field lists are held against each other
+    // here, textually, which is also why this leg needs neither node nor python and runs
+    // wherever `cargo test` does.
+    let page = std::fs::read_to_string(plugin_root().join("top.mjs")).expect("the page's shell");
+    let driver = std::fs::read_to_string(screen_driver()).expect("the drift leg's driver");
+    let theirs = view_fields(
+        &page,
+        "function view(cols, rows, now) {\n  return {\n",
+        "\n  };",
+    );
+    let ours = view_fields(&driver, "const view = () => ({\n", "\n});");
+    assert_eq!(
+        ours, theirs,
+        "`web_top_screen.mjs`'s view bag has drifted from `top.mjs`'s; copy the page's field \
+         for field, or the drift leg is comparing two different screens"
+    );
+    // A floor, so a parse that matched nothing cannot agree with another parse that matched
+    // nothing: the bag carries the viewport, the clock, the version and the whole session.
+    assert!(
+        theirs.len() >= 13,
+        "the page's view bag reads as only {theirs:?}; the opener this scan keys off has moved"
+    );
 }
