@@ -960,6 +960,35 @@ fn the_operator_manuals_point_at_the_guide() {
 }
 
 #[test]
+fn the_cli_page_documents_the_by_name_route_for_every_companion_this_repo_publishes() {
+    // Driven from the index bytes rather than a literal, and narrowed to the names this
+    // repo **also ships** under `plugins/`: a third party's entry is not this page's to
+    // document, but one we publish ourselves cannot be described as uninstallable by
+    // name.
+    let bytes = std::fs::read_to_string(Path::new(REPO_ROOT).join("web/public/plugins.json"))
+        .expect("the shipped index");
+    let index: Value = serde_json::from_str(&bytes).expect("the shipped index is JSON");
+    let listed = index["plugins"]
+        .as_object()
+        .expect("the index has a `plugins` object");
+    let ours: Vec<&String> = listed
+        .keys()
+        .filter(|name| Path::new(REPO_ROOT).join("plugins").join(name).is_dir())
+        .collect();
+    assert!(
+        !ours.is_empty(),
+        "the index lists none of the plugins this repo ships — the guard below is vacuous"
+    );
+    for name in ours {
+        assert!(
+            CLI_MD.contains(&format!("afkd install {name}")),
+            "docs/cli.md never shows `afkd install {name}`, which the published index \
+             answers for — the page still reads as if nothing here installs by name"
+        );
+    }
+}
+
+#[test]
 fn llms_txt_points_at_the_plugin_guide() {
     // The file an LLM is handed wholesale names the page and its public
     // address, so an agent with no checkout can still fetch it.
@@ -1029,6 +1058,18 @@ fn the_companion_section_states_the_wire_is_the_contract() {
         assert!(
             section.contains(frame),
             "the companion section never shows `{frame}`"
+        );
+    }
+    // …and it points at the worked example of a dashboard client, by the spelling an
+    // operator types and at the public home it is published from.
+    for pointer in [
+        "@afkd/web-top",
+        "afkd install @afkd/web-top",
+        "https://github.com/afkd-sh/afkd-plugins",
+    ] {
+        assert!(
+            section.contains(pointer),
+            "the companion section never names `{pointer}`"
         );
     }
 }

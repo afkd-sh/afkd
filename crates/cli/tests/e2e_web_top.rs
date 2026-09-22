@@ -33,7 +33,9 @@ use std::net::TcpStream;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use common::*;
@@ -755,6 +757,342 @@ fn the_verbs_accept_the_shipped_manifest() {
     assert!(
         report.contains(&manifest.display().to_string()) && report.contains("speaks 1"),
         "…naming the manifest and both versions: {report}"
+    );
+}
+
+// --- the published index ---------------------------------------------------------------
+
+///
+/// The tag is fixed on purpose: `afkd update` re-fetches the source it **recorded** at
+/// install time and never re-reads the index, so a moving tag behind one address is what
+/// lets an already-installed operator reach the next version at all.
+const RELEASE_URL: &str =
+    "https://github.com/afkd-sh/afkd-plugins/releases/download/web-top/afkd-web-top.tar.gz";
+
+/// The name the shipped manifest declares — **parsed**, like [`manifest_version`], so the
+/// index-key assertion below compares two files rather than one file and a literal.
+fn manifest_name() -> String {
+    let manifest =
+        std::fs::read_to_string(plugin_root().join("afkd-plugin.toml")).expect("the manifest");
+    manifest
+        .lines()
+        .find_map(|line| line.strip_prefix("name = "))
+        .map(|value| value.trim().trim_matches('"').to_string())
+        .expect("the manifest declares a name")
+}
+
+/// The index this repository serves at <https://afkd.sh/plugins.json>, as bytes.
+fn shipped_index() -> String {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../web/public/plugins.json");
+    std::fs::read_to_string(path).expect("the shipped index")
+}
+
+/// Whether `tar` is on `PATH` — the [`python3_available`] idiom, so a `tar`-less host skips
+/// loudly. afkd's own extraction is proved hermetically in `crates/app/src/fetch.rs`; `tar`
+/// here only *builds* the fixture, the way the mirror's release workflow builds the real one.
+fn tar_available() -> bool {
+    Command::new("tar")
+        .arg("--version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+/// Copy `src` onto `dst` recursively. `std::fs::copy` carries the source's mode on Unix, so
+/// `web-top`'s executable bit rides into the archive exactly as the workflow's `cp -a` does.
+fn copy_tree(src: &Path, dst: &Path) {
+    std::fs::create_dir_all(dst).expect("mk dst");
+    for entry in std::fs::read_dir(src).expect("read src") {
+        let entry = entry.expect("a directory entry");
+        let from = entry.path();
+        let to = dst.join(entry.file_name());
+        if from.is_dir() {
+            copy_tree(&from, &to);
+        } else {
+            std::fs::copy(&from, &to).expect("copy");
+        }
+    }
+}
+
+/// Pack the **shipped** plugin tree the way the mirror's release workflow does: one
+/// top-level `afkd-web-top/` directory and nothing else, mode bits carried.
+///
+/// `version` rewrites the packed manifest's version line, which is how the update leg gets
+/// a genuinely newer artifact at the same address without a second server.
+fn pack_release(at: &Path, version: Option<&str>) -> Vec<u8> {
+    let staged = at.join(format!("pack-{}", version.unwrap_or("shipped")));
+    let wrapper = staged.join("afkd-web-top");
+    copy_tree(&plugin_root(), &wrapper);
+    if let Some(version) = version {
+        let manifest = wrapper.join("afkd-plugin.toml");
+        let bumped = std::fs::read_to_string(&manifest)
+            .expect("the packed manifest")
+            .replace(
+                &format!("version = \"{}\"", manifest_version()),
+                &format!("version = \"{version}\""),
+            );
+        std::fs::write(&manifest, bumped).expect("bump the packed manifest");
+    }
+    let packed = Command::new("tar")
+        .current_dir(&staged)
+        .args(["czf", "afkd-web-top.tar.gz", "afkd-web-top"])
+        .status()
+        .expect("run tar");
+    assert!(packed.success(), "tar refused to pack the shipped tree");
+    std::fs::read(staged.join("afkd-web-top.tar.gz")).expect("read the archive")
+}
+
+/// A loopback server that keeps answering `/<leaf>` with **whatever bytes it holds now**,
+/// counting every request that reaches it.
+///
+/// `common::IndexServer`'s byte twin, and the reason `e2e_install.rs::serve_once` cannot
+/// stand in: this suite installs and then *updates* through one address, which is two
+/// fetches, and the update leg's whole claim is that the second one finds a newer artifact
+/// at the **same** URL. Stopped by its own [`Drop`], so no thread outlives the test.
+struct TarballServer {
+    /// The URL an index entry points at.
+    url: String,
+    /// The port, so [`Drop`] can wake the accept.
+    port: u16,
+    /// The body served next — swapped by [`TarballServer::publish`].
+    body: Arc<Mutex<Vec<u8>>>,
+    /// Requests that reached the listener.
+    hits: Arc<AtomicUsize>,
+    /// Set by [`Drop`] before the wake-up connection.
+    stop: Arc<AtomicBool>,
+    /// The accept loop.
+    server: Option<std::thread::JoinHandle<()>>,
+}
+
+impl TarballServer {
+    /// Replace the artifact this address serves — the forge moving the fixed tag.
+    fn publish(&self, body: Vec<u8>) {
+        *self.body.lock().expect("the served body") = body;
+    }
+
+    /// How many requests have arrived so far.
+    fn hits(&self) -> usize {
+        self.hits.load(Ordering::SeqCst)
+    }
+}
+
+impl Drop for TarballServer {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        // `accept` blocks, so the flag alone would never be read. One connection wakes it.
+        let _ = std::net::TcpStream::connect(("127.0.0.1", self.port));
+        if let Some(server) = self.server.take() {
+            let _ = server.join();
+        }
+    }
+}
+
+/// Serve `body` as `/<leaf>` on loopback, as the forge serves a release asset.
+fn serve_tarball(leaf: &str, body: Vec<u8>) -> TarballServer {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let port = listener.local_addr().expect("addr").port();
+    let body = Arc::new(Mutex::new(body));
+    let hits = Arc::new(AtomicUsize::new(0));
+    let stop = Arc::new(AtomicBool::new(false));
+    let (payload, counter, flag) = (Arc::clone(&body), Arc::clone(&hits), Arc::clone(&stop));
+    let server = std::thread::spawn(move || {
+        while let Ok((mut socket, _)) = listener.accept() {
+            if flag.load(Ordering::SeqCst) {
+                return;
+            }
+            counter.fetch_add(1, Ordering::SeqCst);
+            let mut request = [0u8; 2048];
+            let _ = socket.read(&mut request);
+            let served = payload.lock().expect("the served body").clone();
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/gzip\r\n\
+                 Content-Length: {}\r\nConnection: close\r\n\r\n",
+                served.len()
+            );
+            let _ = socket.write_all(head.as_bytes());
+            let _ = socket.write_all(&served);
+            let _ = socket.flush();
+        }
+    });
+    TarballServer {
+        url: format!("http://127.0.0.1:{port}/{leaf}"),
+        port,
+        body,
+        hits,
+        stop,
+        server: Some(server),
+    }
+}
+
+/// The index body listing the relay at `url` — the shipped file's shape with the address
+/// swapped for a loopback one.
+fn index_listing(url: &str) -> String {
+    format!("{{\"index\": 1, \"plugins\": {{\"{NAME}\": {{\"source\": \"{url}\"}}}}}}")
+}
+
+#[test]
+fn the_published_index_entry_matches_the_shipped_plugin() {
+    // afkd never cross-checks an index key against the manifest it fetches, so a key that
+    // drifts from the declared name installs under one spelling and lists under another —
+    // a fault an operator discovers and no parse catches. Caught here instead, over the two
+    // files that would drift: the index this repo deploys and the manifest it ships.
+    let index: serde_json::Value =
+        serde_json::from_str(&shipped_index()).expect("the shipped index is JSON");
+    let plugins = index["plugins"]
+        .as_object()
+        .expect("the index has a `plugins` object");
+
+    let key = plugins
+        .keys()
+        .find(|key| key.as_str() == NAME)
+        .unwrap_or_else(|| panic!("the shipped index does not list {NAME}: {plugins:?}"));
+    assert_eq!(
+        key.as_str(),
+        manifest_name(),
+        "the index key and the manifest's declared name have drifted apart"
+    );
+    assert_eq!(
+        plugins[NAME]["source"].as_str(),
+        Some(RELEASE_URL),
+        "the entry does not point at the mirror's release asset"
+    );
+    // The `.tar.gz` suffix is not decoration: `PluginSource::classify` routes on it, and a
+    // release URL without it would be taken for a git remote and cloned.
+    assert!(
+        RELEASE_URL.ends_with(".tar.gz"),
+        "the release URL is not classified as a tarball"
+    );
+}
+
+#[test]
+fn installs_by_name_through_the_published_index_and_updates_from_the_same_url() {
+    // The publishing claim end to end, with nothing of this repo reachable but the two
+    // things a stranger's host can reach: an index, and a tarball at the address it names.
+    //
+    // The fixture is the **actual shipped relay** — 51 files, a 172 KB `layout.mjs`, 25
+    // golden screens, a `@scope/leaf` name whose `@` is in every archived path, and a
+    // program with a shebang and an executable bit. That is the adversarial input for a
+    // tarball round-trip; a two-file placeholder would prove none of it.
+    if !tar_available() {
+        eprintln!("SKIP: tar is not on PATH");
+        return;
+    }
+    let dir = dir_with_config(SERVICES);
+    let packing = TempDir::new().expect("a packing dir");
+    let tarball = serve_tarball("afkd-web-top.tar.gz", pack_release(packing.path(), None));
+    let index = serve_index(&index_listing(&tarball.url));
+    let pointed = [("AFKD_PLUGIN_INDEX_URL", index.url.as_str())];
+
+    let out = run_subcommand_args_with_env(dir.path(), &["install", NAME], &pointed);
+    let report = String::from_utf8_lossy(&out.stdout).into_owned();
+    let fault = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert_eq!(out.status.code(), Some(0), "{report}{fault}");
+
+    let version = manifest_version();
+    assert!(
+        report.contains(&format!("Installed {NAME} {version} (companion)")),
+        "the report names the scoped spelling, the version and the shape: {report}"
+    );
+    assert_eq!(
+        index.hits(),
+        1,
+        "a bare name resolves through the index once"
+    );
+    assert_eq!(tarball.hits(), 1, "…and fetches the asset it named");
+
+    // The tree is placed whole, under the scope, with the archive's own wrapper stepped
+    // through rather than planted — and the program still executable, since there is no
+    // build step and what is placed is what the daemon runs.
+    let placed = plugins_root(dir.path()).join("@afkd").join("web-top");
+    for leaf in [
+        "afkd-plugin.toml",
+        "web-top",
+        "index.html",
+        "top.mjs",
+        "layout.mjs",
+        "session.mjs",
+        "fixtures/snapshot.jsonl",
+        "goldens/overview-100x30.txt",
+    ] {
+        assert!(
+            placed.join(leaf).is_file(),
+            "the install placed {leaf} out of the archive"
+        );
+    }
+    assert!(
+        !placed.join("afkd-web-top").exists(),
+        "the archive's one wrapper directory is stepped through, not placed"
+    );
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |path: &Path| {
+        std::fs::metadata(path)
+            .expect("stat the program")
+            .permissions()
+            .mode()
+    };
+    assert_eq!(
+        mode(&placed.join("web-top")) & 0o111,
+        0o111,
+        "the executable bit survives the tarball round-trip"
+    );
+
+    let listed = |args: &[&str]| -> Vec<String> {
+        let out = run_subcommand_args_with_env(dir.path(), args, &pointed);
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .find(|line| line.split_whitespace().next() == Some(NAME))
+            .map(|line| line.split_whitespace().map(str::to_string).collect())
+            .unwrap_or_else(|| panic!("`afkd {args:?}` never listed {NAME}"))
+    };
+    let row = listed(&["plugins"]);
+    assert_eq!(row.get(1).map(String::as_str), Some(version.as_str()));
+    assert_eq!(row.get(2).map(String::as_str), Some("companion"));
+    assert_eq!(
+        row.last().map(String::as_str),
+        Some(tarball.url.as_str()),
+        "the recorded source is the URL the index gave, verbatim: {row:?}"
+    );
+    // …and in the placed manifest's own bytes, which is what `update` re-resolves later.
+    // Read directly rather than only through the column, since the column is a rendering
+    // of it and the two could not both be wrong in the same direction by accident.
+    let recorded = std::fs::read_to_string(placed.join("afkd-plugin.toml")).expect("the manifest");
+    assert!(
+        recorded.contains(&format!("source = \"{}\"", tarball.url)),
+        "the placed manifest does not record the fetched URL verbatim:\n{recorded}"
+    );
+
+    // The forge moves the fixed tag onto a newer release. `update` must find it at the
+    // address it recorded — and must not go back to the index to do so, which is the whole
+    // reason the tag is fixed rather than versioned.
+    tarball.publish(pack_release(packing.path(), Some("0.2.0")));
+    let out = run_subcommand_args_with_env(dir.path(), &["update", NAME], &pointed);
+    let report = String::from_utf8_lossy(&out.stdout).into_owned();
+    let fault = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert_eq!(out.status.code(), Some(0), "{report}{fault}");
+
+    let row = listed(&["plugins"]);
+    assert_eq!(
+        row.get(1).map(String::as_str),
+        Some("0.2.0"),
+        "the update picked up the newer release at the same URL: {row:?}"
+    );
+    assert_eq!(
+        row.last().map(String::as_str),
+        Some(tarball.url.as_str()),
+        "…and the recorded source is unchanged: {row:?}"
+    );
+    assert_eq!(
+        index.hits(),
+        1,
+        "`update` re-read the index; it must re-fetch the source it recorded"
+    );
+    assert_eq!(tarball.hits(), 2, "…which is one more fetch of that URL");
+    assert_eq!(
+        mode(&placed.join("web-top")) & 0o111,
+        0o111,
+        "the executable bit survives the update too"
     );
 }
 

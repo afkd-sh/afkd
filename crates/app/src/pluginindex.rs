@@ -365,7 +365,8 @@ mod tests {
         assert!(wild.contains("no plugin named `zzzzzzzz`"), "{wild}");
         assert!(!wild.contains("did you mean"), "{wild}");
 
-        // An empty index is the shipped one's shape: no hint, no panic.
+        // An empty index — the literal below, not the shipped file, which lists
+        // `@afkd/web-top` — earns no hint and no panic.
         let empty = parse(INDEX_URL, r#"{"index": 1, "plugins": {}}"#).expect("parses");
         let none = lookup(INDEX_URL, &empty, "linear")
             .expect_err("nothing is listed")
