@@ -2402,29 +2402,36 @@ fn is_duration(token: &str) -> bool {
     !head.is_empty() && !unit.is_empty() && unit.chars().all(|c| matches!(c, 'd' | 'h' | 'm' | 's'))
 }
 
-/// Every reading that moves between the two captures, replaced by a placeholder: elapseds,
-/// countdowns, the token tally and the cost.
+/// The placeholder a reading `token` stands in for, `None` when it is not a reading:
+/// elapseds and countdowns (`<t>`), the cost (`<cost>`), and the token tally (`<tok>`, known
+/// by the `tok` that follows it). [`normalise`] and [`column_cell`] both read through this, so
+/// the two cannot drift on what a reading is.
+fn placeholder(token: &str, next: Option<&str>) -> Option<&'static str> {
+    if is_duration(token) {
+        Some("<t>")
+    } else if token.starts_with('$') {
+        Some("<cost>")
+    } else if next == Some("tok") {
+        Some("<tok>")
+    } else {
+        None
+    }
+}
+
+/// Every reading that moves between the two captures, replaced by a [`placeholder`]:
+/// elapseds, countdowns, the token tally and the cost.
 ///
 /// The two screens are seconds apart by construction — one is a live terminal, the other a
 /// fold of the frames captured before it attached — so asserting on any of these would make
-/// the leg flap rather than gate anything. Whitespace collapses on the way through, which is
-/// what makes a cell's *content* the claim and its padding not.
+/// the leg flap rather than gate anything. Whitespace collapses on the way through: this
+/// serves the header line, the footer hints and the tree segments, where content is the
+/// claim. A column cell keeps its whitespace, in [`column_cell`].
 fn normalise(text: &str) -> String {
     let tokens: Vec<&str> = text.split_whitespace().collect();
     tokens
         .iter()
         .enumerate()
-        .map(|(at, token)| {
-            if is_duration(token) {
-                "<t>".to_string()
-            } else if token.starts_with('$') {
-                "<cost>".to_string()
-            } else if tokens.get(at + 1) == Some(&"tok") {
-                "<tok>".to_string()
-            } else {
-                (*token).to_string()
-            }
-        })
+        .map(|(at, token)| placeholder(token, tokens.get(at + 1).copied()).unwrap_or(token))
         .collect::<Vec<_>>()
         .join(" ")
 }
@@ -2453,15 +2460,11 @@ fn column_spans(header: &[(String, usize)], cols: usize) -> Vec<(String, (usize,
         .collect()
 }
 
-/// One column's cell off a row: the slice its column header's span marks out, trimmed, its
-/// internal whitespace collapsed, its durations normalised.
-///
-/// The collapse is a **tolerance**, and a narrow one. It absorbs exactly the one one-cell
-/// padding divergence open against the plugin today — the `▪️` icon `afkd top` measures as one
-/// cell and `layout.mjs`'s `textWidth` as two — and nothing beyond it, because a
-/// glyph that lands in the *wrong column* leaves its span and fails here regardless of padding.
-/// That card carries the instruction to tighten this once it lands. The right-flushed columns
-/// are read through [`column_cell`], which holds their edge.
+/// One column's cell off a row as its *content*: the slice its column header's span marks
+/// out, trimmed, its internal whitespace collapsed, its readings normalised. The floors and
+/// row lookups read this ([`badges`], [`has_countdown`], the `├` and `監視` finds), and so
+/// does the ledger's `Queues` compare; an overview cell is *compared* through
+/// [`column_cell`].
 fn cell_text(row: &[String], (from, to): (usize, usize)) -> String {
     normalise(&row[from.min(row.len())..to.min(row.len())].concat())
 }
@@ -2470,20 +2473,38 @@ fn cell_text(row: &[String], (from, to): (usize, usize)) -> String {
 /// stack on one screen column.
 const RIGHT_FLUSHED: [&str; 2] = ["Last Activity", "Next Run"];
 
-/// One column's cell as the comparison reads it: [`cell_text`], plus — for a
-/// [`RIGHT_FLUSHED`] column — the slice's **verbatim** trailing blanks, so a value that stops a
-/// cell short of its header's edge is a difference rather than padding.
+/// One column's cell as the comparison reads it: the slice **verbatim**, every whitespace
+/// run kept — the leading pad, the interior runs and the trailing pad — with only its
+/// readings swapped for their [`placeholder`]s. The covered half of a wide glyph is `""` and
+/// always follows its glyph, so any shift inside the span moves a pad, and comparing this
+/// string is comparing the cell column for column.
 ///
-/// Only the leading pad stays uncompared. The two captures are seconds apart by construction
-/// and a duration's width moves with them (`9s` against `12s`), so the cell's left edge would
-/// flap; its right edge is the alignment, and it holds still.
+/// A cell that holds a reading gives up one pad: the one on its **free** side — the leading
+/// pad of a [`RIGHT_FLUSHED`] column, the trailing pad of a left-aligned one. That pad is as
+/// wide as the reading, and the two captures are seconds apart by construction (`9s` against
+/// `12s`), so it would flap; the other edge is the alignment, and it holds still.
 fn column_cell(row: &[String], label: &str, (from, to): (usize, usize)) -> String {
-    let text = cell_text(row, (from, to));
-    if !RIGHT_FLUSHED.contains(&label) {
-        return text;
-    }
     let slice = row[from.min(row.len())..to.min(row.len())].concat();
-    format!("{text}{}", &slice[slice.trim_end().len()..])
+    let tokens: Vec<&str> = slice.split_whitespace().collect();
+    let (mut cell, mut rest, mut read) = (String::new(), slice.as_str(), false);
+    for (at, token) in tokens.iter().enumerate() {
+        let pad = rest.len() - rest.trim_start().len();
+        cell.push_str(&rest[..pad]);
+        match placeholder(token, tokens.get(at + 1).copied()) {
+            Some(reading) => {
+                read = true;
+                cell.push_str(reading);
+            }
+            None => cell.push_str(token),
+        }
+        rest = &rest[pad + token.len()..];
+    }
+    cell.push_str(rest);
+    match (read, RIGHT_FLUSHED.contains(&label)) {
+        (false, _) => cell,
+        (true, true) => cell.trim_start().to_string(),
+        (true, false) => cell.trim_end().to_string(),
+    }
 }
 
 /// The distinct badges a screen's service rows carry, deduped — the `State` column's own
@@ -2614,6 +2635,14 @@ fn drift(top: &Screen, plugin: &Screen) -> Result<(), String> {
             "no group connector was on screen, so the grouped tree was never compared{both}"
         ));
     }
+    if !top_rows
+        .iter()
+        .any(|row| cell_text(row, span_of(&spans, "Service")).contains(STOPPED_ICON))
+    {
+        return Err(format!(
+            "no {STOPPED_ICON} switched-off icon was on screen, so a VS16 glyph's padding was never compared{both}"
+        ));
+    }
     if !has_countdown(&top_rows, &spans) {
         return Err(format!(
             "no `Next Run` countdown was on screen, so its right edge was never compared{both}"
@@ -2718,6 +2747,206 @@ fn render_through_plugin(plugin: &Path, frames: &Path, version: &str, keys: &str
         grid.len()
     );
     Screen { grid }
+}
+
+/// `layout::STOPPED_ICON`, the switched-off service's icon — mirrored because the constant is
+/// `pub(crate)`, and held to the source by its membership in [`VARIATION_GLYPHS`].
+const STOPPED_ICON: &str = "\u{25AA}\u{FE0F}";
+
+/// Every variation-selector glyph afkd top's source (`crates/tui/src`) or web-top's
+/// (`plugins/@afkd/web-top/*.mjs`) spells, by name — the set
+/// `every_variation_selector_glyph_measures_alike_in_afkd_top_and_web_top` checks.
+const VARIATION_GLYPHS: [&str; 15] = [
+    "\u{21BB}\u{FE0E}",
+    "\u{2225}\u{FE0E}",
+    "\u{2298}\u{FE0E}",
+    "\u{22EF}\u{FE0E}",
+    "\u{23F1}\u{FE0E}",
+    STOPPED_ICON,
+    "\u{2691}\u{FE0E}",
+    "\u{2699}\u{FE0E}",
+    "\u{2699}\u{FE0F}",
+    "\u{270E}\u{FE0E}",
+    "\u{2713}\u{FE0E}",
+    "\u{2717}\u{FE0E}",
+    "\u{2744}\u{FE0F}",
+    "\u{1F56F}\u{FE0F}",
+    "\u{1F578}\u{FE0F}",
+];
+
+/// `text` with every `\u{HEX}` (Rust and javascript) and `\uHHHH` (javascript) escape decoded
+/// to its char, everything else left alone — so a glyph spelled as an escape and one spelled
+/// literally scan the same.
+fn decode_escapes(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find("\\u") {
+        out.push_str(&rest[..at]);
+        let tail = &rest[at + 2..];
+        let (hex, used) = match tail.strip_prefix('{') {
+            Some(braced) => match braced.find('}') {
+                Some(end) => (&braced[..end], end + 2),
+                None => ("", 0),
+            },
+            None => (tail.get(..4).unwrap_or(""), 4),
+        };
+        match u32::from_str_radix(hex, 16).ok().and_then(char::from_u32) {
+            Some(ch) => {
+                out.push(ch);
+                rest = &tail[used..];
+            }
+            None => {
+                out.push_str("\\u");
+                rest = tail;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Every variation-selector glyph `text` spells: a non-ASCII char followed by U+FE0E or
+/// U+FE0F, after [`decode_escapes`]. The ASCII-base exclusion drops the spellings of a bare
+/// selector — `'\u{FE0F}'`, `.contains('\u{FE0F}')`, a javascript `const VS16 = "…"`.
+fn variation_glyphs(text: &str) -> BTreeSet<String> {
+    let chars: Vec<char> = decode_escapes(text).chars().collect();
+    chars
+        .windows(2)
+        .filter(|pair| !pair[0].is_ascii() && matches!(pair[1], '\u{FE0E}' | '\u{FE0F}'))
+        .map(|pair| pair.iter().collect())
+        .collect()
+}
+
+/// [`variation_glyphs`] over every `.ext` file under `dir`, into subdirectories when
+/// `recurse`.
+fn source_glyphs(dir: &Path, ext: &str, recurse: bool) -> BTreeSet<String> {
+    let mut found = BTreeSet::new();
+    for entry in std::fs::read_dir(dir).unwrap_or_else(|e| panic!("read {}: {e}", dir.display())) {
+        let path = entry.expect("a directory entry").path();
+        if path.is_dir() {
+            if recurse {
+                found.extend(source_glyphs(&path, ext, recurse));
+            }
+        } else if path.extension().is_some_and(|e| e == ext) {
+            let text = std::fs::read_to_string(&path)
+                .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+            found.extend(variation_glyphs(&text));
+        }
+    }
+    found
+}
+
+/// A glyph as its code points, `U+25AA U+FE0F` — a selector is invisible in a failure message.
+fn code_points(glyph: &str) -> String {
+    glyph
+        .chars()
+        .map(|c| format!("U+{:04X}", u32::from(c)))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[test]
+fn every_variation_selector_glyph_measures_alike_in_afkd_top_and_web_top() {
+    // One glyph, one width: a variation-selector glyph the two dashboards measure apart pads
+    // its row apart, and every later column on it moves. The terminal's reading is
+    // `unicode-width`'s — `layout.rs` budgets with it, `shell::pin_wide_glyph_widths` reads
+    // ratatui's `cell_width()`, which is `unicode-width` too, and the lockfile resolves one
+    // version for all three. The plugin's is `layout.mjs`'s own `textWidth`, run under node.
+    // Both are measured here; no width is written down.
+    if !node_available() {
+        eprintln!(
+            "skipping the variation-glyph parity test: node is not on PATH, and web-top's \
+             `textWidth` is javascript"
+        );
+        return;
+    }
+    let tui = source_glyphs(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../tui/src"),
+        "rs",
+        true,
+    );
+    let web = source_glyphs(&plugin_root(), "mjs", false);
+    for glyph in [STOPPED_ICON, "\u{1F578}\u{FE0F}"] {
+        assert!(
+            tui.contains(glyph) && web.contains(glyph),
+            "{glyph} ({}) is spelled in both trees, so both measure it; the scan found it in \
+             crates/tui: {}, web-top: {}",
+            code_points(glyph),
+            tui.contains(glyph),
+            web.contains(glyph)
+        );
+    }
+
+    let named: BTreeSet<String> = VARIATION_GLYPHS.iter().map(|g| (*g).to_string()).collect();
+    let scanned: BTreeSet<String> = tui.union(&web).cloned().collect();
+    if scanned != named {
+        let side = |g: &str| match (tui.contains(g), web.contains(g)) {
+            (true, true) => "both",
+            (true, false) => "crates/tui",
+            (false, true) => "web-top",
+            (false, false) => "neither",
+        };
+        let added: Vec<String> = scanned
+            .difference(&named)
+            .map(|g| format!("{g} ({}, {})", code_points(g), side(g)))
+            .collect();
+        let gone: Vec<String> = named
+            .difference(&scanned)
+            .map(|g| format!("{g} ({})", code_points(g)))
+            .collect();
+        panic!(
+            "the variation-selector glyphs the two dashboards spell are not VARIATION_GLYPHS: \
+             new {added:?}, no longer spelled {gone:?}. A new glyph goes into \
+             VARIATION_GLYPHS, and this test then measures it on both sides"
+        );
+    }
+
+    let out = Command::new("node")
+        .args(["--input-type=module", "-e"])
+        .arg(
+            "const { pathToFileURL } = await import(\"node:url\"); \
+             const { textWidth } = await import(pathToFileURL(process.argv[1]).href); \
+             console.log(JSON.stringify(JSON.parse(process.argv[2]).map(textWidth)));",
+        )
+        .arg(plugin_root().join("layout.mjs"))
+        .arg(serde_json::to_string(&VARIATION_GLYPHS).expect("the glyphs as JSON"))
+        .output()
+        .expect("run web-top's textWidth under node");
+    assert!(
+        out.status.success(),
+        "web-top's textWidth is red:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let widths: Vec<usize> =
+        serde_json::from_slice(&out.stdout).expect("textWidth's widths as a JSON array");
+    assert_eq!(
+        widths.len(),
+        VARIATION_GLYPHS.len(),
+        "textWidth measured {widths:?}, one per glyph"
+    );
+
+    let mismatches: Vec<String> = VARIATION_GLYPHS
+        .iter()
+        .zip(&widths)
+        .filter_map(|(glyph, web_top)| {
+            let afkd_top = unicode_width::UnicodeWidthStr::width(*glyph);
+            (afkd_top != *web_top).then(|| {
+                format!(
+                    "{glyph} ({}): afkd top {afkd_top}, web-top {web_top}",
+                    code_points(glyph)
+                )
+            })
+        })
+        .collect();
+    let checked: Vec<String> = VARIATION_GLYPHS
+        .iter()
+        .map(|g| format!("{g} ({})", code_points(g)))
+        .collect();
+    assert!(
+        mismatches.is_empty(),
+        "the two dashboards measure these variation-selector glyphs apart: {mismatches:#?}\n\
+         checked: {checked:?}"
+    );
 }
 
 #[test]
@@ -2871,6 +3100,27 @@ fn the_plugins_overview_matches_afkd_tops_own_screen() {
         fault.contains("`Next Run` cell differs"),
         "the failure names the column whose edge moved: {fault}"
     );
+
+    // The third arm: `▪️` measured one cell narrower in a copy has to redden the leg
+    // in reverse. The icon's covered column is the `Service` cell's own padding, which a
+    // collapsed comparison let through (both cells read `▪️ never`).
+    const VS16_RULE: &str = "if (cluster.includes(VS16)) return 2;";
+    assert_eq!(
+        before.matches(VS16_RULE).count(),
+        1,
+        "`layout.mjs` spells its VS16 width rule once; this arm's rewrite is no longer aimed \
+         at the one rule"
+    );
+    let narrowed = before.replace(VS16_RULE, "if (cluster.includes(VS16)) return 1;");
+    std::fs::write(&layout, &narrowed).expect("write the mutated layout module");
+    let shifted = render_through_plugin(&copy, &capture, &version, "g");
+    let fault = drift(&terminal, &shifted).expect_err(
+        "a VS16 icon one cell narrower than afkd top's is drift, and this leg has to say so",
+    );
+    assert!(
+        fault.contains("`Service` cell differs"),
+        "the failure names the column whose padding moved: {fault}"
+    );
 }
 
 // --- the run view's own drift leg ------------------------------------------------------
@@ -2992,9 +3242,9 @@ fn run_drift(
         plugin.render()
     );
 
-    // The header's lead-in, before any cell: `column_cell` joins through `normalise`, which
-    // drops every blank ahead of the first token, so a two-cell indent on one surface only is
-    // a drift no cell comparison below can ever see.
+    // The header's lead-in, before any cell: an indent on one surface only is named as one
+    // here, in its own sentence, before a cell comparison below reports it as a difference in
+    // whichever cell it lands in.
     let (top_ink, plugin_ink) = (
         top.first_ink(RUN_HEADER_ROW),
         plugin.first_ink(RUN_HEADER_ROW),
