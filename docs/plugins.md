@@ -984,11 +984,9 @@ ships in the repo: [`examples/plugins/@examples/web-ui/`](../examples/plugins/@e
 installs with `afkd install`, reads its port out of its own `plugin` block, and serves the
 service list as a page you can fire from.
 
-The worked example of a dashboard client is
-[`@afkd/web-top`](https://github.com/afkd-sh/afkd-plugins/tree/main/@afkd/web-top), published
-from [`afkd-sh/afkd-plugins`](https://github.com/afkd-sh/afkd-plugins) and listed in the
-index — so `afkd install @afkd/web-top` places it by name — and it relays the whole control
-wire to a browser as an `afkd top` screen.
+The plugins afkd provides are published from
+[`afkd-sh/afkd-plugins`](https://github.com/afkd-sh/afkd-plugins) and listed in the index, so
+`afkd install <name>` places one by name.
 
 ## The four verbs, from your side
 

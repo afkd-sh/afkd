@@ -646,11 +646,10 @@ afkd install https://example.com/afkd-linear-0.3.1.tar.gz  # an archive
 Installed linear 0.3.1 (provider) from https://github.com/example/afkd-linear
 ```
 
-Both routes have a companion in this repo to try them on. `@examples/web-ui` is installed
-from a checkout by path — `afkd install ./examples/plugins/@examples/web-ui` — and not by
-name: it is an example that lives inside this repository, so the index has no entry to
-answer with. `@afkd/web-top` is published, and `afkd install @afkd/web-top` places it by
-name off the index below.
+`@examples/web-ui`, the companion in this repository, is installed from a checkout by path
+— `afkd install ./examples/plugins/@examples/web-ui` — and not by name: it is an example that
+lives inside this repository, so the index has no entry to answer with. The plugins afkd
+provides are listed there, and `afkd install <name>` places one by name off the index below.
 
 The source afkd resolved is written into the placed manifest: that is what `afkd
 update` re-resolves later, and what the `SOURCE` column shows. A local path is

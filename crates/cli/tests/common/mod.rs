@@ -460,51 +460,6 @@ impl CapturedTui {
             .collect()
     }
 
-    /// Screen row `row` as one string **per column**, left to right — the read a test needs
-    /// when it has to compare this screen against another surface's, column against column.
-    ///
-    /// It is not [`row_cells`](Self::row_cells) with the colours dropped, because that reader
-    /// hands back a cell's raw `contents()` and two very different cells spell themselves the
-    /// same way there: a blank the renderer never had to emit (ratatui diffs against a blank
-    /// buffer, so an unchanged space is never written) and the covered half of a wide glyph
-    /// both come back empty. Here the first becomes `" "` and only the second stays `""`, so
-    /// the index **is** the screen column and a `監視` occupies exactly the two it paints on.
-    ///
-    /// vt100 sizes a cell by its base char alone, so a VS16 sequence (`▪️`, `🕸️`) reads one
-    /// column wide there. This reader measures each cell with `unicode-width` — the crate
-    /// afkd's layout budgets with — and returns the column afkd reserved after such a glyph as
-    /// its covered `""`, which is how a VS16-honouring terminal (and the plugin's grid) shows
-    /// it. Whatever vt100 still holds in that column is stale ink `pin_wide_glyph_widths` never
-    /// repaints, covered on such a terminal, so it is dropped here. The other readers
-    /// ([`screen`](Self::screen), [`row_cells`](Self::row_cells),
-    /// [`glyph_columns`](Self::glyph_columns)) still model the terminal that ignores VS16.
-    pub(crate) fn row_grid(&self, row: u16) -> Vec<String> {
-        let parser = self.parser.lock().expect("parser mutex");
-        let screen = parser.screen();
-        let (_, cols) = screen.size();
-        let mut covered = false;
-        let mut grid = Vec::with_capacity(usize::from(cols));
-        for c in 0..cols {
-            if std::mem::take(&mut covered) {
-                grid.push(String::new());
-                continue;
-            }
-            grid.push(screen.cell(row, c).map_or_else(
-                || " ".to_string(),
-                |cell| match cell.contents() {
-                    "" if cell.is_wide_continuation() => String::new(),
-                    "" => " ".to_string(),
-                    text => {
-                        covered =
-                            !cell.is_wide() && unicode_width::UnicodeWidthStr::width(text) > 1;
-                        text.to_string()
-                    }
-                },
-            ));
-        }
-        grid
-    }
-
     /// Whether the cell at `(row, col)` carries `DIM` (SGR 2) — the one badge attribute
     /// [`row_cells`](Self::row_cells) drops, and the weight half of the state ladder. A hue
     /// assertion alone cannot tell "a new colour was added" from "the colour was swapped in
