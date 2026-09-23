@@ -977,7 +977,12 @@ function buildRows(board, filter, collapsed) {
       const last = depth === 0 || i + 1 === level.length;
       const prefix = depth === 0 ? "" : guides.join("") + (last ? TREE_CONNECTOR_LAST : TREE_CONNECTOR_MID);
       if (entry.kind === "service") {
-        rows.push({ kind: "service", svc: entry.svc, depth, prefix });
+        // `layout::top_level_lead`, read "in exactly one place": a **top-level** service
+        // spends the two-cell chevron lead-in here, where the tree is walked, so its icon
+        // lands in the group-icon column. It is not synthesised downstream, because the run
+        // view's pinned header composes its own row with `layout::service_row`'s empty
+        // connector (`runHeaderCells`' `prefix: ""`) and that `""` has to reach the render.
+        rows.push({ kind: "service", svc: entry.svc, depth, prefix: depth === 0 ? TREE_TOP_LEVEL_INDENT : prefix });
       } else {
         rows.push({ kind: "group", path: entry.path, depth, prefix, collapsed: folded(entry.path) });
         if (folded(entry.path)) return;
@@ -1041,7 +1046,11 @@ function identityOf(row) {
   }
   const svc = row.svc;
   return {
-    prefix: row.depth === 0 ? TREE_TOP_LEVEL_INDENT : row.prefix,
+    // The prefix the caller resolved, honoured as given — `buildRows`' walk spends the
+    // top-level lead-in and the pinned header spends nothing, and only the caller can tell
+    // those two apart (`layout.rs`: "in the flat overview the list row for a top-level
+    // service is *byte-identical* to the pinned header row").
+    prefix: row.prefix,
     body: `${cardIcon(svc)} ${reconcileMarker(svc)}${svc.confined ? CONFINED_MARKER : ""}`,
     name: displayedName(svc, row.depth),
     // `shell::row_line_style`: a **stopped** row recedes whole-line so a shelf of switched-off
@@ -3026,7 +3035,7 @@ function scrollbarCell(bar, row) {
 
 /// `logview::scoped_entries` — the ring entries the log pane renders, oldest → newest: the
 /// whole ring unscoped, or just the entries the tree cursor's node emitted when scoped. A
-/// scope with no output of its own yields an empty pane and an honest `0–0/0`.
+/// scope with no output of its own yields an empty pane rather than falling back to the ring.
 function scopedEntries(ring, scope) {
   return scope === null ? ring : nodeEntries(ring, scope);
 }
@@ -3081,13 +3090,6 @@ function expandLog(entries, width) {
 function logTop(scroll, total, viewport) {
   const max = Math.max(0, total - Math.max(1, viewport));
   return scroll === "follow" ? max : Math.min(Math.max(0, scroll), max);
-}
-
-/// `logview::log_view`'s 1-based inclusive physical-row range, e.g. `128–139/139`. An empty
-/// (or empty-scoped) log reads `0–0/0`.
-function logRange(total, top, shown) {
-  if (total === 0) return "0–0/0";
-  return `${top + 1}–${Math.max(top + shown, top + 1)}/${total}`;
 }
 
 /// `treeview::tree_nav_hints` — the tree pane's own nav keys for the combined footer: cursor
@@ -3392,18 +3394,18 @@ function runHeaderCells(plan) {
 }
 
 /// The shown pane's own title: a bold fixed `Tree`, or the scope-aware `Log · <node>` /
-/// `Log · all` with its `start–end/total` range. With one pane on screen the title is the only
-/// thing saying which pane you are in, so it is always bold — there is no second title left to
-/// contrast a dim one against. The range says where in the ring the pane is sitting and the
-/// scope what it is filtered to; `logview` composes both onto a title its own pane then
-/// dropped, and on this page there is nowhere else for them to go.
+/// `Log · all`. With one pane on screen the title is the only thing saying which pane you are
+/// in, so it is always bold — there is no second title left to contrast a dim one against, and
+/// the scope is what says what the pane is filtered to.
+///
+/// The `start–end/total` range `logview` composes is deliberately **not** painted, because the
+/// terminal does not paint it either: `logview.rs`'s own field doc says the title is *"retained
+/// on the neutral view … but the split pane renders a fixed `Log` label"*, and `shell.rs`
+/// composes the painted title from the scope alone. The scrollbar this pane already draws down
+/// its right edge is the live answer to "where in the ring am I".
 function paneTitleCells(plan) {
   if (plan.focus === "tree") return [cell("Tree", { fg: "bright", bold: true })];
-  const shown = Math.min(plan.viewport, Math.max(0, plan.log.total - plan.log.top));
-  return [
-    cell(`Log · ${plan.log.scope ?? "all"}`, { fg: "bright", bold: true }),
-    cell(` · ${logRange(plan.log.total, plan.log.top, shown)}`, { fg: "legend", dim: true }),
-  ];
+  return [cell(`Log · ${plan.log.scope ?? "all"}`, { fg: "bright", bold: true })];
 }
 
 /// The run view composed onto a `cols × rows` grid: the header band and the pane's title band

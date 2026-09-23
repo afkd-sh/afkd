@@ -23,7 +23,7 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { SEAM_GUARD_LINES, fold, sanitize, seed } from "./fold.mjs";
-import { bodyHeight, layout } from "./layout.mjs";
+import { bodyHeight, layout, runMetrics } from "./layout.mjs";
 import { flashOf, needleOf, newSession, press, rowsOf, selectedIndex, typingOf } from "./session.mjs";
 import { BASE, STEP, assertGolden, assertGrid, paneBody, readCapture, screenText } from "./testkit.mjs";
 
@@ -333,13 +333,20 @@ test("a finished run replayed off disk fills both panes", { skip: SKIP_PYTHON },
   assertGrid(logRows, 100, 30);
   assertGolden("backfill-log-100x30.txt", logRows);
   const logLines = screenText(logRows).split("\n");
-  // The pane's title counts the **whole** backfilled ring, even though a 30-row viewport can
-  // only draw its tail — which is the honest way to assert "the run view is not empty" over a
-  // tail longer than the screen.
-  assert.match(
-    logLines[2],
-    new RegExp(`^Log · all · \\d+–${svc.log.lines.length}/${svc.log.lines.length}`),
-    `the title counts the backfilled tail: ${JSON.stringify(logLines[2])}`,
+  // The title carries the scope alone (the `start–end/total` range is deliberately unpainted,
+  // as `logview`'s own split pane leaves it), so the claim the range used to carry is made
+  // where it lives: the scroll's total is the **whole** backfilled ring while the 30-row
+  // viewport draws only its tail. Asserted as the honest way to say "the run view is not
+  // empty" over a tail longer than the screen.
+  assert.equal(logLines[2].trimEnd(), "Log · all", "the pane names the scope it opened on");
+  assert.equal(
+    runMetrics(board, openedRun(board, now, ["j", "o"])()).logTotal,
+    svc.log.lines.length,
+    "the scroll clamps against the whole backfilled ring",
+  );
+  assert.ok(
+    paneBody(logRows).length < svc.log.lines.length,
+    `…and the viewport really draws only its tail (${paneBody(logRows).length} of ${svc.log.lines.length})`,
   );
   // …and the tail it does draw is the newest end of that ring, following by default.
   const logBody = paneBody(logRows);

@@ -1,6 +1,6 @@
-  🔷 ops::監視                   ▶ Busy 2s             Every 1h             1s                      
+🔷 ops::監視                     ▶ Busy 2s             Every 1h             1s                      
                                                                                                     
-Log · all · 5–28/28                                                                                 
+Log · all                                                                                           
                                                                                                     
 [ops::監視] [sh] pass 1 line 1: plain ascii                                                        ░
 [ops::監視] [OK] run_cmd: sh quiet.sh (exit 0, 1ms)                                                ░
@@ -30,9 +30,9 @@ k/j or ↑↓ scroll  PgUp/PgDn page  f follow ●    Tab tree    o/Esc back  q 
 Ctrl+U/D ½page    g/G top/bot                   s scope     ? help                                  
 
 ── fg · n ink · b bright · l legend · r recede · a accent · e accent-dim · c caution · x alarm · k ok · i idle · m muted
-rrnnnnnnrrnnnnnnnnnnnnnnnnnnnnnnnaaaaaaaaannnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn
+nnnnnnrrnnnnnnnnnnnnnnnnnnnnnnnnnaaaaaaaaannnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn
 nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn
-bbbbbbbbbllllllllllnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn
+bbbbbbbbbnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn
 nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn
 nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnr
 nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnr
@@ -64,7 +64,7 @@ bbbbbbbbnlllllllllbbbnllllllllllllllllllllllllllbnllllllllllbnllllnnnnnnnnnnnnnn
 ── weight · . plain · d dim · b bold · s selection band · D band, dim · B band, bold
 .................................bbbbbbbbb..........................................................
 ....................................................................................................
-bbbbbbbbbdddddddddd.................................................................................
+bbbbbbbbb...........................................................................................
 ....................................................................................................
 ...................................................................................................d
 ...................................................................................................d

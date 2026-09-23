@@ -2163,7 +2163,13 @@ const DRIFT_ROWS: u16 = 30;
 /// - `janitor` — a custom `icon` and a cadence, so the `Service` cell opens with a glyph
 ///   each surface has to measure for itself and the `Trigger`/`Next Run` cells are full;
 /// - `ops::監視` — namespaced **and** wide-glyph, so a name either side mis-measures pushes
-///   its own row's later cells out of the spans the column header marks out;
+///   its own row's later cells out of the spans the column header marks out. It is also the
+///   one the **run-view** leg fires, which is what its `run` block is shaped for and why the
+///   block is what it is: the nested `times` puts a non-last container at depth 1 so its
+///   children carry the `│  ` guide rail — a flat tree would let the depth claim pass
+///   vacuously — and the failing `seq 1 6` is both the `✗` beside the `✓`s and a leaf whose
+///   six tagged lines auto-expand to `BODY_ELIDE` body rows plus a `… 1 more` elision. Every
+///   line it prints is sized under [`LOG_MESSAGE_BUDGET`], so neither log pane wraps;
 /// - `ops::backup` — the group's second member, so both tree connectors are on screen;
 /// - `never` — `trigger none`, and the one the leg stops, so a second badge (`□ Stopped`)
 ///   and a `1 down` segment of the header are on the board.
@@ -2181,7 +2187,12 @@ const DRIFT_SERVICES: &str = r#"service janitor {
 service ops::監視 {
   description "ウェブ — the wide one"
   trigger interval { every "1h" }
-  run { run_cmd "true" }
+  run {
+    times 2 {
+      times 1 { run_cmd "echo ライン deep" }
+    }
+    run_cmd "seq 1 6 && false"
+  }
 }
 
 service ops::backup {
@@ -2256,19 +2267,74 @@ impl Screen {
     /// The footer's hints, sorted: the maximal trailing run of non-blank rows, each split on
     /// the runs of two-or-more blanks that separate one hint from the next.
     fn footer_hints(&self) -> Vec<String> {
-        let mut rows: Vec<usize> = Vec::new();
-        for at in (0..self.grid.len()).rev() {
-            if self.row_text(at).trim().is_empty() {
-                break;
-            }
-            rows.push(at);
-        }
-        let mut hints: Vec<String> = rows
-            .iter()
-            .flat_map(|&at| segments(&self.grid[at]).into_iter().map(|(text, _)| text))
+        let mut hints: Vec<String> = (self.footer_start()..self.grid.len())
+            .flat_map(|at| segments(&self.grid[at]).into_iter().map(|(text, _)| text))
             .collect();
         hints.sort();
         hints
+    }
+
+    /// The first row of the footer: the start of the maximal trailing run of non-blank rows.
+    /// Factored out of [`footer_hints`](Self::footer_hints) rather than open-coded twice, so
+    /// the run view's body reader and the hint reader cannot disagree about where the body
+    /// stops — a pane that overflowed its viewport would otherwise be swallowed by one and
+    /// kept by the other.
+    fn footer_start(&self) -> usize {
+        let mut at = self.grid.len();
+        while at > 0 && !self.row_text(at - 1).trim().is_empty() {
+            at -= 1;
+        }
+        at
+    }
+
+    /// The screen column of row `at`'s first ink, or `None` on a blank row.
+    ///
+    /// Its own reader because it is the one claim [`normalise`] structurally **cannot** make:
+    /// that reader splits on whitespace, so every blank before the first token produces no
+    /// token at all and a lead-in is invisible downstream of it. Built on the same two
+    /// predicates [`segments`] reads ink with — a rendered blank is background, and the empty
+    /// covered half of a wide glyph carries no ink of its own — so the two cannot drift about
+    /// what "ink" is.
+    fn first_ink(&self, at: usize) -> Option<usize> {
+        self.grid[at]
+            .iter()
+            .position(|cell| !is_gap(cell) && !cell.is_empty())
+    }
+
+    /// The run view's shown pane title row, **verbatim** but for its right pad — `Tree`, or
+    /// `Log · <scope>`. Not read through [`segments`]: a title's parts are single-space
+    /// joined, so a collapse would have nothing to do, and the untrimmed head is what would
+    /// show a lead-in the title is not supposed to have.
+    fn pane_title(&self) -> String {
+        self.row_text(PANE_TITLE_ROW).trim_end().to_string()
+    }
+
+    /// The run view's shown pane body: the rows between its title band and the footer, with
+    /// the pane's own trailing blanks dropped — both surfaces pad an under-filled viewport
+    /// out to the footer.
+    fn pane_body(&self) -> Vec<&[String]> {
+        let mut rows: Vec<&[String]> = (PANE_BODY_ROW..self.footer_start())
+            .map(|at| self.grid[at].as_slice())
+            .collect();
+        while rows
+            .last()
+            .is_some_and(|row| row.concat().trim().is_empty())
+        {
+            rows.pop();
+        }
+        rows
+    }
+
+    /// The body rows' last column, concatenated — the one-column scrollbar gutter both panes
+    /// reserve (`shell::render_log_pane`/`render_tree_pane`, `layout.mjs`'s `scrollbarOf`).
+    /// A pane that overflowed its viewport paints `░`/`█` down it on every row, which would
+    /// also make [`footer_start`](Self::footer_start)'s trailing-run scan swallow the pane;
+    /// the leg asserts this is blank so that shows up as its own sentence rather than as a
+    /// footer with no hints on it.
+    fn scrollbar_gutter(&self) -> String {
+        (PANE_BODY_ROW..self.footer_start())
+            .filter_map(|at| self.grid[at].last().cloned())
+            .collect()
     }
 
     /// The whole screen as numbered rows, for a failure message. Both screens go into every
@@ -2723,6 +2789,531 @@ fn the_plugins_overview_matches_afkd_tops_own_screen() {
         fault.contains(&format!("--- afkd top, {DRIFT_COLS}x{DRIFT_ROWS} ---"))
             && fault.contains(&format!("--- {NAME}, {DRIFT_COLS}x{DRIFT_ROWS} ---"))
             && fault.matches("監視").count() == 2,
+        "the failure prints both screens, so a drift is diagnosable from the output alone: {fault}"
+    );
+}
+
+// --- the run view's own drift leg ------------------------------------------------------
+
+/// The run view's fixed bands, the same four rows on both surfaces: the pinned list-row
+/// header, a blank spacer, the shown pane's title, a blank spacer, then the body. The
+/// terminal's come from `shell::split_geometry` over `TITLE_ROWS` and `PANE_TITLE_ROWS`
+/// (both 2); the plugin's from `layout.mjs`'s `runFrame`, which pushes exactly those four
+/// rows before its first body row.
+const RUN_HEADER_ROW: usize = 0;
+const PANE_TITLE_ROW: usize = 2;
+const PANE_BODY_ROW: usize = 4;
+
+/// `logview::render_line`'s lead-in: `stamp_hms`'s twelve columns plus the one space it
+/// joins the message with. The terminal spends it on every log row and the plugin spends
+/// none of it — the first of the three log divergences `plugins/@afkd/web-top/README.md`
+/// already records — so [`run_drift`] matches it against its exact shape and accounts for
+/// it, rather than stripping it.
+const LOG_STAMP_W: usize = 13;
+
+/// The widest log **message** [`DRIFT_SERVICES`] may print before the two panes stop
+/// agreeing. The headroom is asymmetric and tighter than the screen: the terminal wraps
+/// `stamp + " " + text` at `log_content_width(100)` = 99, leaving the text itself
+/// `99 - LOG_STAMP_W` cells, while the plugin wraps the stamp-less text at `paneW` = 99. A
+/// line between 87 and 99 cells therefore wraps on the terminal only. The fixture's `echo`
+/// and `seq` output is sized against **this** number, not against `DRIFT_COLS`.
+const LOG_MESSAGE_BUDGET: usize = DRIFT_COLS as usize - 1 - LOG_STAMP_W;
+
+/// What has to be on the run view before agreeing with the renderer means anything, the
+/// same discipline the overview leg's floors carry. The fixture's nested `times` puts six
+/// nodes on the tree and the failed leaf's auto-expanded body six more under it; its output
+/// plus the supervisor's own `[RUN]`/`[OK]`/`[ERR]` brackets fill the log. Both are floors,
+/// so a step added to the fixture is not a reason to touch them.
+const RUN_TREE_ROW_FLOOR: usize = 8;
+const RUN_LOG_LINE_FLOOR: usize = 8;
+/// Both panes' footers carry ten hints today; nine only ever under-counts.
+const RUN_FOOTER_HINT_FLOOR: usize = 9;
+
+/// Which pane the run view is showing, and so which body rule [`run_drift`] applies. The
+/// two panes are two screens on both surfaces: each opens on the log (`model.rs` "o lands on
+/// the log", `layout.test.mjs` "the run view opens on the log pane") and `Tab` swaps.
+#[derive(Clone, Copy)]
+enum RunPane {
+    Log,
+    Tree,
+}
+
+impl RunPane {
+    /// The title this pane paints — the string [`settled_run`] waits for and [`run_drift`]
+    /// compares verbatim. `Log · all` is the unscoped spelling both surfaces open on.
+    fn title(self) -> &'static str {
+        match self {
+            RunPane::Log => "Log · all",
+            RunPane::Tree => "Tree",
+        }
+    }
+}
+
+/// Whether `text` is `logview::render_line`'s lead-in — `HH:MM:SS.mmm` and the space that
+/// joins it to the message, [`LOG_STAMP_W`] columns in all. Matched rather than consumed by
+/// a wildcard, so a stamp that changed *shape* fails the leg instead of being absorbed by it.
+fn is_stamp(text: &str) -> bool {
+    let shape: Vec<char> = text.chars().collect();
+    shape.len() == LOG_STAMP_W
+        && shape.iter().enumerate().all(|(at, c)| match at {
+            2 | 5 => *c == ':',
+            8 => *c == '.',
+            12 => *c == ' ',
+            _ => c.is_ascii_digit(),
+        })
+}
+
+/// Whether `text` is `logview::day_marker`'s `-- YYYY-MM-DD --` rollover row. The terminal
+/// synthesizes one ahead of the first line and at every civil-day change; the plugin draws
+/// none at all (the same recorded divergence the stamp belongs to).
+fn is_day_marker(text: &str) -> bool {
+    text.strip_prefix("-- ")
+        .and_then(|rest| rest.strip_suffix(" --"))
+        .is_some_and(|date| {
+            date.len() == 10
+                && date.chars().enumerate().all(|(at, c)| {
+                    if at == 4 || at == 7 {
+                        c == '-'
+                    } else {
+                        c.is_ascii_digit()
+                    }
+                })
+        })
+}
+
+/// Diff the terminal's **run view** against the plugin's, on its stable parts: the pinned
+/// header row's lead-in and cells, the shown pane's title, that pane's body, and the
+/// footer's hint set.
+///
+/// [`drift`]'s twin in shape — a `Result`, so the negative arm can demand a failure and read
+/// what it says, with both whole screens in every message — and its twin in tolerance, which
+/// is still "normalise inside a span already pinned by column". What differs is where each
+/// pin comes from, because the run view paints no column header of its own:
+///
+/// - the header row's comes from `spans`, the terminal's *overview* column ladder. The header
+///   is the list's own row for the service through the shared `layout::service_row` seam, over
+///   the columns `visible_columns(size.width)` sheds at the same terminal width, so the list's
+///   spans read it. Its **lead-in**, which no span can see, gets a claim of its own first;
+/// - a tree row's comes from the row itself: [`segments`] already hands back each segment's
+///   start column, so a rail glyph lives in segment 0's text, a node's depth in the label
+///   segment's start, and the right-flushed `N ln`/`TOOK`/status tail in its own columns.
+///   [`normalise`] runs *inside* a segment's text and nowhere else;
+/// - a log row's is the asserted [`LOG_STAMP_W`] offset, and the remainder is compared
+///   **verbatim** — log text carries no live reading for `normalise` to have an opinion about.
+fn run_drift(
+    top: &Screen,
+    plugin: &Screen,
+    spans: &[(String, (usize, usize))],
+    pane: RunPane,
+) -> Result<(), String> {
+    let both = format!(
+        "\n\n--- afkd top, {DRIFT_COLS}x{DRIFT_ROWS} ---\n{}\n\n--- {NAME}, {DRIFT_COLS}x{DRIFT_ROWS} ---\n{}",
+        top.render(),
+        plugin.render()
+    );
+
+    // The header's lead-in, before any cell: `cell_text` joins through `normalise`, which
+    // drops every blank ahead of the first token, so a two-cell indent on one surface only is
+    // a drift no cell comparison below can ever see.
+    let (top_ink, plugin_ink) = (
+        top.first_ink(RUN_HEADER_ROW),
+        plugin.first_ink(RUN_HEADER_ROW),
+    );
+    if top_ink != plugin_ink {
+        return Err(format!(
+            "the run header's lead-in differs: afkd top's first ink is at column {top_ink:?}, web-top's at {plugin_ink:?}\n  afkd top: {:?}\n  web-top:  {:?}{both}",
+            top.row_text(RUN_HEADER_ROW).trim_end(),
+            plugin.row_text(RUN_HEADER_ROW).trim_end(),
+        ));
+    }
+    for (label, span) in spans {
+        let (mine, theirs) = (
+            cell_text(&top.grid[RUN_HEADER_ROW], *span),
+            cell_text(&plugin.grid[RUN_HEADER_ROW], *span),
+        );
+        if mine != theirs {
+            return Err(format!(
+                "the run header's `{label}` cell differs:\n  afkd top: {mine:?}\n  web-top:  {theirs:?}{both}"
+            ));
+        }
+    }
+
+    let (top_title, plugin_title) = (top.pane_title(), plugin.pane_title());
+    if top_title != plugin_title {
+        return Err(format!(
+            "the pane title differs:\n  afkd top: {top_title:?}\n  web-top:  {plugin_title:?}{both}"
+        ));
+    }
+
+    let (top_body, plugin_body) = (top.pane_body(), plugin.pane_body());
+    // How many day markers the terminal drew, so the log arm's floor below can say the
+    // markers were really matched rather than never encountered.
+    let mut markers = 0usize;
+    match pane {
+        RunPane::Tree => {
+            if top_body.len() != plugin_body.len() {
+                return Err(format!(
+                    "afkd top draws {} tree rows, web-top {}{both}",
+                    top_body.len(),
+                    plugin_body.len()
+                ));
+            }
+            for (at, (top_row, plugin_row)) in top_body.iter().zip(&plugin_body).enumerate() {
+                let (mine, theirs) = (segments(top_row), segments(plugin_row));
+                if mine.len() != theirs.len() {
+                    return Err(format!(
+                        "tree row {at} splits into {} segments on afkd top and {} on web-top:\n  afkd top: {mine:?}\n  web-top:  {theirs:?}{both}",
+                        mine.len(),
+                        theirs.len()
+                    ));
+                }
+                for (nth, ((mine_text, mine_at), (their_text, their_at))) in
+                    mine.iter().zip(&theirs).enumerate()
+                {
+                    let (mine_text, their_text) = (normalise(mine_text), normalise(their_text));
+                    if mine_text != their_text || mine_at != their_at {
+                        return Err(format!(
+                            "tree row {at}'s segment {nth} differs:\n  afkd top: ({mine_text:?}, {mine_at})\n  web-top:  ({their_text:?}, {their_at}){both}"
+                        ));
+                    }
+                }
+            }
+        }
+        RunPane::Log => {
+            // The fixture's messages are sized under `LOG_MESSAGE_BUDGET` so neither pane
+            // wraps, which is what keeps the second recorded log divergence — the plugin's
+            // 2-cell continuation hang against the terminal's 13 — off this screen rather
+            // than tolerated on it. Asserted first, because a wrap would otherwise surface
+            // downstream as a stamp that would not parse or a pane one row too long.
+            for (whose, rows, hang) in [
+                ("afkd top", &top_body, "             "),
+                ("web-top", &plugin_body, "  "),
+            ] {
+                if let Some(row) = rows
+                    .iter()
+                    .map(|row| row.concat())
+                    .find(|text| text.starts_with(hang) && !text.trim().is_empty())
+                {
+                    return Err(format!(
+                        "{whose} wrapped a log line — {:?} opens with its {}-cell continuation hang. The fixture's messages are sized against {LOG_MESSAGE_BUDGET} cells, the terminal's 99-column wrap less its {LOG_STAMP_W}-cell stamp{both}",
+                        row.trim_end(),
+                        hang.len()
+                    ));
+                }
+            }
+            let mut theirs = plugin_body.iter();
+            for (at, row) in top_body.iter().enumerate() {
+                let painted = row.concat();
+                let painted = painted.trim_end();
+                if is_day_marker(painted) {
+                    markers += 1;
+                    continue;
+                }
+                let Some(stamp) = painted.get(..LOG_STAMP_W).filter(|head| is_stamp(head)) else {
+                    return Err(format!(
+                        "afkd top's log row {at} does not open with `logview::render_line`'s `HH:MM:SS.mmm ` stamp: {painted:?}{both}"
+                    ));
+                };
+                let Some(mine) = theirs.next() else {
+                    return Err(format!(
+                        "afkd top's log pane holds a line web-top's does not: {painted:?}{both}"
+                    ));
+                };
+                let mine = mine.concat();
+                let mine = mine.trim_end();
+                if painted != format!("{stamp}{mine}").trim_end() {
+                    return Err(format!(
+                        "log line {at} differs:\n  afkd top: {painted:?}\n  web-top:  {mine:?} (under afkd top's {stamp:?}){both}"
+                    ));
+                }
+            }
+            if let Some(extra) = theirs.next() {
+                return Err(format!(
+                    "web-top's log pane holds a line afkd top's does not: {:?}{both}",
+                    extra.concat().trim_end()
+                ));
+            }
+        }
+    }
+
+    let (top_hints, plugin_hints) = (top.footer_hints(), plugin.footer_hints());
+    if top_hints != plugin_hints {
+        return Err(format!(
+            "the run view's footer hint set differs:\n  afkd top: {top_hints:?}\n  web-top:  {plugin_hints:?}{both}"
+        ));
+    }
+
+    // …and the floors, so an empty pane cannot agree with an empty renderer and call it
+    // parity. Last, as [`drift`] does it, so an honest disagreement is always reported before
+    // "there was nothing on screen".
+    for (whose, screen) in [("afkd top", top), ("web-top", plugin)] {
+        let gutter = screen.scrollbar_gutter();
+        if !gutter.trim().is_empty() {
+            return Err(format!(
+                "{whose}'s pane overflowed its viewport — its scrollbar gutter reads {gutter:?}, so the footer reader can no longer find where the body stops{both}"
+            ));
+        }
+        if !cell_text(&screen.grid[RUN_HEADER_ROW], span_of(spans, "Service")).contains("監視") {
+            return Err(format!(
+                "{whose}'s run header does not name the fired service, so the two cursors never landed on the same row{both}"
+            ));
+        }
+    }
+    match pane {
+        RunPane::Tree => {
+            if top_body.len() < RUN_TREE_ROW_FLOOR {
+                return Err(format!(
+                    "only {} tree rows were on screen; the fixture's run ships {RUN_TREE_ROW_FLOOR}{both}",
+                    top_body.len()
+                ));
+            }
+            let painted: String = top_body.iter().map(|row| row.concat()).collect();
+            if !painted.contains('✓') || !painted.contains('✗') {
+                return Err(format!(
+                    "the tree carried one status glyph; the fixture's last step fails so it carries both a ✓ and a ✗{both}"
+                ));
+            }
+            if !painted.contains("… ") {
+                return Err(format!(
+                    "no elision row was on screen, so the failed leaf's body never reached BODY_ELIDE{both}"
+                ));
+            }
+            if !top_body
+                .iter()
+                .any(|row| segments(row).iter().any(|(_, at)| *at >= 3))
+            {
+                return Err(format!(
+                    "every tree row's ink starts at column 0, so a flat tree would pass the depth claim vacuously; the fixture nests a `times` inside a `times` for exactly this{both}"
+                ));
+            }
+        }
+        RunPane::Log => {
+            if top_body.len() < RUN_LOG_LINE_FLOOR {
+                return Err(format!(
+                    "only {} log rows were on screen; the fixture's run ships {RUN_LOG_LINE_FLOOR}{both}",
+                    top_body.len()
+                ));
+            }
+            if markers == 0 {
+                return Err(format!(
+                    "no `-- YYYY-MM-DD --` day marker was on screen, so the terminal's marker rows were never matched and skipping them proved nothing{both}"
+                ));
+            }
+        }
+    }
+    if top_hints.len() < RUN_FOOTER_HINT_FLOOR {
+        return Err(format!(
+            "only {} footer hints were on the run view{both}",
+            top_hints.len()
+        ));
+    }
+    Ok(())
+}
+
+/// Poll the terminal until it is on `pane`'s run view with something to compare — the pane's
+/// own title, a body under it, a header row with ink on it and the whole footer — and hand
+/// that screen back. [`settled_terminal`]'s twin: read through the very readers [`run_drift`]
+/// compares with, so a half-painted frame fails **here**, with the terminal's own screen to
+/// look at, rather than downstream as a row the plugin is missing.
+fn settled_run(tui: &CapturedTui, pane: RunPane) -> Screen {
+    let deadline = Instant::now() + BUDGET;
+    loop {
+        let screen = Screen {
+            grid: (0..DRIFT_ROWS).map(|row| tui.row_grid(row)).collect(),
+        };
+        if screen.pane_title() == pane.title()
+            && !screen.pane_body().is_empty()
+            && screen.first_ink(RUN_HEADER_ROW).is_some()
+            && screen.footer_hints().len() >= RUN_FOOTER_HINT_FLOOR
+        {
+            return screen;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the terminal never settled onto the run view's `{}` pane:\n{}",
+            pane.title(),
+            screen.render()
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn the_plugins_run_view_matches_afkd_tops_own_screen() {
+    // The overview leg's point, one surface further in. Nothing but the plugin's own goldens
+    // and this leg holds its run view — the trace tree and the log pane — to `crates/tui/`'s:
+    // without the leg a pane header, a rail glyph or a body-elision rule could move in
+    // `treeview.rs`/`logview.rs` and the page would go on painting yesterday's run in silence.
+    //
+    // Two gaps are easy to open, and in each the deciding Rust says `afkd top` does not paint
+    // what the plugin would:
+    //
+    // 1. a log pane title of `Log · all · 0-0/0` where the terminal's is `Log · all`.
+    //    `crates/tui/src/logview.rs:39-42`, on the field the range comes from: *"The
+    //    title-bar text: `afkd › N service · state · elapsed · start–end/total`. Retained on
+    //    the neutral view … but the split pane renders a fixed `Log` label"*. The scrollbar
+    //    the plugin draws is the live answer to "where in the ring am I", so
+    //    `paneTitleCells` has no range cell;
+    // 2. a run title row with the grouped list's two-space indent, which the terminal's has
+    //    not. `crates/tui/src/layout.rs:1410-1414`, on the shared row seam:
+    //    *"`connector` is the tree-connector prefix the caller resolved (`└─ `/`├─ `, or `""`
+    //    for the pinned header). Only the **grouped** tree supplies a non-empty one for a
+    //    top-level row … in the flat overview the list row for a top-level service is
+    //    *byte-identical* to the pinned header row"*. `runHeaderCells` passes `prefix: ""` on
+    //    purpose, and the lead-in belongs to `buildRows`' walk, the one place the tree is
+    //    walked.
+    //
+    // Neither is absorbed by a widened normalisation. Gap 1 reddens a **verbatim** pane-title
+    // compare; gap 2 reddens `Screen::first_ink`, a reader that exists for it because every
+    // other reader in this file begins at the first ink and so cannot see a lead-in at all.
+    if !python3_available() {
+        eprintln!("skipping the run-view drift leg: python3 is not on PATH, and the relay that carries the frames is python");
+        return;
+    }
+    if !node_available() {
+        eprintln!("skipping the run-view drift leg: node is not on PATH, and the plugin's renderer is javascript");
+        return;
+    }
+    let config = format!("{DRIFT_SERVICES}\nplugin {NAME} {{\n  port 0\n}}\n");
+    let (_daemon, dir, port) = daemon_serving(&config);
+    let scratch = TempDir::new().expect("a tempdir for the capture");
+
+    let mut sse = Sse::admitted(port);
+    let (id, welcome) = sse.handshake_with_welcome();
+    let version = welcome["daemon"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the welcome names the daemon's version: {welcome}"))
+        .to_string();
+    let mut frames: Vec<String> = Vec::new();
+    assert!(
+        sse.collect_frames(BUDGET, &mut frames, |f| f["meta"] == "snapshot"),
+        "the attach snapshot never arrived; the stream carried {frames:?}"
+    );
+    // The same stop the overview leg makes, for the same reason: [`settled_terminal`] waits
+    // on a board carrying two distinct badges, and a fire leaves every row `Idle`.
+    let (status, body) = post_command(
+        port,
+        &serde_json::json!({"stream": id, "command": "stop", "service": STOPPED}),
+    );
+    assert_eq!(status, 200, "POST /command stop: {body}");
+    assert!(
+        sse.collect_frames(BUDGET, &mut frames, |f| f["event"] == "service_paused"
+            && f["service"] == STOPPED
+            && f["paused"] == true),
+        "the stop never settled on the stream; it carried {frames:?}"
+    );
+
+    // The terminal attaches **before** the fire, deliberately: the control socket serves no
+    // run history (the plugin's own backfill read, `a72fbdc7`, exists because of that), so a
+    // run the terminal did not watch happen is a run it cannot open. Both surfaces therefore
+    // read the same live frames.
+    let tui = spawn_captured_sized(dir.path(), &["top"], &[], DRIFT_COLS, DRIFT_ROWS);
+    tui.send(b"v");
+    if !tui.wait_until(Duration::from_secs(5), |s| s.contains('├')) {
+        tui.send(b"v");
+        assert!(
+            tui.wait_until(BUDGET, |s| s.contains('├')),
+            "two `v` presses and the terminal is still not on the grouped tree:\n{}",
+            tui.screen()
+        );
+    }
+    tui.send(b"g");
+
+    let (status, body) = post_command(
+        port,
+        &serde_json::json!({"stream": id, "command": "fire", "service": BUSY}),
+    );
+    assert_eq!(status, 200, "POST /command fire: {body}");
+    assert!(
+        sse.collect_frames(BUDGET, &mut frames, |f| f["event"] == "fire_failed"
+            && f["service"] == BUSY),
+        "the fire never failed on the stream; it carried {frames:?}"
+    );
+    let terminal = settled_terminal(&tui);
+    // The fire's own trailing frames, plus the daemon's once-a-second host reading: the
+    // reporter emits `fire_failed` before the root node's closing `trace` necessarily lands,
+    // and a capture cut at the failure would leave the plugin's tree showing a running root
+    // against the terminal's closed one. Taken *after* the terminal settled, so the capture
+    // is never the older of the two.
+    assert!(
+        sse.collect_frames(BUDGET, &mut frames, |f| f["meta"] == "host_load"),
+        "no host reading crossed the stream; the capture carried {} frames",
+        frames.len()
+    );
+    let capture = scratch.path().join("frames.jsonl");
+    std::fs::write(&capture, frames.join("\n") + "\n").expect("write the captured frames");
+
+    // The cursor: counted on the terminal's own settled board and replayed on both surfaces,
+    // so neither is told where the row is. The column ladder comes off that same board — the
+    // run view paints no column header, and its pinned header is the list's row over the very
+    // columns the list shed at this width.
+    let header = terminal
+        .column_header()
+        .expect("the settled overview carries a column header");
+    let spans = column_spans(&header, usize::from(DRIFT_COLS));
+    let steps = terminal
+        .service_rows()
+        .iter()
+        .position(|row| cell_text(row, span_of(&spans, "Service")).contains("監視"))
+        .expect("the fired service is on the settled board");
+    let keys = format!("g{}o", "j".repeat(steps));
+
+    for key in keys.trim_start_matches('g').bytes() {
+        tui.send(&[key]);
+    }
+    let top_log = settled_run(&tui, RunPane::Log);
+    let plugin_log = render_through_plugin(&plugin_root(), &capture, &version, &keys);
+    if let Err(fault) = run_drift(&top_log, &plugin_log, &spans, RunPane::Log) {
+        panic!("{fault}");
+    }
+
+    // `Tab` swaps to the tree on both surfaces; the driver spells it `\t`.
+    tui.send(b"\t");
+    let top_tree = settled_run(&tui, RunPane::Tree);
+    let tree_keys = format!("{keys}\t");
+    let plugin_tree = render_through_plugin(&plugin_root(), &capture, &version, &tree_keys);
+    if let Err(fault) = run_drift(&top_tree, &plugin_tree, &spans, RunPane::Tree) {
+        panic!("{fault}");
+    }
+
+    // The negative arm, on the same capture and in the overview arm's shape: a pane header
+    // renamed in a **copy** of the plugin has to redden this leg, and the failure has to be
+    // readable. `Tree` is the string the terminal paints (`shell.rs:2046`; the comment at
+    // `shell.rs:945` still says `Trace` and is stale), so the rename runs that way round.
+    let mutated = TempDir::new().expect("a tempdir for the mutated copy");
+    let copy = mutated.path().join("web-top");
+    copy_tree(&plugin_root(), &copy);
+    let layout = copy.join("layout.mjs");
+    let before = std::fs::read_to_string(&layout).expect("the copy's layout module");
+    const PANE_HEADER: &str = r#"cell("Tree", { fg: "bright", bold: true })"#;
+    // An arm that mutated nothing would compare the shipped tree against itself and call the
+    // agreement a refusal, so the edit proves it landed — once, in the declaration.
+    assert_eq!(
+        before.matches(PANE_HEADER).count(),
+        1,
+        "`layout.mjs` spells its `Tree` pane header once; this arm's rewrite is no longer \
+         aimed at the one declaration"
+    );
+    let renamed = before.replace(
+        PANE_HEADER,
+        r#"cell("Trace", { fg: "bright", bold: true })"#,
+    );
+    std::fs::write(&layout, &renamed).expect("write the mutated layout module");
+    let drifted = render_through_plugin(&copy, &capture, &version, &tree_keys);
+    let fault = run_drift(&top_tree, &drifted, &spans, RunPane::Tree)
+        .expect_err("a renamed pane header is drift, and this leg has to say so");
+    assert!(
+        fault.contains("Tree") && fault.contains("Trace"),
+        "the failure names the pane header that moved and what it moved to: {fault}"
+    );
+    let banner = format!("--- {NAME}, {DRIFT_COLS}x{DRIFT_ROWS} ---");
+    let (top_half, plugin_half) = fault.split_once(&banner).unwrap_or_else(|| {
+        panic!("the failure prints the plugin's screen under its banner: {fault}")
+    });
+    assert!(
+        top_half.contains(&format!("--- afkd top, {DRIFT_COLS}x{DRIFT_ROWS} ---"))
+            && top_half.contains("監視")
+            && plugin_half.contains("監視"),
         "the failure prints both screens, so a drift is diagnosable from the output alone: {fault}"
     );
 }

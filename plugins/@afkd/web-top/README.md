@@ -321,8 +321,11 @@ collapsed parent, the `↻` a parent reads when its subtree failed but it came b
 right-flushed `OUT`/`TOOK`/`ST` rail that sheds `OUT` below 64 cells and `TOOK` below 44 and
 never sheds `ST`. Under a `failed`/`killed` leaf — or one opened with `Enter` — up to five of
 that leaf's own output lines show indented beneath it, then a `… N more`. The log pane is
-`logview.rs`: the ring wrapped by display width, never elided, with the scope and the
-`start–end/total` range in its own title.
+`logview.rs`: the ring wrapped by display width, never elided, with the scope — and only the
+scope — in its own title. The `start–end/total` range `logview` composes is deliberately not
+painted, because the terminal's split pane does not paint it either ("retained on the neutral
+view … but the split pane renders a fixed `Log` label"); the scrollbar down the pane's right
+edge is what says where in the ring it is sitting.
 
 It diverges from the terminal on three points, each forced by the wire rather than by taste:
 
