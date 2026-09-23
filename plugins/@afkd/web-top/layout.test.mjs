@@ -295,6 +295,13 @@ test("the glyph vocabulary measures as the tui measures it", () => {
   assert.equal(textWidth(""), 0);
 });
 
+test("VS16 widens only a base that starts an emoji presentation sequence", () => {
+  // `unicode-width` gives a VS16 cluster two cells only when its base is listed in
+  // `emoji-variation-sequences.txt`; on any other base the selector is ignored.
+  assert.equal(textWidth("★️"), 1, "U+2605 is not listed, so its Neutral one cell stands");
+  assert.equal(textWidth("▪️"), 2, "U+25AA is listed, so the selector widens it");
+});
+
 // --- right-flushed runs end where their headers end ---------------------------------
 
 /// The screen columns in `[from, to)` a non-blank grapheme of `row` covers, in order — read

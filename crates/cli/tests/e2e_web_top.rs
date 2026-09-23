@@ -2171,7 +2171,9 @@ const DRIFT_ROWS: u16 = 30;
 ///   vacuously — and the failing `seq 1 6` is both the `✗` beside the `✓`s and a leaf whose
 ///   six tagged lines auto-expand to `BODY_ELIDE` body rows plus a `… 1 more` elision. Every
 ///   line it prints is sized under [`LOG_MESSAGE_BUDGET`], so neither log pane wraps;
-/// - `ops::backup` — the group's second member, so both tree connectors are on screen;
+/// - `ops::backup` — the group's second member, so both tree connectors are on screen, and
+///   an operator `icon` on a base with no emoji presentation sequence ([`OPERATOR_ICON`]), so
+///   a VS16 the terminal ignores is measured by both surfaces;
 /// - `never` — `trigger none`, and the one the leg stops, so a second badge (`□ Stopped`)
 ///   and a `1 down` segment of the header are on the board.
 ///
@@ -2199,6 +2201,7 @@ service ops::監視 {
 }
 
 service ops::backup {
+  icon "★️"
   trigger interval { every "1h" }
   run { run_cmd "true" }
 }
@@ -2643,6 +2646,14 @@ fn drift(top: &Screen, plugin: &Screen) -> Result<(), String> {
             "no {STOPPED_ICON} switched-off icon was on screen, so a VS16 glyph's padding was never compared{both}"
         ));
     }
+    if !top_rows
+        .iter()
+        .any(|row| cell_text(row, span_of(&spans, "Service")).contains(OPERATOR_ICON))
+    {
+        return Err(format!(
+            "no {OPERATOR_ICON} operator icon was on screen, so a VS16 on a non-emoji base was never compared{both}"
+        ));
+    }
     if !has_countdown(&top_rows, &spans) {
         return Err(format!(
             "no `Next Run` countdown was on screen, so its right edge was never compared{both}"
@@ -2753,16 +2764,21 @@ fn render_through_plugin(plugin: &Path, frames: &Path, version: &str, keys: &str
 /// `pub(crate)`, and held to the source by its membership in [`VARIATION_GLYPHS`].
 const STOPPED_ICON: &str = "\u{25AA}\u{FE0F}";
 
+/// `ops::backup`'s `icon` in [`DRIFT_SERVICES`]: an operator icon on a base with **no** emoji
+/// presentation sequence, so `unicode-width` ignores the selector and it measures one cell. Held to the fixture by [`drift`]'s floor on it.
+const OPERATOR_ICON: &str = "\u{2605}\u{FE0F}";
+
 /// Every variation-selector glyph afkd top's source (`crates/tui/src`) or web-top's
 /// (`plugins/@afkd/web-top/*.mjs`) spells, by name — the set
 /// `every_variation_selector_glyph_measures_alike_in_afkd_top_and_web_top` checks.
-const VARIATION_GLYPHS: [&str; 15] = [
+const VARIATION_GLYPHS: [&str; 16] = [
     "\u{21BB}\u{FE0E}",
     "\u{2225}\u{FE0E}",
     "\u{2298}\u{FE0E}",
     "\u{22EF}\u{FE0E}",
     "\u{23F1}\u{FE0E}",
     STOPPED_ICON,
+    OPERATOR_ICON,
     "\u{2691}\u{FE0E}",
     "\u{2699}\u{FE0E}",
     "\u{2699}\u{FE0F}",
@@ -2807,7 +2823,7 @@ fn decode_escapes(text: &str) -> String {
 
 /// Every variation-selector glyph `text` spells: a non-ASCII char followed by U+FE0E or
 /// U+FE0F, after [`decode_escapes`]. The ASCII-base exclusion drops the spellings of a bare
-/// selector — `'\u{FE0F}'`, `.contains('\u{FE0F}')`, a javascript `const VS16 = "…"`.
+/// selector — `'\u{FE0F}'`, `.contains('\u{FE0F}')`, a javascript `"\u{FE0F}"`.
 fn variation_glyphs(text: &str) -> BTreeSet<String> {
     let chars: Vec<char> = decode_escapes(text).chars().collect();
     chars
@@ -2946,6 +2962,147 @@ fn every_variation_selector_glyph_measures_alike_in_afkd_top_and_web_top() {
         mismatches.is_empty(),
         "the two dashboards measure these variation-selector glyphs apart: {mismatches:#?}\n\
          checked: {checked:?}"
+    );
+}
+
+/// Unicode's list of emoji presentation sequences, vendored verbatim at the version
+/// `unicode-width` was generated from — the file its `starts_emoji_presentation_seq` table
+/// and `layout.mjs`'s `EMOJI_PRESENTATION_BASES` are both built off.
+fn emoji_variation_sequences() -> String {
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/emoji-variation-sequences.txt");
+    std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
+}
+
+/// The bases `text` lists as starting an emoji presentation sequence: every `<base> FE0F ;
+/// emoji style` line, read by the rule `unicode-width`'s own `scripts/unicode.py` applies.
+fn emoji_presentation_bases(text: &str) -> BTreeSet<u32> {
+    text.lines()
+        .filter_map(|line| {
+            let (sequence, style) = line.split_once(';')?;
+            let mut points = sequence.split_whitespace();
+            let base = u32::from_str_radix(points.next()?, 16).ok()?;
+            (points.next() == Some("FE0F")
+                && points.next().is_none()
+                && style.trim_start().starts_with("emoji style"))
+            .then_some(base)
+        })
+        .collect()
+}
+
+#[test]
+fn every_emoji_presentation_base_measures_alike_in_afkd_top_and_web_top() {
+    // A VS16 widens a cluster only on a base that starts an emoji presentation sequence;
+    // anywhere else `unicode-width` ignores the selector and the base's own width stands, so
+    // `★️` is one cell in afkd top. Every scalar in planes 0 and 1 — every listed
+    // base is among them — is measured bare and with VS16 appended, by `unicode-width` and by
+    // `layout.mjs`'s `textWidth` under node. Both are measured here; no width is written down.
+    if !node_available() {
+        eprintln!(
+            "skipping the emoji-presentation parity test: node is not on PATH, and web-top's \
+             `textWidth` is javascript"
+        );
+        return;
+    }
+    let file = emoji_variation_sequences();
+    assert!(
+        file.lines().any(|line| line.trim() == "# Version: 17.0")
+            && unicode_width::UNICODE_VERSION == (17, 0, 0),
+        "the vendored emoji-variation-sequences.txt is Unicode 17.0 and unicode-width is built \
+         from {:?}: a unicode-width bump needs the file re-vendored at the crate's Unicode \
+         version and `layout.mjs`'s EMOJI_PRESENTATION_BASES regenerated from it",
+        unicode_width::UNICODE_VERSION
+    );
+    let listed = emoji_presentation_bases(&file);
+    // Four unlisted bases — `★` `●` `✓` `a` — and one listed one, so a parser that read
+    // nothing, or everything, fails here rather than checking an empty list.
+    const UNLISTED: [u32; 4] = [0x2605, 0x25CF, 0x2713, 0x61];
+    assert!(
+        listed.len() >= 300
+            && listed.contains(&0x25AA)
+            && UNLISTED.iter().all(|cp| !listed.contains(cp)),
+        "the file lists {} emoji presentation bases, with U+25AA among them and none of \
+         {UNLISTED:x?}",
+        listed.len()
+    );
+
+    // Every scalar from the space up, less the C1 controls and the surrogates; generated on
+    // both sides rather than passed, so nothing crosses argv.
+    let scalars = || {
+        (0x20..=0x1FFFF)
+            .filter(|cp| !(0x7F..=0x9F).contains(cp))
+            .filter_map(char::from_u32)
+    };
+    let out = Command::new("node")
+        .args(["--input-type=module", "-e"])
+        .arg(
+            "const { pathToFileURL } = await import(\"node:url\"); \
+             const { textWidth } = await import(pathToFileURL(process.argv[1]).href); \
+             const out = []; \
+             for (let cp = 0x20; cp <= 0x1ffff; cp++) { \
+               if ((cp >= 0x7f && cp <= 0x9f) || (cp >= 0xd800 && cp <= 0xdfff)) continue; \
+               const c = String.fromCodePoint(cp); \
+               out.push([cp, textWidth(c), textWidth(c + \"\\u{FE0F}\")]); \
+             } \
+             console.log(JSON.stringify(out));",
+        )
+        .arg(plugin_root().join("layout.mjs"))
+        .output()
+        .expect("run web-top's textWidth under node");
+    assert!(
+        out.status.success(),
+        "web-top's textWidth is red:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let measured: Vec<(u32, usize, usize)> =
+        serde_json::from_slice(&out.stdout).expect("textWidth's widths as a JSON array");
+    assert_eq!(
+        measured.len(),
+        scalars().count(),
+        "textWidth measured one bare and one VS16 width per scalar"
+    );
+
+    let (mut mismatches, mut unlisted_checked, mut unlisted_seen) =
+        (Vec::new(), 0usize, BTreeSet::new());
+    for &(cp, web_bare, web_vs16) in &measured {
+        let base = char::from_u32(cp).expect("node measured a scalar");
+        let glyph = format!("{base}\u{FE0F}");
+        let top_bare = unicode_width::UnicodeWidthStr::width(base.to_string().as_str());
+        let top_vs16 = unicode_width::UnicodeWidthStr::width(glyph.as_str());
+        if listed.contains(&cp) {
+            // `top_vs16 == 2` holds the vendored file to the crate's own list.
+            if top_vs16 != 2 || web_vs16 != top_vs16 {
+                mismatches.push(format!(
+                    "{glyph} ({}, listed): afkd top {top_vs16}, web-top {web_vs16}",
+                    code_points(&glyph)
+                ));
+            }
+        } else if top_bare == web_bare && top_bare != 0 {
+            // A base the two already measure apart (`⌚`: web-top 1, afkd top 2) or a
+            // zero-width one (a mark, with VS16 after it) is a gap in the base widths, not in
+            // the selector's, and outside this test.
+            unlisted_checked += 1;
+            if UNLISTED.contains(&cp) {
+                unlisted_seen.insert(cp);
+            }
+            if web_vs16 != top_vs16 {
+                mismatches.push(format!(
+                    "{glyph} ({}): afkd top {top_vs16}, web-top {web_vs16}",
+                    code_points(&glyph)
+                ));
+            }
+        }
+    }
+    assert!(
+        unlisted_checked >= 100_000 && unlisted_seen == BTreeSet::from(UNLISTED),
+        "the sweep checked {unlisted_checked} unlisted bases, among them {unlisted_seen:x?} of \
+         the card's {UNLISTED:x?}"
+    );
+    assert!(
+        mismatches.is_empty(),
+        "the two dashboards measure {} VS16 clusters apart, the first 20: {:#?}",
+        mismatches.len(),
+        &mismatches[..mismatches.len().min(20)]
     );
 }
 
@@ -3104,14 +3261,17 @@ fn the_plugins_overview_matches_afkd_tops_own_screen() {
     // The third arm: `▪️` measured one cell narrower in a copy has to redden the leg
     // in reverse. The icon's covered column is the `Service` cell's own padding, which a
     // collapsed comparison let through (both cells read `▪️ never`).
-    const VS16_RULE: &str = "if (cluster.includes(VS16)) return 2;";
+    const VS16_RULE: &str = "if (startsEmojiPresentation(cluster, base)) return 2;";
     assert_eq!(
         before.matches(VS16_RULE).count(),
         1,
         "`layout.mjs` spells its VS16 width rule once; this arm's rewrite is no longer aimed \
          at the one rule"
     );
-    let narrowed = before.replace(VS16_RULE, "if (cluster.includes(VS16)) return 1;");
+    let narrowed = before.replace(
+        VS16_RULE,
+        "if (startsEmojiPresentation(cluster, base)) return 1;",
+    );
     std::fs::write(&layout, &narrowed).expect("write the mutated layout module");
     let shifted = render_through_plugin(&copy, &capture, &version, "g");
     let fault = drift(&terminal, &shifted).expect_err(
@@ -3120,6 +3280,19 @@ fn the_plugins_overview_matches_afkd_tops_own_screen() {
     assert!(
         fault.contains("`Service` cell differs"),
         "the failure names the column whose padding moved: {fault}"
+    );
+
+    // The fourth arm — every VS16 cluster two cells, whatever its base.
+    // `ops::backup`'s `★️` is one cell in the terminal, which ignores the selector on a base
+    // with no emoji presentation sequence, so the widened icon pushes that row's name out.
+    let widened = before.replace(VS16_RULE, r#"if (cluster.includes("\u{FE0F}")) return 2;"#);
+    std::fs::write(&layout, &widened).expect("write the mutated layout module");
+    let pushed = render_through_plugin(&copy, &capture, &version, "g");
+    let fault = drift(&terminal, &pushed)
+        .expect_err("a VS16 widening a non-emoji base is drift, and this leg has to say so");
+    assert!(
+        fault.contains("`Service` cell differs"),
+        "the failure names the column the widened icon pushed: {fault}"
     );
 }
 
