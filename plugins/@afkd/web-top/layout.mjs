@@ -161,6 +161,14 @@ function padWidth(text, width) {
   return pad > 0 ? text + " ".repeat(pad) : text;
 }
 
+/// `text` flushed to `align`'s edge of `width` cells — [`padWidth`] for `"left"`, the same
+/// display-width pad leading instead for `"right"`. `shell::aligned_cell`'s twin.
+function alignWidth(text, width, align) {
+  if (align === "left") return padWidth(text, width);
+  const pad = width - textWidth(text);
+  return pad > 0 ? " ".repeat(pad) + text : text;
+}
+
 // --- cells and rows ----------------------------------------------------------------
 
 /**
@@ -659,13 +667,17 @@ function planLoadStrip(board, now, cols) {
 // *derived* from the reserves rather than written down, and a stretch above the top rung
 // where `Trigger` takes a capped quarter of the slack and `Service` the rest.
 
-/// `layout::COLUMN_ORDER` and each column's Title-case label (ADR-0032).
+/// `layout::COLUMN_ORDER` and each column's Title-case label (ADR-0032). `Column::label` is
+/// crate-internal in afkd, so this is the spelling restated here, in the order the five
+/// render. `align` is `Column::align`: the two **duration** columns flush right so their
+/// magnitudes stack on one screen column — a `4s` ends where a `59m 47s` ends — and the text
+/// columns read left. Every entry spells its edge, as the Rust match spells every variant.
 const COLUMNS = [
-  { key: "service", label: "Service" },
-  { key: "state", label: "State" },
-  { key: "trigger", label: "Trigger" },
-  { key: "liveness", label: "Last Activity" },
-  { key: "next", label: "Next Run" },
+  { key: "service", label: "Service", align: "left" },
+  { key: "state", label: "State", align: "left" },
+  { key: "trigger", label: "Trigger", align: "left" },
+  { key: "liveness", label: "Last Activity", align: "right" },
+  { key: "next", label: "Next Run", align: "right" },
 ];
 
 /// The fixed reserves, `shell::*_COL_WIDTH`. `service` has none: it is the content-fit column
@@ -3573,12 +3585,13 @@ function withOverlays(frame, board, options, cols, rows) {
 }
 
 /// The column header row — the visible labels in their own columns, painted bold, the same
-/// weight `render_list` gives it.
+/// weight `render_list` gives it, each flushed to its column's edge as the body cells are.
 function columnHeaderCells(visible, widths) {
   const out = [];
   visible.forEach((column, i) => {
     if (i > 0) out.push(blank(COLUMN_SPACING));
-    out.push(cell(padWidth(clipWidth(column.label, widths[column.key]), widths[column.key]), {
+    const width = widths[column.key];
+    out.push(cell(alignWidth(clipWidth(column.label, width), width, column.align), {
       fg: "bright",
       bold: true,
     }));
@@ -3653,8 +3666,10 @@ function bodyRowCells(row, visible, widths, laneCols, rollups, now) {
       }
       break;
     }
-    out.push(...fitted);
-    out.push(blank(width - spent));
+    // The pad goes on the side away from the column's edge, one plain run either way, so
+    // only the value cell itself moves between a left and a right column.
+    if (column.align === "right") out.push(blank(width - spent), ...fitted);
+    else out.push(...fitted, blank(width - spent));
   });
   return out;
 }

@@ -2456,10 +2456,34 @@ fn column_spans(header: &[(String, usize)], cols: usize) -> Vec<(String, (usize,
 /// One column's cell off a row: the slice its column header's span marks out, trimmed, its
 /// internal whitespace collapsed, its durations normalised.
 ///
-/// The collapse is a **tolerance**, and a narrow one. Both cards carry the instruction to
-/// tighten this to an untrimmed slice once they land.
+/// The collapse is a **tolerance**, and a narrow one. It absorbs exactly the one one-cell
+/// padding divergence open against the plugin today — the `▪️` icon `afkd top` measures as one
+/// cell and `layout.mjs`'s `textWidth` as two — and nothing beyond it, because a
+/// glyph that lands in the *wrong column* leaves its span and fails here regardless of padding.
+/// That card carries the instruction to tighten this once it lands. The right-flushed columns
+/// are read through [`column_cell`], which holds their edge.
 fn cell_text(row: &[String], (from, to): (usize, usize)) -> String {
     normalise(&row[from.min(row.len())..to.min(row.len())].concat())
+}
+
+/// The columns `layout::Column::align` flushes right — the two durations, whose magnitudes
+/// stack on one screen column.
+const RIGHT_FLUSHED: [&str; 2] = ["Last Activity", "Next Run"];
+
+/// One column's cell as the comparison reads it: [`cell_text`], plus — for a
+/// [`RIGHT_FLUSHED`] column — the slice's **verbatim** trailing blanks, so a value that stops a
+/// cell short of its header's edge is a difference rather than padding.
+///
+/// Only the leading pad stays uncompared. The two captures are seconds apart by construction
+/// and a duration's width moves with them (`9s` against `12s`), so the cell's left edge would
+/// flap; its right edge is the alignment, and it holds still.
+fn column_cell(row: &[String], label: &str, (from, to): (usize, usize)) -> String {
+    let text = cell_text(row, (from, to));
+    if !RIGHT_FLUSHED.contains(&label) {
+        return text;
+    }
+    let slice = row[from.min(row.len())..to.min(row.len())].concat();
+    format!("{text}{}", &slice[slice.trim_end().len()..])
 }
 
 /// The distinct badges a screen's service rows carry, deduped — the `State` column's own
@@ -2473,6 +2497,14 @@ fn badges(rows: &[&[String]], spans: &[(String, (usize, usize))]) -> Vec<String>
     seen.sort();
     seen.dedup();
     seen
+}
+
+/// Whether any service row carries a `Next Run` countdown — the floor that keeps
+/// [`column_cell`]'s edge claim from comparing two blank cells and calling them aligned.
+/// [`DRIFT_SERVICES`] declares three `every "1h"` services, so one is always counting down.
+fn has_countdown(rows: &[&[String]], spans: &[(String, (usize, usize))]) -> bool {
+    rows.iter()
+        .any(|row| !cell_text(row, span_of(spans, "Next Run")).is_empty())
 }
 
 /// The one span of `label`, or a panic: every caller reads a label the comparison already
@@ -2542,7 +2574,10 @@ fn drift(top: &Screen, plugin: &Screen) -> Result<(), String> {
     }
     for (at, (top_row, plugin_row)) in top_rows.iter().zip(&plugin_rows).enumerate() {
         for (label, span) in &spans {
-            let (mine, theirs) = (cell_text(top_row, *span), cell_text(plugin_row, *span));
+            let (mine, theirs) = (
+                column_cell(top_row, label, *span),
+                column_cell(plugin_row, label, *span),
+            );
             if mine != theirs {
                 return Err(format!(
                     "service row {at}'s `{label}` cell differs:\n  afkd top: {mine:?}\n  web-top:  {theirs:?}{both}"
@@ -2579,6 +2614,11 @@ fn drift(top: &Screen, plugin: &Screen) -> Result<(), String> {
             "no group connector was on screen, so the grouped tree was never compared{both}"
         ));
     }
+    if !has_countdown(&top_rows, &spans) {
+        return Err(format!(
+            "no `Next Run` countdown was on screen, so its right edge was never compared{both}"
+        ));
+    }
     if top_hints.len() < FOOTER_HINT_FLOOR {
         return Err(format!(
             "only {} footer hints were on screen{both}",
@@ -2606,7 +2646,9 @@ fn board_settled(screen: &Screen) -> bool {
     let rows = screen.service_rows();
     screen.column_header().is_some_and(|header| {
         let spans = column_spans(&header, usize::from(DRIFT_COLS));
-        rows.len() >= SERVICE_ROW_FLOOR && badges(&rows, &spans).len() >= BADGE_FLOOR
+        rows.len() >= SERVICE_ROW_FLOOR
+            && badges(&rows, &spans).len() >= BADGE_FLOOR
+            && has_countdown(&rows, &spans)
     }) && screen.footer_hints().len() >= FOOTER_HINT_FLOOR
         // The load strip is drawn only once a `host_load` sample has landed, a
         // second after the attach — so it is waited for as ink on its row rather
@@ -2781,7 +2823,7 @@ fn the_plugins_overview_matches_afkd_tops_own_screen() {
     copy_tree(&plugin_root(), &copy);
     let layout = copy.join("layout.mjs");
     let before = std::fs::read_to_string(&layout).expect("the copy's layout module");
-    const COLUMN: &str = r#"{ key: "trigger", label: "Trigger" }"#;
+    const COLUMN: &str = r#"{ key: "trigger", label: "Trigger", align: "left" }"#;
     // An arm that mutated nothing would pass this whole block by comparing the shipped tree
     // against itself and calling the agreement a refusal, so the edit proves it landed —
     // once, in the declaration, and not in some doc comment quoting it.
@@ -2791,7 +2833,10 @@ fn the_plugins_overview_matches_afkd_tops_own_screen() {
         "`layout.mjs` spells its `Trigger` column once; this arm's rewrite is no longer \
          aimed at the one declaration"
     );
-    let renamed = before.replace(COLUMN, r#"{ key: "trigger", label: "Cadence" }"#);
+    let renamed = before.replace(
+        COLUMN,
+        r#"{ key: "trigger", label: "Cadence", align: "left" }"#,
+    );
     std::fs::write(&layout, &renamed).expect("write the mutated layout module");
     let drifted = render_through_plugin(&copy, &capture, &version, "g");
     let fault = drift(&terminal, &drifted)
@@ -2805,6 +2850,26 @@ fn the_plugins_overview_matches_afkd_tops_own_screen() {
             && fault.contains(&format!("--- {NAME}, {DRIFT_COLS}x{DRIFT_ROWS} ---"))
             && fault.matches("監視").count() == 2,
         "the failure prints both screens, so a drift is diagnosable from the output alone: {fault}"
+    );
+
+    // The second arm: `Next Run` flushed **left** in a copy has to redden the leg too — the
+    // one-cell short edge `column_cell` exists to see, which a trimmed comparison let through.
+    const NEXT: &str = r#"{ key: "next", label: "Next Run", align: "right" }"#;
+    assert_eq!(
+        before.matches(NEXT).count(),
+        1,
+        "`layout.mjs` spells its `Next Run` column once; this arm's rewrite is no longer \
+         aimed at the one declaration"
+    );
+    let flipped = before.replace(NEXT, r#"{ key: "next", label: "Next Run", align: "left" }"#);
+    std::fs::write(&layout, &flipped).expect("write the mutated layout module");
+    let misaligned = render_through_plugin(&copy, &capture, &version, "g");
+    let fault = drift(&terminal, &misaligned).expect_err(
+        "a countdown one cell short of its header's edge is drift, and this leg has to say so",
+    );
+    assert!(
+        fault.contains("`Next Run` cell differs"),
+        "the failure names the column whose edge moved: {fault}"
     );
 }
 
@@ -2927,7 +2992,7 @@ fn run_drift(
         plugin.render()
     );
 
-    // The header's lead-in, before any cell: `cell_text` joins through `normalise`, which
+    // The header's lead-in, before any cell: `column_cell` joins through `normalise`, which
     // drops every blank ahead of the first token, so a two-cell indent on one surface only is
     // a drift no cell comparison below can ever see.
     let (top_ink, plugin_ink) = (
@@ -2943,8 +3008,8 @@ fn run_drift(
     }
     for (label, span) in spans {
         let (mine, theirs) = (
-            cell_text(&top.grid[RUN_HEADER_ROW], *span),
-            cell_text(&plugin.grid[RUN_HEADER_ROW], *span),
+            column_cell(&top.grid[RUN_HEADER_ROW], label, *span),
+            column_cell(&plugin.grid[RUN_HEADER_ROW], label, *span),
         );
         if mine != theirs {
             return Err(format!(
@@ -3554,7 +3619,9 @@ fn list_divergences(surface: &str, top: &Screen, plugin: &Screen, out: &mut Obse
         if top_rows.len() == plugin_rows.len() {
             for (label, span) in column_spans(&header, usize::from(DRIFT_COLS)) {
                 let cells = |rows: &[&[String]]| -> Vec<String> {
-                    rows.iter().map(|row| cell_text(row, span)).collect()
+                    rows.iter()
+                        .map(|row| column_cell(row, &label, span))
+                        .collect()
                 };
                 note(out, surface, &label, cells(&top_rows), cells(&plugin_rows));
             }

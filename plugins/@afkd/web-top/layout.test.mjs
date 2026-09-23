@@ -295,6 +295,97 @@ test("the glyph vocabulary measures as the tui measures it", () => {
   assert.equal(textWidth(""), 0);
 });
 
+// --- right-flushed runs end where their headers end ---------------------------------
+
+/// The screen columns in `[from, to)` a non-blank grapheme of `row` covers, in order — read
+/// off the grid's own cells and their measured widths, never off a joined string.
+function inkColumns(row, from, to) {
+  const out = [];
+  const starts = boundaries(row);
+  row.forEach((cell, i) => {
+    let at = starts[i];
+    for (const { segment } of new Intl.Segmenter().segment(cell.text)) {
+      const width = textWidth(segment);
+      if (segment.trim() !== "") {
+        for (let col = at; col < at + width; col++) if (col >= from && col < to) out.push(col);
+      }
+      at += width;
+    }
+  });
+  return out;
+}
+const firstInk = (row, from, to) => inkColumns(row, from, to)[0] ?? null;
+const lastInk = (row, from, to) => inkColumns(row, from, to).at(-1) ?? null;
+
+/// The `[from, to)` span of the header cell whose trimmed text is `label`, or `null` when the
+/// column is shed.
+function headerSpan(row, label) {
+  const i = row.findIndex((c) => c.text.trim() === label);
+  if (i < 0) return null;
+  const from = boundaries(row)[i];
+  return [from, from + row[i].width];
+}
+
+test("every right-flushed run ends where its header ends", () => {
+  // The runs this checks, and why each is where it is:
+  // - `Last Activity` and `Next Run` — `Column::align`'s two duration columns, flushed right
+  //   in afkd top so their magnitudes stack. Every list row's value ends on its header's last
+  //   column; at 100 that is the pane's last column.
+  // - The header's token/cost cluster — `planHeader` measures its pad, so it ends on the
+  //   pane's last column whenever it is shown at all.
+  // - The `Queues` section's `Parallelism`/`Held`/`Waiting` — **not** right-flushed:
+  //   `queue_compose` pushes a cell and then its pad, so each value starts on its label's first
+  //   column and the blanks after `Waiting` are correct. Asserted so, so a "fix" that flushed
+  //   them right would redden here.
+  // Not checked: the load strip's trailing blank, which is `trend_row` leaving an odd last
+  // cell undrawn — a mirrored rule, not an alignment.
+  const { board, at } = liveBoard();
+  for (const cols of [100, 90, 80]) {
+    const rows = layout(board, { cols, rows: 30, now: at + 1000, version: "0.2.123" });
+    assertGrid(rows, cols, 30);
+    const headerAt = rows.findIndex((row) => headerSpan(row, "Service") !== null);
+    const header = rows[headerAt];
+    // The list body runs from under the header to the blank row that opens `Queues`.
+    const body = [];
+    for (let r = headerAt + 1; rows[r].map((c) => c.text).join("").trim() !== ""; r++) body.push(rows[r]);
+
+    const checked = {};
+    for (const label of ["Last Activity", "Next Run"]) {
+      const span = headerSpan(header, label);
+      assert.ok(span !== null, `${label} is on screen at ${cols}`);
+      const edge = lastInk(header, ...span);
+      assert.equal(edge, span[1] - 1, `the ${label} label saturates its own column at ${cols}`);
+      checked[label] = 0;
+      for (const row of body) {
+        const end = lastInk(row, ...span);
+        if (end === null) continue;
+        assert.equal(end, edge, `a ${label} value ends where its header ends at ${cols}`);
+        checked[label] += 1;
+      }
+    }
+    if (cols === 100) {
+      assert.equal(lastInk(header, ...headerSpan(header, "Next Run")), cols - 1, "`Next Run` ends on the pane's last column");
+      // Non-vacuity: five countdowns and six ages (two on group headers), every one narrower
+      // than its column, so a left-flushed cell misses its header's edge on each.
+      assert.equal(checked["Next Run"], 5, "every countdown was checked");
+      assert.equal(checked["Last Activity"], 6, "every age was checked");
+    }
+
+    const top = rows[0];
+    if (top.at(-1).text.trim() !== "") {
+      assert.equal(lastInk(top, 0, cols), cols - 1, `the token/cost cluster ends on the last column at ${cols}`);
+    }
+
+    const queueHeader = rows.findIndex((row) => headerSpan(row, "Waiting") !== null);
+    const lane = rows[queueHeader + 1];
+    assert.ok(lane.map((c) => c.text).join("").startsWith("🧵 heavy"), "the `heavy` lane sits under its header");
+    for (const label of ["Parallelism", "Held", "Waiting"]) {
+      const span = headerSpan(rows[queueHeader], label);
+      assert.equal(firstInk(lane, ...span), span[0], `the lane's ${label} starts on its label at ${cols}`);
+    }
+  }
+});
+
 // --- the palette --------------------------------------------------------------------
 
 test("the stylesheet spends only the product's palette", () => {
