@@ -51,20 +51,22 @@ const need = (name) => {
 const root = pathToFileURL(`${resolve(need("plugin"))}/`);
 const { fold, seed } = await import(new URL("fold.mjs", root));
 const { bodyHeight, layout, textWidth } = await import(new URL("layout.mjs", root));
-const { flashOf, needleOf, newSession, press, rowsOf, selectedIndex, typingOf } = await import(
-  new URL("session.mjs", root)
-);
+const { flashOf, needleOf, newSession, noteFrame, press, rowsOf, selectedIndex, typingOf } =
+  await import(new URL("session.mjs", root));
 
 const cols = Number(need("cols"));
 const rows = Number(need("rows"));
 const version = args.get("version") ?? "";
-const keys = [...(args.get("keys") ?? "")];
+/// One press per character. `tab` is spelled `\t`, so the run view's pane swap is reachable
+/// without a second flag — the only named key any leg needs.
+const keys = [...(args.get("keys") ?? "")].map((c) => (c === "\t" ? "tab" : c));
 
 // The fold is clock-driven — every badge elapsed, activity age and countdown is measured
 // against the `now` it is handed — so the capture is replayed on a synthetic clock that only
 // ever moves forward. The steps are small and even because the frames' *spacing* is not what
 // this leg compares: every duration on either screen is normalised before the diff.
 let board = seed();
+let session = newSession();
 let at = Date.now();
 for (const line of readFileSync(need("frames"), "utf8").split("\n")) {
   if (line === "") continue;
@@ -75,10 +77,13 @@ for (const line of readFileSync(need("frames"), "utf8").split("\n")) {
     fail(`a captured frame is not JSON (${err.message}): ${line}`);
   }
   board = fold(board, frame, (at += 10));
+  // `top.mjs`'s own second call on every frame: a reload summary and a daemon refusal are not
+  // board state, they are footer lines, and this is where they become one. Without it the two
+  // frames that flash would render as nothing at all on this screen.
+  session = noteFrame(session, frame, at);
 }
 const now = at + 10;
 
-let session = newSession();
 /// `top.mjs`'s `view()`, minus the viewport probe a browser does the measuring with.
 const view = () => ({
   cols,
@@ -97,10 +102,14 @@ const view = () => ({
   infoOffset: session.infoOffset,
   run: session.run,
 });
-for (const chord of keys) {
+for (const key of keys) {
+  // A chord is `{ctrl, key}`, the shape `keymap.mjs` resolves — a bare string resolves to
+  // nothing at all and every press would be a silent no-op. `--keys` carries one character
+  // per press, so `ctrl` is always false here; a Ctrl chord would need a spelling of its own.
+  //
   // The commands a chord would post are dropped: this driver renders, it does not drive a
-  // daemon. The leg only ever sends chords that move the cursor.
-  session = press(session, board, chord, { now, bodyHeight: bodyHeight(board, view()) }).session;
+  // daemon. The legs only ever send chords that move the cursor or open a view.
+  session = press(session, board, { ctrl: false, key }, { now, bodyHeight: bodyHeight(board, view()) }).session;
 }
 
 const SEPARATOR = "\u001f";

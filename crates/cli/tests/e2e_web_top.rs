@@ -142,10 +142,15 @@ fn wait_for_daemon_log(home: &Path, needle: &str, budget: Duration) -> String {
 }
 
 /// The port the relay's own serving line announced, off whatever pumped it.
+///
+/// Confined to that **one line**: the daemon pumps the companion's two streams
+/// independently, so a stderr sentence can land after the serving line in the same
+/// millisecond — and a search that ran to the end of the log would then read its last colon
+/// instead of the port's.
 fn serving_port(text: &str) -> Option<u16> {
     text.rsplit_once("serving http://")
-        .map(|(_, rest)| rest)
-        .and_then(|rest| rest.rsplit_once(':'))
+        .and_then(|(_, rest)| rest.lines().next())
+        .and_then(|line| line.rsplit_once(':'))
         .map(|(_, digits)| {
             digits
                 .chars()
@@ -1011,10 +1016,11 @@ fn installs_by_name_through_the_published_index_and_updates_from_the_same_url() 
     // The publishing claim end to end, with nothing of this repo reachable but the two
     // things a stranger's host can reach: an index, and a tarball at the address it names.
     //
-    // The fixture is the **actual shipped relay** — 51 files, a 172 KB `layout.mjs`, 25
-    // golden screens, a `@scope/leaf` name whose `@` is in every archived path, and a
-    // program with a shebang and an executable bit. That is the adversarial input for a
-    // tarball round-trip; a two-file placeholder would prove none of it.
+    // The fixture is the **actual shipped relay** — 72 files, a 172 KB `layout.mjs`, 27
+    // golden screens, a recorded run corpus two directories deep with a CJK segment in its
+    // path, a `@scope/leaf` name whose `@` is in every archived path, and a program with a
+    // shebang and an executable bit. That is the adversarial input for a tarball round-trip;
+    // a two-file placeholder would prove none of it.
     if !tar_available() {
         eprintln!("SKIP: tar is not on PATH");
         return;
@@ -1678,6 +1684,316 @@ fn a_rejected_handshake_and_an_over_cap_line_each_end_one_stream() {
 }
 
 #[test]
+fn a_late_attach_is_served_the_finished_run_off_disk_before_any_live_frame() {
+    // The disk backfill, against a **real** daemon and its own disk.
+    //
+    // The daemon serves its history burst only to a TCP client, and a companion is handed the
+    // local socket — so without the relay's own read a tab opened after a fire would show two
+    // empty panes. This leg fires, waits for the run to finish, opens a **second** subscriber,
+    // and asserts its stream carries that run's tree and its `run.log` tail.
+    //
+    // The ordering half is what a burst injected in the wrong place would fail: the service is
+    // fired a second time **immediately** after the attach and before a single frame is
+    // drained, so live frames are genuinely racing the disk read. Every backfilled frame must
+    // still sit after the `meta.snapshot` and before that fire's first `trace` — and that
+    // `trace` is asserted present, so neither half can pass on an empty stream.
+    if !python3_available() {
+        eprintln!("skipping: python3 is not on PATH, and the relay is python");
+        return;
+    }
+    if !node_available() {
+        eprintln!("skipping: node is not on PATH, and the render half needs it");
+        return;
+    }
+    let (_daemon, dir, port) = daemon_serving(&config_with_block("  port 0\n"));
+
+    // One fire, run to completion, on a subscriber this leg then leaves open as the sender.
+    let mut driver = Sse::admitted(port);
+    let driver_id = driver.handshake();
+    driver.frame(BUDGET);
+    let (status, body) = post_command(
+        port,
+        &serde_json::json!({"stream": driver_id, "command": "fire", "service": BUSY}),
+    );
+    assert_eq!(status, 200, "POST /command: {body}");
+    driver.frame_matching(BUDGET, |f| f["event"] == "fire_ok");
+    let corpus = runs_root(dir.path()).join("ops__監視");
+    assert!(
+        corpus.is_dir(),
+        "the fire left a run corpus at {}",
+        corpus.display()
+    );
+
+    // The late attach. Nothing is drained before the second fire is posted, so the daemon's
+    // live frames for it queue behind whatever the relay is still writing.
+    let mut late = Sse::admitted(port);
+    late.handshake();
+    let (status, body) = post_command(
+        port,
+        &serde_json::json!({"stream": driver_id, "command": "fire", "service": BUSY}),
+    );
+    assert_eq!(status, 200, "the racing second fire: {body}");
+
+    let mut raw = Vec::new();
+    let saw_live = late.collect_frames(BUDGET, &mut raw, |f| f["type"] == "trace");
+    assert!(
+        saw_live,
+        "the second fire's live trace never arrived; the stream carried {raw:?}"
+    );
+    let frames: Vec<serde_json::Value> = raw
+        .iter()
+        .map(|line| serde_json::from_str(line).expect("a forwarded frame is JSON"))
+        .collect();
+
+    // The snapshot opens the stream, as it does on every attach.
+    assert_eq!(
+        frames[0]["meta"], "snapshot",
+        "the first forwarded frame is still the attach snapshot: {:#}",
+        frames[0]
+    );
+
+    // The tree: a replayed `opened` for the first fire's own node, naming the service
+    // verbatim — wide glyphs and namespace intact through the `::` → `__` dir encoding.
+    let opened: Vec<&serde_json::Value> = frames
+        .iter()
+        .filter(|f| f["type"] == "backfill" && f["event"]["op"] == "opened")
+        .collect();
+    assert!(
+        !opened.is_empty(),
+        "the burst replayed the finished run's tree; the stream carried {frames:#?}"
+    );
+    assert!(
+        opened.iter().all(|f| f["service"] == BUSY),
+        "…tagged with the service, verbatim: {opened:#?}"
+    );
+    assert!(
+        opened
+            .iter()
+            .any(|f| f["event"]["node"]["label"] == "echo ライン one"),
+        "…including the step the config runs: {opened:#?}"
+    );
+
+    // The log: the served `run.log` tail, already sanitized, carrying the fire's own output.
+    let served: Vec<&serde_json::Value> = frames
+        .iter()
+        .filter(|f| f["type"] == "backfill_log")
+        .collect();
+    assert!(
+        served
+            .iter()
+            .any(|f| f["line"].as_str().is_some_and(|l| l.contains("ライン one"))),
+        "the burst served the run's own log tail: {served:#?}"
+    );
+    let last = served.last().expect("a served tail is not empty");
+    assert_eq!(last["last"], true, "the final served line closes the burst");
+    assert_eq!(
+        served.iter().filter(|f| f["last"] == true).count(),
+        1,
+        "…and it is the only one that does"
+    );
+    assert!(
+        served
+            .iter()
+            .all(|f| f["stamp"]["year"].as_i64().is_some_and(|y| y > 2000)),
+        "…each carrying the civil stamp its `run.log` line was persisted with, parsed rather \
+         than degraded to the zero sentinel: {served:#?}"
+    );
+
+    // The ordering, which is the half a burst injected anywhere else would fail.
+    let last_backfilled = frames
+        .iter()
+        .rposition(|f| f["type"] == "backfill" || f["type"] == "backfill_log")
+        .expect("the burst is on the stream");
+    let first_live = frames
+        .iter()
+        .position(|f| f["type"] == "trace")
+        .expect("the racing fire's trace is on the stream");
+    assert!(
+        last_backfilled < first_live,
+        "every backfilled frame precedes the first live trace ({last_backfilled} vs \
+         {first_live}); the stream carried {frames:#?}"
+    );
+
+    // …and the page really draws it. The collected JSONL is exactly what a browser's fold
+    // would have seen, rendered through the plugin's own modules with `j` onto the service
+    // row and `o` into its run view, then `Tab` onto the tree pane.
+    let jsonl = dir.path().join("late-attach.jsonl");
+    std::fs::write(&jsonl, format!("{}\n", raw.join("\n"))).expect("write the collected frames");
+    let log_pane = render_through_plugin(&plugin_root(), &jsonl, "0.0.0", "jo");
+    let log_text = (0..usize::from(DRIFT_ROWS))
+        .map(|at| log_pane.row_text(at))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        log_text.contains("ライン one"),
+        "the run view's log pane is not empty:\n{}",
+        log_pane.render()
+    );
+    let tree_pane = render_through_plugin(&plugin_root(), &jsonl, "0.0.0", "jo\t");
+    let tree_text = (0..usize::from(DRIFT_ROWS))
+        .map(|at| tree_pane.row_text(at))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        tree_text.contains("echo ライン one"),
+        "…and neither is its tree pane:\n{}",
+        tree_pane.render()
+    );
+}
+
+#[test]
+fn an_unreadable_runs_dir_starts_anyway_says_so_once_and_flashes_every_tab() {
+    // A `runs_dir` that is not there is **not** a startup failure: `<state dir>/runs` is made
+    // by the daemon the first time a service fires, so a fresh install has none and a relay
+    // that refused to come up over it would be worse than one that finds nothing to read.
+    //
+    // Four halves, and the split between the last two is the whole design: the stderr
+    // sentence is a **report**, written once at start, while the verdict is resolved **per
+    // burst**. Two tabs therefore see two flashes while the daemon log still holds exactly
+    // one `err` line.
+    if !python3_available() {
+        eprintln!("skipping: python3 is not on PATH, and the relay is python");
+        return;
+    }
+    let missing = "/nonexistent/afkd-web-top/does-not-exist";
+    let (daemon, dir, port) = daemon_serving(&config_with_block(&format!(
+        "  port 0\n  runs_dir \"{missing}\"\n"
+    )));
+
+    // It came up, and it serves.
+    let (status, _, page) = get(port, "/");
+    assert_eq!(status, 200, "the relay serves its page anyway: {page}");
+
+    // Both tabs are told, on the stream, in the relay's own voice — which is what the page
+    // turns into a flash.
+    for tab in 1..=2 {
+        let mut sse = Sse::admitted(port);
+        sse.handshake();
+        let mut raw = Vec::new();
+        let told = sse.collect_frames(Duration::from_secs(3), &mut raw, |f| f["meta"] == "error");
+        assert!(
+            told,
+            "tab {tab} was told why its run view is empty; the stream carried {raw:?}"
+        );
+        let frames: Vec<serde_json::Value> = raw
+            .iter()
+            .map(|line| serde_json::from_str(line).expect("a forwarded frame is JSON"))
+            .collect();
+        assert_eq!(frames[0]["meta"], "snapshot", "tab {tab} is seeded first");
+        let refusal = frames
+            .last()
+            .expect("the refusal is the frame collection ended on");
+        let message = refusal["message"].as_str().unwrap_or_default();
+        assert!(
+            message.contains(missing) && message.contains(NAME),
+            "tab {tab}'s refusal names the path it tried, in this relay's own voice: {refusal:#}"
+        );
+        // …and it is a refusal *instead of* a burst, not beside one.
+        assert!(
+            !frames
+                .iter()
+                .any(|f| f["type"] == "backfill" || f["type"] == "backfill_log"),
+            "tab {tab} was served nothing off a path that is not there: {frames:#?}"
+        );
+
+        // The flash itself, read where a flash lives — off the **rendered screen**, through
+        // the page's own `noteFrame`, rather than off the frame again.
+        if node_available() {
+            let jsonl = dir.path().join(format!("refused-{tab}.jsonl"));
+            std::fs::write(&jsonl, format!("{}\n", raw.join("\n"))).expect("write the frames");
+            let screen = render_through_plugin(&plugin_root(), &jsonl, "0.0.0", "");
+            let text = (0..usize::from(DRIFT_ROWS))
+                .map(|at| screen.row_text(at))
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert!(
+                text.contains(missing),
+                "tab {tab}'s page flashes the path it tried:\n{}",
+                screen.render()
+            );
+        }
+    }
+
+    daemon.signal(libc::SIGTERM);
+    let out = daemon.reap(BUDGET);
+    assert_eq!(out.status.code(), Some(0), "a clean drain");
+    let log = std::fs::read_to_string(daemon_log(dir.path())).expect("daemon log");
+    let sentences: Vec<&str> = log
+        .lines()
+        .filter(|l| l.contains(&format!("companion {NAME}: err")))
+        .collect();
+    assert_eq!(
+        sentences.len(),
+        1,
+        "exactly one sentence on stderr for the whole run, not one per attach:\n{log}"
+    );
+    assert!(
+        sentences[0].contains(missing),
+        "…and it names the path it tried: {}",
+        sentences[0]
+    );
+    assert!(
+        !log.contains("\"type\": \"backfill\""),
+        "nothing was backfilled off a path that is not there:\n{log}"
+    );
+}
+
+#[test]
+fn a_runs_dir_that_appears_after_the_daemon_started_is_served() {
+    // The anti-latch. `<state dir>/runs` does not exist until a service first fires, so a
+    // verdict remembered from start would mean **no backfill ever** on a fresh install, even
+    // once the corpus appeared — and would still pass the leg above, which is why this one
+    // exists. The base named here is absent when the daemon starts and is filled in before
+    // the attach; a subscriber must then be served a real burst.
+    if !python3_available() {
+        eprintln!("skipping: python3 is not on PATH, and the relay is python");
+        return;
+    }
+    let dir = dir_with_config(config_with_block("  port 0\n  runs_dir \"RUNS\"\n").as_str());
+    let late = dir.path().join("late-runs");
+    let config = std::fs::read_to_string(main_conf(dir.path())).expect("read the config");
+    std::fs::write(
+        main_conf(dir.path()),
+        config.replace("RUNS", &late.display().to_string()),
+    )
+    .expect("point the block at the late base");
+    assert!(!late.exists(), "the base really is absent at start");
+
+    let (out, err, code) = install_relay(dir.path());
+    assert_eq!(code, Some(0), "installing the shipped relay: {out}{err}");
+    let _daemon = spawn_headless_streaming(dir.path(), &[]);
+    let port = relay_port(dir.path());
+
+    // Fire once, so the daemon writes a real run corpus of its own…
+    let mut driver = Sse::admitted(port);
+    let driver_id = driver.handshake();
+    driver.frame(BUDGET);
+    let (status, body) = post_command(
+        port,
+        &serde_json::json!({"stream": driver_id, "command": "fire", "service": BUSY}),
+    );
+    assert_eq!(status, 200, "POST /command: {body}");
+    driver.frame_matching(BUDGET, |f| f["event"] == "fire_ok");
+
+    // …then put it where the setting points, **after** the relay started.
+    std::fs::create_dir_all(&late).expect("mk the late base");
+    copy_tree(&runs_root(dir.path()), &late);
+
+    let mut sse = Sse::admitted(port);
+    sse.handshake();
+    assert_eq!(sse.frame(BUDGET)["meta"], "snapshot", "the tab is seeded");
+    let replayed = sse.frame_matching(BUDGET, |f| f["type"] == "backfill" || f["meta"] == "error");
+    assert_eq!(
+        replayed["type"], "backfill",
+        "a base that appeared after start is read, not remembered as missing: {replayed:#}"
+    );
+    assert_eq!(
+        replayed["service"], BUSY,
+        "…for the service whose corpus was put there: {replayed:#}"
+    );
+}
+
+#[test]
 fn the_plugin_tree_imports_nothing_outside_the_standard_library() {
     // The manifest declares no `build` line, so the tree installs on a host with no
     // toolchain — which is only true while every import resolves out of the standard
@@ -1692,6 +2008,7 @@ fn the_plugin_tree_imports_nothing_outside_the_standard_library() {
         "stat",
         "sys",
         "threading",
+        "unicodedata",
         "urllib",
     ];
 
@@ -1777,17 +2094,20 @@ fn the_plugins_own_suites_run_under_node() {
     // exit code, so a broken fold — or a dashboard that stopped laying out the way its
     // committed golden screens say it does — reddens the same run a broken crate does.
     //
-    // All six are fixture-driven — every expectation comes off the recorded captures under
+    // All seven are fixture-driven — every expectation comes off the recorded captures under
     // `fixtures/` — so this leg also proves those files are still readable and still hold the
     // variety each test opens by asserting. Two of them reach further still: `keymap.test.mjs`
     // reads `crates/config/src/keymap.rs` and holds the page's transcription of `DEFAULT_KEYS`
-    // to it row for row, so a rebind in the Rust reddens the javascript in the same run.
+    // to it row for row, so a rebind in the Rust reddens the javascript in the same run; and
+    // `backfill.test.mjs` spawns the relay itself (`web-top --backfill …`), so the disk read is
+    // exercised as it ships rather than re-stated in javascript.
     if !node_available() {
         eprintln!("skipping: node is not on PATH, and the plugin's suites are javascript");
         return;
     }
     let mut passed = 0u32;
     for name in [
+        "backfill.test.mjs",
         "fold.test.mjs",
         "keymap.test.mjs",
         "layout.test.mjs",
@@ -1824,9 +2144,9 @@ fn the_plugins_own_suites_run_under_node() {
             .and_then(|n| n.trim().parse::<u32>().ok())
             .unwrap_or_else(|| panic!("node --test reported no pass count for {name}:\n{report}"));
     }
-    // A floor over all six suites, so it only ever under-counts: a test added to any of them
+    // A floor over all seven suites, so it only ever under-counts: a test added to any of them
     // is not a reason to touch this number, and a suite that stopped running is.
-    assert!(passed >= 106, "the suites really ran ({passed} tests)");
+    assert!(passed >= 112, "the suites really ran ({passed} tests)");
 }
 
 // --- the drift leg: the plugin's screen against the terminal's own ----------------------

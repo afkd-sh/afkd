@@ -66,8 +66,13 @@ fn git(dir: &Path, args: &[&str]) {
 
 /// `git` in `dir`, as trimmed stdout — the read half.
 fn git_out(dir: &Path, args: &[&str]) -> String {
+    // `core.quotePath=false` because this file reads **paths** out of git, and git's default
+    // is to C-quote any that holds a non-ASCII byte — which the plugin's own recorded run
+    // corpus does (`fixtures/runs*/ops__監視/…`). Quoting is git's display form, not the path,
+    // and an assertion that compared against it would be asserting about the display.
     let out = Command::new("git")
         .current_dir(dir)
+        .args(["-c", "core.quotePath=false"])
         .args(args)
         .output()
         .expect("run git");
@@ -154,7 +159,7 @@ fn the_first_run_mirrors_the_whole_plugin_and_the_second_is_a_no_op() {
         "the script leaves the push to the operator and says so: {out}"
     );
 
-    // File for file, bytes and mode — the whole 51-file tree, not a leaf list. This is what
+    // File for file, bytes and mode — the whole 72-file tree, not a leaf list. This is what
     // stands in for reviewing a first sync that is ~90 KB of `layout.mjs` alone.
     let shipped = tree(&plugin_root());
     assert_eq!(

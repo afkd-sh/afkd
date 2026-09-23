@@ -80,9 +80,13 @@ git -C "$dst" add -A
 
 # The mirror carries the plugin and nothing else — no crate, no afkd source. A staged path
 # outside `@afkd/web-top/` means the sync reached somewhere it had no business reaching,
-# and that is an abort, not a commit. Note git quotes a path holding non-ASCII
-# (`core.quotePath`), so such a path arrives starting with `"` and fails the case below —
-# aborting on a path that was in fact fine, which is the direction to err in.
+# and that is an abort, not a commit.
+#
+# `core.quotePath=false` is load-bearing: with git's default the plugin's own recorded run
+# corpus — whose service dir is `ops__監視` — arrives C-quoted and starting with `"`, fails
+# the case below, and makes the plugin **unpublishable**. Turning it off unquotes non-ASCII
+# and nothing else: a path holding a newline, a quote or a backslash is still quoted whatever
+# this is set to, so it still fails here, which is the direction to err in.
 while IFS= read -r path; do
   [ -n "$path" ] || continue
   case "$path" in
@@ -94,7 +98,7 @@ while IFS= read -r path; do
       ;;
   esac
 done <<EOF
-$(git -C "$dst" diff --cached --name-only)
+$(git -C "$dst" -c core.quotePath=false diff --cached --name-only)
 EOF
 
 if git -C "$dst" diff --cached --quiet; then
