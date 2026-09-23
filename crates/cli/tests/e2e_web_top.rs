@@ -28,6 +28,7 @@
 
 mod common;
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -2176,7 +2177,9 @@ const DRIFT_ROWS: u16 = 30;
 ///
 /// No `queue` block: with no lanes configured neither surface draws a `Queues` section, so
 /// the one part of the overview the plugin diverges on by design is absent by construction
-/// rather than suppressed. Closing that divergence is its own change.
+/// rather than suppressed. [`ledger_config`] adds the lane back for the ledger leg
+/// ([`web_tops_divergences_from_afkd_top_are_exactly_the_ledgers`]), which holds that
+/// divergence to [`LEDGER`].
 const DRIFT_SERVICES: &str = r#"service janitor {
   icon "🧹"
   description "sweeps the floor"
@@ -2594,28 +2597,37 @@ fn drift(top: &Screen, plugin: &Screen) -> Result<(), String> {
 /// half-painted frame, or a flash sitting over a hint row, fails **here** with the terminal's
 /// own screen to look at; nothing about the terminal's wording is pinned on the way.
 fn settled_terminal(tui: &CapturedTui) -> Screen {
+    settled(tui, "a board worth comparing", board_settled)
+}
+
+/// [`settled_terminal`]'s condition on its own, so a leg that waits on the board **and**
+/// something more can wait on the conjunction rather than on two screens in turn.
+fn board_settled(screen: &Screen) -> bool {
+    let rows = screen.service_rows();
+    screen.column_header().is_some_and(|header| {
+        let spans = column_spans(&header, usize::from(DRIFT_COLS));
+        rows.len() >= SERVICE_ROW_FLOOR && badges(&rows, &spans).len() >= BADGE_FLOOR
+    }) && screen.footer_hints().len() >= FOOTER_HINT_FLOOR
+        // The load strip is drawn only once a `host_load` sample has landed, a
+        // second after the attach — so it is waited for as ink on its row rather
+        // than asserted as a string here, and [`drift`] says what that ink has to be.
+        && !screen.row_text(1).trim().is_empty()
+}
+
+/// Poll the terminal until `ready` holds for its screen and hand that screen back, or give
+/// up at [`BUDGET`] with the screen printed and `what` it was waiting for named.
+fn settled(tui: &CapturedTui, what: &str, ready: impl Fn(&Screen) -> bool) -> Screen {
     let deadline = Instant::now() + BUDGET;
     loop {
         let screen = Screen {
             grid: (0..DRIFT_ROWS).map(|row| tui.row_grid(row)).collect(),
         };
-        let ready = {
-            let rows = screen.service_rows();
-            screen.column_header().is_some_and(|header| {
-                let spans = column_spans(&header, usize::from(DRIFT_COLS));
-                rows.len() >= SERVICE_ROW_FLOOR && badges(&rows, &spans).len() >= BADGE_FLOOR
-            }) && screen.footer_hints().len() >= FOOTER_HINT_FLOOR
-                // The load strip is drawn only once a `host_load` sample has landed, a
-                // second after the attach — so it is waited for as ink on its row rather
-                // than asserted as a string here, and [`drift`] says what that ink has to be.
-                && !screen.row_text(1).trim().is_empty()
-        };
-        if ready {
+        if ready(&screen) {
             return screen;
         }
         assert!(
             Instant::now() < deadline,
-            "the terminal never settled onto a board worth comparing:\n{}",
+            "the terminal never settled onto {what}:\n{}",
             screen.render()
         );
         std::thread::sleep(Duration::from_millis(20));
@@ -2678,7 +2690,10 @@ fn the_plugins_overview_matches_afkd_tops_own_screen() {
     // the run view each diverge from the terminal on purpose and say so in the plugin's own
     // source (`layout.mjs`'s lane priority, its two-column info grid), and the flat arm is
     // not modelled there at all — which is why the terminal is brought onto the grouped arm
-    // below rather than the plugin onto the flat one.
+    // below rather than the plugin onto the flat one. The run view has its own drift leg
+    // (`the_plugins_run_view_matches_afkd_tops_own_screen`), and the other three are held to
+    // [`LEDGER`] by `web_tops_divergences_from_afkd_top_are_exactly_the_ledgers`, which keeps
+    // them from growing a fourth.
     if !python3_available() {
         eprintln!("skipping the drift leg: python3 is not on PATH, and the relay that carries the frames is python");
         return;
@@ -3316,6 +3331,847 @@ fn the_plugins_run_view_matches_afkd_tops_own_screen() {
             && plugin_half.contains("監視"),
         "the failure prints both screens, so a drift is diagnosable from the output alone: {fault}"
     );
+}
+
+// --- the divergence ledger: where web-top differs from afkd top on purpose -----------------
+
+/// One place `@afkd/web-top` differs from `afkd top` **on purpose**: the surface and field
+/// it covers, a phrase quoted off the `layout.mjs` line that intends it, and why.
+///
+/// `intent` is a verbatim phrase rather than a line number because a number goes stale on
+/// every unrelated edit above it — and a stale one still "points" somewhere — while a phrase
+/// either still occurs exactly once or the entry reddens ([`intent_line`]). Every failure
+/// prints the line it resolves to today.
+struct Divergence {
+    surface: &'static str,
+    field: &'static str,
+    intent: &'static str,
+    why: &'static str,
+}
+
+impl Divergence {
+    /// The key [`observe`] files a difference under.
+    fn key(&self) -> String {
+        format!("{} · {}", self.surface, self.field)
+    }
+}
+
+/// The plugin module every [`Divergence::intent`] is quoted off.
+const LEDGER_SOURCE: &str = "layout.mjs";
+
+/// The ledger: every field the plugin's screens read differently from the terminal's over
+/// [`ledger_config`], and nothing else. The leg below **derives** the observed set and holds
+/// it equal to this one, so a divergence the code grew reddens it as unlisted and one the
+/// code closed reddens it as stale — this table is the contract, not a second copy of it.
+const LEDGER: &[Divergence] = &[
+    Divergence {
+        surface: "Queues",
+        field: "Queue",
+        intent: "the tui's own `Queues` section has no room for it",
+        why: "a lane reads `heavy (normal)`, the priority the terminal's section drops",
+    },
+    Divergence {
+        surface: "Queues",
+        field: "Slots origin",
+        intent: "column is fit to whatever it costs",
+        why: "the `Queue` column is fit to that longer identity, so `Slots` opens later; the \
+              columns after it are right-anchored and do not move",
+    },
+    Divergence {
+        surface: "Info",
+        field: "Started",
+        intent: "`Started` and `Last run` are **absent**, not forgotten",
+        why: "a wall-clock row, and no time-of-day anchor crosses the control wire",
+    },
+    Divergence {
+        surface: "Info",
+        field: "Last run",
+        intent: "`Started` and `Last run` are **absent**, not forgotten",
+        why: "a wall-clock row, and no time-of-day anchor crosses the control wire",
+    },
+    Divergence {
+        surface: "Info",
+        field: "Last activity",
+        intent: "The `Activity` section spends its rows on what the wire does",
+        why: "the `Activity` section spends the rows those two vacate on an elapsed the wire \
+              does carry",
+    },
+    Divergence {
+        surface: "Info",
+        field: "Next run",
+        intent: "`infoview::next_run_phrase` minus its `HH:MM` prefix",
+        why: "the countdown without the terminal's `HH:MM` projection, for the same missing \
+              anchor",
+    },
+    Divergence {
+        surface: "Info",
+        field: "layout",
+        intent: "`render_info` and `docs/tui-style.md` §1 **disagree**, and this",
+        why: "a borderless two-column grid (`docs/tui-style.md` §1) against `render_info`'s \
+              stacked boxes — and it goes two-up on `cols` where the terminal measures its \
+              inset body, so at exactly 100 columns the two disagree on the column count too",
+    },
+    Divergence {
+        surface: "Flat",
+        field: "rows",
+        intent: "The **flat** arm (`v`) is not modelled",
+        why: "the page paints only the grouped tree, so `v` leaves the group header on screen",
+    },
+    Divergence {
+        surface: "Flat",
+        field: "footer",
+        intent: "listed-but-inert (`keymap.mjs`'s `NOTES`)",
+        why: "`v` is listed but inert, so the page's legend still offers `v flat`",
+    },
+];
+
+/// The 1-based line of `intent`'s one occurrence in `source`, or why there is no such line —
+/// a phrase that occurs twice names no line at all, which is as broken as one that is gone.
+fn intent_line(source: &str, intent: &str) -> Result<usize, String> {
+    let at: Vec<usize> = source.match_indices(intent).map(|(at, _)| at).collect();
+    match at.as_slice() {
+        [at] => Ok(source[..*at].matches('\n').count() + 1),
+        _ => Err(format!(
+            "`{intent}` occurs {} times in {LEDGER_SOURCE}, not once",
+            at.len()
+        )),
+    }
+}
+
+/// Where `entry` points in the shipped tree today, for a failure message.
+fn intent_at(entry: &Divergence) -> String {
+    let source = std::fs::read_to_string(plugin_root().join(LEDGER_SOURCE))
+        .unwrap_or_else(|err| panic!("read the plugin's {LEDGER_SOURCE}: {err}"));
+    match intent_line(&source, entry.intent) {
+        Ok(line) => format!("{LEDGER_SOURCE}:{line}"),
+        Err(why) => why,
+    }
+}
+
+/// The lane [`ledger_config`] declares. A bare `queue heavy` resolves to the `normal`
+/// priority, which is the card's own `heavy (normal)`.
+const LANE: &str = "heavy";
+
+/// The service the ledger leg opens the info view on, and the keys that get both surfaces
+/// there from the grouped board's first row — `janitor`, the `ops` header, `監視`, `backup`,
+/// the grouped order the two share.
+///
+/// `ops::backup` because it is the lane's member, so the conditional `Queue` row is on the
+/// page, and because the terminal's stacked boxes then just fit a 30-row screen (rows 2–27):
+/// `janitor`'s and `監視`'s `About` band pushes `Total run time` off the bottom. A row the
+/// terminal grows there clips a field off the end, which reads here as one-sided on the
+/// plugin — red, with both screens printed.
+const INFO_SERVICE: &str = "ops::backup";
+const INFO_KEYS: &str = "gjjji";
+
+/// The floors the ledger closes on and the terminal's captures wait for, the drift leg's
+/// discipline: the flat arm lists the fixture's four services, and `ops::backup`'s info view
+/// carries sixteen fields in five sections on the terminal and fifteen on the page. Floors,
+/// so a field added to the fixture is not a reason to touch them.
+const FLAT_ROW_FLOOR: usize = 4;
+const INFO_FIELD_FLOOR: usize = 14;
+const INFO_SECTIONS: usize = 5;
+
+/// [`DRIFT_SERVICES`] with the one thing the drift leg keeps off its board: a lane, so both
+/// surfaces draw a `Queues` section and the info view a `Queue` row.
+fn ledger_config() -> String {
+    const OPENER: &str = "service ops::backup {\n";
+    // A fixture edit that renamed the service would otherwise drop the lane in silence, and
+    // the `Queues` entries would then read as stale for a reason neither surface is at.
+    assert_eq!(
+        DRIFT_SERVICES.matches(OPENER).count(),
+        1,
+        "`DRIFT_SERVICES` opens `ops::backup` once; the ledger's lane is no longer aimed at it"
+    );
+    let services = DRIFT_SERVICES.replace(OPENER, &format!("{OPENER}  queue {LANE}\n"));
+    format!("queue {LANE} {{\n  parallelism 2\n}}\n\n{services}\nplugin {NAME} {{\n  port 0\n}}\n")
+}
+
+impl Screen {
+    /// The `Queues` section's column header — the first row whose leading segment is
+    /// `Queue` — as [`column_header`](Self::column_header) reads the list's.
+    fn queue_header_row(&self) -> Option<usize> {
+        (0..self.grid.len()).find(|&at| {
+            segments(&self.grid[at])
+                .first()
+                .is_some_and(|(label, _)| label == "Queue")
+        })
+    }
+
+    /// The lane rows: everything between the `Queues` header and the first blank row under it.
+    fn queue_rows(&self) -> Vec<&[String]> {
+        let Some(header) = self.queue_header_row() else {
+            return Vec::new();
+        };
+        (header + 1..self.grid.len())
+            .take_while(|&at| !self.row_text(at).trim().is_empty())
+            .map(|at| self.grid[at].as_slice())
+            .collect()
+    }
+}
+
+/// Every field the two surfaces read differently, keyed `Surface · field`, each with a
+/// one-line account of the two readings for the failure message.
+type Observed = BTreeMap<String, String>;
+
+/// File `surface · field` in `out` when the two readings differ.
+fn note<T: PartialEq + std::fmt::Debug>(
+    out: &mut Observed,
+    surface: &str,
+    field: &str,
+    top: T,
+    plugin: T,
+) {
+    if top != plugin {
+        out.insert(
+            format!("{surface} · {field}"),
+            format!("afkd top: {top:?} · web-top: {plugin:?}"),
+        );
+    }
+}
+
+/// The overview-shaped comparison, as a **set** rather than [`drift`]'s first failure: the
+/// header line, the load strip's identity, the column header, the row count, each column's
+/// cells, and the footer's hints. Run for the grouped board and for the flat arm.
+///
+/// A row count that differs skips the per-column compare — every column would differ for
+/// that one reason, and the ledger names it once.
+fn list_divergences(surface: &str, top: &Screen, plugin: &Screen, out: &mut Observed) {
+    note(
+        out,
+        surface,
+        "header line",
+        header_shape(&top.grid[0]),
+        header_shape(&plugin.grid[0]),
+    );
+    let strip = |screen: &Screen| screen.row_text(1).trim_start().starts_with("CPU");
+    note(out, surface, "load strip", strip(top), strip(plugin));
+    let (top_header, plugin_header) = (top.column_header(), plugin.column_header());
+    note(out, surface, "columns", &top_header, &plugin_header);
+    let (top_rows, plugin_rows) = (top.service_rows(), plugin.service_rows());
+    note(out, surface, "rows", top_rows.len(), plugin_rows.len());
+    if let Some(header) = top_header.filter(|header| Some(header) == plugin_header.as_ref()) {
+        if top_rows.len() == plugin_rows.len() {
+            for (label, span) in column_spans(&header, usize::from(DRIFT_COLS)) {
+                let cells = |rows: &[&[String]]| -> Vec<String> {
+                    rows.iter().map(|row| cell_text(row, span)).collect()
+                };
+                note(out, surface, &label, cells(&top_rows), cells(&plugin_rows));
+            }
+        }
+    }
+    note(
+        out,
+        surface,
+        "footer",
+        top.footer_hints(),
+        plugin.footer_hints(),
+    );
+}
+
+/// The `Queues` section: its labels, each label's origin, the lane-row count, and each
+/// column's cells — each surface sliced by **its own** header's spans, since the plugin's
+/// wider `Queue` column would otherwise leak `(normal)` into the terminal's `Slots` span and
+/// report a `Slots` difference that is really the `Queue` one.
+fn queue_divergences(top: &Screen, plugin: &Screen, out: &mut Observed) {
+    let header = |screen: &Screen| {
+        screen
+            .queue_header_row()
+            .map(|at| segments(&screen.grid[at]))
+    };
+    let (top_header, plugin_header) = (header(top), header(plugin));
+    let labels = |header: &Option<Vec<(String, usize)>>| -> Option<Vec<String>> {
+        header
+            .as_ref()
+            .map(|header| header.iter().map(|(label, _)| label.clone()).collect())
+    };
+    let (top_labels, plugin_labels) = (labels(&top_header), labels(&plugin_header));
+    let (top_rows, plugin_rows) = (top.queue_rows(), plugin.queue_rows());
+    note(out, "Queues", "rows", top_rows.len(), plugin_rows.len());
+    if top_labels != plugin_labels {
+        note(out, "Queues", "header", top_labels, plugin_labels);
+        return;
+    }
+    let (Some(top_header), Some(plugin_header)) = (top_header, plugin_header) else {
+        return;
+    };
+    for ((label, mine), (_, theirs)) in top_header.iter().zip(&plugin_header) {
+        note(out, "Queues", &format!("{label} origin"), mine, theirs);
+    }
+    if top_rows.len() != plugin_rows.len() {
+        return;
+    }
+    let cols = usize::from(DRIFT_COLS);
+    let (top_spans, plugin_spans) = (
+        column_spans(&top_header, cols),
+        column_spans(&plugin_header, cols),
+    );
+    for ((label, mine), (_, theirs)) in top_spans.iter().zip(&plugin_spans) {
+        let cells = |rows: &[&[String]], span: (usize, usize)| -> Vec<String> {
+            rows.iter().map(|row| cell_text(row, span)).collect()
+        };
+        note(
+            out,
+            "Queues",
+            label,
+            cells(&top_rows, *mine),
+            cells(&plugin_rows, *theirs),
+        );
+    }
+}
+
+/// The glyphs `shell::render_info` draws its panels in.
+const BOX_GLYPHS: [char; 6] = ['┌', '┐', '└', '┘', '│', '─'];
+
+/// One info screen read as a page: its title, its sections in reading order with the column
+/// each sits in, its fields by label, whether it is drawn in boxes, and its footer's hints.
+///
+/// A model rather than a cell diff because the two info screens share no geometry at all —
+/// the terminal stacks bordered boxes, the page lays an open grid — so the only honest
+/// comparison is of what each *says*, with the shape reported as one field of its own.
+struct InfoPage {
+    title: String,
+    sections: Vec<(String, usize)>,
+    fields: BTreeMap<String, String>,
+    boxed: bool,
+    footer: Vec<String>,
+}
+
+impl InfoPage {
+    /// The page's shape as one comparable line — `boxed; col0: Overview, Trigger` — the
+    /// section headers in reading order, column by column.
+    fn layout(&self) -> String {
+        let columns = self
+            .sections
+            .iter()
+            .map(|(_, at)| at + 1)
+            .max()
+            .unwrap_or(0);
+        let mut shape = String::from(if self.boxed { "boxed" } else { "open" });
+        for column in 0..columns {
+            let names: Vec<&str> = self
+                .sections
+                .iter()
+                .filter(|(_, at)| *at == column)
+                .map(|(name, _)| name.as_str())
+                .collect();
+            shape += &format!("; col{column}: {}", names.join(", "));
+        }
+        shape
+    }
+}
+
+/// One segment of an info row, and whether it is a section header.
+struct InfoSegment {
+    text: String,
+    at: usize,
+    header: bool,
+}
+
+/// The terminal's info screen: a `┌ Title ──┐` row opens a box, its `┌` column plus one is
+/// the box's content origin, and the header is the segment two cells right of the `┌`. Every
+/// box glyph is blanked before the row is segmented, so a border reads as background and a
+/// bottom edge as a blank row.
+fn read_boxed_info(screen: &Screen) -> InfoPage {
+    let mut origins = BTreeSet::new();
+    let mut rows = Vec::new();
+    for at in 2..screen.footer_start() {
+        let row = &screen.grid[at];
+        let corners: Vec<usize> = (0..row.len()).filter(|&col| row[col] == "┌").collect();
+        origins.extend(corners.iter().map(|corner| corner + 1));
+        let blanked: Vec<String> = row
+            .iter()
+            .map(|cell| {
+                if !cell.is_empty() && cell.chars().all(|c| BOX_GLYPHS.contains(&c)) {
+                    " ".to_string()
+                } else {
+                    cell.clone()
+                }
+            })
+            .collect();
+        rows.push(
+            segments(&blanked)
+                .into_iter()
+                .map(|(text, at)| InfoSegment {
+                    header: corners.iter().any(|corner| corner + 2 == at),
+                    text,
+                    at,
+                })
+                .collect(),
+        );
+    }
+    fold_info(screen, true, rows, origins.into_iter().collect())
+}
+
+/// The page's info screen: an open grid with no borders to key off, so a section header is a
+/// segment whose text is one of the **terminal's** box titles, and its origin is the origin of
+/// the column it heads. A section the page renamed then reads as a field — and surfaces as a
+/// `layout` difference and a one-sided field, which is the red it should be.
+fn read_open_info(screen: &Screen, titles: &[String]) -> InfoPage {
+    let mut origins = BTreeSet::new();
+    let mut rows = Vec::new();
+    for at in 2..screen.footer_start() {
+        let row: Vec<InfoSegment> = segments(&screen.grid[at])
+            .into_iter()
+            .map(|(text, at)| InfoSegment {
+                header: titles.contains(&text),
+                text,
+                at,
+            })
+            .collect();
+        origins.extend(row.iter().filter(|seg| seg.header).map(|seg| seg.at));
+        rows.push(row);
+    }
+    fold_info(screen, false, rows, origins.into_iter().collect())
+}
+
+/// Fold segmented info rows into an [`InfoPage`], the one reading both surfaces share.
+///
+/// Each segment belongs to the column with the greatest content origin at or left of it. Per
+/// column and row, a lone header opens a section; a row whose first segment sits at the
+/// column's origin is a field — its label that segment, its value the rest joined by one
+/// space, which reads a `Runs … Tokens …` pair row the same on both surfaces; anything else
+/// is a **wrap continuation** of that column's last field (the page wraps a long value where
+/// the terminal ellipsizes one).
+fn fold_info(
+    screen: &Screen,
+    boxed: bool,
+    rows: Vec<Vec<InfoSegment>>,
+    origins: Vec<usize>,
+) -> InfoPage {
+    let mut sections = Vec::new();
+    let mut fields: BTreeMap<String, String> = BTreeMap::new();
+    let mut last: Vec<Option<String>> = vec![None; origins.len().max(1)];
+    for row in rows {
+        let mut columns: Vec<Vec<InfoSegment>> = (0..last.len()).map(|_| Vec::new()).collect();
+        for seg in row {
+            let column = origins
+                .iter()
+                .rposition(|&origin| origin <= seg.at)
+                .unwrap_or(0);
+            columns[column].push(seg);
+        }
+        for (column, segs) in columns.into_iter().enumerate() {
+            let origin = origins.get(column).copied().unwrap_or(0);
+            let Some(first) = segs.first() else {
+                continue;
+            };
+            let rest = || -> String {
+                segs[1..]
+                    .iter()
+                    .map(|seg| seg.text.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            };
+            if first.header && segs.len() == 1 {
+                sections.push((first.text.clone(), column));
+                last[column] = None;
+            } else if first.at == origin {
+                fields.insert(first.text.clone(), rest());
+                last[column] = Some(first.text.clone());
+            } else {
+                let more: Vec<&str> = segs.iter().map(|seg| seg.text.as_str()).collect();
+                let more = more.join(" ");
+                match last[column]
+                    .as_ref()
+                    .and_then(|label| fields.get_mut(label))
+                {
+                    Some(value) => {
+                        value.push(' ');
+                        value.push_str(&more);
+                    }
+                    None => {
+                        fields.insert(more, String::new());
+                    }
+                }
+            }
+        }
+    }
+    InfoPage {
+        title: normalise(screen.row_text(0).trim()),
+        sections,
+        fields,
+        boxed,
+        footer: screen.footer_hints(),
+    }
+}
+
+/// [`normalise`] for a prose value: a token's leading `(` and trailing `)`/`,` peeled first,
+/// and a run of adjacent durations collapsed to one `<t>` — so `(in 59m 55s)` and `in 1h`
+/// read alike wherever the two captures straddle a unit boundary. [`normalise`] itself keeps
+/// the drift legs' exact semantics.
+fn normalise_phrase(text: &str) -> String {
+    let peeled: Vec<&str> = text
+        .split_whitespace()
+        .map(|token| token.trim_start_matches('(').trim_end_matches([')', ',']))
+        .filter(|token| !token.is_empty())
+        .collect();
+    let mut words: Vec<String> = Vec::new();
+    for word in normalise(&peeled.join(" ")).split(' ') {
+        if word == "<t>" && words.last().is_some_and(|prev| prev == "<t>") {
+            continue;
+        }
+        words.push(word.to_string());
+    }
+    words.join(" ")
+}
+
+/// The two info screens read as pages — the terminal's boxes first, since its titles are
+/// what the page's open grid is read against.
+fn info_pages(top: &Screen, plugin: &Screen) -> (InfoPage, InfoPage) {
+    let top = read_boxed_info(top);
+    let titles: Vec<String> = top.sections.iter().map(|(name, _)| name.clone()).collect();
+    let plugin = read_open_info(plugin, &titles);
+    (top, plugin)
+}
+
+/// The info view: its title, its footer, its shape, and every field by label — present on
+/// one side only, or read differently once [`normalise_phrase`]d.
+fn info_divergences(top: &InfoPage, plugin: &InfoPage, out: &mut Observed) {
+    note(out, "Info", "title", &top.title, &plugin.title);
+    note(out, "Info", "footer", &top.footer, &plugin.footer);
+    note(out, "Info", "layout", top.layout(), plugin.layout());
+    let labels: BTreeSet<&String> = top.fields.keys().chain(plugin.fields.keys()).collect();
+    for label in labels {
+        let value = |page: &InfoPage| page.fields.get(label).map(|value| normalise_phrase(value));
+        note(out, "Info", label, value(top), value(plugin));
+    }
+}
+
+/// One surface's three screens: the grouped overview (which carries the `Queues` section),
+/// the flat arm, and `INFO_SERVICE`'s info view.
+struct Captured {
+    overview: Screen,
+    flat: Screen,
+    info: Screen,
+}
+
+/// Every field the two surfaces read differently, over all three screens.
+fn observe(top: &Captured, plugin: &Captured) -> Observed {
+    let mut out = Observed::new();
+    list_divergences("Overview", &top.overview, &plugin.overview, &mut out);
+    queue_divergences(&top.overview, &plugin.overview, &mut out);
+    list_divergences("Flat", &top.flat, &plugin.flat, &mut out);
+    let (top_info, plugin_info) = info_pages(&top.info, &plugin.info);
+    info_divergences(&top_info, &plugin_info, &mut out);
+    out
+}
+
+/// Render `frames` through the plugin tree at `plugin` onto the three screens the ledger
+/// compares, each through the keys that reach it.
+fn capture_plugin(plugin: &Path, frames: &Path, version: &str) -> Captured {
+    Captured {
+        overview: render_through_plugin(plugin, frames, version, "g"),
+        flat: render_through_plugin(plugin, frames, version, "v"),
+        info: render_through_plugin(plugin, frames, version, INFO_KEYS),
+    }
+}
+
+/// Why the observed divergence set is not the ledger's: the keys observed and not listed,
+/// the keys listed and not observed, and the sentence that says so with every screen pair.
+#[derive(Debug)]
+struct LedgerFault {
+    unlisted: Vec<String>,
+    stale: Vec<String>,
+    message: String,
+}
+
+/// Hold `observed` to [`LEDGER`], then to the floors that keep an empty reading from agreeing
+/// with an empty half of it. Every message carries all three screen pairs.
+fn check_ledger(observed: &Observed, top: &Captured, plugin: &Captured) -> Result<(), LedgerFault> {
+    let screens: String = [
+        ("Overview", &top.overview, &plugin.overview),
+        ("Flat", &top.flat, &plugin.flat),
+        ("Info", &top.info, &plugin.info),
+    ]
+    .into_iter()
+    .map(|(surface, mine, theirs)| {
+        format!(
+            "\n\n=== {surface} ===\n--- afkd top, {DRIFT_COLS}x{DRIFT_ROWS} ---\n{}\n\n--- {NAME}, {DRIFT_COLS}x{DRIFT_ROWS} ---\n{}",
+            mine.render(),
+            theirs.render()
+        )
+    })
+    .collect();
+    let fault = |message: String| LedgerFault {
+        unlisted: Vec::new(),
+        stale: Vec::new(),
+        message: format!("{message}{screens}"),
+    };
+
+    let listed: BTreeSet<String> = LEDGER.iter().map(Divergence::key).collect();
+    let unlisted: Vec<String> = observed
+        .keys()
+        .filter(|key| !listed.contains(*key))
+        .cloned()
+        .collect();
+    let stale: Vec<String> = LEDGER
+        .iter()
+        .map(Divergence::key)
+        .filter(|key| !observed.contains_key(key))
+        .collect();
+    if !unlisted.is_empty() || !stale.is_empty() {
+        let mut message = String::from("web-top's divergences from afkd top are not the ledger's");
+        for key in &unlisted {
+            message += &format!(
+                "\n  unlisted `{key}` — {}; ledger it with the line that intends it, or close it",
+                observed[key]
+            );
+        }
+        for entry in LEDGER.iter().filter(|entry| stale.contains(&entry.key())) {
+            message += &format!(
+                "\n  stale `{}` ({}: {}) — the two surfaces now agree here; drop the entry",
+                entry.key(),
+                intent_at(entry),
+                entry.why
+            );
+        }
+        return Err(LedgerFault {
+            unlisted,
+            stale,
+            message: format!("{message}{screens}"),
+        });
+    }
+
+    // …and the floors, last, as [`drift`] closes: a reader that saw nothing on both sides
+    // agrees with itself, and would pass every entry that is not about that screen.
+    for (whose, screens) in [("afkd top", top), ("web-top", plugin)] {
+        let rows = screens.overview.service_rows().len();
+        if rows < SERVICE_ROW_FLOOR {
+            return Err(fault(format!(
+                "{whose}'s overview listed {rows} service rows; the fixture ships {SERVICE_ROW_FLOOR}"
+            )));
+        }
+        if screens.overview.queue_rows().is_empty() {
+            return Err(fault(format!(
+                "{whose}'s overview drew no lane row, so the `Queues` entries were never compared"
+            )));
+        }
+        let rows = screens.flat.service_rows().len();
+        if rows < FLAT_ROW_FLOOR {
+            return Err(fault(format!(
+                "{whose}'s flat arm listed {rows} rows; the fixture ships {FLAT_ROW_FLOOR} services"
+            )));
+        }
+    }
+    let (top_info, plugin_info) = info_pages(&top.info, &plugin.info);
+    for (whose, page) in [("afkd top", &top_info), ("web-top", &plugin_info)] {
+        if page.fields.len() < INFO_FIELD_FLOOR || page.sections.len() != INFO_SECTIONS {
+            return Err(fault(format!(
+                "{whose}'s info view read as {} fields in {} sections ({:?}); `{INFO_SERVICE}` carries at least {INFO_FIELD_FLOOR} in {INFO_SECTIONS}",
+                page.fields.len(),
+                page.sections.len(),
+                page.layout()
+            )));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn web_tops_divergences_from_afkd_top_are_exactly_the_ledgers() {
+    // The overview leg covers the one surface the two agree on, and is silent — by scope —
+    // about the three places the plugin diverges on purpose: the `Queues` section's lane
+    // priority, the info view, and the flat arm. So a *fourth* divergence in those places
+    // would redden nothing. This leg reads all three screens off both surfaces for one
+    // fixture, collects every field that differs, and holds that set **equal** to
+    // [`LEDGER`]: a new divergence is unlisted, a closed one is stale, and both are red.
+    if !python3_available() {
+        eprintln!("skipping the ledger leg: python3 is not on PATH, and the relay that carries the frames is python");
+        return;
+    }
+    if !node_available() {
+        eprintln!(
+            "skipping the ledger leg: node is not on PATH, and the plugin's renderer is javascript"
+        );
+        return;
+    }
+    let (_daemon, dir, port) = daemon_serving(&ledger_config());
+    let scratch = TempDir::new().expect("a tempdir for the capture");
+
+    // The overview leg's order, for its reasons: the snapshot lands before the stop, so the
+    // fold reaches the same stopped board the terminal's later attach starts from.
+    let mut sse = Sse::admitted(port);
+    let (id, welcome) = sse.handshake_with_welcome();
+    let version = welcome["daemon"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the welcome names the daemon's version: {welcome}"))
+        .to_string();
+    let mut frames: Vec<String> = Vec::new();
+    assert!(
+        sse.collect_frames(BUDGET, &mut frames, |f| f["meta"] == "snapshot"),
+        "the attach snapshot never arrived; the stream carried {frames:?}"
+    );
+    let (status, body) = post_command(
+        port,
+        &serde_json::json!({"stream": id, "command": "stop", "service": STOPPED}),
+    );
+    assert_eq!(status, 200, "POST /command stop: {body}");
+    assert!(
+        sse.collect_frames(BUDGET, &mut frames, |f| f["event"] == "service_paused"
+            && f["service"] == STOPPED
+            && f["paused"] == true),
+        "the stop never settled on the stream; it carried {frames:?}"
+    );
+
+    // `afkd top` boots **flat** on a fresh home, which is the one screen of the three only it
+    // can paint — so it is caught first, before any `v`. A daemon that ever booted grouped
+    // fails this wait with the grouped screen printed rather than comparing the wrong arm.
+    let tui = spawn_captured_sized(dir.path(), &["top"], &[], DRIFT_COLS, DRIFT_ROWS);
+    let flat = settled(&tui, "the flat arm", |screen| {
+        screen.column_header().is_some()
+            && screen.service_rows().len() >= FLAT_ROW_FLOOR
+            && !screen.render().contains('├')
+            && screen.footer_hints().len() >= FOOTER_HINT_FLOOR
+            && !screen.row_text(1).trim().is_empty()
+    });
+    tui.send(b"v");
+    if !tui.wait_until(Duration::from_secs(5), |s| s.contains('├')) {
+        tui.send(b"v");
+        assert!(
+            tui.wait_until(BUDGET, |s| s.contains('├')),
+            "two `v` presses and the terminal is still not on the grouped tree:\n{}",
+            tui.screen()
+        );
+    }
+    tui.send(b"g");
+    let overview = settled(&tui, "a board with a `Queues` section", |screen| {
+        board_settled(screen) && !screen.queue_rows().is_empty()
+    });
+    for key in INFO_KEYS.trim_start_matches('g').bytes() {
+        tui.send(&[key]);
+    }
+    let info = settled(&tui, &format!("`{INFO_SERVICE}`'s info view"), |screen| {
+        let page = read_boxed_info(screen);
+        screen.row_text(0).contains(INFO_SERVICE)
+            && page.fields.len() >= INFO_FIELD_FLOOR
+            && page.sections.len() == INFO_SECTIONS
+            && !page.footer.is_empty()
+    });
+    let terminal = Captured {
+        overview,
+        flat,
+        info,
+    };
+    assert!(
+        sse.collect_frames(BUDGET, &mut frames, |f| f["meta"] == "host_load"),
+        "no host reading crossed the stream; the capture carried {} frames",
+        frames.len()
+    );
+    let capture = scratch.path().join("frames.jsonl");
+    std::fs::write(&capture, frames.join("\n") + "\n").expect("write the captured frames");
+
+    let page = capture_plugin(&plugin_root(), &capture, &version);
+    if let Err(fault) = check_ledger(&observe(&terminal, &page), &terminal, &page) {
+        panic!("{}", fault.message);
+    }
+
+    // The two negative arms, on the same capture and terminal screens, each on a **copy** of
+    // the plugin — one per direction the ledger can be wrong in. Each rewrite proves it
+    // landed once, in the declaration, or the arm would compare the shipped tree against
+    // itself and call the agreement a refusal.
+    let mutate = |from: &str, to: &str| -> Captured {
+        let mutated = TempDir::new().expect("a tempdir for the mutated copy");
+        let copy = mutated.path().join("web-top");
+        copy_tree(&plugin_root(), &copy);
+        let layout = copy.join(LEDGER_SOURCE);
+        let before = std::fs::read_to_string(&layout).expect("the copy's layout module");
+        assert_eq!(
+            before.matches(from).count(),
+            1,
+            "`{LEDGER_SOURCE}` spells `{from}` once; this arm's rewrite is no longer aimed at \
+             the one declaration"
+        );
+        std::fs::write(&layout, before.replace(from, to)).expect("write the mutated module");
+        capture_plugin(&copy, &capture, &version)
+    };
+
+    // A fourth divergence: an info label renamed on the page only. `Faults` is shorter than
+    // `Diagnostics (swallowed)`, so the page-wide label column does not move and the rename
+    // is the only thing that did — read as one field the page lost and one it grew.
+    let renamed = mutate(r#"field("Failures", "#, r#"field("Faults", "#);
+    let fault = check_ledger(&observe(&terminal, &renamed), &terminal, &renamed)
+        .expect_err("a divergence the ledger does not name has to redden it");
+    assert_eq!(
+        (fault.unlisted.as_slice(), fault.stale.as_slice()),
+        (
+            ["Info · Failures".to_string(), "Info · Faults".to_string()].as_slice(),
+            [].as_slice()
+        ),
+        "the fault names exactly the field that moved and what it moved to: {}",
+        fault.message
+    );
+    let banner = format!("--- {NAME}, {DRIFT_COLS}x{DRIFT_ROWS} ---");
+    let (top_half, plugin_half) = fault.message.split_once(&banner).unwrap_or_else(|| {
+        panic!(
+            "the failure prints the plugin's screens under its banner: {}",
+            fault.message
+        )
+    });
+    assert!(
+        top_half.contains(&format!("--- afkd top, {DRIFT_COLS}x{DRIFT_ROWS} ---"))
+            && top_half.contains("監視")
+            && plugin_half.contains("監視")
+            && plugin_half.contains("Faults"),
+        "the failure prints both surfaces' screens, so it is diagnosable from the output alone: {}",
+        fault.message
+    );
+
+    // A closed divergence: the lane's priority dropped from the page's identity. The `Queue`
+    // column is then fit to the bare name, exactly as the terminal's is, and both `Queues`
+    // entries describe a difference the code no longer has.
+    let closed = mutate(
+        "return lane.priority === \"\" ? lane.lane : `${lane.lane} (${lane.priority})`;",
+        "return lane.lane;",
+    );
+    let fault = check_ledger(&observe(&terminal, &closed), &terminal, &closed)
+        .expect_err("a divergence the code closed has to redden the ledger that still names it");
+    assert_eq!(
+        (fault.unlisted.as_slice(), fault.stale.as_slice()),
+        (
+            [].as_slice(),
+            [
+                "Queues · Queue".to_string(),
+                "Queues · Slots origin".to_string()
+            ]
+            .as_slice()
+        ),
+        "the fault names exactly the two entries the code closed: {}",
+        fault.message
+    );
+    assert!(
+        fault.message.contains(&format!("{LEDGER_SOURCE}:")),
+        "a stale entry is printed with the line that intended it: {}",
+        fault.message
+    );
+}
+
+#[test]
+fn every_ledger_entry_names_a_line_that_intends_it() {
+    // The ledger's third column, checked where it can be without node or python: each
+    // `intent` still occurs exactly once in the module it quotes, so an entry cannot outlive
+    // the comment that justified it, and no two entries claim one field.
+    let source = std::fs::read_to_string(plugin_root().join(LEDGER_SOURCE))
+        .expect("the plugin's layout module");
+    let mut keys = BTreeSet::new();
+    for entry in LEDGER {
+        if let Err(why) = intent_line(&source, entry.intent) {
+            panic!("the ledger's `{}` entry names no line: {why}", entry.key());
+        }
+        assert!(
+            keys.insert(entry.key()),
+            "the ledger names `{}` twice",
+            entry.key()
+        );
+    }
+    // The card's three: the `Queues` section, the info view and the flat arm each have an
+    // entry, so a ledger trimmed to agree with a broken reader cannot drop a whole surface.
+    for surface in ["Queues", "Info", "Flat"] {
+        assert!(
+            LEDGER.iter().any(|entry| entry.surface == surface),
+            "the ledger covers the `{surface}` surface"
+        );
+    }
 }
 
 /// The field names of a `view` object literal, read out of `source` between `opener` and
