@@ -473,6 +473,58 @@ pub(crate) fn is_result_line(line: &str) -> bool {
 /// [`result_envelope`], which does not prefilter).
 const RESULT_TYPE_KEY: &str = "\"type\":\"result\"";
 
+/// How many background tasks the run had started and not yet seen end at its **last**
+/// `{"type":"result"}` line — the work claude kills the moment a headless run writes its
+/// final result. `0` when the stream has no result line (that run is already a
+/// `NoReply`, whose reason is the more useful one).
+///
+/// Keyed off the SDK's task message pair — `system/task_started` opens a task,
+/// `system/task_notification` closes it — and not the `background_tasks_changed`
+/// snapshot. Probed against claude 2.1.280: a backgrounded Bash call is started before
+/// the only result and notified (`stopped`, killed) after it, so it counts; a Monitor
+/// holds the session open and is notified between the first and a second result, so
+/// the last result sees nothing pending; a foreground command emits neither event.
+/// Under a streamed prompt (one result per turn) the same last-result rule applies.
+/// Any other `task_*` subtype (`task_updated`, `task_progress`) is ignored.
+pub(crate) fn pending_background_tasks(stdout: &str) -> usize {
+    let mut pending = std::collections::BTreeSet::new();
+    let mut at_last_result = 0;
+    for line in stdout.lines() {
+        if is_result_line(line) {
+            at_last_result = pending.len();
+            continue;
+        }
+        // Prefilter as `is_result_line` does: a big `tool_result` line is never parsed.
+        if !line.contains(TASK_SUBTYPE_KEY) {
+            continue;
+        }
+        let Ok(value) = serde_json::from_str::<Value>(line.trim()) else {
+            continue;
+        };
+        if value.get("type").and_then(Value::as_str) != Some("system") {
+            continue;
+        }
+        let Some(id) = value.get("task_id").and_then(Value::as_str) else {
+            continue;
+        };
+        match value.get("subtype").and_then(Value::as_str) {
+            Some("task_started") => {
+                pending.insert(id.to_owned());
+            }
+            Some("task_notification") => {
+                pending.remove(id);
+            }
+            _ => {}
+        }
+    }
+    at_last_result
+}
+
+/// The `"subtype":"task_` needle [`pending_background_tasks`] prefilters on, so the scan
+/// costs one parse per task event rather than one per `tool_result` line. Same
+/// no-space serialization assumption as [`RESULT_TYPE_KEY`].
+const TASK_SUBTYPE_KEY: &str = "\"subtype\":\"task_";
+
 /// Encode one user message in the CLI's `stream-json` **input** framing: a single
 /// self-delimiting JSON line the CLI reads off stdin as a turn of conversation.
 ///
@@ -489,6 +541,38 @@ pub(crate) fn user_message(text: &str) -> String {
         },
     });
     format!("{frame}\n")
+}
+
+/// The `stream-json` lines claude 2.1.280 printed in the background-task probes, reduced to their `system`/`result` frames. Shared by the
+/// [`pending_background_tasks`] unit test and the worker's stub test, so both read the
+/// *same* stream. No line carries a single quote: the worker test prints them through
+/// a shell `printf '%s\n' '…'`.
+#[cfg(test)]
+pub(crate) mod task_fixtures {
+    /// The background-task snapshot as a backgrounded Bash call starts.
+    pub(crate) const BG_CHANGED_ON: &str = r#"{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"bs1qkxfxo","task_type":"local_bash","description":"sleep 20; echo done > marker.txt"}]}"#;
+    /// The backgrounded Bash call opening its task.
+    pub(crate) const BG_STARTED: &str = r#"{"type":"system","subtype":"task_started","task_id":"bs1qkxfxo","tool_use_id":"toolu_014h","description":"sleep 20; echo done > marker.txt","is_backgrounded":true,"task_type":"local_bash"}"#;
+    /// The snapshot emptied after the final result, as claude tears the task down.
+    pub(crate) const BG_CHANGED_OFF: &str =
+        r#"{"type":"system","subtype":"background_tasks_changed","tasks":[]}"#;
+    /// The task patched to `killed` — a `task_*` subtype the scan ignores.
+    pub(crate) const BG_KILLED: &str = r#"{"type":"system","subtype":"task_updated","task_id":"bs1qkxfxo","patch":{"status":"killed"}}"#;
+    /// The killed task's closing notification, after the result that ended the run.
+    pub(crate) const BG_STOPPED: &str = r#"{"type":"system","subtype":"task_notification","task_id":"bs1qkxfxo","tool_use_id":"toolu_014h","status":"stopped"}"#;
+    /// A Monitor opening its task.
+    pub(crate) const MON_STARTED: &str = r#"{"type":"system","subtype":"task_started","task_id":"bmon1","tool_use_id":"toolu_02mo","description":"watch the build log","task_type":"monitor"}"#;
+    /// The Monitor's watched command ending, between the first and second results.
+    pub(crate) const MON_DONE: &str = r#"{"type":"system","subtype":"task_notification","task_id":"bmon1","tool_use_id":"toolu_02mo","status":"completed"}"#;
+    /// The first turn's success result.
+    pub(crate) const RESULT_1: &str = r#"{"type":"result","subtype":"success","is_error":false,"terminal_reason":"completed","num_turns":2}"#;
+    /// The second turn's success result (the Monitor run's last).
+    pub(crate) const RESULT_2: &str = r#"{"type":"result","subtype":"success","is_error":false,"terminal_reason":"completed","num_turns":3}"#;
+
+    /// Join fixture lines into one JSONL stdout.
+    pub(crate) fn jsonl(lines: &[&str]) -> String {
+        lines.join("\n")
+    }
 }
 
 #[cfg(test)]
@@ -691,6 +775,56 @@ mod tests {
             result_envelope(stdout),
             Some(r#"{"type":"result","subtype":"success","is_error":false}"#)
         );
+    }
+
+    #[test]
+    fn pending_background_tasks_reads_the_three_probes() {
+        use task_fixtures::*;
+        // Background Bash: started before the only result, notified after it — the
+        // task claude killed with the run.
+        let background = jsonl(&[
+            BG_CHANGED_ON,
+            BG_STARTED,
+            RESULT_1,
+            BG_CHANGED_OFF,
+            BG_KILLED,
+            BG_STOPPED,
+        ]);
+        assert_eq!(pending_background_tasks(&background), 1);
+        // The envelope alone still reads success: the backstop, not `classify`, is
+        // what tells this run apart.
+        assert_eq!(result_envelope(&background), Some(RESULT_1));
+
+        // Monitor: notified between the first and the second result, so the last
+        // result has nothing pending.
+        let monitor = jsonl(&[MON_STARTED, RESULT_1, MON_DONE, RESULT_2]);
+        assert_eq!(pending_background_tasks(&monitor), 0);
+
+        // Foreground Bash emits no task event at all.
+        let foreground = jsonl(&[r#"{"type":"system","subtype":"init"}"#, RESULT_1]);
+        assert_eq!(pending_background_tasks(&foreground), 0);
+
+        // A task started and no result line: the run never finished, so there is no
+        // final result to hold the task against.
+        assert_eq!(pending_background_tasks(&jsonl(&[BG_STARTED])), 0);
+        assert_eq!(pending_background_tasks(""), 0);
+    }
+
+    #[test]
+    fn pending_background_tasks_counts_each_open_id_once() {
+        use task_fixtures::*;
+        // Two distinct tasks open at the last result count twice; a repeated start of
+        // the same id counts once; a notification for an id never started is inert.
+        let two = jsonl(&[BG_STARTED, MON_STARTED, BG_STARTED, RESULT_1]);
+        assert_eq!(pending_background_tasks(&two), 2);
+        let stray = jsonl(&[MON_DONE, BG_STARTED, RESULT_1]);
+        assert_eq!(pending_background_tasks(&stray), 1);
+        // A tool_result whose text merely quotes the frame is not a task event.
+        let quoted = jsonl(&[
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","content":"{\"type\":\"system\",\"subtype\":\"task_started\",\"task_id\":\"x\"}"}]}}"#,
+            RESULT_1,
+        ]);
+        assert_eq!(pending_background_tasks(&quoted), 0);
     }
 
     // ---- StreamState correlator ---------------------------------------------

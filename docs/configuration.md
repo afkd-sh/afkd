@@ -1901,6 +1901,17 @@ service that gets a fresh `work_dir` every fire (an `in_worktree` pipeline) can 
 resume *within* one fire, never across fires — `session "@{run:thread}"` pays off
 where `work_dir` is stable.
 
+afkd starts claude with its **background tasks off** and its Bash command ceiling at
+**one hour**, set in the child's environment rather than as flags. A headless run
+cannot be woken once it writes its final result, and claude kills whatever it left
+running in the background at that moment, so a run that backgrounds its build and
+ends its turn would otherwise read as finished with the work undone. With
+backgrounding off, a long command runs in the foreground instead, for up to an hour
+(the agent's default `timeout`) rather than claude's own ten minutes. A service
+`env { … }` naming `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS` or `BASH_MAX_TIMEOUT_MS`
+overrides afkd's value. Whatever the setting, a run that still ends with background work
+pending does not finish: its step faults and the fire takes `on_fail`.
+
 ```conf
 agent critic {
   worker claude {

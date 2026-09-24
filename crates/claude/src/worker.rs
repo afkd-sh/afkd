@@ -115,6 +115,21 @@ pub fn classify(stdout: &str) -> RunOutcome {
     }
 }
 
+/// Downgrade a [`RunOutcome::Finished`] to [`RunOutcome::Abandoned`] when `pending`
+/// background tasks were still open at the final result
+/// ([`crate::stream::pending_background_tasks`]): the envelope says success, but claude
+/// killed that work with the run. Every other outcome passes through untouched — a
+/// turn-limit or no-reply run is already a fault, and its own reason is the more useful
+/// one.
+fn abandon_if_pending(outcome: RunOutcome, pending: usize) -> RunOutcome {
+    match outcome {
+        RunOutcome::Finished { .. } if pending > 0 => RunOutcome::Abandoned {
+            pending: u32::try_from(pending).unwrap_or(u32::MAX),
+        },
+        other => other,
+    }
+}
+
 /// Emit a bounded snippet of a worker's stderr when its run did not finish, so
 /// an acceptance failure has a diagnostic trail without dumping a chatty child's
 /// full (potentially multi-megabyte) stderr.
@@ -394,6 +409,19 @@ struct Collected {
 /// resumes. It degrades to today's behaviour, never breaks a run.
 const RESUME_MISS: &str = "No conversation found with session ID";
 
+/// The switch that turns claude's background tasks off, set on every spawn. Probed
+/// against claude 2.1.280: it drops `run_in_background` from the Bash and Agent tools
+/// and turns off auto-backgrounding, so a Bash call that reaches its timeout is killed
+/// rather than moved to the background. A headless run cannot be woken after its final
+/// result, so anything it backgrounds dies with it — the run would read as finished
+/// with its work undone.
+const DISABLE_BACKGROUND_TASKS_ENV: (&str, &str) = ("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "1");
+
+/// claude's ceiling on one foreground Bash call, set on every spawn. It defaults to
+/// 600000 (10 min) in 2.1.280; with backgrounding off, a longer gate would be killed at
+/// 10 min, so it is raised to the engine's 1 h default per-agent deadline, which stays the run's real bound.
+const BASH_MAX_TIMEOUT_ENV: (&str, &str) = ("BASH_MAX_TIMEOUT_MS", "3600000");
+
 /// Whether a collected outcome is a **resume miss** — the run produced no reply
 /// *and* its stderr carries the not-found marker. Precise on purpose: a bare
 /// `NoReply` (a genuine empty reply) is not a miss and must not trigger a respawn.
@@ -451,6 +479,10 @@ impl ClaudeWorker {
             // backing store grants its dirs read-write but carves hooks/config
             // read-only so a confined agent cannot plant a sandbox-escape vector.
             .read_only_carveouts(task.read_only_carveouts.clone())
+            // Background tasks off and the foreground Bash ceiling at one hour, so the
+            // agent cannot leave work behind its final result. Set BEFORE the task's own
+            // `env { … }`, because `envs` extends: a service naming either still wins.
+            .envs([DISABLE_BACKGROUND_TASKS_ENV, BASH_MAX_TIMEOUT_ENV])
             .envs(task.extra_env.clone())
             // The run context the composer late-binds a `@{run:scratch_dir}` policy path
             // against (ADR-0011 §4.3), built from the fire's `RunContext`, not this env.
@@ -584,9 +616,13 @@ impl ClaudeWorker {
             Ok((stdout, stderr)) => {
                 // Under `stream-json` the stdout is JSONL, not one envelope: locate the
                 // terminal `result` line and feed only that to the unchanged `classify`
-                // (a stream with no result line → `classify("")` → `NoReply`).
+                // (a stream with no result line → `classify("")` → `NoReply`). A success
+                // with background work still pending at that line is abandoned instead.
                 let stdout_str = String::from_utf8_lossy(&stdout);
-                let outcome = classify(crate::stream::result_envelope(&stdout_str).unwrap_or(""));
+                let outcome = abandon_if_pending(
+                    classify(crate::stream::result_envelope(&stdout_str).unwrap_or("")),
+                    crate::stream::pending_background_tasks(&stdout_str),
+                );
                 // Carry the raw stderr back to the caller: it decides whether this is a
                 // resume-miss worth respawning (its marker vs. a genuine empty reply) and
                 // whether to log the headless diagnostic — neither belongs to one spawn.
@@ -953,6 +989,122 @@ mod tests {
     /// sizes the node's `OUT`.
     const STREAM_TOOL_USE_ID: &str = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"call-1","name":"Bash","input":{"command":"cargo check"}}]}}"#;
     const STREAM_TOOL_RESULT_ID: &str = r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"call-1","is_error":false,"content":"line one\nline two"}]}}"#;
+
+    /// A claude worker launching `script` in place of the real CLI.
+    fn stub_worker(script: &std::path::Path) -> ClaudeWorker {
+        ClaudeWorker::with_program(
+            script.to_string_lossy().into_owned(),
+            ChildProcessGroups::new(),
+            BTreeMap::new(),
+        )
+    }
+
+    #[test]
+    fn a_success_with_a_background_task_pending_is_abandoned() {
+        // The probe's background-Bash stream with the stubs' success envelope in the
+        // result slot: the task started before the final result and was notified only
+        // after it, so claude killed it with the run — not a finish.
+        use crate::stream::task_fixtures::*;
+        let (_dir, script) = shell_stub(&format!(
+            "printf '%s\\n' '{BG_CHANGED_ON}' '{BG_STARTED}' '{SUCCESS_ENVELOPE}' '{BG_CHANGED_OFF}' '{BG_KILLED}' '{BG_STOPPED}'"
+        ));
+        let task = WorkerTask::new("builder", "claude", "go", _dir.path());
+        assert_eq!(
+            run_until_launched(&stub_worker(&script), &task),
+            RunOutcome::Abandoned { pending: 1 }
+        );
+
+        // The same stream without the start: the stray notification is inert and the
+        // run finishes.
+        let (_dir, script) = shell_stub(&format!(
+            "printf '%s\\n' '{BG_CHANGED_ON}' '{SUCCESS_ENVELOPE}' '{BG_CHANGED_OFF}' '{BG_KILLED}' '{BG_STOPPED}'"
+        ));
+        let task = WorkerTask::new("builder", "claude", "go", _dir.path());
+        assert!(matches!(
+            run_until_launched(&stub_worker(&script), &task),
+            RunOutcome::Finished { .. }
+        ));
+    }
+
+    #[test]
+    fn only_a_finished_run_is_abandoned() {
+        // A fault already carries the more useful reason; pending work does not
+        // overwrite it, and a finish with nothing pending stays a finish.
+        assert_eq!(
+            abandon_if_pending(RunOutcome::Unfinished, 2),
+            RunOutcome::Unfinished
+        );
+        assert_eq!(
+            abandon_if_pending(RunOutcome::NoReply, 1),
+            RunOutcome::NoReply
+        );
+        assert_eq!(
+            abandon_if_pending(RunOutcome::finished(), 0),
+            RunOutcome::finished()
+        );
+        assert_eq!(
+            abandon_if_pending(RunOutcome::finished(), 3),
+            RunOutcome::Abandoned { pending: 3 }
+        );
+    }
+
+    #[test]
+    fn the_spawn_disables_background_tasks_and_a_service_env_overrides_it() {
+        // Every claude spawn runs with background tasks off and the Bash ceiling at one
+        // hour; because the spec's envs EXTEND, a service's own `env { … }` naming either
+        // variable still wins (the last writer), each independently of the other.
+        let dir = tempfile::TempDir::new().unwrap();
+        let log = dir.path().join("env.log");
+        let (_stub_dir, script) = shell_stub(&format!(
+            "echo \"$CLAUDE_CODE_DISABLE_BACKGROUND_TASKS $BASH_MAX_TIMEOUT_MS\" >> '{}'\nprintf '%s\\n' '{SUCCESS_ENVELOPE}'",
+            log.display()
+        ));
+        let worker = stub_worker(&script);
+        let last_line = || {
+            std::fs::read_to_string(&log)
+                .unwrap()
+                .lines()
+                .next_back()
+                .unwrap_or_default()
+                .to_string()
+        };
+
+        let task = WorkerTask::new("builder", "claude", "go", dir.path());
+        assert!(matches!(
+            run_until_launched(&worker, &task),
+            RunOutcome::Finished { .. }
+        ));
+        assert_eq!(last_line(), "1 3600000", "the provider defaults");
+
+        let mut switch_on = task.clone();
+        switch_on.extra_env.insert(
+            "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS".to_string(),
+            "0".to_string(),
+        );
+        assert!(matches!(
+            run_until_launched(&worker, &switch_on),
+            RunOutcome::Finished { .. }
+        ));
+        assert_eq!(
+            last_line(),
+            "0 3600000",
+            "a service `env {{ CLAUDE_CODE_DISABLE_BACKGROUND_TASKS … }}` wins"
+        );
+
+        let mut ceiling = task.clone();
+        ceiling
+            .extra_env
+            .insert("BASH_MAX_TIMEOUT_MS".to_string(), "1200000".to_string());
+        assert!(matches!(
+            run_until_launched(&worker, &ceiling),
+            RunOutcome::Finished { .. }
+        ));
+        assert_eq!(
+            last_line(),
+            "1 1200000",
+            "a service `env {{ BASH_MAX_TIMEOUT_MS … }}` wins"
+        );
+    }
 
     #[test]
     fn agent_stdout_events_are_decoded_and_streamed_when_capture_present() {

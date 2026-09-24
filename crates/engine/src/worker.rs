@@ -324,6 +324,12 @@ pub enum RunOutcome {
     /// killed and the run was cut short (ADR-0006 OQ1: timeout is
     /// core-guaranteed, enforced by the engine, not the provider).
     CutShort,
+    /// The run reported success but ended while work it had started in the
+    /// background was still pending; the provider killed that work with the run.
+    Abandoned {
+        /// How many background tasks were still pending at the final result.
+        pending: u32,
+    },
 }
 
 impl RunOutcome {

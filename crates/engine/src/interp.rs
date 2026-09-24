@@ -1098,6 +1098,21 @@ impl<'a> Interpreter<'a> {
                         )))
                         .timed(dur)
                     }
+                    Ok(RunOutcome::Abandoned { pending }) => {
+                        let noun = if pending == 1 { "task" } else { "tasks" };
+                        self.narrate(
+                            ctx,
+                            "ERR",
+                            &format!(
+                                "{label} (ended with {pending} background {noun} running, {})",
+                                narrate::format_duration(dur)
+                            ),
+                        );
+                        Flow::of(Signal::Fault(format!(
+                            "agent '{name}' did not finish its run (Abandoned)"
+                        )))
+                        .timed(dur)
+                    }
                     Ok(RunOutcome::NoReply) => {
                         self.narrate(
                             ctx,
@@ -2320,6 +2335,7 @@ mod tests {
             RunOutcome::Unfinished,
             RunOutcome::NoReply,
             RunOutcome::CutShort,
+            RunOutcome::Abandoned { pending: 1 },
         ] {
             let mut p = Parts::new();
             p.agents.push(agent("planner"));
@@ -5906,6 +5922,33 @@ mod tests {
         let joined = p.narrated(&[run_agent("coder", Prompt::Empty)]).join("\n");
         assert!(
             joined.contains("[ERR] run_agent: coder (turn limit, 0ms)"),
+            "{joined}"
+        );
+    }
+
+    /// `Abandoned` → `[ERR] … (ended with <n> background task(s) running, <dur>)`,
+    /// and the step faults: a success whose background work died with the run
+    /// must take `on_fail`, never `on_done`.
+    #[test]
+    fn run_agent_abandoned_is_err_background_pending() {
+        let mut p = Parts::new();
+        p.agents.push(agent("coder"));
+        p.worker.push(RunOutcome::Abandoned { pending: 1 });
+        p.worker.push(RunOutcome::Abandoned { pending: 1 });
+        p.worker.push(RunOutcome::Abandoned { pending: 2 });
+        let step = run_agent("coder", Prompt::Empty);
+        let joined = p.narrated(std::slice::from_ref(&step)).join("\n");
+        assert!(
+            joined.contains("[ERR] run_agent: coder (ended with 1 background task running, 0ms)"),
+            "{joined}"
+        );
+        assert_eq!(
+            p.run(std::slice::from_ref(&step)),
+            Signal::Fault("agent 'coder' did not finish its run (Abandoned)".to_string()),
+        );
+        let joined = p.narrated(&[step]).join("\n");
+        assert!(
+            joined.contains("[ERR] run_agent: coder (ended with 2 background tasks running, 0ms)"),
             "{joined}"
         );
     }
