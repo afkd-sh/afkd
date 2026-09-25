@@ -208,11 +208,19 @@ pub fn run_headless(
     // client renders a full dashboard without reading the daemon config. The host
     // stays a pure relay — it folds live state onto these entries but never derives
     // any of the config-shaped fields itself.
+    //
+    // The daemon's one discovery point (ADR-0082): the installed-plugin tier is read
+    // **here**, at the process entry — before the seed, which renders a plugin kind's
+    // `display_name` and `info_keys` off it — and the resulting registry is carried into
+    // the build and into the autoscale mint path below (each reload discovers again,
+    // once). Discovery reads manifests and runs nothing, so hoisting it above the socket
+    // changes no side effect.
+    let providers = ProviderRegistry::installed_strict()?;
     let registry = sandbox_registry(&config.sandboxes);
     let seed: Vec<ServiceState> = config
         .services
         .iter()
-        .map(|svc| service_state(&config, svc, &registry))
+        .map(|svc| service_state(&config, svc, &registry, &providers))
         .collect();
     let base: Arc<dyn Reporter> = Arc::clone(&reporter) as Arc<dyn Reporter>;
     // The run's orphan stash (ADR-0028), minted here because it is shared by the two halves
@@ -308,15 +316,12 @@ pub fn run_headless(
     );
     let observer: Arc<dyn Reporter> = Arc::clone(&autoscale) as Arc<dyn Reporter>;
 
-    // Build the supervisor once (ADR-0028 keeps both the chokepoint and the services so a
-    // reload can reconcile against a recipe map). `None` sink → the console `StdioSink`;
-    // the broadcasting reporter is attached so trigger diagnostics and running-set
-    // tracking flow (and fan out to clients). Its `?` is defensive: `run_mode` validated +
-    // constructed this same config up front, so a construct fault is caught before this is
-    // reached. The daemon's one discovery point (ADR-0082): the installed-plugin tier is
-    // read **here**, at the process entry, and the resulting registry is carried into the
-    // build and into the autoscale mint path below (each reload discovers again, once).
-    let providers = ProviderRegistry::installed_strict()?;
+    // Build the supervisor once (ADR-0028 keeps both the chokepoint and the services so
+    // a reload can reconcile against a recipe map). `None` sink → the console
+    // `StdioSink`; the broadcasting reporter is attached so trigger diagnostics and
+    // running-set tracking flow (and fan out to clients). Its `?` is defensive: `run_mode`
+    // validated + constructed this same config up front, so a construct fault is caught
+    // before this is reached. `providers` is the one discovery made above the seed.
     let (process_groups, active_runs, queues, services) = match build_first(
         &providers,
         &config,
@@ -765,7 +770,7 @@ fn headless_reload(
             // reach the clients. `&&` short-circuits, so the second pass only runs on a
             // config that already behaves the same, on a path a human just triggered.
             if behaves_the_same(&new, &cor.config, &schema)
-                && wire_drift(&cor.config, &new, &[]).is_empty()
+                && wire_drift(&cor.config, &new, &[], &providers).is_empty()
             {
                 // All-zero verdicts *is* the honest summary of a reload nobody can see;
                 // route it through `reload_summary` so the no-op wording is owned in one
@@ -890,7 +895,7 @@ fn headless_reload(
             // rather than beside the broadcast because the ones the reconcile verdict does
             // *not* name earn a detail line of their own, and it belongs with the other
             // per-service details.
-            let wire_changed = wire_drift(&cor.config, &new, &result.added);
+            let wire_changed = wire_drift(&cor.config, &new, &result.added, &providers);
             for svc in &wire_changed {
                 if result.changed.contains(&svc.name) {
                     continue;
@@ -921,7 +926,7 @@ fn headless_reload(
 
             // Built *before* `*new` moves into the config-of-record.
             let added_registry = sandbox_registry(&new.sandboxes);
-            let added = added_service_states(&new, &result.added, &added_registry);
+            let added = added_service_states(&new, &result.added, &added_registry, &providers);
             let orphaned = result.orphaned.clone();
             let adopted = result.adopted.clone();
             let dropped = result.dropped.clone();
@@ -1129,13 +1134,14 @@ fn added_service_states(
     new: &Config,
     added: &[String],
     registry: &[(String, SandboxPolicy)],
+    providers: &ProviderRegistry,
 ) -> Vec<ServiceState> {
     added
         .iter()
         .filter_map(|name| new.services.iter().find(|s| &s.name == name))
         .map(|svc| ServiceState {
             state: PARKED_STATE.to_string(),
-            ..service_state(new, svc, registry)
+            ..service_state(new, svc, registry, providers)
         })
         .collect()
 }
@@ -1148,10 +1154,14 @@ fn added_service_states(
 /// (never the blank husk the broadcast reporter would otherwise append). `state` is the
 /// one field a reload-added service overrides — [`added_service_states`] parks it,
 /// because a hot reload never arms.
+///
+/// `providers` is the registry the daemon built its triggers from: a plugin trigger kind
+/// names its own dashboard noun and info-view rows in its manifest.
 pub(crate) fn service_state(
     config: &Config,
     svc: &Service,
     registry: &[(String, SandboxPolicy)],
+    providers: &ProviderRegistry,
 ) -> ServiceState {
     ServiceState {
         name: svc.name.clone(),
@@ -1163,9 +1173,9 @@ pub(crate) fn service_state(
             PARKED_STATE
         }
         .to_string(),
-        trigger_label: trigger_label(svc),
-        trigger_detail: trigger_detail(svc),
-        trigger_fields: trigger_fields(svc),
+        trigger_label: trigger_label(svc, providers),
+        trigger_detail: trigger_detail(svc, providers),
+        trigger_fields: trigger_fields(svc, providers),
         confined: uses_in_sandbox(config, svc, registry),
         busy_ms: 0,
         group: svc.group.clone(),
@@ -1215,7 +1225,7 @@ pub(crate) fn service_state(
         state_ms: None,
         // Poller-ness is a static property of the trigger kind (ADR-0070 §4b), so it is
         // decided here at the seed and rides the wire — the tui never learns a kind exists.
-        is_poller: is_poller(&svc.trigger.kind),
+        is_poller: is_poller(&svc.trigger.kind, providers),
         // Cumulative usage starts at zero and is folded onto the entry as agent fires
         // finish (host `emit`); the snapshot then carries the running total.
         tokens: 0,
@@ -1243,9 +1253,11 @@ pub(crate) fn service_state(
 /// wire and lands on the card but is now **render-unused** — the `~` sigil it once drove on
 /// the `Next` cell was dropped (ADR-0070 §4b). The built-in schedulers
 /// (interval/daily/hourly/monthly) and the fire-on-event kinds (fswatch/webhook/none)
-/// are **not** pollers.
-fn is_poller(kind: &str) -> bool {
-    kind == afkd_trello::TRIGGER_KIND
+/// are **not** pollers. Every plugin trigger kind **is** one: it runs on the same
+/// `drive_poll_loop`, whatever its plugin polls.
+fn is_poller(kind: &str, providers: &ProviderRegistry) -> bool {
+    providers.plugin_trigger(kind).is_some()
+        || kind == afkd_trello::TRIGGER_KIND
         || kind == afkd_gitea::ISSUE_TRIGGER_KIND
         || kind == afkd_gitea::PR_REVIEW_TRIGGER_KIND
         || kind == afkd_gitlab::ISSUE_TRIGGER_KIND
@@ -1295,16 +1307,24 @@ fn wire_meta(ss: &ServiceState) -> (&str, &str, bool, &str, &str, &str, &str, &s
 /// `icon` and `description` and the schema canonicalizes a declared duration, so a
 /// recolour, a re-wording and a respelled cadence are all `behaves_the_same` and all change
 /// the card (ADR-0028 amendment).
-fn wire_drift(old: &Config, new: &Config, exclude: &[String]) -> Vec<ServiceState> {
+///
+/// Both sides render against the one `providers` the reload discovered, so a plugin update
+/// that only renames its `display_name` pushes no card until the config itself changes.
+fn wire_drift(
+    old: &Config,
+    new: &Config,
+    exclude: &[String],
+    providers: &ProviderRegistry,
+) -> Vec<ServiceState> {
     let new_registry = sandbox_registry(&new.sandboxes);
     let old_registry = sandbox_registry(&old.sandboxes);
     new.services
         .iter()
         .filter(|svc| !exclude.contains(&svc.name))
         .filter_map(|svc| {
-            let new_ss = service_state(new, svc, &new_registry);
+            let new_ss = service_state(new, svc, &new_registry, providers);
             let old_svc = old.services.iter().find(|s| s.name == svc.name)?;
-            let old_ss = service_state(old, old_svc, &old_registry);
+            let old_ss = service_state(old, old_svc, &old_registry, providers);
             (wire_meta(&old_ss) != wire_meta(&new_ss)).then_some(new_ss)
         })
         .collect()
@@ -1313,8 +1333,12 @@ fn wire_drift(old: &Config, new: &Config, exclude: &[String]) -> Vec<ServiceStat
 /// The Title-Cased display noun for a registered trigger `kind`, or `None` for a kind with
 /// no name of its own. Vendor names arrive by imported const — the same rule [`is_poller`]
 /// follows for the kinds themselves — so a vendor rename, or a new vendor, carries its own
-/// name through automatically rather than needing a table here to be edited in step.
-fn trigger_display_name(kind: &str) -> Option<&'static str> {
+/// name through automatically rather than needing a table here to be edited in step. A
+/// plugin kind's noun is its manifest's `display_name`.
+fn trigger_display_name<'a>(kind: &str, providers: &'a ProviderRegistry) -> Option<&'a str> {
+    if let Some(decl) = providers.plugin_trigger(kind) {
+        return decl.display_name.as_deref();
+    }
     if kind == INTERVAL_KIND {
         Some(INTERVAL_DISPLAY_NAME)
     } else if kind == DAILY_KIND {
@@ -1379,10 +1403,10 @@ fn capitalize_first(s: &str) -> String {
 /// This vocabulary diverges from [`trigger_detail`]'s on purpose — the info view's `Kind`
 /// row still reads the config word `daily`. The detail page is where the operator reads the
 /// *configuration*; this cell is where they read the *cadence*.
-fn trigger_label(service: &Service) -> String {
+fn trigger_label(service: &Service, providers: &ProviderRegistry) -> String {
     let kind = &service.trigger.kind;
     let settings = &service.trigger.settings;
-    let Some(name) = trigger_display_name(kind) else {
+    let Some(name) = trigger_display_name(kind, providers) else {
         return capitalize_first(kind);
     };
     if kind == INTERVAL_KIND {
@@ -1411,11 +1435,24 @@ fn trigger_label(service: &Service) -> String {
 
 /// The per-kind ordered `(key, is_list)` settings table both trigger projections read —
 /// the flat [`trigger_detail`] line and the structured [`trigger_fields`] list — so the two
-/// can never name a different key set. In display order per kind; an empty slice ⇒ the
+/// can never name a different key set. In display order per kind; an empty table ⇒ the
 /// bare-kind fallback (gitea, `none`, unknown): no expandable settings, so `trigger_detail`
 /// degrades to the bare kind and `trigger_fields` yields nothing (the client's flat-line
-/// fallback).
-fn trigger_keys(kind: &str) -> &'static [(&'static str, bool)] {
+/// fallback). A plugin kind's table is its manifest's `info_keys`, a `repeatable` key
+/// reading as a list.
+fn trigger_keys<'a>(kind: &str, providers: &'a ProviderRegistry) -> Vec<(&'a str, bool)> {
+    if let Some(decl) = providers.plugin_trigger(kind) {
+        return decl
+            .info_keys
+            .iter()
+            .map(|(key, is_list)| (key.as_str(), *is_list))
+            .collect();
+    }
+    builtin_trigger_keys(kind).to_vec()
+}
+
+/// [`trigger_keys`] for a compiled-in kind.
+fn builtin_trigger_keys(kind: &str) -> &'static [(&'static str, bool)] {
     if kind == INTERVAL_KIND {
         &[("every", false), ("catch_up", false)]
     } else if kind == DAILY_KIND {
@@ -1468,11 +1505,11 @@ fn trigger_keys(kind: &str) -> &'static [(&'static str, bool)] {
 /// [`trigger_keys`] display order; a kind outside the expansion set yields an empty vec (the
 /// client falls back to the flat [`trigger_detail`] line). Formatted app-side so the settings
 /// tree never enters the pure core (the ADR-0030/ADR-0024 boundary).
-fn trigger_fields(service: &Service) -> Vec<(String, String)> {
+fn trigger_fields(service: &Service, providers: &ProviderRegistry) -> Vec<(String, String)> {
     let settings = &service.trigger.settings;
     let mut fields = Vec::new();
-    for (key, is_list) in trigger_keys(&service.trigger.kind) {
-        let value = if *is_list {
+    for (key, is_list) in trigger_keys(&service.trigger.kind, providers) {
+        let value = if is_list {
             let items = settings.list(key);
             if items.is_empty() {
                 continue;
@@ -1494,9 +1531,9 @@ fn trigger_fields(service: &Service) -> Vec<(String, String)> {
 /// [`trigger_keys`] table [`trigger_fields`] structures, so the flat line and the structured
 /// sub-fields can never disagree (the flat line is the older-daemon fallback for free). A
 /// kind outside the expansion set degrades to the bare kind.
-fn trigger_detail(service: &Service) -> String {
+fn trigger_detail(service: &Service, providers: &ProviderRegistry) -> String {
     let mut detail = service.trigger.kind.clone();
-    for (key, value) in trigger_fields(service) {
+    for (key, value) in trigger_fields(service, providers) {
         detail.push_str(&format!(" · {key} {value}"));
     }
     detail
@@ -2146,7 +2183,7 @@ mod tests {
         );
         let config = load_src(&src);
         let svc = config.services.iter().find(|s| s.name == "s").unwrap();
-        trigger_detail(svc)
+        trigger_detail(svc, &ProviderRegistry::builtin())
     }
 
     /// Build a one-service config with the given `trigger <body>` and return that
@@ -2157,7 +2194,7 @@ mod tests {
         );
         let config = load_src(&src);
         let svc = config.services.iter().find(|s| s.name == "s").unwrap();
-        trigger_label(svc)
+        trigger_label(svc, &ProviderRegistry::builtin())
     }
 
     #[test]
@@ -2208,7 +2245,7 @@ mod tests {
             } run { run_cmd "true" } }"#,
         );
         let svc = config.services.iter().find(|s| s.name == "s").unwrap();
-        let fields = trigger_fields(svc);
+        let fields = trigger_fields(svc, &ProviderRegistry::builtin());
         // Each config key is its own structured `(key, value)` — no ` · ` inside a value.
         assert_eq!(
             fields,
@@ -2226,7 +2263,7 @@ mod tests {
         for (key, value) in &fields {
             expected.push_str(&format!(" · {key} {value}"));
         }
-        assert_eq!(trigger_detail(svc), expected);
+        assert_eq!(trigger_detail(svc, &ProviderRegistry::builtin()), expected);
     }
 
     #[test]
@@ -2276,7 +2313,7 @@ mod tests {
             } run { run_cmd "true" } }"#,
         );
         let svc = config.services.iter().find(|s| s.name == "s").unwrap();
-        let fields = trigger_fields(svc);
+        let fields = trigger_fields(svc, &ProviderRegistry::builtin());
         assert_eq!(
             fields.last(),
             Some(&("catch_up".to_string(), "yes".to_string())),
@@ -2286,7 +2323,7 @@ mod tests {
         for (key, value) in &fields {
             expected.push_str(&format!(" · {key} {value}"));
         }
-        assert_eq!(trigger_detail(svc), expected);
+        assert_eq!(trigger_detail(svc, &ProviderRegistry::builtin()), expected);
     }
 
     #[test]
@@ -2314,8 +2351,8 @@ mod tests {
         // Braceless form loads and renders the same.
         let config = load_src(r#"service s { trigger none run { run_cmd "true" } }"#);
         let svc = config.services.iter().find(|s| s.name == "s").unwrap();
-        assert_eq!(trigger_detail(svc), "none");
-        assert_eq!(trigger_label(svc), "Manual");
+        assert_eq!(trigger_detail(svc, &ProviderRegistry::builtin()), "none");
+        assert_eq!(trigger_label(svc, &ProviderRegistry::builtin()), "Manual");
     }
 
     #[test]
@@ -2333,7 +2370,7 @@ mod tests {
         let registry = sandbox_registry(&config.sandboxes);
         let state = |name: &str| {
             let svc = config.services.iter().find(|s| s.name == name).unwrap();
-            service_state(&config, svc, &registry)
+            service_state(&config, svc, &registry, &ProviderRegistry::builtin())
         };
         assert!(
             state("poll").is_poller,
@@ -2343,6 +2380,103 @@ mod tests {
             !state("tick").is_poller,
             "an interval scheduler crosses is_poller=false"
         );
+    }
+
+    /// A registry holding two installed trigger kinds under `root`: `helpdesk`, which
+    /// names its dashboard noun and info-view rows, and `ops_feed`, which names neither.
+    fn presenting_registry(root: &std::path::Path) -> ProviderRegistry {
+        for (name, extra) in [
+            (
+                "helpdesk",
+                "repeatable = [\"label\"]\ndisplay_name = \"Help Desk (東京)\"\n\
+                 info_keys = [\"queue\", \"label\", \"poll_interval\"]\n",
+            ),
+            ("ops_feed", ""),
+        ] {
+            let dir = root.join(name);
+            std::fs::create_dir_all(&dir).expect("mk the plugin dir");
+            std::fs::write(
+                dir.join(crate::plugins::MANIFEST_FILENAME),
+                format!(
+                    "name = \"{name}\"\nversion = \"0.1.0\"\nproto = 1\nshape = \"provider\"\n\
+                     source = \"https://example.com/{name}\"\nexec = \"bot\"\n\n\
+                     [[trigger]]\nkind = \"{name}\"\n\
+                     settings = [\"api_key\", \"queue\", \"label\", \"poll_interval\"]\n\
+                     durations = [\"poll_interval\"]\n{extra}"
+                ),
+            )
+            .expect("manifest");
+        }
+        let (plugins, faults) = ProviderRegistry::load_plugins_from(root);
+        assert!(
+            faults.is_empty(),
+            "fixture manifests are broken: {faults:?}"
+        );
+        ProviderRegistry::with_plugins(plugins)
+    }
+
+    #[test]
+    fn a_plugin_kind_shows_its_display_name_and_info_keys() {
+        // A plugin trigger kind's card reads its manifest: the list cell is its
+        // `display_name` (wide glyphs and all), the info view's rows are exactly its
+        // `info_keys` in order — a `repeatable` key as a list, and a secret it did not list
+        // never shown — and the flat detail line is the same rows folded onto the kind.
+        // It is a poller, because it runs on `drive_poll_loop`. A kind naming neither
+        // falls back to the capitalized kind and no rows.
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let providers = presenting_registry(tmp.path());
+        let config = load_src(
+            r#"
+            service desk {
+              trigger helpdesk {
+                api_key "hd_live_5ecret"
+                queue "Ops — 東京 on-call"
+                label "bug"
+                label "緊急"
+                poll_interval "2m"
+              }
+              run { run_cmd "true" }
+            }
+            service feed { trigger ops_feed { poll_interval "30s" } run { run_cmd "true" } }
+            "#,
+        );
+        let registry = sandbox_registry(&config.sandboxes);
+        let state = |name: &str, providers: &ProviderRegistry| {
+            let svc = config.services.iter().find(|s| s.name == name).unwrap();
+            service_state(&config, svc, &registry, providers)
+        };
+
+        let desk = state("desk", &providers);
+        assert_eq!(desk.trigger_label, "Help Desk (東京)");
+        let rows = vec![
+            ("queue".to_string(), "Ops — 東京 on-call".to_string()),
+            ("label".to_string(), "bug 緊急".to_string()),
+            ("poll_interval".to_string(), "2m".to_string()),
+        ];
+        assert_eq!(desk.trigger_fields, rows);
+        let mut folded = "helpdesk".to_string();
+        for (key, value) in &desk.trigger_fields {
+            folded.push_str(&format!(" · {key} {value}"));
+        }
+        assert_eq!(
+            desk.trigger_detail, folded,
+            "the flat line is the same rows"
+        );
+        assert!(!desk.trigger_detail.contains("hd_live_5ecret"));
+        assert!(desk.is_poller);
+
+        let feed = state("feed", &providers);
+        assert_eq!(feed.trigger_label, "Ops_feed");
+        assert!(feed.trigger_fields.is_empty());
+        assert_eq!(feed.trigger_detail, "ops_feed");
+        assert!(feed.is_poller);
+
+        // The control: the same service against a registry without the plugin knows none
+        // of it — the fallback noun, no rows, and not a poller.
+        let unknown = state("desk", &ProviderRegistry::builtin());
+        assert_eq!(unknown.trigger_label, "Helpdesk");
+        assert!(unknown.trigger_fields.is_empty());
+        assert!(!unknown.is_poller);
     }
 
     #[test]
@@ -2359,7 +2493,10 @@ mod tests {
             afkd_github::ISSUE_TRIGGER_KIND,
             afkd_github::PR_REVIEW_TRIGGER_KIND,
         ] {
-            assert!(is_poller(kind), "{kind} is a poller");
+            assert!(
+                is_poller(kind, &ProviderRegistry::builtin()),
+                "{kind} is a poller"
+            );
         }
         for kind in [
             INTERVAL_KIND,
@@ -2370,7 +2507,10 @@ mod tests {
             crate::NONE_KIND,
             crate::WEBHOOK_KIND,
         ] {
-            assert!(!is_poller(kind), "{kind} is not a poller");
+            assert!(
+                !is_poller(kind, &ProviderRegistry::builtin()),
+                "{kind} is not a poller"
+            );
         }
     }
 
@@ -2643,7 +2783,7 @@ mod tests {
             "an icon is cosmetic, so the behavioural half of the fast path must still say \
              `unchanged` — the premise this fix rests on",
         );
-        let drift = wire_drift(&old, &new, &[]);
+        let drift = wire_drift(&old, &new, &[], &ProviderRegistry::builtin());
         assert_eq!(
             drifted_names(&drift),
             ["lun::vendor::refine"],
@@ -2653,7 +2793,7 @@ mod tests {
         assert_eq!(drift[0].icon, "🚀", "the fresh card carries the new glyph");
         // The other direction pins what the *absent* side renders — the 🔹 default, which is
         // why adding a first icon is a visible change at all rather than a no-op.
-        let back = wire_drift(&new, &old, &[]);
+        let back = wire_drift(&new, &old, &[], &ProviderRegistry::builtin());
         assert_eq!(
             back[0].icon, "🔹",
             "a service naming no icon renders the default"
@@ -2725,7 +2865,7 @@ mod tests {
             "a description is cosmetic, so the behavioural half of the fast path must still \
              say `unchanged` — the premise the no-restart repaint rests on",
         );
-        let drift = wire_drift(&old, &new, &[]);
+        let drift = wire_drift(&old, &new, &[], &ProviderRegistry::builtin());
         assert_eq!(
             drifted_names(&drift),
             ["lun::vendor::refine"],
@@ -2738,7 +2878,7 @@ mod tests {
         );
         // The other direction pins what the *absent* side renders: the empty string, which
         // is the info view's "no `About` band" key.
-        let back = wire_drift(&new, &old, &[]);
+        let back = wire_drift(&new, &old, &[], &ProviderRegistry::builtin());
         assert_eq!(
             back[0].description, "",
             "a service naming no description crosses empty, so the band goes",
@@ -2757,7 +2897,7 @@ mod tests {
             behaves_the_same(&new, &old, &BuiltinSchema),
             "a respelled duration means the same cadence",
         );
-        let drift = wire_drift(&old, &new, &[]);
+        let drift = wire_drift(&old, &new, &[], &ProviderRegistry::builtin());
         assert_eq!(drifted_names(&drift), ["lun::vendor::refine"]);
         assert_eq!(
             drift[0].trigger_label, "Every 60s",
@@ -2773,13 +2913,13 @@ mod tests {
         let src = cosmetic_fixture(Some("🚀"), None, "1m");
         let cfg = load_src(&src);
         assert!(
-            wire_drift(&cfg, &load_src(&src), &[]).is_empty(),
+            wire_drift(&cfg, &load_src(&src), &[], &ProviderRegistry::builtin()).is_empty(),
             "a config against itself drifts no card",
         );
         // A comment and a reflow are the same answer, through the load path a reload takes.
         let restyled = load_src(&format!("# the operator's note\n{src}\n"));
         assert!(
-            wire_drift(&cfg, &restyled, &[]).is_empty(),
+            wire_drift(&cfg, &restyled, &[], &ProviderRegistry::builtin()).is_empty(),
             "a comment-only rewrite drifts no card",
         );
         // An *added* service is an add, not a drift: the reload seeds it through
@@ -2789,14 +2929,20 @@ mod tests {
             "{src}\nservice fresh {{ trigger interval {{ every \"5m\" }} run {{ run_cmd \"true\" }} }}"
         ));
         assert!(
-            wire_drift(&cfg, &grown, &[]).is_empty(),
+            wire_drift(&cfg, &grown, &[], &ProviderRegistry::builtin()).is_empty(),
             "a name the old config lacks is an add, not a card drift",
         );
         // …and `exclude` is what the applied arm uses to say so explicitly, even when the
         // name *is* on both sides.
         let recoloured = load_src(&cosmetic_fixture(Some("🛠️"), None, "1m"));
         assert!(
-            wire_drift(&cfg, &recoloured, &["lun::vendor::refine".to_string()],).is_empty(),
+            wire_drift(
+                &cfg,
+                &recoloured,
+                &["lun::vendor::refine".to_string()],
+                &ProviderRegistry::builtin()
+            )
+            .is_empty(),
             "an excluded name never drifts, however far its card moved",
         );
     }
@@ -2843,7 +2989,7 @@ mod tests {
                 .iter()
                 .find(|s| s.name == name)
                 .unwrap_or_else(|| panic!("no service `{name}`"));
-            service_state(&config, svc, &registry)
+            service_state(&config, svc, &registry, &ProviderRegistry::builtin())
         };
         let seed_of = |name: &str| state_of(name).queue;
         assert_eq!(
@@ -2910,7 +3056,7 @@ mod tests {
         let bare = load_src(&fixture(""));
         let raised = load_src(&fixture(" { priority high }"));
 
-        let drift = wire_drift(&bare, &raised, &[]);
+        let drift = wire_drift(&bare, &raised, &[], &ProviderRegistry::builtin());
         assert_eq!(
             drifted_names(&drift),
             ["ops::batch"],
@@ -2927,7 +3073,7 @@ mod tests {
         // The other direction pins what the *absent* block renders: `normal`, the level a
         // bare `queue NAME` carries, which is why lowering a priority is a visible change
         // rather than a fall back to nothing.
-        let back = wire_drift(&raised, &bare, &[]);
+        let back = wire_drift(&raised, &bare, &[], &ProviderRegistry::builtin());
         assert_eq!(drifted_names(&back), ["ops::batch"]);
         assert_eq!(
             back[0].queue_priority, "normal",
@@ -2968,7 +3114,7 @@ mod tests {
             load_src(r#"service s { work_dir "/repo"; trigger none { } run { run_cmd "true" } }"#);
         let svc = config.services.iter_mut().find(|s| s.name == "s").unwrap();
         svc.trigger.kind = kind.to_string();
-        trigger_label(svc)
+        trigger_label(svc, &ProviderRegistry::builtin())
     }
 
     #[test]
@@ -4205,7 +4351,7 @@ mod tests {
         let seed: Vec<ServiceState> = old
             .services
             .iter()
-            .map(|svc| service_state(&old, svc, &registry))
+            .map(|svc| service_state(&old, svc, &registry, &ProviderRegistry::builtin()))
             .collect();
         let host = SocketHost::start(
             &dir.path().join("sock"),
@@ -4330,7 +4476,7 @@ mod tests {
         let seed: Vec<ServiceState> = old
             .services
             .iter()
-            .map(|svc| service_state(&old, svc, &registry))
+            .map(|svc| service_state(&old, svc, &registry, &ProviderRegistry::builtin()))
             .collect();
         let host = SocketHost::start(
             &dir.path().join("sock"),
@@ -4432,7 +4578,12 @@ mod tests {
         let old_src = cosmetic_fixture(Some("🚀"), None, "1m");
         let new_src = cosmetic_fixture(Some("🚀"), Some(ADVERSARIAL_DESCRIPTION), "1m");
 
-        let broadcast = wire_drift(&load_src(&old_src), &load_src(&new_src), &[]);
+        let broadcast = wire_drift(
+            &load_src(&old_src),
+            &load_src(&new_src),
+            &[],
+            &ProviderRegistry::builtin(),
+        );
         let registry = reload_cards_with_a_live_host(&old_src, &new_src);
         let card = |cards: &[ServiceState], name: &str| {
             cards
@@ -4866,6 +5017,7 @@ mod tests {
             &config,
             &[name.to_string()],
             &sandbox_registry(&config.sandboxes),
+            &ProviderRegistry::builtin(),
         );
         let wire_state = &wire.first().expect("added seed built").state;
         assert_eq!(

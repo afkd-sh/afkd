@@ -137,11 +137,12 @@ pub use afkd_engine::sync::lock;
 /// Mint the per-attempt run name for a unit-driven fire (ADR-0050 §5): the
 /// `<yymmdd>-<hhmmss>-<kind>-<id>-<attempt>` grammar off `clock`, with the same-second
 /// conflict rule stat-ing candidate dirs under `scratch_root`. `id` is the bare
-/// issue/pr number (already filesystem-safe); `kind` is the per-trigger constant.
+/// issue/pr number (already filesystem-safe); `kind` is the trigger's run-name word
+/// ([`ForgeUnits::run_kind`]).
 pub fn unit_run_name(
     clock: &dyn LogClock,
     scratch_root: &Path,
-    kind: &'static str,
+    kind: &str,
     id: String,
     attempt: u32,
 ) -> String {

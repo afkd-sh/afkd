@@ -63,6 +63,11 @@ const EXAMPLES: &[&str] = &[
     "trigger-transcript",
     "trigger-plugin",
     "trigger-config",
+    // Driven by `plugintrigger`'s own `the_documented_calls_transcript_is_what_afkd_sends`,
+    // which feeds its `←` lines to a scripted plugin and compares every `→` line to the
+    // request afkd really sent: the optional calls need a claim journal, a held run and a
+    // faulted attempt, which that unit seam reaches and a live daemon here does not.
+    "trigger-calls-transcript",
     "worker-transcript",
     "worker-plugin",
     "worker-config",
@@ -300,6 +305,7 @@ fn the_guide_ships_no_uncopied_example() {
     // …and the two transcripts decode, so no assertion below can pass on an unparsed page.
     for name in [
         "trigger-transcript",
+        "trigger-calls-transcript",
         "worker-transcript",
         "control-transcript",
     ] {

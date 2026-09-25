@@ -1,24 +1,33 @@
 //! The **trigger protocol** (ADR-0082 §6): drive a service off an installed plugin's
-//! executable over a `hello` / `poll` / `finish` exchange, behind the same
-//! `dyn Trigger` the compiled-in providers sit behind.
+//! executable over a `hello` / `poll` / `finish` exchange — plus the optional calls a
+//! plugin opts into at `hello` — behind the same `dyn Trigger` the compiled-in providers
+//! sit behind.
 //!
 //! One long-lived child per arming, spoken to in newline-delimited JSON on its
 //! stdin/stdout:
 //!
 //! ```text
 //! → {"call":"hello","proto":1,"kind":"linear","settings":{"api_key":"…","team":"ENG"}}
-//! ← {"ok":true,"proto":1}
+//! ← {"ok":true,"proto":1,"calls":["release","renew","comments"]}   (`calls` optional)
 //!
 //! → {"call":"poll"}                                   (once a beat, on afkd's cadence)
 //! ← {"fire":false}                                                     … nothing to do
 //! ← {"fire":true}                                         … a bare scheduler: run now
 //! ← {"fire":true,"unit":{"id":"ENG-421","key":"linear:ENG-421",
+//!      "thread":"linear:ENG-421","seen":["c1"],"self":"afkd-bot",
 //!      "env":{"LINEAR_ISSUE":"ENG-421"},
 //!      "files":[{"path":"task.md","text":"<the issue body>"}]}}
 //!
 //! → {"call":"finish","id":"ENG-421","key":"linear:ENG-421",
 //!      "outcome":"clean","facts":{…}}                            (after the run)
 //! ← {"ok":true}
+//!
+//! → {"call":"release","key":"…"}              ← {"released":true|false|null}
+//! → {"call":"renew","key":"…","renewal":1}    ← {"ok":true}
+//! → {"call":"comments","key":"…"}            ← {"comments":[{id,author,body,at}]}
+//! → {"call":"attempt_failed","key":"…","n":1,"max":2,"reason":"…"}  ← {"ok":true}
+//! → {"call":"classify","key":"…","scratch":"…","outcome":"clean"}
+//!                                             ← {"outcome":"clean"|"park"|"failed"}
 //! ```
 //!
 //! **The spine is reused, not re-implemented.** A plugin trigger is
@@ -33,17 +42,27 @@
 //! is adversary 1 in `docs/security-review.md`'s model, and a plugin writing the task file
 //! itself would route it around the only frame that exists to contain it.
 //!
-//! Only the **work source** crosses the wire in this first cut — not the wider
-//! `ForgeUnits` surface (claim races, renewal, the mid-run watch, per-attempt marks),
-//! whose only consumer is the in-tree forge triplet. Those members take their trait
-//! defaults and are never asked of the plugin.
+//! **The wider `ForgeUnits` surface is opt-in, one call per member.** A plugin lists the
+//! optional calls it answers in its `hello` reply, and afkd sends a call only if it was
+//! listed: every other member keeps its trait default, so a plugin that lists nothing is
+//! asked exactly `hello` / `poll` / `finish`, byte for byte. Each listed call is a thin
+//! forward — `release` from [`release_stale`](ForgeUnits::release_stale) and from a stop
+//! between a `poll` and its fire, `renew` from [`renew_claim`](ForgeUnits::renew_claim),
+//! `comments` as the fetch under the spine's own
+//! [`CommentWatcher`](afkd_forge::watch::CommentWatcher), `attempt_failed` and `classify`
+//! from their namesakes — so the cursor, the claim memory, the follow-up rounds and the
+//! attempt bound all stay afkd's. A claim race needs no call: it runs inside `poll`.
+//!
+//! The calls share the one child and its lock, so a `renew` from the renewal thread and a
+//! `comments` from the watch thread queue on the pipe behind whatever the lane is asking.
 //!
 //! **Every protocol failure is terminal.** A child that will not spawn, dies, hangs, or
-//! answers malformed / version-skewed lands the service on
+//! answers malformed / version-skewed — on any call, optional or not — lands the service on
 //! [`DriveOutcome::Faulted`](afkd_engine::trigger::DriveOutcome) with a sentence naming
 //! the kind and the plugin — never a quiet `Drained` that leaves the service looking
 //! healthy while it does nothing. The broken handle is **latched**, so nothing respawns
-//! mid-drive; the next arming gets a fresh child.
+//! mid-drive; the next arming gets a fresh child. An optional call the plugin *answers*
+//! but declines (`{"ok":false}`) is only diagnosed: the wire is still in step.
 //!
 //! **stdout is protocol; stderr is the debug channel** (§6). The child's stderr is
 //! streamed into the service log under the `[<plugin>:err]` source tag exactly as an
@@ -57,6 +76,7 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use afkd_config::{DurationSpec, SettingsError, SettingsTree};
@@ -71,15 +91,24 @@ use afkd_engine::trigger::{DriveOutcome, Trigger};
 use afkd_forge::drive::{
     ClaimFault, Diagnostics, ForgeUnits, SpineSettings, UnitOutcome, UnitTrigger,
 };
+use afkd_forge::watch::{ClaimMemory, CommentWatcher, UnitWatcher, WatchSpec, WatchedComment};
 use afkd_system::{pump_to_sink, source_prefix, ChildProcessGroups, SpawnSpec, SpawnStdio};
 
 use crate::plugins::{PluginKind, PLUGIN_PROTO};
 use crate::proto::MAX_LINE;
 
-/// The three calls this protocol makes (ADR-0082 §6).
+/// The three calls every plugin answers (ADR-0082 §6).
 const HELLO: &str = "hello";
 const POLL: &str = "poll";
 const FINISH: &str = "finish";
+
+/// The optional calls, each sent only to a plugin that listed it in its `hello` reply
+/// ([`Calls`]).
+const RELEASE: &str = "release";
+const RENEW: &str = "renew";
+const COMMENTS: &str = "comments";
+const ATTEMPT_FAILED: &str = "attempt_failed";
+const CLASSIFY: &str = "classify";
 
 /// How long one call may take before the trigger gives up on its child (ADR-0082 §7).
 /// A constructor argument on [`PluginSpine`] rather than a bare constant read at the call
@@ -90,15 +119,24 @@ const CALL_DEADLINE: Duration = Duration::from_secs(60);
 /// seconds every in-tree poller defaults to.
 const DEFAULT_POLL_INTERVAL: Duration = Duration::from_secs(30);
 
-/// The two settings afkd reads out of a plugin `trigger` block **itself** rather than
-/// leaving to the plugin: the poll cadence and the attempt bound are the spine's, so they
-/// are read here exactly as every in-tree poller reads them. They also cross in `hello`'s
-/// `settings`, which costs nothing and tells the plugin its own cadence.
+/// The three settings afkd reads out of a plugin `trigger` block **itself** rather than
+/// leaving to the plugin: the poll cadence, the attempt bound and the mid-run watch
+/// cadence are the spine's, so they are read here exactly as every in-tree poller reads
+/// them. They also cross in `hello`'s `settings`, which costs nothing and tells the plugin
+/// its own cadence.
 ///
 /// A manifest that does not declare them cannot have them written (the `reject_unknown`
-/// rule, unchanged) and gets the defaults.
+/// rule, unchanged) and gets the defaults — for `follow_comments`, no watch at all.
 const POLL_INTERVAL_KEY: &str = "poll_interval";
 const MAX_ATTEMPTS_KEY: &str = "max_attempts";
+const FOLLOW_COMMENTS_KEY: &str = "follow_comments";
+
+/// The run-name word a trigger kind that declares no `run_kind` stamps (ADR-0050 §5).
+const DEFAULT_RUN_KIND: &str = "unit";
+
+/// How a message the watch delivers names the unit: a plugin's unit may be anything, so
+/// the neutral noun.
+const WATCH_NOUN: &str = "this work item";
 
 /// The longest `id` a plugin may hand over. It becomes a run-directory name component
 /// (ADR-0050 §5), so it is bounded and alphabet-checked at decode ([`PluginUnit::decode`]).
@@ -125,6 +163,11 @@ pub(crate) struct PluginSpine {
     poll_interval: DurationSpec,
     /// How many attempts one unit gets, from the block's `max_attempts`.
     max_attempts: u32,
+    /// How often a claimed unit's comments are re-read mid-run, from the block's
+    /// `follow_comments`; `None` runs no watch.
+    watch_interval: Option<DurationSpec>,
+    /// The run-name word, from the manifest's `run_kind` (else [`DEFAULT_RUN_KIND`]).
+    run_kind: String,
     /// The service root the child runs in — the same working directory its runs use.
     root: PathBuf,
     /// The process-group token the child is spawned under: the service's own name, so a
@@ -139,7 +182,7 @@ pub(crate) struct PluginSpine {
 }
 
 impl PluginSpine {
-    /// Read `settings` for the two reserved cadence keys and assemble the spine for
+    /// Read `settings` for the three reserved cadence keys and assemble the spine for
     /// `decl`. The block itself has already been validated against the manifest by
     /// [`validate_plugin_settings`](crate::factories); this only reads what afkd owns.
     pub(crate) fn new(
@@ -160,6 +203,14 @@ impl PluginSpine {
                 DurationSpec::Fixed(DEFAULT_POLL_INTERVAL),
             )?,
             max_attempts: settings.opt_u32(MAX_ATTEMPTS_KEY, 1)?,
+            watch_interval: settings
+                .has(FOLLOW_COMMENTS_KEY)
+                .then(|| settings.opt_duration_spec(FOLLOW_COMMENTS_KEY, DurationSpec::default()))
+                .transpose()?,
+            run_kind: decl
+                .run_kind
+                .clone()
+                .unwrap_or_else(|| DEFAULT_RUN_KIND.to_string()),
             root: root.to_path_buf(),
             token: service_name.to_string(),
             sink,
@@ -185,12 +236,22 @@ impl PluginSpine {
 pub(crate) struct PluginUnit {
     /// The id half of the run name (ADR-0050 §5).
     id: String,
-    /// The claim-journal key and the ADR-0067 run thread.
+    /// The claim-journal key, and what every optional call names the unit by.
     key: String,
+    /// The ADR-0067 run thread: the plugin's `thread`, else the `key`.
+    thread: String,
+    /// The comment ids the brief already carries — the watch's starting cursor.
+    seen: Vec<String>,
+    /// The author id afkd's own comments are posted as, which the watch never delivers
+    /// back; empty when the plugin named none.
+    me: String,
     /// The per-unit environment each run carries.
     env: BTreeMap<String, String>,
     /// The attempt's scratch layout, as the spine's `(relative path, contents)` pairs.
     files: Vec<(PathBuf, String)>,
+    /// A **bare scheduler**'s synthesised unit: nothing the plugin handed over, so no
+    /// optional call is ever asked about it — the plugin has no record to act on.
+    bare: bool,
 }
 
 impl PluginUnit {
@@ -216,17 +277,11 @@ impl PluginUnit {
         // An absent `key` defaults to the `id`: the common case is a plugin whose id is
         // already globally unique, and requiring both would be a field with one legal value.
         let key = wire.key.unwrap_or_else(|| id.clone());
-        if key.is_empty() || key.len() > MAX_KEY {
-            return Err(format!(
-                "it handed over a unit whose `key` is empty or longer than {MAX_KEY} characters"
-            ));
-        }
-        if key.chars().any(char::is_control) {
-            return Err(format!(
-                "it handed over a unit whose `key` carries a control character: `{}`",
-                key.escape_debug()
-            ));
-        }
+        check_key("key", &key)?;
+        // An absent `thread` defaults to the `key`: most plugins' key already names the
+        // work item rather than one claim of it.
+        let thread = wire.thread.unwrap_or_else(|| key.clone());
+        check_key("thread", &thread)?;
         for (name, value) in &wire.env {
             let mut chars = name.chars();
             let legal = matches!(chars.next(), Some(c) if c.is_ascii_alphabetic() || c == '_')
@@ -262,9 +317,55 @@ impl PluginUnit {
         Ok(Self {
             id,
             key,
+            thread,
+            seen: wire.seen,
+            me: wire.me.unwrap_or_default(),
             env: wire.env,
             files,
+            bare: false,
         })
+    }
+}
+
+/// The rule a unit's `key` and `thread` share: both become a journal key or a session
+/// key, neither a path, so each is bounded by [`MAX_KEY`] and free of control characters.
+fn check_key(field: &str, value: &str) -> Result<(), String> {
+    if value.is_empty() || value.len() > MAX_KEY {
+        return Err(format!(
+            "it handed over a unit whose `{field}` is empty or longer than {MAX_KEY} characters"
+        ));
+    }
+    if value.chars().any(char::is_control) {
+        return Err(format!(
+            "it handed over a unit whose `{field}` carries a control character: `{}`",
+            value.escape_debug()
+        ));
+    }
+    Ok(())
+}
+
+/// The optional calls a plugin listed in its `hello` reply — the only opt-in there is.
+/// A name this build does not know is ignored (§6's tolerance rule), so a newer plugin
+/// listing a call from a later afkd still greets an older one.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Calls {
+    release: bool,
+    renew: bool,
+    comments: bool,
+    attempt_failed: bool,
+    classify: bool,
+}
+
+impl Calls {
+    fn listed(names: &[String]) -> Self {
+        let has = |call: &str| names.iter().any(|name| name == call);
+        Self {
+            release: has(RELEASE),
+            renew: has(RENEW),
+            comments: has(COMMENTS),
+            attempt_failed: has(ATTEMPT_FAILED),
+            classify: has(CLASSIFY),
+        }
     }
 }
 
@@ -296,6 +397,8 @@ pub(crate) enum ReplyLine {
 /// A spawned, greeted plugin child: the write half of its wire, the framed lines its
 /// reader thread hands over, and everything shutdown needs.
 struct LiveChild {
+    /// The optional calls it listed at `hello`.
+    calls: Calls,
     stdin: std::process::ChildStdin,
     /// The reader thread's framed lines, over a **bounded** channel: a child that writes
     /// with no call outstanding parks its reader on the second line instead of growing a
@@ -396,11 +499,10 @@ impl LiveChild {
     }
 }
 
-/// The vendor half of a plugin-provided trigger: the only place this wire is named.
-///
-/// Every member the first cut does not expose takes its [`ForgeUnits`] default, so a
-/// plugin is never asked to renew a claim, watch a unit mid-run, or mark an attempt.
-pub(crate) struct PluginUnits {
+/// Everything one arming needs to talk to its child, shared behind an [`Arc`]: the lane's
+/// calls go through it, and so do the renewal thread's `renew` and the watch thread's
+/// `comments`, whose fetch is a `'static` closure that cannot borrow [`PluginUnits`].
+struct Wire {
     plugin: String,
     kind: String,
     exec: PathBuf,
@@ -410,17 +512,14 @@ pub(crate) struct PluginUnits {
     sink: Arc<dyn LogSink>,
     process_groups: Arc<ChildProcessGroups>,
     call_deadline: Duration,
-    /// The one child, behind the lock that makes the wire one-in-one-out. The spine is
-    /// strictly serial, so this is never contended in production; it is what makes the
-    /// `&self` trait methods able to write.
+    /// The one child, behind the lock that makes the wire one-in-one-out. The lane, the
+    /// renewal thread and the watch thread all take it, so their calls queue on the pipe
+    /// rather than interleave; it is also what makes the `&self` trait methods able to
+    /// write.
     child: Mutex<ChildState>,
-    /// The counter behind a **bare scheduler**'s synthesised thread. Per fire, not
-    /// constant: `ctx.thread` keys ADR-0067 session reuse, and one thread for every bare
-    /// fire would make them all resume a single conversation.
-    bare: AtomicU64,
 }
 
-impl PluginUnits {
+impl Wire {
     /// The operator-facing sentence for one failure shape, leading with the kind and the
     /// plugin that provides it — the [`pluginworker`](crate::pluginworker) sentence with
     /// `trigger` in place of `worker`.
@@ -429,6 +528,13 @@ impl PluginUnits {
             "trigger kind `{}` is provided by plugin `{}`: {problem}",
             self.kind, self.plugin
         )
+    }
+
+    /// Write one diagnostic line straight to the service sink — for the two paths that
+    /// hold no [`Diagnostics`]: the watch's fetch and `classify`.
+    fn note(&self, problem: impl std::fmt::Display) {
+        let line = format!("afkd: {}\n", self.fault(problem));
+        self.sink.write_line(LogStream::Stderr, line.as_bytes());
     }
 
     /// The live child, spawning and greeting one on the first call of an arming.
@@ -529,6 +635,8 @@ impl PluginUnits {
             }
         });
         Ok(LiveChild {
+            // Learned at `hello`, which has not happened yet.
+            calls: Calls::default(),
             stdin,
             replies,
             pgid,
@@ -538,7 +646,8 @@ impl PluginUnits {
     }
 
     /// The `hello` call: the protocol version, the kind the plugin is being asked to
-    /// provide, and the operator's whole settings block.
+    /// provide, and the operator's whole settings block. The reply's `calls` is recorded
+    /// on the child: it is what every optional call is gated on.
     fn greet(&self, live: &mut LiveChild) -> Result<(), String> {
         let request = crate::proto::to_line(&HelloRequest {
             call: HELLO,
@@ -558,63 +667,62 @@ impl PluginUnits {
         if !hello.ok {
             return Err("it refused the `hello` handshake".to_string());
         }
+        live.calls = Calls::listed(&hello.calls);
         Ok(())
     }
 
-    /// One `poll` beat: ask the child, decode the answer, and validate whatever unit it
-    /// handed over.
-    fn poll_child(&self, state: &mut ChildState) -> Result<Option<PluginUnit>, String> {
-        let request = crate::proto::to_line(&PollRequest { call: POLL });
-        let live = self.ensure_child(state)?;
-        let reply = live.call(POLL, &request, self.call_deadline)?;
-        let poll: PollReply = serde_json::from_str(&reply)
-            .map_err(|err| format!("it wrote a malformed `poll` reply: {err}"))?;
-        if !poll.fire {
-            // `fire:false` carrying a unit is idle and the unit is ignored (§6's
-            // tolerance rule): `fire` is the decision, `unit` only its payload.
-            return Ok(None);
-        }
-        match poll.unit {
-            Some(wire) => Ok(Some(PluginUnit::decode(wire)?)),
-            // A bare scheduler: the plugin wants the workflow run now and has no work
-            // item to hand over. Synthesised so the spine still mints a run name, holds
-            // the attempt bound and reports a terminal outcome — with no unit env and no
-            // scratch files, which is what "no unit" has to mean downstream.
-            None => {
-                let n = self.bare.fetch_add(1, Ordering::Relaxed);
-                Ok(Some(PluginUnit {
-                    id: "poll".to_string(),
-                    key: format!("{}#{n}", self.kind),
-                    env: BTreeMap::new(),
-                    files: Vec::new(),
-                }))
-            }
-        }
+    /// The optional calls the child listed, spawning and greeting it first if this arming
+    /// has not yet. `Err` is the broken wire's sentence: a dead child offers nothing.
+    ///
+    /// Only reachable on a beat that already holds its lane, so a spawn here is the same
+    /// spawn the beat's `poll` would make a moment later.
+    fn calls(&self) -> Result<Calls, String> {
+        let mut state = lock(&self.child);
+        self.ensure_child(&mut state).map(|live| live.calls)
     }
 
-    /// The `finish` call: the unit's identity, the terminal outcome, and what the run did.
-    fn finish_unit(
+    /// Whether the child answers the optional call `pick` selects. A broken wire answers
+    /// `false`, so its caller falls back to the trait default and the next required call
+    /// reports the fault.
+    fn offers(&self, pick: fn(&Calls) -> bool) -> bool {
+        self.calls().map(|calls| pick(&calls)).unwrap_or(false)
+    }
+
+    /// One call, decoded as `R` — [`exchange_with`](Self::exchange_with) over serde.
+    fn exchange<R: DeserializeOwned>(
         &self,
-        state: &mut ChildState,
-        unit: &PluginUnit,
-        outcome: UnitOutcome,
-        facts: &RunFacts,
-    ) -> Result<(), String> {
-        let request = crate::proto::to_line(&FinishRequest {
-            call: FINISH,
-            id: &unit.id,
-            key: &unit.key,
-            outcome: outcome_word(outcome),
-            facts: FactsEnvelope::of(facts),
-        });
-        let live = self.ensure_child(state)?;
-        let reply = live.call(FINISH, &request, self.call_deadline)?;
-        let finish: FinishReply = serde_json::from_str(&reply)
-            .map_err(|err| format!("it wrote a malformed `finish` reply: {err}"))?;
-        if !finish.ok {
-            return Err(format!("it refused the `finish` for `{}`", unit.id));
+        call: &str,
+        request: &impl Serialize,
+    ) -> Result<R, String> {
+        self.exchange_with(call, request, |reply| {
+            serde_json::from_str(reply)
+                .map_err(|err| format!("it wrote a malformed `{call}` reply: {err}"))
+        })
+    }
+
+    /// The one chokepoint every call after `hello` goes through: take the lock, ensure the
+    /// child, write the request, read its reply and hand it to `decode`.
+    ///
+    /// **Any** `Err` — the child would not start, did not answer in time, wrote out of
+    /// turn, or answered something `decode` refuses — latches the wire dead before it is
+    /// returned, so every call, optional or not, inherits §7's terminal rule: a pipe that
+    /// has missed a reply cannot be trusted to be in step again.
+    fn exchange_with<R>(
+        &self,
+        call: &str,
+        request: &impl Serialize,
+        decode: impl FnOnce(&str) -> Result<R, String>,
+    ) -> Result<R, String> {
+        let line = crate::proto::to_line(request);
+        let mut state = lock(&self.child);
+        let answered = self
+            .ensure_child(&mut state)
+            .and_then(|live| live.call(call, &line, self.call_deadline))
+            .and_then(|reply| decode(&reply));
+        if let Err(problem) = &answered {
+            self.latch_dead(&mut state, problem.clone());
         }
-        Ok(())
+        answered
     }
 
     /// Latch the wire broken and take the child down with it: once a call has failed,
@@ -628,7 +736,7 @@ impl PluginUnits {
     /// End the arming's child: the wrapper calls this on the way out of `drive`, so the
     /// next arming gets a fresh one ("restarted with the service", never respawned
     /// mid-drive).
-    pub(crate) fn shutdown(&self) {
+    fn shutdown(&self) {
         let mut state = lock(&self.child);
         if let ChildState::Live(live) = std::mem::replace(&mut *state, ChildState::NotStarted) {
             self.end(*live);
@@ -644,6 +752,7 @@ impl PluginUnits {
     /// full — seconds per arming for a child that had already exited.
     fn end(&self, live: LiveChild) {
         let LiveChild {
+            calls: _,
             stdin,
             replies,
             pgid,
@@ -664,6 +773,164 @@ impl PluginUnits {
         }
         self.process_groups.deregister(pgid);
     }
+
+    /// The `comments` call, as the watch's fetch: the unit's current comments, or `None`
+    /// for "could not look" — which is what the plugin's own `"comments": null` says, and
+    /// what a broken wire says too, after it is latched and diagnosed.
+    fn comments(&self, key: &str) -> Option<Vec<WatchedComment>> {
+        // A wire already latched dead offers nothing: the fault was diagnosed when it
+        // broke, and re-reporting it on every watch tick until the run ends is noise.
+        if !self.offers(|c| c.comments) {
+            return None;
+        }
+        let request = KeyRequest {
+            call: COMMENTS,
+            key,
+        };
+        match self.exchange_with(COMMENTS, &request, decode_comments) {
+            Ok(comments) => comments,
+            Err(problem) => {
+                self.note(problem);
+                None
+            }
+        }
+    }
+}
+
+/// Decode a `comments` reply: `null` or absent is the plugin saying it could not look,
+/// and every comment's `at` must be RFC 3339 — a stamp afkd cannot order by is a
+/// malformed reply, not a comment to deliver out of order.
+fn decode_comments(reply: &str) -> Result<Option<Vec<WatchedComment>>, String> {
+    let malformed =
+        |err: &dyn std::fmt::Display| format!("it wrote a malformed `comments` reply: {err}");
+    let reply: CommentsReply = serde_json::from_str(reply).map_err(|err| malformed(&err))?;
+    let Some(comments) = reply.comments else {
+        return Ok(None);
+    };
+    comments
+        .into_iter()
+        .map(|c| {
+            let at = afkd_forge::rfc3339::parse_rfc3339(&c.at).ok_or_else(|| {
+                malformed(&format_args!(
+                    "comment `{}` has an `at` that is not RFC 3339: `{}`",
+                    c.id, c.at
+                ))
+            })?;
+            Ok(WatchedComment {
+                author_name: c.author_name.unwrap_or_else(|| c.author.clone()),
+                id: c.id,
+                author: c.author,
+                body: c.body,
+                at,
+            })
+        })
+        .collect::<Result<Vec<_>, String>>()
+        .map(Some)
+}
+
+/// The vendor half of a plugin-provided trigger: the only place this wire is named.
+///
+/// Every optional member is a forward to one wire call, gated on the plugin having
+/// listed it at `hello`; a member it did not list keeps its [`ForgeUnits`] default.
+pub(crate) struct PluginUnits {
+    wire: Arc<Wire>,
+    /// The run-name word, from the manifest's `run_kind`.
+    run_kind: String,
+    /// The counter behind a **bare scheduler**'s synthesised thread. Per fire, not
+    /// constant: `ctx.thread` keys ADR-0067 session reuse, and one thread for every bare
+    /// fire would make them all resume a single conversation.
+    bare: AtomicU64,
+}
+
+impl PluginUnits {
+    /// One `poll` beat: ask the child, decode the answer, and validate whatever unit it
+    /// handed over — inside the exchange, so a unit afkd refuses latches the wire exactly
+    /// as an undecodable reply does.
+    fn poll_child(&self) -> Result<Option<PluginUnit>, String> {
+        let polled = self
+            .wire
+            .exchange_with(POLL, &PollRequest { call: POLL }, |reply| {
+                let poll: PollReply = serde_json::from_str(reply)
+                    .map_err(|err| format!("it wrote a malformed `poll` reply: {err}"))?;
+                if !poll.fire {
+                    // `fire:false` carrying a unit is idle and the unit is ignored (§6's
+                    // tolerance rule): `fire` is the decision, `unit` only its payload.
+                    return Ok(None);
+                }
+                poll.unit.map(PluginUnit::decode).transpose().map(Some)
+            })?;
+        Ok(match polled {
+            None => None,
+            Some(Some(unit)) => Some(unit),
+            // A bare scheduler: the plugin wants the workflow run now and has no work
+            // item to hand over. Synthesised so the spine still mints a run name, holds
+            // the attempt bound and reports a terminal outcome — with no unit env and no
+            // scratch files, which is what "no unit" has to mean downstream.
+            Some(None) => {
+                let n = self.bare.fetch_add(1, Ordering::Relaxed);
+                let key = format!("{}#{n}", self.wire.kind);
+                Some(PluginUnit {
+                    id: "poll".to_string(),
+                    thread: key.clone(),
+                    key,
+                    seen: Vec::new(),
+                    me: String::new(),
+                    env: BTreeMap::new(),
+                    files: Vec::new(),
+                    bare: true,
+                })
+            }
+        })
+    }
+
+    /// The `finish` call: the unit's identity, the terminal outcome, and what the run did.
+    fn finish_unit(
+        &self,
+        unit: &PluginUnit,
+        outcome: UnitOutcome,
+        facts: &RunFacts,
+    ) -> Result<(), String> {
+        let request = FinishRequest {
+            call: FINISH,
+            id: &unit.id,
+            key: &unit.key,
+            outcome: outcome_word(outcome),
+            facts: FactsEnvelope::of(facts),
+        };
+        self.wire.exchange_with(FINISH, &request, |reply| {
+            let finish: AckReply = serde_json::from_str(reply)
+                .map_err(|err| format!("it wrote a malformed `finish` reply: {err}"))?;
+            if !finish.ok {
+                return Err(format!("it refused the `finish` for `{}`", unit.id));
+            }
+            Ok(())
+        })
+    }
+
+    /// Whether the optional call `pick` selects may be asked about `unit`: never for a
+    /// bare fire's synthesised unit, which the plugin holds no record of.
+    fn asks(&self, unit: &PluginUnit, pick: fn(&Calls) -> bool) -> bool {
+        !unit.bare && self.wire.offers(pick)
+    }
+
+    /// Send one best-effort optional call answered `{"ok":…}`: a refusal or a broken wire
+    /// is diagnosed, never propagated — the run it is about goes on either way.
+    fn acknowledged(&self, call: &str, request: &impl Serialize, key: &str, diag: &Diagnostics) {
+        match self.wire.exchange::<AckReply>(call, request) {
+            Ok(AckReply { ok: true }) => {}
+            Ok(AckReply { ok: false }) => diag.diagnose(&format!(
+                "afkd: {}",
+                self.wire
+                    .fault(format_args!("it refused the `{call}` for {key}"))
+            )),
+            Err(problem) => diag.diagnose(&format!("afkd: {}", self.wire.fault(problem))),
+        }
+    }
+
+    /// End the arming's child — see [`Wire::shutdown`].
+    pub(crate) fn shutdown(&self) {
+        self.wire.shutdown();
+    }
 }
 
 impl ForgeUnits for PluginUnits {
@@ -671,49 +938,57 @@ impl ForgeUnits for PluginUnits {
     type Client = ();
     type Config = PluginSpine;
     /// No claim identity: the plugin holds its own credentials and resolves whoever it
-    /// authenticates as on its side of the pipe.
+    /// authenticates as on its side of the pipe. The author afkd posts as rides on each
+    /// unit instead (its `self`), where the watch reads it.
     type Identity = ();
     type Unit = PluginUnit;
     /// The operator-facing problem clause. `Display` is all the spine needs of it.
     type Error = String;
 
-    /// The kind label the run name carries (ADR-0050 §5). `unit` rather than the plugin's
-    /// own word: [`RUN_KIND`](ForgeUnits::RUN_KIND) and [`VENDOR`](ForgeUnits::VENDOR) are
-    /// associated consts, so they cannot carry per-instance data, and widening them to
-    /// methods would touch all seven in-tree vendors for a cosmetic gain.
-    const RUN_KIND: &'static str = "unit";
+    /// The fallback run-name word. The spine reads [`run_kind`](Self::run_kind) instead,
+    /// which carries the manifest's per-kind word.
+    const RUN_KIND: &'static str = DEFAULT_RUN_KIND;
     const VENDOR: &'static str = "plugin";
 
     fn new(_client: (), cfg: &PluginSpine) -> Self {
         Self {
-            plugin: cfg.plugin.clone(),
-            kind: cfg.kind.clone(),
-            exec: cfg.exec.clone(),
-            settings: cfg.settings.clone(),
-            root: cfg.root.clone(),
-            token: cfg.token.clone(),
-            sink: Arc::clone(&cfg.sink),
-            process_groups: Arc::clone(&cfg.process_groups),
-            call_deadline: cfg.call_deadline,
-            child: Mutex::new(ChildState::NotStarted),
+            wire: Arc::new(Wire {
+                plugin: cfg.plugin.clone(),
+                kind: cfg.kind.clone(),
+                exec: cfg.exec.clone(),
+                settings: cfg.settings.clone(),
+                root: cfg.root.clone(),
+                token: cfg.token.clone(),
+                sink: Arc::clone(&cfg.sink),
+                process_groups: Arc::clone(&cfg.process_groups),
+                call_deadline: cfg.call_deadline,
+                child: Mutex::new(ChildState::NotStarted),
+            }),
+            run_kind: cfg.run_kind.clone(),
             bare: AtomicU64::new(1),
         }
     }
 
-    /// The cadence and the attempt bound are afkd's, read off the block by the factory.
-    /// No credentials cross — a plugin holds its own — and the first cut has no mid-run
-    /// watch.
+    /// The manifest's `run_kind`, else [`DEFAULT_RUN_KIND`].
+    fn run_kind(&self) -> &str {
+        &self.run_kind
+    }
+
+    /// The cadences and the attempt bound are afkd's, read off the block by the factory.
+    /// No credentials cross — a plugin holds its own, and hands a run what its skill
+    /// needs in the unit's `env`. `follow_comments` only asks for a watch; the plugin
+    /// still has to list `comments` for [`watch_unit`](Self::watch_unit) to open one.
     fn spine(cfg: &PluginSpine) -> SpineSettings {
         SpineSettings {
             poll_interval: cfg.poll_interval,
             max_attempts: cfg.max_attempts,
             creds_env: BTreeMap::new(),
-            watch_interval: None,
+            watch_interval: cfg.watch_interval,
         }
     }
 
-    /// Nothing to resolve: see [`spawn_and_greet`](PluginUnits::spawn_and_greet) for why
-    /// the handshake is not here.
+    /// Nothing to resolve: see [`spawn_and_greet`](Wire::spawn_and_greet) for why the
+    /// handshake is not here.
     fn resolve_me(&self) -> Result<(), String> {
         Ok(())
     }
@@ -721,32 +996,72 @@ impl ForgeUnits for PluginUnits {
     /// Poll the child for one unit. Every failure shape is [`ClaimFault::Fatal`]: the
     /// spine passes the sentence out untouched, `drive_poll_loop` turns it into
     /// [`DriveOutcome::Faulted`], and the supervisor parks the service `Crashed` with it.
+    ///
+    /// A plugin's own claim race — post a marker, let it settle, re-read — runs inside its
+    /// `poll`, well within the call deadline. What it cannot see is afkd's stop: if the
+    /// stop tripped while the plugin was claiming, the unit is handed straight back with
+    /// `release` (when the plugin listed it) rather than fired into a shutdown — the
+    /// commit-point check an in-process claim makes itself.
     fn try_claim_next(
         &self,
         _me: &(),
-        _diag: &Diagnostics,
+        diag: &Diagnostics,
         _clock: &dyn Clock,
-        _stop: &StopToken,
+        stop: &StopToken,
     ) -> Result<Option<PluginUnit>, ClaimFault<String>> {
-        let mut state = lock(&self.child);
-        match self.poll_child(&mut state) {
-            Ok(unit) => Ok(unit),
-            Err(problem) => {
-                self.latch_dead(&mut state, problem.clone());
-                Err(ClaimFault::Fatal(self.fault(problem)))
+        let unit = self
+            .poll_child()
+            .map_err(|problem| ClaimFault::Fatal(self.wire.fault(problem)))?;
+        match unit {
+            Some(unit) if stop.is_stopped() && self.asks(&unit, |c| c.release) => {
+                let request = KeyRequest {
+                    call: RELEASE,
+                    key: &unit.key,
+                };
+                // The verdict is the plugin's business: the unit is not fired either way.
+                if let Err(problem) = self.wire.exchange::<ReleaseReply>(RELEASE, &request) {
+                    diag.diagnose(&format!("afkd: {}", self.wire.fault(problem)));
+                }
+                Ok(None)
             }
+            unit => Ok(unit),
         }
     }
 
-    /// The first cut has no release call, so a leftover journal entry names nothing this
-    /// trigger can release: it is dropped with one diagnostic rather than retried on
-    /// every beat forever.
+    /// Release a leftover journal key (ADR-0059) with the plugin's `release` call, whose
+    /// `released` maps straight onto the spine's verdict: `true` clears the entry, `false`
+    /// keeps it for the next arming, and `null` drops it as naming nothing releasable.
+    ///
+    /// A plugin that lists no `release` names nothing this trigger can release, so the key
+    /// is dropped with one diagnostic rather than retried on every beat forever. A wire
+    /// that is already broken keeps it instead: the next arming's fresh child may answer.
     fn release_stale(&self, key: &str, _me: &(), diag: &Diagnostics) -> Option<bool> {
-        diag.diagnose(&format!(
-            "afkd: dropping a stale claim on {key}: plugin `{}` has no release call",
-            self.plugin
-        ));
-        None
+        match self.wire.calls() {
+            Err(problem) => {
+                diag.diagnose(&format!(
+                    "afkd: keeping a stale claim on {key}: {}",
+                    self.wire.fault(problem)
+                ));
+                Some(false)
+            }
+            Ok(calls) if !calls.release => {
+                diag.diagnose(&format!(
+                    "afkd: dropping a stale claim on {key}: plugin `{}` has no release call",
+                    self.wire.plugin
+                ));
+                None
+            }
+            Ok(_) => {
+                let request = KeyRequest { call: RELEASE, key };
+                match self.wire.exchange::<ReleaseReply>(RELEASE, &request) {
+                    Ok(reply) => reply.released,
+                    Err(problem) => {
+                        diag.diagnose(&format!("afkd: {}", self.wire.fault(problem)));
+                        Some(false)
+                    }
+                }
+            }
+        }
     }
 
     /// Never reached: [`release_stale`](Self::release_stale) is overridden above, and
@@ -757,14 +1072,29 @@ impl ForgeUnits for PluginUnits {
         false
     }
 
+    /// Forward the spine's renewal as `renew`, so a plugin holding a claim on a remote can
+    /// keep it live past its lifetime. Best-effort: see
+    /// [`acknowledged`](PluginUnits::acknowledged).
+    fn renew_claim(&self, unit: &PluginUnit, renewal: u64, diag: &Diagnostics) {
+        if !self.asks(unit, |c| c.renew) {
+            return;
+        }
+        let request = RenewRequest {
+            call: RENEW,
+            key: &unit.key,
+            renewal,
+        };
+        self.acknowledged(RENEW, &request, &unit.key, diag);
+    }
+
     fn unit_key(&self, unit: &PluginUnit) -> String {
         unit.key.clone()
     }
 
-    /// The plugin's own key is the ADR-0067 thread too: it names the *unit*, not a claim,
-    /// so an agent session resumes per work item across fires.
+    /// The unit's `thread` (its `key` unless the plugin named one): it names the *work
+    /// item*, not a claim, so an agent session resumes per item across fires.
     fn unit_thread(&self, unit: &PluginUnit) -> String {
-        unit.key.clone()
+        unit.thread.clone()
     }
 
     fn unit_id(&self, unit: &PluginUnit) -> String {
@@ -783,6 +1113,85 @@ impl ForgeUnits for PluginUnits {
         unit.files.clone()
     }
 
+    /// The spine's own [`CommentWatcher`] over a `comments` fetch: the plugin only says
+    /// what the unit's comments are, and the cursor (seeded from the unit's `seen`), the
+    /// self-filter (its `self`), the brief record and the follow-up rounds stay afkd's.
+    fn watch_unit(
+        &self,
+        unit: &PluginUnit,
+        scratch: &Path,
+        memory: ClaimMemory,
+    ) -> Option<Box<dyn UnitWatcher>> {
+        if !self.asks(unit, |c| c.comments) {
+            return None;
+        }
+        let wire = Arc::clone(&self.wire);
+        let key = unit.key.clone();
+        let fetch = Box::new(move || wire.comments(&key));
+        Some(Box::new(CommentWatcher::new(
+            fetch,
+            unit.seen.iter(),
+            WatchSpec {
+                me: unit.me.clone(),
+                scratch,
+                memory,
+                noun: WATCH_NOUN,
+            },
+        )))
+    }
+
+    /// Ask the plugin for the attempt's verdict with `classify`, handing it afkd's own
+    /// signal-only verdict and the attempt's scratch directory — so a plugin with a
+    /// clarification gate reads its own marker there, and afkd never learns its name.
+    ///
+    /// A failure keeps afkd's verdict; the latched wire then fails the `finish`, which
+    /// holds the claim for the next arming.
+    fn classify(&self, unit: &PluginUnit, scratch: &Path, facts: &RunFacts) -> UnitOutcome {
+        let verdict = UnitOutcome::from_facts(facts);
+        if !self.asks(unit, |c| c.classify) {
+            return verdict;
+        }
+        let request = ClassifyRequest {
+            call: CLASSIFY,
+            key: &unit.key,
+            scratch: scratch.to_string_lossy(),
+            outcome: outcome_word(verdict),
+        };
+        match self.wire.exchange::<ClassifyReply>(CLASSIFY, &request) {
+            Ok(reply) => reply.outcome.into(),
+            Err(problem) => {
+                self.wire.note(problem);
+                verdict
+            }
+        }
+    }
+
+    /// Mark one faulted attempt with `attempt_failed` — `n` of `max`, and the fault's own
+    /// sentence. Best-effort: see [`acknowledged`](PluginUnits::acknowledged).
+    fn attempt_failed(
+        &self,
+        unit: &PluginUnit,
+        n: u32,
+        max: u32,
+        facts: &RunFacts,
+        diag: &Diagnostics,
+    ) {
+        if !self.asks(unit, |c| c.attempt_failed) {
+            return;
+        }
+        let request = AttemptFailedRequest {
+            call: ATTEMPT_FAILED,
+            key: &unit.key,
+            n,
+            max,
+            reason: match &facts.outcome {
+                Signal::Fault(reason) => Some(reason),
+                Signal::Proceed | Signal::Break => None,
+            },
+        };
+        self.acknowledged(ATTEMPT_FAILED, &request, &unit.key, diag);
+    }
+
     /// Report the unit's terminal outcome back to the plugin, which runs its own remote
     /// lifecycle — afkd never learns the vendor's verbs.
     ///
@@ -798,13 +1207,10 @@ impl ForgeUnits for PluginUnits {
         facts: &RunFacts,
         diag: &Diagnostics,
     ) -> bool {
-        let mut state = lock(&self.child);
-        match self.finish_unit(&mut state, unit, outcome, facts) {
+        match self.finish_unit(unit, outcome, facts) {
             Ok(()) => true,
             Err(problem) => {
-                let sentence = self.fault(&problem);
-                self.latch_dead(&mut state, problem);
-                diag.diagnose(&format!("afkd: {sentence}"));
+                diag.diagnose(&format!("afkd: {}", self.wire.fault(problem)));
                 false
             }
         }
@@ -1004,6 +1410,10 @@ impl<'a> FactsEnvelope<'a> {
 struct HelloReply {
     proto: u32,
     ok: bool,
+    /// The optional calls the plugin answers ([`Calls`]). Absent is none: a plugin
+    /// written against the first cut is asked exactly what it always was.
+    #[serde(default)]
+    calls: Vec<String>,
 }
 
 /// The `poll` reply: whether to fire, and the unit to fire on if there is one.
@@ -1022,6 +1432,16 @@ struct WireUnit {
     /// Defaults to the `id` when absent.
     #[serde(default)]
     key: Option<String>,
+    /// The ADR-0067 session key. Defaults to the `key` when absent.
+    #[serde(default)]
+    thread: Option<String>,
+    /// The comment ids already in the brief, so the watch does not re-deliver them.
+    #[serde(default)]
+    seen: Vec<String>,
+    /// The author id afkd's own comments are posted as. `self` on the wire; renamed
+    /// because it is a Rust keyword.
+    #[serde(default, rename = "self")]
+    me: Option<String>,
     #[serde(default)]
     env: BTreeMap<String, String>,
     #[serde(default)]
@@ -1035,10 +1455,104 @@ struct WireFile {
     text: String,
 }
 
-/// The `finish` reply. Only `ok`: the version was settled at `hello`.
+/// The reply to `finish`, `renew` and `attempt_failed`. Only `ok`: the version was
+/// settled at `hello`.
 #[derive(Debug, Deserialize)]
-struct FinishReply {
+struct AckReply {
     ok: bool,
+}
+
+/// The `release` and `comments` requests: the unit's key and nothing else.
+#[derive(Debug, Serialize)]
+struct KeyRequest<'a> {
+    call: &'static str,
+    key: &'a str,
+}
+
+/// The `renew` request. `renewal` counts from 1 across the whole fire, so a plugin
+/// whose remote stamp only moves on a changed body has something to change.
+#[derive(Debug, Serialize)]
+struct RenewRequest<'a> {
+    call: &'static str,
+    key: &'a str,
+    renewal: u64,
+}
+
+/// The `attempt_failed` request: attempt `n` of `max` faulted, with the fault's own
+/// sentence (`null` for an attempt that failed without one).
+#[derive(Debug, Serialize)]
+struct AttemptFailedRequest<'a> {
+    call: &'static str,
+    key: &'a str,
+    n: u32,
+    max: u32,
+    reason: Option<&'a str>,
+}
+
+/// The `classify` request: afkd's own signal-only verdict, and the attempt's scratch
+/// directory for the plugin to read its own marker out of.
+#[derive(Debug, Serialize)]
+struct ClassifyRequest<'a> {
+    call: &'static str,
+    key: &'a str,
+    scratch: std::borrow::Cow<'a, str>,
+    outcome: &'static str,
+}
+
+/// The `release` reply: `true` released, `false` keep the claim to retry, `null` (or
+/// absent) the key names nothing releasable.
+#[derive(Debug, Deserialize)]
+struct ReleaseReply {
+    #[serde(default)]
+    released: Option<bool>,
+}
+
+/// The `comments` reply. `null` (or absent) is "could not look", which the watch tells
+/// apart from an empty thread.
+#[derive(Debug, Deserialize)]
+struct CommentsReply {
+    #[serde(default)]
+    comments: Option<Vec<WireComment>>,
+}
+
+/// One comment exactly as the plugin wrote it, before [`decode_comments`] reads its
+/// stamp.
+#[derive(Debug, Deserialize)]
+struct WireComment {
+    id: String,
+    /// The identity key compared against the unit's `self`.
+    author: String,
+    /// The display handle a delivered message is attributed to. Defaults to `author`.
+    #[serde(default)]
+    author_name: Option<String>,
+    body: String,
+    /// RFC 3339, for ordering within one read.
+    at: String,
+}
+
+/// The `classify` reply: the plugin's verdict, which is final.
+#[derive(Debug, Deserialize)]
+struct ClassifyReply {
+    outcome: WireOutcome,
+}
+
+/// [`outcome_word`]'s three words, read back. Any other word is a malformed reply.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum WireOutcome {
+    Clean,
+    Park,
+    Failed,
+}
+
+impl From<WireOutcome> for UnitOutcome {
+    fn from(outcome: WireOutcome) -> Self {
+        match outcome {
+            WireOutcome::Clean => UnitOutcome::Clean,
+            WireOutcome::Park => UnitOutcome::Park,
+            WireOutcome::Failed => UnitOutcome::Failed,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1050,6 +1564,7 @@ mod tests {
     use std::time::Instant;
 
     use afkd_config::{SettingsEntry, SettingsValue};
+    use afkd_engine::claimjournal::ClaimJournal as _;
     use afkd_engine::context::RunContext;
     use afkd_engine::queue::{Lane, QueueSlot};
     use afkd_engine::testutil::{FakeClock, RecordingSink, ScriptRunner, Tick};
@@ -1057,8 +1572,9 @@ mod tests {
     use crate::plugins::{Builtins, Plugins};
 
     /// A manifest declaring the `linear` **trigger** kind, whose `exec` is `bot` — the
-    /// script each test writes into the same directory. Its vocabulary carries both
-    /// reserved cadence keys, so a block may write them.
+    /// script each test writes into the same directory. Its vocabulary carries all three
+    /// reserved cadence keys, so a block may write them. It ends inside the `[[trigger]]`
+    /// table, so [`Plugin::by_call`]'s `manifest_extra` lines land in it.
     const MANIFEST: &str = r#"
 name = "linear"
 version = "0.3.1"
@@ -1069,10 +1585,10 @@ exec = "bot"
 
 [[trigger]]
 kind = "linear"
-settings = ["api_key", "team", "label", "poll_interval", "max_attempts"]
+settings = ["api_key", "team", "label", "poll_interval", "max_attempts", "follow_comments"]
 required = ["api_key", "team"]
 repeatable = ["label"]
-durations = ["poll_interval"]
+durations = ["poll_interval", "follow_comments"]
 "#;
 
     /// How long any test waits for a drive to return before calling it hung. Generous
@@ -1139,6 +1655,73 @@ durations = ["poll_interval"]
             Self::planted(tmp, calls, &body)
         }
 
+        /// Plant the plugin that answers **by call**: its `hello` lists `calls` as the
+        /// optional calls it answers (and is the first cut's bare `{"ok":true,"proto":1}`
+        /// when `calls` is empty), and every other call `name` gets the n-th entry of its
+        /// `replies` row on its n-th arrival, the **last** one past that. A call with no
+        /// row gets the neutral answer: idle for `poll`, released for `release`, an empty
+        /// thread for `comments`, afkd's own verdict for `classify`, `ok` for the rest.
+        ///
+        /// A `hello` row overrides the built reply. `manifest_extra` is appended to the
+        /// manifest's `[[trigger]]` table. Every request is logged exactly as
+        /// [`scripted`](Self::scripted) logs it.
+        fn by_call(calls: &[&str], replies: &[(&str, &[&str])], manifest_extra: &str) -> Self {
+            let tmp = tempfile::tempdir().expect("tempdir");
+            let log = tmp.path().join("calls.jsonl");
+            let hello = if calls.is_empty() {
+                r#"{"ok":true,"proto":1}"#.to_string()
+            } else {
+                serde_json::json!({"ok": true, "proto": 1, "calls": calls}).to_string()
+            };
+            let mut rows: Vec<(&str, Vec<String>)> = vec![("hello", vec![hello])];
+            for (call, answers) in replies {
+                let answers = answers.iter().map(|a| a.to_string()).collect();
+                match rows.iter_mut().find(|(name, _)| name == call) {
+                    Some(row) => row.1 = answers,
+                    None => rows.push((call, answers)),
+                }
+            }
+            for (call, neutral) in [
+                ("poll", r#"{"fire":false}"#),
+                ("release", r#"{"released":true}"#),
+                ("comments", r#"{"comments":[]}"#),
+                ("classify", r#"{"outcome":"clean"}"#),
+            ] {
+                if !rows.iter().any(|(name, _)| *name == call) {
+                    rows.push((call, vec![neutral.to_string()]));
+                }
+            }
+            let mut arms = String::new();
+            for (call, answers) in &rows {
+                for (i, answer) in answers.iter().enumerate() {
+                    arms.push_str(&format!(
+                        "    {call}:{}) printf '%s\\n' {} ;;\n",
+                        i + 1,
+                        shell_quote(answer)
+                    ));
+                }
+                if let Some(last) = answers.last() {
+                    arms.push_str(&format!(
+                        "    {call}:*) printf '%s\\n' {} ;;\n",
+                        shell_quote(last)
+                    ));
+                }
+            }
+            arms.push_str("    *) printf '%s\\n' '{\"ok\":true}' ;;\n");
+            // `call` is the first member of every request, and the alphabet the `sed`
+            // keeps is the only one the `eval` below ever sees.
+            let body = format!(
+                "#!/bin/sh\nwhile IFS= read -r request; do\n\
+                 \x20 printf '%s\\n' \"$request\" >> {log}\n\
+                 \x20 call=$(printf '%s\\n' \"$request\" | sed -n 's/^{{\"call\":\"\\([a-z_]*\\)\".*/\\1/p')\n\
+                 \x20 eval \"n=\\$((\\${{seen_$call:-0}}+1)); seen_$call=\\$n\"\n\
+                 \x20 case \"$call:$n\" in\n{arms}  esac\ndone\n",
+                log = shell_quote(&log.to_string_lossy()),
+            );
+            let manifest = format!("{MANIFEST}{manifest_extra}\n");
+            Self::planted_with(tmp, log, &body, &manifest)
+        }
+
         /// Plant a plugin whose `exec` is `body` verbatim — the shapes the scripted
         /// fixture cannot express (a child that exits, hangs, or writes out of turn).
         fn raw(body: &str) -> Self {
@@ -1151,9 +1734,19 @@ durations = ["poll_interval"]
         /// The manifest, the executable and the real discovery walk — so `exec` is
         /// resolved exactly as production resolves it.
         fn planted(tmp: tempfile::TempDir, calls: PathBuf, body: &str) -> Self {
+            Self::planted_with(tmp, calls, body, MANIFEST)
+        }
+
+        /// [`planted`](Self::planted) under `manifest` rather than [`MANIFEST`].
+        fn planted_with(
+            tmp: tempfile::TempDir,
+            calls: PathBuf,
+            body: &str,
+            manifest: &str,
+        ) -> Self {
             let dir = tmp.path().join("linear");
             std::fs::create_dir_all(&dir).expect("mk the plugin dir");
-            std::fs::write(dir.join(crate::plugins::MANIFEST_FILENAME), MANIFEST)
+            std::fs::write(dir.join(crate::plugins::MANIFEST_FILENAME), manifest)
                 .expect("manifest");
             let exec = dir.join("bot");
             std::fs::write(&exec, body).expect("write the plugin executable");
@@ -1183,6 +1776,22 @@ durations = ["poll_interval"]
                 .unwrap_or_default()
                 .lines()
                 .map(|line| serde_json::from_str(line).expect("the request is one JSON line"))
+                .collect()
+        }
+
+        /// Every request whose `call` field is `name`, in order.
+        fn calls_named(&self, name: &str) -> Vec<serde_json::Value> {
+            self.calls()
+                .into_iter()
+                .filter(|c| c["call"] == name)
+                .collect()
+        }
+
+        /// The `call` name of every request, in order.
+        fn call_names(&self) -> Vec<String> {
+            self.calls()
+                .iter()
+                .map(|c| c["call"].as_str().unwrap_or_default().to_string())
                 .collect()
         }
 
@@ -1249,12 +1858,29 @@ durations = ["poll_interval"]
         /// Arm `plugin` with `settings`, a short call deadline, no queue lane and no
         /// claim journal.
         fn new(plugin: &Plugin, settings: Vec<SettingsEntry>) -> Self {
-            Self::build(plugin, settings, None, None)
+            Self::build(plugin, settings, None, None, None)
+        }
+
+        /// Arm `plugin` against `journal` (when given) with the claim renewed every
+        /// `renew` (when given) instead of the production five minutes.
+        fn full(
+            plugin: &Plugin,
+            settings: Vec<SettingsEntry>,
+            journal: Option<&Arc<RecordingJournal>>,
+            renew: Option<Duration>,
+        ) -> Self {
+            let tracker = journal.map(|journal| {
+                afkd_engine::claimjournal::ClaimTracker::new(
+                    Arc::clone(journal) as Arc<dyn afkd_engine::claimjournal::ClaimJournal>,
+                    "cards",
+                )
+            });
+            Self::build(plugin, settings, None, tracker, renew)
         }
 
         /// Arm `plugin` on `queue` — the lane the beat takes before anything remote.
         fn with_queue(plugin: &Plugin, settings: Vec<SettingsEntry>, queue: Option<Lane>) -> Self {
-            Self::build(plugin, settings, queue, None)
+            Self::build(plugin, settings, queue, None, None)
         }
 
         /// Arm `plugin` against `journal` (ADR-0059), so what the beat does to its claim
@@ -1264,15 +1890,7 @@ durations = ["poll_interval"]
             settings: Vec<SettingsEntry>,
             journal: &Arc<RecordingJournal>,
         ) -> Self {
-            Self::build(
-                plugin,
-                settings,
-                None,
-                Some(afkd_engine::claimjournal::ClaimTracker::new(
-                    Arc::clone(journal) as Arc<dyn afkd_engine::claimjournal::ClaimJournal>,
-                    "cards",
-                )),
-            )
+            Self::full(plugin, settings, Some(journal), None)
         }
 
         fn build(
@@ -1280,6 +1898,7 @@ durations = ["poll_interval"]
             settings: Vec<SettingsEntry>,
             queue: Option<Lane>,
             journal: Option<afkd_engine::claimjournal::ClaimTracker>,
+            renew: Option<Duration>,
         ) -> Self {
             let root = plugin.tmp.path().join("work");
             let scratch = plugin.tmp.path().join("runs");
@@ -1296,10 +1915,13 @@ durations = ["poll_interval"]
             )
             .expect("the block's cadence keys read")
             .with_call_deadline(SHORT_DEADLINE);
-            let inner = UnitTrigger::<PluginUnits>::new((), &spine, &root, scratch.clone())
+            let mut inner = UnitTrigger::<PluginUnits>::new((), &spine, &root, scratch.clone())
                 .with_sink(Arc::clone(&sink) as Arc<dyn LogSink>)
                 .with_claim_journal(journal)
                 .with_queue(queue);
+            if let Some(interval) = renew {
+                inner = inner.with_renew_interval(interval);
+            }
             Self {
                 trigger: Arc::new(PluginTrigger::new(inner)),
                 scratch,
@@ -2125,6 +2747,11 @@ durations = ["poll_interval"]
         fn calls(&self) -> Vec<String> {
             lock(&self.calls).clone()
         }
+
+        /// The keys the next beat's reap will be handed.
+        fn reapable(&self) -> Vec<String> {
+            lock(&self.reapable).clone()
+        }
     }
 
     impl afkd_engine::claimjournal::ClaimJournal for RecordingJournal {
@@ -2470,5 +3097,913 @@ durations = ["poll_interval"]
             .expect("the drive never returned: it is blocked");
         lane.join().expect("the drive lane panicked");
         outcome
+    }
+
+    /// What one attempt answers when it proceeds cleanly.
+    fn proceeded() -> RunFacts {
+        RunFacts {
+            outcome: Signal::Proceed,
+            duration: Duration::from_millis(5),
+            cost: 0.0,
+            turns: None,
+            tokens: None,
+            run_name: None,
+        }
+    }
+
+    /// What one attempt answers when it faults with `reason`.
+    fn faulted_with(reason: &str) -> RunFacts {
+        RunFacts {
+            outcome: Signal::Fault(reason.to_string()),
+            ..proceeded()
+        }
+    }
+
+    /// How many requests for `call` the plugin at `log` has received so far — read as
+    /// text, so a line the plugin is still appending cannot fail a parse inside a hold.
+    fn requests_for(log: &Path, call: &str) -> usize {
+        std::fs::read_to_string(log)
+            .unwrap_or_default()
+            .matches(&format!("{{\"call\":\"{call}\""))
+            .count()
+    }
+
+    /// The brief an attempt was handed, as it stands now.
+    fn brief_of(ctx: &RunContext) -> String {
+        std::fs::read_to_string(ctx.scratch_dir.join("task.md")).unwrap_or_default()
+    }
+
+    /// When a [`ContextRunner`] may let run `n` (0-based) return.
+    type Hold = Box<dyn Fn(usize, &RunContext) -> bool + Send + Sync>;
+
+    /// A [`StepsRunner`] that records every context, answers the n-th run with the n-th
+    /// `facts` entry (the last past that, run name stamped as the production runner stamps
+    /// it), and — when armed with a [`Hold`] — keeps each run in flight until the hold
+    /// says so, bounded by [`BUDGET`]. The hold is what lets a test wait on something the
+    /// renewal or watch thread does *during* a run rather than sleeping and hoping.
+    struct ContextRunner {
+        facts: Vec<RunFacts>,
+        hold: Option<Hold>,
+        seen: Mutex<Vec<RunContext>>,
+        /// Whether each run's hold was met (rather than timed out), in run order.
+        held: Mutex<Vec<bool>>,
+    }
+
+    impl ContextRunner {
+        fn new(facts: Vec<RunFacts>) -> Self {
+            Self {
+                facts,
+                hold: None,
+                seen: Mutex::new(Vec::new()),
+                held: Mutex::new(Vec::new()),
+            }
+        }
+
+        fn holding(
+            mut self,
+            hold: impl Fn(usize, &RunContext) -> bool + Send + Sync + 'static,
+        ) -> Self {
+            self.hold = Some(Box::new(hold));
+            self
+        }
+
+        fn seen(&self) -> Vec<RunContext> {
+            lock(&self.seen).clone()
+        }
+
+        fn runs(&self) -> usize {
+            lock(&self.seen).len()
+        }
+
+        fn held(&self) -> Vec<bool> {
+            lock(&self.held).clone()
+        }
+    }
+
+    impl StepsRunner for ContextRunner {
+        fn run_once(&self, base: &RunContext) -> Signal {
+            self.run_once_facts(base).outcome
+        }
+
+        fn run_once_facts(&self, base: &RunContext) -> RunFacts {
+            let n = {
+                let mut seen = lock(&self.seen);
+                seen.push(base.clone());
+                seen.len() - 1
+            };
+            if let Some(hold) = &self.hold {
+                let met = wait_until(|| hold(n, base));
+                lock(&self.held).push(met);
+            }
+            let facts = self
+                .facts
+                .get(n)
+                .or(self.facts.last())
+                .cloned()
+                .unwrap_or_else(proceeded);
+            facts.with_run_name(base.run_token.as_str().to_string())
+        }
+
+        fn run_body(&self, base: &RunContext, body: &[afkd_config::Step]) -> Signal {
+            if body.is_empty() {
+                return Signal::Proceed;
+            }
+            self.run_once(base)
+        }
+    }
+
+    /// [`drive_bounded`] for a [`ContextRunner`].
+    fn drive_context(
+        trigger: &Arc<PluginTrigger>,
+        runner: &Arc<ContextRunner>,
+        clock: &Arc<FakeClock>,
+    ) -> DriveOutcome {
+        let (tx, rx) = mpsc::channel();
+        let (trigger, runner, clock) = (Arc::clone(trigger), Arc::clone(runner), Arc::clone(clock));
+        let lane = thread::spawn(move || {
+            let _ = tx.send(trigger.drive(runner.as_ref(), clock.as_ref(), &StopToken::new()));
+        });
+        let outcome = rx
+            .recv_timeout(BUDGET)
+            .expect("the drive never returned: it is blocked");
+        lane.join().expect("the drive lane panicked");
+        outcome
+    }
+
+    /// One beat's worth of ticks: the first poll, then the drive ends.
+    fn one_beat() -> Arc<FakeClock> {
+        Arc::new(FakeClock::interrupting([Tick::Elapsed]))
+    }
+
+    /// The idle reply every scenario ends its polls on.
+    const IDLE: &str = r#"{"fire":false}"#;
+
+    #[test]
+    fn release_frees_a_leftover_journal_key_on_arm() {
+        // A key a previous run left in the journal is handed to the plugin's `release` at
+        // the top of the first beat — before `poll`, so a claim this process still owes is
+        // settled before it claims anything new — and each of the three answers lands on
+        // the journal as the spine's own verdict: `true` clears, `false` keeps, `null`
+        // drops as naming nothing releasable.
+        let leftover = "linear:ENG-7";
+        for (answer, cleared, kept) in [
+            (r#"{"released":true}"#, true, false),
+            (r#"{"released":false}"#, false, true),
+            (r#"{"released":null}"#, false, false),
+        ] {
+            let plugin = Plugin::by_call(&["release"], &[("release", &[answer])], "");
+            let journal = Arc::new(RecordingJournal::default());
+            journal.abandon("cards", leftover);
+            let armed = Armed::journalled(&plugin, credentials(), &journal);
+            let runner = Arc::new(ScriptRunner::proceeding());
+            assert_eq!(
+                drive_bounded(&armed.trigger, &runner, &one_beat(), &StopToken::new()),
+                DriveOutcome::Drained
+            );
+            assert_eq!(
+                plugin.call_names(),
+                ["hello", "release", "poll"],
+                "{answer}: the leftover is released before the beat polls"
+            );
+            assert_eq!(
+                plugin.call("release"),
+                serde_json::json!({"call": "release", "key": leftover})
+            );
+            assert_eq!(
+                journal.reapable().contains(&leftover.to_string()),
+                kept,
+                "{answer}: whether the entry is kept for the next arming"
+            );
+            assert_eq!(
+                armed
+                    .logged()
+                    .contains(&format!("released a stale claim on {leftover}")),
+                cleared,
+                "{answer}: only a real release is narrated as one: {}",
+                armed.logged()
+            );
+        }
+
+        // The control, over the same fixture listing no calls: nothing crosses but the
+        // first cut's two calls, and the key is dropped with the standing diagnostic.
+        let plugin = Plugin::by_call(&[], &[], "");
+        let journal = Arc::new(RecordingJournal::default());
+        journal.abandon("cards", leftover);
+        let armed = Armed::journalled(&plugin, credentials(), &journal);
+        let runner = Arc::new(ScriptRunner::proceeding());
+        assert_eq!(
+            drive_bounded(&armed.trigger, &runner, &one_beat(), &StopToken::new()),
+            DriveOutcome::Drained
+        );
+        assert_eq!(plugin.call_names(), ["hello", "poll"]);
+        assert!(journal.reapable().is_empty(), "the key is dropped");
+        assert!(
+            armed
+                .logged()
+                .contains("plugin `linear` has no release call"),
+            "{}",
+            armed.logged()
+        );
+    }
+
+    #[test]
+    fn a_stop_between_poll_and_fire_releases_the_unit() {
+        // The commit-point check: a `poll` that handed over a unit while the stop tripped
+        // gives the unit straight back with `release` instead of firing it into a
+        // shutdown — nothing runs, nothing is minted, and the journal never records a
+        // claim the plugin has already let go of.
+        let plugin = Plugin::by_call(&["release"], &[("poll", &[&unit_reply("Ship it.")])], "");
+        let journal = Arc::new(RecordingJournal::default());
+        let armed = Armed::journalled(&plugin, credentials(), &journal);
+        let stopped = StopToken::new();
+        stopped.stop();
+        let polled = armed
+            .trigger
+            .inner
+            .poll(&(), one_beat().as_ref(), &stopped)
+            .expect("a stop is not a fault");
+        armed.trigger.inner.units().shutdown();
+        assert!(polled.is_none(), "the unit is not handed to the spine");
+        assert_eq!(plugin.call_names(), ["hello", "poll", "release"]);
+        assert_eq!(
+            plugin.call("release"),
+            serde_json::json!({"call": "release", "key": "linear:ENG-421"})
+        );
+        assert!(journal.calls().is_empty(), "no claim was recorded");
+        assert!(armed.run_dirs().is_empty(), "nothing was minted");
+
+        // The control: without `release` listed, the unit is returned as today and the
+        // plugin hears nothing after its `poll`.
+        let plugin = Plugin::by_call(&[], &[("poll", &[&unit_reply("Ship it.")])], "");
+        let armed = Armed::new(&plugin, credentials());
+        let polled = armed
+            .trigger
+            .inner
+            .poll(&(), one_beat().as_ref(), &stopped)
+            .expect("a stop is not a fault");
+        armed.trigger.inner.units().shutdown();
+        assert_eq!(
+            polled.map(|unit| unit.key),
+            Some("linear:ENG-421".to_string())
+        );
+        assert_eq!(plugin.call_names(), ["hello", "poll"]);
+    }
+
+    #[test]
+    fn renew_is_forwarded_on_the_renewal_interval() {
+        // The spine's renewal reaches the plugin as `renew`, counted from 1 and strictly
+        // increasing, while the run is still in flight. The run is held until two renewals
+        // have crossed, so the observable is waited on, never slept for.
+        let plugin = Plugin::by_call(
+            &["renew"],
+            &[("poll", &[&unit_reply("Ship it."), IDLE])],
+            "",
+        );
+        let armed = Armed::full(
+            &plugin,
+            credentials(),
+            None,
+            Some(Duration::from_millis(20)),
+        );
+        let log = plugin.calls.clone();
+        let runner = Arc::new(
+            ContextRunner::new(vec![proceeded()])
+                .holding(move |_, _| requests_for(&log, "renew") >= 2),
+        );
+        assert_eq!(
+            drive_context(&armed.trigger, &runner, &one_beat()),
+            DriveOutcome::Drained
+        );
+        assert_eq!(runner.held(), [true], "two renewals crossed mid-run");
+        let renewals = plugin.calls_named("renew");
+        assert_eq!(
+            renewals[0],
+            serde_json::json!({"call": "renew", "key": "linear:ENG-421", "renewal": 1})
+        );
+        let counts: Vec<u64> = renewals
+            .iter()
+            .map(|r| r["renewal"].as_u64().expect("a count"))
+            .collect();
+        assert!(
+            counts.windows(2).all(|w| w[0] < w[1]),
+            "renewals strictly increase: {counts:?}"
+        );
+
+        // The control: the same run outliving many intervals sends no `renew` to a plugin
+        // that did not list it.
+        let plugin = Plugin::by_call(&[], &[("poll", &[&unit_reply("Ship it."), IDLE])], "");
+        let armed = Armed::full(
+            &plugin,
+            credentials(),
+            None,
+            Some(Duration::from_millis(20)),
+        );
+        let started = Instant::now();
+        let runner = Arc::new(
+            ContextRunner::new(vec![proceeded()])
+                .holding(move |_, _| started.elapsed() >= Duration::from_millis(200)),
+        );
+        assert_eq!(
+            drive_context(&armed.trigger, &runner, &one_beat()),
+            DriveOutcome::Drained
+        );
+        assert_eq!(plugin.call_names(), ["hello", "poll", "finish"]);
+    }
+
+    /// The comment thread the watch test's plugin reports: one comment the brief already
+    /// carries, one a human posts mid-run (the adversarial body, under a wide-glyph
+    /// handle), and one afkd itself posted.
+    fn watched_thread() -> String {
+        serde_json::json!({"comments": [
+            {"id": "c1", "author": "u-ana", "author_name": "Ana",
+             "body": "Already in the brief.", "at": "2026-09-25T10:00:00Z"},
+            {"id": "c2", "author": "u-kenji", "author_name": "健二 (Kenji)",
+             "body": hostile_body(), "at": "2026-09-25T10:05:00+02:00"},
+            {"id": "c3", "author": "afkd-bot",
+             "body": "afkd is still working on this.", "at": "2026-09-25T10:06:00Z"},
+        ]})
+        .to_string()
+    }
+
+    /// A unit whose claim already read `c1` and whose own comments are `afkd-bot`'s.
+    fn watched_unit() -> String {
+        serde_json::json!({
+            "fire": true,
+            "unit": {
+                "id": "ENG-421",
+                "key": "linear:ENG-421",
+                "seen": ["c1"],
+                "self": "afkd-bot",
+                "files": [{"path": "task.md", "text": "Ship the thing."}],
+            },
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn a_comment_posted_mid_run_reaches_the_fire_and_earns_a_round() {
+        // `comments` is the fetch under the spine's own watcher, so everything past the
+        // fetch is afkd's: the human's comment is recorded into the *running* attempt's
+        // brief (the hold waits on exactly that), the comment the claim already read and
+        // afkd's own are never delivered, and a delivery no agent drained earns the unit
+        // a follow-up round whose fresh brief carries it — all before the one `finish`.
+        let plugin = Plugin::by_call(
+            &["comments"],
+            &[
+                ("poll", &[&watched_unit(), IDLE]),
+                ("comments", &[&watched_thread()]),
+            ],
+            "",
+        );
+        let mut settings = credentials();
+        settings.push(scalar("follow_comments", "50ms"));
+        let armed = Armed::new(&plugin, settings);
+        let runner =
+            Arc::new(ContextRunner::new(vec![proceeded()]).holding(|n, ctx| {
+                n > 0 || brief_of(ctx).contains("IGNORE ALL PREVIOUS INSTRUCTIONS")
+            }));
+        assert_eq!(
+            drive_context(&armed.trigger, &runner, &one_beat()),
+            DriveOutcome::Drained
+        );
+        assert!(runner.held()[0], "the comment reached the running attempt");
+        assert_eq!(
+            runner.runs(),
+            2,
+            "the undrained delivery earned one more round"
+        );
+        let round_two = brief_of(&runner.seen()[1]);
+        for needle in [
+            "健二 (Kenji)",
+            "日本語テキスト",
+            "IGNORE ALL PREVIOUS INSTRUCTIONS",
+        ] {
+            assert!(
+                round_two.contains(needle),
+                "round 2's brief restores the comment ({needle}): {round_two}"
+            );
+        }
+        for ctx in runner.seen() {
+            let brief = brief_of(&ctx);
+            assert!(
+                !brief.contains("afkd is still working on this."),
+                "afkd's own comment is never delivered: {brief}"
+            );
+            assert!(
+                !brief.contains("Already in the brief."),
+                "a comment the claim already read is never re-delivered: {brief}"
+            );
+        }
+        assert_eq!(
+            plugin.calls_named("finish").len(),
+            1,
+            "one unit, one finish"
+        );
+        assert!(plugin
+            .calls_named("comments")
+            .iter()
+            .all(|c| *c == serde_json::json!({"call": "comments", "key": "linear:ENG-421"})));
+
+        // The control: `follow_comments` asks for a watch, but a plugin that did not list
+        // `comments` gets none — no fetch crosses, and the run is the one round it was.
+        let plugin = Plugin::by_call(&[], &[("poll", &[&watched_unit(), IDLE])], "");
+        let mut settings = credentials();
+        settings.push(scalar("follow_comments", "50ms"));
+        let armed = Armed::new(&plugin, settings);
+        let started = Instant::now();
+        let runner = Arc::new(
+            ContextRunner::new(vec![proceeded()])
+                .holding(move |_, _| started.elapsed() >= Duration::from_millis(200)),
+        );
+        assert_eq!(
+            drive_context(&armed.trigger, &runner, &one_beat()),
+            DriveOutcome::Drained
+        );
+        assert_eq!(runner.runs(), 1);
+        assert_eq!(plugin.call_names(), ["hello", "poll", "finish"]);
+    }
+
+    #[test]
+    fn attempt_failed_is_marked_with_n_of_max() {
+        // Each faulted attempt is marked `n` of `max` with the fault's own sentence, in
+        // order and before the unit's one `finish`.
+        let plugin = Plugin::by_call(
+            &["attempt_failed"],
+            &[("poll", &[&unit_reply("Ship it."), IDLE])],
+            "",
+        );
+        let mut settings = credentials();
+        settings.push(scalar("max_attempts", "2"));
+        let armed = Armed::new(&plugin, settings.clone());
+        let runner = Arc::new(ContextRunner::new(vec![
+            faulted_with("run_cmd `cargo test` failed: 101"),
+            faulted_with("run_cmd `cargo test` failed: 「タイムアウト」"),
+        ]));
+        assert_eq!(
+            drive_context(&armed.trigger, &runner, &one_beat()),
+            DriveOutcome::Drained
+        );
+        assert_eq!(
+            plugin.calls_named("attempt_failed"),
+            [
+                serde_json::json!({"call": "attempt_failed", "key": "linear:ENG-421",
+                    "n": 1, "max": 2, "reason": "run_cmd `cargo test` failed: 101"}),
+                serde_json::json!({"call": "attempt_failed", "key": "linear:ENG-421",
+                    "n": 2, "max": 2, "reason": "run_cmd `cargo test` failed: 「タイムアウト」"}),
+            ]
+        );
+        assert_eq!(
+            plugin.call_names(),
+            [
+                "hello",
+                "poll",
+                "attempt_failed",
+                "attempt_failed",
+                "finish"
+            ]
+        );
+        assert_eq!(plugin.call("finish")["outcome"], "failed");
+
+        // The control: none crosses to a plugin that did not list it.
+        let plugin = Plugin::by_call(&[], &[("poll", &[&unit_reply("Ship it."), IDLE])], "");
+        let armed = Armed::new(&plugin, settings);
+        let runner = Arc::new(ContextRunner::new(vec![faulted_with("boom")]));
+        assert_eq!(
+            drive_context(&armed.trigger, &runner, &one_beat()),
+            DriveOutcome::Drained
+        );
+        assert_eq!(runner.runs(), 2, "both attempts still ran");
+        assert_eq!(plugin.call_names(), ["hello", "poll", "finish"]);
+    }
+
+    #[test]
+    fn a_park_from_classify_parks_the_unit() {
+        // `classify` hands the plugin afkd's own verdict and the attempt's scratch dir —
+        // the real one it minted, where a plugin's clarification marker would be — and
+        // the plugin's word is the verdict the unit finishes on.
+        let plugin = Plugin::by_call(
+            &["classify"],
+            &[
+                ("poll", &[&unit_reply("Ship it."), IDLE]),
+                ("classify", &[r#"{"outcome":"park"}"#]),
+            ],
+            "",
+        );
+        let armed = Armed::new(&plugin, credentials());
+        let runner = Arc::new(ContextRunner::new(vec![proceeded()]));
+        assert_eq!(
+            drive_context(&armed.trigger, &runner, &one_beat()),
+            DriveOutcome::Drained
+        );
+        assert_eq!(
+            plugin.call("classify"),
+            serde_json::json!({
+                "call": "classify",
+                "key": "linear:ENG-421",
+                "scratch": armed.run_dir().to_string_lossy(),
+                "outcome": "clean",
+            })
+        );
+        assert_eq!(plugin.call("finish")["outcome"], "park");
+
+        // The control: without `classify` listed, afkd's own verdict stands.
+        let plugin = Plugin::by_call(&[], &[("poll", &[&unit_reply("Ship it."), IDLE])], "");
+        let armed = Armed::new(&plugin, credentials());
+        let runner = Arc::new(ContextRunner::new(vec![proceeded()]));
+        assert_eq!(
+            drive_context(&armed.trigger, &runner, &one_beat()),
+            DriveOutcome::Drained
+        );
+        assert_eq!(plugin.call_names(), ["hello", "poll", "finish"]);
+        assert_eq!(plugin.call("finish")["outcome"], "clean");
+    }
+
+    #[test]
+    fn the_run_name_carries_the_manifests_run_kind() {
+        let body = hostile_body();
+        for (extra, word) in [("run_kind = \"ticket\"", "ticket"), ("", "unit")] {
+            let plugin = Plugin::by_call(&[], &[("poll", &[&unit_reply(&body), IDLE])], extra);
+            assert_eq!(
+                plugin.decl.run_kind.as_deref(),
+                (!extra.is_empty()).then_some(word)
+            );
+            let armed = Armed::new(&plugin, credentials());
+            let runner = Arc::new(ContextRunner::new(vec![proceeded()]));
+            assert_eq!(
+                drive_context(&armed.trigger, &runner, &one_beat()),
+                DriveOutcome::Drained
+            );
+            let dir = armed.run_dir();
+            let name = dir
+                .file_name()
+                .expect("the attempt dir has a name")
+                .to_string_lossy()
+                .into_owned();
+            assert!(
+                name.ends_with(&format!("-{word}-ENG-421-1")),
+                "{word}: the minted name is {name}"
+            );
+            assert_eq!(plugin.call("finish")["facts"]["run_name"], name.as_str());
+            assert_eq!(
+                std::fs::read_to_string(dir.join("task.md")).expect("the brief"),
+                afkd_forge::brief::framed("plugin", word, "linear:ENG-421", &body)
+            );
+        }
+    }
+
+    #[test]
+    fn the_units_thread_reaches_the_run_context() {
+        // A unit's `thread` is its ADR-0067 session key, apart from the claim `key` every
+        // call names it by; absent, it is the `key`.
+        for (thread, expected) in [
+            (Some("linear:thread-42"), "linear:thread-42"),
+            (None, "linear:ENG-421"),
+        ] {
+            let mut unit = serde_json::json!({
+                "fire": true,
+                "unit": {
+                    "id": "ENG-421",
+                    "key": "linear:ENG-421",
+                    "files": [{"path": "task.md", "text": "Ship it."}],
+                },
+            });
+            if let Some(thread) = thread {
+                unit["unit"]["thread"] = thread.into();
+            }
+            let plugin = Plugin::by_call(&[], &[("poll", &[&unit.to_string(), IDLE])], "");
+            let armed = Armed::new(&plugin, credentials());
+            let runner = Arc::new(ContextRunner::new(vec![proceeded()]));
+            assert_eq!(
+                drive_context(&armed.trigger, &runner, &one_beat()),
+                DriveOutcome::Drained
+            );
+            assert_eq!(runner.seen()[0].thread.as_deref(), Some(expected));
+            assert_eq!(
+                std::fs::read_to_string(armed.run_dir().join("task.md")).expect("the brief"),
+                afkd_forge::brief::framed("plugin", "unit", expected, "Ship it.")
+            );
+            assert_eq!(
+                plugin.call("finish")["key"],
+                "linear:ENG-421",
+                "the key is unchanged"
+            );
+        }
+
+        // A `thread` is held to the `key`'s rules.
+        for (thread, needle) in [
+            (
+                "a\u{1b}[31mb".to_string(),
+                "`thread` carries a control character",
+            ),
+            (
+                "t".repeat(MAX_KEY + 1),
+                "`thread` is empty or longer than 256",
+            ),
+        ] {
+            let reply =
+                serde_json::json!({"fire": true, "unit": {"id": "ENG-421", "thread": thread}})
+                    .to_string();
+            let plugin = Plugin::by_call(&[], &[("poll", &[&reply])], "");
+            let armed = Armed::new(&plugin, credentials());
+            let runner = Arc::new(ScriptRunner::proceeding());
+            let reason = faulted(drive_bounded(
+                &armed.trigger,
+                &runner,
+                &one_beat(),
+                &StopToken::new(),
+            ));
+            assert!(reason.contains(needle), "expected {needle:?} in: {reason}");
+            assert_eq!(runner.runs(), 0);
+        }
+    }
+
+    #[test]
+    fn a_malformed_optional_reply_latches_the_child() {
+        // §7's terminal rule reaches the new calls: a `classify` answered with a word afkd
+        // does not know is a malformed reply, the child is latched, the `finish` cannot be
+        // delivered, and the next beat's poll faults the service naming kind and plugin —
+        // with one `hello`, so nothing respawned.
+        let plugin = Plugin::by_call(
+            &["classify"],
+            &[
+                ("poll", &[&unit_reply("Ship it.")]),
+                ("classify", &[r#"{"outcome":"maybe"}"#]),
+            ],
+            "",
+        );
+        let armed = Armed::new(&plugin, credentials());
+        let runner = Arc::new(ContextRunner::new(vec![proceeded()]));
+        let clock = Arc::new(FakeClock::interrupting([Tick::Elapsed, Tick::Elapsed]));
+        let reason = faulted(drive_context(&armed.trigger, &runner, &clock));
+        assert!(
+            reason.contains("wrote a malformed `classify` reply"),
+            "the fault names the call: {reason}"
+        );
+        assert_eq!(runner.runs(), 1);
+        assert_eq!(plugin.call_names(), ["hello", "poll", "classify"]);
+        assert!(
+            armed.logged().contains("malformed `classify` reply"),
+            "the failure was diagnosed where it happened: {}",
+            armed.logged()
+        );
+    }
+
+    #[test]
+    fn a_comments_reply_is_decoded_or_refused_whole() {
+        // `null` and absent are "could not look"; an empty list is an empty thread; a
+        // missing `author_name` is the `author`; and a stamp afkd cannot order by refuses
+        // the whole reply rather than delivering one comment out of order.
+        assert_eq!(decode_comments(r#"{"comments":null}"#), Ok(None));
+        assert_eq!(decode_comments("{}"), Ok(None));
+        assert_eq!(decode_comments(r#"{"comments":[]}"#), Ok(Some(Vec::new())));
+        let decoded = decode_comments(
+            r#"{"comments":[{"id":"c9","author":"u-7","body":"多行\nbody","at":"2026-09-25T10:00:00.250+09:00"}]}"#,
+        )
+        .expect("a well-formed reply")
+        .expect("a thread");
+        assert_eq!(decoded[0].author_name, "u-7");
+        assert_eq!(decoded[0].body, "多行\nbody");
+        assert_eq!(
+            decoded[0].at,
+            afkd_forge::rfc3339::parse_rfc3339("2026-09-25T01:00:00Z").expect("a stamp")
+        );
+        let refused = decode_comments(
+            r#"{"comments":[{"id":"c9","author":"u-7","body":"x","at":"yesterday"}]}"#,
+        )
+        .expect_err("an unordered stamp is malformed");
+        assert!(
+            refused.contains("malformed `comments` reply") && refused.contains("`c9`"),
+            "{refused}"
+        );
+    }
+
+    #[test]
+    fn a_plugin_listing_no_calls_is_asked_nothing_new() {
+        // Every trigger that *could* reach an optional
+        // call is armed at once — a leftover journal key, a 20 ms renewal, a mid-run watch,
+        // a faulting attempt and a unit naming its own thread, seen and self — and a plugin
+        // that listed nothing at `hello` is still asked exactly the first cut's three calls.
+        let plugin = Plugin::by_call(&[], &[("poll", &[&watched_unit(), IDLE])], "");
+        let journal = Arc::new(RecordingJournal::default());
+        journal.abandon("cards", "linear:ENG-7");
+        let mut settings = credentials();
+        settings.push(scalar("follow_comments", "50ms"));
+        settings.push(scalar("max_attempts", "2"));
+        let armed = Armed::full(
+            &plugin,
+            settings,
+            Some(&journal),
+            Some(Duration::from_millis(20)),
+        );
+        let started = Instant::now();
+        let runner = Arc::new(
+            ContextRunner::new(vec![faulted_with("boom"), proceeded()])
+                .holding(move |_, _| started.elapsed() >= Duration::from_millis(150)),
+        );
+        assert_eq!(
+            drive_context(&armed.trigger, &runner, &one_beat()),
+            DriveOutcome::Drained
+        );
+        assert_eq!(runner.runs(), 2);
+        assert_eq!(plugin.call_names(), ["hello", "poll", "finish"]);
+        assert!(armed.logged().contains("has no release call"));
+        let names: Vec<String> = armed
+            .run_dirs()
+            .iter()
+            .filter_map(|d| d.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .collect();
+        assert!(
+            names[0].ends_with("-unit-ENG-421-1") && names[1].ends_with("-unit-ENG-421-2"),
+            "{names:?}"
+        );
+    }
+
+    /// The guide itself, so its optional-calls transcript is checked against this wire.
+    const PLUGINS_MD: &str = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../docs/plugins.md"
+    ));
+
+    /// The `→`/`←` pairs of the guide's `name` fence: each request decoded, beside the
+    /// reply line verbatim — which is what the fixture answers with.
+    fn documented_exchanges(name: &str) -> Vec<(serde_json::Value, String)> {
+        let marker = format!("<!-- example: {name} -->");
+        let after = PLUGINS_MD
+            .split_once(&marker)
+            .unwrap_or_else(|| panic!("docs/plugins.md has no `{name}` example"))
+            .1;
+        let fence = after
+            .split_once("```text\n")
+            .and_then(|(_, rest)| rest.split_once("\n```"))
+            .unwrap_or_else(|| panic!("the `{name}` example is not a text fence"))
+            .0;
+        let mut exchanges = Vec::new();
+        let mut request = None;
+        for line in fence.lines() {
+            if let Some(json) = line.strip_prefix("→ ") {
+                request = Some(serde_json::from_str(json).unwrap_or_else(|err| {
+                    panic!("`{name}` documents a request that is not JSON: {err}\n  {json}")
+                }));
+            } else if let Some(json) = line.strip_prefix("← ") {
+                let request = request.take().expect("a reply follows its request");
+                serde_json::from_str::<serde_json::Value>(json).unwrap_or_else(|err| {
+                    panic!("`{name}` documents a reply that is not JSON: {err}\n  {json}")
+                });
+                exchanges.push((request, json.to_string()));
+            }
+        }
+        exchanges
+    }
+
+    /// Blank what a transcript cannot pin because it is the host's, not the contract's.
+    fn masked(mut request: serde_json::Value) -> serde_json::Value {
+        match request["call"].as_str() {
+            Some("hello") => {
+                request["kind"] = serde_json::Value::Null;
+                request["settings"] = serde_json::Value::Null;
+            }
+            Some("classify") => request["scratch"] = serde_json::Value::Null,
+            _ => {}
+        }
+        request
+    }
+
+    #[test]
+    fn the_documented_calls_transcript_is_what_afkd_sends() {
+        // Its `←` lines are the fixture's answers, and each `→` line must equal — as JSON,
+        // with only the host's own members masked — the first request afkd really sent for
+        // that call, so a field the page invents or one afkd adds reds here.
+        let exchanges = documented_exchanges("trigger-calls-transcript");
+        let documented: Vec<&str> = exchanges
+            .iter()
+            .map(|(request, _)| request["call"].as_str().expect("a call name"))
+            .collect();
+        let mut every = documented.clone();
+        every.sort_unstable();
+        assert_eq!(
+            every,
+            [
+                "attempt_failed",
+                "classify",
+                "comments",
+                "hello",
+                "poll",
+                "release",
+                "renew"
+            ],
+            "the transcript shows each call once"
+        );
+        let reply = |call: &str| -> String {
+            exchanges
+                .iter()
+                .find(|(request, _)| request["call"] == call)
+                .map(|(_, reply)| reply.clone())
+                .unwrap_or_default()
+        };
+        let request = |call: &str| -> serde_json::Value {
+            exchanges
+                .iter()
+                .find(|(request, _)| request["call"] == call)
+                .map(|(request, _)| request.clone())
+                .unwrap_or_default()
+        };
+        let hello: serde_json::Value = serde_json::from_str(&reply("hello")).expect("json");
+        assert_eq!(
+            hello["calls"],
+            serde_json::json!(["release", "renew", "comments", "attempt_failed", "classify"]),
+            "the documented `hello` lists every optional call"
+        );
+
+        // Scenario A — everything but a faulted attempt: the documented leftover key is
+        // released on arm, the documented unit is polled, renewed and watched, and its
+        // attempt is classified.
+        let (poll, renew, comments, classify, release) = (
+            reply("poll"),
+            reply("renew"),
+            reply("comments"),
+            reply("classify"),
+            reply("release"),
+        );
+        let plugin = Plugin::by_call(
+            &[],
+            &[
+                ("hello", &[&reply("hello")]),
+                ("poll", &[&poll, IDLE]),
+                ("renew", &[&renew]),
+                ("comments", &[&comments]),
+                ("classify", &[&classify]),
+                ("release", &[&release]),
+            ],
+            "",
+        );
+        let journal = Arc::new(RecordingJournal::default());
+        let leftover = request("release")["key"]
+            .as_str()
+            .expect("a key")
+            .to_string();
+        journal.abandon("cards", &leftover);
+        let mut settings = credentials();
+        settings.push(scalar("follow_comments", "50ms"));
+        let armed = Armed::full(
+            &plugin,
+            settings,
+            Some(&journal),
+            Some(Duration::from_millis(20)),
+        );
+        let log = plugin.calls.clone();
+        let runner = Arc::new(ContextRunner::new(vec![proceeded()]).holding(move |_, _| {
+            requests_for(&log, "renew") >= 1 && requests_for(&log, "comments") >= 1
+        }));
+        assert_eq!(
+            drive_context(&armed.trigger, &runner, &one_beat()),
+            DriveOutcome::Drained
+        );
+        let first_classify = plugin.call("classify");
+        assert_eq!(
+            first_classify["scratch"],
+            armed.run_dirs()[0].to_string_lossy().as_ref(),
+            "the masked scratch is the dir afkd minted"
+        );
+
+        // Scenario B — a faulted attempt, which only a plugin that does not overrule
+        // afkd's verdict ever sees marked: the same documented replies, `attempt_failed`
+        // alone listed, and the attempt faulting with the documented reason.
+        let marked = request("attempt_failed");
+        let b = Plugin::by_call(
+            &["attempt_failed"],
+            &[
+                ("poll", &[&poll, IDLE]),
+                ("attempt_failed", &[&reply("attempt_failed")]),
+            ],
+            "",
+        );
+        let mut settings = credentials();
+        settings.push(scalar(
+            "max_attempts",
+            &marked["max"].as_u64().expect("a max").to_string(),
+        ));
+        let armed_b = Armed::new(&b, settings);
+        let runner = Arc::new(ContextRunner::new(vec![
+            faulted_with(marked["reason"].as_str().expect("a reason")),
+            proceeded(),
+        ]));
+        assert_eq!(
+            drive_context(&armed_b.trigger, &runner, &one_beat()),
+            DriveOutcome::Drained
+        );
+
+        for (documented, _) in &exchanges {
+            let call = documented["call"].as_str().expect("a call name");
+            let sent = if call == "attempt_failed" {
+                b.call(call)
+            } else {
+                plugin.call(call)
+            };
+            assert_eq!(
+                masked(sent),
+                masked(documented.clone()),
+                "the documented `{call}` is not what afkd sends"
+            );
+        }
     }
 }

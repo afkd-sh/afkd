@@ -208,6 +208,18 @@ struct KindDecl {
     /// **nested** block the kind's block may carry, one table per dotted path.
     #[serde(default)]
     block: Vec<BlockDecl>,
+    /// The word a trigger kind's run names carry (`…-<run_kind>-<id>-<attempt>`,
+    /// ADR-0050 §5). Trigger only; absent means `unit`.
+    #[serde(default)]
+    run_kind: Option<String>,
+    /// The noun the dashboard labels a trigger kind's services with. Trigger only;
+    /// absent falls back to the capitalized kind.
+    #[serde(default)]
+    display_name: Option<String>,
+    /// The settings the info view shows for a trigger kind's services, in order.
+    /// Trigger only; empty shows none.
+    #[serde(default)]
+    info_keys: Vec<String>,
 }
 
 /// One `[[trigger.block]]`/`[[worker.block]]`/`[[config.block]]` table: the vocabulary of
@@ -282,6 +294,15 @@ pub(crate) struct PluginKind {
     /// empty for a manifest that declares none, which is exactly "every nested block is
     /// refused".
     blocks: BTreeMap<String, BlockVocab>,
+    /// A trigger kind's run-name word, validated as a run-name component; `None` for
+    /// every other record, and for a trigger kind that declares none.
+    pub(crate) run_kind: Option<String>,
+    /// A trigger kind's dashboard noun; `None` falls back to the capitalized kind.
+    pub(crate) display_name: Option<String>,
+    /// A trigger kind's info-view rows, in declaration order, each beside whether the
+    /// key is `repeatable` — resolved once here, so the dashboard renders a list key as
+    /// a list without re-reading the vocabulary.
+    pub(crate) info_keys: Vec<(String, bool)>,
 }
 
 /// One resolved [`BlockDecl`]: what a nested block at one path may carry. Owned, because
@@ -402,6 +423,9 @@ impl PluginKind {
             // twin, so `doctor` does not probe a companion's tools (a later change).
             requires: Vec::new(),
             blocks,
+            run_kind: None,
+            display_name: None,
+            info_keys: Vec::new(),
         }
     }
 }
@@ -816,6 +840,9 @@ impl Plugins {
             let blocks = check_blocks(&decl.block, &decl.settings).map_err(|problem| {
                 format!("declares {role} kind `{}` with {problem}", decl.kind)
             })?;
+            check_presentation(decl, role).map_err(|problem| {
+                format!("declares {role} kind `{}` with {problem}", decl.kind)
+            })?;
             out.push(PluginKind {
                 plugin: manifest.name.clone(),
                 kind: decl.kind.clone(),
@@ -833,6 +860,13 @@ impl Plugins {
                     })
                     .collect(),
                 blocks,
+                run_kind: decl.run_kind.clone(),
+                display_name: decl.display_name.clone(),
+                info_keys: decl
+                    .info_keys
+                    .iter()
+                    .map(|key| (key.clone(), decl.repeatable.contains(key)))
+                    .collect(),
             });
         }
         Ok(out)
@@ -1117,6 +1151,80 @@ fn stray_setting<'a>(keys: &'a [String], settings: &[String]) -> Option<&'a Stri
     keys.iter().find(|key| !settings.contains(key))
 }
 
+/// The longest `run_kind` a trigger kind may declare: it is one word of every run
+/// name the kind mints, not an id, so it is held well under the unit id's own bound.
+const MAX_RUN_KIND: usize = 32;
+
+/// The widest `display_name` a trigger kind may declare, in terminal columns: it is one
+/// dashboard cell.
+const MAX_DISPLAY_NAME: usize = 32;
+
+/// Check a kind's three presentation keys (`run_kind`, `display_name`, `info_keys`),
+/// returning the clause its caller hangs off `` declares {role} kind `{kind}` with ``.
+///
+/// All three describe how a *trigger's* runs and services look, so a worker declaring
+/// any of them is refused rather than silently ignored. `run_kind` becomes a run-name
+/// component, so it takes the unit id's alphabet; `display_name` is a dashboard cell, so
+/// it is one printable line of bounded width; and an `info_keys` entry names a setting
+/// the block may carry — [`stray_setting`]'s rule — once.
+fn check_presentation(decl: &KindDecl, role: &str) -> Result<(), String> {
+    if role != "trigger" {
+        for (label, declared) in [
+            ("run_kind", decl.run_kind.is_some()),
+            ("display_name", decl.display_name.is_some()),
+            ("info_keys", !decl.info_keys.is_empty()),
+        ] {
+            if declared {
+                return Err(format!("`{label}`, which only a trigger kind carries"));
+            }
+        }
+        return Ok(());
+    }
+    if let Some(word) = &decl.run_kind {
+        if word.is_empty() || word.len() > MAX_RUN_KIND {
+            return Err(format!(
+                "a `run_kind` that is empty or longer than {MAX_RUN_KIND} characters"
+            ));
+        }
+        if !word
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        {
+            return Err(format!(
+                "`run_kind` `{}`, which is not a run-name component (`A-Z a-z 0-9 . _ -`)",
+                word.escape_debug()
+            ));
+        }
+    }
+    if let Some(name) = &decl.display_name {
+        if name.trim().is_empty() {
+            return Err("a blank `display_name`".to_string());
+        }
+        if name.chars().any(char::is_control) {
+            return Err(format!(
+                "`display_name` `{}`, which carries a control character",
+                name.escape_debug()
+            ));
+        }
+        if name.width() > MAX_DISPLAY_NAME {
+            return Err(format!(
+                "`display_name` `{name}`, which is wider than {MAX_DISPLAY_NAME} columns"
+            ));
+        }
+    }
+    if let Some(stray) = stray_setting(&decl.info_keys, &decl.settings) {
+        return Err(format!(
+            "`info_keys` key `{stray}`, which is not one of its `settings`"
+        ));
+    }
+    for (i, key) in decl.info_keys.iter().enumerate() {
+        if decl.info_keys[..i].contains(key) {
+            return Err(format!("`info_keys` key `{key}` listed twice"));
+        }
+    }
+    Ok(())
+}
+
 /// Why a manifest's `[[block]]` tables do not resolve, as the structured fact rather than
 /// a sentence — exactly as [`stray_setting`] returns the stray key rather than a sentence,
 /// and for the same reason: the two callers name what they are declaring differently (a
@@ -1306,6 +1414,9 @@ fn check_commands(manifest: &Manifest, exec: &Path) -> Result<Vec<PluginKind>, S
             durations: Vec::new(),
             requires: Vec::new(),
             blocks,
+            run_kind: None,
+            display_name: None,
+            info_keys: Vec::new(),
         });
     }
     Ok(out)
@@ -1923,6 +2034,167 @@ durations = ["refresh"]
                      carrying `{label}` key `secret`, which is not one of its `settings`"
                 )
             );
+        }
+    }
+
+    /// [`linear_manifest`] with `trigger` appended to its `[[trigger]]` table and `worker`
+    /// to its `[[worker]]` one.
+    fn presented_manifest(trigger: &str, worker: &str) -> String {
+        linear_manifest()
+            .replacen(
+                "durations = [\"poll_interval\"]\n",
+                &format!("durations = [\"poll_interval\"]\n{trigger}"),
+                1,
+            )
+            .replacen(
+                "durations = [\"think_time\"]\n",
+                &format!("durations = [\"think_time\"]\n{worker}"),
+                1,
+            )
+    }
+
+    #[test]
+    fn a_trigger_kinds_presentation_keys_lower_onto_its_record() {
+        // `run_kind`, `display_name` and `info_keys` ride the trigger kind's record as
+        // written, each `info_keys` entry resolved against `repeatable` once, here — and a
+        // manifest naming none of them lowers to none.
+        let tmp = tempfile::tempdir().expect("tempdir");
+        plant(
+            tmp.path(),
+            "linear",
+            &presented_manifest(
+                "run_kind = \"ticket\"\ndisplay_name = \"Linear — 東京\"\n\
+                 info_keys = [\"team\", \"label\", \"poll_interval\"]\n",
+                "",
+            ),
+        );
+        let (plugins, faults) = load(tmp.path());
+        assert!(faults.is_empty(), "{faults:?}");
+        let trigger = plugins.trigger("linear").expect("the trigger kind");
+        assert_eq!(trigger.run_kind.as_deref(), Some("ticket"));
+        assert_eq!(trigger.display_name.as_deref(), Some("Linear — 東京"));
+        assert_eq!(
+            trigger.info_keys,
+            [
+                ("team".to_string(), false),
+                ("label".to_string(), true),
+                ("poll_interval".to_string(), false),
+            ]
+        );
+        let worker = plugins.worker("linear-bot").expect("the worker kind");
+        assert_eq!(
+            (
+                worker.run_kind.as_ref(),
+                worker.display_name.as_ref(),
+                worker.info_keys.len()
+            ),
+            (None, None, 0)
+        );
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        plant(tmp.path(), "linear", &linear_manifest());
+        let (plugins, _) = load(tmp.path());
+        let bare = plugins.trigger("linear").expect("the trigger kind");
+        assert_eq!(
+            (
+                bare.run_kind.as_ref(),
+                bare.display_name.as_ref(),
+                bare.info_keys.len()
+            ),
+            (None, None, 0)
+        );
+    }
+
+    #[test]
+    fn a_bad_presentation_key_is_refused() {
+        // Each rule is a one-line manifest fault naming the kind: the three keys are a
+        // trigger's alone, `run_kind` is a run-name component, `display_name` is one
+        // printable dashboard cell, and `info_keys` names each of its `settings` once.
+        let long = "t".repeat(33);
+        let wide = "東".repeat(17);
+        let cases: Vec<(String, String, String)> = vec![
+            (
+                String::new(),
+                "run_kind = \"job\"\n".to_string(),
+                "declares worker kind `linear-bot` with `run_kind`, which only a trigger kind \
+                 carries"
+                    .to_string(),
+            ),
+            (
+                String::new(),
+                "display_name = \"Bot\"\n".to_string(),
+                "declares worker kind `linear-bot` with `display_name`, which only a trigger \
+                 kind carries"
+                    .to_string(),
+            ),
+            (
+                String::new(),
+                "info_keys = [\"model\"]\n".to_string(),
+                "declares worker kind `linear-bot` with `info_keys`, which only a trigger kind \
+                 carries"
+                    .to_string(),
+            ),
+            (
+                "run_kind = \"\"\n".to_string(),
+                String::new(),
+                "declares trigger kind `linear` with a `run_kind` that is empty or longer than \
+                 32 characters"
+                    .to_string(),
+            ),
+            (
+                format!("run_kind = \"{long}\"\n"),
+                String::new(),
+                "declares trigger kind `linear` with a `run_kind` that is empty or longer than \
+                 32 characters"
+                    .to_string(),
+            ),
+            (
+                "run_kind = \"my/ticket\"\n".to_string(),
+                String::new(),
+                "declares trigger kind `linear` with `run_kind` `my/ticket`, which is not a \
+                 run-name component (`A-Z a-z 0-9 . _ -`)"
+                    .to_string(),
+            ),
+            (
+                "display_name = \"   \"\n".to_string(),
+                String::new(),
+                "declares trigger kind `linear` with a blank `display_name`".to_string(),
+            ),
+            (
+                "display_name = \"Line\\nar\"\n".to_string(),
+                String::new(),
+                "declares trigger kind `linear` with `display_name` `Line\\nar`, which carries \
+                 a control character"
+                    .to_string(),
+            ),
+            (
+                format!("display_name = \"{wide}\"\n"),
+                String::new(),
+                format!(
+                    "declares trigger kind `linear` with `display_name` `{wide}`, which is \
+                     wider than 32 columns"
+                ),
+            ),
+            (
+                "info_keys = [\"team\", \"secret\"]\n".to_string(),
+                String::new(),
+                "declares trigger kind `linear` with `info_keys` key `secret`, which is not \
+                 one of its `settings`"
+                    .to_string(),
+            ),
+            (
+                "info_keys = [\"team\", \"label\", \"team\"]\n".to_string(),
+                String::new(),
+                "declares trigger kind `linear` with `info_keys` key `team` listed twice"
+                    .to_string(),
+            ),
+        ];
+        for (trigger, worker, expected) in cases {
+            let tmp = tempfile::tempdir().expect("tempdir");
+            plant(tmp.path(), "linear", &presented_manifest(&trigger, &worker));
+            let (plugins, faults) = load(tmp.path());
+            assert!(plugins.is_empty(), "{expected}: the manifest must not load");
+            assert_eq!(one_problem(&faults), expected);
         }
     }
 

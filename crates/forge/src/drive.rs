@@ -230,6 +230,14 @@ pub trait ForgeUnits: Send + Sync {
     /// Build the vendor half for `cfg`, talking to its forge through `client`.
     fn new(client: Self::Client, cfg: &Self::Config) -> Self;
 
+    /// The run-name word for **this instance** (ADR-0050 §5): what the spine stamps into
+    /// a run name and a brief's source line. Defaults to [`RUN_KIND`](Self::RUN_KIND);
+    /// a vendor whose word is data rather than a constant — one declared in a manifest,
+    /// say — overrides it.
+    fn run_kind(&self) -> &str {
+        Self::RUN_KIND
+    }
+
     /// The slice of `cfg` the spine itself drives on.
     fn spine(cfg: &Self::Config) -> SpineSettings;
 
@@ -885,7 +893,7 @@ impl<U: ForgeUnits> UnitTrigger<U> {
         let name = unit_run_name(
             &*self.naming_clock,
             &self.scratch_root,
-            U::RUN_KIND,
+            self.units.run_kind(),
             self.units.unit_id(unit),
             n,
         );
@@ -986,7 +994,7 @@ impl<U: ForgeUnits> UnitTrigger<U> {
                 std::fs::create_dir_all(parent)?;
             }
             let contents = if rel == Path::new(TASK_FILE) {
-                brief::framed(U::VENDOR, U::RUN_KIND, &thread, &contents)
+                brief::framed(U::VENDOR, self.units.run_kind(), &thread, &contents)
             } else {
                 contents
             };

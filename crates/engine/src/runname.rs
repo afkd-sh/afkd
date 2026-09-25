@@ -12,15 +12,16 @@ use crate::logclock::StampTime;
 
 /// What kind of run a name describes (ADR-0050 §5), selecting the grammar's optional
 /// suffix after the `<yymmdd>-<hhmmss>[-<ms>]` timestamp.
-pub enum RunKind {
+pub enum RunKind<'a> {
     /// A keyless scheduled run (interval/daily/hourly/watch/monthly): no suffix.
     Interval,
     /// A manual `t` run: `m` in the attempt slot.
     Manual,
     /// A unit-driven forge/board run: `-<kind>-<id>-<attempt>`.
     Unit {
-        /// The per-trigger constant label (`issue`/`pr`/`mr`/`card`).
-        kind: &'static str,
+        /// The trigger's run-name word (`issue`/`pr`/`mr`/`card`, or a plugin kind's
+        /// declared `run_kind`).
+        kind: &'a str,
         /// The opaque provider-supplied id for the subject (an issue/pr/mr number, a
         /// card short link — the core never parses its shape).
         id: String,
@@ -29,7 +30,7 @@ pub enum RunKind {
     },
 }
 
-impl RunKind {
+impl RunKind<'_> {
     /// The grammar suffix that follows `<yymmdd>-<hhmmss>[-<ms>]` for this kind.
     fn suffix(&self) -> String {
         match self {
@@ -47,7 +48,7 @@ impl RunKind {
 /// run). If `exists(natural)` reports a same-second collision, the `-<ms>` component
 /// is inserted immediately after `hhmmss` — before the kind/`-m` suffix — and that
 /// name is returned instead. The conflict rule is uniform across every kind.
-pub fn run_name(now: StampTime, kind: &RunKind, exists: impl Fn(&str) -> bool) -> String {
+pub fn run_name(now: StampTime, kind: &RunKind<'_>, exists: impl Fn(&str) -> bool) -> String {
     let stem = format!("{}-{}", now.date6(), now.time6());
     let suffix = kind.suffix();
     let natural = format!("{stem}{suffix}");
@@ -76,12 +77,12 @@ mod tests {
     }
 
     /// The natural (no-conflict) name for a given kind — `exists` always false.
-    fn natural(now: StampTime, kind: &RunKind) -> String {
+    fn natural(now: StampTime, kind: &RunKind<'_>) -> String {
         run_name(now, kind, |_| false)
     }
 
     /// The conflicted name — `exists` always true, forcing the `-<ms>` insert.
-    fn conflicted(now: StampTime, kind: &RunKind) -> String {
+    fn conflicted(now: StampTime, kind: &RunKind<'_>) -> String {
         run_name(now, kind, |_| true)
     }
 

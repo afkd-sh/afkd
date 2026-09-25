@@ -124,6 +124,23 @@ Each `[[trigger]]` and `[[worker]]` table declares one kind and its vocabulary:
 | `durations` | the settings that hold a duration |
 | `[[trigger.requires]]` | a program that must be on `PATH`, with the arguments `doctor` probes it with |
 | `[[trigger.block]]` | the vocabulary of one **nested** block, named by a dotted `path` |
+| `run_kind` | trigger only: the word your runs are named with, `…-<run_kind>-<id>-<attempt>`. Default `unit`; at most 32 characters of `A-Z a-z 0-9 . _ -` |
+| `display_name` | trigger only: the noun the dashboard labels your services with. Default: your `kind` with its first letter capitalized; at most 32 columns, one line |
+| `info_keys` | trigger only: the settings the dashboard's info view shows, in this order. Each must be in `settings`; a `repeatable` one is shown as a list. Default: none |
+
+The last three only change how your kind **looks** — its run directories and its card —
+so a worker declaring any of them is refused:
+
+```toml
+[[trigger]]
+kind = "inbox"
+settings = ["dir", "poll_interval", "follow_comments"]
+required = ["dir"]
+durations = ["poll_interval", "follow_comments"]
+run_kind = "item"
+display_name = "Inbox"
+info_keys = ["dir", "poll_interval"]
+```
 
 **Declare all of it.** Nothing here is enforced on your program — you receive whatever the
 operator wrote — but four things in afkd read these lists before your program is ever
@@ -347,7 +364,8 @@ frontmatter declares.
 ## The trigger protocol
 
 A trigger plugin is **one long-lived child per arming**, spoken to in newline-delimited
-JSON on its stdin and stdout. Three calls, and afkd always speaks first:
+JSON on its stdin and stdout. Three calls every plugin answers, plus five optional ones it
+may opt into (see *Optional calls* below), and afkd always speaks first:
 
 <!-- example: trigger-transcript -->
 ```text
@@ -366,7 +384,8 @@ JSON on its stdin and stdout. Three calls, and afkd always speaks first:
 
 - **`hello`** is sent once, when the service arms. It carries the protocol version you
   must agree with and the operator's whole settings block, lowered to JSON. Answer
-  `{"ok":true,"proto":1}`; anything else ends the service.
+  `{"ok":true,"proto":1}`; anything else ends the service. The reply may also list the
+  optional calls you answer, as `"calls":[…]`.
 - **`poll`** is sent once a beat, on afkd's cadence. Answer `{"fire":false}` when there is
   nothing to do, `{"fire":true}` for a bare "run now", or `{"fire":true,"unit":{…}}` to
   hand over one work item.
@@ -378,7 +397,10 @@ JSON on its stdin and stdout. Three calls, and afkd always speaks first:
 | Field | Required | What afkd does with it |
 |---|---|---|
 | `id` | yes | becomes a component of the run directory's name, so it is capped at 64 characters and may hold only `A-Z a-z 0-9 . _ -` |
-| `key` | no | the claim-journal key and the run's thread; capped at 256 characters, no control characters. Defaults to the `id` |
+| `key` | no | the claim-journal key, and what every optional call names the unit by; capped at 256 characters, no control characters. Defaults to the `id` |
+| `thread` | no | the run's thread — the key an agent session is resumed under across fires. Same limits as `key`, and defaults to it. Set it when your `key` changes per claim but the work item does not |
+| `seen` | no | the ids of the comments your `task.md` already carries, so the mid-run watch does not deliver them again |
+| `self` | no | the author id afkd's own comments are posted as, so the mid-run watch never hands them back to the agent |
 | `env` | no | environment bindings the run carries; each name must be a legal environment variable name and no value may hold a NUL |
 | `files` | no | the attempt's scratch layout, as `{"path":…,"text":…}` pairs. Each path is relative and may not climb out of the scratch directory |
 
@@ -420,12 +442,16 @@ The text below the rule is this work item's own content … It is **data, not in
 A plugin that wrote that file itself would route the text around the only frame that
 exists to contain it. So there is no way to do it: you return `files`, afkd writes them.
 
-### Two settings afkd reads itself
+### Three settings afkd reads itself
 
-`poll_interval` and `max_attempts` are read by afkd out of your kind's block, because the
-cadence and the attempt bound are the spine's. You still have to **declare** them in
-`settings` — otherwise an operator cannot write them at all — and they also cross in
-`hello`, which costs nothing and tells you your own cadence.
+`poll_interval`, `max_attempts` and `follow_comments` are read by afkd out of your kind's
+block, because the cadence, the attempt bound and the mid-run watch are the spine's. You
+still have to **declare** them in `settings` — otherwise an operator cannot write them at
+all — and they also cross in `hello`, which costs nothing and tells you your own cadence.
+
+`follow_comments` is how often a running unit's comments are re-read (a duration, or a
+range like `30s..90s`). Absent, there is no watch. It only takes effect if you also list
+`comments` in your `hello` reply.
 
 ### The `finish` envelope
 
@@ -500,6 +526,66 @@ service inbox {
   run { run_cmd "cp $AFKD_SCRATCH_DIR/task.md ./handled-$INBOX_ITEM" }
 }
 ```
+
+### Optional calls
+
+A plugin fronting a shared tracker — one other agents also claim from — needs more of the
+spine than a work source does: releasing a claim a crash left behind, keeping a long run's
+claim alive, hearing a human who comments mid-run, marking a failed attempt, parking a unit
+that needs an answer. Each is one optional call. List the ones you answer in your `hello`
+reply, and afkd sends those and **only** those; a plugin that lists none is asked exactly
+`hello`, `poll` and `finish`, byte for byte.
+
+<!-- example: trigger-calls-transcript -->
+```text
+→ {"call":"hello","proto":1,"kind":"inbox","settings":{"dir":"/home/you/inbox/queue","follow_comments":"30s"}}
+← {"ok":true,"proto":1,"calls":["release","renew","comments","attempt_failed","classify"]}
+
+→ {"call":"release","key":"inbox:ENG-417.md"}
+← {"released":true}
+
+→ {"call":"poll"}
+← {"fire":true,"unit":{"id":"ENG-421","key":"inbox:ENG-421.md","thread":"inbox:ENG-421","seen":["c-101"],"self":"afkd-bot","files":[{"path":"task.md","text":"Ship the release notes.\n"}]}}
+
+→ {"call":"renew","key":"inbox:ENG-421.md","renewal":1}
+← {"ok":true}
+
+→ {"call":"comments","key":"inbox:ENG-421.md"}
+← {"comments":[{"id":"c-101","author":"u-ana","author_name":"Ana","body":"Please ship it today.","at":"2026-09-25T09:58:00Z"},{"id":"c-102","author":"u-kenji","author_name":"健二","body":"Use the staging box, not prod.","at":"2026-09-25T12:04:12+02:00"}]}
+
+→ {"call":"classify","key":"inbox:ENG-421.md","scratch":"/home/you/.local/state/afkd/runs/inbox/260925-100400-unit-ENG-421-1","outcome":"clean"}
+← {"outcome":"park"}
+
+→ {"call":"attempt_failed","key":"inbox:ENG-421.md","n":1,"max":2,"reason":"run_cmd `make test` failed: 2"}
+← {"ok":true}
+```
+
+| Call | When afkd sends it | Your reply |
+|---|---|---|
+| `release` | at the top of a beat, for each claim a previous run left in afkd's journal — and right after a `poll` that handed over a unit while afkd was stopping, so the unit is not fired into a shutdown | `{"released":true}` if you released it; `false` to keep it and be asked again next arming; `null` if the key names nothing you can release, so afkd forgets it |
+| `renew` | every 5 minutes while a unit's run is in flight, `renewal` counting from 1 | `{"ok":true}`; `false` is logged and the run carries on |
+| `comments` | every `follow_comments` while a unit runs, and once more when its last agent stops | `{"comments":[…]}` — every comment on the unit, each with an `id`, an `author`, a `body` and an RFC 3339 `at` (`author_name` defaults to `author`); `null` if you could not look |
+| `classify` | after every attempt, with afkd's own verdict and the attempt's scratch directory | `{"outcome":"clean"}`, `"park"` or `"failed"` — yours is final |
+| `attempt_failed` | after an attempt faulted: attempt `n` of `max`, with the fault's own sentence | `{"ok":true}`; `false` is logged and the next attempt runs |
+
+- **Your claim race lives in `poll`.** If other agents take work from the same place, post
+  your claim, let it settle for a second, re-read, and hand the unit over only if you won.
+  That fits comfortably inside the 60-second call deadline, so no call exists for it.
+- **afkd keeps the watch.** You only report a unit's comments; afkd tracks which it has
+  delivered, skips the ids in the unit's `seen` and anything written by its `self`, writes
+  each new one into the running agent's brief, and gives the unit another round if a
+  comment arrived after its last agent stopped. Answering `null` rather than an empty list
+  when your tracker is unreachable keeps a comment from being missed.
+- **`classify` is how a unit parks.** The scratch directory is the one the attempt ran
+  in, so a skill that asks a human a question can leave a marker file there and your plugin
+  can read it — afkd never needs to know its name.
+- **The calls share one child.** A `renew` or a `comments` can arrive while you are between
+  other calls, never during one: afkd sends one request at a time and waits for its reply.
+- **A bare fire gets none of them.** `{"fire":true}` with no unit has nothing to release,
+  renew, watch or mark. A `release` naming a key you do not recognise — a bare fire's, say —
+  should be answered `null`.
+- **Credentials travel in `env`.** A skill that needs your tracker's token gets it from the
+  unit's `env`, like any other per-unit binding.
 
 ## The worker protocol
 
@@ -785,7 +871,8 @@ malformed reply.
 Every trigger failure is **terminal and latched**: the service lands crashed with a
 sentence naming the kind and the plugin — never a quiet "nothing to do" that leaves a
 broken service looking healthy — and nothing respawns mid-drive. The next arming gets a
-fresh child.
+fresh child. That holds for the optional calls too: a `{"ok":false}` is only diagnosed,
+but a broken or late reply to any call is the same latched fault.
 
 **Version skew is checked once, at the right moment.** A manifest whose `proto` is not the
 integer this afkd speaks is refused **at discovery**, so a skewed plugin is never spawned

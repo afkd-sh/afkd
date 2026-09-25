@@ -649,7 +649,7 @@ impl Autoscale {
         if let Some(host) = &self.host {
             let registry = sandbox_registry(&cfg.sandboxes);
             host.broadcast_spawned(
-                service_state(&cfg, &copy, &registry),
+                service_state(&cfg, &copy, &registry, &build.providers),
                 self.minting_order(&config, base, index),
             );
         }
