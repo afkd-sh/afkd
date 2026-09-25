@@ -134,8 +134,8 @@ pub(crate) struct ServiceCtx {
     /// Every service this daemon runs, instance suffixes stripped and de-duplicated
     /// ([`crate::service_roster`]). Carried for the claim-bearing trigger factories
     /// that have to tell a sibling service from one this config no longer runs — the
-    /// Trello park owner rule reads it, and nothing else does. Empty on a build that
-    /// never polls.
+    /// Trello park owner rule reads it, and a plugin trigger's `hello` hands it to its
+    /// plugin. Empty on a build that never polls.
     pub(crate) service_roster: Vec<String>,
     /// The service's log sink, shared with the runner + supervisor fault path.
     pub(crate) sink: Arc<dyn afkd_engine::log::LogSink>,
@@ -915,6 +915,7 @@ pub(crate) fn plugin_trigger_factory(
         settings,
         &ctx.root,
         &ctx.service_name,
+        &ctx.service_roster,
         Arc::clone(&ctx.sink),
         process_groups,
     )
@@ -1390,12 +1391,23 @@ fn ordinal_days(ordinals: &[OrdinalDayToken]) -> Vec<OrdinalDay> {
 /// which is the trigger's test for whether a marker's owner is still around at all.
 fn trello_identity(ctx: &ServiceCtx) -> TriggerIdentity {
     TriggerIdentity {
-        owner: format!("afkd-{}", std::process::id()),
-        service: instance_base(&ctx.service_name)
-            .unwrap_or(&ctx.service_name)
-            .to_string(),
+        owner: claim_owner(),
+        service: park_service(&ctx.service_name).to_string(),
         roster: ctx.service_roster.clone(),
     }
+}
+
+/// The **process** string a claim is posted as — this daemon's pid, so it changes on
+/// every restart ([`trello_identity`]'s `owner`, and a plugin trigger's `hello`).
+pub(crate) fn claim_owner() -> String {
+    format!("afkd-{}", std::process::id())
+}
+
+/// The **configured** service a parked item is handed back to: `service_name` with its
+/// instance suffix stripped, so a pool copy and its base are one park owner (ADR-0047
+/// decision #8).
+pub(crate) fn park_service(service_name: &str) -> &str {
+    instance_base(service_name).unwrap_or(service_name)
 }
 
 fn trello_trigger_factory(

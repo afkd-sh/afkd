@@ -7,7 +7,9 @@
 //! stdin/stdout:
 //!
 //! ```text
-//! → {"call":"hello","proto":1,"kind":"linear","settings":{"api_key":"…","team":"ENG"}}
+//! → {"call":"hello","proto":1,"kind":"linear","service":"triage",
+//!      "roster":["triage","review"],"owner":"afkd-4242",
+//!      "settings":{"api_key":"…","team":"ENG"}}
 //! ← {"ok":true,"proto":1,"calls":["release","renew","comments"]}   (`calls` optional)
 //!
 //! → {"call":"poll"}                                   (once a beat, on afkd's cadence)
@@ -20,7 +22,7 @@
 //!
 //! → {"call":"finish","id":"ENG-421","key":"linear:ENG-421",
 //!      "outcome":"clean","facts":{…}}                            (after the run)
-//! ← {"ok":true}
+//! ← {"ok":true}                     or {"ok":true,"held":true}: taken, not yet landed
 //!
 //! → {"call":"release","key":"…"}              ← {"released":true|false|null}
 //! → {"call":"renew","key":"…","renewal":1}    ← {"ok":true}
@@ -173,6 +175,14 @@ pub(crate) struct PluginSpine {
     /// The process-group token the child is spawned under: the service's own name, so a
     /// forced shutdown's reap finds the group.
     token: String,
+    /// The park owner `hello` names: the configured service with its instance suffix
+    /// stripped, so a pool copy and its base mark and take back the same parked items.
+    service: String,
+    /// Every service this daemon runs, in config order — how the plugin tells a sibling's
+    /// parked item (left alone) from one whose service is gone (taken over).
+    roster: Vec<String>,
+    /// This process's claim id (`afkd-<pid>`), the same string the in-tree trackers post.
+    owner: String,
     /// The service's log sink, which the child's stderr is streamed into.
     sink: Arc<dyn LogSink>,
     /// The one spawn chokepoint (ADR-0011 §7).
@@ -185,11 +195,15 @@ impl PluginSpine {
     /// Read `settings` for the three reserved cadence keys and assemble the spine for
     /// `decl`. The block itself has already been validated against the manifest by
     /// [`validate_plugin_settings`](crate::factories); this only reads what afkd owns.
+    ///
+    /// `service_name` is the real name (a pool copy's `+1` included) and `roster` the
+    /// daemon's [`service_roster`](crate::service_roster); the park owner is derived here.
     pub(crate) fn new(
         decl: &PluginKind,
         settings: &SettingsTree,
         root: &Path,
         service_name: &str,
+        roster: &[String],
         sink: Arc<dyn LogSink>,
         process_groups: &Arc<ChildProcessGroups>,
     ) -> Result<Self, SettingsError> {
@@ -213,6 +227,9 @@ impl PluginSpine {
                 .unwrap_or_else(|| DEFAULT_RUN_KIND.to_string()),
             root: root.to_path_buf(),
             token: service_name.to_string(),
+            service: crate::factories::park_service(service_name).to_string(),
+            roster: roster.to_vec(),
+            owner: crate::factories::claim_owner(),
             sink,
             process_groups: Arc::clone(process_groups),
             call_deadline: CALL_DEADLINE,
@@ -509,6 +526,9 @@ struct Wire {
     settings: serde_json::Value,
     root: PathBuf,
     token: String,
+    service: String,
+    roster: Vec<String>,
+    owner: String,
     sink: Arc<dyn LogSink>,
     process_groups: Arc<ChildProcessGroups>,
     call_deadline: Duration,
@@ -646,13 +666,17 @@ impl Wire {
     }
 
     /// The `hello` call: the protocol version, the kind the plugin is being asked to
-    /// provide, and the operator's whole settings block. The reply's `calls` is recorded
-    /// on the child: it is what every optional call is gated on.
+    /// provide, who is asking — the park owner, the daemon's roster and the claim owner —
+    /// and the operator's whole settings block. The reply's `calls` is recorded on the
+    /// child: it is what every optional call is gated on.
     fn greet(&self, live: &mut LiveChild) -> Result<(), String> {
         let request = crate::proto::to_line(&HelloRequest {
             call: HELLO,
             proto: PLUGIN_PROTO,
             kind: &self.kind,
+            service: &self.service,
+            roster: &self.roster,
+            owner: &self.owner,
             settings: &self.settings,
         });
         let reply = live.call(HELLO, &request, self.call_deadline)?;
@@ -884,12 +908,13 @@ impl PluginUnits {
     }
 
     /// The `finish` call: the unit's identity, the terminal outcome, and what the run did.
+    /// `Ok` is whether the plugin's remote moment landed — `false` for a `held` reply.
     fn finish_unit(
         &self,
         unit: &PluginUnit,
         outcome: UnitOutcome,
         facts: &RunFacts,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         let request = FinishRequest {
             call: FINISH,
             id: &unit.id,
@@ -898,12 +923,12 @@ impl PluginUnits {
             facts: FactsEnvelope::of(facts),
         };
         self.wire.exchange_with(FINISH, &request, |reply| {
-            let finish: AckReply = serde_json::from_str(reply)
+            let finish: FinishReply = serde_json::from_str(reply)
                 .map_err(|err| format!("it wrote a malformed `finish` reply: {err}"))?;
             if !finish.ok {
                 return Err(format!("it refused the `finish` for `{}`", unit.id));
             }
-            Ok(())
+            Ok(!finish.held)
         })
     }
 
@@ -959,6 +984,9 @@ impl ForgeUnits for PluginUnits {
                 settings: cfg.settings.clone(),
                 root: cfg.root.clone(),
                 token: cfg.token.clone(),
+                service: cfg.service.clone(),
+                roster: cfg.roster.clone(),
+                owner: cfg.owner.clone(),
                 sink: Arc::clone(&cfg.sink),
                 process_groups: Arc::clone(&cfg.process_groups),
                 call_deadline: cfg.call_deadline,
@@ -1195,10 +1223,15 @@ impl ForgeUnits for PluginUnits {
     /// Report the unit's terminal outcome back to the plugin, which runs its own remote
     /// lifecycle — afkd never learns the vendor's verbs.
     ///
-    /// A `finish` that cannot be delivered does **not** fault its own beat: it returns
-    /// `false`, so the spine holds the journal entry, and the latched child makes the
-    /// **next** beat's poll fault the service with the same sentence. A working beat
-    /// re-polls at `Duration::ZERO`, so that is the very next thing that happens.
+    /// A `held` reply returns `false` with the child still live: the plugin took the
+    /// outcome but its remote moment did not land, so the spine holds the journal entry
+    /// and a later beat's [`release_stale`](Self::release_stale) asks `release` for the
+    /// key, where the plugin retries what it owes (ADR-0059).
+    ///
+    /// A `finish` that is refused or cannot be delivered does **not** fault its own beat
+    /// either: it also returns `false`, but the latched child makes the **next** beat's
+    /// poll fault the service with the same sentence. A working beat re-polls at
+    /// `Duration::ZERO`, so that is the very next thing that happens.
     fn finish(
         &self,
         unit: &PluginUnit,
@@ -1208,7 +1241,7 @@ impl ForgeUnits for PluginUnits {
         diag: &Diagnostics,
     ) -> bool {
         match self.finish_unit(unit, outcome, facts) {
-            Ok(()) => true,
+            Ok(delivered) => delivered,
             Err(problem) => {
                 diag.diagnose(&format!("afkd: {}", self.wire.fault(problem)));
                 false
@@ -1316,13 +1349,21 @@ fn outcome_word(outcome: UnitOutcome) -> &'static str {
     }
 }
 
-/// The `hello` request: the protocol version, the kind being provided, and the whole
-/// settings block the operator wrote.
+/// The `hello` request: the protocol version, the kind being provided, the service's
+/// identity, and the whole settings block the operator wrote.
+///
+/// `service`, `roster` and `owner` are the in-tree Trello trigger's
+/// [`TriggerIdentity`](afkd_trello::TriggerIdentity), additive under ADR-0082's tolerance
+/// rule: what a claim-bearing plugin needs to mark a parked item with its own service,
+/// leave a sibling's alone, and sign its claim comments.
 #[derive(Debug, Serialize)]
 struct HelloRequest<'a> {
     call: &'static str,
     proto: u32,
     kind: &'a str,
+    service: &'a str,
+    roster: &'a [String],
+    owner: &'a str,
     settings: &'a serde_json::Value,
 }
 
@@ -1455,11 +1496,21 @@ struct WireFile {
     text: String,
 }
 
-/// The reply to `finish`, `renew` and `attempt_failed`. Only `ok`: the version was
-/// settled at `hello`.
+/// The reply to `renew` and `attempt_failed`. Only `ok`: the version was settled at
+/// `hello`.
 #[derive(Debug, Deserialize)]
 struct AckReply {
     ok: bool,
+}
+
+/// The reply to `finish`. `held` (with `ok`) says the plugin took the outcome but its
+/// remote moment did not land: the claim is kept and a later beat asks `release` for it,
+/// the plugin's retry (ADR-0059). Absent is `false`; a refusal (`ok: false`) ignores it.
+#[derive(Debug, Deserialize)]
+struct FinishReply {
+    ok: bool,
+    #[serde(default)]
+    held: bool,
 }
 
 /// The `release` and `comments` requests: the unit's key and nothing else.
@@ -1858,7 +1909,18 @@ durations = ["poll_interval", "follow_comments"]
         /// Arm `plugin` with `settings`, a short call deadline, no queue lane and no
         /// claim journal.
         fn new(plugin: &Plugin, settings: Vec<SettingsEntry>) -> Self {
-            Self::build(plugin, settings, None, None, None)
+            Self::build(plugin, settings, "cards", &["cards"], None, None, None)
+        }
+
+        /// Arm `plugin` as the service `service` of a daemon running `roster` — what
+        /// `hello` names — with no queue lane and no claim journal.
+        fn named(
+            plugin: &Plugin,
+            settings: Vec<SettingsEntry>,
+            service: &str,
+            roster: &[&str],
+        ) -> Self {
+            Self::build(plugin, settings, service, roster, None, None, None)
         }
 
         /// Arm `plugin` against `journal` (when given) with the claim renewed every
@@ -1875,12 +1937,12 @@ durations = ["poll_interval", "follow_comments"]
                     "cards",
                 )
             });
-            Self::build(plugin, settings, None, tracker, renew)
+            Self::build(plugin, settings, "cards", &["cards"], None, tracker, renew)
         }
 
         /// Arm `plugin` on `queue` — the lane the beat takes before anything remote.
         fn with_queue(plugin: &Plugin, settings: Vec<SettingsEntry>, queue: Option<Lane>) -> Self {
-            Self::build(plugin, settings, queue, None, None)
+            Self::build(plugin, settings, "cards", &["cards"], queue, None, None)
         }
 
         /// Arm `plugin` against `journal` (ADR-0059), so what the beat does to its claim
@@ -1896,6 +1958,8 @@ durations = ["poll_interval", "follow_comments"]
         fn build(
             plugin: &Plugin,
             settings: Vec<SettingsEntry>,
+            service: &str,
+            roster: &[&str],
             queue: Option<Lane>,
             journal: Option<afkd_engine::claimjournal::ClaimTracker>,
             renew: Option<Duration>,
@@ -1909,7 +1973,11 @@ durations = ["poll_interval", "follow_comments"]
                 &plugin.decl,
                 &SettingsTree::from_entries(settings),
                 &root,
-                "cards",
+                service,
+                &roster
+                    .iter()
+                    .map(|name| name.to_string())
+                    .collect::<Vec<_>>(),
                 Arc::clone(&sink) as Arc<dyn LogSink>,
                 &ChildProcessGroups::new(),
             )
@@ -2730,6 +2798,169 @@ durations = ["poll_interval", "follow_comments"]
             vec!["claim:cards:ENG-421", "release:cards:ENG-421"],
             "a delivered finish releases the claim and abandons nothing"
         );
+    }
+
+    #[test]
+    fn hello_names_the_service_its_roster_and_the_claim_owner() {
+        // `hello` carries what the in-tree Trello trigger is built with
+        // — the park owner, the daemon's roster in config order, and this process's claim
+        // id — and a pool copy sends its base's name beside the very same roster, so the
+        // two mark and take back one set of parked items.
+        let roster = ["afkd::develop", "afkd::discuss"];
+        let hello_as = |service: &str| {
+            let plugin = Plugin::by_call(&[], &[], "");
+            let armed = Armed::named(&plugin, credentials(), service, &roster);
+            let runner = Arc::new(ScriptRunner::proceeding());
+            assert_eq!(
+                drive_bounded(&armed.trigger, &runner, &one_beat(), &StopToken::new()),
+                DriveOutcome::Drained
+            );
+            plugin.call("hello")
+        };
+
+        let base = hello_as("afkd::develop");
+        assert_eq!(base["service"], "afkd::develop");
+        assert_eq!(base["roster"], serde_json::json!(roster));
+        assert_eq!(
+            base["owner"],
+            format!("afkd-{}", std::process::id()),
+            "the claim owner is this process, as the in-tree trackers post it"
+        );
+        assert_ne!(base["owner"], base["service"], "two identities, not one");
+
+        let copy = hello_as("afkd::develop+1");
+        for field in ["service", "roster", "owner"] {
+            assert_eq!(
+                copy[field], base[field],
+                "a pool copy's `{field}` is its base's: {copy}"
+            );
+        }
+    }
+
+    /// The `poll` reply every `finish` scenario below claims its one unit from.
+    const ENG_421: &str = r#"{"fire":true,"unit":{"id":"ENG-421","key":"linear:ENG-421"}}"#;
+
+    /// Drive two beats of a plugin that lists `release`, claims [`ENG_421`] and answers its
+    /// `finish` with `reply`, against a recording journal.
+    fn finish_answered(
+        reply: &str,
+    ) -> (
+        Plugin,
+        Armed,
+        Arc<RecordingJournal>,
+        Arc<ScriptRunner>,
+        DriveOutcome,
+    ) {
+        let plugin = Plugin::by_call(
+            &["release"],
+            &[
+                ("poll", &[ENG_421, IDLE]),
+                ("finish", &[reply]),
+                ("release", &[r#"{"released":true}"#]),
+            ],
+            "",
+        );
+        let journal = Arc::new(RecordingJournal::default());
+        let armed = Armed::journalled(&plugin, credentials(), &journal);
+        let runner = Arc::new(ScriptRunner::proceeding());
+        let clock = Arc::new(FakeClock::interrupting([Tick::Elapsed, Tick::Elapsed]));
+        let outcome = drive_bounded(&armed.trigger, &runner, &clock, &StopToken::new());
+        (plugin, armed, journal, runner, outcome)
+    }
+
+    #[test]
+    fn a_held_finish_keeps_the_claim_for_release_without_latching() {
+        // `{"ok":true,"held":true}` is a plugin that took the outcome
+        // but could not land its remote moment. The claim is held exactly as an in-tree
+        // undelivered finish holds it (ADR-0059) — but the child is NOT latched, so the
+        // next beat reaps it through `release` and then polls on as normal.
+        let (plugin, armed, journal, runner, outcome) =
+            finish_answered(r#"{"ok":true,"held":true}"#);
+        assert_eq!(outcome, DriveOutcome::Drained, "{}", armed.logged());
+        assert_eq!(runner.runs(), 1, "the unit ran once and was not re-claimed");
+        assert_eq!(
+            plugin.call_names(),
+            ["hello", "poll", "finish", "release", "poll"],
+            "one handshake — nothing latched or respawned — and the held key is released \
+             at the top of the next beat, before it polls normally"
+        );
+        assert_eq!(
+            plugin.call("release"),
+            serde_json::json!({"call": "release", "key": "linear:ENG-421"})
+        );
+        assert_eq!(
+            journal.calls(),
+            [
+                "claim:cards:linear:ENG-421",
+                "abandon:cards:linear:ENG-421",
+                "release:cards:linear:ENG-421"
+            ],
+            "held for the reaper, then cleared by the plugin's `released: true`"
+        );
+        assert!(journal.reapable().is_empty(), "{:?}", journal.reapable());
+        let logged = armed.logged();
+        assert!(logged.contains("holding the claim"), "{logged}");
+        assert!(
+            logged.contains("released a stale claim on linear:ENG-421"),
+            "{logged}"
+        );
+        assert!(
+            !logged.contains("trigger kind `linear`"),
+            "a held finish is not a plugin fault: {logged}"
+        );
+
+        // The control, over the identical fixture: `held` absent or `false` is a delivered
+        // finish — the claim is released and `release` is never asked.
+        for delivered in [r#"{"ok":true}"#, r#"{"ok":true,"held":false}"#] {
+            let (plugin, armed, journal, _, outcome) = finish_answered(delivered);
+            assert_eq!(outcome, DriveOutcome::Drained, "{}", armed.logged());
+            assert_eq!(
+                journal.calls(),
+                ["claim:cards:linear:ENG-421", "release:cards:linear:ENG-421"],
+                "{delivered}: a delivered finish releases and abandons nothing"
+            );
+            assert_eq!(
+                plugin.call_names(),
+                ["hello", "poll", "finish", "poll"],
+                "{delivered}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_refused_finish_crashes_on_the_next_beat_even_when_held() {
+        // `{"ok":false}` is still a refusal — it latches the child and
+        // the next beat faults — and `held` does not soften it. The latched wire keeps the
+        // claim without asking: `release` is listed, so its absence is the proof.
+        for refusal in [r#"{"ok":false}"#, r#"{"ok":false,"held":true}"#] {
+            let (plugin, armed, journal, runner, outcome) = finish_answered(refusal);
+            let reason = faulted(outcome);
+            assert!(
+                reason.contains("it refused the `finish` for `ENG-421`"),
+                "{refusal}: {reason}"
+            );
+            assert_eq!(runner.runs(), 1, "{refusal}: the unit ran once");
+            assert!(
+                armed.logged().contains("trigger kind `linear`"),
+                "{refusal}: the refusal is diagnosed on the service log: {}",
+                armed.logged()
+            );
+            assert_eq!(
+                plugin.call_names(),
+                ["hello", "poll", "finish"],
+                "{refusal}: latched after the refusal — no respawn, no `release`, no poll"
+            );
+            assert_eq!(
+                journal.calls(),
+                ["claim:cards:linear:ENG-421", "abandon:cards:linear:ENG-421"],
+                "{refusal}: the claim is held, not released"
+            );
+            assert!(
+                journal.reapable().contains(&"linear:ENG-421".to_string()),
+                "{refusal}: {:?}",
+                journal.reapable()
+            );
+        }
     }
 
     /// A [`ClaimJournal`](afkd_engine::claimjournal::ClaimJournal) that records every
@@ -3859,8 +4090,9 @@ durations = ["poll_interval", "follow_comments"]
     fn masked(mut request: serde_json::Value) -> serde_json::Value {
         match request["call"].as_str() {
             Some("hello") => {
-                request["kind"] = serde_json::Value::Null;
-                request["settings"] = serde_json::Value::Null;
+                for host in ["kind", "service", "roster", "owner", "settings"] {
+                    request[host] = serde_json::Value::Null;
+                }
             }
             Some("classify") => request["scratch"] = serde_json::Value::Null,
             _ => {}

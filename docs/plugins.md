@@ -369,7 +369,7 @@ may opt into (see *Optional calls* below), and afkd always speaks first:
 
 <!-- example: trigger-transcript -->
 ```text
-→ {"call":"hello","proto":1,"kind":"inbox","settings":{"dir":"/home/you/inbox/queue","poll_interval":"5s"}}
+→ {"call":"hello","proto":1,"kind":"inbox","service":"inbox","roster":["inbox"],"owner":"afkd-4242","settings":{"dir":"/home/you/inbox/queue","poll_interval":"5s"}}
 ← {"ok":true,"proto":1}
 
 → {"call":"poll"}
@@ -386,11 +386,24 @@ may opt into (see *Optional calls* below), and afkd always speaks first:
   must agree with and the operator's whole settings block, lowered to JSON. Answer
   `{"ok":true,"proto":1}`; anything else ends the service. The reply may also list the
   optional calls you answer, as `"calls":[…]`.
+
+  It also says who is asking, for a plugin that parks or claims work others can see.
+  `service` is the configured service, and the name to mark a parked item with: a pool
+  copy sends its base's name, so the two share their parked items. `roster` is every
+  service this daemon runs, in config order: a marker naming a service on it belongs to
+  a sibling and is left alone, and one naming a service off it is an orphan you may take
+  over. `owner` is this afkd process's claim id, the `afkd-` prefix and its pid, for the
+  claim comments you post. It changes on every restart, so never mark a parked item
+  with it.
 - **`poll`** is sent once a beat, on afkd's cadence. Answer `{"fire":false}` when there is
   nothing to do, `{"fire":true}` for a bare "run now", or `{"fire":true,"unit":{…}}` to
   hand over one work item.
 - **`finish`** is sent after that unit's run ends, with the outcome and the run's own
-  facts. Answer `{"ok":true}`.
+  facts. Answer `{"ok":true}`. If you took the outcome but could not land it on your side
+  (your tracker was unreachable, say), answer `{"ok":true,"held":true}`: afkd keeps the
+  unit's claim and sends `release` for its key at the top of a later beat, which is your
+  retry. That needs `release` listed at `hello`; without it the claim is dropped.
+  `{"ok":false}` ends the service, `held` or not.
 
 ### The unit you hand over
 
@@ -538,7 +551,7 @@ reply, and afkd sends those and **only** those; a plugin that lists none is aske
 
 <!-- example: trigger-calls-transcript -->
 ```text
-→ {"call":"hello","proto":1,"kind":"inbox","settings":{"dir":"/home/you/inbox/queue","follow_comments":"30s"}}
+→ {"call":"hello","proto":1,"kind":"inbox","service":"inbox","roster":["inbox"],"owner":"afkd-4242","settings":{"dir":"/home/you/inbox/queue","follow_comments":"30s"}}
 ← {"ok":true,"proto":1,"calls":["release","renew","comments","attempt_failed","classify"]}
 
 → {"call":"release","key":"inbox:ENG-417.md"}
@@ -562,7 +575,7 @@ reply, and afkd sends those and **only** those; a plugin that lists none is aske
 
 | Call | When afkd sends it | Your reply |
 |---|---|---|
-| `release` | at the top of a beat, for each claim a previous run left in afkd's journal — and right after a `poll` that handed over a unit while afkd was stopping, so the unit is not fired into a shutdown | `{"released":true}` if you released it; `false` to keep it and be asked again next arming; `null` if the key names nothing you can release, so afkd forgets it |
+| `release` | at the top of a beat, for each claim a previous run left in afkd's journal or whose `finish` you answered `held` — and right after a `poll` that handed over a unit while afkd was stopping, so the unit is not fired into a shutdown | `{"released":true}` if you released it; `false` to keep it and be asked again next arming; `null` if the key names nothing you can release, so afkd forgets it |
 | `renew` | every 5 minutes while a unit's run is in flight, `renewal` counting from 1 | `{"ok":true}`; `false` is logged and the run carries on |
 | `comments` | every `follow_comments` while a unit runs, and once more when its last agent stops | `{"comments":[…]}` — every comment on the unit, each with an `id`, an `author`, a `body` and an RFC 3339 `at` (`author_name` defaults to `author`); `null` if you could not look |
 | `classify` | after every attempt, with afkd's own verdict and the attempt's scratch directory | `{"outcome":"clean"}`, `"park"` or `"failed"` — yours is final |
