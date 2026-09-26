@@ -17,7 +17,7 @@
 //! scope setup/teardown is re-entered every pass, not only once), and — the inverse —
 //! `in_parallel` proven **holding container steps as its branches** (each branch's
 //! per-branch scope set up, run, and torn down independently while the block joins)
-//! (no `run_agent`, no `trello`).
+//! (no `run_agent`, no bundled skill).
 
 mod common;
 
@@ -1487,7 +1487,7 @@ fn run_spares_a_user_file_in_a_hand_made_skills_tier() {
 
 /// The counterpart with **nothing** planted (ADR-0062 §13): a real `run` through
 /// `main.rs`'s `bootstrap_home` leaves `~/.config/afkd/skills` **absent**. The service names
-/// the bundled `trello` skill, so this also proves resolution tolerates the missing
+/// the bundled `telegram` skill, so this also proves resolution tolerates the missing
 /// user root — the run reaches its fire and drains cleanly rather than erroring on the
 /// absent tier. The completed fire (the `DONE` sentinel `run_observing` waits for) and
 /// the exit-0 drain are what make the negative assertion non-vacuous: bootstrap
@@ -1496,7 +1496,7 @@ fn run_spares_a_user_file_in_a_hand_made_skills_tier() {
 fn run_does_not_create_the_skills_tier() {
     let dir = dir_with_config(
         r#"
-        agent a { worker claude { skills trello } }
+        agent a { worker claude { skills telegram } }
         service worker {
           trigger interval { every 100ms }
           run {

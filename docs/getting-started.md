@@ -193,5 +193,5 @@ Then copy a working config out of the gallery — each one is a single lesson:
   `fswatch` trigger: rebuild the moment a file changes.
 - [`06-sandbox.conf`](../examples/gallery/06-sandbox.conf) — one confinement
   policy, applied to a region and to a whole service.
-- [`01-trello-workflow.conf`](../examples/gallery/01-trello-workflow.conf) — a
-  card on a board becomes a run.
+- [Issue trackers](configuration.md#issue-trackers) — a card on a board becomes a
+  run: install a tracker plugin.

@@ -2,8 +2,9 @@
 //! the vendor-blind worker router, and the per-vendor factory functions that
 //! validate a service's settings and construct its worker/trigger.
 //!
-//! This is the one place in the system that names Claude, Trello, Gitea, GitLab,
-//! and GitHub; `config` and `engine` never learn a vendor exists. The crate root
+//! This is the one place in the system that names Claude and Codex; `config` and
+//! `engine` never learn a vendor exists, and an issue tracker arrives as an installed
+//! plugin rather than a factory here (ADR-0082's 2026-09-26 amendment). The crate root
 //! reaches this concern through a small `pub(crate)` seam — [`ProviderRegistry`]
 //! (built once and looked up per service), the factory I/O types [`ServiceCtx`] /
 //! [`BuiltTrigger`], the [`TriggerFactory`] alias the registry hands back, and
@@ -39,11 +40,7 @@ use afkd_engine::webhook::WebhookTrigger;
 use afkd_engine::webhooksource::{DeliveryOutcome, WebhookSource};
 use afkd_engine::worker::{RunOutcome, Worker, WorkerError, WorkerTask};
 use afkd_forge::drive::UnitTrigger;
-use afkd_gitea::{Gitea, GiteaIssueTrigger, GiteaPrReviewTrigger};
-use afkd_github::{Github, GithubIssueTrigger, GithubPrReviewTrigger};
-use afkd_gitlab::{Gitlab, GitlabIssueTrigger, GitlabMrReviewTrigger};
 use afkd_system::{ChildProcessGroups, LazyFsWatch, SystemClock, SystemWallClock, WebhookRegistry};
-use afkd_trello::{TrelloClient, TrelloTrigger, TriggerIdentity};
 
 use crate::companion::CompanionSpec;
 use crate::plugins::{self, Builtins, InstalledPlugin, PluginKind, Plugins, Shape};
@@ -101,8 +98,8 @@ pub(crate) struct BuiltTrigger {
     /// `false`. The claim/dedup path is untouched.
     pub(crate) manual: bool,
     /// Whether this trigger **claims a unit** and so exports a `@{run:thread}` onto the
-    /// per-fire context (ADR-0067): `true` for the seven claim-bearing triggers (trello +
-    /// the six forge issue/PR/MR triggers), `false` for the seven keyless ones
+    /// per-fire context (ADR-0067): `true` for a plugin trigger, which claims a unit through
+    /// the spine, `false` for the seven compiled-in keyless ones
     /// (interval/daily/hourly/monthly/fswatch/webhook/none). Set explicitly at each site
     /// — semantically distinct from `prepares_scratch`, not aliased to it. Consumed by the
     /// load-time keyless-gate check in `collect_wiring_errors`: a `@{run:thread}` in an
@@ -132,10 +129,9 @@ pub(crate) struct ServiceCtx {
     /// warning to it (the `monthly` overshoot names its service, ADR-0048).
     pub(crate) service_name: String,
     /// Every service this daemon runs, instance suffixes stripped and de-duplicated
-    /// ([`crate::service_roster`]). Carried for the claim-bearing trigger factories
-    /// that have to tell a sibling service from one this config no longer runs — the
-    /// Trello park owner rule reads it, and a plugin trigger's `hello` hands it to its
-    /// plugin. Empty on a build that never polls.
+    /// ([`crate::service_roster`]). Carried for the claim-bearing trigger factory, whose
+    /// plugin has to tell a sibling service from one this config no longer runs — a plugin
+    /// trigger's `hello` hands it over. Empty on a build that never polls.
     pub(crate) service_roster: Vec<String>,
     /// The service's log sink, shared with the runner + supervisor fault path.
     pub(crate) sink: Arc<dyn afkd_engine::log::LogSink>,
@@ -242,8 +238,8 @@ pub struct ProviderRegistry {
 }
 
 impl ProviderRegistry {
-    /// The compiled-in registry: the built-in interval trigger plus every vendor
-    /// provider, and **no** plugins. Adding a vendor is one more `insert` here.
+    /// The compiled-in registry: the seven vendor-blind triggers and the two workers, and
+    /// **no** plugins. A tracker is not added here: it is a plugin an operator installs.
     pub fn builtin() -> Self {
         let mut workers: HashMap<&'static str, WorkerFactory> = HashMap::new();
         workers.insert(afkd_claude::WORKER_KIND, claude_worker_factory);
@@ -257,28 +253,6 @@ impl ProviderRegistry {
         triggers.insert(FSWATCH_KIND, fswatch_trigger_factory);
         triggers.insert(WEBHOOK_KIND, webhook_trigger_factory);
         triggers.insert(NONE_KIND, none_trigger_factory);
-        triggers.insert(afkd_trello::TRIGGER_KIND, trello_trigger_factory);
-        triggers.insert(afkd_gitea::ISSUE_TRIGGER_KIND, gitea_issue_trigger_factory);
-        triggers.insert(
-            afkd_gitea::PR_REVIEW_TRIGGER_KIND,
-            gitea_pr_review_trigger_factory,
-        );
-        triggers.insert(
-            afkd_gitlab::ISSUE_TRIGGER_KIND,
-            gitlab_issue_trigger_factory,
-        );
-        triggers.insert(
-            afkd_gitlab::MR_REVIEW_TRIGGER_KIND,
-            gitlab_mr_review_trigger_factory,
-        );
-        triggers.insert(
-            afkd_github::ISSUE_TRIGGER_KIND,
-            github_issue_trigger_factory,
-        );
-        triggers.insert(
-            afkd_github::PR_REVIEW_TRIGGER_KIND,
-            github_pr_review_trigger_factory,
-        );
 
         Self {
             workers,
@@ -503,22 +477,6 @@ const TRIGGER_DURATION_KEYS: &[(&str, &[&str])] = &[
     (WEBHOOK_KIND, &[]),
     // A `none` trigger has no settings at all.
     (NONE_KIND, &[]),
-    (afkd_trello::TRIGGER_KIND, afkd_trello::DURATION_KEYS),
-    (afkd_gitea::ISSUE_TRIGGER_KIND, afkd_gitea::DURATION_KEYS),
-    (
-        afkd_gitea::PR_REVIEW_TRIGGER_KIND,
-        afkd_gitea::DURATION_KEYS,
-    ),
-    (afkd_gitlab::ISSUE_TRIGGER_KIND, afkd_gitlab::DURATION_KEYS),
-    (
-        afkd_gitlab::MR_REVIEW_TRIGGER_KIND,
-        afkd_gitlab::DURATION_KEYS,
-    ),
-    (afkd_github::ISSUE_TRIGGER_KIND, afkd_github::DURATION_KEYS),
-    (
-        afkd_github::PR_REVIEW_TRIGGER_KIND,
-        afkd_github::DURATION_KEYS,
-    ),
 ];
 
 /// The worker half of [`TRIGGER_DURATION_KEYS`]. Neither registered worker declares one:
@@ -1382,23 +1340,8 @@ fn ordinal_days(ordinals: &[OrdinalDayToken]) -> Vec<OrdinalDay> {
         .collect()
 }
 
-/// Who a Trello trigger built for `ctx` is: two identities, answering two questions.
-///
-/// `service` is the **configured** service, which is what a parked card is handed
-/// back to: stable across restarts and distinct per service in one daemon, neither of
-/// which the pid string is. Its instance suffix is stripped, so a pool copy and its
-/// base are one park owner (ADR-0047 decision #8) — as is every name on the `roster`,
-/// which is the trigger's test for whether a marker's owner is still around at all.
-fn trello_identity(ctx: &ServiceCtx) -> TriggerIdentity {
-    TriggerIdentity {
-        owner: claim_owner(),
-        service: park_service(&ctx.service_name).to_string(),
-        roster: ctx.service_roster.clone(),
-    }
-}
-
 /// The **process** string a claim is posted as — this daemon's pid, so it changes on
-/// every restart ([`trello_identity`]'s `owner`, and a plugin trigger's `hello`).
+/// every restart (a plugin trigger's `hello` hands it to its plugin as `owner`).
 pub(crate) fn claim_owner() -> String {
     format!("afkd-{}", std::process::id())
 }
@@ -1408,269 +1351,6 @@ pub(crate) fn claim_owner() -> String {
 /// decision #8).
 pub(crate) fn park_service(service_name: &str) -> &str {
     instance_base(service_name).unwrap_or(service_name)
-}
-
-fn trello_trigger_factory(
-    settings: &SettingsTree,
-    ctx: &ServiceCtx,
-    _process_groups: &Arc<ChildProcessGroups>,
-) -> Result<BuiltTrigger, ConfigError> {
-    let cfg = afkd_trello::board_config(settings)
-        .map_err(|e| invalid_setting(afkd_trello::TRIGGER_KIND, e))?;
-    let board =
-        TrelloClient::with_base(cfg.base_url.clone(), cfg.api_key.clone(), cfg.token.clone())
-            // A board call that drags leaves one line in the service's scrollback
-            // naming the stage and the elapsed — on the non-error stream, since a
-            // slow board is not a fault. The spine hook is vendor-blind; Trello is
-            // the vendor whose polls stall, so it is the one wired.
-            .with_slow_log(Arc::clone(&ctx.sink), afkd_trello::SLOW_CALL_THRESHOLD);
-    let trigger = TrelloTrigger::new(
-        Box::new(board),
-        &cfg,
-        &ctx.root,
-        ctx.scratch_root.clone(),
-        trello_identity(ctx),
-    )
-    // Route the trigger's own diagnostics (poll/claim/lifecycle/scratch faults) to the
-    // service's scrollback + a non-fire status signal (ADR-0024/ADR-0027): the same `Arc`
-    // sink the runner/supervisor share, and the report handle bound to the run's observer.
-    // On the hermetic `validate`/`doctor` build both degrade to the console `StdioSink` and
-    // the no-op handle; the console line carries the timestamp the wrapping `StampingSink`
-    // prepends (the `eprintln!`-to-`StdioSink` routing is otherwise as before).
-    .with_sink(Arc::clone(&ctx.sink))
-    .with_report(ctx.report.clone())
-    .with_naming_clock(Arc::clone(&ctx.naming_clock))
-    .with_run_log(ctx.run_log.clone())
-    // Arm each fire's `trace.jsonl` beside its `run.log` (ADR-0068): the vendor
-    // `CallerPrepared` seam owns the dir-mint, so it arms the shared trace sink here.
-    .with_trace_sink(ctx.trace_sink.clone())
-    // The claim journal (ADR-0059): record/release/reap claimed cards.
-    .with_claim_journal(claim_tracker(ctx))
-    // The `queue NAME` lane (ADR-0009), when the service named one: a claim-bearing
-    // beat holds it from before the poll, so a waiting service has claimed nothing.
-    // `None` (no queue) is byte-for-byte today's beat.
-    .with_queue(ctx.queue.clone());
-    Ok(BuiltTrigger {
-        trigger: Arc::new(trigger),
-        prepares_scratch: true,
-        manual: false,
-        provides_thread: true,
-        warnings: Vec::new(),
-    })
-}
-
-/// The Gitea issue trigger provider's factory: validate the issue settings, build
-/// the real REST client from `base_url`+`token`, and assemble the issue trigger
-/// (which prepares its own per-issue-attempt scratch directories).
-fn gitea_issue_trigger_factory(
-    settings: &SettingsTree,
-    ctx: &ServiceCtx,
-    _process_groups: &Arc<ChildProcessGroups>,
-) -> Result<BuiltTrigger, ConfigError> {
-    let cfg = afkd_gitea::issue_config(settings)
-        .map_err(|e| invalid_setting(afkd_gitea::ISSUE_TRIGGER_KIND, e))?;
-    let client = Gitea::new(cfg.base_url.clone(), cfg.token.clone());
-    let trigger =
-        GiteaIssueTrigger::new(Box::new(client), &cfg, &ctx.root, ctx.scratch_root.clone())
-            // Route the trigger's own diagnostics to the service scrollback + a non-fire
-            // status signal, exactly as the Trello factory does.
-            .with_sink(Arc::clone(&ctx.sink))
-            .with_report(ctx.report.clone())
-            // The per-run dir-naming clock + file-log tee (ADR-0050 §4/§5): the trigger
-            // mints its kind-bearing leaf names off the shared clock and opens each
-            // attempt's `run.log` into the same tee sitting below the service sink.
-            .with_naming_clock(Arc::clone(&ctx.naming_clock))
-            .with_run_log(ctx.run_log.clone())
-            // Arm each fire's `trace.jsonl` beside its `run.log` (ADR-0068): the vendor
-            // `CallerPrepared` seam owns the dir-mint, so it arms the shared trace sink here.
-            .with_trace_sink(ctx.trace_sink.clone())
-            // The claim journal (ADR-0059): record/release/reap claimed issues.
-            .with_claim_journal(claim_tracker(ctx))
-            // The `queue NAME` lane, as the Trello factory above.
-            .with_queue(ctx.queue.clone());
-    Ok(BuiltTrigger {
-        trigger: Arc::new(trigger),
-        prepares_scratch: true,
-        manual: false,
-        provides_thread: true,
-        warnings: Vec::new(),
-    })
-}
-
-/// The Gitea PR-review trigger provider's factory: validate the PR-review
-/// settings, build the real REST client, and assemble the PR-review trigger.
-fn gitea_pr_review_trigger_factory(
-    settings: &SettingsTree,
-    ctx: &ServiceCtx,
-    _process_groups: &Arc<ChildProcessGroups>,
-) -> Result<BuiltTrigger, ConfigError> {
-    let cfg = afkd_gitea::pr_review_config(settings)
-        .map_err(|e| invalid_setting(afkd_gitea::PR_REVIEW_TRIGGER_KIND, e))?;
-    let client = Gitea::new(cfg.base_url.clone(), cfg.token.clone());
-    let trigger =
-        GiteaPrReviewTrigger::new(Box::new(client), &cfg, &ctx.root, ctx.scratch_root.clone())
-            .with_sink(Arc::clone(&ctx.sink))
-            .with_report(ctx.report.clone())
-            // The per-run dir-naming clock + file-log tee (ADR-0050 §4/§5): the trigger
-            // mints its kind-bearing leaf names off the shared clock and opens each
-            // attempt's `run.log` into the same tee sitting below the service sink.
-            .with_naming_clock(Arc::clone(&ctx.naming_clock))
-            .with_run_log(ctx.run_log.clone())
-            // Arm each fire's `trace.jsonl` beside its `run.log` (ADR-0068): the vendor
-            // `CallerPrepared` seam owns the dir-mint, so it arms the shared trace sink here.
-            .with_trace_sink(ctx.trace_sink.clone())
-            // The claim journal (ADR-0059): record/release/reap claimed PRs.
-            .with_claim_journal(claim_tracker(ctx))
-            // The `queue NAME` lane, as the Trello factory above.
-            .with_queue(ctx.queue.clone());
-    Ok(BuiltTrigger {
-        trigger: Arc::new(trigger),
-        prepares_scratch: true,
-        manual: false,
-        provides_thread: true,
-        warnings: Vec::new(),
-    })
-}
-
-/// The GitLab issue trigger provider's factory: validate the issue settings, build
-/// the real REST client from `base_url`+`token`, and assemble the issue trigger
-/// (which prepares its own per-issue-attempt scratch directories).
-fn gitlab_issue_trigger_factory(
-    settings: &SettingsTree,
-    ctx: &ServiceCtx,
-    _process_groups: &Arc<ChildProcessGroups>,
-) -> Result<BuiltTrigger, ConfigError> {
-    let cfg = afkd_gitlab::issue_config(settings)
-        .map_err(|e| invalid_setting(afkd_gitlab::ISSUE_TRIGGER_KIND, e))?;
-    let client = Gitlab::new(cfg.base_url.clone(), cfg.token.clone());
-    let trigger =
-        GitlabIssueTrigger::new(Box::new(client), &cfg, &ctx.root, ctx.scratch_root.clone())
-            .with_sink(Arc::clone(&ctx.sink))
-            .with_report(ctx.report.clone())
-            // The per-run dir-naming clock + file-log tee (ADR-0050 §4/§5): the trigger
-            // mints its kind-bearing leaf names off the shared clock and opens each
-            // attempt's `run.log` into the same tee sitting below the service sink.
-            .with_naming_clock(Arc::clone(&ctx.naming_clock))
-            .with_run_log(ctx.run_log.clone())
-            // Arm each fire's `trace.jsonl` beside its `run.log` (ADR-0068): the vendor
-            // `CallerPrepared` seam owns the dir-mint, so it arms the shared trace sink here.
-            .with_trace_sink(ctx.trace_sink.clone())
-            // The claim journal (ADR-0059): record/release/reap claimed issues.
-            .with_claim_journal(claim_tracker(ctx))
-            // The `queue NAME` lane, as the Trello factory above.
-            .with_queue(ctx.queue.clone());
-    Ok(BuiltTrigger {
-        trigger: Arc::new(trigger),
-        prepares_scratch: true,
-        manual: false,
-        provides_thread: true,
-        warnings: Vec::new(),
-    })
-}
-
-/// The GitLab MR-review trigger provider's factory: validate the MR-review
-/// settings, build the real REST client, and assemble the MR-review trigger.
-fn gitlab_mr_review_trigger_factory(
-    settings: &SettingsTree,
-    ctx: &ServiceCtx,
-    _process_groups: &Arc<ChildProcessGroups>,
-) -> Result<BuiltTrigger, ConfigError> {
-    let cfg = afkd_gitlab::mr_review_config(settings)
-        .map_err(|e| invalid_setting(afkd_gitlab::MR_REVIEW_TRIGGER_KIND, e))?;
-    let client = Gitlab::new(cfg.base_url.clone(), cfg.token.clone());
-    let trigger =
-        GitlabMrReviewTrigger::new(Box::new(client), &cfg, &ctx.root, ctx.scratch_root.clone())
-            .with_sink(Arc::clone(&ctx.sink))
-            .with_report(ctx.report.clone())
-            // The per-run dir-naming clock + file-log tee (ADR-0050 §4/§5): the trigger
-            // mints its kind-bearing leaf names off the shared clock and opens each
-            // attempt's `run.log` into the same tee sitting below the service sink.
-            .with_naming_clock(Arc::clone(&ctx.naming_clock))
-            .with_run_log(ctx.run_log.clone())
-            // Arm each fire's `trace.jsonl` beside its `run.log` (ADR-0068): the vendor
-            // `CallerPrepared` seam owns the dir-mint, so it arms the shared trace sink here.
-            .with_trace_sink(ctx.trace_sink.clone())
-            // The claim journal (ADR-0059): record/release/reap claimed MRs.
-            .with_claim_journal(claim_tracker(ctx))
-            // The `queue NAME` lane, as the Trello factory above.
-            .with_queue(ctx.queue.clone());
-    Ok(BuiltTrigger {
-        trigger: Arc::new(trigger),
-        prepares_scratch: true,
-        manual: false,
-        provides_thread: true,
-        warnings: Vec::new(),
-    })
-}
-
-/// The GitHub issue trigger provider's factory: validate the issue settings, build
-/// the real REST client from `host`+`token`, and assemble the issue trigger.
-fn github_issue_trigger_factory(
-    settings: &SettingsTree,
-    ctx: &ServiceCtx,
-    _process_groups: &Arc<ChildProcessGroups>,
-) -> Result<BuiltTrigger, ConfigError> {
-    let cfg = afkd_github::issue_config(settings)
-        .map_err(|e| invalid_setting(afkd_github::ISSUE_TRIGGER_KIND, e))?;
-    let client = Github::new(cfg.host.clone(), cfg.token.clone());
-    let trigger =
-        GithubIssueTrigger::new(Box::new(client), &cfg, &ctx.root, ctx.scratch_root.clone())
-            .with_sink(Arc::clone(&ctx.sink))
-            .with_report(ctx.report.clone())
-            // The per-run dir-naming clock + file-log tee (ADR-0050 §4/§5): the trigger
-            // mints its kind-bearing leaf names off the shared clock and opens each
-            // attempt's `run.log` into the same tee sitting below the service sink.
-            .with_naming_clock(Arc::clone(&ctx.naming_clock))
-            .with_run_log(ctx.run_log.clone())
-            // Arm each fire's `trace.jsonl` beside its `run.log` (ADR-0068): the vendor
-            // `CallerPrepared` seam owns the dir-mint, so it arms the shared trace sink here.
-            .with_trace_sink(ctx.trace_sink.clone())
-            // The claim journal (ADR-0059): record/release/reap claimed issues.
-            .with_claim_journal(claim_tracker(ctx))
-            // The `queue NAME` lane, as the Trello factory above.
-            .with_queue(ctx.queue.clone());
-    Ok(BuiltTrigger {
-        trigger: Arc::new(trigger),
-        prepares_scratch: true,
-        manual: false,
-        provides_thread: true,
-        warnings: Vec::new(),
-    })
-}
-
-/// The GitHub PR-review trigger provider's factory: validate the PR-review
-/// settings, build the real REST client, and assemble the PR-review trigger.
-fn github_pr_review_trigger_factory(
-    settings: &SettingsTree,
-    ctx: &ServiceCtx,
-    _process_groups: &Arc<ChildProcessGroups>,
-) -> Result<BuiltTrigger, ConfigError> {
-    let cfg = afkd_github::pr_review_config(settings)
-        .map_err(|e| invalid_setting(afkd_github::PR_REVIEW_TRIGGER_KIND, e))?;
-    let client = Github::new(cfg.host.clone(), cfg.token.clone());
-    let trigger =
-        GithubPrReviewTrigger::new(Box::new(client), &cfg, &ctx.root, ctx.scratch_root.clone())
-            .with_sink(Arc::clone(&ctx.sink))
-            .with_report(ctx.report.clone())
-            // The per-run dir-naming clock + file-log tee (ADR-0050 §4/§5): the trigger
-            // mints its kind-bearing leaf names off the shared clock and opens each
-            // attempt's `run.log` into the same tee sitting below the service sink.
-            .with_naming_clock(Arc::clone(&ctx.naming_clock))
-            .with_run_log(ctx.run_log.clone())
-            // Arm each fire's `trace.jsonl` beside its `run.log` (ADR-0068): the vendor
-            // `CallerPrepared` seam owns the dir-mint, so it arms the shared trace sink here.
-            .with_trace_sink(ctx.trace_sink.clone())
-            // The claim journal (ADR-0059): record/release/reap claimed PRs.
-            .with_claim_journal(claim_tracker(ctx))
-            // The `queue NAME` lane, as the Trello factory above.
-            .with_queue(ctx.queue.clone());
-    Ok(BuiltTrigger {
-        trigger: Arc::new(trigger),
-        prepares_scratch: true,
-        manual: false,
-        provides_thread: true,
-        warnings: Vec::new(),
-    })
 }
 
 /// Map a provider's [`SettingsError`] into the user-facing
@@ -1786,6 +1466,18 @@ mod tests {
         }
     }
 
+    /// The compiled-in registry is exactly the vendor-blind kinds and the two workers: an
+    /// issue tracker is an installed plugin (ADR-0082), never a factory compiled in here.
+    #[test]
+    fn the_builtin_registry_carries_only_the_vendor_blind_kinds() {
+        let providers = ProviderRegistry::builtin();
+        assert_eq!(
+            providers.trigger_kinds(),
+            ["daily", "fswatch", "hourly", "interval", "monthly", "none", "webhook"]
+        );
+        assert_eq!(providers.worker_kinds(), ["claude", "codex"]);
+    }
+
     /// **No silent widening.** The duration-key tables and the registry are two lists of the
     /// same kinds, so a vendor registered without answering "which of your keys is a
     /// duration?" would silently fall through [`lookup`]'s `&[]` and keep the byte-compare —
@@ -1813,8 +1505,8 @@ mod tests {
             ["every"]
         );
         assert_eq!(
-            BuiltinSchema.trigger_duration_keys(afkd_trello::TRIGGER_KIND),
-            ["poll_interval", "min_age", "follow_comments"]
+            BuiltinSchema.trigger_duration_keys(FSWATCH_KIND),
+            ["debounce"]
         );
         assert!(BuiltinSchema.trigger_duration_keys(NONE_KIND).is_empty());
         assert!(BuiltinSchema
@@ -2416,7 +2108,7 @@ mod tests {
         }
     }
 
-    /// A plugin `provider` whose `linear` trigger kind declares the built-in `trello`
+    /// A plugin `provider` whose `linear` trigger kind declares a board tracker's
     /// vocabulary — the flat keys, and `on_done` as a nested `[[trigger.block]]` with the
     /// lifecycle actions in it.
     ///
@@ -2452,10 +2144,9 @@ mod tests {
          repeatable = [\"add_label\", \"remove_label\", \"comment\"]\n\
          \n[[trigger.block]]\npath = \"on_done.move_to\"\nsettings = [\"at\"]\n";
 
-    /// The one config template both sides of the parity test are cut from: a realistic
-    /// lifecycle body — two labels, a wide-glyph comment, a value-carrying `move_to` — with
-    /// `{kind}` the only hole. Written once, so the offending line matches by
-    /// construction rather than by hand.
+    /// The config template the lifecycle tests are cut from: a realistic lifecycle body —
+    /// two labels, a wide-glyph comment, a value-carrying `move_to` — with `{kind}` and the
+    /// second action the only holes.
     fn lifecycle_config(kind: &str, action: &str) -> String {
         format!(
             "service ship {{\n  work_dir \"/repo\"\n\
@@ -2474,14 +2165,6 @@ mod tests {
         )
     }
 
-    /// The fault the built-in `trello` trigger raises for `config`, through the **same**
-    /// two calls `trello_trigger_factory` makes.
-    fn through_trello(config: &Config) -> Option<ConfigError> {
-        afkd_trello::board_config(&config.services[0].trigger.settings)
-            .err()
-            .map(|e| invalid_setting(afkd_trello::TRIGGER_KIND, e))
-    }
-
     /// The fault a plugin kind raises for `config`, through `validate_plugin_settings`.
     fn through_plugin(providers: &ProviderRegistry, config: &Config) -> Option<ConfigError> {
         let decl = providers
@@ -2495,78 +2178,51 @@ mod tests {
         .err()
     }
 
-    /// A misspelled action **inside** a lifecycle block reads exactly as the built-in
-    /// `trello` trigger's does — the parity that makes a plugin able to reproduce what the
-    /// built-in forge triggers do, rather than fault at run time or ignore the line.
-    ///
-    /// Met by construction rather than by a matched string: both sides reach the same
-    /// `reject_unknown` over the same vocabulary and the same `invalid_setting`. The test's
-    /// job is to prove the construction, so it compares the two faults field by field and
-    /// then their whole rendering, masking only the kind tag.
+    /// A misspelled action **inside** a lifecycle block is a fault at the typo's own line,
+    /// naming the key and carrying the `did you mean …?` hint — the same `reject_unknown`
+    /// over the declared vocabulary and the same `invalid_setting` the compiled-in kinds
+    /// fault through, so a plugin kind reads like one rather than faulting at run time or
+    /// ignoring the line.
     #[test]
-    fn a_nested_plugin_typo_reads_exactly_like_the_builtins() {
+    fn a_nested_plugin_typo_is_a_fault_at_its_line_with_a_hint() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let providers = plant_lifecycle_provider(tmp.path(), LIFECYCLE_BLOCKS);
 
-        let builtin = through_trello(&load_src(&lifecycle_config("trello", "add_labl")))
-            .expect("the built-in refuses the typo");
         let config = load_src(&lifecycle_config("linear", "add_labl"));
-        let plugin = through_plugin(&providers, &config).expect("the plugin kind refuses it too");
-
-        match (&builtin, &plugin) {
-            (
-                ConfigError::InvalidSetting {
-                    kind: builtin_kind,
-                    key: builtin_key,
-                    line: builtin_line,
-                    problem: builtin_problem,
-                },
-                ConfigError::InvalidSetting {
-                    kind: plugin_kind,
-                    key: plugin_key,
-                    line: plugin_line,
-                    problem: plugin_problem,
-                },
-            ) => {
-                assert_eq!(builtin_key, plugin_key, "the same key is named");
+        let plugin = through_plugin(&providers, &config).expect("the plugin kind refuses it");
+        match &plugin {
+            ConfigError::InvalidSetting {
+                kind,
+                key,
+                line,
+                problem,
+            } => {
+                assert_eq!(kind, "linear");
+                assert_eq!(key, "add_labl", "the misspelled key is named");
                 assert_eq!(
-                    builtin_line, plugin_line,
-                    "one template, one line — the fault is at the typo, not the block"
-                );
-                assert_ne!(*plugin_line, 0, "a nested fault is never at line 0");
-                assert_eq!(
-                    builtin_problem, plugin_problem,
-                    "the wording — `did you mean …?` included — must be byte-identical"
-                );
-                assert!(
-                    plugin_problem.contains("did you mean `add_label`?"),
-                    "the hint descends with the validation: {plugin_problem}"
+                    *line, 9,
+                    "the fault is at the typo's own line, not the block's and never 0"
                 );
                 assert_eq!(
-                    (builtin_kind.as_str(), plugin_kind.as_str()),
-                    ("trello", "linear")
+                    problem, "unknown setting `add_labl`; did you mean `add_label`?",
+                    "the hint descends with the validation"
                 );
             }
-            other => panic!("both surfaces must raise one InvalidSetting: {other:?}"),
+            other => panic!("expected one InvalidSetting: {other:?}"),
         }
-        // …and the whole rendered card agrees, modulo the one word that is the kind.
         assert_eq!(
-            builtin.to_string().replace("trello", "linear"),
-            plugin.to_string()
+            plugin.to_string(),
+            "invalid linear setting `add_labl`: unknown setting `add_labl`; \
+             did you mean `add_label`? (line 9)"
         );
 
-        // The parity is not vacuous: the SAME body spelled correctly validates clean on
-        // both sides, so the agreement above is about the fault and not about both
-        // refusing everything.
+        // The fault is not vacuous: the SAME body spelled correctly validates clean, so the
+        // refusal above is about the typo and not about refusing everything.
         let clean = load_src(&lifecycle_config("linear", "add_label"));
         assert!(
             through_plugin(&providers, &clean).is_none(),
             "{:?}",
             through_plugin(&providers, &clean)
-        );
-        assert!(
-            through_trello(&load_src(&lifecycle_config("trello", "add_label"))).is_none(),
-            "the built-in accepts the same body"
         );
     }
 
@@ -2750,39 +2406,6 @@ mod tests {
         .expect("the claude agent builds a router");
         let task = WorkerTask::new("planner", "not-a-registered-kind", "hi", ".");
         assert_eq!(router.run(&task).unwrap(), RunOutcome::NoReply);
-    }
-
-    #[test]
-    fn a_trello_identity_names_the_service_not_the_process() {
-        // The park owner rule turns on this seam. `owner` is the *process* string —
-        // shared by every service in one daemon and reminted on every restart, so it
-        // can name nobody — while `service` is the configured name, which is stable and
-        // distinct per service. A pool copy carries its base's name, so `afkd::develop`
-        // and `afkd::develop+1` are one park owner (ADR-0047 decision #8); the roster
-        // rides through untouched, already stripped by `service_roster`.
-        let mut base = ctx("afkd::develop");
-        base.service_roster = vec!["afkd::develop".into(), "afkd::discuss".into()];
-        let mut copy = ctx("afkd::develop+1");
-        copy.service_roster = base.service_roster.clone();
-
-        let one = trello_identity(&base);
-        let other = trello_identity(&copy);
-        assert_eq!(one.service, "afkd::develop");
-        assert_eq!(
-            other.service, one.service,
-            "a pool copy is the same park owner as its base"
-        );
-        assert_eq!(one.roster, ["afkd::develop", "afkd::discuss"]);
-        assert_eq!(other.roster, one.roster);
-        assert_eq!(
-            one.owner,
-            format!("afkd-{}", std::process::id()),
-            "the claim owner is still the per-process string"
-        );
-        assert_ne!(
-            one.owner, one.service,
-            "the two identities are not the same string"
-        );
     }
 
     /// A minimal never-emitting [`ServiceCtx`] naming `service` — enough to drive a
@@ -2986,61 +2609,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn gitea_factory_rejects_a_run_reference_in_a_claim_comment() {
-        // ADR-0064, the full app-path proof: a `@{run:…}` reference in a claim-time
-        // `on_claim` comment surfaces through the vendor → `invalid_setting` seam as a
-        // `ConfigError::InvalidSetting` stamped with the gitea kind, the `comment` key,
-        // and the comment's line — exactly as `validate`/reconcile would report it.
-        use afkd_config::{SettingsEntry, SettingsValue};
-        let comment = SettingsEntry {
-            key: "comment".to_string(),
-            line: 7,
-            value: Some(SettingsValue::Scalar("cost @{run:cost}".to_string())),
-            block: None,
-        };
-        let on_claim = SettingsEntry {
-            key: "on_claim".to_string(),
-            line: 6,
-            value: None,
-            block: Some(SettingsTree::from_entries(vec![comment])),
-        };
-        let tree = SettingsTree::from_entries(vec![
-            SettingsEntry {
-                key: "repo".to_string(),
-                line: 4,
-                value: Some(SettingsValue::Scalar("acme/widgets".to_string())),
-                block: None,
-            },
-            SettingsEntry {
-                key: "token".to_string(),
-                line: 5,
-                value: Some(SettingsValue::Scalar("PAT".to_string())),
-                block: None,
-            },
-            on_claim,
-        ]);
-        let groups = ChildProcessGroups::new();
-        match gitea_issue_trigger_factory(&tree, &ctx("intake"), &groups) {
-            Err(ConfigError::InvalidSetting {
-                kind,
-                key,
-                line,
-                problem,
-            }) => {
-                assert_eq!(kind, afkd_gitea::ISSUE_TRIGGER_KIND);
-                assert_eq!(key, "comment");
-                assert_eq!(line, 7);
-                assert!(
-                    problem.contains("no run happens at claim time"),
-                    "{problem}"
-                );
-            }
-            Err(other) => panic!("expected InvalidSetting, got {other:?}"),
-            Ok(_) => panic!("a claim-time run reference must be refused"),
-        }
-    }
-
     /// A settings tree whose entries carry **scalar** values (not the `settings` helper's
     /// whitespace lists), for driving the webhook factory whose `id`/`listen` are scalars.
     fn scalar_settings(entries: &[(&str, &str)]) -> SettingsTree {
@@ -3214,14 +2782,14 @@ mod tests {
     }
 
     #[test]
-    fn a_queued_forge_factory_hands_the_lane_to_the_trigger() {
-        // The plumb is one line per claim-bearing factory and a forgotten one degrades
+    fn a_queued_plugin_factory_hands_the_lane_to_the_trigger() {
+        // The plumb is one line in the claim-bearing factory and a forgotten one degrades
         // silently (back to claiming a unit it then waits minutes to start), so it gets a
         // wired test rather than a reading. With the lane held, the built trigger's beat
-        // must park BEFORE it resolves its identity — the narrated wait line and the
-        // reported `queued` state are the proof the slot really reached it. Without
-        // `.with_queue` the beat would instead reach for `base_url` and log a connection
-        // error; either way nothing leaves the loopback interface (port 1 refuses).
+        // must park BEFORE it spawns its plugin — the narrated wait line and the reported
+        // `queued` state are the proof the slot really reached it. The plugin's executable
+        // is never written, so a beat that skipped the lane would fault on the missing
+        // binary instead of waiting.
         use afkd_config::{SettingsEntry, SettingsValue};
         use afkd_engine::queue::QueueSlot;
         use afkd_engine::sync::StopToken;
@@ -3265,17 +2833,20 @@ mod tests {
                     .collect(),
             )
         };
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let providers = plant_lifecycle_provider(tmp.path(), "");
         let groups = ChildProcessGroups::new();
-        let built = gitea_issue_trigger_factory(
+        let built = plugin_trigger_factory(
+            providers.plugin_trigger("linear").expect("the kind"),
             &scalars(&[
-                ("base_url", "http://127.0.0.1:1"),
-                ("repo", "acme/widgets"),
-                ("token", "PAT"),
+                ("board", "https://example.invalid/b/abc/ship"),
+                ("api_key", "k"),
+                ("token", "t"),
             ]),
             &ctx,
             &groups,
         )
-        .expect("the issue trigger builds");
+        .expect("the plugin trigger builds");
 
         let held = slot.hold();
         let stop = StopToken::new();

@@ -36,10 +36,9 @@ the line that already set it — never a silently-kept first occurrence. So the 
 rule about cardinality reads both ways: a list key may be split across lines, and a
 single-valued key must appear at most once.
 
-The exception is a lifecycle body (`on_claim`/`on_done`/`on_fail`/`on_park`),
-which is a **sequence of actions** rather than a set of settings: every key there
-may repeat, so two `label_add` lines add two labels and two `comment` lines post
-two comments, in source order.
+The exception is a key a plugin's manifest declares **repeatable** — a tracker
+plugin's lifecycle body, say, which is a sequence of actions rather than a set of
+settings: two `comment` lines there post two comments, in source order.
 
 > **Verify before you depend on it.** `afkd validate <conf>` loads and
 > constructs the config offline; `afkd doctor <conf>` adds a host-readiness
@@ -216,7 +215,7 @@ once across the whole graph. Config is read once at startup; a file dropped into
 ## Constants
 
 A `const` names a value once so it can be referenced everywhere else, instead of
-repeating it — an install prefix that appears in dozens of paths, a Trello token
+repeating it — an install prefix that appears in dozens of paths, an API token
 duplicated across services, a trust-root list written out at each sandbox.
 
 ```conf
@@ -376,8 +375,8 @@ expansion in both — only the body's node type differs:
   foreach repo hook in repos {
     service "@{repo}" {
       work_dir "@{REPOS}/@{repo}"
-      trigger gitea { repo "@{OWNER}/@{repo}"; source_label "@{LBL_READY}" }
-      run { run_workflow handle_issue }
+      trigger fswatch { paths "@{REPOS}/@{repo}/inbox" }
+      run { run_workflow handle_drop }
     }
     service "@{repo}_hook" {
       trigger webhook { id "@{hook}"; listen "@{HOOK_LISTEN}" }
@@ -451,7 +450,8 @@ on_done { comment "done in @{run:duration} — @{run:cost}, @{run:turns} turns" 
 
 `run` is a **reserved namespace** alongside `env`. Unlike every other reference, it
 is **not** resolved at config load — a run has not happened yet, and the load-time
-resolver is vendor-blind, so it leaves `@{run:…}` intact. The vendor substitutes it
+resolver is vendor-blind, so it leaves `@{run:…}` intact. The
+[tracker plugin](#issue-trackers) whose trigger block carries the comment substitutes it
 **at run end**, against the attempt's own facts. Four keys are readable:
 
 - `@{run:duration}` — the run's wall-clock span (`5.00s`, `2m48s`);
@@ -469,13 +469,13 @@ resolver is vendor-blind, so it leaves `@{run:…}` intact. The vendor substitut
 on_done { comment "landed in @{run:duration} — log: runs/groom/@{run:name}/run.log" }
 ```
 
-Legality is checked at load, stamped `path:line`: a `@{run:…}` reference is **only**
-valid in a moment that has a run behind it — `on_done`, `on_fail`, and the `on_park`
-that `gitea` and `trello` also have. In the pre-run `on_claim`, where no run has
-happened, it is a **hard error**, never a silent empty string; so is an **unknown
-key** (only `duration`, `cost`, `turns`, `name` are valid). Because the escape `@@{`
-is collapsed before the vendor sees the text, a literal `@{run:…}` cannot be written
-into a comment body.
+A `@{run:…}` reference is **only** valid in a moment that has a run behind it — a
+terminal one like `on_done` or `on_fail`; in a pre-run `on_claim`, where no run has
+happened, it is a fault, never a silent empty string, and so is an **unknown key**
+(only `duration`, `cost`, `turns`, `name` are valid). Which moments a trigger has is its
+plugin's vocabulary, so that legality is checked by the plugin **when its trigger
+arms**, not at `validate`. Because the escape `@@{` is collapsed before the plugin sees
+the text, a literal `@{run:…}` cannot be written into a comment body.
 
 ### Semantics
 
@@ -561,14 +561,11 @@ service rebuild_docs {
 
 ## Triggers
 
-There are fourteen trigger kinds. `interval`, `daily`, `hourly`, `monthly`,
-`fswatch`, `webhook`, and `none` are **core** triggers; `trello`, `gitea`,
-`gitea_pr_review`, `gitlab`, `gitlab_mr_review`, `github`, and `github_pr_review`
-are **provider** triggers. Exactly one trigger per service.
+Seven trigger kinds are compiled in: `interval`, `daily`, `hourly`, `monthly`,
+`fswatch`, `webhook`, and `none`. Issue trackers are **plugins** you install
+([Issue trackers](#issue-trackers)). Exactly one trigger per service.
 
-Each kind and the gallery lesson to copy from. The three review variants —
-`gitea_pr_review`, `gitlab_mr_review`, `github_pr_review` — have no lesson of their own
-and are documented in their own sections below.
+Each compiled-in kind and the gallery lesson to copy from:
 
 | Trigger        | Fires when…                                   | Copy from |
 |----------------|-----------------------------------------------|-----------|
@@ -579,10 +576,6 @@ and are documented in their own sections below.
 | `fswatch`      | watched paths change (debounced)              | [`05-watch-rebuild.conf`](../examples/gallery/05-watch-rebuild.conf) |
 | `webhook`      | an inbound HTTP request rings the doorbell    | [`21-webhook-doorbell.conf`](../examples/gallery/21-webhook-doorbell.conf) |
 | `none`         | you force it by hand (on-demand only)         | [`22-on-demand.conf`](../examples/gallery/22-on-demand.conf) |
-| `trello`       | a card lands in a watched list                | [`01-trello-workflow.conf`](../examples/gallery/01-trello-workflow.conf) |
-| `gitea`        | a Gitea issue / PR needs work                 | [`11-gitea-workflow.conf`](../examples/gallery/11-gitea-workflow.conf) |
-| `gitlab`       | a GitLab issue / MR needs work                | [`18-gitlab-workflow.conf`](../examples/gallery/18-gitlab-workflow.conf) |
-| `github`       | a GitHub issue / PR needs work                | [`17-github-workflow.conf`](../examples/gallery/17-github-workflow.conf) |
 
 The grammar is vendor-blind: it accepts any `trigger <kind>` word and hands the
 block's body on as a generic settings tree. The wiring layer (the provider
@@ -593,7 +586,7 @@ hint).
 
 #### A kind can come from a plugin
 
-The fourteen trigger kinds above and the two worker kinds
+The seven trigger kinds above and the two worker kinds
 ([Agents and workers](#agents-and-workers)) are compiled into the binary. A kind can
 also come from a **plugin** you install beside your config, one directory per
 plugin, each holding a manifest:
@@ -628,9 +621,9 @@ Not every plugin provides a kind. A **conf pack** provides none at all — its p
 config fragments you splice yourself with one `include`; see
 [A pack of fragments you installed](#a-pack-of-fragments-you-installed).
 
-**A provider trigger's text is untrusted input.** A core trigger carries no
+**A plugin trigger's text is untrusted input.** A compiled-in trigger carries no
 content — a clock fires, a file changes, a webhook rings a doorbell and its body is
-never read. A provider trigger fetches an item somebody else wrote and writes it
+never read. A plugin trigger fetches an item somebody else wrote and writes it
 into the run's scratch directory as `task.md`, which a `run_agent` step's
 `prompt_file` override normally hands to an agent as its prompt. Anyone who can
 file or comment on a work item afkd polls is therefore writing into that prompt.
@@ -648,7 +641,7 @@ either ([ADR-0081](adr/0081-untrusted-work-item-text.md)).
 
 ### Durations
 
-On the repeating-wait keys `every` and `poll_interval`, a `<dur>..<dur>` range
+On the repeating-wait keys `every` and a plugin trigger's `poll_interval`, a `<dur>..<dur>` range
 (e.g. `2m..3m`) picks a fresh duration in `[lo, hi]` on **each** cycle, so
 multiple service `instances` stop firing in lockstep. `lo < hi` is required (an
 equal or inverted range is a config error naming the key). A plain `<dur>` is a
@@ -986,576 +979,35 @@ a range), a provider poller likewise re-bases its next check, while `daily`,
 `hourly` and `monthly` keep their civil target untouched. The `t trigger` hint
 appears in the footer whenever the selected service is idle.
 
-### `trello`
+### Issue trackers
 
-Fires when a card lands in a watched list, and moves cards across the board as
-work starts, finishes, or fails. This is a provider trigger; its secrets stay in
-the provider layer.
+Trello, Gitea, GitLab and GitHub triggers are plugins: install the one you use, and its
+kinds become trigger kinds like any other.
 
-| Key             | Value                | Notes                                  |
-|-----------------|----------------------|----------------------------------------|
-| `board`         | `"<url>"`            | board address                          |
-| `api_key`       | `"<key>"`            | Trello API key                         |
-| `token`         | `"<token>"`          | Trello token                           |
-| `base_url`      | `"<url>"`            | API base; defaults to the public Trello API (a test seam) |
-| `pick_from`     | `"<list>"`           | list new cards are drawn from          |
-| `require_member` | `self \| "<username>"` | only claim cards this member is already on; default unset (the head card is claimed) |
-| `require_label` | `<name>` | only claim cards carrying the named label; default unset (no label filter) |
-| `without_label` | `<name>…` | never claim cards carrying any of these labels (deny mirror of `require_label`, deny wins); default unset |
-| `discuss_with`  | `anyone \| <member>…` | claim a card on first sight (afkd never commented) or when an allowed author comments after afkd last did; default unset (today's behavior) |
-| `min_age`       | `<duration>`         | don't claim a card younger than this, measured from card creation; default `0` (no filter) |
-| `max_attempts`  | `<n>`                | retries per card; default `1`          |
-| `poll_interval` | `<duration>`         | default `10s`; a range `2m..3m` jitters (see [Durations](#durations)) |
-| `on_claim`       | `{ <actions> }`      | card-lifecycle actions when work starts |
-| `on_done`       | `{ <actions> }`      | card-lifecycle actions when work finishes |
-| `on_fail`       | `{ <actions> }`      | card-lifecycle actions when work fails |
-| `on_park`       | `{ <actions> }`      | optional extras when a run parks for a reply |
-
-The actions inside an `on_claim` / `on_done` / `on_fail` / `on_park` block are:
-
-| Action                              | Effect                                  |
-|-------------------------------------|-----------------------------------------|
-| `move_to "<list>" { at top \| bottom }` | move the card to a list, at top/bottom |
-| `mark_complete`                     | mark the card complete                  |
-| `archive`                           | archive the card                        |
-| `add_label "<name>"`                | add a named label to the card           |
-| `remove_label "<name>"`             | remove a named label from the card; idempotent (removing a label not on the card is a no-op) |
-| `add_member "<name>" \| self`       | add a member to the card (`self` = the member the trigger's credentials authenticate as); additive and idempotent |
-| `remove_member "<name>" \| self`    | remove a member from the card (`self` = the member the trigger's credentials authenticate as); idempotent (removing a member not on the card is a no-op) |
-| `comment "<text>"`                  | post a comment on the card; `@{run:…}` interpolates run facts in `on_done`/`on_fail`/`on_park`, rejected in `on_claim` |
-
-**Repeating an action.** The label and member verbs are all idempotent, so a
-retried card cannot fault on its own lifecycle: `add_label` and `add_member` are
-additive — attaching what is already attached is a no-op — and `remove_label` and
-`remove_member` succeed against a card that never carried the label or the member.
-The asymmetry to know is board-level: `add_label` **creates** the named label on the
-board when it does not exist yet, while `remove_label` never does (a name the board
-does not know simply has nothing to remove); a *member* who is not on the board is
-an error either way. `move_to` is the one action whose effect is positional rather
-than additive — it re-lists the card at the target's `top` or `bottom` — so two
-`move_to`s leave the card wherever the last one put it.
-
-**Cadence.** **Polls** the board every `poll_interval` and fires for cards in
-`pick_from`; a service works **one card at a time, to completion**, and
-`max_attempts` bounds the retries per card. The lifecycle blocks move, complete,
-or archive the card as work starts, finishes, or fails.
-
-**Intake.** By default the poll claims the card at the head of `pick_from`. With
-`require_member` set, it claims the **first eligible** card instead — the first
-one the named member is already on — so an unassigned card at the top of the list
-does not block the ones under it. `require_label` is the label mirror: it claims
-only cards carrying a label of that exact name, and composes with `require_member`
-(both must hold), so a grooming service and an implementer can share one list — the
-implementer building only the labelled cards. `without_label` is the negative gate —
-a card carrying any of the named labels is left in place (a lighter opt-out than
-unassigning or moving lists), and it accepts one or many labels; **deny wins** over
-`require_label`, so a card carrying both a required and an excluded label is skipped.
-`min_age` is the one gate about **time** rather than card content: a card younger
-than it is left alone — long enough for a human to finish typing one — and, like the
-others, it *skips* rather than blocks, so a brand-new card at the top does not hold
-up the settled ones under it. Age is measured from the card's **creation** and
-nothing else: a comment or an edit on an old card does not reset it, and `min_age`
-never delays a `discuss_with` tail. The gate is evaluated at claim time only, and it
-is not the claim lock.
-
-**Grooming.** With `discuss_with` set, a card is claimed on **first sight** — afkd
-has never commented on it, so a freshly-assigned card with a description and **no
-comments** is groomed on the next poll (assignment is the opt-in) — or, once afkd
-has spoken, when its **tail** (the comments posted after afkd's own last comment on
-that card) carries a comment from an allowed author. `discuss_with anyone` allows
-any author but afkd itself; `discuss_with alice bob` allows only those named members
-(member refs, resolved the same `self`-or-username way as `require_member`, with
-`self` always excluded); on first sight the allow-list does not apply — both fire
-the moment the card is seen. This turns a card into a comment-driven back-and-forth
-in place, with no list moves: it **fires on first sight**, then **goes quiet** after
-afkd comments, and **re-fires** only when an allowed author comments again after
-afkd's last word — several human comments in one tail collapse into a single turn.
-The allow-list only gates *re*-firing after afkd's first comment. The tail boundary
-is decided by comment **author**, not marker text, so a comment posted as afkd never
-re-fires the card — with one exception, afkd's own **claim marker**, which is the
-lease rather than speech: one left behind by a run whose release never reached the
-board would otherwise become the boundary and silently stop the card being picked at
-all. Omitting the key leaves the claim path unchanged;
-`anyone` is an explicit value, not the same as omitting it. Every turn ends with
-afkd as the last speaker: if the agent posts nothing, the engine posts one terse
-backstop comment so the card does not re-fire on the next poll.
-
-**The clarification gate.** A run on a card has a third outcome between finish and
-fail: when the card is too ambiguous to build — or its premise does not hold at all
-— the agent can **ask first**. Give a worker the bundled `trello` skill (see
-[Skills](#skills)); its **ask** action posts the agent's message on the card and
-writes the marker `park` into the run's scratch dir (`$AFKD_SCRATCH_DIR`). The
-trigger reads that marker at the end of the run and *parks* the card instead of
-failing it: it adds the `Awaiting Reply` label, releases the claim, and **moves
-nothing** — the card keeps its place, its list, and its unspent attempts. `on_fail`
-does not run, no `[afkd-attempt]` marker goes up, and the poll goes on to the next
-card. The label is managed by the trigger itself, so the gate holds with no
-`on_park` block; `on_park` is only for extras (`on_park { move_to "Discussion" }`
-for a board that wants parked cards gathered somewhere).
-
-The badge is also how afkd **finds the card again**. Once a beat, before it reads
-`pick_from`, the trigger asks the board which of its open cards carry
-`Awaiting Reply`; a badged card whose thread has gained a comment afkd did not
-write, newer than afkd's own last word, is claimed again right there — wherever it
-sits on the board, ahead of anything queued — the badge comes off, and the reply
-arrives under **New comments** in the fresh brief. A badged card nobody has answered
-is left alone. Badge it with a `without_label` name to veto it; archive it and it
-stops being scanned at all. An idle beat costs exactly one extra board request.
-
-A parked card goes back to the **service that parked it** — any instance of it,
-so a pool copy resumes what its base asked, and no other service's sweep takes
-it. A card parked by a service you have since renamed or removed is nobody's, so
-it is picked up by whoever can take it, with one line in the log naming the
-service that let go of it. While the service that parked a card is still
-configured, no other service takes that card, **in any list** — dragging it into
-another service's `pick_from` changes nothing. Answer the question, or take the
-badge off by hand.
-
-**Stop the run at the ask, yourself.** The marker is read whatever signal the run
-ended with, but the engine does not halt the workflow for you. A single-step
-workflow needs no gate — the run ends at the ask. A **multi-step** one must gate the
-rest on the marker, so nothing runs past the question:
-
-<!-- validate: steps -->
-```conf
-run_agent builder { prompt "build the card; run the trello skill's ask action if it is unclear" }
-if run_cmd "test -f $AFKD_SCRATCH_DIR/park" { fail "parked: awaiting a human reply" }
-# reviewer / commit steps below never run when the agent asked
+```text
+afkd install @afkd/trello
+afkd install @afkd/gitea
+afkd install @afkd/gitlab
+afkd install @afkd/github
 ```
 
-The `fail` aborts the run; the trigger reclassifies that fault into the park. The
-scratch dir is **outside** any `in_worktree` copy, so the marker survives the copy
-being torn down and agent, gate, and trigger all name the same file.
-
-**The badge is a lock**, held by the service that parked the card — it is the
-findability too, but only its holder takes it off. A service whose `on_claim` does
-not move the card out of `pick_from` will re-claim **its own** parked card on the
-next beat, exactly as an `on_done`-less config re-fires today — drag it elsewhere, or
-give the service an `on_claim { move_to … }`, as the example below does. A human who
-drags a badged card back into the parking service's own `pick_from` gets it claimed
-and unbadged there, answered or not.
-
-<!-- validate: trigger -->
-```conf
-trigger trello {
-  board     "https://trello.com/b/REPLACE_ME/board"
-  api_key   "REPLACE_ME"
-  token     "REPLACE_ME"
-  pick_from "To Do"
-
-  on_claim { move_to "In Progress" { at top } }
-  on_done { move_to "Review"      { at top } }
-  on_fail { move_to "Backlog"     { at bottom } }
-  on_park { comment "parked after @{run:duration} — waiting on you" }
-}
-```
-
-### `gitea` (issues)
-
-Fires for open issues on a Gitea repository — or every repository of an org —
-and reflects progress back through the issue's assignee, labels, and state. A
-provider trigger; its token stays in the provider layer.
-
-An issue is **up for grabs** when it is **assigned to the bot** — the user the
-`token` authenticates as (e.g. a dedicated `workerbot` account) — *or* when it
-carries the optional `source_label`. Assignment is the seamless path: point the
-bot's user at an issue and the next poll picks it up, no label to remember. The
-`source_label` remains as a classic label gate for those who want it; either
-signal suffices.
-
-| Key             | Value             | Notes                                              |
-|-----------------|-------------------|----------------------------------------------------|
-| `base_url`      | `"<url>"`         | the Gitea instance base URL                        |
-| `repo`          | `"owner/name"`    | a single repository; **exactly one** of `repo`/`org` |
-| `org`           | `"<org>"`         | every repository of an org; **exactly one** of `repo`/`org` |
-| `token`         | `"<token>"`       | personal access token                              |
-| `source_label`  | `"<label>"`       | optional label gate; alternative to assigning bot  |
-| `discuss_with`  | `anyone \| <login>…` | claim an issue on first sight (afkd never commented) or when an allowed author comments after afkd last did; default unset (today's behavior) |
-| `follow_comments` | `<duration>`    | re-read the issue this often **while its run is in flight**, delivering new comments to the working agent; a range jitters (see [Durations](#durations)); default unset (no mid-run watch) |
-| `max_attempts`  | `<n>`             | retries per issue; default `1`                      |
-| `poll_interval` | `<duration>`      | default `30s` (note: *not* trello's `10s`); a range jitters (see [Durations](#durations)) |
-| `on_claim`       | `{ <actions> }`   | issue-lifecycle actions when work starts           |
-| `on_done`       | `{ <actions> }`   | issue-lifecycle actions when work finishes         |
-| `on_fail`       | `{ <actions> }`   | issue-lifecycle actions when work fails            |
-| `on_park`       | `{ <actions> }`   | optional extras when a run parks for a reply       |
-
-**Exactly one** of `repo` (a single `owner/name`) or `org` (every repo of an org)
-is required — naming neither or both is rejected. `author_me` is **not** a key
-here; it belongs to `gitea_pr_review`. The lifecycle actions only manage the
-issue's *status* — its assignee, labels, and state. The **claim** itself is a
-`[afkd-claim]` marker comment the trigger posts and releases on its own; nothing
-here holds or releases it. afkd keeps that marker **alive while the run is**,
-editing it every few minutes, so a run past an hour still holds its issue and a
-second instance loses the race rather than double-claiming it; only a marker
-nobody is renewing any more ages out. Opening the PR and posting the
-reply comment are the **agent's** job, done through the bundled `gitea` skill
-(see [Skills](#skills)), not through lifecycle verbs.
-
-**The claim label.** The trigger holds its re-pick gate in `afkd/claimed`: it adds
-the label itself when a claim is won, and an issue carrying it is never picked up
-again (a human removes it to retry). It **creates that label** — and
-`afkd/awaiting-reply` — in the repository when they are missing, as plain
-non-exclusive labels. Do not redefine either as an **exclusive** scoped label: Gitea
-strips an exclusive label the moment another label in the same scope is added, so
-the gate would vanish under your own `on_claim` and the issue would be claimed again
-on every poll. A trigger that finds `afkd/claimed` already defined exclusive refuses
-to run and says so. Relatedly, a `label_add` naming a label the repository does not
-define is an **error** (Gitea silently ignores such names rather than failing), and
-it aborts the rest of that lifecycle block.
-
-The actions inside an `on_claim` / `on_done` / `on_fail` block are a different
-vocabulary from trello's — they act through Gitea's native primitives:
-
-| Action                  | Effect                                  |
-|-------------------------|-----------------------------------------|
-| `assign_me`             | assign the issue/PR to the bot          |
-| `unassign`              | remove the bot from the assignees (a human's stays) |
-| `label_add "<name>"`    | add a named label                       |
-| `label_remove "<name>"` | remove a named label                    |
-| `close`                 | close the issue                         |
-| `comment "<text>"`      | post a comment on the issue/PR; `@{run:…}` interpolates run facts in `on_done`/`on_fail`/`on_park`, rejected in `on_claim` |
-
-**Mind the spelling.** All three forges — `gitea`, `github`, `gitlab` — write their
-label actions verb-last, `label_add` and `label_remove`; `trello` writes the same
-two verb-first, `add_label` and `remove_label`. Neither spelling is accepted by the
-other vendor, and the mistake is easy to make when converting a config from one to
-the other.
-
-**Cadence.** Polls the forge every `poll_interval` for open issues **assigned to
-the bot** (or carrying `source_label`, if set) across a single `repo` or every
-repo of an `org`; a service works **one issue at a time, to completion**, and
-`max_attempts` bounds the per-issue retries. The `on_*` actions are applied to the
-issue as work begins, finishes, or fails.
-
-<!-- validate: trigger -->
-```conf
-trigger gitea {
-  base_url "https://gitea.example.com"
-  repo     "acme/widgets"
-  token    "REPLACE_ME"
-
-  on_claim { assign_me; label_add "afkd/working" }
-  on_done { label_remove "afkd/working"; close }
-  on_fail { label_remove "afkd/working"; unassign }
-}
-```
-
-**The clarification gate.** A run has a third outcome between finish and fail:
-when the issue is too ambiguous to implement, the agent can **ask first**. Give a
-worker the bundled `gitea` skill (see [Skills](#skills)); its **ask** action posts
-the agent's questions on the issue and writes the marker `park` into the run's
-scratch dir (`$AFKD_SCRATCH_DIR`). The trigger reads that marker at the end of
-the run and *parks* the issue instead of failing it — drops the claim, labels it
-`afkd/awaiting-reply`, removes the bot from the assignees, **without closing it**.
-The label is managed by the trigger itself, so the gate holds even with no
-`on_park` block; `on_park` is only for extras (a custom label, say). A parked issue
-is **re-claimed automatically on a later poll once a human replies** with a comment
-newer than the bot's last word — a fresh run starts with the answer in the thread
-(read it via the `gitea` skill).
-The exchange repeats until the agent has what it needs, then it proceeds to
-`on_done` as usual.
-
-The marker lives in scratch, not the working dir, so the gate works the same
-in-repo and under `in_worktree` (scratch is outside the copy the engine tears down),
-and a fresh scratch dir per attempt means no marker can outlive the run that wrote
-it. One requirement remains:
-
-- **Stop the run at the ask, yourself.** The marker parks the issue, but the engine
-  does not halt the workflow for you — so in a multi-step workflow, gate the rest on
-  the marker so nothing runs after the ask:
-
-  ```conf
-  run_agent fixer { prompt """… run the gitea skill's ask action if unclear …""" }
-  if run_cmd "test -f $AFKD_SCRATCH_DIR/park" { fail "parked: awaiting a human reply" }
-  # reviewer / commit / PR steps below never run when the agent asked
-  ```
-
-  The `fail` aborts the run; the trigger reclassifies that fault into the park. A
-  single-step workflow (the ask is the last thing) needs no guard — the run simply
-  ends.
-
-**Grooming.** Without `discuss_with`, an issue that stays assigned to the bot (or
-keeps its `source_label`) is a candidate on **every** poll — so a run that finished
-cleanly re-fires, and the bot ends up answering itself. `discuss_with` is the reply
-gate that stops that. With it set, an issue is claimed on **first sight** — afkd has
-never commented on it, so a freshly-assigned issue with a description and **no
-comments** is picked up on the next poll (assignment is the opt-in) — or, once afkd
-has spoken, when its **tail** (the comments posted after afkd's own last comment)
-carries a comment from an allowed author. `discuss_with anyone` allows any author but
-the bot itself; `discuss_with alice bob` allows only those Gitea logins (the bot's own
-login is struck from the list however it is written, so it can never answer itself);
-on first sight the allow-list does not apply. The tail boundary is decided by comment
-**author**, not marker text, so any comment posted as the bot bounds it, and the whole
-tail is scanned — a drive-by comment from a disallowed author cannot mask a
-still-unanswered allowed one. The retained replies are what the regenerated brief
-hands the agent, filtered by the same allow-list.
-
-Every gated turn ends with afkd as the last speaker: if the agent posts nothing, the
-trigger posts one terse backstop comment (`reviewed, nothing to add`, `awaiting a
-human reply`, or `run did not complete: …`) so the issue does not re-fire on the next
-poll. A `comment` in `on_done`/`on_fail`/`on_park` counts as afkd speaking and
-suppresses it. Omitting the key leaves the claim path unchanged — no comments are read
-at all outside the `afkd/awaiting-reply` re-arm above; `anyone` is an explicit value,
-not the same as omitting it. `discuss_with` is an **issue-trigger** key:
-`gitea_pr_review` rejects it, because a review loop already re-fires off its own
-feedback watermark.
-
-**Talking to a run in progress.** Everything above happens *between* runs: the brief
-is a snapshot taken at claim time, so a comment posted while the agent is working is
-invisible to the run it is about — and on a repo whose `on_done` closes the issue, it
-is invisible for good. `follow_comments <duration>` closes that window. With it set,
-afkd re-reads the claimed issue on that interval for the extent of the run and hands
-any new comment to the agent **that is already working**, as another turn in the same
-conversation:
-
-<!-- validate: trigger -->
-```conf
-trigger gitea {
-  base_url        "https://git.example.com"
-  repo            "acme/widgets"
-  token           "REPLACE_ME"
-  poll_interval   4m..6m
-  follow_comments 60s          # the agent hears you mid-run
-}
-```
-
-Every delivered message is **also appended to the run's `task.md`**, which matters
-whenever a run is more than one agent. The live delivery goes to whichever agent is
-running at that moment — that may be a reviewer rather than the implementer — so the
-written brief is what carries it across the handover: the next agent reads the
-correction in the task itself instead of seeing only a reviewer asking for something
-the task never mentioned. It survives a retry too: a second attempt writes a fresh
-`task.md` from claim-time data, and afkd restores what earlier attempts were told on
-top of it.
-
-The agent picks a delivered message up at its next tool boundary, so a long-running
-run reacts within a tick or two rather than at the end. Comments are delivered once
-each, oldest-first, attributed exactly as a brief's `## New comments` section is;
-afkd's own comments and `[afkd-claim]` markers are never delivered back.
-
-A comment that lands after the last tick — or after the agent's input closed — is
-picked up by the **run-end sweep**: when the agents have stopped, and before the
-`on_done`/`on_fail` moment touches anything, afkd reads the unit once more whatever
-the interval was. Anything it finds, plus anything still undelivered in the run's
-inbox, earns the unit another round of the same fire with that text already in the
-brief. Only what lands after the sweep waits for the unit's next fire — and on a unit
-whose lifecycle closes or moves it there is no next fire, which is why the sweep
-exists. The rounds are capped, and hitting the cap says so in the service's log.
-
-Cost: one extra comment read per interval **per running unit**, plus one at the end of
-each run, and nothing at all while no run is in flight.
-
-**Every unit trigger takes it**, reading whatever its forge calls a comment: `gitea`
-and `github` issue comments, `gitlab` notes, `trello` card comments, and the three
-review kinds over their PR/MR threads. The decision half — what counts as new, what is
-afkd's own, how it reaches the brief — is shared, so the six cannot drift; only the
-fetch differs.
-
-**A webhook reaches a run in progress.** A trigger's fire — an inbound `webhook`, an
-`afkd_trigger` step, or the operator's `[t]` key — already wakes an *idle* trigger to
-poll at once. On a **busy** one it could previously do nothing but queue one follow-up
-fire behind the run in flight; it now also wakes that run's watch. So with a
-webhook-backed forge the comment reaches the working agent in the time the HTTP request
-takes, rather than at the end of the interval — and `follow_comments` can then be set
-generously (`5m`, say) as a safety net rather than as the delivery mechanism. No payload
-is read: the delivery still says only "something changed, look again".
-
-### `gitea_pr_review` (pull-request review)
-
-Fires on open pull requests — optionally only the bot's own — and re-fires when a
-human leaves feedback newer than the bot's last word, for an automated
-review loop.
-
-It takes the **same shared keys, lifecycle blocks, and `repo`/`org` "exactly one"
-rule and defaults** (`max_attempts` `1`, `poll_interval` `30s`) as
-[`gitea`](#gitea-issues) above. The one difference is the key it adds in place of
-`source_label`:
-
-| Key         | Value    | Notes                                                       |
-|-------------|----------|-------------------------------------------------------------|
-| `author_me` | (flag)   | restrict to the bot's own PRs; `source_label` is **not** a key here |
-
-**Cadence.** Polls the forge every `poll_interval` for open PRs, optionally
-narrowed to the bot's own via `author_me`, across a single `repo` or every repo
-of an `org`. Concurrency, retries, and the `on_*` lifecycle actions behave as for
-`gitea`.
-
-<!-- validate: trigger -->
-```conf
-trigger gitea_pr_review {
-  base_url  "https://gitea.example.com"
-  repo      "acme/widgets"
-  token     "REPLACE_ME"
-  author_me
-
-  on_done { unassign }
-}
-```
-
-### `gitlab` (issues)
-
-Fires for open issues on a single GitLab project and reflects progress back through
-the issue's assignees, labels, and state. A provider trigger; its token stays in
-the provider layer. Independent of the Gitea provider — its own vocabulary, no
-shared forge abstraction (ADR-0041).
-
-| Key             | Value             | Notes                                              |
-|-----------------|-------------------|----------------------------------------------------|
-| `base_url`      | `"<url>"`         | optional; empty → `https://gitlab.com` (API under `/api/v4`) |
-| `project`       | `"<id-or-path>"`  | **required**: a numeric id or a path-with-namespace (`group/widgets`) |
-| `token`         | `"<token>"`       | personal/project access token (`PRIVATE-TOKEN`)    |
-| `source_label`  | `"<label>"`       | optional; restrict to issues carrying this label   |
-| `max_attempts`  | `<n>`             | retries per issue; default `1`                      |
-| `poll_interval` | `<duration>`      | default `30s`; a range jitters (see [Durations](#durations)) |
-| `on_claim`       | `{ <actions> }`   | issue-lifecycle actions when work starts           |
-| `on_done`       | `{ <actions> }`   | issue-lifecycle actions when work finishes         |
-| `on_fail`       | `{ <actions> }`   | issue-lifecycle actions when work fails            |
-
-There is no `group`/org key — a GitLab trigger polls a single `project` (required,
-non-empty). `author_me` is **not** a key here; it belongs to `gitlab_mr_review`. A
-path-with-namespace `project` is URL-encoded to its `:id` (`group/widgets` →
-`group%2Fwidgets`); a numeric id passes through. The lifecycle actions only manage
-the issue's *status* — its assignees, labels, and state — through one `PUT` per
-action. The **claim** itself is a `[afkd-claim]` marker note the trigger posts and
-releases on its own; nothing here holds or releases it, and an issue a human is
-assigned to is still claimable (a person is not a competing claimant). afkd keeps
-that marker **alive while the run is**, editing it every few minutes, so a run
-past an hour still holds its issue and a second instance loses the race rather
-than double-claiming it; only a marker nobody is renewing any more ages out. GitLab's
-assignee write replaces the whole set, so `assign_me`/`unassign` read it first and
-write it back changed by one row — neither touches an assignment afkd did not make:
-
-| Action                  | Effect                                          |
-|-------------------------|-------------------------------------------------|
-| `assign_me`             | add the bot to the assignees (`assignee_ids`, unioned in) |
-| `unassign`              | remove **only** the bot from the assignees (a human's stays) |
-| `label_add "<name>"`    | add a named label (`add_labels`)                |
-| `label_remove "<name>"` | remove a named label (`remove_labels`, by name) |
-| `close`                 | close the issue (`state_event=close`)           |
-| `comment "<text>"`      | post a comment on the issue/MR (a note); `@{run:…}` interpolates run facts in `on_done`/`on_fail`, rejected in `on_claim` |
-
-<!-- validate: trigger -->
-```conf
-trigger gitlab {
-  base_url "https://gitlab.example.com"
-  project  "group/widgets"
-  token    "REPLACE_ME"
-
-  on_claim { assign_me; label_add "afkd::working" }
-  on_done { label_remove "afkd::working"; close }
-  on_fail { label_remove "afkd::working"; unassign }
-}
-```
-
-### `gitlab_mr_review` (merge-request review)
-
-Fires on open merge requests — optionally only the bot's own — and re-fires when a
-human leaves a note newer than the bot's last word, for an automated review loop.
-
-It takes the **same shared keys, lifecycle blocks, and defaults** (`max_attempts`
-`1`, `poll_interval` `30s`), the required single `project`, and the same
-`[afkd-claim]` marker-note claim as [`gitlab`](#gitlab-issues) above — a claim
-marker is bookkeeping, so it never counts as the bot's last word and never re-fires
-a review round. The one difference is the key it adds in place of `source_label`:
-
-| Key         | Value    | Notes                                                       |
-|-------------|----------|-------------------------------------------------------------|
-| `author_me` | (flag)   | restrict to the bot's own MRs; `source_label` is **not** a key here |
-
-Feedback is read from the MR's **notes** (GitLab has no separate review list).
-
-<!-- validate: trigger -->
-```conf
-trigger gitlab_mr_review {
-  base_url "https://gitlab.example.com"
-  project  "group/widgets"
-  token    "REPLACE_ME"
-  author_me
-
-  on_done { unassign }
-}
-```
-
-### `github` (issues)
-
-Fires for open issues on a single GitHub repository and reflects progress back
-through the issue's assignees, labels, and state. A provider trigger; its token
-stays in the provider layer. Independent of the Gitea provider (ADR-0041).
-
-| Key             | Value             | Notes                                              |
-|-----------------|-------------------|----------------------------------------------------|
-| `host`          | `"<host>"`        | optional; empty/`github.com` → the cloud API, any other host → GitHub Enterprise `…/api/v3` |
-| `repo`          | `"owner/name"`    | **required**: a single repository                  |
-| `token`         | `"<token>"`       | personal access token (`Authorization: Bearer`)    |
-| `source_label`  | `"<label>"`       | optional; restrict to issues carrying this label   |
-| `max_attempts`  | `<n>`             | retries per issue; default `1`                      |
-| `poll_interval` | `<duration>`      | default `30s`; a range jitters (see [Durations](#durations)) |
-| `on_claim`       | `{ <actions> }`   | issue-lifecycle actions when work starts           |
-| `on_done`       | `{ <actions> }`   | issue-lifecycle actions when work finishes         |
-| `on_fail`       | `{ <actions> }`   | issue-lifecycle actions when work fails            |
-
-There is no `org` key — a GitHub trigger polls a single `repo` (required,
-non-empty). `author_me` is **not** a key here; it belongs to `github_pr_review`.
-The lifecycle actions only manage the issue's *status* — its assignees, labels,
-and state. The **claim** itself is a `[afkd-claim]` marker comment the trigger
-posts and releases on its own; nothing here holds or releases it, and an issue a
-human is assigned to is still claimable (a person is not a competing claimant).
-afkd keeps that marker **alive while the run is**, editing it every few minutes,
-so a run past an hour still holds its issue and a second instance loses the race
-rather than double-claiming it; only a marker nobody is renewing any more ages
-out.
-GitHub assignment is additive, so `assign_me`/`unassign` add/remove only the bot;
-label removal is by name (never GitHub's all-clearing `…/labels` path):
-
-| Action                  | Effect                                          |
-|-------------------------|-------------------------------------------------|
-| `assign_me`             | assign the issue/PR to the bot (add assignee)   |
-| `unassign`              | remove the bot from the assignees               |
-| `label_add "<name>"`    | add a named label                               |
-| `label_remove "<name>"` | remove a named label (by name)                  |
-| `close`                 | close the issue (`state=closed`)                |
-| `comment "<text>"`      | post a comment on the issue/PR; `@{run:…}` interpolates run facts in `on_done`/`on_fail`, rejected in `on_claim` |
-
-<!-- validate: trigger -->
-```conf
-trigger github {
-  host  "github.com"
-  repo  "acme/widgets"
-  token "REPLACE_ME"
-
-  on_claim { assign_me; label_add "afkd/working" }
-  on_done { label_remove "afkd/working"; close }
-  on_fail { label_remove "afkd/working"; unassign }
-}
-```
-
-### `github_pr_review` (pull-request review)
-
-Fires on open pull requests — optionally only the bot's own — and re-fires when a
-human leaves feedback newer than the bot's last word, for an automated review loop.
-
-It takes the **same shared keys, lifecycle blocks, and defaults** (`max_attempts`
-`1`, `poll_interval` `30s`), the required single `repo`, and the same
-`[afkd-claim]` marker-comment claim as [`github`](#github-issues) above — a claim
-marker is bookkeeping, so it never counts as the bot's last word and never
-re-fires a review round. The one difference is the key it adds in place of
-`source_label`:
-
-| Key         | Value    | Notes                                                       |
-|-------------|----------|-------------------------------------------------------------|
-| `author_me` | (flag)   | restrict to the bot's own PRs; `source_label` is **not** a key here |
-
-<!-- validate: trigger -->
-```conf
-trigger github_pr_review {
-  host  "github.com"
-  repo  "acme/widgets"
-  token "REPLACE_ME"
-  author_me
-
-  on_done { unassign }
-}
-```
+- [`@afkd/trello`](https://github.com/afkd-sh/afkd-plugins/tree/main/@afkd/trello#readme) provides the trello kind;
+- [`@afkd/gitea`](https://github.com/afkd-sh/afkd-plugins/tree/main/@afkd/gitea#readme) provides gitea and gitea_pr_review;
+- [`@afkd/gitlab`](https://github.com/afkd-sh/afkd-plugins/tree/main/@afkd/gitlab#readme) provides gitlab and gitlab_mr_review;
+- [`@afkd/github`](https://github.com/afkd-sh/afkd-plugins/tree/main/@afkd/github#readme) provides github and github_pr_review.
+
+Each README is that tracker's reference: its settings, its lifecycle actions, and a
+worked example. Each plugin also ships its tracker's write-back skill, named after it —
+`skills @afkd/trello/trello` ([Skills](#skills)).
+
+afkd itself reads three settings out of any plugin trigger block that declares them:
+`poll_interval` (the gap between checks, default `30s`; [Durations](#durations)),
+`max_attempts` (the attempts one item gets, default `1`) and `follow_comments` (how often
+a claimed item's new comments are read back into its run; unset reads none). Everything else in the block is the plugin's.
+
+`afkd validate` checks a tracker block's keys and nesting against the plugin's manifest,
+but not their values — it never runs the plugin — so a malformed value, such as an
+unknown lifecycle action, is reported when the trigger arms.
 
 ---
 
@@ -2137,7 +1589,7 @@ runs **once** when the lane reopens, and the line never grows past one fire per 
 
 Two consequences worth planning for, both of which are what a pause wants:
 
-- **A paused lane takes no claims.** A claim-bearing (forge) trigger takes the lane
+- **A paused lane takes no claims.** A claim-bearing (tracker plugin) trigger takes the lane
   *above* its poll, so a member of a paused lane never reaches the remote side at all —
   the board sees nothing, rather than seeing work claimed and then stalled.
 - **Members still arm, reload and restart.** `init`/`cleanup` never take the lane, so a
@@ -2249,9 +1701,9 @@ the running service stale on reload, exactly as re-queueing it does, and the new
 takes effect when it re-arms. To read a service's level off a running daemon, open its
 info view in `afkd top` — the `Queue` row names the lane and the level together (below).
 
-For a **claim-bearing** trigger — `trello` and the six forge issue/PR/MR kinds — the
+For a **claim-bearing** trigger — a [tracker plugin's](#issue-trackers) — the
 lane covers the **poll and the claim** as well as the run. Such a trigger takes a unit
-on the vendor's side (a claim comment, an `on_claim` list move, a member added) before
+on the tracker's side (a claim comment, a list move, a member added) before
 any step runs, so gating only the run would let a service claim work it then waits
 minutes to start. Instead, a beat that comes due on a held lane blocks at its
 configured level and touches the vendor **not at all**: no poll, so no claim, so no
@@ -2490,11 +1942,11 @@ root, so two plugins can never collide, and a plugin can never shadow a bundled 
 in use hands its skill to no agent — your `skills` list does. See
 [Shipping a skill](plugins.md#shipping-a-skill) for the plugin author's half.
 
-**A namespaced name is a path, not a sub-skill.** `trello/commenting` does *not*
-mean "the `commenting` part of the bundled `trello`" — there is no such thing. It
-is the path `trello/commenting`, and it resolves only if some skills root actually
-holds `<root>/trello/commenting/SKILL.md`. (Once resolved, it is *staged* under
-the flattened segment `trello-commenting`, because a plugin discovers skills only
+**A namespaced name is a path, not a sub-skill.** `telegram/commenting` does *not*
+mean "the `commenting` part of the bundled `telegram`" — there is no such thing. It
+is the path `telegram/commenting`, and it resolves only if some skills root actually
+holds `<root>/telegram/commenting/SKILL.md`. (Once resolved, it is *staged* under
+the flattened segment `telegram-commenting`, because a plugin discovers skills only
 as direct children — but that is internal, and the config spelling never changes.)
 
 **A name that resolves nowhere is dropped silently at run time** — nothing is
@@ -2516,21 +1968,15 @@ it before that:
 A skill you keep in `~/.config/afkd/skills` is thus warned about by `validate` and passed
 by `doctor` — that pair is intended.
 
-**Provider write-back skill.** One bundled `gitea` skill lets an agent push
-results back to Gitea, exposing several actions: it opens a pull request for the
-branch the run just committed (linking `Closes #N` back to the originating
-issue), lists and posts comments on the active issue or PR, reads and posts
-attachments, and — for the [clarification gate](#gitea-issues) — asks a question
-that parks the issue until a human replies. List it in a worker's `skills` so an
-agent driven by a `gitea` trigger can complete the loop:
+**A tracker's write-back skill ships with its plugin.** The one skill bundled into the
+binary is `telegram` — send a message or a file, read what the bot received. A tracker's
+skill (comment on the item, open a pull request, ask a question that parks it) comes with
+its [tracker plugin](#issue-trackers), under the plugin's own name:
 
 <!-- validate: agent -->
 ```conf
-worker claude { model sonnet; skills gitea }
+worker claude { model sonnet; skills telegram }
 ```
-
-See [`examples/gallery/11-gitea-workflow.conf`](../examples/gallery/11-gitea-workflow.conf)
-for the full issue → PR workflow.
 
 ---
 
@@ -2780,7 +2226,7 @@ watches it; the two live in separate namespaces.
 - [`examples/agents.conf`](../examples/agents.conf) — named agents and worker knobs.
 - [`examples/keys.conf`](../examples/keys.conf) — every TUI action at its stock
   binding, as a copy-paste `keys` block.
-- [`examples/gallery/`](../examples/gallery/) — twenty-nine focused,
+- [`examples/gallery/`](../examples/gallery/) — twenty-five focused,
   single-feature configs, plus the `shared-agents.conf` include fragment.
 - [Architecture Decision Records](adr/README.md) — the design rationale behind
   each construct.

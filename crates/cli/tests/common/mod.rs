@@ -1183,6 +1183,74 @@ pub(crate) fn manifest_path(home: &Path, name: &str) -> PathBuf {
     plugins_root(home).join(name).join("afkd-plugin.toml")
 }
 
+/// Place a **poller** trigger plugin, `inbox`, under `home`'s plugins root: the guide's
+/// `trigger-plugin` (docs/plugins.md) with a slowed, never-draining poll, so a `◎ Checking`
+/// window is watchable and a pool always has work.
+///
+/// Its `trigger inbox { dir "…" }` watches `dir` for `*.md`; an empty `dir` answers every
+/// poll with no work. Two changes from the guide, both for the tests that drive it:
+/// - `poll` sleeps `poll_delay` before it looks — what a real tracker's list call costs —
+///   so the check a beat takes is a dwell rather than a sub-frame blink;
+/// - `finish` moves nothing, and each unit's `key` is unique per poll, so an item keeps
+///   firing and pool copies (or repeat polls) never collide in one claim journal.
+///
+/// The dashboard noun is `Inbox`. The interpreter is the absolute `python3` the caller
+/// has already gated on ([`python3_available`]).
+pub(crate) fn plant_poller_plugin(home: &Path, poll_delay: Duration) {
+    let dir = plugins_root(home).join("inbox");
+    std::fs::create_dir_all(&dir).expect("mk the plugin dir");
+    std::fs::write(
+        dir.join("afkd-plugin.toml"),
+        "name = \"inbox\"\nversion = \"0.1.0\"\nproto = 1\nshape = \"provider\"\n\
+         source = \"https://example.com/afkd-inbox\"\nexec = \"afkd-inbox\"\n\
+         \n[[trigger]]\nkind = \"inbox\"\ndisplay_name = \"Inbox\"\n\
+         settings = [\"dir\", \"poll_interval\", \"max_attempts\"]\n\
+         required = [\"dir\"]\ndurations = [\"poll_interval\"]\n",
+    )
+    .expect("write the manifest");
+    let exec = dir.join("afkd-inbox");
+    std::fs::write(
+        &exec,
+        format!(
+            r#"#!{python}
+import json, os, pathlib, sys, time
+
+def reply(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+watched = None
+polls = 0
+for line in sys.stdin:
+    request = json.loads(line)
+    call = request["call"]
+    if call == "hello":
+        watched = pathlib.Path(request["settings"]["dir"]).expanduser()
+        reply({{"ok": True, "proto": 1}})
+    elif call == "poll":
+        time.sleep({delay})
+        polls += 1
+        items = sorted(p for p in watched.glob("*.md") if not p.name.startswith("."))
+        if not items:
+            reply({{"fire": False}})
+            continue
+        item = items[0]
+        reply({{"fire": True, "unit": {{
+            "id": item.stem,
+            "key": f"inbox:{{item.stem}}:{{os.getpid()}}:{{polls}}",
+            "files": [{{"path": "task.md", "text": item.read_text()}}],
+        }}}})
+    elif call == "finish":
+        reply({{"ok": True}})
+"#,
+            python = python3_path().display(),
+            delay = poll_delay.as_secs_f64(),
+        ),
+    )
+    .expect("write the plugin executable");
+    std::fs::set_permissions(&exec, std::fs::Permissions::from_mode(0o755)).expect("mark +x");
+}
+
 /// The fenced block a published page marks `<!-- example: NAME -->`, without its fence
 /// lines and with a trailing newline — the doc-driven suites' one extractor.
 ///
@@ -1351,7 +1419,7 @@ pub(crate) fn python3_path() -> PathBuf {
 
 /// The workspace-root `skills/<rel>` path — `CARGO_MANIFEST_DIR` (the `cli` crate)
 /// joined with `../../skills`. Lets a bundled-skill test run the real skill script
-/// (e.g. `skill_path("gitea/post_comment.py")`). Breaks loudly (file-not-found) if
+/// (e.g. `skill_path("telegram/send_message.py")`). Breaks loudly (file-not-found) if
 /// the skills tree moves, rather than silently passing.
 pub(crate) fn skill_path(rel: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))

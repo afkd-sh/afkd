@@ -5,22 +5,15 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
-description = "afkd forge base layer: the vendor-blind unit-drive spine shared by the gitea/github/gitlab trigger providers (the poll/claim/attempt/lifecycle drive over a per-vendor `ForgeUnits` seam, the HTTP request/response spine, the per-run file log, run-name minting, poison-recovering lock, RFC-3339 decoding, and the fixed scratch/run filenames). Sits engine ◀ forge ◀ vendors ◀ app; only the claim/eligibility/endpoint vocabulary stays per-vendor."
+description = "afkd unit-drive base layer: the vendor-blind poll/claim/attempt spine a plugin trigger runs on, with the per-run file log, run-name minting, poison-recovering lock, RFC-3339 decoding, and the fixed scratch/run filenames. Sits engine ◀ forge ◀ app."
 
 [lints]
 workspace = true
-
-[features]
-# Compiles `forge::testutil` (the loopback forge the vendor integration suites drive
-# the real HTTP clients against) into a non-test build, so the three vendors can reach
-# it from their own `[dev-dependencies]`. Never a default.
-testutil = []
 
 [dependencies]
 afkd-config.workspace = true
 afkd-engine.workspace = true
 serde_json = "1"
-ureq.workspace = true
 
 [dev-dependencies]
 afkd-engine = { workspace = true, features = ["testutil"] }

@@ -1112,42 +1112,24 @@ fn a_declared_duration_key_respelled_does_not_drift() {
         Vec::<String>::new(),
         "a declared `fswatch` duration respelled is not drift"
     );
-
-    // And on a key a provider declares beside another: trello declares both
-    // `poll_interval` and `min_age`, so `600s` and `10m` are the same age gate — while
-    // a *different* threshold still restarts the service.
-    let board = "service a { trigger trello { pick_from \"Up for Grabs\"; min_age \"600s\" } run { run_cmd \"x\" } }\n";
-    assert_eq!(
-        drift(board, &board.replace("min_age \"600s\"", "min_age \"10m\"")),
-        Vec::<String>::new(),
-        "a declared `trello` duration respelled is not drift"
-    );
-    assert_eq!(
-        drift(board, &board.replace("min_age \"600s\"", "min_age \"20m\"")),
-        names(&["a"]),
-        "a different age threshold is still drift"
-    );
 }
 
 #[test]
 fn an_undeclared_key_that_looks_like_a_duration_still_drifts() {
     // The lock against the type-guessing shortcut. Against a real
-    // `trigger trello { … }` under the real `BuiltinSchema`, `poll_interval` (declared) is
-    // canonicalized, but `pick_from` (a Trello **list name** that happens to read as a
-    // duration) is not. A list literally named `1m` is not the list named `60s`.
-    let src = "service a { trigger trello { poll_interval \"60s\"; pick_from \"1m\" } run { run_cmd \"x\" } }\n";
+    // `trigger fswatch { … }` under the real `BuiltinSchema`, `debounce` (declared) is
+    // canonicalized, but `glob` (a **file pattern** that happens to read as a duration) is
+    // not. A file literally named `1m` is not the file named `60s`.
+    let src = "service a { trigger fswatch { paths \".\"; debounce \"60s\"; glob \"1m\" } run { run_cmd \"x\" } }\n";
     assert_eq!(
-        drift(
-            src,
-            &src.replace("poll_interval \"60s\"", "poll_interval \"1m\"")
-        ),
+        drift(src, &src.replace("debounce \"60s\"", "debounce \"1m\"")),
         Vec::<String>::new(),
-        "a declared vendor duration respelled is not drift"
+        "a declared duration respelled is not drift"
     );
     assert_eq!(
-        drift(src, &src.replace("pick_from \"1m\"", "pick_from \"60s\"")),
+        drift(src, &src.replace("glob \"1m\"", "glob \"60s\"")),
         names(&["a"]),
-        "an undeclared list name that looks like a duration is still drift"
+        "an undeclared pattern that looks like a duration is still drift"
     );
 }
 

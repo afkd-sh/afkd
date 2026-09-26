@@ -1,15 +1,14 @@
-//! A **multi-request** loopback HTTP fake for the vendor-trigger e2e suites.
+//! A **multi-request** loopback HTTP fake for the e2e suites that drive a real HTTP
+//! client — a bundled skill's helper, or a stub agent that runs one.
 //!
-//! The single-request `Stub` inside `gitea/src/client.rs` serves exactly one
-//! request and joins; the polling binary, by contrast, hits its forge many times
-//! (a `current_user` resolve, then a `list_issues` poll every `poll_interval`,
-//! then the claim's `PATCH`/`POST`/re-read, then the lifecycle calls). This
-//! responder therefore **accepts in a loop** on a background thread and answers
-//! every request from a small, ordered routing table — a default `200 []` for any
-//! unmatched poll — while recording each captured request for assertions.
+//! A caller may hit it many times in one test (a resolve, then a poll, then the
+//! write it is asserting on), so this responder **accepts in a loop** on a background
+//! thread and answers every request from a small, ordered routing table — a default
+//! `200 []` for any unmatched request — while recording each captured request for
+//! assertions.
 //!
-//! It is dependency-free (raw [`TcpListener`], matching the style already in
-//! `gitea/src/client.rs`), binds `127.0.0.1:0` so it never collides, and shuts
+//! It is dependency-free (raw [`TcpListener`]), binds `127.0.0.1:0` so it never
+//! collides, and shuts
 //! its accept loop down when dropped. Every response carries `Connection: close`
 //! so each request rides its own connection — no keep-alive parsing, and `ureq`'s
 //! agent simply reopens for the next call.
@@ -47,15 +46,13 @@ impl Captured {
     }
 }
 
-/// One routing rule: an exact `(method, path)` match answered with `status`+`body`,
-/// after `delay` (`ZERO` for every route but a deliberately slow one).
+/// One routing rule: an exact `(method, path)` match answered with `status`+`body`.
 /// Rules are tried in registration order; the first match wins.
 struct Route {
     method: String,
     path: String,
     status: u16,
     body: String,
-    delay: Duration,
 }
 
 /// The ordered routing table plus the default answer for an unmatched request.
@@ -66,17 +63,17 @@ struct Router {
 }
 
 impl Router {
-    fn respond(&self, method: &str, path: &str) -> (u16, String, Duration) {
+    fn respond(&self, method: &str, path: &str) -> (u16, String) {
         for r in &self.routes {
             if r.method == method && r.path == path {
-                return (r.status, r.body.clone(), r.delay);
+                return (r.status, r.body.clone());
             }
         }
-        (200, self.default_body.clone(), Duration::ZERO)
+        (200, self.default_body.clone())
     }
 }
 
-/// A running loopback forge. Dropping it stops the accept loop.
+/// A running loopback server. Dropping it stops the accept loop.
 pub(crate) struct Loopback {
     base: String,
     port: u16,
@@ -117,20 +114,6 @@ impl LoopbackBuilder {
         self.route("DELETE", path, 200, body)
     }
 
-    /// Answer `GET path` with `200` and `body`, but only after `delay` — a vendor call
-    /// that visibly takes time, so a state covering the wait for it can be observed on a
-    /// real screen rather than inferred.
-    pub(crate) fn get_slow(mut self, path: &str, body: &str, delay: Duration) -> Self {
-        self.router.routes.push(Route {
-            method: "GET".to_string(),
-            path: path.to_string(),
-            status: 200,
-            body: body.to_string(),
-            delay,
-        });
-        self
-    }
-
     /// Answer `method path` with an explicit `status` and `body` (for error paths).
     pub(crate) fn route(mut self, method: &str, path: &str, status: u16, body: &str) -> Self {
         self.router.routes.push(Route {
@@ -138,7 +121,6 @@ impl LoopbackBuilder {
             path: path.to_string(),
             status,
             body: body.to_string(),
-            delay: Duration::ZERO,
         });
         self
     }
@@ -231,12 +213,7 @@ fn handle_conn(
         return;
     }
     let path = target.split('?').next().unwrap_or("");
-    let (status, reply_body, delay) = router.respond(&method, path);
-    // A deliberately slow route: hold the connection open before answering, so the client
-    // is genuinely blocked on the vendor rather than the test sleeping beside it.
-    if !delay.is_zero() {
-        std::thread::sleep(delay);
-    }
+    let (status, reply_body) = router.respond(&method, path);
     // Let a stub hand back a URL that points at this very loopback: the port is
     // only known post-bind, so the routed body carries a `{{BASE}}` placeholder we
     // resolve here.
@@ -270,7 +247,7 @@ impl Loopback {
         LoopbackBuilder::default()
     }
 
-    /// The base URL (`http://127.0.0.1:PORT`) to point a trigger's `base_url` at.
+    /// The base URL (`http://127.0.0.1:PORT`) to point a client's base-URL seam at.
     pub(crate) fn base_url(&self) -> &str {
         &self.base
     }
@@ -284,7 +261,7 @@ impl Loopback {
     }
 
     /// Whether any captured request matches `method` and whose path contains
-    /// `path_contains` — the assertion the forge e2e leans on.
+    /// `path_contains`.
     pub(crate) fn saw(&self, method: &str, path_contains: &str) -> bool {
         self.captured()
             .iter()

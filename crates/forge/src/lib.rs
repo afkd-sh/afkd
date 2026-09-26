@@ -1,65 +1,35 @@
-//! afkd **forge base layer**: the vendor-blind drive the gitea/github/gitlab
-//! trigger providers share.
+//! afkd **unit-drive base layer**: the vendor-blind spine a plugin trigger runs on
+//! (ADR-0082 §4).
 //!
-//! Each forge vendor crate is a structural sibling (a `client.rs` HTTP seam, a
-//! `common.rs` claim helper, `settings.rs`, and two triggers). Six slices of that
-//! are genuinely vendor-blind — they depend only on `afkd_config`/`afkd_engine` +
-//! std (plus the HTTP agent) and name no vendor concept, so they live here and the
-//! three vendors use one copy instead of maintaining three:
+//! Every slice here depends only on `afkd_config`/`afkd_engine` + std and names no
+//! vendor concept:
 //!
 //! - the **unit-drive spine** ([`drive`]): the whole poll → claim → attempt →
-//!   terminal-lifecycle loop, as [`UnitTrigger`] over a per-vendor [`ForgeUnits`]
-//!   half — the identity resolve, the stale-claim reap (ADR-0059), the claim
-//!   journalling, the §5 run-name mint, the scratch layout write, the attempt bound
-//!   and its three-way [`UnitOutcome`], the caught-panic path, and the poll cadence;
-//! - the **drive scaffold** off `common.rs`: the per-attempt [`RunFileLog`], the
-//!   run-name mint ([`unit_run_name`]), the poison-recovering [`lock`], the
-//!   panic-payload renderer ([`panic_message`]), the feedback-section renderer
-//!   ([`render_feedback_section`]), the fixed scratch/run filenames
-//!   ([`RUN_LOG_FILE`], [`TRACE_FILE`], [`TASK_FILE`], [`ISSUE_DIR`], [`NUMBER_FILE`]),
-//!   and the untrusted-text frame the spine writes [`TASK_FILE`] under ([`brief`]);
-//! - the **HTTP spine** off `client.rs` ([`http`]): the shared pooled agent (one
-//!   per timeout config, process-wide, with its own idle/age expiry),
-//!   absolute-URL construction off an already-resolved API root, auth-header
-//!   stamping, the send-and-decode path, the JSON extraction helpers and the
-//!   status/transport/decode error mapping — plus path-segment percent-encoding
-//!   and the shared timestamp reader ([`rfc3339`]);
-//! - the **PR/issue data vocabulary** ([`units`]) — the repo coordinate, the user,
-//!   the issue, the pull request, the comment and the review a trigger's units are
-//!   made of — and the pure decisions over it ([`feedback`]): the watermark, the
-//!   feedback delta, and the brief they render into. Each vendor decodes its own
-//!   JSON *into* these types, so the eligibility rule cannot drift between two
-//!   forges whose APIs are the same shape.
+//!   terminal-lifecycle loop, as [`UnitTrigger`] over a [`ForgeUnits`] half — the
+//!   identity resolve, the stale-claim reap (ADR-0059), the claim journalling, the §5
+//!   run-name mint, the scratch layout write, the attempt bound and its three-way
+//!   [`UnitOutcome`], the caught-panic path, and the poll cadence;
+//! - the **drive scaffold**: the per-attempt [`RunFileLog`], the run-name mint
+//!   ([`unit_run_name`]), the poison-recovering [`lock`], the panic-payload renderer
+//!   ([`panic_message`]), the feedback-section renderer ([`render_feedback_section`]),
+//!   the fixed scratch/run filenames ([`RUN_LOG_FILE`], [`TRACE_FILE`], [`TASK_FILE`],
+//!   [`ISSUE_DIR`], [`NUMBER_FILE`]), the untrusted-text frame the spine writes
+//!   [`TASK_FILE`] under ([`brief`]), and the shared timestamp reader ([`rfc3339`]);
 //! - the **claim decision** ([`claim`]): the marker text, the marker predicate and
 //!   the winner rule — a marker written into the unit's append-only comment log, a
 //!   settle, a re-read, and a winner picked by a *pure function of that shared list*,
-//!   so two racing instances compute the same answer. Generic in the vendor's
-//!   comment-id type, since a forge's ids are numeric where Trello's are opaque
-//!   strings and a lexical compare of numbers would order them wrongly.
-//! - the **lifecycle-action vocabulary** and its parser ([`lifecycle`]): the six
-//!   actions an `on_claim`/`on_done`/`on_fail` block is written in, the flatten of
-//!   such a block into an ordered [`LifecycleAction`](lifecycle::LifecycleAction)
-//!   list, and the `@{run:…}` legality check a `comment` carries (ADR-0064) — one
-//!   key table and one set of faults, so a change to the run-fact vocabulary lands
-//!   once instead of in three `settings.rs` files. Only the vocabulary: which
-//!   moments exist and which of them receive the run's facts stays with the vendor
-//!   (gitea and trello have a fourth, `on_park`), as does the dispatch below.
+//!   so two racing instances compute the same answer. Generic in the comment-id type,
+//!   since one upstream's ids are numeric where another's are opaque strings and a
+//!   lexical compare of numbers would order them wrongly;
+//! - the **comment watch** ([`watch`]): the follow-up loop that folds new comments on
+//!   a claimed unit back into its run.
 //!
-//! This is the *base*, not the variant. What stays per-vendor is what genuinely
-//! diverges: the eligibility rule and the target iteration (one repo, an org's
-//! repos, a project), how a win is *shown* on the unit once the shared decision
-//! above has been made — the credential vocabulary, the assignee/label/state
-//! strategies, and the lifecycle-action *dispatch*, which performs the parsed
-//! actions (Gitea's replace-set assignee vs GitHub's additive add/remove vs
-//! GitLab's id-set, by-id vs by-name label removal, the login vs user-record
-//! identity) — and the brief.
-//! So does the endpoint vocabulary itself — every path, payload and query key,
-//! and the host resolution that turns a configured base into an API root — which
-//! is why the spine takes a *finished* root and hands the request builder back
-//! (ADR-0006: the core names no vendor; a vendor's own word for itself crosses as
-//! [`ForgeUnits::VENDOR`] data). The crate DAG points one way:
-//! `config ◀ engine ◀ forge ◀ {gitea,github,gitlab} ◀ app` — above the core, below
-//! `app`, never a core crate.
+//! What an upstream's own vocabulary decides — its endpoints, its eligibility rule, how
+//! a win is *shown* on the unit, and the lifecycle actions — lives in the plugin, which
+//! the `app` crate's `PluginUnits` speaks to over the wire (ADR-0006: the core names no
+//! vendor; a plugin's own word for itself crosses as data). The crate DAG points one
+//! way: `config ◀ engine ◀ forge ◀ app` — above the core, below `app`, never a core
+//! crate.
 
 #![deny(clippy::unwrap_used, clippy::expect_used)]
 #![warn(missing_docs)]
@@ -77,10 +47,7 @@ pub mod brief;
 pub mod claim;
 pub mod drive;
 pub mod feedback;
-pub mod http;
-pub mod lifecycle;
 pub mod rfc3339;
-pub mod units;
 pub mod watch;
 
 pub use drive::{ClaimFault, Diagnostics, ForgeUnits, SpineSettings, UnitOutcome, UnitTrigger};
@@ -129,9 +96,7 @@ pub const ISSUE_DIR: &str = "issue";
 pub const NUMBER_FILE: &str = "number";
 
 // The poison-recovering lock helper is owned by `afkd_engine::sync`; re-exported
-// here because it is the vendor layer's single import surface — the triggers' test
-// doubles reach it as `afkd_forge::lock` (trello) or `crate::common::lock` (the
-// three forge vendors) to serialize their scripted state.
+// here because it is the spine's single import surface.
 pub use afkd_engine::sync::lock;
 
 /// Mint the per-attempt run name for a unit-driven fire (ADR-0050 §5): the
@@ -222,12 +187,6 @@ pub fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
         "non-string panic payload".to_string()
     }
 }
-
-// The loopback forge the three vendor integration suites drive their real HTTP
-// clients against. Gated on `feature = "testutil"` as well as `cfg(test)` so a
-// vendor can reach it from its `[dev-dependencies]`; never in a release build.
-#[cfg(any(test, feature = "testutil"))]
-pub mod testutil;
 
 #[cfg(test)]
 mod tests {

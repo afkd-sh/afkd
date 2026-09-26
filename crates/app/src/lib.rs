@@ -2938,19 +2938,11 @@ mod tests {
     /// - `gallery/08-service-lifecycle.conf` exercises the migrated
     ///   `delete_file "…" { force true }` idiom and an `if`-guarded `init`
     ///   (ADR-0033 §6).
-    /// - `gallery/11-gitea-workflow.conf` pairs a `gitea` issue trigger with the
-    ///   bundled `gitea` write-back skill (ADR-0031).
-    /// - `gallery/17-github-workflow.conf` is the GitHub counterpart, pairing a
-    ///   `github` issue + `github_pr_review` trigger with the bundled `github`
-    ///   write-back skill (ADR-0041).
-    /// - `gallery/18-gitlab-workflow.conf` is the GitLab counterpart, pairing a
-    ///   `gitlab` issue + `gitlab_mr_review` trigger with the bundled `gitlab`
-    ///   write-back skill (ADR-0041).
     const SHIPPED_EXAMPLES: &[ExpectedConfig] = &[
         ExpectedConfig {
             file: "afkd.conf",
             disposition: Disposition::Standalone(&[
-                "trello", "interval", "daily", "hourly", "fswatch",
+                "interval", "interval", "daily", "hourly", "fswatch",
             ]),
         },
         ExpectedConfig {
@@ -2962,10 +2954,6 @@ mod tests {
         ExpectedConfig {
             file: "keys.conf",
             disposition: Disposition::Reference,
-        },
-        ExpectedConfig {
-            file: "gallery/01-trello-workflow.conf",
-            disposition: Disposition::Standalone(&["trello"]),
         },
         ExpectedConfig {
             file: "gallery/02-interval-job.conf",
@@ -3004,10 +2992,6 @@ mod tests {
             disposition: Disposition::Standalone(&["daily", "fswatch"]),
         },
         ExpectedConfig {
-            file: "gallery/11-gitea-workflow.conf",
-            disposition: Disposition::Standalone(&["gitea", "gitea_pr_review"]),
-        },
-        ExpectedConfig {
             file: "gallery/12-include.conf",
             disposition: Disposition::Standalone(&["daily"]),
         },
@@ -3032,14 +3016,6 @@ mod tests {
         ExpectedConfig {
             file: "gallery/16-control-flow.conf",
             disposition: Disposition::Standalone(&["interval"]),
-        },
-        ExpectedConfig {
-            file: "gallery/17-github-workflow.conf",
-            disposition: Disposition::Standalone(&["github", "github_pr_review"]),
-        },
-        ExpectedConfig {
-            file: "gallery/18-gitlab-workflow.conf",
-            disposition: Disposition::Standalone(&["gitlab", "gitlab_mr_review"]),
         },
         ExpectedConfig {
             file: "gallery/19-monthly-report.conf",
@@ -3071,12 +3047,10 @@ mod tests {
             disposition: Disposition::Standalone(&["interval"]),
         },
         ExpectedConfig {
-            // Three `interval` copies from the fixed `instances 3` block, plus the
-            // `instances auto` pool's base — whose copies are minted at run time, so
-            // load-time yields the base alone. The names are pinned by
-            // `the_instances_gallery_expands_to_the_documented_names`.
+            // Three `interval` copies from the fixed `instances 3` block. The names are
+            // pinned by `the_instances_gallery_expands_to_the_documented_names`.
             file: "gallery/25-service-instances.conf",
-            disposition: Disposition::Standalone(&["interval", "interval", "interval", "trello"]),
+            disposition: Disposition::Standalone(&["interval", "interval", "interval"]),
         },
         ExpectedConfig {
             file: "gallery/26-file-guards.conf",
@@ -3218,38 +3192,18 @@ mod tests {
     fn the_instances_gallery_expands_to_the_documented_names() {
         // The shipped `instances` example must read the *shifted* scheme, not the
         // retired `_0`-suffixed one — the manifest above pins the count and the trigger
-        // kinds, this pins the names. Both halves of the key are exercised: the fixed
-        // count expands to base + suffixed copies at load, and the `instances auto` pool
-        // yields its base **alone** (its copies are minted while the daemon runs).
+        // kinds, this pins the names: the fixed count expands to base + suffixed copies at
+        // load, each carrying both instance variables and no `pool`.
         let config = load(format!("{EXAMPLES_ROOT}/gallery/25-service-instances.conf"))
             .expect("the gallery example parses");
         let names: Vec<&str> = config.services.iter().map(|s| s.name.as_str()).collect();
-        assert_eq!(
-            names,
-            [
-                "shard_worker",
-                "shard_worker+1",
-                "shard_worker+2",
-                "card_worker",
-            ],
-        );
+        assert_eq!(names, ["shard_worker", "shard_worker+1", "shard_worker+2"]);
         assert!(
             !names.iter().any(|n| n.ends_with("+0")),
             "no minted copy is ever named `+0`: {names:?}",
         );
-        // The pool base is the one service that carries a `pool`, and it carries
-        // `AFKD_INSTANCE` without `AFKD_INSTANCE_COUNT`.
-        let base = config
-            .services
-            .iter()
-            .find(|s| s.name == "card_worker")
-            .expect("the pool base");
-        assert_eq!(base.pool, Some(PoolSpec::Auto));
         let env = |svc: &afkd_config::Service, key: &str| svc.env.iter().any(|b| b.name == key);
-        assert!(env(base, "AFKD_INSTANCE"));
-        assert!(!env(base, "AFKD_INSTANCE_COUNT"));
-        // …and the fixed copies carry both, `pool` on none of them.
-        for svc in config.services.iter().filter(|s| s.name != "card_worker") {
+        for svc in &config.services {
             assert_eq!(svc.pool, None, "{}", svc.name);
             assert!(env(svc, "AFKD_INSTANCE") && env(svc, "AFKD_INSTANCE_COUNT"));
         }
@@ -3259,7 +3213,7 @@ mod tests {
     fn every_shipped_example_config_is_a_tested_contract() {
         // One authoritative, data-driven guard over EVERY config we ship under
         // `examples/`. It subsumes the former per-file example/gallery validation
-        // tests (afkd.conf, the lifecycle gallery, the gitea gallery) by asserting
+        // tests (afkd.conf, the lifecycle gallery) by asserting
         // a strict superset for those files — load + validate + per-service trigger
         // kind — without leaving duplicated, drifting assertions. Hermetic: it only
         // reads in-repo files via CARGO_MANIFEST_DIR and constructs/drops config
@@ -4205,8 +4159,10 @@ service ingest {
     #[test]
     fn validate_report_allows_run_thread_under_a_claiming_trigger() {
         // The gate is trigger-scoped, not a blanket ban: the same `@{run:thread}` under a
-        // `trello` service (which claims a unit, so `provides_thread == true`) raises NO
-        // thread finding. Dummy board/key/token so the trigger builds cleanly.
+        // plugin-kind service (which claims a unit, so `provides_thread == true`) raises NO
+        // thread finding — and no finding at all, so the pass is not a build that stopped
+        // short of the gate.
+        let (_root, providers) = linear_registry();
         let dir =
             std::env::temp_dir().join(format!("afkd-validate-thread-ok-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("scratch dir");
@@ -4217,23 +4173,18 @@ service ingest {
             agent bot { worker claude { model "@{run:thread}" } }
             service s {
               work_dir "/repo"
-              trigger trello {
-                board "https://trello.com/b/X/y"
-                api_key "k"
-                token "t"
+              trigger linear {
+                api_key "lin_api_k"
+                team "Ops — 東京"
               }
               run { run_agent bot { prompt "x" } }
             }
             "#,
         )
         .expect("write config");
-        let report = validate_report(&path, &ProviderRegistry::builtin());
-        let thread_findings = report.errors.iter().any(|f| match &f.error {
-            ConfigError::InvalidSetting { problem, .. } => problem.contains("@{run:thread}"),
-            _ => false,
-        });
+        let report = validate_report(&path, &providers);
         assert!(
-            !thread_findings,
+            report.errors.is_empty(),
             "a claiming trigger legalizes @{{run:thread}}: {:?}",
             report.errors
         );
@@ -4434,7 +4385,7 @@ service ingest {
         // *authored* service, in config order — never a suffixed spelling a marker
         // could fail to match.
         let config = load_src(
-            "service afkd::develop {\n  trigger trello { board_url \"https://trello.com/b/AbCdEf12/x\" }\n  run { run_cmd \"true\" }\n  instances 3\n}\n\
+            "service afkd::develop {\n  trigger none { }\n  run { run_cmd \"true\" }\n  instances 3\n}\n\
              service afkd::discuss {\n  trigger interval { every 1s }\n  run { run_cmd \"true\" }\n}\n",
         );
         assert!(
@@ -4497,7 +4448,7 @@ service ingest {
             r#"
             service work {
               work_dir "/repo"
-              trigger trello { board "https://trello.com/b/X/y" }
+              trigger none { }
               run { run_cmd "a"; run_cmd "b" }
             }
             service tick {
@@ -4508,7 +4459,7 @@ service ingest {
         let plan: Vec<_> = service_plan(&cfg).collect();
         assert_eq!(plan.len(), 2);
         assert_eq!(plan[0].name, "work");
-        assert_eq!(plan[0].trigger_kind, "trello");
+        assert_eq!(plan[0].trigger_kind, "none");
         assert_eq!(plan[0].working_location, PathBuf::from("/repo"));
         assert_eq!(plan[1].trigger_kind, "interval");
     }
@@ -4576,212 +4527,6 @@ service ingest {
         drop(first);
         assert_eq!(running_instance_pid_at(&home), None);
         let _reacquired = acquire_instance_lock_at(&home).expect("re-acquires after release");
-    }
-
-    #[test]
-    fn trello_add_member_reads_bare_and_quoted_self() {
-        // The `self` operand is spelled bare or quoted; a settings value carries no
-        // quoting by the time `board_config` reads it, so both parse to the same
-        // `SelfMember`. Proven through the REAL grammar — this is the only place in
-        // the tree where parsed config text meets `afkd_trello::board_config`; a
-        // hand-built `SettingsTree` could not tell the two spellings apart.
-        use afkd_trello::{LifecycleAction, MemberRef};
-        let cfg = load_src(
-            r#"
-            service board {
-              trigger trello {
-                board "https://trello.com/b/X/y"
-                api_key "k"
-                token "t"
-                on_claim { add_member self }
-                on_done { add_member "self" }
-                on_fail { add_member "marisa" }
-              }
-              run { run_cmd "a" }
-            }
-            "#,
-        );
-        let board = afkd_trello::board_config(&cfg.services[0].trigger.settings).expect("valid");
-        let want_self = vec![LifecycleAction::AddMember(MemberRef::SelfMember)];
-        assert_eq!(board.on_claim, want_self);
-        assert_eq!(board.on_done, want_self);
-        assert_eq!(
-            board.on_fail,
-            vec![LifecycleAction::AddMember(MemberRef::Username(
-                "marisa".into()
-            ))]
-        );
-    }
-
-    #[test]
-    fn trello_remove_member_reads_bare_and_quoted_self() {
-        // The mirror of `add_member`: the `self` operand is spelled bare or quoted and
-        // parses to the same `SelfMember`, since the settings value carries no quoting
-        // by the time `board_config` reads it. Proven through the REAL grammar — the
-        // only place parsed config text meets `afkd_trello::board_config`.
-        use afkd_trello::{LifecycleAction, MemberRef};
-        let cfg = load_src(
-            r#"
-            service board {
-              trigger trello {
-                board "https://trello.com/b/X/y"
-                api_key "k"
-                token "t"
-                on_claim { remove_member self }
-                on_done { remove_member "self" }
-                on_fail { remove_member "marisa" }
-              }
-              run { run_cmd "a" }
-            }
-            "#,
-        );
-        let board = afkd_trello::board_config(&cfg.services[0].trigger.settings).expect("valid");
-        let want_self = vec![LifecycleAction::RemoveMember(MemberRef::SelfMember)];
-        assert_eq!(board.on_claim, want_self);
-        assert_eq!(board.on_done, want_self);
-        assert_eq!(
-            board.on_fail,
-            vec![LifecycleAction::RemoveMember(MemberRef::Username(
-                "marisa".into()
-            ))]
-        );
-    }
-
-    #[test]
-    fn trello_require_member_reads_bare_and_quoted_self() {
-        // As with `add_member`, the intake gate's `self` operand is spelled bare or
-        // quoted and parses to the same `SelfMember` — the settings tree carries no
-        // quoting. Proven through the REAL grammar for the same reason: a hand-built
-        // `SettingsTree` could not tell the two spellings apart.
-        use afkd_trello::MemberRef;
-        let gate = |operand: &str| {
-            let cfg = load_src(&format!(
-                r#"
-                service board {{
-                  trigger trello {{
-                    board "https://trello.com/b/X/y"
-                    api_key "k"
-                    token "t"
-                    require_member {operand}
-                  }}
-                  run {{ run_cmd "a" }}
-                }}
-                "#
-            ));
-            afkd_trello::board_config(&cfg.services[0].trigger.settings)
-                .expect("valid")
-                .require_member
-        };
-        assert_eq!(gate("self"), Some(MemberRef::SelfMember));
-        assert_eq!(gate("\"self\""), Some(MemberRef::SelfMember));
-        assert_eq!(
-            gate("\"marisa\""),
-            Some(MemberRef::Username("marisa".into()))
-        );
-    }
-
-    #[test]
-    fn trello_require_label_reads_bare_and_quoted_name() {
-        // The label intake gate's name is spelled bare or quoted and parses to the
-        // same string — the settings tree carries no quoting. Proven through the REAL
-        // grammar for the same reason as `require_member`: a hand-built `SettingsTree`
-        // could not tell the bare spelling from the quoted one.
-        let gate = |operand: &str| {
-            let cfg = load_src(&format!(
-                r#"
-                service board {{
-                  trigger trello {{
-                    board "https://trello.com/b/X/y"
-                    api_key "k"
-                    token "t"
-                    require_label {operand}
-                  }}
-                  run {{ run_cmd "a" }}
-                }}
-                "#
-            ));
-            afkd_trello::board_config(&cfg.services[0].trigger.settings)
-                .expect("valid")
-                .require_label
-        };
-        assert_eq!(gate("Redo"), Some("Redo".to_string()));
-        assert_eq!(gate("\"Redo\""), Some("Redo".to_string()));
-    }
-
-    #[test]
-    fn trello_discuss_with_reads_a_bare_word_and_a_member_list() {
-        // The grooming gate's operand shape — the reserved single word `anyone`
-        // versus a multi-name allow-list — only differs at the grammar level (one
-        // operand is a `Scalar`, several a `List`); a hand-built `SettingsTree` could
-        // not tell the two spellings apart. Proven through the REAL grammar, the only
-        // place parsed config text meets `afkd_trello::board_config`.
-        use afkd_trello::{DiscussWith, MemberRef};
-        let gate = |operand: &str| {
-            let cfg = load_src(&format!(
-                r#"
-                service board {{
-                  trigger trello {{
-                    board "https://trello.com/b/X/y"
-                    api_key "k"
-                    token "t"
-                    discuss_with {operand}
-                  }}
-                  run {{ run_cmd "a" }}
-                }}
-                "#
-            ));
-            afkd_trello::board_config(&cfg.services[0].trigger.settings)
-                .expect("valid")
-                .discuss_with
-        };
-        assert_eq!(gate("anyone"), Some(DiscussWith::Anyone));
-        assert_eq!(
-            gate("alice bob"),
-            Some(DiscussWith::Members(vec![
-                MemberRef::Username("alice".into()),
-                MemberRef::Username("bob".into()),
-            ]))
-        );
-        // `self` stays the reserved operand, even inside the allow-list.
-        assert_eq!(
-            gate("self"),
-            Some(DiscussWith::Members(vec![MemberRef::SelfMember]))
-        );
-    }
-
-    #[test]
-    fn build_services_drives_both_interval_and_trello() {
-        let cfg = load_src(
-            r#"
-            service tick { trigger interval { every 5s } run { run_cmd "true" } }
-            service board {
-              work_dir "/repo"
-              trigger trello {
-                board "https://trello.com/b/X/y"
-                api_key "k"
-                token "t"
-                on_claim { move_to "In Progress" }
-              }
-              run { run_cmd "a" }
-            }
-            "#,
-        );
-        let process_groups = ChildProcessGroups::new();
-        let services = build_services(
-            &ProviderRegistry::builtin(),
-            &cfg,
-            &process_groups,
-            &ActiveRuns::new(),
-            &QueueRegistry::new(),
-            None,
-            None,
-            LogFormat::Console,
-        )
-        .expect("valid providers");
-        // Both kinds are now wired through the same process-groups + supervisor seam.
-        assert_eq!(services.len(), 2);
-        assert_eq!(services[0].name, "tick");
-        assert_eq!(services[1].name, "board");
     }
 
     #[test]
@@ -4947,102 +4692,6 @@ service ingest {
         assert_eq!(wrap_service_sandbox(&None, &body), body);
     }
 
-    #[test]
-    fn build_services_drives_both_gitea_kinds() {
-        // A config naming each Gitea kind validates and builds a service, the same
-        // way interval/trello do — proving both factories are registered and wired
-        // through the shared process-groups + supervisor seam (ADR-0031 AC#8).
-        let cfg = load_src(
-            r#"
-            service issues {
-              work_dir "/repo"
-              trigger gitea {
-                base_url "https://gitea.example.com"
-                repo "acme/widgets"
-                token "PAT"
-                source_label "afkd/ready"
-                on_claim { assign_me; label_add "afkd/claimed" }
-                on_done { close }
-              }
-              run { run_cmd "a" }
-            }
-            service reviews {
-              work_dir "/repo"
-              trigger gitea_pr_review {
-                base_url "https://gitea.example.com"
-                repo "acme/widgets"
-                token "PAT"
-                author_me
-                on_fail { label_remove "afkd/claimed"; unassign }
-              }
-              run { run_cmd "a" }
-            }
-            "#,
-        );
-        let process_groups = ChildProcessGroups::new();
-        let services = build_services(
-            &ProviderRegistry::builtin(),
-            &cfg,
-            &process_groups,
-            &ActiveRuns::new(),
-            &QueueRegistry::new(),
-            None,
-            None,
-            LogFormat::Console,
-        )
-        .expect("valid providers");
-        assert_eq!(services.len(), 2);
-        assert_eq!(services[0].name, "issues");
-        assert_eq!(services[1].name, "reviews");
-    }
-
-    #[test]
-    fn unknown_gitea_setting_is_invalid_setting_tagged_with_the_kind() {
-        // A bad setting under each Gitea kind is a load-time InvalidSetting tagged
-        // with that kind — the same provider-validation path interval/trello take.
-        let issue = load_src(
-            r#"service s { work_dir "/r"; trigger gitea { repo "a/b" bogus "x" } run { run_cmd "t" } }"#,
-        );
-        let process_groups = ChildProcessGroups::new();
-        let Err(err) = build_services(
-            &ProviderRegistry::builtin(),
-            &issue,
-            &process_groups,
-            &ActiveRuns::new(),
-            &QueueRegistry::new(),
-            None,
-            None,
-            LogFormat::Console,
-        ) else {
-            panic!("expected a bad gitea setting to fail validation");
-        };
-        assert!(
-            matches!(err, ConfigError::InvalidSetting { ref kind, .. } if kind == "gitea"),
-            "got {err:?}"
-        );
-        // `source_label` is an issue-only key: under the PR-review kind it is an
-        // unknown setting, tagged with that kind.
-        let pr = load_src(
-            r#"service s { work_dir "/r"; trigger gitea_pr_review { repo "a/b" source_label "x" } run { run_cmd "t" } }"#,
-        );
-        let Err(err) = build_services(
-            &ProviderRegistry::builtin(),
-            &pr,
-            &process_groups,
-            &ActiveRuns::new(),
-            &QueueRegistry::new(),
-            None,
-            None,
-            LogFormat::Console,
-        ) else {
-            panic!("expected source_label to be rejected under gitea_pr_review");
-        };
-        assert!(
-            matches!(err, ConfigError::InvalidSetting { ref kind, .. } if kind == "gitea_pr_review"),
-            "got {err:?}"
-        );
-    }
-
     // --- ADR-0047 `auto`: the two non-fatal pool warnings ----------------------
 
     /// A minimal, buildable trigger body per **registered** kind. Settings only — the
@@ -5058,79 +4707,51 @@ service ingest {
         ("fswatch", r#"{ paths "/repo" }"#),
         ("webhook", r#"{ id "a-long-enough-webhook-id-000000000" }"#),
         ("none", "{ }"),
-        (
-            "trello",
-            r#"{ board "https://trello.com/b/abc/board"; api_key "k"; token "t";
-                 pick_from "Up for Grabs" }"#,
-        ),
-        (
-            "gitea",
-            r#"{ base_url "https://gitea.example.com"; repo "acme/widgets"; token "t";
-                 source_label "afkd/ready" }"#,
-        ),
-        (
-            "gitea_pr_review",
-            r#"{ base_url "https://gitea.example.com"; repo "acme/widgets"; token "t";
-                 author_me }"#,
-        ),
-        (
-            "gitlab",
-            r#"{ base_url "https://gitlab.example.com"; project "group/widgets"; token "t";
-                 source_label "afkd::ready" }"#,
-        ),
-        (
-            "gitlab_mr_review",
-            r#"{ base_url "https://gitlab.example.com"; project "group/widgets"; token "t";
-                 author_me }"#,
-        ),
-        (
-            "github",
-            r#"{ host "github.com"; repo "acme/widgets"; token "t";
-                 source_label "afkd/ready" }"#,
-        ),
-        (
-            "github_pr_review",
-            r#"{ host "github.com"; repo "acme/widgets"; token "t"; author_me }"#,
-        ),
     ];
 
-    /// The `AutoInstancesWithoutClaims` warnings a wiring pass over `src` raises.
-    fn pool_warnings(src: &str) -> Vec<ConfigWarning> {
+    /// The `AutoInstancesWithoutClaims` warnings a wiring pass over `src` raises, against
+    /// `providers`.
+    fn pool_warnings_with(providers: &ProviderRegistry, src: &str) -> Vec<ConfigWarning> {
         let config = load_src(src);
-        let (_findings, warnings) = collect_wiring_errors(
-            &ProviderRegistry::builtin(),
-            &config,
-            Path::new("/etc/afkd.conf"),
-        );
+        let (_findings, warnings) =
+            collect_wiring_errors(providers, &config, Path::new("/etc/afkd.conf"));
         warnings
             .into_iter()
             .filter(|w| matches!(w, ConfigWarning::AutoInstancesWithoutClaims { .. }))
             .collect()
     }
 
-    /// **The parity that keeps the seven-vs-seven split honest.** `instances auto` only
-    /// buys throughput behind a trigger that *claims* work, and the built trigger already
+    /// [`pool_warnings_with`] over the compiled-in registry.
+    fn pool_warnings(src: &str) -> Vec<ConfigWarning> {
+        pool_warnings_with(&ProviderRegistry::builtin(), src)
+    }
+
+    /// **The parity that keeps the claiming split honest.** `instances auto` only buys
+    /// throughput behind a trigger that *claims* work, and the built trigger already
     /// declares that (`provides_thread`, set at each factory site). So the warning is
     /// asserted against **that bool**, read off the same build the warning reads — not
     /// against a second kind→bool list this test would have to keep in step.
     ///
-    /// Table-driven over every **registered** kind, so a new vendor kind joins
+    /// Table-driven over every **registered** kind, so a new compiled-in kind joins
     /// automatically: it fails here for want of a settings row, and then its row proves
-    /// its own claim bit.
+    /// its own claim bit. A plugin kind — the only kind that claims today — is the last
+    /// row, built through the same registry the warning reads.
     #[test]
     fn auto_warns_exactly_when_the_trigger_claims_no_work() {
-        let registry = ProviderRegistry::builtin();
-        let kinds = registry.trigger_kinds();
+        let (_root, registry) = linear_registry();
+        let builtin = ProviderRegistry::builtin();
+        let builtins = builtin.trigger_kinds();
         let mut covered: Vec<&str> = TRIGGER_BODIES.iter().map(|(kind, _)| *kind).collect();
         covered.sort_unstable();
         assert_eq!(
-            covered, kinds,
+            covered, builtins,
             "every registered trigger kind needs a settings row in TRIGGER_BODIES",
         );
 
         let groups = ChildProcessGroups::new();
-        let mut claiming = 0usize;
-        for (kind, body) in TRIGGER_BODIES {
+        let plugin_row = ("linear", r#"{ api_key "lin_api_k"; team "Ops — 東京" }"#);
+        let mut claiming = Vec::new();
+        for (kind, body) in TRIGGER_BODIES.iter().chain([&plugin_row]) {
             let src = format!(
                 "service bosse {{\n  instances auto\n  work_dir \"/repo\"\n  \
                  trigger {kind} {body}\n  run {{ run_cmd \"true\" }}\n}}\n"
@@ -5138,10 +4759,7 @@ service ingest {
             let config = load_src(&src);
             let built = build_service_trigger(&registry, &config, &config.services[0], &groups)
                 .unwrap_or_else(|e| panic!("`{kind}` must build: {e}"));
-            let warned = pool_warnings(&src)
-                .into_iter()
-                .filter(|w| matches!(w, ConfigWarning::AutoInstancesWithoutClaims { .. }))
-                .count();
+            let warned = pool_warnings_with(&registry, &src).len();
             assert_eq!(
                 warned == 1,
                 !built.provides_thread,
@@ -5149,9 +4767,13 @@ service ingest {
                  no work (provides_thread = {})",
                 built.provides_thread,
             );
-            claiming += usize::from(built.provides_thread);
+            if built.provides_thread {
+                claiming.push(*kind);
+            }
         }
-        assert_eq!(claiming, 7, "seven registered kinds claim work");
+        // The split, derived rather than asserted per-kind: the plugin poller claims, and
+        // no compiled-in kind — every one a scheduler or an event kind — does.
+        assert_eq!(claiming, ["linear"], "only the plugin kind claims work");
     }
 
     #[test]
@@ -5187,13 +4809,14 @@ service ingest {
         // A claim-bearing pool on a lane of one buys no capacity, but it is well-defined:
         // the config still loads, builds and runs. The pool-on-a-narrow-lane warning is a
         // config-crate nudge now (`crates/config/src/validate.rs`), tested there.
+        let (_root, providers) = linear_registry();
         let src = "queue ops::lane\nservice ops::bosse {\n  instances auto\n  \
-                   queue lane\n  trigger trello {\n    board \"https://trello.com/b/abc/board\"\n\
-                   api_key \"k\"\n    token \"t\"\n    pick_from \"Up for Grabs\"\n  }\n  \
+                   queue lane\n  trigger linear {\n    api_key \"lin_api_k\"\n\
+                   \x20   team \"Ops — 東京\"\n    label \"ready\"\n  }\n  \
                    run { run_cmd \"true\" }\n}\n";
         let config = load_src(src);
         build_services(
-            &ProviderRegistry::builtin(),
+            &providers,
             &config,
             &ChildProcessGroups::new(),
             &ActiveRuns::new(),
@@ -5203,6 +4826,10 @@ service ingest {
             LogFormat::Console,
         )
         .expect("a pool on a lane still builds");
+        assert!(
+            pool_warnings_with(&providers, src).is_empty(),
+            "a claiming pool earns no adding-firing warning"
+        );
     }
 
     #[test]
@@ -5218,214 +4845,6 @@ service ingest {
         ] {
             assert!(pool_warnings(src).is_empty(), "for {src:?}");
         }
-    }
-
-    #[test]
-    fn both_gitea_kinds_are_registered_trigger_kinds() {
-        // Both kinds appear in the registry's candidate set (so the "did you mean…?"
-        // hint and kind resolution see them).
-        let providers = ProviderRegistry::builtin();
-        let kinds = providers.trigger_kinds();
-        assert!(kinds.contains(&"gitea"), "gitea kind registered: {kinds:?}");
-        assert!(
-            kinds.contains(&"gitea_pr_review"),
-            "gitea_pr_review kind registered: {kinds:?}"
-        );
-    }
-
-    #[test]
-    fn the_four_new_kinds_are_registered_trigger_kinds() {
-        // The two GitLab + two GitHub kinds all appear in the registry's candidate
-        // set (ADR-0041), alongside gitea's (parallel to the gitea assertion above).
-        let providers = ProviderRegistry::builtin();
-        let kinds = providers.trigger_kinds();
-        for kind in ["gitlab", "gitlab_mr_review", "github", "github_pr_review"] {
-            assert!(kinds.contains(&kind), "{kind} kind registered: {kinds:?}");
-        }
-    }
-
-    #[test]
-    fn build_services_drives_the_gitlab_kinds() {
-        // A config naming each GitLab kind validates and builds a service, proving
-        // both factories are registered and wired through the shared seam (ADR-0041).
-        let cfg = load_src(
-            r#"
-            service issues {
-              work_dir "/repo"
-              trigger gitlab {
-                base_url "https://gitlab.example.com"
-                project "group/widgets"
-                token "PAT"
-                source_label "afkd::ready"
-                on_claim { assign_me; label_add "afkd::claimed" }
-                on_done { close }
-              }
-              run { run_cmd "a" }
-            }
-            service reviews {
-              work_dir "/repo"
-              trigger gitlab_mr_review {
-                base_url "https://gitlab.example.com"
-                project "group/widgets"
-                token "PAT"
-                author_me
-                on_fail { label_remove "afkd::claimed"; unassign }
-              }
-              run { run_cmd "a" }
-            }
-            "#,
-        );
-        let process_groups = ChildProcessGroups::new();
-        let services = build_services(
-            &ProviderRegistry::builtin(),
-            &cfg,
-            &process_groups,
-            &ActiveRuns::new(),
-            &QueueRegistry::new(),
-            None,
-            None,
-            LogFormat::Console,
-        )
-        .expect("valid providers");
-        assert_eq!(services.len(), 2);
-        assert_eq!(services[0].name, "issues");
-        assert_eq!(services[1].name, "reviews");
-    }
-
-    #[test]
-    fn build_services_drives_the_github_kinds() {
-        // A config naming each GitHub kind validates and builds a service (ADR-0041).
-        let cfg = load_src(
-            r#"
-            service issues {
-              work_dir "/repo"
-              trigger github {
-                host "github.com"
-                repo "acme/widgets"
-                token "PAT"
-                source_label "afkd/ready"
-                on_claim { assign_me; label_add "afkd/claimed" }
-                on_done { close }
-              }
-              run { run_cmd "a" }
-            }
-            service reviews {
-              work_dir "/repo"
-              trigger github_pr_review {
-                repo "acme/widgets"
-                token "PAT"
-                author_me
-                on_fail { label_remove "afkd/claimed"; unassign }
-              }
-              run { run_cmd "a" }
-            }
-            "#,
-        );
-        let process_groups = ChildProcessGroups::new();
-        let services = build_services(
-            &ProviderRegistry::builtin(),
-            &cfg,
-            &process_groups,
-            &ActiveRuns::new(),
-            &QueueRegistry::new(),
-            None,
-            None,
-            LogFormat::Console,
-        )
-        .expect("valid providers");
-        assert_eq!(services.len(), 2);
-        assert_eq!(services[0].name, "issues");
-        assert_eq!(services[1].name, "reviews");
-    }
-
-    #[test]
-    fn unknown_gitlab_setting_is_invalid_setting_tagged_with_the_kind() {
-        // A bad setting under the intake kind is a load-time InvalidSetting tagged
-        // with that kind; `source_label` is rejected under the review kind.
-        let issue = load_src(
-            r#"service s { work_dir "/r"; trigger gitlab { project "g/w" bogus "x" } run { run_cmd "t" } }"#,
-        );
-        let process_groups = ChildProcessGroups::new();
-        let Err(err) = build_services(
-            &ProviderRegistry::builtin(),
-            &issue,
-            &process_groups,
-            &ActiveRuns::new(),
-            &QueueRegistry::new(),
-            None,
-            None,
-            LogFormat::Console,
-        ) else {
-            panic!("expected a bad gitlab setting to fail validation");
-        };
-        assert!(
-            matches!(err, ConfigError::InvalidSetting { ref kind, .. } if kind == "gitlab"),
-            "got {err:?}"
-        );
-        let mr = load_src(
-            r#"service s { work_dir "/r"; trigger gitlab_mr_review { project "g/w" source_label "x" } run { run_cmd "t" } }"#,
-        );
-        let Err(err) = build_services(
-            &ProviderRegistry::builtin(),
-            &mr,
-            &process_groups,
-            &ActiveRuns::new(),
-            &QueueRegistry::new(),
-            None,
-            None,
-            LogFormat::Console,
-        ) else {
-            panic!("expected source_label to be rejected under gitlab_mr_review");
-        };
-        assert!(
-            matches!(err, ConfigError::InvalidSetting { ref kind, .. } if kind == "gitlab_mr_review"),
-            "got {err:?}"
-        );
-    }
-
-    #[test]
-    fn unknown_github_setting_is_invalid_setting_tagged_with_the_kind() {
-        // A bad setting under the intake kind is a load-time InvalidSetting tagged
-        // with that kind; `source_label` is rejected under the review kind.
-        let issue = load_src(
-            r#"service s { work_dir "/r"; trigger github { repo "a/b" bogus "x" } run { run_cmd "t" } }"#,
-        );
-        let process_groups = ChildProcessGroups::new();
-        let Err(err) = build_services(
-            &ProviderRegistry::builtin(),
-            &issue,
-            &process_groups,
-            &ActiveRuns::new(),
-            &QueueRegistry::new(),
-            None,
-            None,
-            LogFormat::Console,
-        ) else {
-            panic!("expected a bad github setting to fail validation");
-        };
-        assert!(
-            matches!(err, ConfigError::InvalidSetting { ref kind, .. } if kind == "github"),
-            "got {err:?}"
-        );
-        let pr = load_src(
-            r#"service s { work_dir "/r"; trigger github_pr_review { repo "a/b" source_label "x" } run { run_cmd "t" } }"#,
-        );
-        let Err(err) = build_services(
-            &ProviderRegistry::builtin(),
-            &pr,
-            &process_groups,
-            &ActiveRuns::new(),
-            &QueueRegistry::new(),
-            None,
-            None,
-            LogFormat::Console,
-        ) else {
-            panic!("expected source_label to be rejected under github_pr_review");
-        };
-        assert!(
-            matches!(err, ConfigError::InvalidSetting { ref kind, .. } if kind == "github_pr_review"),
-            "got {err:?}"
-        );
     }
 
     #[test]
@@ -5605,18 +5024,6 @@ service ingest {
         for kind in registry.worker_kinds() {
             authoritative.insert(kind.to_string());
         }
-        for key in afkd_trello::settings_keys() {
-            authoritative.insert(key.to_string());
-        }
-        for key in afkd_gitea::settings_keys() {
-            authoritative.insert(key.to_string());
-        }
-        for key in afkd_gitlab::settings_keys() {
-            authoritative.insert(key.to_string());
-        }
-        for key in afkd_github::settings_keys() {
-            authoritative.insert(key.to_string());
-        }
         for key in afkd_claude::settings_keys() {
             authoritative.insert(key.to_string());
         }
@@ -5680,35 +5087,35 @@ service ingest {
     fn skill_prep_resolves_a_bundled_skill_via_the_user_home_root() {
         // ADR-0017 §5, ADR-0075: the user tier `~/.config/afkd/skills` (root 2)
         // resolves a skill planted there. Drive the REAL `skill_prep_for` against a temp
-        // `$HOME` with a `trello` tree under it, so this proves resolution finds an
+        // `$HOME` with a `telegram` tree under it, so this proves resolution finds an
         // override there (a physical root, shadowing the bundled embed).
         let _guard = ENV_LOCK.lock().expect("env lock");
         let tmp = tempfile::tempdir().expect("tempdir");
-        let user_skill = user_skills_in(tmp.path()).join("trello");
+        let user_skill = user_skills_in(tmp.path()).join("telegram");
         std::fs::create_dir_all(&user_skill).expect("seed user skill dir");
         let src = repo_bundled_skill_dir();
         std::fs::copy(src.join("SKILL.md"), user_skill.join("SKILL.md")).expect("copy SKILL.md");
         std::fs::copy(
-            src.join("post_comment.py"),
-            user_skill.join("post_comment.py"),
+            src.join("send_message.py"),
+            user_skill.join("send_message.py"),
         )
-        .expect("copy post_comment.py");
+        .expect("copy send_message.py");
         std::fs::copy(
-            src.join("list_comments.py"),
-            user_skill.join("list_comments.py"),
+            src.join("list_messages.py"),
+            user_skill.join("list_messages.py"),
         )
-        .expect("copy list_comments.py");
+        .expect("copy list_messages.py");
 
         let prior = swap_home(Some(tmp.path().to_str().expect("utf8 temp path")));
         let cfg =
             load_src(r#"service s { work_dir "/no-project-skills-here"; trigger interval { } }"#);
         let prep = skill_prep_for(&cfg.services[0], &ProviderRegistry::builtin());
         let fs = afkd_system::RealFileSystem::new();
-        let resolved = prep.resolve(&["trello".into()], &fs);
+        let resolved = prep.resolve(&["telegram".into()], &fs);
         restore_home(prior);
 
         assert_eq!(resolved.len(), 1, "the bundled skill resolves via root 2");
-        assert_eq!(resolved[0].name, "trello");
+        assert_eq!(resolved[0].name, "telegram");
         assert_eq!(resolved[0].dir(), Some(user_skill.as_path()));
     }
 
@@ -5722,27 +5129,27 @@ service ingest {
         let _guard = ENV_LOCK.lock().expect("env lock");
         let afkd_home = tempfile::tempdir().expect("tempdir");
         let other_home = tempfile::tempdir().expect("tempdir");
-        let user_skill = afkd_home.path().join(SKILLS_SUBDIR_LEAF).join("trello");
+        let user_skill = afkd_home.path().join(SKILLS_SUBDIR_LEAF).join("telegram");
         std::fs::create_dir_all(&user_skill).expect("seed user skill dir");
         let src = repo_bundled_skill_dir();
         std::fs::copy(src.join("SKILL.md"), user_skill.join("SKILL.md")).expect("copy SKILL.md");
         std::fs::copy(
-            src.join("post_comment.py"),
-            user_skill.join("post_comment.py"),
+            src.join("send_message.py"),
+            user_skill.join("send_message.py"),
         )
-        .expect("copy post_comment.py");
+        .expect("copy send_message.py");
         std::fs::copy(
-            src.join("list_comments.py"),
-            user_skill.join("list_comments.py"),
+            src.join("list_messages.py"),
+            user_skill.join("list_messages.py"),
         )
-        .expect("copy list_comments.py");
+        .expect("copy list_messages.py");
 
         let prior = swap_afkd_home(afkd_home.path().to_str(), other_home.path().to_str());
         let cfg =
             load_src(r#"service s { work_dir "/no-project-skills-here"; trigger interval { } }"#);
         let prep = skill_prep_for(&cfg.services[0], &ProviderRegistry::builtin());
         let fs = afkd_system::RealFileSystem::new();
-        let resolved = prep.resolve(&["trello".into()], &fs);
+        let resolved = prep.resolve(&["telegram".into()], &fs);
         restore_home(prior);
 
         assert_eq!(resolved.len(), 1, "root 2 derives from $AFKD_HOME");
@@ -5794,7 +5201,7 @@ service ingest {
 
     #[test]
     fn skill_prep_resolves_a_skill_from_the_embed() {
-        // ADR-0062 amendment: a real bundled skill (`trello`) with NOTHING planted in
+        // ADR-0062 amendment: a real bundled skill (`telegram`) with NOTHING planted in
         // any physical root resolves from the compiled-in embed — the lowest-precedence
         // virtual root wired by `skill_prep_for`. Its source is `Bundled` (no on-disk
         // dir), which is what per-run staging extracts straight from the binary.
@@ -5816,7 +5223,7 @@ service ingest {
             load_src(r#"service s { work_dir "/no-project-skills-here"; trigger interval { } }"#);
         let prep = skill_prep_for(&cfg.services[0], &ProviderRegistry::builtin());
         let fs = afkd_system::RealFileSystem::new();
-        let resolved = prep.resolve(&["trello".into()], &fs);
+        let resolved = prep.resolve(&["telegram".into()], &fs);
         restore_home(prior);
 
         assert_eq!(
@@ -5824,7 +5231,7 @@ service ingest {
             1,
             "the bundled skill resolves via the embed"
         );
-        assert_eq!(resolved[0].name, "trello");
+        assert_eq!(resolved[0].name, "telegram");
         assert_eq!(
             resolved[0].source,
             SkillSource::Bundled,
@@ -5835,14 +5242,14 @@ service ingest {
     #[test]
     fn skill_prep_precedence_override_shadows_the_embed() {
         // ADR-0062 amendment: an override in root 2 (`~/.config/afkd/skills`) always wins over
-        // the bundled embed. Plant a `trello` skill under the user tier — hand-created,
+        // the bundled embed. Plant a `telegram` skill under the user tier — hand-created,
         // which since ADR-0062 §13 is the only way that tier comes to exist — and
         // assert `skill_prep_for` resolves it from the OVERRIDE (a physical `Root`),
         // not the embed.
         use afkd_engine::skills::SkillSource;
         let _guard = ENV_LOCK.lock().expect("env lock");
         let tmp = tempfile::tempdir().expect("tempdir");
-        let override_skill = user_skills_in(tmp.path()).join("trello");
+        let override_skill = user_skills_in(tmp.path()).join("telegram");
         std::fs::create_dir_all(&override_skill).expect("seed override skill dir");
         std::fs::write(
             override_skill.join("SKILL.md"),
@@ -5855,7 +5262,7 @@ service ingest {
             load_src(r#"service s { work_dir "/no-project-skills-here"; trigger interval { } }"#);
         let prep = skill_prep_for(&cfg.services[0], &ProviderRegistry::builtin());
         let fs = afkd_system::RealFileSystem::new();
-        let resolved = prep.resolve(&["trello".into()], &fs);
+        let resolved = prep.resolve(&["telegram".into()], &fs);
         restore_home(prior);
 
         assert_eq!(resolved.len(), 1, "the name resolves once");
@@ -5866,11 +5273,14 @@ service ingest {
         );
     }
 
-    /// The repo's bundled `trello` skill dir (the embed source `afkd unpack-skills`
+    /// The repo's bundled `telegram` skill dir (the embed source `afkd unpack-skills`
     /// writes into the user-home skills root), relative to this crate's
-    /// manifest: `<root>/skills/trello`.
+    /// manifest: `<root>/skills/telegram`.
     fn repo_bundled_skill_dir() -> PathBuf {
-        PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../skills/trello"))
+        PathBuf::from(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../skills/telegram"
+        ))
     }
 
     #[test]
@@ -5911,7 +5321,7 @@ service ingest {
     #[test]
     fn build_services_rejects_a_bad_daily_time() {
         // A malformed `at` time is a load-time InvalidSetting tagged to the daily
-        // kind — the same provider-validation path interval/trello take.
+        // kind — the same provider-validation path interval/fswatch take.
         let cfg = load_src(r#"service r { trigger daily { at "9:00" } run { run_cmd "true" } }"#);
         let process_groups = ChildProcessGroups::new();
         let Err(err) = build_services(
@@ -6604,12 +6014,12 @@ service ingest {
     // --- ADR-0017 §5: an unresolvable `skills` name (validate warns / doctor fails) ---
 
     /// The live case, verbatim: an agent declaring the namespaced near-miss
-    /// `trello/commenting` of the bundled `trello`. Written to `path` with the given
+    /// `telegram/commenting` of the bundled `telegram`. Written to `path` with the given
     /// `work_dir`, so one source drives both the static pass and the `doctor`
     /// front-half.
     fn unbundled_skill_src(work_dir: &std::path::Path) -> String {
         format!(
-            "agent bot {{ worker claude {{ skills trello/commenting }} }}\n\
+            "agent bot {{ worker claude {{ skills telegram/commenting }} }}\n\
              service discuss {{\n\
              \x20 work_dir \"{}\"\n\
              \x20 trigger interval {{ }}\n\
@@ -6680,7 +6090,7 @@ service ingest {
             unbundled_warnings(&report),
             vec![(
                 "bot",
-                "trello/commenting",
+                "telegram/commenting",
                 SkillOrigin::Definition,
                 1,
                 path.as_path()
@@ -6697,12 +6107,12 @@ service ingest {
         let findings = skill_findings(&reqs);
         assert_eq!(findings.len(), 1, "one declared skill ⇒ one row: {reqs:?}");
         let (target, outcome, reason) = &findings[0];
-        assert_eq!(target, "trello/commenting");
+        assert_eq!(target, "telegram/commenting");
         assert_eq!(*outcome, ProbeOutcome::NotReady);
         assert!(
             reason.contains(
                 &tmp.path()
-                    .join(".afkd/skills/trello/commenting/SKILL.md")
+                    .join(".afkd/skills/telegram/commenting/SKILL.md")
                     .display()
                     .to_string()
             ),
@@ -6727,7 +6137,7 @@ service ingest {
         let findings = skill_findings(&reqs);
         assert_eq!(findings.len(), 1, "one declared skill ⇒ one row: {reqs:?}");
         let (target, outcome, reason) = &findings[0];
-        assert_eq!(target, "trello/commenting");
+        assert_eq!(target, "telegram/commenting");
         assert_eq!(*outcome, ProbeOutcome::NotReady);
         assert!(reason.contains("the bundled skills"), "{reason}");
         assert!(
@@ -6738,10 +6148,10 @@ service ingest {
 
     #[test]
     fn validate_and_doctor_are_clean_for_a_bundled_skill() {
-        // The correctly-spelled `skills trello` raises no warning on `validate`
+        // The correctly-spelled `skills telegram` raises no warning on `validate`
         // and passes `doctor` off the embed alone — no skills root planted anywhere.
         let tmp = tempfile::tempdir().expect("tempdir");
-        let src = unbundled_skill_src(tmp.path()).replace("trello/commenting", "trello");
+        let src = unbundled_skill_src(tmp.path()).replace("telegram/commenting", "telegram");
         let path = tmp.path().join("selfdev.conf");
         std::fs::write(&path, &src).expect("write config");
         let report = validate_report(&path, &ProviderRegistry::builtin());
@@ -6750,7 +6160,7 @@ service ingest {
         assert_eq!(
             skill_findings(&gather_for(&src)),
             vec![(
-                "trello".to_string(),
+                "telegram".to_string(),
                 ProbeOutcome::Ready,
                 "provided by the bundled skills".to_string()
             )],
@@ -6767,7 +6177,7 @@ service ingest {
         // `FileSystem` and no root, so it cannot stat; this pins that the caller
         // does not either.)
         let tmp = tempfile::tempdir().expect("tempdir");
-        let planted = tmp.path().join(".afkd/skills/trello/commenting");
+        let planted = tmp.path().join(".afkd/skills/telegram/commenting");
         std::fs::create_dir_all(&planted).expect("skill dir");
         std::fs::write(planted.join("SKILL.md"), "---\nname: commenting\n---\n")
             .expect("write SKILL.md");
@@ -6780,7 +6190,7 @@ service ingest {
             1,
             "validate is config-only: a planted project root cannot silence it",
         );
-        assert_eq!(warnings[0].1, "trello/commenting");
+        assert_eq!(warnings[0].1, "telegram/commenting");
     }
 
     #[test]
@@ -6799,7 +6209,7 @@ service ingest {
         std::fs::write(planted.join("SKILL.md"), "---\nname: helper\n---\n")
             .expect("write SKILL.md");
         let work = tempfile::tempdir().expect("tempdir");
-        let src = unbundled_skill_src(work.path()).replace("trello/commenting", "team/helper");
+        let src = unbundled_skill_src(work.path()).replace("telegram/commenting", "team/helper");
         let path = work.path().join("selfdev.conf");
         std::fs::write(&path, &src).expect("write config");
 
@@ -6934,7 +6344,7 @@ service ingest {
         // `inbox/triag` — the leaf misspelled — and `outbox/triage`, whose plugin is not
         // installed.
         let src = unbundled_skill_src(work.path()).replace(
-            "skills trello/commenting",
+            "skills telegram/commenting",
             "skills inbox/triag outbox/triage",
         );
         let path = work.path().join("selfdev.conf");
@@ -6992,7 +6402,7 @@ service ingest {
         );
         let work = tempfile::tempdir().expect("tempdir");
         let src = unbundled_skill_src(work.path())
-            .replace("skills trello/commenting", "skills inbox/triage");
+            .replace("skills telegram/commenting", "skills inbox/triage");
 
         let home = tempfile::tempdir().expect("tempdir");
         let prior = swap_afkd_home(Some(&home.path().display().to_string()), None);
@@ -7030,7 +6440,7 @@ service ingest {
         restore_home(prior);
 
         let manifest = afkd_home
-            .join("skills/trello/commenting/SKILL.md")
+            .join("skills/telegram/commenting/SKILL.md")
             .display()
             .to_string();
         assert_eq!(
@@ -7043,7 +6453,7 @@ service ingest {
                 && distinct[0].2.contains(
                     &elsewhere
                         .path()
-                        .join(".afkd/skills/trello/commenting/SKILL.md")
+                        .join(".afkd/skills/telegram/commenting/SKILL.md")
                         .display()
                         .to_string()
                 ),
@@ -7057,20 +6467,20 @@ service ingest {
         // its own declaration and is caught too — located at the enclosing `service`
         // header (no `Step` carries a line) and worded as an override, so the reader
         // knows to look inside that construct. The nested body pins that the walk
-        // descends `times`/`in_parallel`; the definition's correctly-spelled `trello`
+        // descends `times`/`in_parallel`; the definition's correctly-spelled `telegram`
         // raises nothing.
         let tmp = tempfile::tempdir().expect("tempdir");
         let path = tmp.path().join("selfdev.conf");
         std::fs::write(
             &path,
             format!(
-                "agent bot {{ worker claude {{ skills trello }} }}\n\
+                "agent bot {{ worker claude {{ skills telegram }} }}\n\
                  service discuss {{\n\
                  \x20 work_dir \"{}\"\n\
                  \x20 trigger interval {{ }}\n\
                  \x20 run {{\n\
                  \x20   times 2 {{\n\
-                 \x20     in_parallel {{ run_agent bot {{ worker {{ skills trello/commenting }} }} }}\n\
+                 \x20     in_parallel {{ run_agent bot {{ worker {{ skills telegram/commenting }} }} }}\n\
                  \x20   }}\n\
                  \x20 }}\n\
                  }}\n",
@@ -7084,12 +6494,12 @@ service ingest {
             unbundled_warnings(&report),
             vec![(
                 "bot",
-                "trello/commenting",
+                "telegram/commenting",
                 SkillOrigin::CallSite,
                 2,
                 path.as_path()
             )],
-            "the base `trello` is bundled and silent; the override's typo is not",
+            "the base `telegram` is bundled and silent; the override's typo is not",
         );
     }
 
@@ -7097,23 +6507,23 @@ service ingest {
     fn doctor_front_half_fails_a_call_site_skill_override() {
         // A call-site override rides `resolved_agents` as its own
         // agent variant, so its skills are declared — and its typo fails — exactly like
-        // a definition's. Both names are declared here (the base variant's `trello` and
-        // the override variant's `trello/commenting`), so the assertion is that the
+        // a definition's. Both names are declared here (the base variant's `telegram` and
+        // the override variant's `telegram/commenting`), so the assertion is that the
         // typo's row is the failing one.
         let tmp = tempfile::tempdir().expect("tempdir");
         let reqs = gather_for(&format!(
-            "agent bot {{ worker claude {{ skills trello }} }}\n\
+            "agent bot {{ worker claude {{ skills telegram }} }}\n\
              service discuss {{\n\
              \x20 work_dir \"{}\"\n\
              \x20 trigger interval {{ }}\n\
-             \x20 run {{ run_agent bot {{ worker {{ skills trello/commenting }} }} }}\n\
+             \x20 run {{ run_agent bot {{ worker {{ skills telegram/commenting }} }} }}\n\
              }}\n",
             tmp.path().display()
         ));
         let findings = skill_findings(&reqs);
         assert!(
             findings.contains(&(
-                "trello".to_string(),
+                "telegram".to_string(),
                 ProbeOutcome::Ready,
                 "provided by the bundled skills".to_string()
             )),
@@ -7124,7 +6534,7 @@ service ingest {
             .filter(|(_, outcome, _)| *outcome == ProbeOutcome::NotReady)
             .map(|(target, _, _)| target)
             .collect();
-        assert_eq!(failed, vec!["trello/commenting"], "{findings:?}");
+        assert_eq!(failed, vec!["telegram/commenting"], "{findings:?}");
     }
 
     #[test]
@@ -7140,12 +6550,12 @@ service ingest {
         );
         let prep = skill_prep_for(&config.services[0], &ProviderRegistry::builtin());
         for name in [
-            "trello",             // really bundled
-            "trello/commenting",  // the live typo: a namespaced near-miss
-            "trello\\commenting", // the other separator the flatten maps
-            "校閲/査読",          // unicode/wide
-            "",                   // empty
-            &"a".repeat(512),     // very long
+            "telegram",             // really bundled
+            "telegram/commenting",  // the live typo: a namespaced near-miss
+            "telegram\\commenting", // the other separator the flatten maps
+            "校閲/査読",            // unicode/wide
+            "",                     // empty
+            &"a".repeat(512),       // very long
         ] {
             assert_eq!(
                 is_bundled_skill(name),
@@ -7154,8 +6564,8 @@ service ingest {
             );
         }
         // …and the fixture is not vacuous: it holds both answers.
-        assert!(is_bundled_skill("trello"));
-        assert!(!is_bundled_skill("trello/commenting"));
+        assert!(is_bundled_skill("telegram"));
+        assert!(!is_bundled_skill("telegram/commenting"));
     }
 
     #[test]
@@ -8187,13 +7597,13 @@ from . import helper
             bundled_skills().len(),
             "every bundled skill is unpacked"
         );
-        let trello = skills.join("trello");
+        let telegram = skills.join("telegram");
         assert!(
-            trello.join("SKILL.md").is_file(),
+            telegram.join("SKILL.md").is_file(),
             "the manifest is unpacked"
         );
-        for helper_name in ["post_comment.py", "list_comments.py"] {
-            let helper = trello.join(helper_name);
+        for helper_name in ["send_message.py", "list_messages.py"] {
+            let helper = telegram.join(helper_name);
             assert!(helper.is_file(), "the {helper_name} helper is unpacked");
             let mode = std::fs::metadata(&helper)
                 .expect("helper metadata")
@@ -8221,7 +7631,7 @@ from . import helper
         let report = report.expect("unpack into an empty tier succeeds");
         assert!(report.count > 0);
         assert!(user_skills_in(home.path())
-            .join("trello")
+            .join("telegram")
             .join("SKILL.md")
             .is_file());
     }
@@ -8250,7 +7660,7 @@ from . import helper
             "do not touch",
             "the user's content is untouched"
         );
-        assert!(!skills.join("trello").exists(), "nothing was unpacked");
+        assert!(!skills.join("telegram").exists(), "nothing was unpacked");
     }
 
     #[test]
@@ -9224,7 +8634,7 @@ probe_args = ["--version"]
         // agent with a skill, under a sandbox — judged by both helpers.
         let src = r#"
             sandbox tight { network none }
-            agent coder { worker claude { skills trello } }
+            agent coder { worker claude { skills telegram } }
             service cards {
               trigger interval { }
               run { in_sandbox tight { run_agent coder { prompt "hi" } } }

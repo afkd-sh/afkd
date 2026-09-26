@@ -52,8 +52,8 @@ service, and the kind is part of the config:
 - **clocks** — `interval` (a gap between runs), `hourly`, `daily`, `monthly`;
 - **the filesystem** — `fswatch`, which debounces a burst of saves into one event;
 - **inbound** — `webhook`, an HTTP request that rings a doorbell;
-- **work trackers** — `trello`, `gitea`, `github`, `gitlab` and their review
-  variants, which poll a board and turn each item into work;
+- **work trackers** — Trello, Gitea, GitHub and GitLab, through their plugins
+  (`afkd install @afkd/trello`, …), which poll a board and turn each item into work;
 - **`none`** — nothing fires it automatically; you press `t` in `afkd top`.
 
 One activation of a trigger is a **fire**. The trigger is the standing condition;

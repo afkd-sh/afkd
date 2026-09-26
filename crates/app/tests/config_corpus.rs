@@ -26,20 +26,15 @@ use std::path::{Path, PathBuf};
 use afkd_app::afkd_config::{Config, ConfigError, Sandbox, SettingsValue, Step};
 use afkd_app::{load, service_plan, validate, ProviderRegistry};
 
-const FAMILIES: [&str; 4] = ["clock", "structural", "vendor", "watch"];
+const FAMILIES: [&str; 3] = ["clock", "structural", "watch"];
 
-/// This list mirrors the provider registry's `triggers.insert` calls in
-/// `crates/app/src/lib.rs` (`ProviderRegistry::builtin`); if a kind is added or
-/// removed there, this set — and a fixture exercising it — moves with it.
-const REGISTERED_TRIGGER_KINDS: [&str; 7] = [
-    "interval",
-    "daily",
-    "hourly",
-    "fswatch",
-    "trello",
-    "gitea",
-    "gitea_pr_review",
-];
+/// The registered trigger kinds the positive corpus must cover as a union: every
+/// kind `ProviderRegistry::builtin` (`crates/app/src/factories.rs`) inserts but
+/// `monthly`, which the shipped gallery's `19-monthly-report.conf` exercises instead. If
+/// a kind is added or removed there, this set — and a fixture exercising it — moves
+/// with it.
+const REGISTERED_TRIGGER_KINDS: [&str; 6] =
+    ["interval", "daily", "hourly", "fswatch", "webhook", "none"];
 
 ///
 /// These are the **semantic** rejections — a config that is well-formed as tokens
@@ -660,10 +655,11 @@ fn config_corpus_valid_fixtures_are_contracts() {
             "no positive fixture exercises trigger kind `{kind}`; union: {trigger_union:?}"
         );
     }
+    // Every breadth family appears.
     let families: BTreeSet<String> = FAMILIES.iter().map(|s| s.to_string()).collect();
     assert_eq!(
         family_set, families,
-        "all four breadth families must appear across the corpus"
+        "every breadth family must appear across the corpus"
     );
 }
 

@@ -4,7 +4,7 @@
 //! and the in-src unit tests (which use the private `MemoryLoader`), these load a
 //! real `.conf` **from disk** through the whole loader — including cross-file
 //! `include` splicing — and assert the resulting multi-service plan, so a mix of
-//! vendor + clock + watch services is proven to compose end to end.
+//! inbound + clock + watch services is proven to compose end to end.
 //!
 //! This dovetails with the `config_corpus` / `tests/fixtures/` infrastructure
 //! (it reuses the public load path, not a parallel one); the added `fixtures/`
@@ -43,14 +43,9 @@ fn a_multi_service_config_plans_each_service_in_order() {
           trigger interval { every 5s }
           run { run_cmd "true" }
         }
-        service issues {
+        service doorbell {
           work_dir "/b"
-          trigger gitea {
-            base_url "https://gitea.example.com"
-            repo "acme/widgets"
-            token "PAT"
-            source_label "afkd/ready"
-          }
+          trigger webhook { id "a-long-enough-webhook-id-000000000" }
           run { run_cmd "true" }
         }
         service watcher {
@@ -66,7 +61,7 @@ fn a_multi_service_config_plans_each_service_in_order() {
     assert_eq!(plan[0].name, "ticker");
     assert_eq!(plan[0].trigger_kind, "interval");
     assert_eq!(plan[0].working_location, Path::new("/a"));
-    assert_eq!(plan[1].trigger_kind, "gitea");
+    assert_eq!(plan[1].trigger_kind, "webhook");
     assert_eq!(plan[1].working_location, Path::new("/b"));
     assert_eq!(plan[2].trigger_kind, "fswatch");
 }
@@ -156,7 +151,7 @@ fn plan_run_describes_every_configured_service() {
 }
 
 #[test]
-fn validate_accepts_a_realistic_vendor_plus_clock_plus_watch_mix() {
+fn validate_accepts_a_realistic_webhook_plus_clock_plus_watch_mix() {
     let (_dir, path) = config_dir(
         r#"
         sandbox locked {
@@ -164,16 +159,9 @@ fn validate_accepts_a_realistic_vendor_plus_clock_plus_watch_mix() {
           read_only "/etc/ssl"
         }
 
-        service issues {
+        service doorbell {
           work_dir "/repo"
-          trigger gitea {
-            base_url "https://gitea.example.com"
-            repo "acme/widgets"
-            token "PAT"
-            source_label "afkd/ready"
-            on_claim { assign_me; label_add "afkd/claimed" }
-            on_done { close }
-          }
+          trigger webhook { id "a-long-enough-webhook-id-000000000"; listen "127.0.0.1:8789" }
           run {
             in_sandbox locked { run_cmd "true" }
           }
@@ -199,12 +187,12 @@ fn validate_accepts_a_realistic_vendor_plus_clock_plus_watch_mix() {
 }
 
 #[test]
-fn validate_rejects_an_unknown_vendor_setting_tagged_with_the_kind() {
+fn validate_rejects_an_unknown_trigger_setting_tagged_with_the_kind() {
     let (_dir, path) = config_dir(
         r#"
         service s {
           work_dir "/r"
-          trigger gitea { repo "a/b" bogus "x" }
+          trigger webhook { id "a-long-enough-webhook-id-000000000"; bogus "x" }
           run { run_cmd "true" }
         }
         "#,
@@ -212,10 +200,10 @@ fn validate_rejects_an_unknown_vendor_setting_tagged_with_the_kind() {
     );
 
     let err = validate(&path, &ProviderRegistry::builtin())
-        .expect_err("an unknown gitea setting fails validation");
+        .expect_err("an unknown webhook setting fails validation");
     let msg = format!("{err:?}");
     assert!(
-        msg.contains("gitea"),
+        msg.contains("webhook") && msg.contains("bogus"),
         "the diagnostic is tagged with the trigger kind: {msg}"
     );
 }
@@ -328,7 +316,7 @@ fn catch_up_is_rejected_on_every_kind_that_cannot_catch_up() {
     // kinds declare it in their own whitelist, and every other kind rejects it for free.
     // No "did you mean …?" tail here on purpose — the shared suggester only offers a
     // candidate that is *near* the typed word, and `catch_up` is near nothing in a
-    // `fswatch`/`webhook`/`trello` vocabulary (`none`'s is empty). The hint machinery on
+    // `fswatch`/`webhook` vocabulary (`none`'s is empty). The hint machinery on
     // these kinds is asserted below over a genuine near miss.
     for (kind, block) in [
         ("fswatch", "trigger fswatch { paths \"src\"; catch_up yes }"),
@@ -336,7 +324,6 @@ fn catch_up_is_rejected_on_every_kind_that_cannot_catch_up() {
             "webhook",
             "trigger webhook { id \"s3cret-abc\"; catch_up yes }",
         ),
-        ("trello", "trigger trello { board \"b\"; catch_up yes }"),
         ("none", "trigger none { catch_up yes }"),
     ] {
         let (_dir, path) = config_dir(

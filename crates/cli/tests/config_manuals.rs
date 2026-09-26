@@ -216,15 +216,13 @@ const RETIRED_DATA_FAMILY: &[&str] = &[".local/share/afkd", "XDG_DATA_HOME"];
 /// The test files that must still **spell** the retired socket leaf, because their whole
 /// job is to assert its *absence*: the two inverted `e2e_headless` guards ("the daemon
 /// creates no file named `afkd.sock`"), the `e2e_top` refusal's no-stale-spelling check,
-/// the `e2e_trigger_forge` no-migration sentinel set (which seeds the pre-rename names on
-/// purpose), and the `common` helper doc that says which leaf it returns and which it does
+/// and the `common` helper doc that says which leaf it returns and which it does
 /// not. Named individually so the carve-out is a stated decision rather than a blanket
 /// "tests are exempt" — [`the_sweep_guards_are_not_vacuous`] proves each one really denies.
 const RETIRED_LEAF_DENIERS: &[&str] = &[
     "crates/cli/tests/common/mod.rs",
     "crates/cli/tests/e2e_headless.rs",
     "crates/cli/tests/e2e_top.rs",
-    "crates/cli/tests/e2e_trigger_forge.rs",
 ];
 
 const MIN_CONF_SNIPPETS: usize = 12;
@@ -309,22 +307,28 @@ fn seed_documented_plugins(home: &std::path::Path) {
 }
 
 /// Plant what the configuration manual's own ```` ```conf ```` fences name: the `webui`
-/// companion its `plugin` fence configures, and the `tracker` provider whose command verbs
-/// its two `run_plugin` fences invoke.
+/// companion its `plugin` fence configures, the `tracker` provider whose command verbs
+/// its two `run_plugin` fences invoke, and the `inbox` trigger whose `on_done` block its
+/// `moment` fences are wrapped in.
 ///
-/// `tracker`'s manifest is **lifted from the plugin guide**, exactly as
-/// [`seed_documented_plugins`] lifts `inbox`'s: the two pages then share one declaration,
+/// Both manifests are **lifted from the plugin guide**, exactly as
+/// [`seed_documented_plugins`] lifts them: the two pages then share one declaration,
 /// so a verb renamed in the guide and not in the manual — or a bag key the manual writes
 /// that the guide never declared — reds here rather than drifting.
 fn seed_configuration_plugins(home: &std::path::Path) {
     seed_companion_plugin(home);
-    let dir = config_dir(home).join("plugins").join("tracker");
-    std::fs::create_dir_all(&dir).expect("mk the documented provider's dir");
-    std::fs::write(
-        dir.join("afkd-plugin.toml"),
-        doc_example(PLUGINS_MD, "command-manifest"),
-    )
-    .expect("write the documented provider's manifest");
+    for (name, example) in [
+        ("tracker", "command-manifest"),
+        ("inbox", "trigger-manifest"),
+    ] {
+        let dir = config_dir(home).join("plugins").join(name);
+        std::fs::create_dir_all(&dir).expect("mk the documented provider's dir");
+        std::fs::write(
+            dir.join("afkd-plugin.toml"),
+            doc_example(PLUGINS_MD, example),
+        )
+        .expect("write the documented provider's manifest");
+    }
 }
 
 /// Plant the `webui` companion the configuration manual's `plugin` fence configures.
@@ -468,20 +472,7 @@ const KEY_INVENTORY: &[(&str, &[&str])] = &[
     (
         "factories.rs: registered trigger kinds",
         &[
-            "interval",
-            "daily",
-            "hourly",
-            "monthly",
-            "fswatch",
-            "webhook",
-            "none",
-            "trello",
-            "gitea",
-            "gitea_pr_review",
-            "github",
-            "github_pr_review",
-            "gitlab",
-            "gitlab_mr_review",
+            "interval", "daily", "hourly", "monthly", "fswatch", "webhook", "none",
         ],
     ),
     // `crates/config/src/triggers.rs` `WEBHOOK_KEYS` (ADR-0055).
@@ -503,78 +494,12 @@ const KEY_INVENTORY: &[(&str, &[&str])] = &[
             "debounce", "every", "catch_up",
         ],
     ),
-    // `crates/trello/src/settings.rs` `ALLOWED_KEYS` and `LIFECYCLE_KEYS`, plus the
-    // `at` position key nested in a `move_to` block (already listed above); that key's
-    // two values, `top` and `bottom`, are words the inventory already carries. Trello is
-    // the one vendor with a `remove_label` lifecycle action — the forges spell theirs
-    // `label_remove`.
+    // `crates/app/src/plugintrigger.rs` — the three settings afkd reads out of a plugin
+    // trigger block itself (`POLL_INTERVAL_KEY`, `MAX_ATTEMPTS_KEY`,
+    // `FOLLOW_COMMENTS_KEY`) rather than leaving to the plugin.
     (
-        "trello/settings.rs: ALLOWED_KEYS + LIFECYCLE_KEYS",
-        &[
-            "board",
-            "base_url",
-            "api_key",
-            "token",
-            "pick_from",
-            "require_member",
-            "require_label",
-            "without_label",
-            "discuss_with",
-            "min_age",
-            "follow_comments",
-            "max_attempts",
-            "poll_interval",
-            "on_claim",
-            "on_done",
-            "on_fail",
-            "on_park",
-            "mark_complete",
-            "archive",
-            "move_to",
-            "add_label",
-            "remove_label",
-            "add_member",
-            "remove_member",
-            "comment",
-        ],
-    ),
-    // `crates/gitea/src/settings.rs`, `crates/github/src/settings.rs`, and
-    // `crates/gitlab/src/settings.rs`: the union of `ALLOWED_ISSUE_KEYS`,
-    // `ALLOWED_PR_KEYS`/`ALLOWED_MR_KEYS`, and `LIFECYCLE_KEYS` — now one copy, in
-    // `crates/forge/src/lifecycle.rs`, which all three chain into their own union.
-    // The three vendors' target keys differ — `base_url`+`repo`|`org` (gitea),
-    // `host`+`repo` (github), `base_url`+`project` (gitlab) — and `source_label`
-    // is issue-only while `author_me` is review-only; `discuss_with` is gitea's alone
-    // among the three (and issue-only even there — `gitea_pr_review` rejects it), while
-    // `on_park` is gitea's and trello's, rejected by github, gitlab, and all three
-    // review kinds. `follow_comments` is the one key here that every trigger takes,
-    // trello's included. The doc must make all four asymmetries explicit.
-    (
-        "gitea|github|gitlab/settings.rs: trigger + lifecycle keys",
-        &[
-            "base_url",
-            "repo",
-            "org",
-            "host",
-            "project",
-            "token",
-            "source_label",
-            "discuss_with",
-            "follow_comments",
-            "author_me",
-            "max_attempts",
-            "poll_interval",
-            "on_claim",
-            "on_done",
-            "on_fail",
-            "on_park",
-            "assign_me",
-            "unassign",
-            "label_add",
-            "label_remove",
-            "close",
-            "comment",
-        ],
+        "plugintrigger.rs: the spine keys afkd reads from a plugin trigger block",
+        &["poll_interval", "max_attempts", "follow_comments"],
     ),
     // `crates/claude/src/settings.rs` `ALLOWED_KEYS`.
     (
@@ -672,8 +597,8 @@ const KEY_INVENTORY: &[(&str, &[&str])] = &[
 /// manual is allowlisted in both; the doc→parser test is only as strong as this list
 /// is small, so each entry is deliberate and names the line that justifies it.
 ///
-/// Note `none` and `host` are absent: both are already in [`KEY_INVENTORY`] (a
-/// trigger kind and a github key), and membership is tested against the union.
+/// Note `none` is absent: it is already in [`KEY_INVENTORY`] (a trigger kind), and
+/// membership is tested against the union.
 const NON_KEY_TOKENS: &[&str] = &[
     // Boolean literals (`crates/config/src/settings.rs` `parse_bool`).
     "yes",
@@ -681,8 +606,9 @@ const NON_KEY_TOKENS: &[&str] = &[
     "on",
     "no",
     "false",
-    "off",      // Sandbox `network` values (`crates/sandbox/src/lib.rs`); `none`/`host` above.
-    "loopback", // `effort` values (`crates/claude/src/settings.rs` and
+    "off", // Sandbox `network` values (`crates/sandbox/src/lib.rs`); `none` above.
+    "loopback",
+    "host", // `effort` values (`crates/claude/src/settings.rs` and
     // `crates/codex/src/settings.rs`, whose `EFFORTS` add `minimal` and drop `max`).
     "minimal",
     "low",
@@ -797,6 +723,15 @@ const NON_KEY_TOKENS: &[&str] = &[
     // The clarification gate's scratch marker FILE (`afkd_forge::PARK_FILE`), named
     // in both manuals beside the `on_park` key it is not.
     "park",
+    // A tracker plugin's lifecycle moments and the one action both manuals name, declared
+    // by the plugin's manifest rather than by afkd's parser.
+    "on_claim",
+    "on_done",
+    "on_fail",
+    "comment",
+    // The one bundled skill (`skills/telegram`), named where the manuals explain skill
+    // resolution.
+    "telegram",
     "empty", // the placeholder a peeked service with no captured activity shows
     // Markdown fence info strings the doc talks about.
     "conf",
@@ -902,8 +837,8 @@ enum Shape {
     Lifecycle,
     /// Agent members (`worker { … }`, `skills`, …).
     Agent,
-    /// An `on_claim` / `on_done` / `on_fail` moment, which needs a provider trigger
-    /// under it.
+    /// An `on_done`-style lifecycle moment, which needs a plugin trigger that declares
+    /// it under it.
     Moment,
     /// Grammar metasyntax (`<key>`, `…`) — no wrapper makes it a config, so it is
     /// skipped. Capped by [`MAX_SKETCH_BLOCKS`].
@@ -1219,12 +1154,13 @@ fn wrapped(shape: Shape, block: &str) -> String {
             )
         }
         Shape::Agent => format!("{defs}agent doc {{\n{body}\n}}\n"),
-        // A moment needs a provider trigger behind it, so the block goes *inside* a
-        // minimal `trello` block, which in turn sits in the `Trigger` frame.
+        // A moment needs a trigger that declares it behind it, so the block goes *inside*
+        // a minimal block of the plugin guide's `inbox` kind (whose manifest declares an
+        // `on_done` block; the page's seed plants it), which in turn sits in the `Trigger`
+        // frame.
         Shape::Moment => format!(
-            "{defs}service doc {{\n  trigger trello {{\n    board {PLACEHOLDER:?}\n    \
-             api_key {PLACEHOLDER:?}\n    token {PLACEHOLDER:?}\n    pick_from \"Up for \
-             Grabs\"\n{body}\n  }}\n  run {{ run_cmd \"true\" }}\n}}\n"
+            "{defs}service doc {{\n  trigger inbox {{\n    dir \"/tmp/inbox\"\n{body}\n  }}\n  \
+             run {{ run_cmd \"true\" }}\n}}\n"
         ),
         Shape::Sketch => unreachable!("a sketch is skipped, never wrapped"),
     }
@@ -1740,6 +1676,10 @@ fn every_snippet_harness_denies_an_unknown_step() {
         let text = wrapped(*shape, block);
         let dir = dir_with_config(&text);
         std::fs::create_dir_all(config_dir(dir.path()).join("conf.d")).expect("mk the conf.d dir");
+        // A moment's wrapper names the plugin kind its page seeds, so the probe plants it too.
+        if matches!(shape, Shape::Moment) {
+            seed_configuration_plugins(dir.path());
+        }
         let out = run_subcommand(dir.path(), "validate");
         let combined = format!(
             "{}{}",
@@ -2265,21 +2205,31 @@ fn capitalized(word: &str) -> String {
 /// The gallery lessons: `NN-*.conf` entries **directly** under `examples/gallery/`.
 /// `shared-agents.conf` fails the digit test.
 fn gallery_lessons() -> usize {
+    gallery_lesson_numbers().len()
+}
+
+/// The `NN` prefix of every [`gallery_lessons`] entry, ascending. The numbering has gaps
+/// where a lesson left the gallery rather than being renumbered, so the range a reader is
+/// told is read off the first and last of these, never assumed to start at `01`.
+fn gallery_lesson_numbers() -> Vec<u32> {
     let dir = PathBuf::from(REPO_ROOT).join("examples/gallery");
-    std::fs::read_dir(&dir)
+    let mut numbers: Vec<u32> = std::fs::read_dir(&dir)
         .unwrap_or_else(|e| panic!("cannot read {}: {e}", dir.display()))
         .map(|entry| entry.expect("dir entry"))
         .filter(|entry| entry.path().is_file())
-        .filter(|entry| {
+        .filter_map(|entry| {
             let name = entry.file_name().to_string_lossy().into_owned();
             let bytes = name.as_bytes();
-            name.ends_with(".conf")
+            let lesson = name.ends_with(".conf")
                 && bytes.len() > 3
                 && bytes[0].is_ascii_digit()
                 && bytes[1].is_ascii_digit()
-                && bytes[2] == b'-'
+                && bytes[2] == b'-';
+            lesson.then(|| name[..2].parse().expect("two digits"))
         })
-        .count()
+        .collect();
+    numbers.sort_unstable();
+    numbers
 }
 
 /// The product crates, plus the 1-based lines the `members` list opens and closes on — the
@@ -2373,11 +2323,13 @@ fn the_readme_and_the_manual_count_the_gallery_lessons_the_checkout_holds() {
             at + 1,
             lines[at]
         );
-        let range = format!("`01`–`{n:02}`");
+        let numbers = gallery_lesson_numbers();
+        let (first, last) = (numbers[0], numbers[numbers.len() - 1]);
+        let range = format!("`{first:02}`–`{last:02}`");
         assert!(
             band.contains(&range),
-            "README.md:{} must spell the lesson range {range} — the checkout's last lesson \
-             is {n:02}",
+            "README.md:{} must spell the lesson range {range} — the checkout's lessons run \
+             {first:02} to {last:02}",
             at + 1
         );
         for fragment in ["shared-agents.conf", "conf.d/"] {

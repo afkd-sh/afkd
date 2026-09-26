@@ -14,7 +14,6 @@ use std::os::unix::fs::PermissionsExt;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use common::loopback::Loopback;
 use common::*;
 
 /// A guarded interval service named `name` that touches `<name>.marker` exactly once.
@@ -220,7 +219,7 @@ fn an_instances_auto_pool_grows_a_real_copy_and_stops_at_the_ceiling() {
 #[test]
 fn an_auto_pool_of_pollers_ramps_at_init_speed_not_at_the_poll_interval() {
     // A poller checks the moment it arms, end-to-end through the real binary: an
-    // `instances auto` pool of gitea pollers against a never-empty board, configured with a
+    // `instances auto` pool of plugin pollers against a never-empty inbox, configured with a
     // `poll_interval` of **five minutes** — far longer than the whole test. Nobody presses
     // `[t]`, so every claim the pool makes is one a freshly armed copy made on its own.
     //
@@ -231,57 +230,18 @@ fn an_auto_pool_of_pollers_ramps_at_init_speed_not_at_the_poll_interval() {
     // controller's own one-second tick and copies 1..3 land in seconds.
     //
     // The 8 s fire keeps every copy occupied across several controller ticks, so "no copy is
-    // idle" is a fact and not a race. The board stays permanently eligible, so several copies
-    // claim the same issue — unrealistic on a real forge, but it is what "a backlog that
-    // never empties" has to mean here, and the pool's decision only reads busy-vs-idle.
-    let forge = Loopback::builder()
-        .get("/api/v1/user", r#"{"login":"bot"}"#)
-        .get(
-            "/api/v1/repos/acme/widgets/issues",
-            r#"[{"number":1,"title":"Fix","body":"do it","state":"open","labels":[{"id":9,"name":"afkd/ready"}],"assignees":[]}]"#,
-        )
-        .get(
-            "/api/v1/repos/acme/widgets/issues/1",
-            r#"{"number":1,"title":"Fix","body":"do it","state":"open","assignees":[{"login":"bot"}],"labels":[]}"#,
-        )
-        // The claim: post the marker, re-read the log it decides from (which must
-        // hold our marker under the id the POST returned, or every claim is lost),
-        // and release it at run end.
-        .post(
-            "/api/v1/repos/acme/widgets/issues/1/comments",
-            r#"{"id":6744,"body":"[afkd-claim] owner=bot","user":{"login":"bot"},
-                "created_at":"2026-07-20T09:06:00Z","updated_at":"2026-07-20T09:06:00Z"}"#,
-        )
-        .get(
-            "/api/v1/repos/acme/widgets/issues/1/comments",
-            r#"[{"id":6744,"body":"[afkd-claim] owner=bot","user":{"login":"bot"},
-                "created_at":"2026-07-20T09:06:00Z","updated_at":"2026-07-20T09:06:00Z"}]"#,
-        )
-        .delete("/api/v1/repos/acme/widgets/issues/comments/6744", "{}")
-        .get(
-            "/api/v1/repos/acme/widgets/labels",
-            // Both afkd-managed labels, defined and plain: the claim path ensures
-            // the repository defines them (creating what is missing, refusing an
-            // `exclusive` one) before it claims.
-            r#"[{"id":1,"name":"afkd/claimed","exclusive":false},
-                {"id":2,"name":"afkd/awaiting-reply","exclusive":false}]"#,
-        )
-        .patch(
-            "/api/v1/repos/acme/widgets/issues/1",
-            r#"{"number":1,"title":"Fix","body":"do it","state":"open","assignees":[{"login":"bot"}],"labels":[]}"#,
-        )
-        .post(
-            "/api/v1/repos/acme/widgets/issues/1/labels",
-            // A label POST answers the issue's RESULTING label list, which is
-            // the only proof the label landed — Gitea drops a name the repo does
-            // not define and still answers success. Both managed names are here,
-            // so the claim's gate and the park's marker each verify.
-            r#"[{"id":9,"name":"afkd/ready"},{"id":1,"name":"afkd/claimed"},
-                {"id":2,"name":"afkd/awaiting-reply"}]"#,
-        )
-        .start();
-
+    // idle" is a fact and not a race. The inbox never drains, so every copy claims the same
+    // item under a key of its own — what "a backlog that never empties" has to mean here,
+    // and the pool's decision only reads busy-vs-idle.
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
     let dir = dir_with_config("placeholder");
+    plant_poller_plugin(dir.path(), Duration::ZERO);
+    let inbox = dir.path().join("inbox");
+    std::fs::create_dir_all(&inbox).expect("mk the inbox");
+    std::fs::write(inbox.join("ENG-417.md"), "Ship the release notes.\n").expect("an item");
     write_sibling(
         dir.path(),
         "afkd.conf",
@@ -289,17 +249,14 @@ fn an_auto_pool_of_pollers_ramps_at_init_speed_not_at_the_poll_interval() {
             r#"service bosse {{
                  instances auto
                  work_dir "{root}"
-                 trigger gitea {{
-                   base_url "{base}"
-                   repo "acme/widgets"
-                   token "PAT"
-                   source_label "afkd/ready"
+                 trigger inbox {{
+                   dir "{inbox}"
                    poll_interval 5m
                  }}
                  run {{ run_cmd "sleep 8" }}
                }}"#,
             root = dir.path().display(),
-            base = forge.base_url(),
+            inbox = inbox.display(),
         ),
     );
     let child = spawn_headless(dir.path(), &[]);

@@ -1332,11 +1332,11 @@ fn doctor_skill_declared_python3_absent_reports_the_gap() {
 }
 
 /// A controlled home whose config declares a `claude` agent naming the bundled
-/// `trello` skill, with **no** override planted — so `trello` resolves from the
+/// `telegram` skill, with **no** override planted — so `telegram` resolves from the
 /// compiled-in embed (the lowest-precedence virtual root, ADR-0062 amendment) unless
 /// the caller plants an override with [`plant_skill`]. Rooted at the home so a planted
-/// override resolves from `<home>/.config/afkd/skills/trello/`.
-fn home_declaring_trello_skill() -> TempDir {
+/// override resolves from `<home>/.config/afkd/skills/telegram/`.
+fn home_declaring_telegram_skill() -> TempDir {
     let home = TempDir::new().expect("tempdir");
     let conf = config_dir_in(home.path()).join("afkd.conf");
     std::fs::create_dir_all(conf.parent().expect("has parent")).expect("mk the config dir");
@@ -1344,7 +1344,7 @@ fn home_declaring_trello_skill() -> TempDir {
         &conf,
         format!(
             r#"
-            agent a {{ worker claude {{ skills trello }} }}
+            agent a {{ worker claude {{ skills telegram }} }}
             service s {{
               work_dir "{root}"
               trigger interval {{ }}
@@ -1373,13 +1373,13 @@ fn plant_skill(home: &TempDir, name: &str, exe: &str) {
 
 #[test]
 fn doctor_resolves_a_bundled_skill_from_the_embed() {
-    // ADR-0062 amendment through the WHOLE binary: a bundled skill (`trello`) named by
+    // ADR-0062 amendment through the WHOLE binary: a bundled skill (`telegram`) named by
     // a config with NO override planted is resolved by `doctor` straight from the
     // embed, and its declared `python3` probed — proving the embed participates in the
     // host-requirement pass end-to-end. With both `claude` and `python3` stubbed the
-    // host is ready (exit 0) — the third check being `trello`'s own resolution row,
+    // host is ready (exit 0) — the third check being `telegram`'s own resolution row,
     // ready off the embed (ADR-0017 §5).
-    let home = home_declaring_trello_skill();
+    let home = home_declaring_telegram_skill();
     let bin = bin_dir_with_stubs(&["claude", "python3"]);
     cmd_with_home(&home)
         .env("PATH", bin.path())
@@ -1394,14 +1394,14 @@ fn doctor_resolves_a_bundled_skill_from_the_embed() {
 
 #[test]
 fn doctor_override_shadows_the_bundled_skill() {
-    // ADR-0062 amendment precedence through the binary: an override `skills/trello`
-    // requiring `git` shadows the bundled `trello` (which requires `python3`), so
+    // ADR-0062 amendment precedence through the binary: an override `skills/telegram`
+    // requiring `git` shadows the bundled `telegram` (which requires `python3`), so
     // `doctor` probes `git`, NOT `python3`. A PATH holding `claude` + `git` (no
     // `python3`) is therefore ready (exit 0); were the embed resolved instead, the
-    // missing `python3` would fail it. The third check is `trello`'s own resolution
+    // missing `python3` would fail it. The third check is `telegram`'s own resolution
     // row, which names the overriding path it resolved to (ADR-0017 §5).
-    let home = home_declaring_trello_skill();
-    plant_skill(&home, "trello", "git");
+    let home = home_declaring_telegram_skill();
+    plant_skill(&home, "telegram", "git");
     let bin = bin_dir_with_stubs(&["claude", "git"]);
     cmd_with_home(&home)
         .env("PATH", bin.path())
@@ -1418,7 +1418,7 @@ fn doctor_override_shadows_the_bundled_skill() {
 /// A controlled home whose config declares `skills <name>` on a claude agent, rooted
 /// at the home so a skill planted with [`plant_skill`] resolves from
 /// `<home>/.config/afkd/skills/<name>/`. The unresolvable-skill sibling of
-/// [`home_declaring_trello_skill`], parameterized on the name so the same fixture
+/// [`home_declaring_telegram_skill`], parameterized on the name so the same fixture
 /// drives the typo and its correct spelling.
 fn home_declaring_skill(name: &str) -> TempDir {
     let home = TempDir::new().expect("tempdir");
@@ -1445,19 +1445,19 @@ fn home_declaring_skill(name: &str) -> TempDir {
 #[test]
 fn validate_warns_on_an_unbundled_skill_name() {
     // ADR-0017 §5 through the WHOLE binary, over the live typo: `skills
-    // trello/commenting` is a namespaced near-miss of the bundled `trello` that
+    // telegram/commenting` is a namespaced near-miss of the bundled `telegram` that
     // resolves nowhere and is silently dropped at run time. `validate` still exits 0
     // and says `valid` — a hard error would reject a config that is correct on a host
     // whose skills root holds the name — but the `⚠` card names BOTH the skill and the
     // agent it was declared on, and its `→` tail says what a namespaced name means.
-    cmd_with_home(&home_declaring_skill("trello/commenting"))
+    cmd_with_home(&home_declaring_skill("telegram/commenting"))
         .arg("validate")
         .assert()
         .code(0)
         .stdout(predicate::str::contains(": valid"))
         .stderr(predicate::str::contains("⚠ "))
         .stderr(predicate::str::contains(
-            "Skill `trello/commenting` in agent `bot` is not bundled",
+            "Skill `telegram/commenting` in agent `bot` is not bundled",
         ))
         .stderr(predicate::str::contains(
             "a namespaced name is a path under a skills root",
@@ -1466,10 +1466,10 @@ fn validate_warns_on_an_unbundled_skill_name() {
 
 #[test]
 fn validate_is_silent_for_a_bundled_skill_name() {
-    // The clean half of the same fixture: the correctly-spelled `skills trello` is
+    // The clean half of the same fixture: the correctly-spelled `skills telegram` is
     // carried by the embed, so the static pass says nothing at all — a config that
     // raises no warning is byte-for-byte unchanged by this check.
-    cmd_with_home(&home_declaring_skill("trello"))
+    cmd_with_home(&home_declaring_skill("telegram"))
         .arg("validate")
         .assert()
         .code(0)
@@ -1623,14 +1623,14 @@ fn validate_accepts_a_worker_that_repeats_skills() {
     // The operator-visible half of the `take_list` drain: `skills` written on two
     // lines used to promote only the first, leaving the second entry in the vendor
     // tree — where claude's `reject_unknown` faulted it as an *unknown* setting, at
-    // the second line, for a legal repeat. Both bundled names now promote, so the
-    // config is valid and silent.
-    cmd_with_home(&home_with_config(
+    // the second line, for a legal repeat. Both names now promote — the bundled one and
+    // the one an installed plugin carries — so the config is valid and silent.
+    let home = home_with_config(
         r#"agent bot {
              worker claude {
                model opus
-               skills "trello"
-               skills "gitea"
+               skills "telegram"
+               skills "inbox/triage"
              }
            }
            service s {
@@ -1638,13 +1638,15 @@ fn validate_accepts_a_worker_that_repeats_skills() {
              trigger interval { every 1h }
              run { run_agent bot { prompt "x" } }
            }"#,
-    ))
-    .arg("validate")
-    .assert()
-    .code(0)
-    .stdout(predicate::str::contains(": valid"))
-    .stderr(predicate::str::contains("unknown setting `skills`").not())
-    .stderr(predicate::str::contains("⚠").not());
+    );
+    install_plugin_with_skills(&home, "inbox", &["triage"], "git");
+    cmd_with_home(&home)
+        .arg("validate")
+        .assert()
+        .code(0)
+        .stdout(predicate::str::contains(": valid"))
+        .stderr(predicate::str::contains("unknown setting `skills`").not())
+        .stderr(predicate::str::contains("⚠").not());
 }
 
 #[test]
@@ -1682,9 +1684,9 @@ fn validate_rejects_a_setting_set_twice() {
 fn doctor_fails_an_unresolvable_skill() {
     // The `doctor` half of the pair, end-to-end: the same typo is a HARD failure here
     // — statting the machine is precisely doctor's job — rendered as its own named
-    // `✗ skill  trello/commenting` row whose reason names every tier it looked in, and
+    // `✗ skill  telegram/commenting` row whose reason names every tier it looked in, and
     // gating exit 3. `claude` is stubbed so the skill row is the sole failure.
-    let home = home_declaring_skill("trello/commenting");
+    let home = home_declaring_skill("telegram/commenting");
     let bin = bin_dir_with_stubs(&["claude"]);
     cmd_with_home(&home)
         .env("PATH", bin.path())
@@ -1692,13 +1694,13 @@ fn doctor_fails_an_unresolvable_skill() {
         .assert()
         .code(3)
         .stdout(predicate::str::contains("✗ skill"))
-        .stdout(predicate::str::contains("trello/commenting"))
+        .stdout(predicate::str::contains("telegram/commenting"))
         .stdout(predicate::str::contains(
             "no SKILL.md in any skills root and not a bundled skill",
         ))
         .stdout(predicate::str::contains("the bundled skills"))
         .stdout(predicate::str::contains(
-            "✗ not ready — 1 of 2 checks passed (1 failed: skill/trello/commenting)",
+            "✗ not ready — 1 of 2 checks passed (1 failed: skill/telegram/commenting)",
         ));
 }
 
@@ -1735,7 +1737,7 @@ fn validate_and_doctor_catch_a_call_site_skills_override() {
     // definition's and carries its own typo — caught on both surfaces. The `validate`
     // wording says the name came from an override (its line is the enclosing `service`
     // header, since no step carries one), and `doctor` fails the typo's row while the
-    // definition's bundled `trello` stays ready.
+    // definition's bundled `telegram` stays ready.
     let home = TempDir::new().expect("tempdir");
     let conf = config_dir_in(home.path()).join("afkd.conf");
     std::fs::create_dir_all(conf.parent().expect("has parent")).expect("mk the config dir");
@@ -1743,11 +1745,11 @@ fn validate_and_doctor_catch_a_call_site_skills_override() {
         &conf,
         format!(
             r#"
-            agent bot {{ worker claude {{ skills trello }} }}
+            agent bot {{ worker claude {{ skills telegram }} }}
             service discuss {{
               work_dir "{root}"
               trigger interval {{ }}
-              run {{ run_agent bot {{ worker {{ skills trello/commenting }} }} }}
+              run {{ run_agent bot {{ worker {{ skills telegram/commenting }} }} }}
             }}
             "#,
             root = home.path().display(),
@@ -1760,7 +1762,7 @@ fn validate_and_doctor_catch_a_call_site_skills_override() {
         .code(0)
         .stdout(predicate::str::contains(": valid"))
         .stderr(predicate::str::contains(
-            "Skill `trello/commenting` in a `run_agent bot` override is not bundled",
+            "Skill `telegram/commenting` in a `run_agent bot` override is not bundled",
         ));
     let bin = bin_dir_with_stubs(&["claude", "python3"]);
     cmd_with_home(&home)
@@ -1770,14 +1772,14 @@ fn validate_and_doctor_catch_a_call_site_skills_override() {
         .code(3)
         .stdout(predicate::str::contains("✗ skill"))
         .stdout(predicate::str::contains(
-            "(1 failed: skill/trello/commenting)",
+            "(1 failed: skill/telegram/commenting)",
         ));
 }
 
 #[test]
 fn unpack_skills_lands_the_bundled_set_then_refuses_a_second_run() {
     // ADR-0062 amendment through the WHOLE binary: `afkd unpack-skills` into a fresh
-    // home exits 0 and lands `skills/trello/SKILL.md` + an executable helper; a second
+    // home exits 0 and lands `skills/telegram/SKILL.md` + an executable helper; a second
     // run (now non-empty) exits 1 with a refusal and leaves the tree untouched.
     let home = empty_home();
     cmd_with_home(&home)
@@ -1787,12 +1789,12 @@ fn unpack_skills_lands_the_bundled_set_then_refuses_a_second_run() {
         .stdout(predicate::str::contains("Unpacked"))
         .stdout(predicate::str::contains("skills"));
 
-    let trello = config_dir_in(home.path()).join("skills").join("trello");
+    let telegram = config_dir_in(home.path()).join("skills").join("telegram");
     assert!(
-        trello.join("SKILL.md").is_file(),
+        telegram.join("SKILL.md").is_file(),
         "the manifest was unpacked"
     );
-    let helper = trello.join("post_comment.py");
+    let helper = telegram.join("send_message.py");
     let mode = std::fs::metadata(&helper)
         .expect("helper metadata")
         .permissions()
@@ -1810,10 +1812,10 @@ fn unpack_skills_lands_the_bundled_set_then_refuses_a_second_run() {
         .stderr(predicate::str::contains("refusing to unpack"))
         .stderr(predicate::str::contains("not empty"));
     // The already-unpacked manifest is untouched.
-    assert!(trello.join("SKILL.md").is_file());
+    assert!(telegram.join("SKILL.md").is_file());
 
     // The tier `unpack-skills` just wrote is the tier
-    // resolution *reads*. Seed a config declaring the bundled `trello` and run the real
+    // resolution *reads*. Seed a config declaring the bundled `telegram` and run the real
     // `doctor`: it must report the skill `found at` the unpacked manifest — the override
     // tier shadowing the embed — rather than "provided by the bundled skills", which is
     // what it would say if the write and the read disagreed about the config directory.
@@ -1821,7 +1823,7 @@ fn unpack_skills_lands_the_bundled_set_then_refuses_a_second_run() {
         config_dir_in(home.path()).join("afkd.conf"),
         format!(
             r#"
-            agent bot {{ worker claude {{ skills trello }} }}
+            agent bot {{ worker claude {{ skills telegram }} }}
             service discuss {{
               work_dir "{root}"
               trigger interval {{ }}
@@ -1841,7 +1843,7 @@ fn unpack_skills_lands_the_bundled_set_then_refuses_a_second_run() {
         .stdout(predicate::str::contains("✓ skill"))
         .stdout(predicate::str::contains(format!(
             "found at {}",
-            trello.join("SKILL.md").display()
+            telegram.join("SKILL.md").display()
         )));
 }
 
@@ -2733,12 +2735,12 @@ fn run_with_unknown_trigger_kind_is_reported() {
 }
 
 #[test]
-fn run_and_validate_render_the_identical_card_for_a_vendor_fault() {
-    // A bad vendor (trello) setting is a WIRE-time fault that used to escape
+fn run_and_validate_render_the_identical_card_for_a_trigger_fault() {
+    // A bad trigger (webhook) setting is a WIRE-time fault that used to escape
     // `load` and only surface in `build_first`, AFTER raw mode. Now `run_mode` validates
     // + constructs up front, so a headless `afkd` run and `afkd validate` render
     // byte-for-byte the SAME aligned card — stdout, stderr, and exit code all equal.
-    let home = home_with_config(r#"service s { trigger trello { } run { run_cmd "true" } }"#);
+    let home = home_with_config(r#"service s { trigger webhook { } run { run_cmd "true" } }"#);
     let run = cmd_with_home(&home).assert().code(1);
     let validate = cmd_with_home(&home).arg("validate").assert().code(1);
     let r = run.get_output();
@@ -2747,8 +2749,8 @@ fn run_and_validate_render_the_identical_card_for_a_vendor_fault() {
     assert_eq!(r.stderr, v.stderr, "run and `validate` stderr must match");
     let stderr = String::from_utf8_lossy(&r.stderr);
     assert!(
-        stderr.contains("Invalid trello setting"),
-        "the vendor fault is on the card: {stderr}"
+        stderr.contains("Invalid webhook setting `id`"),
+        "the trigger fault is on the card: {stderr}"
     );
 }
 
@@ -3002,1588 +3004,14 @@ fn afkd_home_overrides_home_when_both_set() {
         .stdout(predicate::str::contains("valid"));
 }
 
-// --- The bundled `trello` skill reader (`list_comments.py` behavior) ---------
-//
-// Direct behavior tests for the reader half of the `trello` skill. The guard
-// paths run with no network; the fetch paths drive the script against a loopback
-// stub via the `TRELLO_API_BASE` testing seam (the shell analogue of
-// `TrelloClient::with_base`), mirroring the stub pattern in
-// `crates/trello/src/client.rs`. The script is invoked through `python3`
-// explicitly (not by exec bit); it parses the actions array with the stdlib
-// `json` module (no jq), so these tests run unconditionally, and `env_clear()`
-// keeps the developer's real creds out of the test.
-
-/// The repo's bundled `list_comments.py`, relative to this crate's manifest:
-/// `<root>/../../skills/trello/list_comments.py`.
-fn list_comments_script() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("..")
-        .join("skills")
-        .join("trello")
-        .join("list_comments.py")
-}
-
-/// Bind a loopback port and serve `body` as a single HTTP/1.1 `200 OK` reply to
-/// the first connection, returning the bound `http://127.0.0.1:<port>` base. The
-/// server thread is detached; the test reads its effect through the script's
-/// stdout.
-fn serve_once(body: &'static str) -> String {
-    use std::io::{BufRead, BufReader, Write};
-    use std::net::TcpListener;
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
-    let port = listener.local_addr().unwrap().port();
-    std::thread::spawn(move || {
-        let (mut stream, _) = listener.accept().expect("accept");
-        // Drain the request head so curl's write completes before we reply.
-        let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
-        loop {
-            let mut line = String::new();
-            reader.read_line(&mut line).expect("read header");
-            if line.trim_end().is_empty() {
-                break;
-            }
-        }
-        let reply = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-            body.len(),
-            body
-        );
-        stream.write_all(reply.as_bytes()).expect("write reply");
-        stream.flush().ok();
-    });
-    format!("http://127.0.0.1:{port}")
-}
-
-#[test]
-fn list_comments_errors_without_credentials() {
-    // No creds in the environment ⇒ a non-zero exit and a stderr message, before
-    // any network. Run with a cleared env so the developer's real creds
-    // never leak in.
-    let out = StdCommand::new("python3")
-        .arg(list_comments_script())
-        .env_clear()
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("TRELLO_CARD_ID", "card123")
-        .output()
-        .expect("run list_comments.py");
-    assert!(!out.status.success(), "missing creds is a failure");
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        stderr.contains("TRELLO_API_KEY") && stderr.contains("TRELLO_TOKEN"),
-        "stderr names the missing credentials: {stderr:?}"
-    );
-}
-
-#[test]
-fn list_comments_errors_without_a_card_id() {
-    // Creds present but no card id (no TRELLO_CARD_ID, no scratch dir) ⇒ a
-    // non-zero exit with a stderr message.
-    let out = StdCommand::new("python3")
-        .arg(list_comments_script())
-        .env_clear()
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("TRELLO_API_KEY", "k")
-        .env("TRELLO_TOKEN", "t")
-        .output()
-        .expect("run list_comments.py");
-    assert!(!out.status.success(), "missing card id is a failure");
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        stderr.contains("no card id"),
-        "stderr explains the missing card id: {stderr:?}"
-    );
-}
-
-#[test]
-fn list_comments_renders_author_time_and_text() {
-    // Happy path through the base seam: the stub serves two comment actions — one
-    // with a `memberCreator.fullName`, one with only an `idMemberCreator` — and
-    // the reader prints each comment's author (full name where present, id where
-    // not), `date`, and text (decisions 2 & 3).
-    let body = r#"[
-      {"idMemberCreator":"u1","memberCreator":{"fullName":"Ada Lovelace","username":"ada"},"date":"2026-06-26T04:29:11.000Z","data":{"text":"first comment"}},
-      {"idMemberCreator":"u2","date":"2026-06-26T05:00:00.000Z","data":{"text":"second comment"}}
-    ]"#;
-    let (base, captured) = serve_once_capturing("200 OK", body);
-    let out = StdCommand::new("python3")
-        .arg(list_comments_script())
-        .env_clear()
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("TRELLO_API_KEY", "k")
-        .env("TRELLO_TOKEN", "secrettoken")
-        .env("TRELLO_CARD_ID", "card123")
-        .env("TRELLO_API_BASE", base)
-        .output()
-        .expect("run list_comments.py");
-    assert!(
-        out.status.success(),
-        "the fetch succeeded: {:?}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let request = captured.lock().unwrap().clone();
-    assert!(
-        request.contains("/1/cards/card123/actions"),
-        "the request hits the card's actions endpoint: {request:?}"
-    );
-    assert!(
-        request.contains("filter=commentCard"),
-        "the request filters to comment actions: {request:?}"
-    );
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(
-        stdout.contains("Ada Lovelace"),
-        "full-name author: {stdout:?}"
-    );
-    assert!(
-        stdout.contains("u2"),
-        "id-only author floors to the id: {stdout:?}"
-    );
-    assert!(
-        stdout.contains("2026-06-26T04:29:11.000Z"),
-        "comment time: {stdout:?}"
-    );
-    assert!(stdout.contains("first comment"), "comment text: {stdout:?}");
-    assert!(
-        stdout.contains("second comment"),
-        "second comment text: {stdout:?}"
-    );
-    assert!(
-        !stdout.contains("secrettoken"),
-        "the token never appears in stdout: {stdout:?}"
-    );
-}
-
-#[test]
-fn list_comments_limit_maps_to_the_api_limit() {
-    // `--limit N` is a per-call flag (not an env var) that rides through to
-    // the API `limit=` query, so Trello caps the list server-side rather than the
-    // reader dropping comments after the fact.
-    let (base, captured) = serve_once_capturing("200 OK", "[]");
-    let out = StdCommand::new("python3")
-        .arg(list_comments_script())
-        .arg("--limit")
-        .arg("3")
-        .env_clear()
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("TRELLO_API_KEY", "k")
-        .env("TRELLO_TOKEN", "t")
-        .env("TRELLO_CARD_ID", "card123")
-        .env("TRELLO_API_BASE", base)
-        .output()
-        .expect("run list_comments.py");
-    assert!(
-        out.status.success(),
-        "the fetch succeeded: {:?}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let request = captured.lock().unwrap().clone();
-    assert!(
-        request.contains("limit=3"),
-        "the --limit flag maps to the API limit query: {request:?}"
-    );
-}
-
-#[test]
-fn list_comments_reports_an_empty_card_as_success() {
-    // A card with zero comments is success, not an error: a single
-    // `no comments on card …` line and exit 0 (decision 4).
-    let base = serve_once("[]");
-    let out = StdCommand::new("python3")
-        .arg(list_comments_script())
-        .env_clear()
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("TRELLO_API_KEY", "k")
-        .env("TRELLO_TOKEN", "t")
-        .env("TRELLO_CARD_ID", "card123")
-        .env("TRELLO_API_BASE", base)
-        .output()
-        .expect("run list_comments.py");
-    assert!(out.status.success(), "an empty card is success");
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(
-        stdout.contains("no comments on card card123"),
-        "the empty-card line: {stdout:?}"
-    );
-}
-
-#[test]
-fn list_comments_surfaces_an_http_failure() {
-    // A non-2xx reply (e.g. an auth failure) ⇒ the reader exits non-zero and
-    // prints a stderr failure line (fail-loud, no blind retry).
-    let (base, _captured) = serve_once_capturing("401 Unauthorized", r#"{"message":"invalid"}"#);
-    let out = StdCommand::new("python3")
-        .arg(list_comments_script())
-        .env_clear()
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("TRELLO_API_KEY", "k")
-        .env("TRELLO_TOKEN", "t")
-        .env("TRELLO_CARD_ID", "card123")
-        .env("TRELLO_API_BASE", base)
-        .output()
-        .expect("run list_comments.py");
-    assert!(!out.status.success(), "a non-2xx reply is a failure");
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        stderr.contains("failed to read comments"),
-        "stderr carries a failure line: {stderr:?}"
-    );
-}
-
-// --- The bundled `trello` skill poster (`post_comment.py` behavior) ----------
-//
-// Direct behavior tests for the post half of the `trello` skill. The guard paths
-// run with no network; the happy path drives the script against a loopback stub
-// via the `TRELLO_API_BASE` testing seam (new on the poster, mirroring the seam
-// on the reader). The script is invoked through `python3` explicitly; no live
-// Trello call is ever made, and `env_clear()` keeps the developer's real creds
-// out of the test.
-
-/// The repo's bundled `post_comment.py`, relative to this crate's manifest:
-/// `<root>/../../skills/trello/post_comment.py`.
-fn post_comment_script() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("..")
-        .join("skills")
-        .join("trello")
-        .join("post_comment.py")
-}
-
-#[test]
-fn post_comment_errors_without_a_message() {
-    // No argument ⇒ a non-zero exit with the dedicated code 2 and a usage line,
-    // before any network.
-    let out = StdCommand::new("python3")
-        .arg(post_comment_script())
-        .env_clear()
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("TRELLO_API_KEY", "k")
-        .env("TRELLO_TOKEN", "t")
-        .env("TRELLO_CARD_ID", "card123")
-        .output()
-        .expect("run post_comment.py");
-    assert_eq!(out.status.code(), Some(2), "missing message exits 2");
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        stderr.contains("a comment message is required"),
-        "stderr carries a usage line: {stderr:?}"
-    );
-}
-
-#[test]
-fn post_comment_refuses_the_placeholder() {
-    // The SKILL.md fill-me-in placeholder ⇒ exit 2 with a refusal line, and
-    // NOTHING reaches the stub (posts nothing). The stub is armed but must
-    // record no request.
-    let (base, captured) = serve_once_capturing("200 OK", r#"{"id":"x"}"#);
-    let out = StdCommand::new("python3")
-        .arg(post_comment_script())
-        .arg("<REPLACE WITH YOUR COMMENT>")
-        .env_clear()
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("TRELLO_API_KEY", "k")
-        .env("TRELLO_TOKEN", "t")
-        .env("TRELLO_CARD_ID", "card123")
-        .env("TRELLO_API_BASE", base)
-        .output()
-        .expect("run post_comment.py");
-    assert_eq!(out.status.code(), Some(2), "the placeholder exits 2");
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        stderr.contains("refusing to post the placeholder"),
-        "stderr carries the refusal line: {stderr:?}"
-    );
-    assert!(
-        captured.lock().unwrap().is_empty(),
-        "no request reaches the stub: {:?}",
-        captured.lock().unwrap()
-    );
-}
-
-#[test]
-fn post_comment_errors_without_credentials() {
-    // A message is present but neither credential is set ⇒ exit 1 with a stderr
-    // line naming both missing vars, before any network.
-    let out = StdCommand::new("python3")
-        .arg(post_comment_script())
-        .arg("done")
-        .env_clear()
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("TRELLO_CARD_ID", "card123")
-        .output()
-        .expect("run post_comment.py");
-    assert_eq!(out.status.code(), Some(1), "missing creds exits 1");
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        stderr.contains("TRELLO_API_KEY") && stderr.contains("TRELLO_TOKEN"),
-        "stderr names the missing credentials: {stderr:?}"
-    );
-}
-
-#[test]
-fn post_comment_errors_without_a_card_id() {
-    // Creds present but no card id (no TRELLO_CARD_ID, no scratch dir) ⇒ a
-    // non-zero exit with a stderr message.
-    let out = StdCommand::new("python3")
-        .arg(post_comment_script())
-        .arg("done")
-        .env_clear()
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("TRELLO_API_KEY", "k")
-        .env("TRELLO_TOKEN", "t")
-        .output()
-        .expect("run post_comment.py");
-    assert_eq!(out.status.code(), Some(1), "missing card id exits 1");
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        stderr.contains("no card id"),
-        "stderr explains the missing card id: {stderr:?}"
-    );
-}
-
-#[test]
-fn post_comment_posts_text_to_the_card() {
-    let (base, captured) = serve_once_capturing("200 OK", r#"{"id":"comment1"}"#);
-    let out = StdCommand::new("python3")
-        .arg(post_comment_script())
-        .arg("plan finished")
-        .env_clear()
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("TRELLO_API_KEY", "k")
-        .env("TRELLO_TOKEN", "secrettoken")
-        .env("TRELLO_CARD_ID", "card123")
-        .env("TRELLO_API_BASE", base)
-        .output()
-        .expect("run post_comment.py");
-    assert!(
-        out.status.success(),
-        "the post succeeded: {:?}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let request = captured.lock().unwrap().clone();
-    assert!(
-        request.contains("/1/cards/card123/actions/comments"),
-        "the request hits the card's comment endpoint: {request:?}"
-    );
-    assert!(
-        request.contains("text=plan+finished") || request.contains("text=plan%20finished"),
-        "the comment text is posted verbatim, url-encoded: {request:?}"
-    );
-    assert!(
-        !request.contains("%5Bafkd-note%5D"),
-        "no afkd marker is prepended: {request:?}"
-    );
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(
-        stdout.contains("posted a comment to card card123"),
-        "the confirmation line: {stdout:?}"
-    );
-    assert!(
-        !stdout.contains("secrettoken"),
-        "the token never appears in stdout: {stdout:?}"
-    );
-}
-
-#[test]
-fn post_comment_posts_the_text_without_a_marker() {
-    // The poster tags nothing. A comment is recognized as afkd's own by the
-    // posting member id (crates/trello/src/trigger.rs::is_afkd), which holds
-    // however the comment reached the board — including around this helper — so
-    // the text-prefix marker it used to prepend is gone from the write side.
-    let (base, captured) = serve_once_capturing("200 OK", r#"{"id":"comment1"}"#);
-    let out = StdCommand::new("python3")
-        .arg(post_comment_script())
-        .arg("use approach B")
-        .env_clear()
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("TRELLO_API_KEY", "k")
-        .env("TRELLO_TOKEN", "t")
-        .env("TRELLO_CARD_ID", "card123")
-        .env("TRELLO_API_BASE", base)
-        .output()
-        .expect("run post_comment.py");
-    assert!(
-        out.status.success(),
-        "the post succeeded: {:?}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let request = captured.lock().unwrap().clone();
-    assert!(
-        !request.contains("afkd-note") && !request.contains("%5Bafkd-note%5D"),
-        "no marker, encoded or literal, rides on the comment: {request:?}"
-    );
-    assert!(
-        request.contains("text=use+approach+B") || request.contains("text=use%20approach%20B"),
-        "the message is the whole text: {request:?}"
-    );
-}
-
-#[test]
-fn post_comment_surfaces_an_http_failure() {
-    // A non-2xx reply ⇒ the script exits non-zero and prints a stderr failure
-    // line (fail-loud, no blind retry).
-    let (base, _captured) = serve_once_capturing("403 Forbidden", r#"{"message":"denied"}"#);
-    let out = StdCommand::new("python3")
-        .arg(post_comment_script())
-        .arg("blocked")
-        .env_clear()
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("TRELLO_API_KEY", "k")
-        .env("TRELLO_TOKEN", "t")
-        .env("TRELLO_CARD_ID", "card123")
-        .env("TRELLO_API_BASE", base)
-        .output()
-        .expect("run post_comment.py");
-    assert!(!out.status.success(), "a non-2xx reply is a failure");
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        stderr.contains("failed to post the comment"),
-        "stderr carries a failure line: {stderr:?}"
-    );
-}
-
-// --- The bundled `gitea` skill helpers (helper behavior) ---------------------
-//
-// Direct behavior tests for the `gitea` skill's `list_comments.py`,
-// `post_comment.py`, and `open_pr.py`. The guard paths run with no network; the
-// fetch/post paths drive each script against a loopback stub through the existing
-// `GITEA_BASE_URL` seam — Gitea already routes all API traffic through it (the
-// gitea trigger tests point it at a loopback host), so the ports need no separate
-// test-only base override. The scripts are invoked through `python3` explicitly
-// (not by exec bit); they parse JSON with the stdlib `json` module (no jq), so
-// these tests run unconditionally, and `env_clear()` keeps the developer's real
-// creds out of the test. `open_pr.py`'s push shells out to `git` against a token
-// URL with no loopback git remote, so only its no-network guard paths are covered
-// here (the push/create path is left to porting fidelity + review).
-
-/// The repo's bundled gitea helper named `script`, relative to this crate's
-/// manifest: `<root>/../../skills/gitea/<script>`.
-fn gitea_script(script: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("..")
-        .join("skills")
-        .join("gitea")
-        .join(script)
-}
-
-#[test]
-fn gitea_list_comments_errors_without_credentials() {
-    // No creds in the environment ⇒ a non-zero exit and a stderr message naming
-    // the missing vars, before any network. Run with a cleared env so the
-    // developer's real creds never leak in.
-    let out = StdCommand::new("python3")
-        .arg(gitea_script("list_comments.py"))
-        .env_clear()
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("GITEA_ISSUE_NUMBER", "7")
-        .output()
-        .expect("run list_comments.py");
-    assert!(!out.status.success(), "missing creds is a failure");
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        stderr.contains("GITEA_TOKEN")
-            && stderr.contains("GITEA_BASE_URL")
-            && stderr.contains("GITEA_REPO"),
-        "stderr names the missing credentials: {stderr:?}"
-    );
-}
-
-#[test]
-fn gitea_list_comments_errors_without_a_number() {
-    // Creds present but no issue/PR number (no GITEA_*_NUMBER, no scratch dir) ⇒ a
-    // non-zero exit with a stderr message.
-    let out = StdCommand::new("python3")
-        .arg(gitea_script("list_comments.py"))
-        .env_clear()
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("GITEA_TOKEN", "t")
-        .env("GITEA_BASE_URL", "http://127.0.0.1:1")
-        .env("GITEA_REPO", "acme/widgets")
-        .output()
-        .expect("run list_comments.py");
-    assert!(!out.status.success(), "missing number is a failure");
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        stderr.contains("no issue/PR number"),
-        "stderr explains the missing number: {stderr:?}"
-    );
-}
-
-#[test]
-fn gitea_list_comments_renders_author_time_and_body() {
-    // Happy path through the base seam: the stub serves two comments — one with a
-    // `user.login`, one without — and the reader prints each comment's author
-    // (login where present, `unknown` where not), `updated_at`, and body. The
-    // captured request proves it hit the issue's comments endpoint, and the token
-    // never lands in stdout (trello/telegram parity).
-    let body = r#"[
-      {"user":{"login":"ada"},"updated_at":"2026-06-26T04:29:11Z","body":"first comment"},
-      {"updated_at":"2026-06-26T05:00:00Z","body":"second comment"}
-    ]"#;
-    let (base, captured) = serve_once_capturing("200 OK", body);
-    let out = StdCommand::new("python3")
-        .arg(gitea_script("list_comments.py"))
-        .env_clear()
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("GITEA_TOKEN", "secrettoken")
-        .env("GITEA_BASE_URL", base)
-        .env("GITEA_REPO", "acme/widgets")
-        .env("GITEA_ISSUE_NUMBER", "7")
-        .output()
-        .expect("run list_comments.py");
-    assert!(
-        out.status.success(),
-        "the fetch succeeded: {:?}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let request = captured.lock().unwrap().clone();
-    assert!(
-        request.contains("/api/v1/repos/acme/widgets/issues/7/comments"),
-        "the request hits the issue's comments endpoint: {request:?}"
-    );
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.contains("ada"), "login author: {stdout:?}");
-    assert!(
-        stdout.contains("unknown"),
-        "a missing user floors to `unknown`: {stdout:?}"
-    );
-    assert!(
-        stdout.contains("2026-06-26T04:29:11Z"),
-        "comment time: {stdout:?}"
-    );
-    assert!(stdout.contains("first comment"), "comment body: {stdout:?}");
-    assert!(
-        stdout.contains("second comment"),
-        "second comment body: {stdout:?}"
-    );
-    assert!(
-        !stdout.contains("secrettoken"),
-        "the token never appears in stdout: {stdout:?}"
-    );
-}
-
-#[test]
-fn gitea_list_comments_reports_an_empty_issue_as_success() {
-    // An issue/PR with zero comments is success, not an error: a single
-    // `no comments on <repo>#<number>` line and exit 0.
-    let base = serve_once("[]");
-    let out = StdCommand::new("python3")
-        .arg(gitea_script("list_comments.py"))
-        .env_clear()
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("GITEA_TOKEN", "t")
-        .env("GITEA_BASE_URL", base)
-        .env("GITEA_REPO", "acme/widgets")
-        .env("GITEA_ISSUE_NUMBER", "7")
-        .output()
-        .expect("run list_comments.py");
-    assert!(out.status.success(), "an empty issue is success");
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(
-        stdout.contains("no comments on acme/widgets#7"),
-        "the empty-issue line: {stdout:?}"
-    );
-}
-
-#[test]
-fn gitea_list_comments_surfaces_an_http_failure() {
-    // A non-2xx reply (e.g. an auth failure) ⇒ the reader exits non-zero and
-    // prints a stderr failure line (fail-loud, no blind retry).
-    let (base, _captured) = serve_once_capturing("403 Forbidden", r#"{"message":"denied"}"#);
-    let out = StdCommand::new("python3")
-        .arg(gitea_script("list_comments.py"))
-        .env_clear()
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("GITEA_TOKEN", "t")
-        .env("GITEA_BASE_URL", base)
-        .env("GITEA_REPO", "acme/widgets")
-        .env("GITEA_ISSUE_NUMBER", "7")
-        .output()
-        .expect("run list_comments.py");
-    assert!(!out.status.success(), "a non-2xx reply is a failure");
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        stderr.contains("failed to read comments"),
-        "stderr carries a failure line: {stderr:?}"
-    );
-}
-
-#[test]
-fn gitea_post_comment_errors_without_a_message() {
-    // No argument ⇒ a non-zero exit with the dedicated code 2 and a usage line,
-    // before any network.
-    let out = StdCommand::new("python3")
-        .arg(gitea_script("post_comment.py"))
-        .env_clear()
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("GITEA_TOKEN", "t")
-        .env("GITEA_BASE_URL", "http://127.0.0.1:1")
-        .env("GITEA_REPO", "acme/widgets")
-        .env("GITEA_ISSUE_NUMBER", "7")
-        .output()
-        .expect("run post_comment.py");
-    assert_eq!(out.status.code(), Some(2), "missing message exits 2");
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        stderr.contains("a comment message is required"),
-        "stderr carries a usage line: {stderr:?}"
-    );
-}
-
-#[test]
-fn gitea_post_comment_refuses_the_placeholder() {
-    // The SKILL.md fill-me-in placeholder ⇒ exit 2 with a refusal line, and
-    // NOTHING reaches the stub (posts nothing). The stub is armed but must
-    // record no request.
-    let (base, captured) = serve_once_capturing("200 OK", r#"{"id":1}"#);
-    let out = StdCommand::new("python3")
-        .arg(gitea_script("post_comment.py"))
-        .arg("<REPLACE WITH YOUR COMMENT>")
-        .env_clear()
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("GITEA_TOKEN", "t")
-        .env("GITEA_BASE_URL", base)
-        .env("GITEA_REPO", "acme/widgets")
-        .env("GITEA_ISSUE_NUMBER", "7")
-        .output()
-        .expect("run post_comment.py");
-    assert_eq!(out.status.code(), Some(2), "the placeholder exits 2");
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        stderr.contains("refusing to post the placeholder"),
-        "stderr carries the refusal line: {stderr:?}"
-    );
-    assert!(
-        captured.lock().unwrap().is_empty(),
-        "no request reaches the stub: {:?}",
-        captured.lock().unwrap()
-    );
-}
-
-#[test]
-fn gitea_post_comment_errors_without_credentials() {
-    // A message is present but no creds are set ⇒ exit 1 with a stderr line naming
-    // the missing vars, before any network.
-    let out = StdCommand::new("python3")
-        .arg(gitea_script("post_comment.py"))
-        .arg("done")
-        .env_clear()
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("GITEA_ISSUE_NUMBER", "7")
-        .output()
-        .expect("run post_comment.py");
-    assert_eq!(out.status.code(), Some(1), "missing creds exits 1");
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        stderr.contains("GITEA_TOKEN")
-            && stderr.contains("GITEA_BASE_URL")
-            && stderr.contains("GITEA_REPO"),
-        "stderr names the missing credentials: {stderr:?}"
-    );
-}
-
-#[test]
-fn gitea_post_comment_posts_body_to_the_issue() {
-    // Happy path through the base seam: the script POSTs to the issue's
-    // comments endpoint with a JSON `{"body":…}` payload, exits 0 with its
-    // confirmation line, and never leaks the token to stdout.
-    let (base, captured) = serve_once_capturing("201 Created", r#"{"id":1}"#);
-    let out = StdCommand::new("python3")
-        .arg(gitea_script("post_comment.py"))
-        .arg("plan finished")
-        .env_clear()
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("GITEA_TOKEN", "secrettoken")
-        .env("GITEA_BASE_URL", base)
-        .env("GITEA_REPO", "acme/widgets")
-        .env("GITEA_ISSUE_NUMBER", "7")
-        .output()
-        .expect("run post_comment.py");
-    assert!(
-        out.status.success(),
-        "the post succeeded: {:?}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let request = captured.lock().unwrap().clone();
-    assert!(
-        request.contains("/api/v1/repos/acme/widgets/issues/7/comments"),
-        "the request hits the issue's comments endpoint: {request:?}"
-    );
-    assert!(
-        request.contains(r#""body""#) && request.contains("plan finished"),
-        "the comment rides a JSON body payload: {request:?}"
-    );
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(
-        stdout.contains("posted a comment to acme/widgets#7"),
-        "the confirmation line: {stdout:?}"
-    );
-    assert!(
-        !stdout.contains("secrettoken"),
-        "the token never appears in stdout: {stdout:?}"
-    );
-}
-
-#[test]
-fn gitea_post_comment_surfaces_an_http_failure() {
-    // A non-2xx reply ⇒ the script exits non-zero and prints a stderr failure
-    // line (fail-loud, no blind retry).
-    let (base, _captured) = serve_once_capturing("403 Forbidden", r#"{"message":"denied"}"#);
-    let out = StdCommand::new("python3")
-        .arg(gitea_script("post_comment.py"))
-        .arg("blocked")
-        .env_clear()
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("GITEA_TOKEN", "t")
-        .env("GITEA_BASE_URL", base)
-        .env("GITEA_REPO", "acme/widgets")
-        .env("GITEA_ISSUE_NUMBER", "7")
-        .output()
-        .expect("run post_comment.py");
-    assert!(!out.status.success(), "a non-2xx reply is a failure");
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        stderr.contains("failed to post the comment"),
-        "stderr carries a failure line: {stderr:?}"
-    );
-}
-
-#[test]
-fn gitea_open_pr_errors_without_a_title() {
-    // No argument ⇒ a non-zero exit with the dedicated code 2 and a usage line,
-    // before any network or push.
-    let out = StdCommand::new("python3")
-        .arg(gitea_script("open_pr.py"))
-        .env_clear()
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("GITEA_TOKEN", "t")
-        .env("GITEA_BASE_URL", "http://127.0.0.1:1")
-        .env("GITEA_REPO", "acme/widgets")
-        .output()
-        .expect("run open_pr.py");
-    assert_eq!(out.status.code(), Some(2), "missing title exits 2");
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        stderr.contains("a PR title is required"),
-        "stderr carries a usage line: {stderr:?}"
-    );
-}
-
-#[test]
-fn gitea_open_pr_errors_without_credentials() {
-    // A title is present but no creds are set ⇒ exit 1 with a stderr line naming
-    // the missing vars, before any push.
-    let out = StdCommand::new("python3")
-        .arg(gitea_script("open_pr.py"))
-        .arg("Fix the widget")
-        .env_clear()
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .output()
-        .expect("run open_pr.py");
-    assert_eq!(out.status.code(), Some(1), "missing creds exits 1");
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        stderr.contains("GITEA_TOKEN")
-            && stderr.contains("GITEA_BASE_URL")
-            && stderr.contains("GITEA_REPO"),
-        "stderr names the missing credentials: {stderr:?}"
-    );
-}
-
-// --- The bundled `github` skill helpers (helper behavior) --------------------
-//
-// Direct behavior tests for the `github` skill's `list_comments.py`,
-// `post_comment.py`, and `open_pr.py`. The guard paths run with no network; the
-// fetch/post paths drive each script against a loopback stub through the
-// `GITHUB_HOST` seam — the ported `github_api_base` resolves a non-`github.com`
-// host (the loopback `http://127.0.0.1:PORT`) to its GHES `…/api/v3` base, so the
-// stub receives `/api/v3/repos/…` and the request head proves the GitHub-specific
-// divergences from gitea (no `/api/v1`, `Bearer` auth, a `User-Agent`). The scripts
-// are invoked through `python3` explicitly (not by exec bit); they parse JSON with
-// the stdlib `json` module (no jq), so these tests run unconditionally, and
-// `env_clear()` keeps the developer's real creds out of the test. `open_pr.py`'s
-// push shells out to `git` against a token URL with no loopback git remote, so only
-// its no-network guard paths are covered here (the push/create path is left to
-// porting fidelity + review, exactly as gitea's is).
-
-/// The repo's bundled github helper named `script`, relative to this crate's
-/// manifest: `<root>/../../skills/github/<script>`.
-fn github_script(script: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("..")
-        .join("skills")
-        .join("github")
-        .join(script)
-}
-
-#[test]
-fn github_list_comments_errors_without_credentials() {
-    // No creds in the environment ⇒ a non-zero exit and a stderr message naming
-    // the missing vars, before any network. Run with a cleared env so the
-    // developer's real creds never leak in.
-    let out = StdCommand::new("python3")
-        .arg(github_script("list_comments.py"))
-        .env_clear()
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("GITHUB_ISSUE_NUMBER", "7")
-        .output()
-        .expect("run list_comments.py");
-    assert!(!out.status.success(), "missing creds is a failure");
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        stderr.contains("GITHUB_TOKEN")
-            && stderr.contains("GITHUB_HOST")
-            && stderr.contains("GITHUB_REPO"),
-        "stderr names the missing credentials: {stderr:?}"
-    );
-}
-
-#[test]
-fn github_list_comments_errors_without_a_number() {
-    // Creds present but no issue/PR number (no GITHUB_*_NUMBER, no scratch dir) ⇒ a
-    // non-zero exit with a stderr message.
-    let out = StdCommand::new("python3")
-        .arg(github_script("list_comments.py"))
-        .env_clear()
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("GITHUB_TOKEN", "t")
-        .env("GITHUB_HOST", "http://127.0.0.1:1")
-        .env("GITHUB_REPO", "acme/widgets")
-        .output()
-        .expect("run list_comments.py");
-    assert!(!out.status.success(), "missing number is a failure");
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        stderr.contains("no issue/PR number"),
-        "stderr explains the missing number: {stderr:?}"
-    );
-}
-
-#[test]
-fn github_list_comments_renders_author_time_and_body() {
-    // Happy path through the host seam: the stub serves two comments — one with a
-    // `user.login`, one without — and the reader prints each comment's author
-    // (login where present, `unknown` where not), `updated_at`, and body. Setting
-    // only `GITHUB_ISSUE_NUMBER` proves the number resolution reads it. The token
-    // never lands in stdout.
-    let body = r#"[
-      {"user":{"login":"ada"},"updated_at":"2026-06-26T04:29:11Z","body":"first comment"},
-      {"updated_at":"2026-06-26T05:00:00Z","body":"second comment"}
-    ]"#;
-    let (base, captured) = serve_once_capturing("200 OK", body);
-    let out = StdCommand::new("python3")
-        .arg(github_script("list_comments.py"))
-        .env_clear()
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("GITHUB_TOKEN", "secrettoken")
-        .env("GITHUB_HOST", base)
-        .env("GITHUB_REPO", "acme/widgets")
-        .env("GITHUB_ISSUE_NUMBER", "7")
-        .output()
-        .expect("run list_comments.py");
-    assert!(
-        out.status.success(),
-        "the fetch succeeded: {:?}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let request = captured.lock().unwrap().clone();
-    // The host resolved through `github_api_base` to its `/api/v3` GHES base,
-    // so the endpoint hangs off `/api/v3/repos/…` — never a stale `/api/v1`.
-    assert!(
-        request.contains("GET /api/v3/repos/acme/widgets/issues/7/comments"),
-        "the request hits the /api/v3 comments endpoint: {request:?}"
-    );
-    assert!(
-        !request.contains("/api/v1"),
-        "no gitea `/api/v1` prefix survives the re-point: {request:?}"
-    );
-    // `Bearer` auth (not gitea's `token <t>`) and a non-empty `User-Agent`.
-    assert!(
-        request.contains("Authorization: Bearer secrettoken"),
-        "the token rides a Bearer Authorization header: {request:?}"
-    );
-    assert!(
-        request.contains("User-Agent: afkd-github-skill"),
-        "a non-empty User-Agent is sent (GitHub REST needs one): {request:?}"
-    );
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.contains("ada"), "login author: {stdout:?}");
-    assert!(
-        stdout.contains("unknown"),
-        "a missing user floors to `unknown`: {stdout:?}"
-    );
-    assert!(
-        stdout.contains("2026-06-26T04:29:11Z"),
-        "comment time: {stdout:?}"
-    );
-    assert!(stdout.contains("first comment"), "comment body: {stdout:?}");
-    assert!(
-        stdout.contains("second comment"),
-        "second comment body: {stdout:?}"
-    );
-    assert!(
-        !stdout.contains("secrettoken"),
-        "the token never appears in stdout: {stdout:?}"
-    );
-}
-
-#[test]
-fn github_list_comments_reports_an_empty_issue_as_success() {
-    // An issue/PR with zero comments is success, not an error: a single
-    // `no comments on <repo>#<number>` line and exit 0.
-    let base = serve_once("[]");
-    let out = StdCommand::new("python3")
-        .arg(github_script("list_comments.py"))
-        .env_clear()
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("GITHUB_TOKEN", "t")
-        .env("GITHUB_HOST", base)
-        .env("GITHUB_REPO", "acme/widgets")
-        .env("GITHUB_ISSUE_NUMBER", "7")
-        .output()
-        .expect("run list_comments.py");
-    assert!(out.status.success(), "an empty issue is success");
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(
-        stdout.contains("no comments on acme/widgets#7"),
-        "the empty-issue line: {stdout:?}"
-    );
-}
-
-#[test]
-fn github_list_comments_surfaces_an_http_failure() {
-    // A non-2xx reply (e.g. an auth failure) ⇒ the reader exits non-zero and
-    // prints a stderr failure line (fail-loud, no blind retry).
-    let (base, _captured) = serve_once_capturing("403 Forbidden", r#"{"message":"denied"}"#);
-    let out = StdCommand::new("python3")
-        .arg(github_script("list_comments.py"))
-        .env_clear()
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("GITHUB_TOKEN", "t")
-        .env("GITHUB_HOST", base)
-        .env("GITHUB_REPO", "acme/widgets")
-        .env("GITHUB_ISSUE_NUMBER", "7")
-        .output()
-        .expect("run list_comments.py");
-    assert!(!out.status.success(), "a non-2xx reply is a failure");
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        stderr.contains("failed to read comments"),
-        "stderr carries a failure line: {stderr:?}"
-    );
-}
-
-#[test]
-fn github_post_comment_errors_without_a_message() {
-    // No argument ⇒ a non-zero exit with the dedicated code 2 and a usage line,
-    // before any network.
-    let out = StdCommand::new("python3")
-        .arg(github_script("post_comment.py"))
-        .env_clear()
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("GITHUB_TOKEN", "t")
-        .env("GITHUB_HOST", "http://127.0.0.1:1")
-        .env("GITHUB_REPO", "acme/widgets")
-        .env("GITHUB_ISSUE_NUMBER", "7")
-        .output()
-        .expect("run post_comment.py");
-    assert_eq!(out.status.code(), Some(2), "missing message exits 2");
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        stderr.contains("a comment message is required"),
-        "stderr carries a usage line: {stderr:?}"
-    );
-}
-
-#[test]
-fn github_post_comment_refuses_the_placeholder() {
-    // The SKILL.md fill-me-in placeholder ⇒ exit 2 with a refusal line, and
-    // NOTHING reaches the stub (posts nothing). The stub is armed but must
-    // record no request.
-    let (base, captured) = serve_once_capturing("200 OK", r#"{"id":1}"#);
-    let out = StdCommand::new("python3")
-        .arg(github_script("post_comment.py"))
-        .arg("<REPLACE WITH YOUR COMMENT>")
-        .env_clear()
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("GITHUB_TOKEN", "t")
-        .env("GITHUB_HOST", base)
-        .env("GITHUB_REPO", "acme/widgets")
-        .env("GITHUB_ISSUE_NUMBER", "7")
-        .output()
-        .expect("run post_comment.py");
-    assert_eq!(out.status.code(), Some(2), "the placeholder exits 2");
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        stderr.contains("refusing to post the placeholder"),
-        "stderr carries the refusal line: {stderr:?}"
-    );
-    assert!(
-        captured.lock().unwrap().is_empty(),
-        "no request reaches the stub: {:?}",
-        captured.lock().unwrap()
-    );
-}
-
-#[test]
-fn github_post_comment_errors_without_credentials() {
-    // A message is present but no creds are set ⇒ exit 1 with a stderr line naming
-    // the missing vars, before any network.
-    let out = StdCommand::new("python3")
-        .arg(github_script("post_comment.py"))
-        .arg("done")
-        .env_clear()
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("GITHUB_ISSUE_NUMBER", "7")
-        .output()
-        .expect("run post_comment.py");
-    assert_eq!(out.status.code(), Some(1), "missing creds exits 1");
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        stderr.contains("GITHUB_TOKEN")
-            && stderr.contains("GITHUB_HOST")
-            && stderr.contains("GITHUB_REPO"),
-        "stderr names the missing credentials: {stderr:?}"
-    );
-}
-
-#[test]
-fn github_post_comment_posts_body_to_the_issue() {
-    // Happy path through the host seam: the script POSTs to the issue's comments
-    // endpoint with a JSON `{"body":…}` payload, exits 0 with its confirmation line,
-    // and never leaks the token to stdout.
-    let (base, captured) = serve_once_capturing("201 Created", r#"{"id":1}"#);
-    let out = StdCommand::new("python3")
-        .arg(github_script("post_comment.py"))
-        .arg("plan finished")
-        .env_clear()
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("GITHUB_TOKEN", "secrettoken")
-        .env("GITHUB_HOST", base)
-        .env("GITHUB_REPO", "acme/widgets")
-        .env("GITHUB_ISSUE_NUMBER", "7")
-        .output()
-        .expect("run post_comment.py");
-    assert!(
-        out.status.success(),
-        "the post succeeded: {:?}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let request = captured.lock().unwrap().clone();
-    // `/api/v3` base resolution reached the stub; no stale `/api/v1`.
-    assert!(
-        request.contains("POST /api/v3/repos/acme/widgets/issues/7/comments"),
-        "the request hits the /api/v3 comments endpoint: {request:?}"
-    );
-    assert!(
-        !request.contains("/api/v1"),
-        "no gitea `/api/v1` prefix survives the re-point: {request:?}"
-    );
-    // `Bearer` auth and a non-empty `User-Agent`.
-    assert!(
-        request.contains("Authorization: Bearer secrettoken"),
-        "the token rides a Bearer Authorization header: {request:?}"
-    );
-    assert!(
-        request.contains("User-Agent: afkd-github-skill"),
-        "a non-empty User-Agent is sent (GitHub REST needs one): {request:?}"
-    );
-    assert!(
-        request.contains(r#""body""#) && request.contains("plan finished"),
-        "the comment rides a JSON body payload: {request:?}"
-    );
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(
-        stdout.contains("posted a comment to acme/widgets#7"),
-        "the confirmation line: {stdout:?}"
-    );
-    assert!(
-        !stdout.contains("secrettoken"),
-        "the token never appears in stdout: {stdout:?}"
-    );
-}
-
-#[test]
-fn github_post_comment_surfaces_an_http_failure() {
-    // A non-2xx reply ⇒ the script exits non-zero and prints a stderr failure
-    // line (fail-loud, no blind retry).
-    let (base, _captured) = serve_once_capturing("403 Forbidden", r#"{"message":"denied"}"#);
-    let out = StdCommand::new("python3")
-        .arg(github_script("post_comment.py"))
-        .arg("blocked")
-        .env_clear()
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("GITHUB_TOKEN", "t")
-        .env("GITHUB_HOST", base)
-        .env("GITHUB_REPO", "acme/widgets")
-        .env("GITHUB_ISSUE_NUMBER", "7")
-        .output()
-        .expect("run post_comment.py");
-    assert!(!out.status.success(), "a non-2xx reply is a failure");
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        stderr.contains("failed to post the comment"),
-        "stderr carries a failure line: {stderr:?}"
-    );
-}
-
-#[test]
-fn github_open_pr_errors_without_a_title() {
-    // No argument ⇒ a non-zero exit with the dedicated code 2 and a usage line,
-    // before any network or push.
-    let out = StdCommand::new("python3")
-        .arg(github_script("open_pr.py"))
-        .env_clear()
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("GITHUB_TOKEN", "t")
-        .env("GITHUB_HOST", "http://127.0.0.1:1")
-        .env("GITHUB_REPO", "acme/widgets")
-        .output()
-        .expect("run open_pr.py");
-    assert_eq!(out.status.code(), Some(2), "missing title exits 2");
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        stderr.contains("a PR title is required"),
-        "stderr carries a usage line: {stderr:?}"
-    );
-}
-
-#[test]
-fn github_open_pr_errors_without_credentials() {
-    // A title is present but no creds are set ⇒ exit 1 with a stderr line naming
-    // the missing vars, before any push.
-    let out = StdCommand::new("python3")
-        .arg(github_script("open_pr.py"))
-        .arg("Fix the widget")
-        .env_clear()
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .output()
-        .expect("run open_pr.py");
-    assert_eq!(out.status.code(), Some(1), "missing creds exits 1");
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        stderr.contains("GITHUB_TOKEN")
-            && stderr.contains("GITHUB_HOST")
-            && stderr.contains("GITHUB_REPO"),
-        "stderr names the missing credentials: {stderr:?}"
-    );
-}
-
-// --- The bundled `gitlab` skill helpers (helper behavior) --------------------
-//
-// Direct behavior tests for the `gitlab` skill's `list_comments.py`,
-// `post_comment.py`, and `open_mr.py`. The guard paths run with no network; the
-// fetch/post paths drive each script against a loopback stub through the
-// `GITLAB_BASE_URL` seam — the ported `gitlab_api_base` appends `/api/v4` to the
-// loopback `http://127.0.0.1:PORT`, so the stub receives `/api/v4/projects/…` and
-// the request head proves the GitLab-specific divergences from gitea (no `/api/v1`,
-// `PRIVATE-TOKEN` auth, the percent-encoded project, and the issue-vs-MR notes
-// path). The scripts are invoked through `python3` explicitly (not by exec bit);
-// they parse JSON with the stdlib `json` module (no jq), so these tests run
-// unconditionally, and `env_clear()` keeps the developer's real creds out of the
-// test. `open_mr.py`'s push shells out to `git` against a token URL with no loopback
-// git remote, so only its no-network guard paths are covered here (the push/create
-// path is left to porting fidelity + review, exactly as gitea's/github's is).
-
-/// The repo's bundled gitlab helper named `script`, relative to this crate's
-/// manifest: `<root>/../../skills/gitlab/<script>`.
-fn gitlab_script(script: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("..")
-        .join("skills")
-        .join("gitlab")
-        .join(script)
-}
-
-#[test]
-fn gitlab_list_comments_errors_without_credentials() {
-    // No creds in the environment ⇒ a non-zero exit and a stderr message naming
-    // the missing vars, before any network. Run with a cleared env so the
-    // developer's real creds never leak in.
-    let out = StdCommand::new("python3")
-        .arg(gitlab_script("list_comments.py"))
-        .env_clear()
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("GITLAB_ISSUE_NUMBER", "7")
-        .output()
-        .expect("run list_comments.py");
-    assert!(!out.status.success(), "missing creds is a failure");
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        stderr.contains("GITLAB_TOKEN")
-            && stderr.contains("GITLAB_BASE_URL")
-            && stderr.contains("GITLAB_PROJECT"),
-        "stderr names the missing credentials: {stderr:?}"
-    );
-}
-
-#[test]
-fn gitlab_list_comments_errors_without_a_number() {
-    // Creds present but no issue/MR number (no GITLAB_*_NUMBER, no scratch dir) ⇒ a
-    // non-zero exit with a stderr message.
-    let out = StdCommand::new("python3")
-        .arg(gitlab_script("list_comments.py"))
-        .env_clear()
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("GITLAB_TOKEN", "t")
-        .env("GITLAB_BASE_URL", "http://127.0.0.1:1")
-        .env("GITLAB_PROJECT", "group/widgets")
-        .output()
-        .expect("run list_comments.py");
-    assert!(!out.status.success(), "missing number is a failure");
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        stderr.contains("no issue/MR number"),
-        "stderr explains the missing number: {stderr:?}"
-    );
-}
-
-#[test]
-fn gitlab_list_comments_renders_author_time_and_body() {
-    // Happy path through the base seam: the stub serves two notes — one with an
-    // `author.username`, one without — and the reader prints each note's author
-    // (username where present, `unknown` where not), `updated_at`, and body. Setting
-    // only `GITLAB_ISSUE_NUMBER` proves the number resolution reads it. The token
-    // never lands in stdout.
-    let body = r#"[
-      {"author":{"username":"ada"},"updated_at":"2026-06-26T04:29:11Z","body":"first comment"},
-      {"updated_at":"2026-06-26T05:00:00Z","body":"second comment"}
-    ]"#;
-    let (base, captured) = serve_once_capturing("200 OK", body);
-    let out = StdCommand::new("python3")
-        .arg(gitlab_script("list_comments.py"))
-        .env_clear()
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("GITLAB_TOKEN", "secrettoken")
-        .env("GITLAB_BASE_URL", base)
-        .env("GITLAB_PROJECT", "group/widgets")
-        .env("GITLAB_ISSUE_NUMBER", "7")
-        .output()
-        .expect("run list_comments.py");
-    assert!(
-        out.status.success(),
-        "the fetch succeeded: {:?}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let request = captured.lock().unwrap().clone();
-    // The base resolved through `gitlab_api_base` to its `/api/v4` root and the
-    // project percent-encoded, so the endpoint hangs off
-    // `/api/v4/projects/group%2Fwidgets/issues/7/notes` — never a stale `/api/v1`.
-    assert!(
-        request.contains("GET /api/v4/projects/group%2Fwidgets/issues/7/notes"),
-        "the request hits the /api/v4 notes endpoint with the encoded project: {request:?}"
-    );
-    assert!(
-        !request.contains("/api/v1"),
-        "no gitea `/api/v1` prefix survives the re-point: {request:?}"
-    );
-    // `PRIVATE-TOKEN` auth (not gitea's `token <t>` or github's `Bearer`).
-    assert!(
-        request.contains("PRIVATE-TOKEN: secrettoken"),
-        "the token rides a PRIVATE-TOKEN header: {request:?}"
-    );
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.contains("ada"), "username author: {stdout:?}");
-    assert!(
-        stdout.contains("unknown"),
-        "a missing author floors to `unknown`: {stdout:?}"
-    );
-    assert!(
-        stdout.contains("2026-06-26T04:29:11Z"),
-        "note time: {stdout:?}"
-    );
-    assert!(stdout.contains("first comment"), "note body: {stdout:?}");
-    assert!(
-        stdout.contains("second comment"),
-        "second note body: {stdout:?}"
-    );
-    assert!(
-        !stdout.contains("secrettoken"),
-        "the token never appears in stdout: {stdout:?}"
-    );
-}
-
-#[test]
-fn gitlab_list_comments_reports_an_empty_issue_as_success() {
-    // An issue/MR with zero notes is success, not an error: a single
-    // `no comments on <project>#<number>` line and exit 0.
-    let base = serve_once("[]");
-    let out = StdCommand::new("python3")
-        .arg(gitlab_script("list_comments.py"))
-        .env_clear()
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("GITLAB_TOKEN", "t")
-        .env("GITLAB_BASE_URL", base)
-        .env("GITLAB_PROJECT", "group/widgets")
-        .env("GITLAB_ISSUE_NUMBER", "7")
-        .output()
-        .expect("run list_comments.py");
-    assert!(out.status.success(), "an empty issue is success");
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(
-        stdout.contains("no comments on group/widgets#7"),
-        "the empty-issue line: {stdout:?}"
-    );
-}
-
-#[test]
-fn gitlab_list_comments_surfaces_an_http_failure() {
-    // A non-2xx reply (e.g. an auth failure) ⇒ the reader exits non-zero and
-    // prints a stderr failure line (fail-loud, no blind retry).
-    let (base, _captured) = serve_once_capturing("403 Forbidden", r#"{"message":"denied"}"#);
-    let out = StdCommand::new("python3")
-        .arg(gitlab_script("list_comments.py"))
-        .env_clear()
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("GITLAB_TOKEN", "t")
-        .env("GITLAB_BASE_URL", base)
-        .env("GITLAB_PROJECT", "group/widgets")
-        .env("GITLAB_ISSUE_NUMBER", "7")
-        .output()
-        .expect("run list_comments.py");
-    assert!(!out.status.success(), "a non-2xx reply is a failure");
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        stderr.contains("failed to read comments"),
-        "stderr carries a failure line: {stderr:?}"
-    );
-}
-
-#[test]
-fn gitlab_list_comments_uses_the_merge_requests_path_for_an_mr_number() {
-    // A GitLab-specific divergence gitea/github didn't need: notes live under
-    // `issues` or `merge_requests` by which number resolved. Setting
-    // `GITLAB_MR_NUMBER` selects the `merge_requests` segment (and MR wins over an
-    // issue number set alongside it).
-    let (base, captured) = serve_once_capturing("200 OK", "[]");
-    let out = StdCommand::new("python3")
-        .arg(gitlab_script("list_comments.py"))
-        .env_clear()
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("GITLAB_TOKEN", "t")
-        .env("GITLAB_BASE_URL", base)
-        .env("GITLAB_PROJECT", "group/widgets")
-        .env("GITLAB_MR_NUMBER", "9")
-        .env("GITLAB_ISSUE_NUMBER", "7")
-        .output()
-        .expect("run list_comments.py");
-    assert!(
-        out.status.success(),
-        "the fetch succeeded: {:?}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let request = captured.lock().unwrap().clone();
-    assert!(
-        request.contains("GET /api/v4/projects/group%2Fwidgets/merge_requests/9/notes"),
-        "an MR number hits the merge_requests notes endpoint: {request:?}"
-    );
-}
-
-#[test]
-fn gitlab_post_comment_errors_without_a_message() {
-    // No argument ⇒ a non-zero exit with the dedicated code 2 and a usage line,
-    // before any network.
-    let out = StdCommand::new("python3")
-        .arg(gitlab_script("post_comment.py"))
-        .env_clear()
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("GITLAB_TOKEN", "t")
-        .env("GITLAB_BASE_URL", "http://127.0.0.1:1")
-        .env("GITLAB_PROJECT", "group/widgets")
-        .env("GITLAB_ISSUE_NUMBER", "7")
-        .output()
-        .expect("run post_comment.py");
-    assert_eq!(out.status.code(), Some(2), "missing message exits 2");
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        stderr.contains("a comment message is required"),
-        "stderr carries a usage line: {stderr:?}"
-    );
-}
-
-#[test]
-fn gitlab_post_comment_refuses_the_placeholder() {
-    // The SKILL.md fill-me-in placeholder ⇒ exit 2 with a refusal line, and
-    // NOTHING reaches the stub (posts nothing). The stub is armed but must
-    // record no request.
-    let (base, captured) = serve_once_capturing("200 OK", r#"{"id":1}"#);
-    let out = StdCommand::new("python3")
-        .arg(gitlab_script("post_comment.py"))
-        .arg("<REPLACE WITH YOUR COMMENT>")
-        .env_clear()
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("GITLAB_TOKEN", "t")
-        .env("GITLAB_BASE_URL", base)
-        .env("GITLAB_PROJECT", "group/widgets")
-        .env("GITLAB_ISSUE_NUMBER", "7")
-        .output()
-        .expect("run post_comment.py");
-    assert_eq!(out.status.code(), Some(2), "the placeholder exits 2");
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        stderr.contains("refusing to post the placeholder"),
-        "stderr carries the refusal line: {stderr:?}"
-    );
-    assert!(
-        captured.lock().unwrap().is_empty(),
-        "no request reaches the stub: {:?}",
-        captured.lock().unwrap()
-    );
-}
-
-#[test]
-fn gitlab_post_comment_errors_without_credentials() {
-    // A message is present but no creds are set ⇒ exit 1 with a stderr line naming
-    // the missing vars, before any network.
-    let out = StdCommand::new("python3")
-        .arg(gitlab_script("post_comment.py"))
-        .arg("done")
-        .env_clear()
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("GITLAB_ISSUE_NUMBER", "7")
-        .output()
-        .expect("run post_comment.py");
-    assert_eq!(out.status.code(), Some(1), "missing creds exits 1");
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        stderr.contains("GITLAB_TOKEN")
-            && stderr.contains("GITLAB_BASE_URL")
-            && stderr.contains("GITLAB_PROJECT"),
-        "stderr names the missing credentials: {stderr:?}"
-    );
-}
-
-#[test]
-fn gitlab_post_comment_posts_body_to_the_issue() {
-    // Happy path through the base seam: the script POSTs to the issue's notes
-    // endpoint with a JSON `{"body":…}` payload, exits 0 with its confirmation
-    // line, and never leaks the token to stdout.
-    let (base, captured) = serve_once_capturing("201 Created", r#"{"id":1}"#);
-    let out = StdCommand::new("python3")
-        .arg(gitlab_script("post_comment.py"))
-        .arg("plan finished")
-        .env_clear()
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("GITLAB_TOKEN", "secrettoken")
-        .env("GITLAB_BASE_URL", base)
-        .env("GITLAB_PROJECT", "group/widgets")
-        .env("GITLAB_ISSUE_NUMBER", "7")
-        .output()
-        .expect("run post_comment.py");
-    assert!(
-        out.status.success(),
-        "the post succeeded: {:?}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let request = captured.lock().unwrap().clone();
-    // `/api/v4` base resolution + encoded project reached the stub; no `/api/v1`.
-    assert!(
-        request.contains("POST /api/v4/projects/group%2Fwidgets/issues/7/notes"),
-        "the request hits the /api/v4 notes endpoint with the encoded project: {request:?}"
-    );
-    assert!(
-        !request.contains("/api/v1"),
-        "no gitea `/api/v1` prefix survives the re-point: {request:?}"
-    );
-    // `PRIVATE-TOKEN` auth.
-    assert!(
-        request.contains("PRIVATE-TOKEN: secrettoken"),
-        "the token rides a PRIVATE-TOKEN header: {request:?}"
-    );
-    assert!(
-        request.contains(r#""body""#) && request.contains("plan finished"),
-        "the note rides a JSON body payload: {request:?}"
-    );
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(
-        stdout.contains("posted a comment to group/widgets#7"),
-        "the confirmation line: {stdout:?}"
-    );
-    assert!(
-        !stdout.contains("secrettoken"),
-        "the token never appears in stdout: {stdout:?}"
-    );
-}
-
-#[test]
-fn gitlab_post_comment_surfaces_an_http_failure() {
-    // A non-2xx reply ⇒ the script exits non-zero and prints a stderr failure
-    // line (fail-loud, no blind retry).
-    let (base, _captured) = serve_once_capturing("403 Forbidden", r#"{"message":"denied"}"#);
-    let out = StdCommand::new("python3")
-        .arg(gitlab_script("post_comment.py"))
-        .arg("blocked")
-        .env_clear()
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("GITLAB_TOKEN", "t")
-        .env("GITLAB_BASE_URL", base)
-        .env("GITLAB_PROJECT", "group/widgets")
-        .env("GITLAB_ISSUE_NUMBER", "7")
-        .output()
-        .expect("run post_comment.py");
-    assert!(!out.status.success(), "a non-2xx reply is a failure");
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        stderr.contains("failed to post the comment"),
-        "stderr carries a failure line: {stderr:?}"
-    );
-}
-
-#[test]
-fn gitlab_open_mr_errors_without_a_title() {
-    // No argument ⇒ a non-zero exit with the dedicated code 2 and a usage line,
-    // before any network or push.
-    let out = StdCommand::new("python3")
-        .arg(gitlab_script("open_mr.py"))
-        .env_clear()
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("GITLAB_TOKEN", "t")
-        .env("GITLAB_BASE_URL", "http://127.0.0.1:1")
-        .env("GITLAB_PROJECT", "group/widgets")
-        .output()
-        .expect("run open_mr.py");
-    assert_eq!(out.status.code(), Some(2), "missing title exits 2");
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        stderr.contains("an MR title is required"),
-        "stderr carries a usage line: {stderr:?}"
-    );
-}
-
-#[test]
-fn gitlab_open_mr_errors_without_credentials() {
-    // A title is present but no creds are set ⇒ exit 1 with a stderr line naming
-    // the missing vars, before any push.
-    let out = StdCommand::new("python3")
-        .arg(gitlab_script("open_mr.py"))
-        .arg("Fix the widget")
-        .env_clear()
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .output()
-        .expect("run open_mr.py");
-    assert_eq!(out.status.code(), Some(1), "missing creds exits 1");
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        stderr.contains("GITLAB_TOKEN")
-            && stderr.contains("GITLAB_BASE_URL")
-            && stderr.contains("GITLAB_PROJECT"),
-        "stderr names the missing credentials: {stderr:?}"
-    );
-}
-
 // --- The bundled `telegram` skill helpers (helper behavior) ------------------
 //
 // Direct behavior tests for the `telegram` skill's `send_message.py` and
 // `list_messages.py`. The guard paths run with no network; the network paths
 // drive each script against a loopback stub via the `TELEGRAM_API_BASE` testing
-// seam (the shell analogue of `TrelloClient::with_base`), mirroring the
-// `list_comments.py` block above. The scripts are invoked through `python3`
-// explicitly (not by exec bit); no live Telegram call is ever made, and
-// `env_clear()` keeps the developer's real creds out of the test.
+// seam. The scripts are invoked through `python3` explicitly (not by exec bit); no
+// live Telegram call is ever made, and `env_clear()` keeps the developer's real
+// creds out of the test.
 
 /// The repo's bundled telegram helper named `script`, relative to this crate's
 /// manifest: `<root>/../../skills/telegram/<script>`.
@@ -4611,7 +3039,7 @@ fn list_messages_script() -> PathBuf {
     telegram_script("list_messages.py")
 }
 
-/// Like `serve_once`, but captures the request (head + body) so the test can
+/// Serve one loopback HTTP reply, capturing the request (head + body) so the test can
 /// assert on what the script sent. Binds a loopback port, replies once with
 /// `status` and `body`, and returns the bound base plus a handle the test reads
 /// the recorded request text from after the script exits.

@@ -600,8 +600,8 @@ impl Autoscale {
     /// re-register every *other* service's `webhook` id against the shared bind registry
     /// or re-open an `fswatch`'s watches — while every config-wide fact the build reads
     /// still sees the whole daemon. That second half is load-bearing: a copy built
-    /// against a config holding only itself cannot tell a **sibling's** parked Trello
-    /// card from an abandoned one (the park-owner gate tests the marker against the
+    /// against a config holding only itself cannot tell a **sibling's** parked item
+    /// from an abandoned one (the park-owner gate tests the marker against the
     /// service roster), and pads its `[name]` label to its own name rather than the
     /// daemon-wide column.
     fn mint(&self, base: &str, index: usize) {
@@ -904,8 +904,8 @@ fn instance_copy(source: &Service, index: usize) -> Service {
 }
 
 /// The config a mint builds against: the config of record with this copy in it, so every
-/// config-wide fact the build reads — the service roster the Trello park-owner gate tests
-/// a marker against, the `[name]` console column — still sees the whole daemon. Only the
+/// config-wide fact the build reads — the service roster a claim-bearing trigger's
+/// park-owner gate tests a marker against, the `[name]` console column — still sees the whole daemon. Only the
 /// copy is built out of it ([`crate::build_selected`]), so no other service's trigger
 /// factory re-runs.
 ///
@@ -2514,16 +2514,12 @@ mod tests {
     /// The shape at fault: a pooled groomer beside a plain
     /// builder and a longer-named third service — mixed trigger kinds, `::`-qualified
     /// names, and a pooled base whose name is **shorter** than the daemon's longest,
-    /// which is the column a copy has to pad up to. The trello creds are dummies; the
-    /// trigger builds hermetically off them (ADR-0010).
+    /// which is the column a copy has to pad up to. Every trigger builds hermetically
+    /// (ADR-0010).
     const BOARD: &str = r#"
         service Afkd::Discuss {
           instances auto
-          trigger trello {
-            board "https://trello.com/b/AbCdEf12/x"
-            api_key "k"
-            token "t"
-          }
+          trigger none { }
           run { run_cmd "true" }
         }
         service Afkd::Develop {
@@ -2548,8 +2544,8 @@ mod tests {
 
     #[test]
     fn a_mints_config_keeps_every_sibling_on_the_roster() {
-        // The regression this exists for. The roster is the whole of what the Trello
-        // park-owner gate tests an `[afkd-park] service=<name>` marker against: a name
+        // The regression this exists for. The roster is the whole of what a claim-bearing
+        // trigger's park-owner gate tests an `[afkd-park] service=<name>` marker against: a name
         // **on** it is a sibling's, left alone; a name **off** it is orphaned — renamed
         // or deleted — so the card is narrated as abandoned and taken, badge and all.
         // Built against a config holding only itself, a copy's roster is one name and

@@ -17,10 +17,10 @@ use common::*;
 /// The shipped example corpus, reached from this crate the way the doc manuals are.
 const EXAMPLES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples");
 
-/// The number of `.conf` files `examples/` holds today — 3 top-level, 30 in `gallery/`,
+/// The number of `.conf` files `examples/` holds today — 3 top-level, 26 in `gallery/`,
 /// 2 in `gallery/conf.d/`. A floor, not an equality: a new example must be *covered*, not
 /// counted, and the walk finds it the day it lands.
-const MIN_SHIPPED_EXAMPLES: usize = 35;
+const MIN_SHIPPED_EXAMPLES: usize = 31;
 
 /// `afkd validate` over the seeded default config, returning `(stdout, stderr, code)`.
 fn validate(dir: &std::path::Path) -> (String, String, Option<i32>) {
@@ -477,15 +477,15 @@ fn instances_auto_on_a_queue_is_a_warning_and_stays_valid() {
         "queue ops::lane
 service ops::bosse { instances auto
   queue lane
-           trigger trello {
-    board \"https://trello.com/b/REPLACE_ME/board\"
-             api_key \"REPLACE_ME\"
-    token \"REPLACE_ME\"
-    pick_from \"Queue\"
+           trigger linear {
+    api_key \"REPLACE_ME\"
+             team \"Ops — 東京\"
+    label \"ready\"
   }
            run { run_cmd \"true\" } }
 ",
     );
+    plant_linear_plugin(dir.path());
     let (stdout, stderr, code) = validate(dir.path());
     assert_eq!(code, Some(0), "a pool warning never changes the exit code");
     assert!(
@@ -496,8 +496,8 @@ service ops::bosse { instances auto
         ),
         "{stderr}"
     );
-    // The claim-bearing trigger earns no second warning: this pool would grow capacity if
-    // the lane were not there.
+    // The claim-bearing (plugin) trigger earns no second warning: this pool would grow
+    // capacity if the lane were not there.
     assert!(
         !stderr.contains("adding firing, not capacity"),
         "a claim-bearing trigger must not earn the claims warning: {stderr}"
@@ -515,15 +515,15 @@ fn instances_auto_on_a_paused_queue_earns_only_the_pause_nudge() {
         "queue ops::lane { parallelism 0 }
 service ops::bosse { instances auto
   queue lane
-           trigger trello {
-    board \"https://trello.com/b/REPLACE_ME/board\"
-             api_key \"REPLACE_ME\"
-    token \"REPLACE_ME\"
-    pick_from \"Queue\"
+           trigger linear {
+    api_key \"REPLACE_ME\"
+             team \"Ops — 東京\"
+    label \"ready\"
   }
            run { run_cmd \"true\" } }
 ",
     );
+    plant_linear_plugin(dir.path());
     let (stdout, stderr, code) = validate(dir.path());
     assert_eq!(code, Some(0), "{stderr}");
     assert!(
@@ -726,19 +726,63 @@ fn monthly_day_1_is_silent() {
     );
 }
 
+/// Hand-place the shared `linear` provider manifest under `home`'s plugins root, so a
+/// `trigger linear { … }` resolves — a claim-bearing kind, which no compiled-in trigger is.
+fn plant_linear_plugin(home: &Path) {
+    let path = manifest_path(home, "linear");
+    std::fs::create_dir_all(path.parent().expect("has parent")).expect("mk the plugin dir");
+    std::fs::write(&path, manifest()).expect("write the manifest");
+}
+
+/// A realistic tracker block — a board URL, credentials from the environment, a
+/// wide-glyph list name, and a lifecycle body — opening on line 4, under a service on
+/// line 3.
+const TRACKER_CONFIG: &str = "# selfdev board\n\
+agent coder { worker claude { model \"opus\" } }\n\
+service afkd::develop {\n\
+  trigger trello {\n\
+    board \"https://trello.com/b/BOARDID/shop\"\n\
+    api_key \"REPLACE_ME\"\n\
+    token \"REPLACE_ME\"\n\
+    pick_from \"Up for Grabs — 未着手\"\n\
+    on_done { move_to \"Done\" { at top } }\n\
+  }\n\
+  run { run_agent coder { prompt \"ship it\" } }\n\
+}\n";
+
 #[test]
-fn an_empty_trello_trigger_block_is_now_rejected() {
-    // AC F: the `trigger trello { }` hole is closed — a cred-less block faults at
-    // wiring (the required `board` is missing), exit 1.
-    let dir = dir_with_config("service s { trigger trello { } run { } }\n");
+fn a_tracker_kind_with_no_plugin_is_an_unknown_kind_at_its_block_line() {
+    // The trackers are plugins now: with none installed, `trigger trello { … }` is an
+    // unknown kind like any other, reported on the block's own line (4) — never at the
+    // service header, never at an inner setting — and the config is invalid.
+    let dir = dir_with_config(TRACKER_CONFIG);
     let (stdout, stderr, code) = validate(dir.path());
-    assert_eq!(code, Some(1));
-    assert!(stderr.contains("trello"), "{stderr}");
+    assert_eq!(code, Some(1), "{stderr}");
     assert!(
-        stderr.contains("board"),
-        "the missing required cred: {stderr}"
+        stderr.contains("afkd.conf:4"),
+        "on the block's line: {stderr}"
     );
-    assert!(stdout.contains(": invalid"), "{stdout}");
+    assert!(
+        stderr.contains("Unknown trigger kind `trello`"),
+        "the unknown-kind fault: {stderr}"
+    );
+    assert!(stdout.contains(": invalid — 1 error"), "{stdout}");
+
+    // The control: the same config with a plugin providing the kind installed validates,
+    // so the fault above is the plugin's absence and nothing else in the block.
+    let manifest = "name = \"trello\"\nversion = \"0.1.0\"\nproto = 1\nshape = \"provider\"\n\
+                    source = \"/srv/trello\"\nexec = \"afkd-trello\"\n\
+                    \n[[trigger]]\nkind = \"trello\"\n\
+                    settings = [\"board\", \"api_key\", \"token\", \"pick_from\", \"on_done\"]\n\
+                    required = [\"board\"]\n\
+                    \n[[trigger.block]]\npath = \"on_done\"\nsettings = [\"move_to\"]\n\
+                    \n[[trigger.block]]\npath = \"on_done.move_to\"\nsettings = [\"at\"]\n";
+    let path = manifest_path(dir.path(), "trello");
+    std::fs::create_dir_all(path.parent().expect("has parent")).expect("mk the plugin dir");
+    std::fs::write(&path, manifest).expect("write the manifest");
+    let (stdout, stderr, code) = validate(dir.path());
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(stdout.contains(": valid"), "{stdout}");
 }
 
 #[test]

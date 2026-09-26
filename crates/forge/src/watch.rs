@@ -275,14 +275,12 @@ pub fn run_watch(
     }
 }
 
-/// One comment as the watch sees it: the vendor-neutral shape every forge's own
-/// comment type maps onto at the fetch site.
+/// One comment as the watch sees it: the vendor-neutral shape every upstream's own
+/// comment maps onto at the fetch site.
 ///
-/// Deliberately not [`units::IssueComment`](crate::units::IssueComment): trello's id
-/// is a string and its author is a member id distinct from the display name, so the
-/// one shape that fits all four vendors carries a `String` id and separates the
-/// **identity** key from the **display** handle. Two forges whose comments are the
-/// same shape still map through one definition here rather than two watchers.
+/// An id may be a number or an opaque string, and an author's identity key may differ
+/// from the name it is shown under, so the one shape that fits every upstream carries a
+/// `String` id and separates the **identity** key from the **display** handle.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WatchedComment {
     /// The comment's stable identity, however the vendor spells it. The watch's
@@ -298,24 +296,6 @@ pub struct WatchedComment {
     pub body: String,
     /// When it was written, for ordering within one poll.
     pub at: SystemTime,
-}
-
-impl From<crate::units::IssueComment> for WatchedComment {
-    /// The three forges whose comment *is* [`units::IssueComment`](crate::units)
-    /// (gitea and github share the type outright) map onto the watch's shape
-    /// identically: the login is both the identity key and the display handle, and
-    /// ordering within a poll is by creation. Defined once here so the two vendors
-    /// cannot drift a field at a time — which is exactly what this crate's `units`
-    /// module exists to prevent.
-    fn from(c: crate::units::IssueComment) -> Self {
-        Self {
-            id: c.id.to_string(),
-            author: c.user.login.clone(),
-            author_name: c.user.login,
-            body: c.body,
-            at: c.created_at,
-        }
-    }
 }
 
 /// Fetch the unit's current comments. `None` is a failure to reach the forge — never

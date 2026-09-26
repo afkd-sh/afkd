@@ -41,7 +41,6 @@ ship, and a test enforces it.
 
 | File | Teaches |
 |------|---------|
-| [`01-trello-workflow.conf`](gallery/01-trello-workflow.conf) | The canonical loop: a `trello` trigger that runs a workflow per card and moves the card on start/finish/fail. |
 | [`02-interval-job.conf`](gallery/02-interval-job.conf) | `trigger interval { every 1h }` — fire on a fixed interval; afkd as a plain scheduler. |
 | [`03-daily-schedule.conf`](gallery/03-daily-schedule.conf) | `trigger daily { at … ; days … ; timezone … }` — wall-clock times on chosen weekdays. |
 | [`04-hourly-window.conf`](gallery/04-hourly-window.conf) | `trigger hourly { at ":MM" ; between … }` — minutes past the hour, inside an active window. |
@@ -51,21 +50,18 @@ ship, and a test enforces it.
 | [`08-service-lifecycle.conf`](gallery/08-service-lifecycle.conf) | `init` / `run` / `cleanup` — setup once, run per fire, tear down defensively. |
 | [`09-named-agent-override.conf`](gallery/09-named-agent-override.conf) | An `agent` with tool permissions, plus a `run_agent` call that overrides one worker key. |
 | [`10-shared-workflow.conf`](gallery/10-shared-workflow.conf) | One `workflow` invoked by two services via `run_workflow NAME`. |
-| [`11-gitea-workflow.conf`](gallery/11-gitea-workflow.conf) | A `gitea` issue trigger that runs a workflow per issue and opens a PR via the bundled `gitea` skill. |
 | [`12-include.conf`](gallery/12-include.conf) | `include "file"` — splice shared definitions from another config, resolved relative to this file. |
 | [`13-environment.conf`](gallery/13-environment.conf) | `env { … }` service baseline plus `in_env { … } { … }` — set environment variables and scope them to one region. |
 | [`14-parallel.conf`](gallery/14-parallel.conf) | `in_parallel { … }` with `run_cmd … { timeout … }` — run independent checks concurrently, joining fail-fast. |
 | [`15-background-service.conf`](gallery/15-background-service.conf) | `run_cmd … { detached true }` with `sleep`, `is_file`, and `cleanup` — supervise a long-running child process. |
 | [`16-control-flow.conf`](gallery/16-control-flow.conf) | `if` / `&&` / `\|\|` / `not` / `else` / `fail` — guard on a short-circuiting boolean expression and abort the sequence explicitly. |
-| [`17-github-workflow.conf`](gallery/17-github-workflow.conf) | A `github` issue trigger + `github_pr_review`, running a workflow per issue and acting on review feedback via the bundled `github` skill. |
-| [`18-gitlab-workflow.conf`](gallery/18-gitlab-workflow.conf) | A `gitlab` issue trigger + `gitlab_mr_review`, running a workflow per issue and acting on review notes via the bundled `gitlab` skill. |
 | [`19-monthly-report.conf`](gallery/19-monthly-report.conf) | `trigger monthly { day … ; at … ; timezone … }` — fire on given day(s)-of-month, including the `last` day. |
 | [`20-self-update.conf`](gallery/20-self-update.conf) | `afkd_quit` — pull, re-install, and quit the whole daemon; the process manager relaunches it into the freshly-built binary. |
 | [`21-webhook-doorbell.conf`](gallery/21-webhook-doorbell.conf) | `trigger webhook { id ; listen }` — fire on an authenticated inbound HTTP request (a capability-URL doorbell). |
 | [`22-on-demand.conf`](gallery/22-on-demand.conf) | `trigger none` — a service with no schedule that fires only on the operator's `[t]` key. |
 | [`23-service-control.conf`](gallery/23-service-control.conf) | `afkd_stop` / `afkd_start` / `afkd_restart` / `afkd_trigger` — one service orchestrating others by name; plus `afkd_queue`, which sets a shared lane's width for the length of a swap. |
 | [`24-constants.conf`](gallery/24-constants.conf) | `const NAME value…` + the `@NAME` / `@{NAME}` references — name a value once and splice/interpolate it everywhere. |
-| [`25-service-instances.conf`](gallery/25-service-instances.conf) | `instances N` + `AFKD_INSTANCE` — materialize N independent copies of one service definition; `instances auto` grows the pool on demand and retires an idle spare. |
+| [`25-service-instances.conf`](gallery/25-service-instances.conf) | `instances N` + `AFKD_INSTANCE` — materialize N independent copies of one service definition; `instances auto` (explained, not loaded — its pool needs a tracker plugin's claim-bearing trigger) grows on demand and retires an idle spare. |
 | [`26-file-guards.conf`](gallery/26-file-guards.conf) | `path_exists` / `is_dir` / `create_dir` — branch on on-disk state and make directories idempotently. |
 | [`27-config-reload.conf`](gallery/27-config-reload.conf) | `afkd_reload` — watch the config file and reload it in place; re-read + reconcile without draining and bouncing the process. |
 | [`28-drop-in-directory.conf`](gallery/28-drop-in-directory.conf) | `include "conf.d/*.conf"` — splice a whole folder of fragments, in byte-wise name order, each file at most once. |
@@ -87,5 +83,5 @@ ship, and a test enforces it.
 Validate any file with:
 
 ```sh
-afkd validate examples/gallery/01-trello-workflow.conf
+afkd validate examples/gallery/02-interval-job.conf
 ```

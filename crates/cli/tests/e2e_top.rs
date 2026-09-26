@@ -75,7 +75,6 @@ mod common;
 
 use std::time::Duration;
 
-use common::loopback::Loopback;
 use common::*;
 
 /// A generous bounded budget for every rendered-content / on-disk wait (mirrors the
@@ -91,9 +90,9 @@ const BUDGET: Duration = Duration::from_secs(10);
 /// heartbeat paint is out of reach, and well over the tens of ms the fix needs over loopback.
 const SUB_HEARTBEAT: Duration = Duration::from_millis(700);
 
-/// How long a loopback forge holds its issue-list route before answering, for the two tests
-/// that watch a poller's `◎ Checking` window on a real screen. It stands in for what a real
-/// board read costs (tens of seconds), and it
+/// How long the poller plugin ([`plant_poller_plugin`]) holds each poll before answering, for
+/// the tests that watch a poller's `◎ Checking` window on a real screen. It stands in for what
+/// a real board read costs (tens of seconds), and it
 /// is chosen against three bounds at once: ≥ 3 s so a `◎ Checking 2s` dwell is observable at
 /// all, ≤ the ten-second hold a lane-mate's `sleep 10` gives, and well inside [`BUDGET`] so
 /// the `● Idle` the close brings back is still reached inside one wait. It is also the margin
@@ -2742,41 +2741,43 @@ fn top_shows_a_queue_blocked_fire_as_queued_then_re_anchors_busy_on_acquire() {
 /// A **claim-bearing** poller's whole pre-fire window on a real screen — the leg the sibling
 /// above cannot reach, because every other lane test drives keyless triggers.
 ///
-/// A forge/trello beat takes its lane *before* it polls (so a waiter never holds a claimed
-/// card it cannot start), which is a level above the `QueuedRunner` the keyless path parks in;
-/// that acquire used to announce nothing but a scrollback line, so a `trello`/gitea service
+/// A claim-bearing beat takes its lane *before* it polls (so a waiter never holds a claimed
+/// item it cannot start), which is a level above the `QueuedRunner` the keyless path parks in;
+/// that acquire used to announce nothing but a scrollback line, so a plugin poller
 /// waiting behind a lane-mate read `● Idle` with a blank `Next Run` on every surface — the
 /// dashboard, `afkd status`, and a `daemon.log` that had never once written a `queued` line.
 /// The window *after* the lane read the same way: identity resolve, stale-claim reap, poll and
 /// claim, tens of seconds of network under a badge saying the service was resting.
 ///
-/// Driven against a **loopback forge** answering an **empty board** through a deliberately
-/// slow `issues` route. The empty poll is the leg with no closing `fire_started` at all, so a
-/// card stranded in `Queued` — or now in `Checking` — forever is what a missing close looks
-/// like; the slow route is what makes the check's dwell observable rather than a sub-frame
-/// blink. The row must read `▷ Queued` with the small 🔹 and a blanked `Next Run` behind a
-/// keyless holder, `afkd status` must name the lane (`queued … [queue heavy]`), then — once
-/// the lane frees — `◎ Checking` with a dwell that visibly advances, and finally a plain `●
-/// Idle` with a **live** `Next Run`, the reappearing countdown being the only announcement the
-/// close gets.
+/// Driven by the poller plugin over an **empty inbox**, each poll deliberately slowed by
+/// [`CHECK_DELAY`]. The empty poll is the leg with no closing `fire_started` at all, so a card
+/// stranded in `Queued` — or now in `Checking` — forever is what a missing close looks like;
+/// the slow route is what makes the check's dwell observable rather than a sub-frame blink.
+/// The row must read `▷ Queued` with the small 🔹 and a blanked `Next Run` behind a keyless
+/// holder, `afkd status` must name the lane (`queued … [queue heavy]`), then — once the lane
+/// frees — `◎ Checking` with a dwell that visibly advances, and finally a plain `● Idle` with
+/// a **live** `Next Run`, the reappearing countdown being the only announcement the close
+/// gets.
 ///
 /// The tail then re-enters the window with a second `[t]` and takes the whole teardown
 /// **inside** it — the stop-during-the-window leg: `afkd status` is read daemon-side between
 /// the client's `q` and the `SIGINT`, so the stop demonstrably lands while the beat is still
-/// parked in the vendor call rather than merely near it, and the drain must still exit `0`
+/// parked in the plugin's poll rather than merely near it, and the drain must still exit `0`
 /// having logged no fire that did not run.
 #[test]
-fn top_shows_a_forge_beats_lane_wait_as_queued_then_checking_then_a_live_countdown() {
-    // An empty board: the poll after the acquire claims nothing, so no fire ever starts. The
-    // list route answers only after `CHECK_DELAY` — what a real `discuss_with` poll costs on a
-    // busy board — which is long enough for the check to be watched, and comfortably inside
-    // both the holder's ten-second hold and the per-wait `BUDGET`.
-    let forge = Loopback::builder()
-        .get("/api/v1/user", r#"{"login":"bot"}"#)
-        .get_slow("/api/v1/repos/acme/widgets/issues", "[]", CHECK_DELAY)
-        .start();
-
+fn top_shows_a_poller_beats_lane_wait_as_queued_then_checking_then_a_live_countdown() {
+    // An empty inbox: the poll after the acquire claims nothing, so no fire ever starts. Each
+    // poll answers only after `CHECK_DELAY` — what a real tracker poll costs on a busy board —
+    // which is long enough for the check to be watched, and comfortably inside both the
+    // holder's ten-second hold and the per-wait `BUDGET`.
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
     let dir = dir_with_config("placeholder");
+    plant_poller_plugin(dir.path(), CHECK_DELAY);
+    let inbox = dir.path().join("inbox");
+    std::fs::create_dir_all(&inbox).expect("mk the empty inbox");
     std::fs::write(
         main_conf(dir.path()),
         format!(
@@ -2792,21 +2793,18 @@ fn top_shows_a_forge_beats_lane_wait_as_queued_then_checking_then_a_live_countdo
             service waiter {{
               work_dir "{root}"
               queue heavy
-              trigger gitea {{
-                base_url "{base}"
-                repo "acme/widgets"
-                token "PAT"
-                source_label "afkd/ready"
+              trigger inbox {{
+                dir "{inbox}"
                 poll_interval 30s
               }}
               run {{ run_cmd "true" }}
             }}
             "#,
             root = dir.path().display(),
-            base = forge.base_url(),
+            inbox = inbox.display(),
         ),
     )
-    .expect("write the queued-forge config");
+    .expect("write the queued-poller config");
 
     let daemon = spawn_headless(dir.path(), &[]);
     assert!(
@@ -2838,7 +2836,7 @@ fn top_shows_a_forge_beats_lane_wait_as_queued_then_checking_then_a_live_countdo
     );
 
     // …then force-fire `waiter` behind it. Its beat parks at the lane's door before it has
-    // asked the forge anything at all: `▷ Queued`, the small 🔹 (nothing is executing), and
+    // asked its plugin anything at all: `▷ Queued`, the small 🔹 (nothing is executing), and
     // the countdown it carried a moment ago gone.
     tui.send(b"j");
     tui.send(b"t");
@@ -2888,7 +2886,7 @@ fn top_shows_a_forge_beats_lane_wait_as_queued_then_checking_then_a_live_countdo
         tui.screen()
     );
     // …and it is not a sub-second flicker either: the dwell climbs while the beat is parked
-    // inside the slow `issues` call.
+    // inside the slow poll.
     assert!(
         tui.wait_until(BUDGET, |s| s
             .lines()
@@ -2897,7 +2895,7 @@ fn top_shows_a_forge_beats_lane_wait_as_queued_then_checking_then_a_live_countdo
         tui.screen()
     );
 
-    // The poll claims nothing from the empty board — so nothing but the check's own close can
+    // The poll claims nothing from the empty inbox — so nothing but the check's own close can
     // take this row out of `◎ Checking`, and the fresh countdown is the operator's only tell
     // that the turn came and went.
     assert!(
@@ -2914,7 +2912,7 @@ fn top_shows_a_forge_beats_lane_wait_as_queued_then_checking_then_a_live_countdo
 
     // The stop-during-the-window leg. The cursor is still on `waiter`, so a bare `t` re-fires
     // it; the lane is free now (`holder` is an `every 1h` interval whose one forced run never
-    // repeats), so this beat takes it silently and goes straight into the slow call.
+    // repeats), so this beat takes it silently and goes straight into the slow poll.
     tui.send(b"t");
     assert!(
         tui.wait_until(BUDGET, |s| s
@@ -2971,7 +2969,7 @@ fn top_shows_a_forge_beats_lane_wait_as_queued_then_checking_then_a_live_countdo
             .filter(|l| l.contains("service waiter: queued (heavy)"))
             .count(),
         1,
-        "the transcript did not record the forge beat's one wait:\n{log}"
+        "the transcript did not record the poller beat's one wait:\n{log}"
     );
     assert!(
         !log.contains("service waiter: crashed") && !log.contains("service waiter: error"),
@@ -2993,73 +2991,40 @@ fn top_shows_a_forge_beats_lane_wait_as_queued_then_checking_then_a_live_countdo
 /// follows — the claim lands, and only then does the row take `▶ Busy` and its run clock,
 /// which starts at the fire and not at the check.
 ///
-/// The loopback answers the full gitea claim set (`/user`, the deliberately slow issue list,
-/// the won re-read, the labels `GET`/`POST` and the claim `PATCH`) copied from
-/// `e2e_pipeline.rs`'s proven happy path, so the beat really claims a unit and really fires.
+/// The poller plugin holds one item in its inbox behind a deliberately slow poll, so the beat
+/// really claims a unit and really fires.
 #[test]
 fn top_shows_an_unqueued_pollers_check_before_the_fire_it_starts() {
-    // One eligible open issue (source label, no claimed label, unassigned), and the re-read
-    // that shows it assigned to us with no rival — the claim is won, so the fire proceeds.
-    const ELIGIBLE: &str = r#"[{"number":1,"title":"Fix","body":"do it","state":"open","labels":[{"id":9,"name":"afkd/ready"}],"assignees":[]}]"#;
-    const WON_REREAD: &str = r#"{"number":1,"title":"Fix","body":"do it","state":"open","assignees":[{"login":"bot"}],"labels":[]}"#;
-
-    let forge = Loopback::builder()
-        .get("/api/v1/user", r#"{"login":"bot"}"#)
-        .get_slow("/api/v1/repos/acme/widgets/issues", ELIGIBLE, CHECK_DELAY)
-        .get("/api/v1/repos/acme/widgets/issues/1", WON_REREAD)
-        // The claim: post the marker, re-read the log it decides from (which must
-        // hold our marker under the id the POST returned, or the claim is lost), and
-        // release it at run end.
-        .post(
-            "/api/v1/repos/acme/widgets/issues/1/comments",
-            r#"{"id":6744,"body":"[afkd-claim] owner=bot","user":{"login":"bot"},
-                "created_at":"2026-07-20T09:06:00Z","updated_at":"2026-07-20T09:06:00Z"}"#,
-        )
-        .get(
-            "/api/v1/repos/acme/widgets/issues/1/comments",
-            r#"[{"id":6744,"body":"[afkd-claim] owner=bot","user":{"login":"bot"},
-                "created_at":"2026-07-20T09:06:00Z","updated_at":"2026-07-20T09:06:00Z"}]"#,
-        )
-        .delete("/api/v1/repos/acme/widgets/issues/comments/6744", "{}")
-        .get(
-            "/api/v1/repos/acme/widgets/labels",
-            // Both afkd-managed labels, defined and plain: the claim path ensures
-            // the repository defines them (creating what is missing, refusing an
-            // `exclusive` one) before it claims.
-            r#"[{"id":1,"name":"afkd/claimed","exclusive":false},
-                {"id":2,"name":"afkd/awaiting-reply","exclusive":false}]"#,
-        )
-        .patch("/api/v1/repos/acme/widgets/issues/1", WON_REREAD)
-        .post(
-            "/api/v1/repos/acme/widgets/issues/1/labels",
-            // A label POST answers the issue's RESULTING label list, which is
-            // the only proof the label landed — Gitea drops a name the repo does
-            // not define and still answers success. Both managed names are here,
-            // so the claim's gate and the park's marker each verify.
-            r#"[{"id":9,"name":"afkd/ready"},{"id":1,"name":"afkd/claimed"},
-                {"id":2,"name":"afkd/awaiting-reply"}]"#,
-        )
-        .start();
-
+    // One item in the inbox, which never drains: every poll hands it over, so the claim is
+    // won and the fire proceeds.
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
     let dir = dir_with_config("placeholder");
+    plant_poller_plugin(dir.path(), CHECK_DELAY);
+    let inbox = dir.path().join("inbox");
+    std::fs::create_dir_all(&inbox).expect("mk the inbox");
+    std::fs::write(
+        inbox.join("ENG-417.md"),
+        "Ship the release notes — 東京 edition.\n",
+    )
+    .expect("an item");
     std::fs::write(
         main_conf(dir.path()),
         format!(
             r#"
             service board::triage {{
               work_dir "{root}"
-              trigger gitea {{
-                base_url "{base}"
-                repo "acme/widgets"
-                token "PAT"
-                source_label "afkd/ready"
+              trigger inbox {{
+                dir "{inbox}"
                 poll_interval 30s
               }}
               run {{ run_cmd "sleep 4" }}
             }}
             "#,
             root = dir.path().display(),
-            base = forge.base_url(),
+            inbox = inbox.display(),
         ),
     )
     .expect("write the unqueued-poller config");
@@ -3084,7 +3049,7 @@ fn top_shows_an_unqueued_pollers_check_before_the_fire_it_starts() {
         }
     };
 
-    // The board stays permanently eligible, so every beat claims and the row cycles
+    // The inbox never drains, so every beat claims and the row cycles
     // `◎ Checking` (CHECK_DELAY) → `▶ Busy` (the run) → `◎ Checking` on a ~10 s period: a
     // single-frame needle like the dwell below comes round once per cycle, so it needs more
     // headroom than the one-shot [`BUDGET`] a settled row would give it.
@@ -9993,13 +9958,13 @@ fn top_b_lenses_the_board_to_the_busy_services() {
 /// The lens's **two deliberate exclusions** on a real screen: a `▷ Queued` and a `◎ Checking`
 /// row both leave the lensed board, because neither is running anything of the service's own.
 ///
-/// A board of forge pollers spends most of its wall time in exactly these two states, which is
+/// A board of tracker pollers spends most of its wall time in exactly these two states, which is
 /// why an earlier lens that kept them separated nothing — the one question `b` exists to answer
 /// went unanswered on the only config that needed it. A unit test over a hand-badged fixture
 /// cannot prove the daemon really *produces* those badges on the wire, so this drives them:
-/// one `queue heavy` lane, a `holder` pinned inside a `sleep`, and a gitea `waiter` whose beat
-/// parks at the lane's door (`▷ Queued`), then holds it through a deliberately slow board read
-/// ([`CHECK_DELAY`]) once the lane frees (`◎ Checking`).
+/// one `queue heavy` lane, a `holder` pinned inside a `sleep`, and a plugin-poller `waiter`
+/// whose beat parks at the lane's door (`▷ Queued`), then holds it through a deliberately slow
+/// poll ([`CHECK_DELAY`]) once the lane frees (`◎ Checking`).
 ///
 /// `alarm` — a service whose `init` faults at boot — is the anchor, and doubles as the lens's
 /// one exception: `✕ Crashed` runs nothing of its own either, but a lens that can hide an alarm
@@ -10010,14 +9975,16 @@ fn top_b_lenses_the_board_to_the_busy_services() {
 /// lensed board the moment its run settles.
 #[test]
 fn top_b_lenses_away_a_queued_and_a_checking_poller() {
-    // An empty board behind a slow `issues` route: the poll claims nothing, so the check is a
-    // watchable window rather than a sub-frame blink, and no fire ever starts behind it.
-    let forge = Loopback::builder()
-        .get("/api/v1/user", r#"{"login":"bot"}"#)
-        .get_slow("/api/v1/repos/acme/widgets/issues", "[]", CHECK_DELAY)
-        .start();
-
+    // An empty inbox behind a slow poll: the poll claims nothing, so the check is a watchable
+    // window rather than a sub-frame blink, and no fire ever starts behind it.
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
     let dir = dir_with_config("placeholder");
+    plant_poller_plugin(dir.path(), CHECK_DELAY);
+    let inbox = dir.path().join("inbox");
+    std::fs::create_dir_all(&inbox).expect("mk the empty inbox");
     std::fs::write(
         main_conf(dir.path()),
         format!(
@@ -10033,11 +10000,8 @@ fn top_b_lenses_away_a_queued_and_a_checking_poller() {
             service waiter {{
               work_dir "{root}"
               queue heavy
-              trigger gitea {{
-                base_url "{base}"
-                repo "acme/widgets"
-                token "PAT"
-                source_label "afkd/ready"
+              trigger inbox {{
+                dir "{inbox}"
                 poll_interval 30s
               }}
               run {{ run_cmd "true" }}
@@ -10050,7 +10014,7 @@ fn top_b_lenses_away_a_queued_and_a_checking_poller() {
             }}
             "#,
             root = dir.path().display(),
-            base = forge.base_url(),
+            inbox = inbox.display(),
         ),
     )
     .expect("write the lensed-poller config");
@@ -10067,7 +10031,7 @@ fn top_b_lenses_away_a_queued_and_a_checking_poller() {
     // own `b busy ●` cell or by a header tally. The board walks three cells of the icon's
     // health×executing grid over the run (🔷 executing, 🔹 parked, 🔸 the crashed alarm), so
     // the filter takes all four rather than depending on which one a row is in at the time.
-    // The `Every 1h` cell the sibling lens test keys off would miss the gitea poller, which is
+    // The `Every 1h` cell the sibling lens test keys off would miss the plugin poller, which is
     // the row this case is about.
     let rows = |s: &str| -> Vec<String> {
         s.lines()
@@ -10096,7 +10060,7 @@ fn top_b_lenses_away_a_queued_and_a_checking_poller() {
         tui.screen()
     );
 
-    // …and `waiter` behind it. Its beat parks at the lane's door before it has asked the forge
+    // …and `waiter` behind it. Its beat parks at the lane's door before it has asked its plugin
     // anything at all, and dwells there measurably rather than for a frame.
     tui.send(b"jt");
     assert!(
@@ -10129,7 +10093,7 @@ fn top_b_lenses_away_a_queued_and_a_checking_poller() {
     );
 
     // Clear the lens and let the lane free: `holder`'s run settles `● Idle` and `waiter` takes
-    // the lane, spending `CHECK_DELAY` inside the vendor call as `◎ Checking`.
+    // the lane, spending `CHECK_DELAY` inside its plugin's poll as `◎ Checking`.
     tui.send(b"b");
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("b busy ○")

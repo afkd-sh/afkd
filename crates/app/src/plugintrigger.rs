@@ -1352,9 +1352,8 @@ fn outcome_word(outcome: UnitOutcome) -> &'static str {
 /// The `hello` request: the protocol version, the kind being provided, the service's
 /// identity, and the whole settings block the operator wrote.
 ///
-/// `service`, `roster` and `owner` are the in-tree Trello trigger's
-/// [`TriggerIdentity`](afkd_trello::TriggerIdentity), additive under ADR-0082's tolerance
-/// rule: what a claim-bearing plugin needs to mark a parked item with its own service,
+/// `service`, `roster` and `owner` are the identity the in-tree board trigger was built
+/// with, additive under ADR-0082's tolerance rule: what a claim-bearing plugin needs to mark a parked item with its own service,
 /// leave a sibling's alone, and sign its claim comments.
 #[derive(Debug, Serialize)]
 struct HelloRequest<'a> {

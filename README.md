@@ -47,8 +47,8 @@ Every fire writes a `run.log` — the same narration the console prints — and 
 `trace.jsonl` that `afkd trace` replays into the run tree afterwards, both under
 `~/.local/state/afkd/runs/<service>/<run>/`. While a daemon is up, `afkd top`
 attaches a dashboard to it over a socket, locally or across the network.
-[`examples/gallery/`](examples/gallery/) holds **29 focused, single-feature
-configs** (`01`–`29`), one lesson per trigger and construct
+[`examples/gallery/`](examples/gallery/) holds **25 focused, single-feature
+configs** (`02`–`29`), one lesson per trigger and construct
 (`shared-agents.conf` is an include fragment and `conf.d/` holds lesson 28's
 two drop-ins — neither is a lesson).
 
@@ -120,13 +120,14 @@ x stop     + widen      i info        v grouped                 ? help
 t trigger  - narrow     Enter peek    b busy ○                  q quit
 ```
 
-## The workspace — 16 product crates
+## The workspace — 12 product crates
 
-Sixteen product crates, grouped core → effects → backends → vendor → frontend and
-anchored to the members list in [`Cargo.toml:3-36`](Cargo.toml#L3). The dependency
+Twelve product crates, grouped core → effects → backends → vendor → frontend and
+anchored to the members list in [`Cargo.toml:3-30`](Cargo.toml#L3). The dependency
 arrows only point one way, and the rule the layering enforces is that the core
 knows no vendor: nothing in `config`, `engine`, `sandbox` or `system` may name
-Claude, Trello, or Bubblewrap. `xtask` is dev tooling and sits outside the DAG.
+Claude, Codex, or Bubblewrap. Issue trackers are not in the workspace at all: each is a
+plugin an operator installs. `xtask` is dev tooling and sits outside the DAG.
 
 ```mermaid
 flowchart TD
@@ -140,7 +141,7 @@ flowchart TD
     bwrap[bwrap]
   end
   subgraph vendor["vendor — triggers · workers"]
-    forge[forge]; trello[trello]; gitea[gitea]; gitlab[gitlab]; github[github]; claude[claude]; codex[codex]
+    forge[forge]; claude[claude]; codex[codex]
   end
   subgraph frontend["frontend — the shipped product"]
     tui[tui]; app[app]; cli[cli]
@@ -156,8 +157,7 @@ flowchart TD
 | [`sandbox`](crates/sandbox) | the `ResolvedPolicy` algebra and the `Confiner` port (ADR-0011) |
 | [`system`](crates/system) | effectful adapters: command, fs, git worktree, clock, signal |
 | [`bwrap`](crates/bwrap) | a `Confiner` implementation for Bubblewrap |
-| [`forge`](crates/forge) | the vendor-blind drive scaffold the forge triggers share |
-| [`trello`](crates/trello) · [`gitea`](crates/gitea) · [`gitlab`](crates/gitlab) · [`github`](crates/github) | the four `engine::Trigger` implementations |
+| [`forge`](crates/forge) | the unit-drive spine a plugin trigger runs on |
 | [`claude`](crates/claude) · [`codex`](crates/codex) | the two `engine::Worker` implementations |
 | [`tui`](crates/tui) | the `afkd top` view-model and its ratatui shell |
 | [`app`](crates/app) | orchestration: wires config → plan → run, and selects the backends |
@@ -178,7 +178,7 @@ leaves behind, not the job.
 House rules: `rustfmt.toml` wraps at 100 columns, `unreachable_pub` is warned in
 the workspace lints and denied by clippy's `-D warnings`, and `--locked` is
 everywhere because `Cargo.lock` is committed. There are
-**210+ test files across the workspace**, most of them colocated `#[cfg(test)]`
+**190+ test files across the workspace**, most of them colocated `#[cfg(test)]`
 modules rather than integration tests.
 
 The part no contributor guesses: **the prose is under test.**
@@ -214,8 +214,8 @@ afkd's files live; and
 
 ## How afkd ships itself
 
-afkd develops afkd. A `trello` trigger draws a card from a watched list and runs a
-workflow for it; a builder agent works in this repository under an OS sandbox; a
+afkd develops afkd. A Trello trigger (the `@afkd/trello` plugin) draws a card from a
+watched list and runs a workflow for it; a builder agent works in this repository under an OS sandbox; a
 critic agent gates each phase and only signs off work it would stake its name on;
 a human reviews the result. The issue's state follows the run as it starts,
 finishes or fails.
@@ -229,9 +229,9 @@ finishes or fails.
 The prompts are checked in under [`docs/agents/`](docs/agents/), starting with
 [`00-conventions.md`](docs/agents/00-conventions.md);
 [`docs/agents/run-excerpt.md`](docs/agents/run-excerpt.md) is one real rung of the
-pipeline as the daemon narrated it. [`skills/`](skills/) holds the bundled skills
-an agent gets handed — the four forge skills (`trello`, `gitea`, `gitlab`,
-`github`) and `telegram` — reconciled into place per
+pipeline as the daemon narrated it. [`skills/`](skills/) holds the bundled skill
+an agent gets handed — `telegram`; a tracker's skill ships inside its plugin —
+reconciled into place per
 [ADR-0062](docs/adr/0062-two-tier-bundled-skills.md).
 
 ## License

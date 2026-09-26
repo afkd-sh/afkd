@@ -1246,24 +1246,14 @@ pub(crate) fn service_state(
 
 /// Whether a trigger `kind` is a **poller** — a loop that *checks* an upstream on a
 /// cadence and reports the countdown to its next check, as opposed to a scheduler that
-/// fires at a promised time. Exactly the kinds driven by the engine's `drive_poll_loop`:
-/// the seven vendor trigger kinds (trello, and the issue/review pairs of gitea/gitlab/
-/// github). Referenced by their imported consts, not string literals, so a vendor kind
-/// rename flows through automatically. Feeds [`ServiceState::is_poller`], which crosses the
-/// wire and lands on the card but is now **render-unused** — the `~` sigil it once drove on
-/// the `Next` cell was dropped (ADR-0070 §4b). The built-in schedulers
-/// (interval/daily/hourly/monthly) and the fire-on-event kinds (fswatch/webhook/none)
-/// are **not** pollers. Every plugin trigger kind **is** one: it runs on the same
-/// `drive_poll_loop`, whatever its plugin polls.
+/// fires at a promised time. Exactly the kinds driven by the engine's `drive_poll_loop`,
+/// which today is every plugin trigger kind, whatever its plugin polls; no compiled-in
+/// kind is one. Feeds [`ServiceState::is_poller`], which crosses the wire and lands on the
+/// card but is now **render-unused** — the `~` sigil it once drove on the `Next` cell was
+/// dropped (ADR-0070 §4b). The built-in schedulers (interval/daily/hourly/monthly) and the
+/// fire-on-event kinds (fswatch/webhook/none) are **not** pollers.
 fn is_poller(kind: &str, providers: &ProviderRegistry) -> bool {
     providers.plugin_trigger(kind).is_some()
-        || kind == afkd_trello::TRIGGER_KIND
-        || kind == afkd_gitea::ISSUE_TRIGGER_KIND
-        || kind == afkd_gitea::PR_REVIEW_TRIGGER_KIND
-        || kind == afkd_gitlab::ISSUE_TRIGGER_KIND
-        || kind == afkd_gitlab::MR_REVIEW_TRIGGER_KIND
-        || kind == afkd_github::ISSUE_TRIGGER_KIND
-        || kind == afkd_github::PR_REVIEW_TRIGGER_KIND
 }
 
 /// A service's **wire metadata** — the [`ServiceState`] fields a card renders that are
@@ -1331,10 +1321,9 @@ fn wire_drift(
 }
 
 /// The Title-Cased display noun for a registered trigger `kind`, or `None` for a kind with
-/// no name of its own. Vendor names arrive by imported const — the same rule [`is_poller`]
-/// follows for the kinds themselves — so a vendor rename, or a new vendor, carries its own
-/// name through automatically rather than needing a table here to be edited in step. A
-/// plugin kind's noun is its manifest's `display_name`.
+/// no name of its own. A built-in's name arrives by the crate-root const beside its kind; a
+/// plugin kind's noun is its manifest's `display_name`, so a new plugin carries its own
+/// name through rather than needing a table here to be edited in step.
 fn trigger_display_name<'a>(kind: &str, providers: &'a ProviderRegistry) -> Option<&'a str> {
     if let Some(decl) = providers.plugin_trigger(kind) {
         return decl.display_name.as_deref();
@@ -1353,20 +1342,6 @@ fn trigger_display_name<'a>(kind: &str, providers: &'a ProviderRegistry) -> Opti
         Some(WEBHOOK_DISPLAY_NAME)
     } else if kind == NONE_KIND {
         Some(NONE_DISPLAY_NAME)
-    } else if kind == afkd_trello::TRIGGER_KIND {
-        Some(afkd_trello::TRIGGER_DISPLAY_NAME)
-    } else if kind == afkd_gitea::ISSUE_TRIGGER_KIND {
-        Some(afkd_gitea::ISSUE_TRIGGER_DISPLAY_NAME)
-    } else if kind == afkd_gitea::PR_REVIEW_TRIGGER_KIND {
-        Some(afkd_gitea::PR_REVIEW_TRIGGER_DISPLAY_NAME)
-    } else if kind == afkd_gitlab::ISSUE_TRIGGER_KIND {
-        Some(afkd_gitlab::ISSUE_TRIGGER_DISPLAY_NAME)
-    } else if kind == afkd_gitlab::MR_REVIEW_TRIGGER_KIND {
-        Some(afkd_gitlab::MR_REVIEW_TRIGGER_DISPLAY_NAME)
-    } else if kind == afkd_github::ISSUE_TRIGGER_KIND {
-        Some(afkd_github::ISSUE_TRIGGER_DISPLAY_NAME)
-    } else if kind == afkd_github::PR_REVIEW_TRIGGER_KIND {
-        Some(afkd_github::PR_REVIEW_TRIGGER_DISPLAY_NAME)
     } else {
         None
     }
@@ -1483,15 +1458,6 @@ fn builtin_trigger_keys(kind: &str) -> &'static [(&'static str, bool)] {
             ("events", true),
             ("glob", true),
             ("debounce", false),
-        ]
-    } else if kind == afkd_trello::TRIGGER_KIND {
-        &[
-            ("board", false),
-            ("pick_from", false),
-            ("require_label", false),
-            ("require_member", false),
-            ("poll_interval", false),
-            ("max_attempts", false),
         ]
     } else {
         &[]
@@ -2222,12 +2188,6 @@ mod tests {
             ),
             "fswatch · paths docs/ · events modify · glob **/*.md · debounce 500ms"
         );
-        assert_eq!(
-            detail_of(
-                r#"trello { board "myboard"; pick_from "Inbox"; poll_interval "10s"; max_attempts "1" }"#
-            ),
-            "trello · board myboard · pick_from Inbox · poll_interval 10s · max_attempts 1"
-        );
     }
 
     #[test]
@@ -2236,12 +2196,13 @@ mod tests {
         // the structured `trigger_fields` and the flat `trigger_detail` are two projections of
         // the *same* per-kind key table, so folding the fields back onto the bare kind with the
         // same ` · <k> <v>` separator must reproduce the flat line exactly — the two can never
-        // name a different key set. Proven over a rich trello trigger whose values include a URL
-        // and an adversarial spaced list (`Up for Grabs`).
+        // name a different key set. Proven over a rich fswatch trigger whose list values
+        // include a wide-glyph path with a space in it (`設計 ノート/`), so a list item and
+        // the list's own separator read alike, and a glob full of the separator's neighbours.
         let config = load_src(
-            r#"service s { work_dir "/repo"; trigger trello {
-                board "https://trello.com/b/abc"; pick_from "Up for Grabs";
-                require_label "ready"; poll_interval "30s"; max_attempts "3"
+            r#"service s { work_dir "/repo"; trigger fswatch {
+                paths "src/" "docs/設計 ノート/"; events "create" "modify";
+                glob "**/*.{md,rs}"; debounce "2s"
             } run { run_cmd "true" } }"#,
         );
         let svc = config.services.iter().find(|s| s.name == "s").unwrap();
@@ -2250,16 +2211,15 @@ mod tests {
         assert_eq!(
             fields,
             vec![
-                ("board".to_string(), "https://trello.com/b/abc".to_string()),
-                ("pick_from".to_string(), "Up for Grabs".to_string()),
-                ("require_label".to_string(), "ready".to_string()),
-                ("poll_interval".to_string(), "30s".to_string()),
-                ("max_attempts".to_string(), "3".to_string()),
+                ("paths".to_string(), "src/ docs/設計 ノート/".to_string()),
+                ("events".to_string(), "create modify".to_string()),
+                ("glob".to_string(), "**/*.{md,rs}".to_string()),
+                ("debounce".to_string(), "2s".to_string()),
             ]
         );
         // The flat line is exactly those fields folded onto the bare kind — parity by
         // construction, so the older-daemon fallback can never disagree with the structured view.
-        let mut expected = "trello".to_string();
+        let mut expected = "fswatch".to_string();
         for (key, value) in &fields {
             expected.push_str(&format!(" · {key} {value}"));
         }
@@ -2357,24 +2317,26 @@ mod tests {
 
     #[test]
     fn service_state_stamps_the_poller_bit_from_the_trigger_kind() {
-        // The seed path sets `is_poller` from the trigger kind (ADR-0070 §4b): a `trello`
-        // service crosses the wire with `is_poller: true`, an `interval` scheduler with
+        // The seed path sets `is_poller` from the trigger kind (ADR-0070 §4b): a plugin
+        // poller crosses the wire with `is_poller: true`, an `interval` scheduler with
         // `false`. The bit lands on the card (render-unused since the `~` sigil was dropped)
         // without the tui ever learning a kind exists.
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let providers = presenting_registry(tmp.path());
         let config = load_src(
             r#"
-            service poll { trigger trello { board "b" } run { run_cmd "true" } }
+            service poll { trigger helpdesk { queue "b" } run { run_cmd "true" } }
             service tick { trigger interval { every "1s" } run { run_cmd "true" } }
             "#,
         );
         let registry = sandbox_registry(&config.sandboxes);
         let state = |name: &str| {
             let svc = config.services.iter().find(|s| s.name == name).unwrap();
-            service_state(&config, svc, &registry, &ProviderRegistry::builtin())
+            service_state(&config, svc, &registry, &providers)
         };
         assert!(
             state("poll").is_poller,
-            "a trello poller crosses is_poller=true"
+            "a plugin poller crosses is_poller=true"
         );
         assert!(
             !state("tick").is_poller,
@@ -2480,24 +2442,20 @@ mod tests {
     }
 
     #[test]
-    fn is_poller_is_true_for_exactly_the_vendor_poll_kinds() {
-        // ADR-0070 §4b: the seven `drive_poll_loop`-driven vendor kinds are pollers; the
-        // built-in schedulers and fire-on-event kinds are not. Pins the classification set
-        // (still carried on the wire, though render-unused since the `~` sigil was dropped).
-        for kind in [
-            afkd_trello::TRIGGER_KIND,
-            afkd_gitea::ISSUE_TRIGGER_KIND,
-            afkd_gitea::PR_REVIEW_TRIGGER_KIND,
-            afkd_gitlab::ISSUE_TRIGGER_KIND,
-            afkd_gitlab::MR_REVIEW_TRIGGER_KIND,
-            afkd_github::ISSUE_TRIGGER_KIND,
-            afkd_github::PR_REVIEW_TRIGGER_KIND,
-        ] {
-            assert!(
-                is_poller(kind, &ProviderRegistry::builtin()),
-                "{kind} is a poller"
-            );
+    fn is_poller_is_true_for_exactly_the_plugin_kinds() {
+        // ADR-0070 §4b: a `drive_poll_loop`-driven kind is a poller, and that is every
+        // plugin trigger kind; the built-in schedulers and fire-on-event kinds are not.
+        // Pins the classification set (still carried on the wire, though render-unused
+        // since the `~` sigil was dropped), over one registry that carries both tiers.
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let providers = presenting_registry(tmp.path());
+        for kind in ["helpdesk", "ops_feed"] {
+            assert!(is_poller(kind, &providers), "{kind} is a poller");
         }
+        assert!(
+            !is_poller("helpdesk", &ProviderRegistry::builtin()),
+            "a kind no installed plugin provides is not a poller"
+        );
         for kind in [
             INTERVAL_KIND,
             DAILY_KIND,
@@ -2507,10 +2465,7 @@ mod tests {
             crate::NONE_KIND,
             crate::WEBHOOK_KIND,
         ] {
-            assert!(
-                !is_poller(kind, &ProviderRegistry::builtin()),
-                "{kind} is not a poller"
-            );
+            assert!(!is_poller(kind, &providers), "{kind} is not a poller");
         }
     }
 
@@ -3124,7 +3079,7 @@ mod tests {
 
         // Every registered trigger kind carries a display noun of its own: a kind added to
         // the registry without one falls through to `capitalize_first` and would leave a row
-        // reading `Github_pr_review` in the dashboard's `Trigger` column.
+        // reading its raw config word in the dashboard's `Trigger` column.
         let table: &[(&str, &str)] = &[
             (INTERVAL_KIND, "Interval"),
             (DAILY_KIND, "Daily"),
@@ -3133,31 +3088,6 @@ mod tests {
             (FSWATCH_KIND, "Filesystem"),
             (WEBHOOK_KIND, "Webhook"),
             (NONE_KIND, "Manual"),
-            (afkd_trello::TRIGGER_KIND, afkd_trello::TRIGGER_DISPLAY_NAME),
-            (
-                afkd_gitea::ISSUE_TRIGGER_KIND,
-                afkd_gitea::ISSUE_TRIGGER_DISPLAY_NAME,
-            ),
-            (
-                afkd_gitea::PR_REVIEW_TRIGGER_KIND,
-                afkd_gitea::PR_REVIEW_TRIGGER_DISPLAY_NAME,
-            ),
-            (
-                afkd_gitlab::ISSUE_TRIGGER_KIND,
-                afkd_gitlab::ISSUE_TRIGGER_DISPLAY_NAME,
-            ),
-            (
-                afkd_gitlab::MR_REVIEW_TRIGGER_KIND,
-                afkd_gitlab::MR_REVIEW_TRIGGER_DISPLAY_NAME,
-            ),
-            (
-                afkd_github::ISSUE_TRIGGER_KIND,
-                afkd_github::ISSUE_TRIGGER_DISPLAY_NAME,
-            ),
-            (
-                afkd_github::PR_REVIEW_TRIGGER_KIND,
-                afkd_github::PR_REVIEW_TRIGGER_DISPLAY_NAME,
-            ),
         ];
 
         // Registry ⊆ table, table ⊆ registry — the same both-directions shape

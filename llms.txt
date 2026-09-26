@@ -294,8 +294,7 @@ corpus and its branches instead of starting a second set.
 `<lo>..<hi>` **range** — `every 2m..3m`, `poll_interval 30s..90s` — which is
 resampled uniformly on every read, so repeated cycles jitter instead of marching in
 lockstep. The range form is read by `interval`'s `every` and by the `poll_interval`
-of every work-tracker trigger (`trello` and the three forge vendors, review kinds
-included). Every other duration setting takes a fixed one: `fswatch`'s `debounce`
+of every tracker plugin's trigger (§5). Every other duration setting takes a fixed one: `fswatch`'s `debounce`
 rejects a range outright, while an agent's `timeout` parses leniently and falls back
 to its 1h default on anything it cannot read — so write a fixed duration there and do
 not rely on a diagnostic. An inverted or zero-width range (`3m..2m`, `2m..2m`) is a
@@ -735,7 +734,7 @@ suffixed copy the moment no copy is idle, and stops-then-drops a copy that has b
 idle for **10 minutes** while another copy is idle. The ceiling is the same 10,
 base included; `auto` takes no number. It injects `AFKD_INSTANCE` only — with no
 fixed count, `hash % AFKD_INSTANCE_COUNT` sharding cannot be sound. A pool only adds
-**capacity** behind a claim-bearing trigger (trello/gitea/gitlab/github), where an
+**capacity** behind a claim-bearing trigger (a tracker plugin's, §5), where an
 extra copy claims the next unit off the shared queue; on `interval`/`daily`/`hourly`/
 `monthly`/`fswatch`/`webhook`/`none` a copy runs its own schedule, so it adds firing
 rather than capacity — a non-fatal load warning, as is `instances auto` beside a
@@ -901,7 +900,7 @@ lane; it does not change the exit code.
 A pause does **not** bank a fire per missed beat. A service is one thread with a single
 coalescing pending slot, so it can have at most one fire waiting on a lane: pausing for six
 hours with an hourly member queues one fire, not six, and each member runs **once** when the
-lane reopens. Two consequences, both of which are what a pause wants: a claim-bearing (forge)
+lane reopens. Two consequences, both of which are what a pause wants: a claim-bearing (tracker)
 trigger takes the lane *above* its poll, so a paused lane takes **no claims** at all rather
 than claiming work it then stalls; and `init`/`cleanup` never take the lane, so members still
 arm, reload and restart normally — only their fires wait.
@@ -979,7 +978,7 @@ it does, and takes effect when it re-arms.
 While a fire waits, its `afkd top` row reads `▷ Queued <elapsed>` — its own state, not
 `▶ Busy` — with a blank `Next Run`; the run clock starts when the lane is taken, so the
 wait is never billed as run time. `afkd status` prints it as `queued [queue NAME]`. A
-claim-bearing (forge) service waits before its poll, so winning the lane moves it to
+claim-bearing (tracker) service waits before its poll, so winning the lane moves it to
 `◎ Checking <elapsed>` (`checking` in `afkd status`) while it asks its board for work,
 and from there to `▶ Busy` on a claim or back to `● Idle` on an empty board. Neither
 pre-fire state is billed as run time. The info view (`i`) names the pair on a `Queue` row
@@ -1035,12 +1034,9 @@ twice in a block is an error. Values are literal (§3).
 
 ## 5. Triggers
 
-Exactly one per service. Fourteen kinds are registered; naming any other is a
-config error with a "did you mean …?" hint.
-
-Core: `interval`, `daily`, `hourly`, `monthly`, `fswatch`, `webhook`, `none`.
-Work-source: `trello`, `gitea`, `gitea_pr_review`, `github`, `github_pr_review`,
-`gitlab`, `gitlab_mr_review`.
+Exactly one per service. Seven kinds are compiled in — `interval`, `daily`, `hourly`,
+`monthly`, `fswatch`, `webhook`, `none` — and an installed plugin adds its own (issue
+trackers, below); naming any other is a config error with a "did you mean …?" hint.
 
 Runs never overlap. A trigger that fires while the previous run is still going does
 not start a second one.
@@ -1277,316 +1273,30 @@ service doorbell {
 }
 ```
 
-### `trello`
+### Issue trackers
 
-Polls a board list, claims one card at a time, and moves the card as work starts,
-finishes, or fails.
+Trello, Gitea, GitLab and GitHub triggers are plugins, not compiled in. Install the one
+you use and its kinds become trigger kinds like any other:
 
-| Key              | Type                     | Required | Default                |
-|------------------|--------------------------|----------|------------------------|
-| `board`          | board URL                | **yes**  | —                      |
-| `api_key`        | Trello API key           | **yes**  | —                      |
-| `token`          | Trello token             | **yes**  | —                      |
-| `base_url`       | API base                 | no       | the public Trello API  |
-| `pick_from`      | list name                | no       | empty                  |
-| `require_member` | `self` or a username     | no       | unset                  |
-| `require_label`  | one label name           | no       | unset                  |
-| `without_label`  | one or more label names  | no       | empty                  |
-| `discuss_with`   | `anyone` or a member list | no      | unset                  |
-| `min_age`        | duration                 | no       | `0` (no filter)        |
-| `max_attempts`   | integer                  | no       | `1`                    |
-| `poll_interval`  | duration                 | no       | `10s`                  |
-| `on_claim`       | `{ <actions> }`          | no       | none                   |
-| `on_done`        | `{ <actions> }`          | no       | none                   |
-| `on_fail`        | `{ <actions> }`          | no       | none                   |
-| `on_park`        | `{ <actions> }`          | no       | none                   |
-
-The board address and the two credentials are **required in the config**: they flow
-config → child environment with no process-environment fallback, so an omitted one
-would authenticate as the empty string rather than be picked up from the daemon's
-environment. They are checked last, after every other fault, and reported in the
-order `board`, `api_key`, `token`.
-
-The card-lifecycle actions legal inside `on_claim` / `on_done` / `on_fail` /
-`on_park`:
-
-| Action                                | Effect                                        |
-|---------------------------------------|-----------------------------------------------|
-| `move_to "<list>" { at top }`          | move the card; `at` is `top` (default) or `bottom` |
-| `mark_complete`                       | mark the card complete                        |
-| `archive`                             | archive the card                              |
-| `add_label "<name>"`                  | add a label by name, creating it if absent    |
-| `remove_label "<name>"`               | remove a label by name; idempotent, never creates one |
-| `add_member "<name>"`                 | add a member; `self` names the authenticated member |
-| `remove_member "<name>"`              | remove a member; `self` names the authenticated member; idempotent |
-| `comment "<text>"`                    | post a comment on the card; may carry `@{run:…}` facts |
-
-`move_to` carries the destination list as its own value and the position in a
-nested block, so `move_to "Done"` and `move_to "Done" { at bottom }` are both legal.
-
-**Run-fact interpolation — `@{run:…}`.** A `comment` string may name what the run
-just did (ADR-0064): `@{run:duration}`, `@{run:cost}`, `@{run:turns}`, and
-`@{run:name}` — the name of the run directory this fire wrote under the runs tree's
-`<service>/` (see `runs_dir`, §4), so the comment can point at that run's `run.log`
-— are substituted at run end. Unlike every other reference these resolve at *run time*,
-not at load — so they are legal **only in a moment with a run behind them**
-(`on_done`, `on_fail`, and the `on_park` that `trello` and `gitea` also have). A
-`@{run:…}` in `on_claim`, or an unknown key like `@{run:bogus}`, is a hard load
-error. `comment` and its `@{run:…}` facts work the same way on the forge triggers
-below.
-
-**The clarification gate — `on_park` and the `Awaiting Reply` badge.** A card run has
-a third outcome between finish and fail. The bundled `trello` skill's **ask** action
-posts the agent's question on the card and writes the marker `park` into the run's
-scratch dir; the trigger reads that marker at run end — **whatever** signal the run
-ended with — and *parks* the card instead of failing it: it adds the `Awaiting Reply`
-label, releases the claim, and moves nothing. `on_fail` does not run and no
-`[afkd-attempt]` marker goes up, so the card keeps its place, its list and its unspent
-attempts. Ahead of `pick_from` on every beat the trigger asks the board which open
-cards carry that label (one small request; an idle beat pays nothing more) and
-re-claims any whose thread has a comment afkd did not write, newer than afkd's own
-last word — from wherever it sits, with the badge taken off and the reply in the fresh
-brief. A parked card goes back to the **service that parked it** — any instance
-of it, so a pool copy resumes what its base asked, and no other service's sweep
-takes it. A card parked by a service you have since renamed or removed is
-nobody's, so it is picked up by whoever can take it, with one line in the log
-naming the service that let go of it. While the service that parked a card is
-still configured, no other service takes that card, in any list — dragging it
-into another service's `pick_from` changes nothing; answer the question, or take
-the badge off by hand. Nothing needs configuring: the badge is the trigger's
-own, and `on_park` only adds extras on top. A multi-step workflow must still stop
-itself at the ask with `if run_cmd "test -f $AFKD_SCRATCH_DIR/park" { fail "…" }`,
-since the marker parks the card but does not halt the workflow.
-
-Without `require_member`, the poll claims the card at the head of `pick_from`. With
-it, the poll claims the **first eligible** card — the first one that member is
-already on — so an unassigned card at the top does not block the rest. `self` means
-the member the credentials authenticate as.
-
-**Intake gates.** `require_member`, `require_label`, `without_label`, `min_age`, and
-`discuss_with` are five independent filters over the cards in `pick_from`, and they
-**compose**: a card is claimed only if it passes every one that is set, and each of
-them turns the poll into the same first-eligible scan. `require_label` names one
-label a card must carry; `without_label` names one or more it must *not*, matched by
-label name and **deny-wins** (an excluded label skips the card even when
-`require_label` also matches).
-
-`min_age` gates on a clock rather than on card content: a card younger than it is
-skipped this poll — `min_age 10m` leaves a card alone until the human who is writing
-it has stopped — and, like every other gate, it skips rather than blocks, so a
-brand-new card at the head does not hold up the settled ones under it. Age is the
-card's **creation** age and nothing else: it is not an activity debounce (a comment
-or edit on an old card does not reset it) and it never delays the `discuss_with`
-tail, so an old card still fires on a two-second-old reply.
-
-`discuss_with` is different in kind: it gates on the card's **comment tail** rather
-than on the card itself, for a grooming loop where afkd answers and then waits. On
-**first sight** — afkd has never commented on the card — it is eligible
-unconditionally: assignment is the opt-in, so a freshly-assigned card grooms on the
-next poll even with no comments at all, or with only a disallowed author's. **Once
-afkd has spoken**, its own last comment is the boundary, and the card is eligible
-only when a comment posted *after* it is from an allowed, non-self author — so afkd
-never claims a card it already had the last word on. The sole reserved operand
-`anyone` accepts any author but afkd itself; otherwise it takes a list of Trello
-usernames (`discuss_with alice bob`). afkd's own identity is struck from that list
-however it is named, so `discuss_with self` allows nobody. `anyone` is reserved, so a
-mixed `discuss_with anyone alice` reads as two *usernames* and the literal `anyone`
-will not resolve.
-
-```conf
-service board {
-  work_dir "/srv/widgets"
-  trigger trello {
-    board          "https://trello.com/b/REPLACE_ME/roadmap"
-    api_key        "REPLACE_ME"
-    token          "REPLACE_ME"
-    pick_from      "To Do"
-    require_member self
-    require_label  "ready"
-    without_label  "blocked" "needs-triage"
-    discuss_with   anyone
-    min_age        10m
-    max_attempts   2
-    poll_interval  30s..90s
-
-    on_claim { move_to "In Progress" { at top }; add_member self }
-    on_done  { move_to "Review" { at top }; mark_complete; remove_label "ready"
-               comment "Done in @{run:duration}." }
-    on_fail  { move_to "Backlog" { at bottom }; add_label "needs-triage" }
-    on_park  { comment "parked after @{run:duration} — waiting on you" }
-  }
-  run { run_cmd "./work-the-card.sh" }
-}
+```text
+afkd install @afkd/trello    # the trello kind
+afkd install @afkd/gitea     # gitea, gitea_pr_review
+afkd install @afkd/gitlab    # gitlab, gitlab_mr_review
+afkd install @afkd/github    # github, github_pr_review
 ```
 
-### The forge triggers: `gitea`, `github`, `gitlab` (+ their review kinds)
+Each plugin's README is its tracker's reference — settings, lifecycle actions, a worked
+example: `https://github.com/afkd-sh/afkd-plugins/tree/main/@afkd/<name>#readme`, with
+`<name>` one of trello, gitea, gitlab or github. Each also ships its tracker's
+write-back skill under the plugin's own name, e.g. `skills @afkd/trello/trello` (§9).
 
-Six triggers poll a git forge. Each claims one issue (or one pull/merge request) at
-a time and reflects progress back through assignee, labels, and state. They share
-`token` (required in the config on every one of them, exactly as trello's is),
-`max_attempts` (default `1`), `poll_interval` (default `30s`), and the three
-`on_claim` / `on_done` / `on_fail` blocks — but **the three vendors do not share a
-key vocabulary**, and issue triggers differ from review triggers. Get these
-three axes right:
-
-**Which keys name the target:**
-
-| Trigger family | Target keys                                                  |
-|----------------|--------------------------------------------------------------|
-| `gitea`        | `base_url`, plus **exactly one** of `repo` (`"owner/name"`) or `org` |
-| `github`       | `host` (optional; empty or `github.com` ⇒ the cloud API, any other host ⇒ Enterprise), plus a required `repo` |
-| `gitlab`       | `base_url` (optional; empty ⇒ `https://gitlab.com`), plus a required `project` (numeric id or `"group/name"`) |
-
-Note `github` uses `host`, not `base_url`; `gitlab` uses `project`, not `repo`; and
-only `gitea` has `org`.
-
-**Issue kinds versus review kinds:**
-
-| Key            | `gitea` / `github` / `gitlab` | `gitea_pr_review` / `github_pr_review` / `gitlab_mr_review` |
-|----------------|-------------------------------|-------------------------------------------------------------|
-| `source_label` | optional label gate           | **rejected** — not a key here                               |
-| `discuss_with` | `gitea` only: the comment-tail gate | **rejected** — not a key here                         |
-| `follow_comments` | the mid-run comment watch     | the mid-run comment watch (both kinds take it)              |
-| `author_me`    | **rejected** — not a key here | optional flag: only the bot's own PRs/MRs                   |
-
-`on_park` is a fourth lifecycle block that, of these three, **only `gitea` has** —
-`trello` has one too (above), and nothing else does. It is rejected by `github`,
-`gitlab`, and all three review kinds, which re-fire off their own thread.
-`discuss_with` is likewise `gitea`-issue-only here (`trello` has its own):
-`github`, `gitlab`, and all three review kinds reject it. `follow_comments` is the
-opposite — the one key **every** unit trigger takes, `trello` included.
-
-**`gitea`'s `discuss_with` reply gate.** Without it, an issue that stays assigned to
-the bot is a candidate on *every* poll, so a finished run re-fires and the bot answers
-itself. `discuss_with` gates on the issue's **comment tail** instead. On **first
-sight** — afkd has never commented — the issue is eligible unconditionally:
-assignment is the opt-in, so a freshly-assigned issue with no comments at all, or with
-only a disallowed author's, is claimed on the next poll. **Once afkd has spoken**, its
-own last comment is the boundary and the issue is eligible only when a comment posted
-*after* it is from an allowed, non-self author; the whole tail is scanned, so a
-drive-by comment cannot mask an unanswered allowed one. The sole reserved operand
-`anyone` accepts any author but afkd itself; otherwise it takes a list of Gitea logins
-(`discuss_with alice bob`) — these are plain logins, not trello's member refs, and
-there is no `self` operand: afkd's own login is struck from the list however it is
-written. Those same allowed replies are what the regenerated task brief hands the
-agent. Every gated turn ends with afkd as the last speaker: if the agent posts
-nothing, the trigger posts one terse backstop comment, which a `comment` in
-`on_done`/`on_fail`/`on_park` suppresses.
-
-**The `follow_comments` mid-run watch (every unit trigger).** Every gate above decides things
-*between* runs. The task brief is a snapshot taken at claim time, so a comment posted while
-the agent is working is invisible to the run it is about — and where `on_done` closes the
-issue, invisible for good. `follow_comments <duration>` re-reads the claimed issue on that
-interval **for the extent of the run** and delivers each new comment to the agent that is
-already working, as another turn in the same conversation; the agent picks it up at its next
-tool boundary. Each delivery is **also appended to the run's `task.md`**: the live message
-reaches whichever agent is running at that instant (which may be a reviewer, not the
-implementer), so the written brief is what carries it to every agent after it, and to a retry
-attempt whose fresh `task.md` is otherwise rebuilt from claim-time data. The value is a
-duration spec, so a range (`30s..90s`) jitters like `poll_interval`, re-sampled before every
-tick so concurrently-running units de-correlate.
-
-All **six** unit triggers take it, reading whatever their forge calls a comment:
-`gitea`/`github` issue comments, `gitlab` notes, `trello` card comments, and the three
-review kinds over their PR/MR threads. The decision half is shared, so the six cannot
-drift; only the fetch is per-vendor.
-
-**Webhooks reach a run in progress.** A trigger's fire — an inbound `webhook`, an
-`afkd_trigger` step, or the operator's `[t]` key — already wakes an *idle* trigger to
-poll at once. On a **busy** one it could previously do nothing but queue one follow-up
-fire behind the run in flight. It now also wakes that run's watch, so a webhook-backed
-forge delivers a comment to the working agent in the time the HTTP request takes rather
-than at the end of the `follow_comments` interval. No payload is read: the delivery
-still says only "something changed, look again", which is what the doorbell always
-meant — so `follow_comments` is still required to arm the watch at all.
-
-**The run end is swept.** A comment that lands after the last tick — or after the
-agent's input closed — is read by a final look afkd takes once the agents have stopped
-and *before* the `on_done`/`on_fail` moment runs, whatever the interval was. Whatever
-that sweep finds, plus anything still undelivered in the run's inbox, is text nobody
-heard, so the unit earns another round of the same fire with it already in the brief.
-Only what lands after the sweep waits for the unit's next fire — and on a unit whose
-lifecycle closes or moves it there is no next fire, which is why the sweep exists. The
-rounds are capped at three follow-ups; hitting the cap logs a line naming the unit.
-Unset (the default) runs no watch and costs nothing; set, it costs one extra comment
-read per interval per *running* issue, plus one at the end of each run.
-
-**Forge lifecycle actions are mostly not trello's.** All six forge triggers take
-the same six, and — apart from `comment` — they share no spelling with the trello
-set:
-
-| Action                  | Effect                                    |
-|-------------------------|-------------------------------------------|
-| `assign_me`             | assign the issue/PR to the bot            |
-| `unassign`              | clear the bot from the assignees          |
-| `label_add "<name>"`    | add a label by name                       |
-| `label_remove "<name>"` | remove a label by name                    |
-| `close`                 | close the issue                           |
-| `comment "<text>"`      | post a comment; may carry `@{run:…}` facts |
-
-An issue is up for grabs when it is assigned to the bot the `token` authenticates
-as, or when it carries the optional `source_label`; either signal suffices.
-
-```conf
-service gitea_issues {
-  work_dir "/srv/widgets"
-  trigger gitea {
-    base_url     "https://gitea.example.com"
-    repo         "acme/widgets"
-    token        "REPLACE_ME"
-    source_label "afkd/ready"
-    discuss_with anyone
-
-    on_claim       { assign_me; label_add "afkd/working" }
-    on_done        { label_remove "afkd/working"; close }
-    on_fail        { label_remove "afkd/working"; unassign }
-    on_park        { label_add "afkd/question" }
-  }
-  run { run_cmd "./fix-the-issue.sh" }
-}
-
-service github_issues {
-  work_dir "/srv/widgets"
-  trigger github {
-    host  "github.com"
-    repo  "acme/widgets"
-    token "REPLACE_ME"
-
-    on_claim { assign_me }
-    on_done  { close }
-  }
-  run { run_cmd "./fix-the-issue.sh" }
-}
-
-service gitlab_issues {
-  work_dir "/srv/widgets"
-  trigger gitlab {
-    base_url "https://gitlab.example.com"
-    project  "group/widgets"
-    token    "REPLACE_ME"
-
-    on_claim { assign_me; label_add "afkd::working" }
-    on_done  { label_remove "afkd::working"; close }
-  }
-  run { run_cmd "./fix-the-issue.sh" }
-}
-
-service review_my_prs {
-  work_dir "/srv/widgets"
-  trigger github_pr_review {
-    host      "github.com"
-    repo      "acme/widgets"
-    token     "REPLACE_ME"
-    author_me
-
-    on_done { unassign }
-  }
-  run { run_cmd "./address-review.sh" }
-}
-```
-
-A review trigger re-fires when a human leaves feedback newer than the bot's last
-word, which is what makes an automated review loop terminate.
+A tracker trigger claims one item at a time and runs it; afkd itself reads three
+settings from its block — `poll_interval` (default `30s`, a range jitters),
+`max_attempts` (default `1`) and `follow_comments` (unset reads no mid-run comments) —
+and everything else is the plugin's. `validate` checks the block's keys and nesting
+against the plugin's manifest but not their values, so a malformed value (an unknown
+lifecycle action, a `@{run:…}` fact in a pre-run moment) is reported when the trigger
+arms.
 
 ---
 
@@ -1938,7 +1648,7 @@ it. There are two worker kinds, `claude` and `codex`; an agent that names none g
 | `allowed_tools`     | permission rules that enable a tool                               |
 | `disallowed_tools`  | permission rules that block a tool                                |
 | `session`           | a key naming the conversation this agent's calls continue          |
-| `skills`            | space-separated reusable capabilities, e.g. `code/review gitea`   |
+| `skills`            | space-separated reusable capabilities, e.g. `code/review telegram` |
 
 `effort` and `permission_mode` are closed enums and reject an unknown value.
 `model` is not: an unrecognized model earns a warning and is forwarded verbatim, so
@@ -1953,7 +1663,7 @@ conversation. A constant key (`session "groomer"`) is one long-lived conversatio
 that agent; there is no expiry, so choose it deliberately.
 
 The key may interpolate `@{run:thread}` — **the** case that makes sessions useful:
-it resolves to the identity of the unit the trigger claimed (the Trello card, the
+it resolves to the identity of the unit a tracker trigger claimed (the card, the
 issue, the merge request), so a `session "groom-@{run:thread}"` gives each card its
 own conversation, resumed every time that card comes back around. `@{run:thread}` is
 **resolved** only inside a `session` value — written in any other worker setting it
@@ -1997,7 +1707,7 @@ It takes three settings, plus afkd's own `skills`:
 | `model`            | free scalar, e.g. `gpt-5.1-codex`; forwarded verbatim, never warned about |
 | `effort`           | one of `minimal`, `low`, `medium`, `high`, `xhigh`           |
 | `session`          | a key naming the conversation this agent's calls continue     |
-| `skills`           | space-separated reusable capabilities, e.g. `code/review gitea` |
+| `skills`           | space-separated reusable capabilities, e.g. `code/review telegram` |
 
 `effort` is a closed enum and rejects an unknown value — note it is **codex's** set,
 not Claude's: `minimal` is legal here and `max` is not. `model` has no recognition
@@ -2081,10 +1791,10 @@ afkd never creates, seeds or overwrites the `~/.config/afkd/skills` tier — it 
 only once something puts content there, and `afkd unpack-skills` (the §2 command
 table) writes the whole bundled set into it on demand, to read or to override.
 
-**A namespaced name is a path, not a sub-skill.** `trello/commenting` does not name
-part of the `trello` skill; it resolves only if some root holds
-`<root>/trello/commenting/SKILL.md`. (Once resolved it is staged under the flattened
-segment `trello-commenting`, because a plugin discovers skills only as direct
+**A namespaced name is a path, not a sub-skill.** `telegram/commenting` does not name
+part of the `telegram` skill; it resolves only if some root holds
+`<root>/telegram/commenting/SKILL.md`. (Once resolved it is staged under the flattened
+segment `telegram-commenting`, because a plugin discovers skills only as direct
 children — but that is internal, and the config spelling never changes.)
 
 **A name that resolves nowhere is dropped silently at run time.** Nothing is staged,
@@ -2211,7 +1921,7 @@ service vite {
 }
 ```
 
-### A Trello-driven, critique-gated agent pipeline in a sandbox
+### A critique-gated agent pipeline in a sandbox
 
 ```conf
 const REPO "/srv/widgets"
@@ -2227,7 +1937,7 @@ agent builder {
   worker claude {
     model  opus
     effort high
-    skills trello
+    skills telegram
   }
 }
 
@@ -2240,11 +1950,11 @@ agent critic {
   }
 }
 
-workflow card {
+workflow task {
   times 3 {
     run_agent builder {
       prompt """
-        Implement the task in $AFKD_SCRATCH_DIR/task.md.
+        Implement the next item in TODO.md, and send a Telegram message when done.
         Build and test as you go.
       """
     }
@@ -2266,25 +1976,15 @@ service roadmap {
   work_dir @REPO
   sandbox  repo_only
 
-  trigger trello {
-    board          "https://trello.com/b/REPLACE_ME/roadmap"
-    api_key        "REPLACE_ME"
-    token          "REPLACE_ME"
-    pick_from      "To Do"
-    require_member self
-    max_attempts   2
-    poll_interval  30s
+  trigger interval { every 30m }
 
-    on_claim { move_to "In Progress" { at top }; add_member self }
-    on_done  { move_to "Review" { at top } }
-    on_fail  { move_to "Backlog" { at bottom }; add_label "needs-triage" }
-  }
-
-  run { run_workflow card }
+  run { run_workflow task }
 }
 ```
 
-Note the two spellings above. Inside a **prompt** (or a `run_cmd`),
+A tracker plugin's trigger (§5) in place of the `interval` turns each claimed card into
+one run, with the card's text in `$AFKD_SCRATCH_DIR/task.md`. Note the two spellings
+above. Inside a **prompt** (or a `run_cmd`),
 `$AFKD_SCRATCH_DIR` is fine — the agent reads it, or the shell expands it; the DSL never
 does. In the `is_file` **step operand** it would be a literal filename, so that position
 uses the config-side `@{run:scratch_dir}`, which afkd late-binds to the fire's real
@@ -2313,29 +2013,20 @@ scratch dir (§3).
    that is a clean "two statements share a line" error. Inside a **settings block**
    — a `trigger`, `worker`, or `sandbox` body — it is worse, because there the
    value reader is greedy to end of line and no separator error is raised:
-   `repo "a/b" token "x"` reads as a three-element `repo` list, and `token` is
-   never set. What surfaces is either a complaint about the **first** key — whose
+   `id "s3cret" listen "127.0.0.1:8789"` reads as a three-element `id` list, and
+   `listen` is never set. What surfaces is either a complaint about the **first** key — whose
    value list is now the wrong arity, or holds the next key's name as a stray word
    — or one about a *later* key that reads as unset, because its value was
    swallowed. Put every setting on its own line, or separate them with `;`.
-8. **Mixing the forge and trello action vocabularies.** The two families spell the
-   same idea in opposite word order: forges use `label_add`/`label_remove`, trello
-   uses `add_label`/`remove_label` (and `add_member`/`remove_member`, which the
-   forges have no counterpart for — they assign with `assign_me`/`unassign`).
-   Neither spelling is accepted by the other family. `add_labels`, `remove_labels`,
-   and `assignee_ids` are GitLab REST field names, not config keys.
-9. **Putting `source_label` on a review trigger, or `author_me` on an issue
-   trigger.** Each is rejected by the other family. `on_park` exists only on
-   `trello` and `gitea`.
-10. **`timeout` on a lifecycle verb with no wait to bound**, or `wait true` on the
-    service running the step. Both are load errors. Remember `wait` already defaults
-    to `true` for another service and to `false` for `self`.
-11. **Confusing `afkd_restart` with `afkd_quit`.** The first restarts
-    one service; the second quits the whole daemon (the process manager relaunches it).
-12. **Reading a green `validate` as "it will run".** `validate` never touches the
+8. **`timeout` on a lifecycle verb with no wait to bound**, or `wait true` on the
+   service running the step. Both are load errors. Remember `wait` already defaults
+   to `true` for another service and to `false` for `self`.
+9. **Confusing `afkd_restart` with `afkd_quit`.** The first restarts
+   one service; the second quits the whole daemon (the process manager relaunches it).
+10. **Reading a green `validate` as "it will run".** `validate` never touches the
     filesystem. Run `doctor` to learn whether the agent runtime and the sandbox
     backend are actually available; a missing `work_dir` neither command catches.
-13. **A relative `work_dir` under a sandbox** — see §8. The sandbox binds absolute
+11. **A relative `work_dir` under a sandbox** — see §8. The sandbox binds absolute
     paths only, so the command silently runs nowhere.
 
 ---
@@ -2354,11 +2045,11 @@ repo path needs the checkout — there is no public copy of it to fetch.
   protocols, and the control wire. Web: `https://afkd.sh/docs/plugins`.
 - `docs/glossary.md` — the one canonical word per concept, and the pairs it is worth
   not confusing. Web: `https://afkd.sh/docs/glossary`.
-- `examples/gallery/` — 29 focused configs, each isolating one feature, plus a
+- `examples/gallery/` — 25 focused configs, each isolating one feature, plus a
   `shared-agents.conf` fragment the include example splices and a `conf.d/` the
   drop-in example expands. Web: an index at `https://afkd.sh/docs/gallery` and one
   page per config beneath it — e.g.
-  `https://afkd.sh/docs/gallery/01-trello-workflow` for the trello pipeline. The two
+  `https://afkd.sh/docs/gallery/02-interval-job` for the simplest scheduled job. The two
   fragments have no page of their own and need the checkout.
 - `examples/afkd.conf`, `examples/agents.conf` — fuller reference configs.
   **Needs the checkout**; neither is published.

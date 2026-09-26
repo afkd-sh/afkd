@@ -1,10 +1,9 @@
 //! End-to-end tests for the **codex** worker provider, through the real binary.
 //!
-//! That stub is the contract: it answers `--version` (the readiness probe), asserts
-//! the fire staged the agent's skill into **this fire's** `$CODEX_HOME`, runs the
-//! bundled `gitea/post_comment.py` from that staged path, and replays the vendor's
-//! documented `--json` event stream verbatim, so `classify` → `Finished` and the
-//! sequence proceeds.
+//! That stub is the contract: it answers `--version` (the readiness probe), asserts the
+//! fire staged the agent's skill into **this fire's** `$CODEX_HOME`, runs the bundled
+//! `telegram/send_message.py` from that staged path, and replays the vendor's documented
+//! `--json` event stream verbatim, so `classify` → `Finished` and the sequence proceeds.
 //!
 //! Four legs:
 //!
@@ -12,11 +11,11 @@
 //! 2. an unknown key is rejected with its source line and a did-you-mean hint;
 //! 3. `afkd doctor` reports the `codex` CLI as a host need — failing when it is
 //!    absent, passing when the stub is on `PATH`;
-//! 4. a gitea trigger fires a `worker codex` agent that reaches a staged skill, whose
-//!    comment lands on the loopback forge — and the fire's `run.log` / `trace.jsonl`
+//! 4. an interval trigger fires a `worker codex` agent that reaches a staged skill, whose
+//!    message lands on the loopback bot — and the fire's `run.log` / `trace.jsonl`
 //!    carry the decoded agent message, the token-only `[OK]` line, and a tool node.
 //!
-//! Hermetic + gated like the other e2e suites: every forge interaction goes through
+//! Hermetic + gated like the other e2e suites: every bot interaction goes through
 //! `common::loopback`, the skill leg gates on `python3`, and the config uses the
 //! sentinel-guard idiom so only the first fire does work.
 
@@ -41,14 +40,10 @@ const TURN_COMPLETED: &str = r#"{"type":"turn.completed","usage":{"input_tokens"
 /// `run.log` framed per physical line rather than as one raw frame.
 const ITEM_COMPLETED: &str = r#"{"type":"item.completed","item":{"id":"item_3","type":"agent_message","text":"デプロイ done\n  - commented on the issue\n  - nothing else touched"}}"#;
 
-/// The comment the stubbed agent's staged skill posts to the forge — the observable
-/// side effect the pipeline test asserts.
-const COMMENT: &str = "codex pipeline reply from the stub agent";
-
-/// One eligible open issue (source label, no claimed label, unassigned).
-const ELIGIBLE: &str = r#"[{"number":1,"title":"Fix","body":"do it","state":"open","labels":[{"id":9,"name":"afkd/ready"}],"assignees":[]}]"#;
-/// The claim re-read that shows the issue assigned to **us** (`bot`) with no rival.
-const WON_REREAD: &str = r#"{"number":1,"title":"Fix","body":"do it","state":"open","assignees":[{"login":"bot"}],"labels":[]}"#;
+/// The message the stubbed agent's staged skill sends to the bot — the observable side
+/// effect the pipeline test asserts. Spelled with no character the urlencoded form body
+/// would escape, so the loopback's body needle reads it verbatim.
+const MESSAGE: &str = "codex-pipeline-reply-from-the-stub-agent";
 
 /// The card's proposed agent shape, with every documented codex setting.
 const CODEXER: &str = r#"
@@ -200,47 +195,11 @@ fn doctor_fails_when_codex_is_absent_and_passes_with_a_stub() {
     );
 }
 
-/// A gitea loopback forge whose authenticated user is `bot`, listing one eligible
-/// issue #1, answering the won claim re-read, and accepting the **comment POST** the
-/// agent's staged skill makes. Mirrors `e2e_pipeline.rs`'s forge.
-/// The claim marker the loopback answers the claim's `POST …/comments` with — and,
-/// under **the same id**, what its `GET …/comments` re-read returns, so the claim
-/// finds itself in the log it decides from and wins. The stamps are spelled out: an
-/// omitted `created_at` decodes as the epoch, i.e. a claim aged out long ago.
-const CLAIM_MARKER: &str = r#"{"id":6744,"body":"[afkd-claim] owner=bot","user":{"login":"bot"},
-     "created_at":"2026-07-20T09:06:00Z","updated_at":"2026-07-20T09:06:00Z"}"#;
-
-fn forge() -> Loopback {
+/// A loopback Telegram Bot API for the token `T`, accepting the `sendMessage` the
+/// agent's staged skill makes.
+fn bot() -> Loopback {
     Loopback::builder()
-        .get("/api/v1/user", r#"{"login":"bot"}"#)
-        .get("/api/v1/repos/acme/widgets/issues", ELIGIBLE)
-        .get("/api/v1/repos/acme/widgets/issues/1", WON_REREAD)
-        .get(
-            "/api/v1/repos/acme/widgets/labels",
-            // Both afkd-managed labels, defined and plain: the claim path ensures
-            // the repository defines them (creating what is missing, refusing an
-            // `exclusive` one) before it claims.
-            r#"[{"id":1,"name":"afkd/claimed","exclusive":false},
-                {"id":2,"name":"afkd/awaiting-reply","exclusive":false}]"#,
-        )
-        .patch("/api/v1/repos/acme/widgets/issues/1", WON_REREAD)
-        .post(
-            "/api/v1/repos/acme/widgets/issues/1/labels",
-            // A label POST answers the issue's RESULTING label list, which is
-            // the only proof the label landed — Gitea drops a name the repo does
-            // not define and still answers success. Both managed names are here,
-            // so the claim's gate and the park's marker each verify.
-            r#"[{"id":9,"name":"afkd/ready"},{"id":1,"name":"afkd/claimed"},
-                {"id":2,"name":"afkd/awaiting-reply"}]"#,
-        )
-        // The claim: post the marker, re-read the log it decides from, and release
-        // it at run end. The POST route also answers the agent skill's own comment.
-        .post("/api/v1/repos/acme/widgets/issues/1/comments", CLAIM_MARKER)
-        .get(
-            "/api/v1/repos/acme/widgets/issues/1/comments",
-            &format!("[{CLAIM_MARKER}]"),
-        )
-        .delete("/api/v1/repos/acme/widgets/issues/comments/6744", "{}")
+        .post("/botT/sendMessage", r#"{"ok":true}"#)
         .start()
 }
 
@@ -249,32 +208,24 @@ fn forge() -> Loopback {
 const RUN_AGENT_BODY: &str =
     r#"if run_cmd "test ! -f done.marker" { run_agent codexer; run_cmd "touch done.marker" }"#;
 
-/// A controlled `$HOME`/root tempdir seeded with a gitea-triggered service whose body
-/// runs a **codex** agent naming the bundled `gitea` skill.
-fn dir_for_pipeline(forge: &Loopback) -> tempfile::TempDir {
+/// A controlled `$HOME`/root tempdir seeded with an interval-triggered service whose body
+/// runs a **codex** agent naming the bundled `telegram` skill.
+fn dir_for_pipeline() -> tempfile::TempDir {
     let dir = dir_with_config("placeholder");
     let config = format!(
         r#"
         agent codexer {{
           timeout 5m
-          worker codex {{ model gpt-5.1-codex; effort high; skills gitea }}
+          worker codex {{ model gpt-5.1-codex; effort high; skills telegram }}
         }}
 
         service worker {{
           work_dir "{root}"
-          trigger gitea {{
-            base_url "{base}"
-            repo "acme/widgets"
-            token "PAT"
-            source_label "afkd/ready"
-            poll_interval 100ms
-            on_claim {{ assign_me }}
-          }}
+          trigger interval {{ every 100ms }}
           run {{ {RUN_AGENT_BODY} }}
         }}
         "#,
         root = dir.path().display(),
-        base = forge.base_url(),
     );
     std::fs::write(main_conf(dir.path()), config).expect("write config");
     dir
@@ -282,32 +233,41 @@ fn dir_for_pipeline(forge: &Loopback) -> tempfile::TempDir {
 
 #[test]
 fn a_codex_agent_reaches_a_staged_skill_and_narrates_its_run() {
-    // The whole chain through the real binary: the gitea trigger claims an issue, the
-    // body fires a `worker codex` agent, the provider stages the agent's `gitea` skill
-    // into THIS fire's codex home and names it on the spawn, and the stub — which
-    // refuses to run unless `$CODEX_HOME/skills/gitea/SKILL.md` is really there —
-    // invokes the staged `post_comment.py`, which POSTs to the loopback forge. Then it
+    // The whole chain through the real binary: the interval fires, the body fires a
+    // `worker codex` agent, the provider stages the agent's `telegram` skill into THIS
+    // fire's codex home and names it on the spawn, and the stub — which refuses to run
+    // unless `$CODEX_HOME/skills/telegram/SKILL.md` is really there — invokes the staged
+    // `send_message.py`, which POSTs to the loopback bot. Then it
     // replays the documented event stream, so the fire's `run.log` and `trace.jsonl`
     // show what an attached `afkd top` would.
     if !python3_available() {
         eprintln!("skipping: python3 not available");
         return;
     }
-    let forge = forge();
+    let bot = bot();
     // (a) prove the staged skill is present in the fire's own codex home — not merely
     // that the stub knew where a skill lived; (b) run it FROM that staged path;
     // (c) replay the documented stream.
     let stub = stub_codex_dir(&format!(
-        "test -f \"$CODEX_HOME/skills/gitea/SKILL.md\" || {{ echo \"no staged skill under $CODEX_HOME\" 1>&2; exit 3; }}\n\
-         \"{py}\" \"$CODEX_HOME/skills/gitea/post_comment.py\" \"{COMMENT}\" || exit 1\n\
+        "test -f \"$CODEX_HOME/skills/telegram/SKILL.md\" || {{ echo \"no staged skill under $CODEX_HOME\" 1>&2; exit 3; }}\n\
+         \"{py}\" \"$CODEX_HOME/skills/telegram/send_message.py\" \"{MESSAGE}\" || exit 1\n\
          printf '%s\\n' '{THREAD_STARTED}' '{ITEM_STARTED}' '{ITEM_COMPLETED}' '{TURN_COMPLETED}'",
         py = python3_path().display(),
     ));
-    let dir = dir_for_pipeline(&forge);
+    let dir = dir_for_pipeline();
 
     let host_path = std::env::var("PATH").unwrap_or_default();
     let path = format!("{}:{host_path}", stub.path().display());
-    let child = spawn_headless_with_env(dir.path(), &[], &[("PATH", &path)]);
+    let child = spawn_headless_with_env(
+        dir.path(),
+        &[],
+        &[
+            ("PATH", &path),
+            ("TELEGRAM_API_BASE", bot.base_url()),
+            ("TELEGRAM_BOT_TOKEN", "T"),
+            ("TELEGRAM_CHAT_ID", "42"),
+        ],
+    );
     let appeared = wait_for(&dir.path().join(DONE), Duration::from_secs(20));
     signal_child(&child, libc::SIGINT);
     let out = wait_or_kill(child, Duration::from_secs(10));
@@ -320,8 +280,8 @@ fn a_codex_agent_reaches_a_staged_skill_and_narrates_its_run() {
 
     // The skill really ran, from the staged copy in the fire's codex home.
     assert!(
-        forge.saw_body("POST", "/issues/1/comments", COMMENT),
-        "the codex agent reached its staged skill, which POSTed the comment"
+        bot.saw_body("POST", "/sendMessage", &format!("text={MESSAGE}")),
+        "the codex agent reached its staged skill, which POSTed the message"
     );
 
     let logs: Vec<String> = run_logs(dir.path(), "worker")

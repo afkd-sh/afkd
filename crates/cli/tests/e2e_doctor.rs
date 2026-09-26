@@ -43,7 +43,7 @@ const CONFIG_BODY: &str = r#"
         agent poster {
           worker claude {
             model  opus
-            skills trello
+            skills telegram
           }
         }
         service lunchbox::develop {
@@ -209,7 +209,7 @@ fn a_remote_doctor_matches_a_local_doctor_of_the_same_config() {
 
         // Non-vacuous: the comparison is over a report with real rows in it, across both
         // probe kinds and both target shapes, and the verdict really moved between the arms.
-        for row in ["claude", "skill", "trello"] {
+        for row in ["claude", "skill", "telegram"] {
             assert!(
                 remote_out.contains(row),
                 "[{arm}] the report is missing the `{row}` row; stdout=\n{remote_out}"

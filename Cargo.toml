@@ -16,12 +16,6 @@ members = [
     # vendor base: shared forge scaffold
     "crates/forge",    # vendor-blind drive scaffold for the forge triplet
 
-    # vendor triggers: implement engine::Trigger
-    "crates/trello",   # Trello cards
-    "crates/gitea",    # Gitea issues + PR review
-    "crates/gitlab",   # GitLab issues + MR review
-    "crates/github",   # GitHub issues + PR review
-
     # vendor workers: implement engine::Worker
     "crates/claude",   # spawns `claude`
     "crates/codex",    # spawns `codex exec`
@@ -36,7 +30,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.148"
+version = "0.2.149"
 edition = "2021"
 license = "MIT"
 homepage = "https://afkd.sh"
@@ -65,12 +59,6 @@ afkd-bwrap = { path = "crates/bwrap" }
 
 # vendor base
 afkd-forge = { path = "crates/forge" }
-
-# vendor triggers
-afkd-trello = { path = "crates/trello" }
-afkd-gitea = { path = "crates/gitea" }
-afkd-gitlab = { path = "crates/gitlab" }
-afkd-github = { path = "crates/github" }
 
 # vendor workers
 afkd-claude = { path = "crates/claude" }
