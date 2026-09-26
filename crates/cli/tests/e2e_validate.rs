@@ -506,6 +506,38 @@ service ops::bosse { instances auto
 }
 
 #[test]
+fn instances_auto_on_a_paused_queue_earns_only_the_pause_nudge() {
+    // A lane declared `parallelism 0` is a hold the operator opens at run time (an
+    // `afkd_queue` step), not a narrow lane: the pool waits at its base until then, so
+    // "the lane serializes the copies" would be false. Only the lane's own pause nudge
+    // speaks, and the config stays valid.
+    let dir = dir_with_config(
+        "queue ops::lane { parallelism 0 }
+service ops::bosse { instances auto
+  queue lane
+           trigger trello {
+    board \"https://trello.com/b/REPLACE_ME/board\"
+             api_key \"REPLACE_ME\"
+    token \"REPLACE_ME\"
+    pick_from \"Queue\"
+  }
+           run { run_cmd \"true\" } }
+",
+    );
+    let (stdout, stderr, code) = validate(dir.path());
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(
+        !stderr.contains("serializes the copies"),
+        "a paused lane is a hold, not a narrow lane: {stderr}"
+    );
+    assert!(
+        stderr.contains("Queue `ops::lane` is paused at `parallelism 0`"),
+        "{stderr}"
+    );
+    assert!(stdout.contains(": valid"), "{stdout}");
+}
+
+#[test]
 fn a_paused_queue_is_a_warning_and_stays_valid() {
     // `parallelism 0` is a **pause**, not a fault. The config
     // loads, `afkd validate` exits 0 and prints `: valid`, and one aligned `⚠` line names

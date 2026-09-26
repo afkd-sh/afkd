@@ -998,6 +998,26 @@ mod tests {
     }
 
     #[test]
+    fn an_auto_pool_nudge_in_an_included_file_is_located_at_that_file() {
+        // The pool-on-a-narrow-lane nudge names the file the service was written in and
+        // its header's per-file line, not the root config. The lane lives in the root;
+        // the header is line 3 of child.conf, a line the root never reaches.
+        let outcome = collect_include(
+            "include \"child.conf\"\nqueue lane\n",
+            "\n\nservice bosse {\n  instances auto\n  queue lane\n  \
+             trigger trello { pick_from \"x\" }\n  run { run_cmd \"true\" }\n}\n",
+        );
+        assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
+        let nudges: Vec<String> = outcome
+            .warnings
+            .iter()
+            .filter(|w| matches!(w, ConfigWarning::AutoInstancesOnQueue { .. }))
+            .map(ConfigWarning::location)
+            .collect();
+        assert_eq!(nudges, vec!["child.conf:3"], "{:?}", outcome.warnings);
+    }
+
+    #[test]
     fn a_service_body_walk_fault_in_an_included_file_is_located_at_that_file() {
         // A fault surfaced by a service-BODY dispatcher
         // (`resolve_step_refs`), not by `lower_services`, is still stamped

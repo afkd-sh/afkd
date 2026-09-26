@@ -101,7 +101,9 @@ fn scratch_dir_ref() -> String {
 /// regardless of source order. Warnings ride only the success path: a fatal config
 /// returns `Err` before they are lowered (they are non-fatal by construction).
 pub(crate) fn validate(raw: RawConfig) -> Result<(Config, Vec<ConfigWarning>), ConfigError> {
-    let (cfg, errors, warnings) = collect_semantic(raw);
+    // The validate-surface-only nudges are dropped here, like `PausedQueue`: the run
+    // path's warning stream stays as it was.
+    let (cfg, errors, warnings, _nudges) = collect_semantic(raw);
     match errors.into_iter().next() {
         // The **first** fault in the fixed precedence — the run-path banner's single
         // error, byte-for-byte as before. `collect_semantic` now locates each fault
@@ -138,16 +140,19 @@ pub(crate) fn validate_collecting(raw: RawConfig) -> LoadOutcome {
     // only, so the run path's warning stream is unchanged. The unnamed-scratch nudge
     // rides the same surface — a migration steer, not something to spam a daemon load —
     // and so does the paused-lane nudge, which reports a deliberate hold rather than a
-    // mistake and would say the same thing on every daemon load and every reload.
+    // mistake and would say the same thing on every daemon load and every reload. The
+    // pool-on-a-narrow-lane nudge joins them, handed out of `collect_semantic` because
+    // only that pass holds the resolved lanes.
     let mut matrix_warnings = collect_empty_workflow_warnings(&raw.workflows);
     warn_unnamed_scratch_sandbox(&raw.sandboxes, &mut matrix_warnings);
     warn_paused_queues(&raw.queues, &mut matrix_warnings);
 
-    let (cfg, mut errors, mut warnings) = collect_semantic(raw);
+    let (cfg, mut errors, mut warnings, nudges) = collect_semantic(raw);
     // Append the matrix faults after the core semantic ones (the card sorts findings
     // by `file:line` for display, so ordering here is not user-visible).
     errors.append(&mut matrix_findings);
     warnings.extend(matrix_warnings);
+    warnings.extend(nudges);
     // The config lowers only when *no* fault — core or matrix — was raised.
     let cfg = if errors.is_empty() { cfg } else { None };
     LoadOutcome {
@@ -171,8 +176,16 @@ pub(crate) fn validate_collecting(raw: RawConfig) -> LoadOutcome {
 /// uniqueness, duplicate blocks, relative work_dir, the trigger rule, unknown
 /// properties, then the required-block/empty-sandbox matrix, then the body walks — is
 /// the same order [`validate`] short-circuited in, so the first accumulated fault is
-/// the one the run-path banner always reported (D2 precedence).
-fn collect_semantic(mut raw: RawConfig) -> (Option<Config>, Vec<Finding>, Vec<ConfigWarning>) {
+/// the one the run-path banner always reported (D2 precedence). The fourth vec holds the
+/// nudges only [`validate_collecting`] surfaces; [`validate`] drops them.
+fn collect_semantic(
+    mut raw: RawConfig,
+) -> (
+    Option<Config>,
+    Vec<Finding>,
+    Vec<ConfigWarning>,
+    Vec<ConfigWarning>,
+) {
     let mut errors: Vec<Finding> = Vec::new();
     check_unique_names(&raw, &mut errors);
     // Namespaces are implicit, so nothing but this pass would notice two files spelling
@@ -276,6 +289,8 @@ fn collect_semantic(mut raw: RawConfig) -> (Option<Config>, Vec<Finding>, Vec<Co
         &raw.queues,
         &mut errors,
     );
+    // Read off the resolved lanes, before `expand_instances` consumes `instances`.
+    let nudges = warn_auto_pool_on_narrow_lane(&services, &instances, &raw.queues);
     // ADR-0052 §8: a lifecycle verb's semantic rules — an unknown service operand,
     // `afkd_start self`, and a `self` that asks to `wait` — plus the props this
     // release's fire-and-forget dispatch cannot honour.
@@ -366,7 +381,7 @@ fn collect_semantic(mut raw: RawConfig) -> (Option<Config>, Vec<Finding>, Vec<Co
     } else {
         None
     };
-    (cfg, errors, warnings)
+    (cfg, errors, warnings, nudges)
 }
 
 /// Wrap each accumulated [`ConfigError`] in `batch` as a [`Finding`] located in
@@ -1791,6 +1806,40 @@ fn warn_paused_queues(queues: &[Queue], warnings: &mut Vec<ConfigWarning>) {
             });
         }
     }
+}
+
+/// One [`ConfigWarning::AutoInstancesOnQueue`] per service that declares `instances auto`
+/// and names a lane **declared** at `parallelism 1` (a bare `queue NAME` or an empty
+/// block declares 1). That lane serializes the pool's copies, so the pool buys no
+/// capacity. Located at the service's own header, in the file it was written in.
+///
+/// A lane declared `0` is a hold, not a narrow lane: its pool waits at its base until the
+/// lane is widened, and [`warn_paused_queues`] already names the lane. A wider lane is
+/// what the operator bought. Declaration-only for the same reason as
+/// [`warn_paused_queues`]: `afkd_queue` steps are not scanned.
+///
+/// Reads the authored `instances` map, because the lowered `Service`'s `pool` is only
+/// stamped by [`expand_instances`]. A lane with no declaration is skipped, as it is
+/// already an unknown-queue fault.
+fn warn_auto_pool_on_narrow_lane(
+    services: &[Located<Service>],
+    instances: &HashMap<String, RawInstances>,
+    queues: &[Queue],
+) -> Vec<ConfigWarning> {
+    services
+        .iter()
+        .filter(|svc| matches!(instances.get(&svc.item.name), Some(RawInstances::Auto)))
+        .filter_map(|svc| {
+            let lane = svc.item.queue.as_ref()?;
+            let decl = queues.iter().find(|q| q.name == lane.name)?;
+            (decl.parallelism == 1).then(|| ConfigWarning::AutoInstancesOnQueue {
+                service: svc.item.name.clone(),
+                queue: lane.name.clone(),
+                line: svc.item.line,
+                file: svc.file.clone(),
+            })
+        })
+        .collect()
 }
 
 /// Reject the first service that **declared** a `work_dir` whose value is not
@@ -5806,6 +5855,125 @@ queue ops::heavy
                 .any(|w| matches!(w, ConfigWarning::PausedQueue { .. })),
             "a lane of one is not a pause: {:?}",
             running.warnings
+        );
+    }
+
+    /// A claim-bearing `instances auto` pool on the lane `媒体::lane`, declared as
+    /// `queue 媒体::lane{lane_decl}` from line 1. Under a one-line `lane_decl` the service
+    /// header sits on line 4, below a blank line and a comment, and its `queue` key on line
+    /// 6, so neither the lane's line nor the key's can pass for the header. The lane is written unqualified and resolves
+    /// across the namespace. `sizing` is the `instances` operand.
+    fn pool_on(lane_decl: &str, sizing: &str) -> String {
+        format!(
+            "queue 媒体::lane{lane_decl}\n\n# the discuss pool — elastic\n\
+             service 媒体::bosse {{\n  instances {sizing}\n  queue lane\n  \
+             trigger trello {{\n    pick_from \"Up for Grabs — 媒体\"\n  }}\n  \
+             run {{ run_cmd \"true\" }}\n}}\n"
+        )
+    }
+
+    /// The `AutoInstancesOnQueue` rows of an outcome, as `(service, queue, line, file)`.
+    fn pool_nudges(outcome: &crate::LoadOutcome) -> Vec<(String, String, usize, PathBuf)> {
+        outcome
+            .warnings
+            .iter()
+            .filter_map(|w| match w {
+                ConfigWarning::AutoInstancesOnQueue {
+                    service,
+                    queue,
+                    line,
+                    file,
+                } => Some((service.clone(), queue.clone(), *line, file.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_auto_pool_on_a_lane_of_one_warns_at_the_service_header() {
+        // A lane declared at one serializes the pool's copies, so the pool buys no
+        // capacity: one non-fatal nudge, at the service's header in its own file, naming
+        // the resolved lane.
+        let outcome = collect(&pool_on(" { parallelism 1 }", "auto"));
+        assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
+        assert!(outcome.config.is_some(), "the nudge is non-fatal");
+        assert_eq!(
+            pool_nudges(&outcome),
+            vec![(
+                "媒体::bosse".to_string(),
+                "媒体::lane".to_string(),
+                4,
+                PathBuf::from("afkd.conf"),
+            )],
+            "{:?}",
+            outcome.warnings
+        );
+        let nudge = outcome
+            .warnings
+            .iter()
+            .find(|w| matches!(w, ConfigWarning::AutoInstancesOnQueue { .. }))
+            .unwrap();
+        assert_eq!(nudge.location(), "afkd.conf:4");
+        assert!(nudge.card_body().contains("the lane serializes the copies"));
+
+        // A fixed count expands at load and leaves no pool behind, so it earns nothing.
+        let fixed = collect(&pool_on(" { parallelism 1 }", "3"));
+        assert!(fixed.errors.is_empty(), "{:?}", fixed.errors);
+        assert_eq!(pool_nudges(&fixed), vec![], "{:?}", fixed.warnings);
+    }
+
+    #[test]
+    fn an_auto_pool_on_a_bare_lane_warns() {
+        // A bare `queue NAME` and an empty block both declare a lane of one.
+        for decl in ["", " { }"] {
+            let outcome = collect(&pool_on(decl, "auto"));
+            assert!(outcome.errors.is_empty(), "{decl:?}: {:?}", outcome.errors);
+            assert_eq!(
+                pool_nudges(&outcome).len(),
+                1,
+                "{decl:?}: {:?}",
+                outcome.warnings
+            );
+        }
+    }
+
+    #[test]
+    fn an_auto_pool_on_a_paused_lane_earns_only_the_pause_nudge() {
+        // A lane declared `0` is a hold the operator opens at run time, not a narrow
+        // lane: the pool waits at its base until then, so the pool nudge would be false.
+        // The lane's own `PausedQueue` nudge still names it.
+        let outcome = collect(&pool_on(" {\n  parallelism 0\n}", "auto"));
+        assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
+        assert_eq!(pool_nudges(&outcome), vec![], "{:?}", outcome.warnings);
+        let paused: Vec<&str> = outcome
+            .warnings
+            .iter()
+            .filter_map(|w| match w {
+                ConfigWarning::PausedQueue { queue, .. } => Some(queue.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(paused, vec!["媒体::lane"], "{:?}", outcome.warnings);
+    }
+
+    #[test]
+    fn an_auto_pool_on_a_wide_lane_never_warns() {
+        // Concurrent copies are what a wider lane buys.
+        let outcome = collect(&pool_on(" { parallelism 2 }", "auto"));
+        assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
+        assert_eq!(pool_nudges(&outcome), vec![], "{:?}", outcome.warnings);
+    }
+
+    #[test]
+    fn the_run_path_does_not_carry_the_pool_nudge() {
+        // Like `PausedQueue`, the nudge is for `afkd validate`, not every daemon load.
+        let (_config, warnings) = load_with_warnings(&pool_on(" { parallelism 1 }", "auto"))
+            .expect("a pool on a lane of one loads");
+        assert!(
+            !warnings
+                .iter()
+                .any(|w| matches!(w, ConfigWarning::AutoInstancesOnQueue { .. })),
+            "{warnings:?}"
         );
     }
 

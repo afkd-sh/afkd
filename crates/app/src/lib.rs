@@ -647,38 +647,6 @@ fn collect_wiring_errors(
             }
             Err(e) => errors.push(e),
         }
-        // A lane of **one** serializes every fire on it, so the pool's copies can never
-        // fire concurrently — and since the controller never mints against a copy parked at
-        // the lane's door, the pool stops there rather than walking to the ceiling: it grows
-        // at most the one spare that then waits with nothing to do. A **paused** lane
-        // (`parallelism 0`) is the sharper version of the same wedge: no copy fires at all,
-        // so a pool bought there is pure waste. Raised outside the
-        // trigger match: it is a property of the service and its lane alone, so a service
-        // whose trigger failed to build still earns it.
-        //
-        // Only for a lane of one or a paused one: at `parallelism 3` the extra copies are
-        // exactly what the operator bought, and warning would be a lie. An unresolvable
-        // lane cannot happen on a validated config — `validate` rejects an undeclared
-        // reference — so the defensive `is_none_or` reading is today's behaviour, i.e. warn.
-        if service.pool == Some(PoolSpec::Auto) {
-            if let Some(queue) = service.queue.as_ref().filter(|lane| {
-                config
-                    .queues
-                    .iter()
-                    .find(|q| q.name == lane.name)
-                    .is_none_or(|q| q.parallelism <= 1)
-            }) {
-                warnings.push(
-                    ConfigWarning::AutoInstancesOnQueue {
-                        service: service.name.clone(),
-                        queue: queue.name.clone(),
-                        line: service.line,
-                        file: PathBuf::new(),
-                    }
-                    .with_source_file(path.to_path_buf()),
-                );
-            }
-        }
     }
 
     // Each declared `skills` name neither the compiled-in embed nor an installed plugin
@@ -5126,7 +5094,7 @@ service ingest {
         ),
     ];
 
-    /// The `instances auto` warnings a wiring pass over `src` raises, by variant name.
+    /// The `AutoInstancesWithoutClaims` warnings a wiring pass over `src` raises.
     fn pool_warnings(src: &str) -> Vec<ConfigWarning> {
         let config = load_src(src);
         let (_findings, warnings) = collect_wiring_errors(
@@ -5136,13 +5104,7 @@ service ingest {
         );
         warnings
             .into_iter()
-            .filter(|w| {
-                matches!(
-                    w,
-                    ConfigWarning::AutoInstancesWithoutClaims { .. }
-                        | ConfigWarning::AutoInstancesOnQueue { .. }
-                )
-            })
+            .filter(|w| matches!(w, ConfigWarning::AutoInstancesWithoutClaims { .. }))
             .collect()
     }
 
@@ -5221,29 +5183,14 @@ service ingest {
     }
 
     #[test]
-    fn an_auto_pool_on_a_queue_warns_and_still_builds() {
-        // The lane serializes every fire on it, so the pool buys no capacity.
-        // Bad, but well-defined — a warning, and the config still loads, builds and runs.
-        // The queue name crosses **resolved** (the namespace walk's canonical spelling),
-        // which is what the operator sees in the info view's `Queue` row.
+    fn an_auto_pool_on_a_queue_still_builds() {
+        // A claim-bearing pool on a lane of one buys no capacity, but it is well-defined:
+        // the config still loads, builds and runs. The pool-on-a-narrow-lane warning is a
+        // config-crate nudge now (`crates/config/src/validate.rs`), tested there.
         let src = "queue ops::lane\nservice ops::bosse {\n  instances auto\n  \
                    queue lane\n  trigger trello {\n    board \"https://trello.com/b/abc/board\"\n\
                    api_key \"k\"\n    token \"t\"\n    pick_from \"Up for Grabs\"\n  }\n  \
                    run { run_cmd \"true\" }\n}\n";
-        let warnings = pool_warnings(src);
-        assert_eq!(
-            warnings.len(),
-            1,
-            "a claim-bearing pool on a lane: {warnings:?}"
-        );
-        match &warnings[0] {
-            ConfigWarning::AutoInstancesOnQueue { service, queue, .. } => {
-                assert_eq!(service, "ops::bosse");
-                assert_eq!(queue, "ops::lane", "the resolved lane name");
-            }
-            other => panic!("expected AutoInstancesOnQueue, got {other:?}"),
-        }
-        // Non-fatal: it builds, and the pool runs.
         let config = load_src(src);
         build_services(
             &ProviderRegistry::builtin(),
@@ -5255,53 +5202,12 @@ service ingest {
             None,
             LogFormat::Console,
         )
-        .expect("a warned pool still builds");
-    }
-
-    #[test]
-    fn an_auto_pool_warns_on_a_narrow_lane_but_not_a_wide_one() {
-        // The warning's whole claim is "the lane serializes the copies", and at
-        // `parallelism 2` that is false — two copies firing at once is what the operator
-        // bought. A **paused** lane is the sharper version of the same wedge: no copy
-        // fires at all, so it earns the word too. One config, three claim-bearing pools,
-        // one on each kind of lane: two warnings, naming the narrow lane and the paused
-        // one, and none for the wide one.
-        let pool = |name: &str, lane: &str| {
-            format!(
-                "service {name} {{\n  instances auto\n  queue {lane}\n  \
-                 trigger trello {{\n    board \"https://trello.com/b/abc/board\"\n    \
-                 api_key \"k\"\n    token \"t\"\n    pick_from \"Up for Grabs\"\n  }}\n  \
-                 run {{ run_cmd \"true\" }}\n}}\n"
-            )
-        };
-        let src = format!(
-            "queue narrow\nqueue wide {{ parallelism 2 }}\nqueue paused {{ parallelism 0 }}\n{}{}{}",
-            pool("媒体::patient", "narrow"),
-            pool("媒体::eager", "wide"),
-            pool("媒体::held", "paused"),
-        );
-        let named: Vec<(String, String)> = pool_warnings(&src)
-            .into_iter()
-            .filter_map(|w| match w {
-                ConfigWarning::AutoInstancesOnQueue { service, queue, .. } => {
-                    Some((service, queue))
-                }
-                _ => None,
-            })
-            .collect();
-        assert_eq!(
-            named,
-            vec![
-                ("媒体::patient".to_string(), "narrow".to_string()),
-                ("媒体::held".to_string(), "paused".to_string()),
-            ],
-            "a lane of one and a paused lane, never the wide one"
-        );
+        .expect("a pool on a lane still builds");
     }
 
     #[test]
     fn a_fixed_count_and_a_plain_service_never_warn() {
-        // Both warnings key on `pool`, not on `instances`: a fixed count expands at load
+        // The warning keys on `pool`, not on `instances`: a fixed count expands at load
         // and leaves nothing behind, so neither an `instances 3` nor a plain service on a
         // timer or a lane earns a word.
         for src in [

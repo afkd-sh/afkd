@@ -171,32 +171,34 @@ pub enum ConfigWarning {
         /// ([`Self::with_source_file`]).
         file: PathBuf,
     },
-    /// A service declares `instances auto` **and** names a `queue` **of parallelism 1 or
-    /// 0** (ADR-0047's `auto` amendment). A lane of one serializes every fire on it, so
-    /// the pool's copies can never fire concurrently — and since a copy parked at the
-    /// lane's door is not something the controller mints against, the pool stops there
-    /// rather than walking to the ceiling: it grows at most the one spare that then waits
-    /// with nothing to do, so the declaration buys no capacity. A **paused** lane
-    /// (`parallelism 0`) is the sharper version of the same wedge — no copy fires at all —
-    /// so it earns the nudge too.
+    /// A service declares `instances auto` **and** names a `queue` **declared** at
+    /// `parallelism 1` (a bare `queue NAME` or an empty block declares 1; ADR-0047's
+    /// `auto` amendment). A lane of one serializes every fire on it, so the pool's copies
+    /// can never fire concurrently — and since a copy parked at the lane's door is not
+    /// something the controller mints against, the pool stops there rather than walking
+    /// to the ceiling: it grows at most the one spare that then waits with nothing to do,
+    /// so the declaration buys no capacity.
     ///
-    /// Raised only on a lane of one or a paused lane, deliberately: on a wider lane the
-    /// concurrent copies are what the operator bought, and this would be a lie.
+    /// Raised only on a lane declared at one, deliberately. On a wider lane the concurrent
+    /// copies are what the operator bought, and this would be a lie. A lane declared `0` is
+    /// a hold, not a narrow lane: since ADR-0047's 2026-09-10 amendment its pool holds at
+    /// its base until the lane is widened, and [`ConfigWarning::PausedQueue`] reports the
+    /// lane instead. The rule reads the declaration alone; `afkd_queue` steps are not
+    /// scanned.
     ///
     /// **Non-fatal** for the same reason as
     /// [`ConfigWarning::AutoInstancesWithoutClaims`]: it wastes capacity rather than
-    /// breaking anything. Built at the app's wiring seam with an **empty** `file`,
-    /// stamped there.
+    /// breaking anything. Raised by config validate on the `validate` surface only, like
+    /// [`ConfigWarning::PausedQueue`]; the run path never carries it.
     AutoInstancesOnQueue {
         /// Name of the service declaring `instances auto`.
         service: String,
         /// The lane it names, canonically resolved (as [`crate::Service::queue`] holds it).
         queue: String,
-        /// Line of the service's authored block header.
+        /// Line of the service's authored block header, in `file`.
         line: usize,
-        /// The source file the service was written in — **empty** as produced by the
-        /// wiring seam, stamped with the root config path there
-        /// ([`Self::with_source_file`]).
+        /// The source file the service was written in (its origin file through
+        /// `include`s).
         file: PathBuf,
     },
     /// A `webhook` trigger's `id` is short enough to be guessable (ADR-0055). The `id`
