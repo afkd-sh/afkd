@@ -746,14 +746,11 @@ const NON_KEY_TOKENS: &[&str] = &[
     "ps",     // ditto — "sees only its own processes in `ps`/`/proc`"
     // Deliberately-named **non**-keys: written in code voice precisely to say they
     // do not exist. `docs/configuration.md` uses the same device for `recursive`.
-    "recursive",     // `watch` has no such key — depth is the `glob`'s job
-    "steps",         // removed service key (ADR-0012 §3)
-    "root",          // removed service-key alias of `work_dir` (ADR-0069)
-    "on_trigger",    // removed service-key alias of `run` (ADR-0069)
-    "from",          // `in_worktree` takes a bare revision, not `from <rev>`
-    "add_labels",    // a GitLab REST field name, not a config key
-    "remove_labels", // a GitLab REST field name, not a config key
-    "assignee_ids",  // a GitLab REST field name, not a config key
+    "recursive",  // `watch` has no such key — depth is the `glob`'s job
+    "steps",      // removed service key (ADR-0012 §3)
+    "root",       // removed service-key alias of `work_dir` (ADR-0069)
+    "on_trigger", // removed service-key alias of `run` (ADR-0069)
+    "from",       // `in_worktree` takes a bare revision, not `from <rev>`
     // --- Earned by `docs/configuration.md`: its example names and code-voice
     // non-keys. Grouped as above, each with the line that justifies it.
     //

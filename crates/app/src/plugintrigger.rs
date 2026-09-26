@@ -2801,10 +2801,10 @@ durations = ["poll_interval", "follow_comments"]
 
     #[test]
     fn hello_names_the_service_its_roster_and_the_claim_owner() {
-        // `hello` carries what the in-tree Trello trigger is built with
-        // — the park owner, the daemon's roster in config order, and this process's claim
-        // id — and a pool copy sends its base's name beside the very same roster, so the
-        // two mark and take back one set of parked items.
+        // `hello` carries what the retired in-tree tracker triggers
+        // were built with — the park owner, the daemon's roster in config order, and
+        // this process's claim id — and a pool copy sends its base's name beside the
+        // very same roster, so the two mark and take back one set of parked items.
         let roster = ["afkd::develop", "afkd::discuss"];
         let hello_as = |service: &str| {
             let plugin = Plugin::by_call(&[], &[], "");

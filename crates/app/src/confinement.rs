@@ -8,8 +8,8 @@
 //! **environment** (Linux + `bwrap` available → `bwrap`), never on a config token.
 //! `config`/`engine`/`system`/`afkd-sandbox` name no backend; this module is
 //! where the vendor name `bwrap` and the platform choice finally appear, exactly
-//! as the provider registry is the only place that names Claude/Trello. The
-//! `app → bwrap` crate edge is the analogue of `app → claude`/`app → trello`.
+//! as the provider registry is the only place that names Claude. The
+//! `app → bwrap` crate edge is the analogue of `app → claude`.
 //!
 //! ## Why selection runs at RUN time, not in `build_services`
 //!

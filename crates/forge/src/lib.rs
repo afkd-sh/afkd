@@ -15,12 +15,9 @@
 //!   the fixed scratch/run filenames ([`RUN_LOG_FILE`], [`TRACE_FILE`], [`TASK_FILE`],
 //!   [`ISSUE_DIR`], [`NUMBER_FILE`]), the untrusted-text frame the spine writes
 //!   [`TASK_FILE`] under ([`brief`]), and the shared timestamp reader ([`rfc3339`]);
-//! - the **claim decision** ([`claim`]): the marker text, the marker predicate and
-//!   the winner rule — a marker written into the unit's append-only comment log, a
-//!   settle, a re-read, and a winner picked by a *pure function of that shared list*,
-//!   so two racing instances compute the same answer. Generic in the comment-id type,
-//!   since one upstream's ids are numeric where another's are opaque strings and a
-//!   lexical compare of numbers would order them wrongly;
+//! - the **claim marker** ([`claim`]): the text a fire writes into the unit's
+//!   append-only comment log to hold it, its renewal text, the predicate that
+//!   recognizes one, and the lifetime/renewal cadence every plugin claims under;
 //! - the **comment watch** ([`watch`]): the follow-up loop that folds new comments on
 //!   a claimed unit back into its run.
 //!
@@ -252,7 +249,7 @@ mod tests {
             unit_run_name(&clock, scratch.path(), "issue", "42".into(), 2),
             "260722-141802-issue-42-2"
         );
-        // An id the vendor hands through verbatim (a Trello short link) keeps its case.
+        // An id the vendor hands through verbatim (a tracker's short link) keeps its case.
         assert_eq!(
             unit_run_name(&clock, scratch.path(), "card", "FF2iciHV".into(), 1),
             "260722-141802-card-FF2iciHV-1"

@@ -8044,7 +8044,7 @@ workflow w { run_agent a { prompt "hi" } }"#,
     // --- J. triggers / service / agent / sandbox -------------------------------
 
     /// J94/J95: every trigger kind's settings parse as a generic tree, and a vendor
-    /// kind (`trello`/`gitea`) with arbitrary keys parses vendor-blind (no key is
+    /// kind (`kanban`/`anything`) with arbitrary keys parses vendor-blind (no key is
     /// recognized or rejected at the config layer).
     #[test]
     fn j94_j95_trigger_settings_parse_vendor_blind() {
@@ -8056,8 +8056,8 @@ workflow w { run_agent a { prompt "hi" } }"#,
         // newline/`;`-separated so each key takes its own scalar (all atoms on one
         // line would be a single space-separated list).
         let cfg =
-            load("service s { trigger trello {\nboard \"https://x\"\nlist \"Todo\"\n} }").unwrap();
-        assert_eq!(cfg.services[0].trigger.kind, "trello");
+            load("service s { trigger kanban {\nboard \"https://x\"\nlist \"Todo\"\n} }").unwrap();
+        assert_eq!(cfg.services[0].trigger.kind, "kanban");
         assert_eq!(
             cfg.services[0].trigger.settings.opt_scalar("board"),
             Some("https://x")

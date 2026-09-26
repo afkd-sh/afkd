@@ -789,7 +789,7 @@ mod tests {
 
     impl Thread {
         /// A thread already carrying the one comment the claim read, so every watcher
-        /// built over it starts **seeded** — the shape trello leaves behind, and the one
+        /// built over it starts **seeded** — the shape a won claim leaves behind, and the one
         /// where a sweep reports rather than baselines.
         fn claimed() -> Arc<Self> {
             let thread = Arc::new(Self::default());

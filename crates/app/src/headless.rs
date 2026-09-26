@@ -1350,7 +1350,7 @@ fn trigger_display_name<'a>(kind: &str, providers: &'a ProviderRegistry) -> Opti
 /// `s` with its first character upper-cased — [`infoview::pretty_key`]'s leading-capital
 /// rule, deliberately **without** its `_`→space substitution. This is the fallback for a
 /// kind [`trigger_display_name`] has no name for, and the missing `_` is the point: an
-/// unnamed kind reads visibly wrong (`Github_pr_review`) rather than plausibly right.
+/// unnamed kind reads visibly wrong (`Acme_pr_review`) rather than plausibly right.
 ///
 /// [`infoview::pretty_key`]: https://docs.rs/afkd-tui
 fn capitalize_first(s: &str) -> String {
@@ -1364,7 +1364,7 @@ fn capitalize_first(s: &str) -> String {
 /// The `afkd top` list's **described cadence** (ADR-0060 §3): the trigger kind's
 /// Title-Cased display noun ([`trigger_display_name`]) plus, where the kind has one, the
 /// single facet that identifies its schedule — `Every 10m`, `Daily at 02:00`,
-/// `Monthly at 09:15`, bare `Trello`. Seeded from config, never probed.
+/// `Monthly at 09:15`, bare `Webhook`. Seeded from config, never probed.
 ///
 /// Times and durations are echoed **exactly as written** (`02:00`, `:15`, `1m..3m`), the
 /// same verbatim rule [`trigger_detail`] follows (ADR-0034), so the list cell and the info
@@ -1411,9 +1411,9 @@ fn trigger_label(service: &Service, providers: &ProviderRegistry) -> String {
 /// The per-kind ordered `(key, is_list)` settings table both trigger projections read —
 /// the flat [`trigger_detail`] line and the structured [`trigger_fields`] list — so the two
 /// can never name a different key set. In display order per kind; an empty table ⇒ the
-/// bare-kind fallback (gitea, `none`, unknown): no expandable settings, so `trigger_detail`
-/// degrades to the bare kind and `trigger_fields` yields nothing (the client's flat-line
-/// fallback). A plugin kind's table is its manifest's `info_keys`, a `repeatable` key
+/// bare-kind fallback (a plugin kind with no `info_keys`, `none`, unknown): no expandable
+/// settings, so `trigger_detail` degrades to the bare kind and `trigger_fields` yields
+/// nothing (the client's flat-line fallback). A plugin kind's table is its manifest's `info_keys`, a `repeatable` key
 /// reading as a list.
 fn trigger_keys<'a>(kind: &str, providers: &'a ProviderRegistry) -> Vec<(&'a str, bool)> {
     if let Some(decl) = providers.plugin_trigger(kind) {
@@ -2263,7 +2263,7 @@ mod tests {
 
     #[test]
     fn a_catch_up_daily_folds_its_fields_back_onto_its_flat_line() {
-        // The same duplicated-surface parity rule the trello case pins, over the *new*
+        // The same duplicated-surface parity rule the fswatch case pins, over the *new*
         // key: the structured `trigger_fields` and the flat `trigger_detail` must be two
         // projections of one table, so a `catch_up` wired into only one of them is caught.
         let config = load_src(
@@ -2294,8 +2294,8 @@ mod tests {
 
     #[test]
     fn trigger_detail_degrades_to_bare_kind_outside_the_set() {
-        // gitea is excluded by scope → bare kind; an unknown kind degrades gracefully.
-        assert_eq!(detail_of(r#"gitea { }"#), "gitea");
+        // A kind no provider here expands → bare kind; an unknown kind degrades gracefully.
+        assert_eq!(detail_of(r#"kanban { }"#), "kanban");
         assert_eq!(detail_of(r#"made_up_kind { foo "bar" }"#), "made_up_kind");
     }
 
@@ -3199,7 +3199,7 @@ mod tests {
         // missing label reads wrong rather than plausibly right. The registry-completeness
         // half of `trigger_label_names_every_registered_kind` is the real backstop; this
         // pins what an escape looks like.
-        assert_eq!(noun_of_kind("github_pr_reviews"), "Github_pr_reviews");
+        assert_eq!(noun_of_kind("acme_pr_reviews"), "Acme_pr_reviews");
         assert_eq!(noun_of_kind("ålder"), "Ålder");
         assert_eq!(noun_of_kind(""), "");
     }

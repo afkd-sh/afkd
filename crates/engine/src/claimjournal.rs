@@ -179,7 +179,7 @@ mod tests {
 
     /// The `<full-name>#<number>` shape a forge trigger reconstructs a release call
     /// from, over the keys real vendors mint: a namespaced repo, a deep group path
-    /// (GitLab nests arbitrarily), a unicode/emoji project name, and a `#` inside the
+    /// (a group path nests arbitrarily), a unicode/emoji project name, and a `#` inside the
     /// name — which the **last**-separator split must resolve to the trailing number.
     #[test]
     fn split_unit_key_splits_a_real_key_at_the_last_separator() {

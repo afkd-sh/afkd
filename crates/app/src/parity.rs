@@ -973,10 +973,10 @@ fn log_fixture() -> Vec<&'static [u8]> {
 }
 
 /// The narration shape a forge trigger emits for a work item whose title a stranger typed
-/// into a public board (`crates/trello/src/trigger.rs`'s `claimed_line`, reproduced here
-/// because that builder is private). Written with `\u{…}` escapes so this repo's sources
+/// into a public board (a tracker plugin's claim line, reproduced here because
+/// that builder lives in the plugin). Written with `\u{…}` escapes so this repo's sources
 /// stay free of literal format characters.
-const HOSTILE_TITLE_LINE: &str = "[trello] claimed card \"\u{1b}[31mRED\u{1b}[0m \
+const HOSTILE_TITLE_LINE: &str = "[kanban] claimed card \"\u{1b}[31mRED\u{1b}[0m \
      \u{1b}]0;pwned\u{7} \u{202e}EVIL\u{202c} 日本語テキスト \u{200b}\u{feff}\u{7f}\u{e0041}\"\n";
 
 #[test]
@@ -2753,7 +2753,7 @@ pub(crate) fn readiness_fixture() -> ReadinessReport {
             },
             ProbeFinding {
                 label: "skill".to_string(),
-                target: Some("trello/commenting".to_string()),
+                target: Some("kanban/commenting".to_string()),
                 outcome: ProbeOutcome::Indeterminate,
                 reason: "the readiness probe panicked · München · 部署 · 🚀".to_string(),
             },

@@ -212,7 +212,7 @@ pub(crate) fn embedded_skills() -> Arc<dyn BundledSkills> {
 }
 
 /// A bundled skill located in the embed: its path relative to the embed root (e.g.
-/// `trello`) and every file it carries (each file's path relative to the
+/// `telegram`) and every file it carries (each file's path relative to the
 /// skill dir, e.g. `SKILL.md`/`post_comment.py`, plus its embedded bytes).
 pub(crate) struct BundledSkill<'a> {
     pub(crate) relpath: PathBuf,
@@ -247,7 +247,7 @@ const SKILL_MANIFEST: &str = "SKILL.md";
 /// Recurse into `dir`, appending every skill directory (one holding a `SKILL.md`)
 /// found at or below it. A skill dir's whole subtree is captured as its files; the
 /// walk does not descend *past* a skill into nested sub-skills (skills are leaves in
-/// this tree — the bundled `trello` is a flat leaf, not a nested skill).
+/// this tree — the bundled `telegram` is a flat leaf, not a nested skill).
 fn collect_bundled_skills<'a>(dir: &'a include_dir::Dir<'a>, out: &mut Vec<BundledSkill<'a>>) {
     let is_skill = dir
         .files()

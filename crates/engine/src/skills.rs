@@ -1020,14 +1020,14 @@ mod tests {
         // ADR-0062 amendment: a name no physical root holds resolves from the embed
         // (the lowest-precedence virtual root) when the embed carries it.
         let fs = MockFs::new();
-        let bundled = MockBundled::new("trello", "---\n---\n");
+        let bundled = MockBundled::new("kanban", "---\n---\n");
         let resolved = prep(&["/root1"])
             .with_bundled(bundled)
-            .resolve(&["trello".into()], &fs);
+            .resolve(&["kanban".into()], &fs);
         assert_eq!(
             resolved,
             vec![ResolvedSkill {
-                name: "trello".into(),
+                name: "kanban".into(),
                 source: SkillSource::Bundled,
             }]
         );
@@ -1042,19 +1042,19 @@ mod tests {
         // then appends the marker, so the probe never learns the layout.
         let two_roots = prep(&["/repo/.afkd/skills", "/home/u/.config/afkd/skills"]);
         assert_eq!(
-            two_roots.candidate_dirs("trello/commenting"),
+            two_roots.candidate_dirs("kanban/commenting"),
             vec![
-                PathBuf::from("/repo/.afkd/skills/trello/commenting"),
-                PathBuf::from("/home/u/.config/afkd/skills/trello/commenting"),
+                PathBuf::from("/repo/.afkd/skills/kanban/commenting"),
+                PathBuf::from("/home/u/.config/afkd/skills/kanban/commenting"),
             ]
         );
         assert_eq!(
-            SkillPrep::manifest_in(Path::new("/repo/.afkd/skills/trello/commenting")),
-            PathBuf::from("/repo/.afkd/skills/trello/commenting/SKILL.md")
+            SkillPrep::manifest_in(Path::new("/repo/.afkd/skills/kanban/commenting")),
+            PathBuf::from("/repo/.afkd/skills/kanban/commenting/SKILL.md")
         );
         // No roots configured (no home anchor, no project root) ⇒ no candidates; the
         // embed is then the only tier.
-        assert!(prep(&[]).candidate_dirs("trello").is_empty());
+        assert!(prep(&[]).candidate_dirs("kanban").is_empty());
     }
 
     #[test]
@@ -1062,14 +1062,14 @@ mod tests {
         // The membership question both the static `validate` pass and the host-blind
         // declaration ask, answered off the injected embed alone — no I/O. Without an
         // embed attached (the engine's own test seams) it is uniformly `false`.
-        let with_embed = prep(&["/root1"]).with_bundled(MockBundled::new("trello", "---\n---\n"));
-        assert!(with_embed.is_bundled("trello"));
+        let with_embed = prep(&["/root1"]).with_bundled(MockBundled::new("kanban", "---\n---\n"));
+        assert!(with_embed.is_bundled("kanban"));
         assert!(
-            !with_embed.is_bundled("trello/commenting"),
+            !with_embed.is_bundled("kanban/commenting"),
             "the near-miss is not the skill"
         );
         assert!(!with_embed.is_bundled(""));
-        assert!(!SkillPrep::default().is_bundled("trello"));
+        assert!(!SkillPrep::default().is_bundled("kanban"));
     }
 
     #[test]
@@ -1077,14 +1077,14 @@ mod tests {
         // Precedence: a physical root that holds the name wins over the embed, so an
         // override always shadows a bundled skill (the embed is consulted last).
         let fs = MockFs::new();
-        plant(&fs, "/root1", "trello");
-        let bundled = MockBundled::new("trello", "---\n---\n");
+        plant(&fs, "/root1", "kanban");
+        let bundled = MockBundled::new("kanban", "---\n---\n");
         let resolved = prep(&["/root1"])
             .with_bundled(bundled)
-            .resolve(&["trello".into()], &fs);
+            .resolve(&["kanban".into()], &fs);
         assert_eq!(
             resolved[0].source,
-            SkillSource::Root(PathBuf::from("/root1/trello")),
+            SkillSource::Root(PathBuf::from("/root1/kanban")),
             "the physical root shadows the bundled embed"
         );
     }
@@ -1094,19 +1094,19 @@ mod tests {
         // A `Bundled` hit is materialized by the embed's `extract(name, dst)` into the
         // flat scratch dest — never `link_skill` — and the staging dir is handed back.
         let fs = MockFs::new();
-        let bundled = MockBundled::new("trello", "---\n---\n");
+        let bundled = MockBundled::new("kanban", "---\n---\n");
         let staging = prepare_skills(
             &prep(&["/root1"]).with_bundled(Arc::clone(&bundled) as Arc<dyn BundledSkills>),
             "w",
-            &["trello".into()],
+            &["kanban".into()],
             &ctx(),
             &fs,
         );
         assert_eq!(
             bundled.extracted(),
             vec![(
-                "trello".to_string(),
-                PathBuf::from("/scratch/run1/stage-here/skills/trello"),
+                "kanban".to_string(),
+                PathBuf::from("/scratch/run1/stage-here/skills/kanban"),
             )]
         );
         // A bundled skill triggers no `link_skill` copy (that is the physical path).
@@ -1119,20 +1119,20 @@ mod tests {
         // Only-resolved / override-wins: a physical override of the SAME name yields
         // exactly one `link_skill` and ZERO `extract` — the embed is never touched.
         let fs = MockFs::new();
-        plant(&fs, "/root1", "trello");
-        let bundled = MockBundled::new("trello", "---\n---\n");
+        plant(&fs, "/root1", "kanban");
+        let bundled = MockBundled::new("kanban", "---\n---\n");
         let staging = prepare_skills(
             &prep(&["/root1"]).with_bundled(Arc::clone(&bundled) as Arc<dyn BundledSkills>),
             "w",
-            &["trello".into()],
+            &["kanban".into()],
             &ctx(),
             &fs,
         );
         assert_eq!(
             fs.linked(),
             vec![(
-                PathBuf::from("/root1/trello"),
-                PathBuf::from("/scratch/run1/stage-here/skills/trello"),
+                PathBuf::from("/root1/kanban"),
+                PathBuf::from("/scratch/run1/stage-here/skills/kanban"),
             )]
         );
         assert!(
@@ -1148,9 +1148,9 @@ mod tests {
         // text (no disk), returning its `requires-executables` in order (ADR-0044).
         let fs = MockFs::new();
         let bundled =
-            MockBundled::new("trello", "---\nrequires-executables: [python3, git]\n---\n");
+            MockBundled::new("kanban", "---\nrequires-executables: [python3, git]\n---\n");
         let prep = prep(&["/root1"]).with_bundled(bundled);
-        let resolved = prep.resolve(&["trello".into()], &fs);
+        let resolved = prep.resolve(&["kanban".into()], &fs);
         assert_eq!(resolved[0].source, SkillSource::Bundled);
         assert_eq!(
             prep.skill_executables(&resolved[0], &fs).expect("parses"),
@@ -1164,12 +1164,12 @@ mod tests {
         // OVERRIDE's `SKILL.md` from disk, not the bundled manifest.
         let fs = MockFs::new();
         fs.put(
-            "/root1/trello/SKILL.md",
+            "/root1/kanban/SKILL.md",
             "---\nrequires-executables: [git]\n---\n",
         );
-        let bundled = MockBundled::new("trello", "---\nrequires-executables: [python3]\n---\n");
+        let bundled = MockBundled::new("kanban", "---\nrequires-executables: [python3]\n---\n");
         let prep = prep(&["/root1"]).with_bundled(bundled);
-        let resolved = prep.resolve(&["trello".into()], &fs);
+        let resolved = prep.resolve(&["kanban".into()], &fs);
         assert!(matches!(resolved[0].source, SkillSource::Root(_)));
         assert_eq!(
             prep.skill_executables(&resolved[0], &fs).expect("parses"),

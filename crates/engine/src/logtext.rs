@@ -3,7 +3,7 @@
 //! terminal.
 //!
 //! A log line is not always afkd's own text. A forge trigger narrates a work item's
-//! title (`[trello] claimed card "<title>"`), a service's child streams whatever it
+//! title (`[kanban] claimed card "<title>"`), a service's child streams whatever it
 //! prints, and both are attacker-influenced input on a public board or in a dependency's
 //! output. Rendering that verbatim hands the producer the terminal: ANSI escapes repaint
 //! the screen, `OSC` sets the window title (and, on terminals honouring `OSC 52`, the
@@ -148,7 +148,7 @@ mod tests {
         // unterminated CSI, an OSC introducer with its BEL, an embedded `\r`, a DEL and a
         // tab. Nothing that can move a cursor or repaint a cell may survive; the readable
         // residue must.
-        let input = "[trello] claimed card \"\x1b[31mRED\x1b[0m \x1b]0;pwned\x07 a\rb \x7f x\ty\x1b[38;2;1;2;3\"\n";
+        let input = "[kanban] claimed card \"\x1b[31mRED\x1b[0m \x1b]0;pwned\x07 a\rb \x7f x\ty\x1b[38;2;1;2;3\"\n";
         let out = sanitize_console_bytes(input.as_bytes());
         let text = String::from_utf8(out).expect("sanitized console bytes stay UTF-8");
 
@@ -163,7 +163,7 @@ mod tests {
         // The residue reads: the CSI parameters are gone wholesale, the OSC payload is left
         // as inert printable text, the embedded `\r` collapses, the tab is one space, and
         // the unterminated CSI takes the rest of the line.
-        assert_eq!(text, "[trello] claimed card \"RED ]0;pwned ab  x y\n");
+        assert_eq!(text, "[kanban] claimed card \"RED ]0;pwned ab  x y\n");
     }
 
     #[test]

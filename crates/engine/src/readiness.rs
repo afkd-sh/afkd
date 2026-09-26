@@ -111,7 +111,7 @@ pub enum HostRequirement {
     /// layout — the same shape as [`HostRequirement::Executable`]'s `probe_args`,
     /// which the declarer also supplies.
     Skill {
-        /// The skill name as written (`trello`, `trello/commenting`) — the target
+        /// The skill name as written (`kanban`, `kanban/commenting`) — the target
         /// `doctor` names the row by, so several skill checks are told apart.
         name: String,
         /// The candidate manifest paths, in the physical roots' precedence order

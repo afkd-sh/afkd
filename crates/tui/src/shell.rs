@@ -222,7 +222,7 @@ fn panic_hook_stands_down() -> bool {
 ///
 /// The hook is **process-global** and fires for a panic on *any* thread, including the
 /// supervised service threads. A thread that recovers its own panic to keep running (the
-/// trello trigger catching a unit panic, ADR-0024) marks that window with a
+/// tracker trigger catching a unit panic, ADR-0024) marks that window with a
 /// [`RecoveryScope`](afkd_engine::recover::RecoveryScope); the hook consults
 /// [`recovering`](afkd_engine::recover::recovering) and stands down for those panics, so a
 /// swallowed unit panic never tears the live session's screen down mid-poll.
@@ -5013,7 +5013,7 @@ mod tests {
         use crate::model::{CardModel, DashboardModel};
         let (w, h) = (110u16, 24u16);
         let card = |name: &str, badge: Badge| {
-            let mut c = CardModel::seed(name, "trello", false);
+            let mut c = CardModel::seed(name, "kanban", false);
             c.badge = badge;
             c
         };
@@ -5022,7 +5022,7 @@ mod tests {
             Instant::now(),
             vec![
                 card("監視サービス", Badge::Busy),
-                card("groom_backlog_and_reconcile_trello", Badge::Queued),
+                card("groom_backlog_and_reconcile_kanban", Badge::Queued),
                 card("cafe\u{301}_wo\u{308}rker", Badge::Checking),
             ],
         );
@@ -5053,7 +5053,7 @@ mod tests {
         let rows = |t: &Terminal<ratatui::backend::TestBackend>| {
             (
                 cell(t, "監", "▶"),
-                cell(t, "groom_backlog_and_reconcile_trello", "▷"),
+                cell(t, "groom_backlog_and_reconcile_kanban", "▷"),
                 cell(t, "wo\u{308}rker", "◎"),
             )
         };
@@ -7043,9 +7043,9 @@ mod tests {
         // weight as the Idle sibling's `├─` connector — one unbroken, full-weight guide down the
         // group.
         use crate::model::{Badge, CardModel, DashboardModel};
-        let mut idle = CardModel::seed("harbour_dev", "trello", false);
+        let mut idle = CardModel::seed("harbour_dev", "kanban", false);
         idle.badge = Badge::Idle;
-        let mut stopped = CardModel::seed("harbour_grooming", "trello", false);
+        let mut stopped = CardModel::seed("harbour_grooming", "kanban", false);
         stopped.badge = Badge::Stopped;
         let mut m = DashboardModel::seed("root.conf", Instant::now(), vec![idle, stopped]);
         for card in &mut m.cards {
@@ -7124,9 +7124,9 @@ mod tests {
         // selected member's own state must not change the answer (a Stopped row tints its line
         // DarkGray), so walk selection onto each in turn and check both against one constant.
         use crate::model::{Badge, CardModel, DashboardModel};
-        let mut idle = CardModel::seed("harbour_dev", "trello", false);
+        let mut idle = CardModel::seed("harbour_dev", "kanban", false);
         idle.badge = Badge::Idle;
-        let mut stopped = CardModel::seed("harbour_grooming", "trello", false);
+        let mut stopped = CardModel::seed("harbour_grooming", "kanban", false);
         stopped.badge = Badge::Stopped;
         let base = DashboardModel::seed("root.conf", Instant::now(), vec![idle, stopped]);
         let (w, h) = (120u16, 12u16);
@@ -10675,7 +10675,7 @@ mod tests {
         );
     }
 
-    /// Drive the real `info_view` for a service carrying a **structured** trello trigger,
+    /// Drive the real `info_view` for a service carrying a **structured** kanban trigger,
     /// render it, and return the body lines — the fixture the spacer/grid/two-up render tests
     /// share, so all three read one realistic (URL + spaced list value) render, not a canned
     /// fixture per assertion.
@@ -10692,13 +10692,13 @@ mod tests {
         use crate::model::UiIntent;
         use ratatui::backend::TestBackend;
         let mut m = one_service_model();
-        // A realistic trello trigger block: a URL board and a space-containing pick list, plus
+        // A realistic kanban trigger block: a URL board and a space-containing pick list, plus
         // a couple of fires so the Usage two-up carries real counters.
-        m.cards[0].trigger_detail = "trello · board https://trello.com/b/abc · \
+        m.cards[0].trigger_detail = "kanban · board https://kanban.test/b/abc · \
              pick_from Up for Grabs · poll_interval 30s"
             .to_string();
         m.cards[0].trigger_fields = vec![
-            ("board".into(), "https://trello.com/b/abc".into()),
+            ("board".into(), "https://kanban.test/b/abc".into()),
             ("pick_from".into(), "Up for Grabs".into()),
             ("poll_interval".into(), "30s".into()),
         ];
@@ -11161,7 +11161,7 @@ mod tests {
     #[test]
     fn info_grid_uses_two_columns_when_wide() {
         // On a wide terminal the sections lay out in two columns with the FIXED assignment
-        // (right: Trigger/Usage). Render the realistic structured-trello fixture at 160 wide and
+        // (right: Trigger/Usage). Render the realistic structured-kanban fixture at 160 wide and
         // prove (a) all five headers render (nothing dropped) and (b) the `Trigger` header — a
         // right-column section — renders past mid-width (x > 80), impossible in a single column,
         // so it is structural proof of the second column *and* the fixed right assignment.
@@ -11527,7 +11527,7 @@ mod tests {
         let mut m = DashboardModel::seed(
             "afkd.conf",
             Instant::now(),
-            vec![CardModel::seed("noodles_dev", "trello", false)],
+            vec![CardModel::seed("noodles_dev", "kanban", false)],
         );
         m.request_confirm(ConfirmVerb::Force, vec!["noodles_dev".into()]);
         assert!(m.is_confirming());
@@ -11595,7 +11595,7 @@ mod tests {
             let mut m = DashboardModel::seed(
                 "afkd.conf",
                 Instant::now(),
-                vec![CardModel::seed("noodles_dev", "trello", false)],
+                vec![CardModel::seed("noodles_dev", "kanban", false)],
             );
             m.request_confirm(verb, vec!["noodles_dev".into()]);
             let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
@@ -11639,7 +11639,7 @@ mod tests {
             let mut m = DashboardModel::seed(
                 "afkd.conf",
                 Instant::now(),
-                vec![CardModel::seed("noodles_dev", "trello", false)],
+                vec![CardModel::seed("noodles_dev", "kanban", false)],
             );
             m.request_confirm(ConfirmVerb::Force, vec!["noodles_dev".into()]);
             m
@@ -11704,7 +11704,7 @@ mod tests {
         let mut m = DashboardModel::seed(
             "afkd.conf",
             Instant::now(),
-            vec![CardModel::seed("groom_backlog", "trello", false)],
+            vec![CardModel::seed("groom_backlog", "kanban", false)],
         );
         m.request_confirm(
             ConfirmVerb::Fire { skipped: 2 },
@@ -11783,14 +11783,14 @@ mod tests {
         use ratatui::backend::TestBackend;
         let (w, h) = (78u16, 24u16);
         let targets: Vec<String> = vec![
-            "groom_backlog_and_reconcile_trello".into(),
+            "groom_backlog_and_reconcile_kanban".into(),
             "監視サービス".into(),
             "café_wörker".into(),
             "reindex".into(), // absent from model.cards: the bare-name fallback
         ];
         let seeded: Vec<CardModel> = targets[..3]
             .iter()
-            .map(|n| CardModel::seed(n, "trello", false))
+            .map(|n| CardModel::seed(n, "kanban", false))
             .collect();
         for (verb, title, accept) in [
             (
@@ -11879,7 +11879,7 @@ mod tests {
         let mut m = DashboardModel::seed(
             "afkd.conf",
             Instant::now(),
-            vec![CardModel::seed("svc_00", "trello", false)],
+            vec![CardModel::seed("svc_00", "kanban", false)],
         );
         m.request_confirm(ConfirmVerb::Fire { skipped: 0 }, names);
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
@@ -12003,7 +12003,7 @@ mod tests {
     /// cell in a gutter count.
     fn dialog_targets() -> Vec<String> {
         vec![
-            "groom_backlog_and_reconcile_trello".into(),
+            "groom_backlog_and_reconcile_kanban".into(),
             "監視サービス".into(),
             "café_wörker".into(),
             "reindex".into(),
@@ -12021,7 +12021,7 @@ mod tests {
         let targets = dialog_targets();
         let seeded: Vec<CardModel> = targets[..3]
             .iter()
-            .map(|n| CardModel::seed(n, "trello", false))
+            .map(|n| CardModel::seed(n, "kanban", false))
             .collect();
         let probe = |m: &DashboardModel| {
             let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
@@ -12114,7 +12114,7 @@ mod tests {
         let names: Vec<String> = (0..5).map(|i| format!("lunchbox::worker_{i}")).collect();
         let cards: Vec<CardModel> = names
             .iter()
-            .map(|n| CardModel::seed(n, "trello", false))
+            .map(|n| CardModel::seed(n, "kanban", false))
             .collect();
         let mut m = DashboardModel::seed("afkd.conf", Instant::now(), cards);
         m.request_confirm(ConfirmVerb::Start { skipped: 0 }, names.clone());
@@ -12154,7 +12154,7 @@ mod tests {
         let names: Vec<String> = (0..12).map(|i| format!("svc_{i:02}")).collect();
         let cards: Vec<CardModel> = names
             .iter()
-            .map(|n| CardModel::seed(n, "trello", false))
+            .map(|n| CardModel::seed(n, "kanban", false))
             .collect();
         let mut m = DashboardModel::seed("afkd.conf", Instant::now(), cards);
         m.request_confirm(ConfirmVerb::Fire { skipped: 3 }, names.clone());
@@ -12217,7 +12217,7 @@ mod tests {
         let mut m = DashboardModel::seed(
             "afkd.conf",
             Instant::now(),
-            vec![CardModel::seed("groom_backlog", "trello", false)],
+            vec![CardModel::seed("groom_backlog", "kanban", false)],
         );
         m.request_confirm(ConfirmVerb::Force, vec!["groom_backlog".into()]);
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
@@ -12247,7 +12247,7 @@ mod tests {
         let targets = dialog_targets();
         let seeded: Vec<CardModel> = targets[..3]
             .iter()
-            .map(|n| CardModel::seed(n, "trello", false))
+            .map(|n| CardModel::seed(n, "kanban", false))
             .collect();
         for verb in [
             ConfirmVerb::Force,
@@ -12296,7 +12296,7 @@ mod tests {
             let mut m = DashboardModel::seed(
                 "afkd.conf",
                 Instant::now(),
-                vec![CardModel::seed("alpha", "trello", false)],
+                vec![CardModel::seed("alpha", "kanban", false)],
             );
             m.request_confirm(verb, targets);
             let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
@@ -12341,7 +12341,7 @@ mod tests {
     // ---- the backdrop recedes while a popup is up ---------------------------------
 
     /// The adversarial board the backdrop-recede tests dim: an **expanded** group carrying
-    /// the wide-CJK `監視サービス`, the long `groom_backlog_and_reconcile_trello` and the
+    /// the wide-CJK `監視サービス`, the long `groom_backlog_and_reconcile_kanban` and the
     /// combining-mark `café_wörker`, plus a plain top-level `reindex` — over a **mix** of
     /// badges, so the backdrop holds real status hues, cells that are **already** `DIM` (the
     /// `::` separators of every namespaced member — its own stopped member is the *selected*
@@ -12351,7 +12351,7 @@ mod tests {
     fn recede_fixture() -> DashboardModel {
         use crate::model::CardModel;
         let card = |name: &str, group: &str, badge: Badge| {
-            let mut c = CardModel::seed(name, "trello", false);
+            let mut c = CardModel::seed(name, "kanban", false);
             c.group = group.to_string();
             c.badge = badge;
             c
@@ -12362,7 +12362,7 @@ mod tests {
             vec![
                 card("watch::監視サービス", "watch", Badge::Busy),
                 card(
-                    "watch::groom_backlog_and_reconcile_trello",
+                    "watch::groom_backlog_and_reconcile_kanban",
                     "watch",
                     Badge::Stopped,
                 ),
@@ -12553,7 +12553,7 @@ mod tests {
 
     /// The adversarial board the depth differential paints: an **expanded** group carrying
     /// the wide-CJK `監視サービス` (`▶ Busy` — the accent), the long
-    /// `groom_backlog_and_reconcile_trello` (`□ Stopped` — the mute, plus the `::`
+    /// `groom_backlog_and_reconcile_kanban` (`□ Stopped` — the mute, plus the `::`
     /// separators' own dim), the combining-mark `café_wörker` (`✕ Crashed` — the alarm), a
     /// mid-transition `◌ Starting` sibling (the caution) and a `▷ Queued` one (the pre-fire
     /// step, which is the accent's own hue at `ansi` and its own triple at 24-bit — so the
@@ -12567,7 +12567,7 @@ mod tests {
     fn depth_fixture() -> DashboardModel {
         use crate::model::CardModel;
         let card = |name: &str, group: &str, badge: Badge| {
-            let mut c = CardModel::seed(name, "trello", false);
+            let mut c = CardModel::seed(name, "kanban", false);
             c.group = group.to_string();
             c.badge = badge;
             c
@@ -12578,7 +12578,7 @@ mod tests {
             vec![
                 card("watch::監視サービス", "watch", Badge::Busy),
                 card(
-                    "watch::groom_backlog_and_reconcile_trello",
+                    "watch::groom_backlog_and_reconcile_kanban",
                     "watch",
                     Badge::Stopped,
                 ),
@@ -15120,7 +15120,7 @@ mod tests {
             "afkd.conf",
             Instant::now(),
             vec![
-                CardModel::seed("afkd_selfdev", "trello", false),
+                CardModel::seed("afkd_selfdev", "kanban", false),
                 CardModel::seed("lunchbox_dev", "fswatch", false),
                 CardModel::seed("afkd_selfupdate", "interval", false),
             ],
@@ -15216,7 +15216,7 @@ mod tests {
             "afkd.conf",
             Instant::now(),
             vec![
-                CardModel::seed("afkd_grooming", "trello", false),
+                CardModel::seed("afkd_grooming", "kanban", false),
                 CardModel::seed("lunchbox_ship", "fswatch", false),
             ],
         );
@@ -17335,7 +17335,7 @@ mod tests {
     fn vs16_board(icon: Option<&str>, badge: Option<Badge>, stale: bool) -> DashboardModel {
         use crate::model::CardModel;
         let card = |name: &str, own: Badge, stale: bool| {
-            let mut c = CardModel::seed(name, "Trello", false);
+            let mut c = CardModel::seed(name, "Kanban", false);
             c.badge = badge.unwrap_or(own);
             c.stale = stale;
             if let Some(icon) = icon {

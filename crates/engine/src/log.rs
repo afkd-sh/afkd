@@ -878,7 +878,7 @@ mod tests {
     /// an SGR colour pair, an unterminated-payload OSC introducer with its `BEL`, a bidi
     /// override/pop pair, a zero-width space, a BOM, a raw `DEL`, CJK, and an **astral**
     /// tag character, so no assertion below can pass vacuously.
-    const HOSTILE_NARRATION: &str = "[trello] claimed card \"\u{1b}[31mRED\u{1b}[0m \
+    const HOSTILE_NARRATION: &str = "[kanban] claimed card \"\u{1b}[31mRED\u{1b}[0m \
          \u{1b}]0;pwned\u{7} \u{202e}EVIL\u{202c} 日本語 \u{200b}\u{feff}\u{7f}\u{e0041}\"\n";
 
     /// Decode the `message` field of a one-line JSON record: a minimal `\uXXXX`-aware
@@ -1020,7 +1020,7 @@ mod tests {
         let out = sanitize_console_bytes(HOSTILE_NARRATION.as_bytes());
         let text = String::from_utf8(out).expect("printable cells are UTF-8");
         assert_eq!(
-            text, "[trello] claimed card \"RED ]0;pwned EVIL 日本語 \"\n",
+            text, "[kanban] claimed card \"RED ]0;pwned EVIL 日本語 \"\n",
             "the console residue is printable and still readable",
         );
     }

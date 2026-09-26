@@ -279,11 +279,11 @@ mod tests {
         let s = sink("hostile_intake", tx);
         s.write_line(
             LogStream::Stdout,
-            "[trello] claimed card \"\u{202e}EVIL\u{202c} 日本語\u{200b}テキスト\u{feff}\"\n"
+            "[kanban] claimed card \"\u{202e}EVIL\u{202c} 日本語\u{200b}テキスト\u{feff}\"\n"
                 .as_bytes(),
         );
         let line = rx.recv().unwrap().line;
-        assert_eq!(line, "[trello] claimed card \"EVIL 日本語テキスト\"");
+        assert_eq!(line, "[kanban] claimed card \"EVIL 日本語テキスト\"");
         assert!(
             !line
                 .chars()

@@ -578,10 +578,10 @@ mod tests {
         let tmp = tempfile::tempdir().expect("tempdir");
         let project = tmp.path().join("project");
         let user = tmp.path().join("user");
-        let hit = plant_skill(&project, "trello/commenting");
-        let shadowed = plant_skill(&user, "trello/commenting");
+        let hit = plant_skill(&project, "kanban/commenting");
+        let shadowed = plant_skill(&user, "kanban/commenting");
         let report = probe_host(
-            &[skill("trello/commenting", &[hit.clone(), shadowed], false)],
+            &[skill("kanban/commenting", &[hit.clone(), shadowed], false)],
             None,
             &ChildProcessGroups::new(),
         );
@@ -589,7 +589,7 @@ mod tests {
         assert_eq!(report.findings[0].label, "skill");
         assert_eq!(
             report.findings[0].target.as_deref(),
-            Some("trello/commenting"),
+            Some("kanban/commenting"),
             "the row names the skill so several checks are told apart",
         );
         assert_eq!(
@@ -607,8 +607,8 @@ mod tests {
         let tmp = tempfile::tempdir().expect("tempdir");
         let report = probe_host(
             &[skill(
-                "trello",
-                &[tmp.path().join(".afkd/skills/trello/SKILL.md")],
+                "kanban",
+                &[tmp.path().join(".afkd/skills/kanban/SKILL.md")],
                 true,
             )],
             None,
@@ -620,20 +620,20 @@ mod tests {
 
     #[test]
     fn a_skill_that_resolves_nowhere_is_not_ready_and_names_every_tier() {
-        // The live case: a namespaced near-miss (`trello/commenting`) present in no
+        // The live case: a namespaced near-miss (`kanban/commenting`) present in no
         // root and not bundled. A determinate no — and the reason names ALL THREE
         // tiers that were looked in, so the reader knows where to put the skill
         // rather than writing the same typo again.
         let tmp = tempfile::tempdir().expect("tempdir");
         let project = tmp
             .path()
-            .join("repo/.afkd/skills/trello/commenting/SKILL.md");
+            .join("repo/.afkd/skills/kanban/commenting/SKILL.md");
         let user = tmp
             .path()
-            .join("home/.afkd/skills/trello/commenting/SKILL.md");
+            .join("home/.afkd/skills/kanban/commenting/SKILL.md");
         let report = probe_host(
             &[skill(
-                "trello/commenting",
+                "kanban/commenting",
                 &[project.clone(), user.clone()],
                 false,
             )],

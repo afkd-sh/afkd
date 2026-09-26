@@ -443,8 +443,8 @@ mod tests {
                 "tool: web_search(codex exec --json)",
             ),
             (
-                r#"{"type":"item.started","item":{"id":"i","type":"mcp_tool_call","server":"trello","tool":"post_comment"}}"#,
-                "tool: mcp_tool_call(trello/post_comment)",
+                r#"{"type":"item.started","item":{"id":"i","type":"mcp_tool_call","server":"kanban","tool":"post_comment"}}"#,
+                "tool: mcp_tool_call(kanban/post_comment)",
             ),
             (
                 r#"{"type":"item.started","item":{"id":"i","type":"todo_list","items":[{"text":"a"},{"text":"b"}]}}"#,

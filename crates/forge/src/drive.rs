@@ -11,10 +11,9 @@
 //! no vendor concept, so it lives here: [`UnitTrigger`] owns it, and each vendor
 //! supplies only a [`ForgeUnits`] impl.
 //!
-//! The vendor's public trigger type stays its own word — `pub type
-//! GiteaIssueTrigger = UnitTrigger<GiteaIssueUnits>` — so the composition root's
-//! `new(...).with_sink(...)…` chain is unchanged (ADR-0006: the base names no
-//! vendor; a vendor's own word for itself crosses as [`ForgeUnits::VENDOR`] data).
+//! The composition root builds one `UnitTrigger<PluginUnits>` per tracker plugin
+//! service (ADR-0006: the base names no vendor; a plugin's own word for itself
+//! crosses as [`ForgeUnits::VENDOR`] data).
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -1205,8 +1204,8 @@ mod tests {
     use tempfile::TempDir;
 
     /// The scripted vendor's claim identity: a **struct**, not a `String`, so the
-    /// associated-type seam is exercised rather than assumed (GitLab's identity is a
-    /// whole user record; Gitea's is a bare login).
+    /// associated-type seam is exercised rather than assumed (one upstream's identity
+    /// is a whole user record, another's a bare login).
     #[derive(Clone, Debug, PartialEq, Eq)]
     struct Me {
         id: u64,
@@ -3228,7 +3227,7 @@ mod tests {
         owner: String,
     }
 
-    /// The claimed unit the renewal acts on. A real 24-hex Trello-shaped marker id
+    /// The claimed unit the renewal acts on. A real 24-hex object-id-shaped marker id
     /// and a forge login with punctuation and non-ASCII in it: both ride into the
     /// marker body verbatim, and the id is what an edit-by-id addresses.
     fn renew_unit() -> RenewUnit {

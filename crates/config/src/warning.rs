@@ -335,8 +335,8 @@ pub enum ConfigWarning {
         /// [`SkillOrigin::Definition`], the called agent for a
         /// [`SkillOrigin::CallSite`].
         agent: String,
-        /// The skill name, verbatim as written (a relative path: `trello` or
-        /// `trello/commenting`).
+        /// The skill name, verbatim as written (a relative path: `kanban` or
+        /// `kanban/commenting`).
         skill: String,
         /// Whether the name came from the agent's definition or from a call-site
         /// `run_agent … { worker { skills … } }` override — which decides both the
@@ -742,7 +742,7 @@ impl ConfigWarning {
     }
 }
 
-/// The **first segment** of a namespaced skill name (`trello` of `trello/commenting`),
+/// The **first segment** of a namespaced skill name (`kanban` of `kanban/commenting`),
 /// or `None` when the name is single-segment. Both separators count: the staging
 /// flatten maps `/` and `\` alike (ADR-0021), so both spellings are namespaced.
 fn namespace_head(skill: &str) -> Option<&str> {
@@ -1357,16 +1357,16 @@ mod tests {
         assert_eq!(stamped.location(), "selfdev.conf:45");
     }
 
-    /// The unbundled-skill nudge over the **live** typo (`trello/commenting`, a
-    /// namespaced near-miss of the bundled `trello`): the body names the skill, the agent
+    /// The unbundled-skill nudge over the **live** typo (`kanban/commenting`, a
+    /// namespaced near-miss of the bundled `kanban`): the body names the skill, the agent
     /// it was declared on, and what a namespaced name actually means — a path under a
-    /// skills root, not a child of `trello` — while the `→` names the file to provide.
+    /// skills root, not a child of `kanban` — while the `→` names the file to provide.
     /// Produced with an empty `file` and stamped at the wiring seam, like `UnknownModel`.
     #[test]
     fn unbundled_skill_renders_a_namespaced_definition() {
         let unstamped = ConfigWarning::UnbundledSkill {
             agent: "afkd::discuss".to_string(),
-            skill: "trello/commenting".to_string(),
+            skill: "kanban/commenting".to_string(),
             origin: SkillOrigin::Definition,
             line: 31,
             file: PathBuf::new(),
@@ -1376,19 +1376,19 @@ mod tests {
         assert_eq!(w.location(), "/home/u/.config/afkd/selfdev.conf:31");
         assert_eq!(
             w.card_body(),
-            "Skill `trello/commenting` in agent `afkd::discuss` is not bundled — a \
-             namespaced name is a path under a skills root, not part of the skill `trello`"
+            "Skill `kanban/commenting` in agent `afkd::discuss` is not bundled — a \
+             namespaced name is a path under a skills root, not part of the skill `kanban`"
         );
         assert_eq!(
             w.card_fix(),
-            "Provide `<root>/trello/commenting/SKILL.md`, or use a bundled name"
+            "Provide `<root>/kanban/commenting/SKILL.md`, or use a bundled name"
         );
         assert_eq!(
             w.to_string(),
-            "/home/u/.config/afkd/selfdev.conf:31  Skill `trello/commenting` in agent \
+            "/home/u/.config/afkd/selfdev.conf:31  Skill `kanban/commenting` in agent \
              `afkd::discuss` is not bundled — a namespaced name is a path under a skills \
-             root, not part of the skill `trello`  → Provide \
-             `<root>/trello/commenting/SKILL.md`, or use a bundled name",
+             root, not part of the skill `kanban`  → Provide \
+             `<root>/kanban/commenting/SKILL.md`, or use a bundled name",
         );
     }
 
@@ -1478,10 +1478,10 @@ mod tests {
     /// empty name (an edge the walk can hand it) is single-segment, never a panic.
     #[test]
     fn namespace_head_splits_on_the_first_separator_of_either_spelling() {
-        assert_eq!(namespace_head("trello/commenting"), Some("trello"));
+        assert_eq!(namespace_head("kanban/commenting"), Some("kanban"));
         assert_eq!(namespace_head("a\\b"), Some("a"));
         assert_eq!(namespace_head("a/b/c"), Some("a"));
-        assert_eq!(namespace_head("trello"), None);
+        assert_eq!(namespace_head("kanban"), None);
         assert_eq!(namespace_head(""), None);
         // A leading separator makes the head empty — still namespaced, still no panic.
         assert_eq!(namespace_head("/x"), Some(""));
@@ -1664,7 +1664,7 @@ mod tests {
             },
             ConfigWarning::UnbundledSkill {
                 agent: "afkd::discuss".to_string(),
-                skill: "trello/commenting".to_string(),
+                skill: "kanban/commenting".to_string(),
                 origin: SkillOrigin::Definition,
                 line: 17,
                 file: conf(),

@@ -3324,12 +3324,12 @@ mod tests {
              (it has no config-value spelling)"
         );
         let ordinary = ConfigError::UndefinedEnv {
-            name: "GITEA_TOKEN".into(),
+            name: "BOARD_TOKEN".into(),
             line: 3,
         };
         assert_eq!(
             ordinary.fix_note(),
-            "Export `GITEA_TOKEN`, or run afkd under e.g. `sops exec-env`"
+            "Export `BOARD_TOKEN`, or run afkd under e.g. `sops exec-env`"
         );
 
         // An `IllegalRunRef` names the legal set with a did-you-mean; the empty-set

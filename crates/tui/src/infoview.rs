@@ -364,7 +364,7 @@ fn overview_rows(card: &CardModel, model: &DashboardModel, now: Instant) -> Vec<
 /// The Trigger section's rows (ADR-0030): the trigger **kind** on a `Kind` row, then the
 /// **structured** config keys. The sub-field labels are **prettified** to sentence case
 /// ([`pretty_key`]) so they read like every other Title-case field label (`docs/tui-style.md`),
-/// not raw `snake_case`; a URL-shaped value (a trello board) is trimmed to its meaningful tail
+/// not raw `snake_case`; a URL-shaped value (a board link) is trimmed to its meaningful tail
 /// ([`trim_url_tail`]) so a long link does not dominate the panel — the render layer
 /// width-ellipsizes whatever is still too wide.
 fn trigger_rows(card: &CardModel) -> Vec<Row> {
@@ -411,7 +411,7 @@ fn trim_url_tail(value: &str) -> String {
 }
 
 /// The bare trigger **kind** for the structured `Trigger` row — the leading segment of the
-/// flat `trigger_detail` (`"trello · board …"` → `"trello"`), which the app always builds as
+/// flat `trigger_detail` (`"kanban · board …"` → `"kanban"`), which the app always builds as
 /// `<kind>` + ` · <key> <value>` pairs, so the two projections name the same kind by
 /// construction. Falls back to the whole string when it carries no ` · ` separator.
 fn trigger_kind(card: &CardModel) -> String {
@@ -733,11 +733,11 @@ mod tests {
         // `snake_case`. Adversarial values: a URL board and a space-containing `Up for Grabs`
         // pick list; `require_member` is the two-word key that proves the `_`→space prettify.
         let mut m = five();
-        m.cards[0].trigger_detail = "trello · board https://trello.com/b/abc · \
+        m.cards[0].trigger_detail = "kanban · board https://kanban.test/b/abc · \
              pick_from Up for Grabs · require_member self · poll_interval 30s · max_attempts 3"
             .to_string();
         m.cards[0].trigger_fields = vec![
-            ("board".into(), "https://trello.com/b/abc".into()),
+            ("board".into(), "https://kanban.test/b/abc".into()),
             ("pick_from".into(), "Up for Grabs".into()),
             ("require_member".into(), "self".into()),
             ("poll_interval".into(), "30s".into()),
@@ -2105,11 +2105,11 @@ mod tests {
         // key lays on its own row — never a ` · `-joined line. Adversarial values: a URL and a
         // space-containing list value (`Up for Grabs`), the shapes that break a naive split.
         let mut m = five();
-        m.cards[0].trigger_detail = "trello · board https://trello.com/b/abc · \
+        m.cards[0].trigger_detail = "kanban · board https://kanban.test/b/abc · \
              pick_from Up for Grabs · poll_interval 30s · max_attempts 3"
             .to_string();
         m.cards[0].trigger_fields = vec![
-            ("board".into(), "https://trello.com/b/abc".into()),
+            ("board".into(), "https://kanban.test/b/abc".into()),
             ("pick_from".into(), "Up for Grabs".into()),
             ("poll_interval".into(), "30s".into()),
             ("max_attempts".into(), "3".into()),
@@ -2117,7 +2117,7 @@ mod tests {
         open_info(&mut m);
         let v = info_view_stock(&m, m.started).unwrap();
         // The `Kind` row is the bare kind — no separator, no key soup.
-        assert_eq!(row_value(&v, "Kind"), "trello");
+        assert_eq!(row_value(&v, "Kind"), "kanban");
         // Each config key is its own Title-cased row; the board URL is trimmed to its tail
         // (`…/b/abc`), the other (adversarial) values pass through verbatim.
         assert_eq!(row_value(&v, "Board"), "…/b/abc");
@@ -2134,16 +2134,16 @@ mod tests {
 
     #[test]
     fn trim_url_tail_keeps_path_drops_scheme_host_and_passes_non_urls_through() {
-        // A trello board URL is trimmed to its meaningful path tail; a URL with no
+        // A board URL is trimmed to its meaningful path tail; a URL with no
         // path, and any non-URL scalar, pass through untouched (nothing to trim). Adversarial:
         // a deep multi-segment path, a host-only URL, a bare value, and an empty string.
         assert_eq!(
-            trim_url_tail("https://trello.com/b/BOARDID/noodles"),
+            trim_url_tail("https://kanban.test/b/At7UjH6z/noodles"),
             "…/b/At7UjH6z/noodles"
         );
-        assert_eq!(trim_url_tail("https://trello.com/b/abc"), "…/b/abc");
+        assert_eq!(trim_url_tail("https://kanban.test/b/abc"), "…/b/abc");
         // A host-only URL has no path after the host → unchanged (nothing to trim).
-        assert_eq!(trim_url_tail("https://trello.com"), "https://trello.com");
+        assert_eq!(trim_url_tail("https://kanban.test"), "https://kanban.test");
         // Non-URL scalars (a glob, a duration, empty) are never touched.
         assert_eq!(trim_url_tail("**/*.md"), "**/*.md");
         assert_eq!(trim_url_tail("1m–3m"), "1m–3m");

@@ -3650,7 +3650,7 @@ mod tests {
             "afkd.conf",
             Instant::now(),
             vec![
-                CardModel::seed("afkd::self_develop", "Trello", false),
+                CardModel::seed("afkd::self_develop", "Kanban", false),
                 CardModel::seed("afkd::afkd_selfdev", "Manual", false),
                 CardModel::seed("afkd::宽字符服务_夜间构建", "Every 6h", true),
             ],
@@ -4678,7 +4678,7 @@ mod tests {
                     "Filesystem",
                     false,
                 ),
-                CardModel::seed("afkd::afkd_selfdev", "Trello", false),
+                CardModel::seed("afkd::afkd_selfdev", "Kanban", false),
             ],
         );
         for card in &mut m.cards {
@@ -10107,7 +10107,7 @@ mod tests {
             now,
             // Empty group ⇒ top-level (bare, un-namespaced), and the model boots flat, so the
             // list row carries no prefix at all — neither a tree connector nor a lead-in.
-            vec![CardModel::seed("宽字符服务_afkd_selfdev", "Trello", false)],
+            vec![CardModel::seed("宽字符服务_afkd_selfdev", "Kanban", false)],
         );
         let card = &mut m.cards[0];
         card.badge = Badge::Busy;

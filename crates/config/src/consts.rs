@@ -1929,9 +1929,9 @@ mod tests {
     fn an_env_reference_interpolates_into_a_settings_value() {
         // The motivating case: a forge token named at its use site, never written down.
         let cfg = load_env(
-            "service s { trigger gitea { repo \"a/b\"; token \"@{env:MY_GITEA_TOKEN}\" } \
+            "service s { trigger kanban { repo \"a/b\"; token \"@{env:MY_BOARD_TOKEN}\" } \
              run { run_cmd \"true\" } }",
-            &[("MY_GITEA_TOKEN", "pat-abc123")],
+            &[("MY_BOARD_TOKEN", "pat-abc123")],
         )
         .unwrap();
         assert_eq!(trigger_scalar(&cfg, "token"), "pat-abc123");
@@ -1942,9 +1942,9 @@ mod tests {
         // Why this is a use-site reference and not one baked-in variable name: two
         // services, two tokens, no coupling to a magic name in the vendor crate.
         let cfg = load_env(
-            "service one { trigger gitea { repo \"o/1\"; token \"@{env:TOK_ONE}\" } \
+            "service one { trigger kanban { repo \"o/1\"; token \"@{env:TOK_ONE}\" } \
                run { run_cmd \"true\" } }\n\
-             service two { trigger gitea { repo \"o/2\"; token \"@{env:TOK_TWO}\" } \
+             service two { trigger kanban { repo \"o/2\"; token \"@{env:TOK_TWO}\" } \
                run { run_cmd \"true\" } }",
             &[("TOK_ONE", "first"), ("TOK_TWO", "second")],
         )
@@ -1968,7 +1968,7 @@ mod tests {
         // The whole point: a missing credential fails at load, naming the variable.
         // It must never interpolate to "" and authenticate as nobody at first poll.
         let err = load_env(
-            "service s { trigger gitea { repo \"a/b\"; token \"@{env:ABSENT_TOKEN}\" } \
+            "service s { trigger kanban { repo \"a/b\"; token \"@{env:ABSENT_TOKEN}\" } \
              run { run_cmd \"true\" } }",
             &[],
         )
@@ -1983,7 +1983,7 @@ mod tests {
     fn an_empty_variable_is_treated_as_unset() {
         // `export TOK=` is the same mistake as forgetting to export it at all.
         let err = load_env(
-            "service s { trigger gitea { repo \"a/b\"; token \"@{env:EMPTY_TOKEN}\" } \
+            "service s { trigger kanban { repo \"a/b\"; token \"@{env:EMPTY_TOKEN}\" } \
              run { run_cmd \"true\" } }",
             &[("EMPTY_TOKEN", "")],
         )
@@ -1998,7 +1998,7 @@ mod tests {
         let cfg = load_env(
             "const HOST \"git.example.com\"\n\
              const URL \"https://@{env:USER}@@{HOST}\"\n\
-             service s { trigger gitea { repo \"a/b\"; token \"t\"; base_url \"@{URL}\" } \
+             service s { trigger kanban { repo \"a/b\"; token \"t\"; base_url \"@{URL}\" } \
              run { run_cmd \"true\" } }",
             &[("USER", "bot")],
         )
@@ -2012,7 +2012,7 @@ mod tests {
     fn an_env_reference_resolves_inside_a_const_definition() {
         let cfg = load_env(
             "const TOKEN \"@{env:MY_TOK}\"\n\
-             service s { trigger gitea { repo \"a/b\"; token \"@{TOKEN}\" } \
+             service s { trigger kanban { repo \"a/b\"; token \"@{TOKEN}\" } \
              run { run_cmd \"true\" } }",
             &[("MY_TOK", "via-const")],
         )
@@ -2289,7 +2289,7 @@ mod tests {
         let outcome = ConfigLoader::builder()
             .loader(MemoryLoader::new().with(
                 "afkd.conf",
-                "service s { trigger gitea { repo \"a/b\"; token \"@{env:NOPE}\" } \
+                "service s { trigger kanban { repo \"a/b\"; token \"@{env:NOPE}\" } \
                  run { run_cmd \"true\" } }",
             ))
             .root("afkd.conf")

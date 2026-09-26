@@ -10,7 +10,7 @@
 //! vendor-aware composition root** (ADR-0006 §6). It is the single place the CLI
 //! reaches the domain (the binary depends only on this crate and reaches config
 //! types through the [`afkd_config`] re-export), and the single place that
-//! names Claude and Trello: it holds the **provider registry** mapping a
+//! names Claude: it holds the **provider registry** mapping a
 //! `worker_kind`/`trigger_kind` to its provider, validates every agent and
 //! trigger through that provider at wiring time (a bad vendor setting becomes a
 //! [`ConfigError::InvalidSetting`], surfaced through the same banner as a syntax
@@ -550,7 +550,7 @@ pub(crate) fn splice_manifest_faults(report: &mut ValidationReport, faults: Vec<
 /// Accumulate the **wiring-layer** faults of an otherwise-clean [`Config`]: the
 /// shared worker router, each defined sandbox policy, and the **per-service trigger**
 /// build (where a trigger `UnknownKind` and a provider `InvalidSetting` — incl. the
-/// `trigger trello { }` cred hole — surface).
+/// missing required setting of a plugin kind — surface).
 /// Each fault is caught and collected so several surface together (AC H); the shared
 /// [`build_worker_router`] is driven first-`Err` (D4 — a deliberate narrowing over the
 /// one router; no AC forces two independent worker faults). Findings are stamped with
@@ -604,7 +604,7 @@ fn collect_wiring_errors(
         });
     }
     // The per-service trigger build — where a provider `InvalidSetting` (e.g. a
-    // credential-less `trigger trello { }`) surfaces. Each service is independent, so
+    // plugin kind missing a required setting) surfaces. Each service is independent, so
     // one bad trigger does not mask another.
     for service in &config.services {
         match build_service_trigger(providers, config, service, &process_groups) {
@@ -906,7 +906,7 @@ pub fn doctor(
 /// and its composed **sandbox** stack. `doctor` reads it generically, naming no
 /// construct by kind and downcasting no `dyn Worker`: a node with no host need
 /// carries an empty list (its constructs simply did not implement the trait). A
-/// **built-in** trigger (interval, Trello) contributes nothing — its only dependency is
+/// **built-in** trigger (interval, webhook) contributes nothing — its only dependency is
 /// the network, out of scope (ADR-0014 §4) — while a **plugin** trigger contributes
 /// whatever its manifest declares (ADR-0082), read as data at build time like every
 /// other node's.
@@ -942,7 +942,7 @@ fn probe_confiner() -> Option<Box<dyn Confiner>> {
 pub struct ServiceDescription {
     /// The service's name.
     pub name: String,
-    /// The kind of trigger that fires the service (`interval` / `trello` / …),
+    /// The kind of trigger that fires the service (`interval` / `webhook` / …),
     /// read from the generic trigger shell.
     pub trigger_kind: String,
     /// The working location the service runs in.
@@ -1478,7 +1478,7 @@ fn build_services(
 /// against the shared bind registry, an `fswatch` re-opening its watches). What each
 /// build *knows* is not narrowed: `config` stays the config of record, so the
 /// config-wide facts every `build_service` derives from the service list — the service
-/// roster the Trello park-owner gate tests a marker against, and the `[name]` console
+/// roster a tracker plugin's park-owner gate tests a marker against, and the `[name]` console
 /// column's width — still see the whole daemon. A copy built against a config holding
 /// only itself cannot tell a sibling's parked card from an abandoned one, and pads its
 /// label to its own name instead of the daemon's.
@@ -2327,9 +2327,9 @@ fn scratch_root(config: &Config, service: &Service) -> std::path::PathBuf {
 /// and in config order — so a pool's base and its copies collapse to the one service they
 /// are (ADR-0047 decision #8).
 ///
-/// The roster answers exactly one question, for exactly one caller: a Trello park owner
-/// marker naming a service *absent* from it is orphaned — renamed, deleted, or moved to
-/// another config — and its card falls free to whoever can take it, rather than being
+/// The roster answers exactly one question, for exactly one caller: a tracker plugin's
+/// park owner marker naming a service *absent* from it is orphaned — renamed, deleted, or
+/// moved to another config — and its card falls free to whoever can take it, rather than being
 /// stranded forever waiting on a service that will never poll again.
 fn service_roster(config: &Config) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
@@ -4869,7 +4869,7 @@ service ingest {
         let section = after.split_once("\n## ").map_or(after, |(s, _)| s);
 
         // Each kind heading is `### \`<kind>\` …`; take the first backtick-quoted
-        // token of every `### ` line (so `### \`gitea\` (issues)` reads as `gitea`).
+        // token of every `### ` line (so `### \`fswatch\` (files)` reads as `fswatch`).
         let documented: Vec<&str> = section
             .lines()
             .filter_map(|l| l.strip_prefix("### "))
@@ -5453,7 +5453,7 @@ service ingest {
     fn build_services_rejects_an_unknown_worker_kind() {
         let cfg = load_src(
             r#"
-            agent bot { worker github-cli }
+            agent bot { worker gizmo-cli }
             service tick { trigger interval { } }
             "#,
         );

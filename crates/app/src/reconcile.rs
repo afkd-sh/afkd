@@ -124,7 +124,7 @@ impl OrphanStash {
 /// An opaque setting compares by **value** wherever its provider declared the key's type:
 /// [`reconcile`] canonicalizes both configs through a [`SettingsSchema`] before computing
 /// any def, so a trigger's `every "60s"` and `every "1m"` are the same trigger. A key no
-/// provider declared keeps its spelling as its identity — a Trello list named `1m` is not
+/// provider declared keeps its spelling as its identity — a tracker list named `1m` is not
 /// the list named `60s` — and so does the call-site `worker { … }` override tree, whose
 /// bytes `variant_name` hashes (ADR-0028 amendment).
 #[derive(Debug, Clone, PartialEq, Eq)]

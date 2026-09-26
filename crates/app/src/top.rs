@@ -5273,8 +5273,8 @@ mod tests {
             ServiceState {
                 name: "poll".into(),
                 state: "armed".into(),
-                trigger_label: "trello 1m".into(),
-                trigger_detail: "trello · board b".into(),
+                trigger_label: "kanban 1m".into(),
+                trigger_detail: "kanban · board b".into(),
                 trigger_fields: Vec::new(),
                 confined: false,
                 busy_ms: 0,
@@ -6902,7 +6902,7 @@ mod tests {
         let mut model = grouped_model(vec![
             card("lunchbox::デプロイ", Badge::Idle),
             card("lunchbox::reindex", Badge::Idle),
-            card("lunchbox::trello", Badge::Idle),
+            card("lunchbox::kanban", Badge::Idle),
             card("lunchbox::warm", Badge::Starting),
         ]);
         let recorded = dispatch_recording(Control::FireSelected, &mut model);
@@ -6913,7 +6913,7 @@ mod tests {
         // A fire starts on one of the listed members while the operator reads the modal.
         model.apply(
             ServiceEvent::FireStarted {
-                service: "lunchbox::trello".into(),
+                service: "lunchbox::kanban".into(),
             },
             Instant::now(),
         );
@@ -6947,7 +6947,7 @@ mod tests {
         let mut all_terminal = grouped_model(vec![
             card("lunchbox::デプロイ", Badge::Stopped),
             card("lunchbox::reindex", Badge::Crashed),
-            card("lunchbox::trello", Badge::Stopped),
+            card("lunchbox::kanban", Badge::Stopped),
         ]);
         dispatch_recording(Control::RestartSelected, &mut all_terminal);
         let now = Instant::now();
@@ -6961,7 +6961,7 @@ mod tests {
         let mut mixed = grouped_model(vec![
             card("lunchbox::デプロイ", Badge::Stopped),
             card("lunchbox::reindex", Badge::Crashed),
-            card("lunchbox::trello", Badge::Idle),
+            card("lunchbox::kanban", Badge::Idle),
         ]);
         dispatch_recording(Control::RestartSelected, &mut mixed);
         let now = Instant::now();

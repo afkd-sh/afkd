@@ -935,8 +935,9 @@ pub struct ServiceState {
     /// The **structured** trigger config for the info view: the same per-kind settings the
     /// flat [`trigger_detail`](Self::trigger_detail) folds, but kept as ordered
     /// `(key, value)` sub-fields so the detail page can lay each key on its own row instead
-    /// of a ` · `-joined line. Empty for a kind outside the expansion set (gitea, `none`,
-    /// unknown), in which case the client falls back to the flat `trigger_detail` line.
+    /// of a ` · `-joined line. Empty for a kind outside the expansion set (a plugin kind
+    /// with no `info_keys`, `none`, unknown), in which case the client falls back to the
+    /// flat `trigger_detail` line.
     /// `#[serde(default)]` so an older daemon's snapshot (no field) still decodes to an empty
     /// vec — the client then renders the flat line, no fault (§3 forward-compat); additive, so
     /// no `PROTO_VERSION` bump (ADR-0060 §3).
@@ -1071,7 +1072,7 @@ pub struct ServiceState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state_ms: Option<u64>,
     /// Whether this service's trigger is a **poller** (a loop that *checks* an upstream on
-    /// a cadence — trello/gitea/gitlab/github) rather than a **scheduler** that fires at a
+    /// a cadence — a tracker plugin's poll) rather than a **scheduler** that fires at a
     /// promised time (interval/daily/…). **Render-unused** by the tui: the `~` sigil it once
     /// drove on the `Next` cell was dropped (ADR-0070 §4b, visual noise) — a poller now
     /// renders the bare countdown, identical to a scheduler. Still decided app-side from the
@@ -1618,7 +1619,7 @@ mod tests {
         let bare: ServiceState =
             from_line(r#"{"name":"媒体::ingest+1","state":"starting"}"#).unwrap();
         let service = ServiceState {
-            trigger_label: "Trello".to_string(),
+            trigger_label: "Kanban".to_string(),
             trigger_detail: "poll 30s".to_string(),
             icon: "🈶".to_string(),
             group: "媒体".to_string(),

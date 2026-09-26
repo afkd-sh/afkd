@@ -1005,7 +1005,7 @@ mod tests {
         let outcome = collect_include(
             "include \"child.conf\"\nqueue lane\n",
             "\n\nservice bosse {\n  instances auto\n  queue lane\n  \
-             trigger trello { pick_from \"x\" }\n  run { run_cmd \"true\" }\n}\n",
+             trigger kanban { pick_from \"x\" }\n  run { run_cmd \"true\" }\n}\n",
         );
         assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
         let nudges: Vec<String> = outcome

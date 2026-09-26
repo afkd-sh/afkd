@@ -918,7 +918,7 @@ mod tests {
                  description \"@{note}\"\n    \
                  sandbox \"@{repo}-box\"\n    \
                  queue \"@{repo}-lane\"\n    \
-                 trigger gitea { repo \"@{repo}\"; filter { branch \"@{note}\" } }\n    \
+                 trigger kanban { repo \"@{repo}\"; filter { branch \"@{note}\" } }\n    \
                  env { NOTE \"@{note}\" }\n    \
                  init {\n      \
                    run_workflow \"@{repo}-setup\"\n      \
@@ -1126,7 +1126,7 @@ mod tests {
              map repos {\n  blog x\n}\n\
              foreach repo hook in repos {\n  \
                service \"@{repo}\" {\n    \
-                 trigger gitea { repo \"@{OWNER}/@{repo}\" }\n    \
+                 trigger kanban { repo \"@{OWNER}/@{repo}\" }\n    \
                  run { run_cmd \"true\" }\n  \
                }\n\
              }",

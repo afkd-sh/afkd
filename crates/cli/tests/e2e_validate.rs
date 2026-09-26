@@ -740,8 +740,8 @@ fn plant_linear_plugin(home: &Path) {
 const TRACKER_CONFIG: &str = "# selfdev board\n\
 agent coder { worker claude { model \"opus\" } }\n\
 service afkd::develop {\n\
-  trigger trello {\n\
-    board \"https://trello.com/b/BOARDID/shop\"\n\
+  trigger kanban {\n\
+    board \"https://kanban.test/b/IZBI0GeQ/afkd\"\n\
     api_key \"REPLACE_ME\"\n\
     token \"REPLACE_ME\"\n\
     pick_from \"Up for Grabs — 未着手\"\n\
@@ -752,9 +752,10 @@ service afkd::develop {\n\
 
 #[test]
 fn a_tracker_kind_with_no_plugin_is_an_unknown_kind_at_its_block_line() {
-    // The trackers are plugins now: with none installed, `trigger trello { … }` is an
-    // unknown kind like any other, reported on the block's own line (4) — never at the
-    // service header, never at an inner setting — and the config is invalid.
+    // The trackers are plugins now: with none installed, a tracker kind like
+    // `trigger kanban { … }` is an unknown kind like any other, reported on the block's own
+    // line (4) — never at the service header, never at an inner setting — and the config
+    // is invalid.
     let dir = dir_with_config(TRACKER_CONFIG);
     let (stdout, stderr, code) = validate(dir.path());
     assert_eq!(code, Some(1), "{stderr}");
@@ -763,21 +764,21 @@ fn a_tracker_kind_with_no_plugin_is_an_unknown_kind_at_its_block_line() {
         "on the block's line: {stderr}"
     );
     assert!(
-        stderr.contains("Unknown trigger kind `trello`"),
+        stderr.contains("Unknown trigger kind `kanban`"),
         "the unknown-kind fault: {stderr}"
     );
     assert!(stdout.contains(": invalid — 1 error"), "{stdout}");
 
     // The control: the same config with a plugin providing the kind installed validates,
     // so the fault above is the plugin's absence and nothing else in the block.
-    let manifest = "name = \"trello\"\nversion = \"0.1.0\"\nproto = 1\nshape = \"provider\"\n\
-                    source = \"/srv/trello\"\nexec = \"afkd-trello\"\n\
-                    \n[[trigger]]\nkind = \"trello\"\n\
+    let manifest = "name = \"kanban\"\nversion = \"0.1.0\"\nproto = 1\nshape = \"provider\"\n\
+                    source = \"/srv/kanban\"\nexec = \"afkd-kanban\"\n\
+                    \n[[trigger]]\nkind = \"kanban\"\n\
                     settings = [\"board\", \"api_key\", \"token\", \"pick_from\", \"on_done\"]\n\
                     required = [\"board\"]\n\
                     \n[[trigger.block]]\npath = \"on_done\"\nsettings = [\"move_to\"]\n\
                     \n[[trigger.block]]\npath = \"on_done.move_to\"\nsettings = [\"at\"]\n";
-    let path = manifest_path(dir.path(), "trello");
+    let path = manifest_path(dir.path(), "kanban");
     std::fs::create_dir_all(path.parent().expect("has parent")).expect("mk the plugin dir");
     std::fs::write(&path, manifest).expect("write the manifest");
     let (stdout, stderr, code) = validate(dir.path());

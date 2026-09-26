@@ -4,14 +4,13 @@
 //! This crate holds every effect that touches the outside world *without naming
 //! a vendor* — processes, the filesystem, `git`, the clock, and signals — so the
 //! pure [`afkd_engine`] interpreter and supervisor stay testable with zero real
-//! effects, and the vendor provider crates ([`afkd-claude`], [`afkd-trello`])
+//! effects, and the vendor provider crates (e.g. [`afkd-claude`])
 //! build on these shared facilities rather than re-implementing them. The crate
 //! DAG points one way (`config ◀ engine ◀ system`): system *implements* the seams
 //! the engine *defines*, and depends on `nix`/`signal-hook` that the engine never
 //! pulls in.
 //!
 //! [`afkd-claude`]: https://docs.rs/afkd-claude
-//! [`afkd-trello`]: https://docs.rs/afkd-trello
 //!
 //! Adapters:
 //! - [`subprocess::ChildProcessGroups`] — the child process-group adapter behind

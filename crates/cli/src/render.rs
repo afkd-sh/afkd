@@ -1786,15 +1786,15 @@ mod tests {
         // with a sandbox row so both targets share one column.
         let rows = readiness_rows(&[
             skill(
-                "trello",
+                "kanban",
                 ProbeOutcome::Ready,
                 "provided by the bundled skills",
             ),
             skill(
-                "trello/commenting",
+                "kanban/commenting",
                 ProbeOutcome::NotReady,
                 "no SKILL.md in any skills root and not a bundled skill \
-                 (looked in /repo/.afkd/skills/trello/commenting/SKILL.md, the bundled skills)",
+                 (looked in /repo/.afkd/skills/kanban/commenting/SKILL.md, the bundled skills)",
             ),
             skill("校閲/査読", ProbeOutcome::NotReady, "resolves nowhere"),
             sandbox("repo-only", ProbeOutcome::Ready, "confinable on this host"),
@@ -1821,12 +1821,12 @@ mod tests {
         );
         // Its readiness-line identity is `skill/<name>`, the sandbox row's form.
         let line = readiness_line(&[skill(
-            "trello/commenting",
+            "kanban/commenting",
             ProbeOutcome::NotReady,
             "resolves nowhere",
         )]);
         assert!(
-            line.contains("skill/trello/commenting"),
+            line.contains("skill/kanban/commenting"),
             "the failing check is named in the summary: {line}"
         );
     }
@@ -2364,7 +2364,7 @@ mod tests {
             },
             ConfigWarning::UnbundledSkill {
                 agent: "編集者".to_string(),
-                skill: "trello/commenting".to_string(),
+                skill: "kanban/commenting".to_string(),
                 origin: afkd_app::afkd_config::SkillOrigin::Definition,
                 line: 11,
                 file: std::path::PathBuf::from("skill.conf"),

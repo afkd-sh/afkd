@@ -2151,7 +2151,7 @@ mod tests {
         format!(
             "service ship {{\n  work_dir \"/repo\"\n\
              \x20 trigger {kind} {{\n\
-             \x20   board \"https://trello.com/b/abc/ship\"\n\
+             \x20   board \"https://kanban.test/b/abc/ship\"\n\
              \x20   api_key \"k\"\n\
              \x20   token \"t\"\n\
              \x20   on_done {{\n\
@@ -2338,7 +2338,7 @@ mod tests {
     #[test]
     fn a_declared_block_the_config_never_writes_changes_nothing() {
         let flat = "service ship {\n  work_dir \"/repo\"\n\
-             \x20 trigger linear {\n    board \"https://trello.com/b/abc/ship\"\n\
+             \x20 trigger linear {\n    board \"https://kanban.test/b/abc/ship\"\n\
              \x20   api_key \"k\"\n    token \"t\"\n    poll_interval 1m\n\
              \x20   without_label \"blocked\"\n    without_label \"待ち\"\n  }\n\
              \n  run { run_cmd \"true\" }\n}\n";

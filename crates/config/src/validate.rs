@@ -5867,7 +5867,7 @@ queue ops::heavy
         format!(
             "queue 媒体::lane{lane_decl}\n\n# the discuss pool — elastic\n\
              service 媒体::bosse {{\n  instances {sizing}\n  queue lane\n  \
-             trigger trello {{\n    pick_from \"Up for Grabs — 媒体\"\n  }}\n  \
+             trigger kanban {{\n    pick_from \"Up for Grabs — 媒体\"\n  }}\n  \
              run {{ run_cmd \"true\" }}\n}}\n"
         )
     }

@@ -1573,7 +1573,7 @@ mod tests {
     /// The built-in vocabulary the real registry carries, spelled out here so this
     /// module's tests stay pure over a path: `load_from` takes the collision set as an
     /// argument precisely so nothing here has to build a `ProviderRegistry`.
-    const BUILTIN_TRIGGERS: &[&str] = &["interval", "trello", "webhook"];
+    const BUILTIN_TRIGGERS: &[&str] = &["interval", "fswatch", "webhook"];
     const BUILTIN_WORKERS: &[&str] = &["claude", "codex"];
 
     fn builtins() -> Builtins<'static> {
