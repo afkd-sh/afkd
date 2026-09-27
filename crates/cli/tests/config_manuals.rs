@@ -2788,8 +2788,9 @@ fn section(doc: &str, heading: &str) -> String {
 }
 
 /// The first ```` ``` ````-fenced block of language `lang` on `doc` containing `needle`,
-/// body only. The language is a parameter because two families of block are held to their
-/// canonical copy this way: the `text` run-tree captures, and the `sh` install lines.
+/// body only. The language is a parameter because three families of block are held to their
+/// canonical copy this way: the `text` run-tree captures, the `sh` install lines, and the
+/// `conf` first config.
 fn fenced_block_containing(doc: &str, lang: &str, needle: &str) -> Option<String> {
     let fence = format!("```{lang}");
     let mut open: Option<Vec<&str>> = None;
@@ -2849,7 +2850,7 @@ fn both_pages_show_the_same_run_tree_and_it_is_the_renderer_s_own_width() {
 }
 
 #[test]
-fn the_readme_reprints_the_install_lines_and_the_dashboard_frame_verbatim() {
+fn the_readme_reprints_the_install_lines_the_first_config_and_the_dashboard_frame_verbatim() {
     // So the README holds a copy, and this is the keeper that makes it a copy rather than a
     // paraphrase — a refreshed capture that lands on one page alone reddens here.
     for (lang, needle, canon, canon_doc) in [
@@ -2858,6 +2859,12 @@ fn the_readme_reprints_the_install_lines_and_the_dashboard_frame_verbatim() {
             "cargo install",
             "docs/getting-started.md",
             GETTING_STARTED_MD,
+        ),
+        (
+            "conf",
+            "service weekly_bump",
+            "docs/concepts.md",
+            CONCEPTS_MD,
         ),
         ("text", "Next Run", "docs/cli.md", CLI_MD),
     ] {
@@ -2871,7 +2878,7 @@ fn the_readme_reprints_the_install_lines_and_the_dashboard_frame_verbatim() {
         // proving nothing. The floor is a constant rather than the canonical block's own
         // length, which would make it tautological — `docs/getting-started.md`'s install is
         // six lines (four commands, each `cargo install` onward preceded by its own comment
-        // line), so both rows clear the floor with room; it is a floor and not the datum,
+        // line), so every row clears the floor with room; it is a floor and not the datum,
         // and raising it to whatever the blocks happen to measure is what would make it
         // tautological.
         assert!(

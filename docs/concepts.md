@@ -194,16 +194,41 @@ Here is all of that in one config — a **service**, the **trigger** that fires 
 **run** of **steps** that follows, and the **agent** one of those steps calls:
 
 ```conf
-agent reviewer {
-  worker claude { model sonnet }
+agent fixer {
+  worker claude {
+    model sonnet
+    permission_mode acceptEdits
+  }
 }
 
-service standup_digest {
+workflow bump {
+  run_cmd "cargo update"
+
+  if run_cmd "git commit -am deps" {
+    if not run_cmd "cargo test" {
+      run_agent fixer {
+        prompt "Fix the tests."
+      }
+      run_cmd "git commit -am fix"
+    }
+
+    run_cmd "cargo test"
+    run_cmd "git push origin HEAD"
+    run_cmd "gh pr create --fill"
+  }
+}
+
+service weekly_bump {
   work_dir "/path/to/repo"
-  trigger daily { at "09:00" }
+  trigger daily {
+    at "06:00"; days mon
+  }
+
   run {
-    run_agent reviewer {
-      prompt "Summarize yesterday."
+    run_cmd "git fetch"
+
+    in_worktree origin/main {
+      run_workflow bump
     }
   }
 }
