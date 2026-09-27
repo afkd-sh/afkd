@@ -1135,6 +1135,166 @@ fn reload_reads_the_same_either_side_of_the_wire() {
     drain(daemon);
 }
 
+/// A config that loads with a **warning** and changes nothing for it: the stock service plus
+/// an `include` glob matching nothing in the config's own directory — which exists and is
+/// listable, so the directive is an `EmptyIncludeGlob` warning rather than a read fault.
+const WARNED_SERVICE: &str = r#"
+        include "*.none"
+        service lunchbox::develop {
+          trigger interval { every 1h }
+          run { run_cmd "true" }
+        }
+"#;
+
+/// Split a verb's stderr into lines, for the exactly-once assertions below.
+fn stderr_lines(err: &str) -> Vec<&str> {
+    err.lines().filter(|l| !l.is_empty()).collect()
+}
+
+/// The config's warnings belong to the config commands and the run, not to every verb that
+/// reads `afkd.conf` for its `top { }` defaults. Run from the daemon's own home — so the
+/// client reads the very file that warns — `status`, `queue`, `runs` and `restart` each exit
+/// as they always have with no `*.none` line on stderr, while `reload` prints the warning
+/// exactly once, on stderr, ahead of its unchanged verdict line on stdout.
+#[test]
+fn client_verbs_leave_the_local_configs_warnings_to_the_config_commands() {
+    let (dir, daemon) = daemon_with(WARNED_SERVICE);
+    assert!(
+        wait_for_log(dir.path(), "loaded:"),
+        "the daemon never finished loading; log=\n{}",
+        log(dir.path())
+    );
+
+    for (args, want) in [
+        (&["status"][..], Some(0)),
+        (&["queue"][..], Some(1)),
+        (&["runs", SVC][..], Some(1)),
+        (&["restart", SVC][..], Some(0)),
+    ] {
+        let (code, out, err) = control(dir.path(), args);
+        assert_eq!(code, want, "{args:?}: stdout=\n{out}\nstderr=\n{err}");
+        assert!(
+            !err.contains("*.none"),
+            "{args:?} printed the local config's warning; stderr=\n{err}"
+        );
+    }
+    // Nothing precedes the one diagnostic `runs` and `queue` do print: no fire, no lanes.
+    let (_, _, err) = control(dir.path(), &["runs", SVC]);
+    assert_eq!(
+        stderr_lines(&err),
+        vec![format!(
+            "afkd runs: no run corpus at {}",
+            runs_root(dir.path()).display()
+        )
+        .as_str()],
+        "stderr=\n{err}"
+    );
+    let (_, _, err) = control(dir.path(), &["queue"]);
+    assert_eq!(
+        stderr_lines(&err),
+        vec![format!(
+            "afkd queue: the daemon at {} has no queues",
+            socket_path(dir.path()).display()
+        )
+        .as_str()],
+        "stderr=\n{err}"
+    );
+
+    let (code, out, err) = control(dir.path(), &["reload"]);
+    assert_eq!(
+        code,
+        Some(0),
+        "a warned reload still applies; stderr=\n{err}"
+    );
+    assert_eq!(
+        out, "Config reloaded (no changes)",
+        "stdout is the verdict alone"
+    );
+    let lines = stderr_lines(&err);
+    assert_eq!(
+        lines.len(),
+        1,
+        "the warning prints exactly once; stderr=\n{err}"
+    );
+    assert!(
+        lines[0].contains("*.none")
+            && lines[0].starts_with(&format!("{}:", main_conf(dir.path()).display())),
+        "the warning names the config's own file; stderr=\n{err}"
+    );
+
+    // The applied arm carries them too: an edit that adds a service reconciles and swaps the
+    // config, and its verdict comes out beside the same one warning.
+    std::fs::write(
+        main_conf(dir.path()),
+        format!(
+            "{WARNED_SERVICE}\nservice lunchbox::review {{\n  trigger interval {{ every 1h }}\n  \
+             run {{ run_cmd \"true\" }}\n}}\n"
+        ),
+    )
+    .expect("add a service to the config");
+    let (code, out, err) = control(dir.path(), &["reload"]);
+    assert_eq!(code, Some(0), "stderr=\n{err}");
+    assert!(
+        out.starts_with("Config reloaded: 1 added"),
+        "stdout=\n{out}"
+    );
+    let lines = stderr_lines(&err);
+    assert_eq!(
+        lines.len(),
+        1,
+        "the warning prints exactly once; stderr=\n{err}"
+    );
+    assert!(lines[0].contains("*.none"), "stderr=\n{err}");
+
+    drain(daemon);
+}
+
+/// A reload's warnings are the **daemon's**, about the file on its own disk. The two-home TCP
+/// pattern makes the two files differ: the daemon's config warns, the client's (`top {
+/// password }` only) does not — so the one warning `afkd @host reload` prints can only have
+/// crossed the wire, and it names the daemon's `afkd.conf`, never the client's.
+#[test]
+fn a_remote_reload_prints_the_daemons_warnings_not_the_clients() {
+    let port = free_loopback_port();
+    let (dir, daemon) = daemon_with(&format!(
+        r#"
+        bind {{
+          listen "127.0.0.1:{port}"
+          password "s3cret"
+        }}
+        {WARNED_SERVICE}
+        "#
+    ));
+    assert!(
+        wait_for_log(dir.path(), "tcp endpoint bound"),
+        "the daemon never bound its TCP endpoint; log=\n{}",
+        log(dir.path())
+    );
+
+    let client = dir_with_config("top {\n  password \"s3cret\"\n}\n");
+    let target = format!("@127.0.0.1:{port}");
+    let (code, out, err) = control(client.path(), &[&target, "reload"]);
+    assert_eq!(code, Some(0), "stderr=\n{err}");
+    assert_eq!(out, "Config reloaded (no changes)");
+    let lines = stderr_lines(&err);
+    assert_eq!(
+        lines.len(),
+        1,
+        "the daemon's warning prints exactly once; stderr=\n{err}"
+    );
+    assert!(
+        lines[0].contains("*.none")
+            && lines[0].starts_with(&format!("{}:", main_conf(dir.path()).display())),
+        "the warning names the daemon's file; stderr=\n{err}"
+    );
+    assert!(
+        !err.contains(&client.path().display().to_string()),
+        "nothing about the client's own home; stderr=\n{err}"
+    );
+
+    drain(daemon);
+}
+
 /// The property this verb exists for. A daemon running a valid config, whose config
 /// file is then overwritten with a tree that does not parse. The reload cannot build, the
 /// daemon keeps the last-good config, and the command exits **1** carrying the loader's own

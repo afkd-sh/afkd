@@ -354,28 +354,34 @@ const NONE_DISPLAY_NAME: &str = "Manual";
 /// A missing or unreadable main file surfaces as a structured
 /// [`ConfigError::ReadMainConfig`] (ADR-0002/0003), not as a generic error.
 ///
-/// The run/reload chokepoint (`cli::run_mode → load`, `build_reload → load`): it
-/// pairs the shared [`load_returning`] body with [`emit_config_warnings`], so any
-/// non-fatal [`ConfigWarning`] the load raises (currently deprecated `service`-key
-/// spellings) is printed to stderr **here** as a plain per-warning line. The
-/// diagnostics surfaces load through the same body but choose their own presentation:
-/// both `validate` and `doctor` **return** their warnings for the CLI to present —
-/// `validate` *cards* them, `doctor` prints them as one block ahead of the host section
-/// — so this `load` stays the emitting path for `run`/reload without double-printing on
-/// either. The warning is non-fatal by construction: it rides only the `Ok` path, then
-/// the `Config` is returned unchanged.
+/// The run path's chokepoint (`cli::run_mode → load`): it pairs the shared
+/// [`load_returning`] body with [`emit_config_warnings`], so any non-fatal
+/// [`ConfigWarning`] the load raises is printed to stderr **here** as a plain
+/// per-warning line. The other surfaces load through the same body but choose their own
+/// presentation: both `validate` and `doctor` **return** their warnings for the CLI to
+/// present — `validate` *cards* them, `doctor` prints them as one block ahead of the host
+/// section — [`build_reload`] prints them to the daemon's stderr and hands them out for
+/// the reload frame, and the client verbs read through [`load_quiet`], which drops them.
+/// The warning is non-fatal by construction: it rides only the `Ok` path, then the
+/// `Config` is returned unchanged.
 pub fn load(path: impl AsRef<Path>) -> Result<Config, ConfigError> {
     let (config, warnings) = load_returning(path)?;
     emit_config_warnings(&warnings);
     Ok(config)
 }
 
+/// The client verbs' best-effort read for the `top { }` defaults. Warnings are dropped:
+/// they belong to the config commands and the run, not to every verb.
+pub(crate) fn load_quiet(path: impl AsRef<Path>) -> Result<Config, ConfigError> {
+    load_returning(path).map(|(config, _)| config)
+}
+
 /// Load and validate the configuration at `path`, **returning** any non-fatal
 /// [`ConfigWarning`]s the load raised rather than emitting them.
 ///
-/// The one load body [`load`] and [`load_and_build`] share. [`load`] pairs it with
-/// [`emit_config_warnings`] (the run/reload chokepoint's stderr behaviour, unchanged);
-/// the diagnostics surfaces (`validate`, `doctor`) instead return their warnings so the
+/// The one load body [`load`], [`load_quiet`], [`load_and_build`] and [`build_reload`]
+/// share. [`load`] pairs it with [`emit_config_warnings`] (the run path's stderr
+/// behaviour); [`load_quiet`] drops the warnings; the diagnostics surfaces (`validate`, `doctor`) instead return their warnings so the
 /// CLI presents them once without a double print — `validate` cards them, `doctor`
 /// prints them ahead of the host section. Splitting emission from loading is what keeps
 /// a single load path while letting each surface choose how to surface a warning.
@@ -1106,6 +1112,10 @@ pub(crate) enum ReloadBuild {
         config: Box<Config>,
         /// The constructed services, built against the **retained** chokepoint.
         services: Vec<SupervisedService>,
+        /// The loaded config's non-fatal warnings, already printed to the daemon's own
+        /// stderr and handed out here for the reload frame, so the client that asked
+        /// reports the daemon's file rather than its own.
+        warnings: Vec<ConfigWarning>,
     },
     /// The reload cannot be honored — an unhonorable sandbox on this host, or a reload
     /// that newly needs confinement the running chokepoint lacks (ADR-0011 §6/§7). The
@@ -1150,6 +1160,10 @@ fn reload_needs_confiner_message() -> String {
 /// The freshly-selected confiner is inspected for presence only and dropped — every
 /// spawn still goes through the retained chokepoint (confiner-*kind* hot-swap is out of
 /// scope for Phase 1).
+///
+/// The load's non-fatal warnings print to the daemon's own stderr (daemon.log) on every
+/// arm, as the run path's [`load`] does, and ride [`ReloadBuild::Ready`] out to the
+/// reload frame.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn build_reload(
     providers: &ProviderRegistry,
@@ -1161,7 +1175,8 @@ pub(crate) fn build_reload(
     reporter: Option<Arc<dyn afkd_engine::report::Reporter>>,
     format: LogFormat,
 ) -> Result<ReloadBuild, ConfigError> {
-    let config = load(path)?;
+    let (config, warnings) = load_returning(path)?;
+    emit_config_warnings(&warnings);
     match select_confiner(&config) {
         // An unhonorable sandbox on this host: refuse, keep last-good.
         ConfinerSelection::Refused(why) => Ok(ReloadBuild::Refused(why.message())),
@@ -1187,6 +1202,7 @@ pub(crate) fn build_reload(
             Ok(ReloadBuild::Ready {
                 config: Box::new(config),
                 services,
+                warnings,
             })
         }
     }
@@ -7954,9 +7970,50 @@ from . import helper
         )
         .expect("loads + builds")
         {
-            ReloadBuild::Ready { config, services } => {
+            ReloadBuild::Ready {
+                config, services, ..
+            } => {
                 assert_eq!(config.services.len(), 1);
                 assert_eq!(services.len(), 1);
+            }
+            ReloadBuild::Refused(why) => panic!("unexpected refusal: {why}"),
+        }
+    }
+
+    #[test]
+    fn build_reload_hands_out_the_configs_warnings() {
+        // The daemon side of `afkd reload`'s warnings: a config that loads with one — an
+        // include glob matching nothing in its own (listable) directory — builds Ready and
+        // hands the warning out for the reload frame, located in the daemon's own file.
+        let path = temp_config(
+            "warned",
+            "include \"*.none\"\n\
+             service s { work_dir \"/repo\"; trigger interval { every \"1s\" } run { run_cmd \"true\" } }\n",
+        );
+        match build_reload(
+            &ProviderRegistry::builtin(),
+            &path,
+            &ChildProcessGroups::new(),
+            &ActiveRuns::new(),
+            &QueueRegistry::new(),
+            None,
+            None,
+            LogFormat::Console,
+        )
+        .expect("loads + builds")
+        {
+            ReloadBuild::Ready {
+                services, warnings, ..
+            } => {
+                assert_eq!(services.len(), 1, "the warning is non-fatal");
+                assert_eq!(
+                    warnings,
+                    vec![ConfigWarning::EmptyIncludeGlob {
+                        pattern: "*.none".to_string(),
+                        line: 1,
+                        file: path.clone(),
+                    }]
+                );
             }
             ReloadBuild::Refused(why) => panic!("unexpected refusal: {why}"),
         }

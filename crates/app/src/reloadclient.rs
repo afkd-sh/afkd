@@ -13,6 +13,10 @@
 //!   whether the config went live or failed to build, which is why this verb waited for the
 //!   machine-readable [`ReloadOutcome`] beside it. [`classify`] reads that bit and nothing
 //!   else; the message is only what gets printed.
+//! - **The frame carries the daemon's config warnings.** They describe the file on the
+//!   daemon's disk — a remote daemon's, for `afkd @host reload` — so they are printed on
+//!   stderr, one line apiece, ahead of the verdict line, and never read off the client's own
+//!   file.
 //!
 //! The frame is **broadcast** to every attached client rather than addressed to the asking
 //! one, so a one-shot client attached at the right moment can in principle read another
@@ -64,7 +68,9 @@ pub fn run_reload(target: Option<String>) -> Result<Outcome, DefaultConfigPathEr
     // Read afkd.conf best-effort for the client `top { }` defaults, exactly as `run_top` and
     // `run_control` do: a load failure just means no configured endpoint/password, not a
     // fatal.
-    let config = default_config_path().ok().and_then(|p| crate::load(p).ok());
+    let config = default_config_path()
+        .ok()
+        .and_then(|p| crate::load_quiet(p).ok());
     let spec = resolve_target(target, config.as_ref());
     let mut target = match spec.addr {
         Some(addr) => Target::Tcp {
@@ -120,7 +126,10 @@ pub fn run_reload(target: Option<String>) -> Result<Outcome, DefaultConfigPathEr
         .ok();
 
     let endpoint = target.label();
-    let report = drive(&frames_rx, ANSWER_WAIT, &endpoint);
+    let (report, warnings) = drive(&frames_rx, ANSWER_WAIT, &endpoint);
+    for warning in &warnings {
+        eprintln!("{warning}");
+    }
     if report.ok {
         println!("{}", report.line);
         Ok(Outcome::Success)
@@ -138,26 +147,36 @@ pub fn run_reload(target: Option<String>) -> Result<Outcome, DefaultConfigPathEr
 /// (a refusal, a skew) is prefixed `afkd reload: `, while the daemon's own reload message is
 /// printed **verbatim** — it is the same sentence `afkd top`'s footer flashes.
 ///
+/// The answer also hands out the frame's config warnings — the daemon's, about the file on
+/// its own disk — passed through as sent: the daemon only fills them on a config that loaded,
+/// and an older daemon spells none. A refusal carries none.
+///
 /// `pub(crate)` so [`crate::parity`]'s criterion 17 can hold this line against the footer's
 /// over one shared frame, rather than two hand-written expected strings.
-pub(crate) fn classify(frame: &Frame, endpoint: &str) -> Option<Report> {
+pub(crate) fn classify(frame: &Frame, endpoint: &str) -> Option<(Report, Vec<String>)> {
     match frame {
         Frame::Meta(Meta::Reloaded {
-            outcome, message, ..
-        }) => Some(match outcome {
-            ReloadOutcome::Applied => Report::ok(message.clone()),
-            ReloadOutcome::Failed => Report::fail(message.clone()),
-            // §3 skew: a daemon predating the outcome field spells no outcome at all, and
-            // reading that silence as success is exactly the lie this verb exists to remove.
-            // The prose still rides along — it is all such a daemon has to say.
-            ReloadOutcome::Unknown => Report::fail(format!(
-                "afkd reload: the daemon at {endpoint} did not report a reload outcome: {message}"
-            )),
-        }),
+            outcome,
+            message,
+            warnings,
+            ..
+        }) => {
+            let report = match outcome {
+                ReloadOutcome::Applied => Report::ok(message.clone()),
+                ReloadOutcome::Failed => Report::fail(message.clone()),
+                // §3 skew: a daemon predating the outcome field spells no outcome at all, and
+                // reading that silence as success is exactly the lie this verb exists to
+                // remove. The prose still rides along — it is all such a daemon has to say.
+                ReloadOutcome::Unknown => Report::fail(format!(
+                    "afkd reload: the daemon at {endpoint} did not report a reload outcome: {message}"
+                )),
+            };
+            Some((report, warnings.clone()))
+        }
         // The daemon considered the command and refused it — a drain in progress is the one
         // that reaches here. Its own text is what the operator reads.
         Frame::Meta(Meta::Error { message }) => {
-            Some(Report::fail(format!("afkd reload: {message}")))
+            Some((Report::fail(format!("afkd reload: {message}")), Vec::new()))
         }
         _ => None,
     }
@@ -167,22 +186,23 @@ pub(crate) fn classify(frame: &Frame, endpoint: &str) -> Option<Report> {
 ///
 /// Held apart from [`run_reload`]'s socket work so it is drivable from a plain channel,
 /// which is how the timeout path is tested without a daemon (and why `wait` is a parameter
-/// rather than an `AFKD_*_MS` knob).
-fn drive(frames: &mpsc::Receiver<Frame>, wait: Duration, endpoint: &str) -> Report {
+/// rather than an `AFKD_*_MS` knob). The warnings are [`classify`]'s; a silent daemon
+/// sent none.
+fn drive(frames: &mpsc::Receiver<Frame>, wait: Duration, endpoint: &str) -> (Report, Vec<String>) {
     let deadline = std::time::Instant::now() + wait;
     loop {
         let Some(remaining) = deadline.checked_duration_since(std::time::Instant::now()) else {
-            return silent(endpoint);
+            return (silent(endpoint), Vec::new());
         };
         match frames.recv_timeout(remaining) {
             Ok(frame) => {
-                if let Some(report) = classify(&frame, endpoint) {
-                    return report;
+                if let Some(answer) = classify(&frame, endpoint) {
+                    return answer;
                 }
             }
             // A silent daemon and one that closed the connection are the same verdict here:
             // no outcome came, so nothing is known about the config on disk.
-            Err(_) => return silent(endpoint),
+            Err(_) => return (silent(endpoint), Vec::new()),
         }
     }
 }
@@ -207,8 +227,8 @@ fn refuse(message: &str) -> Outcome {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::parity::reload_fixture;
-    use crate::proto::{Event, Log, LogStream, ServiceState, Trace, TraceEvent};
+    use crate::parity::{reload_fixture, reload_warnings};
+    use crate::proto::{self, Event, Log, LogStream, ServiceState, Trace, TraceEvent};
 
     /// The endpoint every case reports against — a real `host:port`, the shape
     /// `resolve_target` normalizes to.
@@ -236,8 +256,55 @@ mod tests {
         let (frame, message) = reload_fixture(ReloadOutcome::Applied);
         assert_eq!(
             classify(&frame, ENDPOINT),
-            Some(Report::ok(message)),
+            Some((Report::ok(message), reload_warnings())),
             "an applied reload is exit 0 with the daemon's own text"
+        );
+    }
+
+    #[test]
+    fn an_applied_reload_hands_out_the_daemons_warnings() {
+        // The warnings are the daemon's, about the file on its own disk — a CJK path and a
+        // fix-less line among them — and they come out exactly as sent, in order, apart from
+        // the verdict line they are printed ahead of.
+        let (frame, message) = reload_fixture(ReloadOutcome::Applied);
+        let (report, warnings) = classify(&frame, ENDPOINT).expect("a reload frame resolves");
+        assert_eq!(report, Report::ok(message));
+        assert_eq!(warnings, reload_warnings());
+        assert_eq!(
+            warnings.len(),
+            2,
+            "the fixture is not vacuous: {warnings:?}"
+        );
+        assert!(
+            warnings[0].starts_with("/srv/afkd/サービス/afkd.conf:7  ")
+                && warnings[0].contains("→"),
+            "the include-glob warning keeps its path and its fix: {:?}",
+            warnings[0]
+        );
+        assert!(
+            !warnings[1].contains("→"),
+            "the suggestion-less line has no fix column: {:?}",
+            warnings[1]
+        );
+        assert!(
+            warnings.iter().all(|w| !report.line.contains(w.as_str())),
+            "no warning leaks into the verdict line: {:?}",
+            report.line
+        );
+    }
+
+    #[test]
+    fn a_reload_frame_without_the_warnings_key_carries_none() {
+        // §3 skew: an older daemon's applied frame spells no `warnings` key at all. It decodes
+        // to none, and the verdict is read exactly as before.
+        let line = r#"{"type":"meta","meta":"reloaded","message":"Config reloaded (no changes)","outcome":"applied"}"#;
+        let frame: Frame = proto::from_line(line).expect("an older daemon's frame decodes");
+        assert_eq!(
+            classify(&frame, ENDPOINT),
+            Some((
+                Report::ok("Config reloaded (no changes)".to_string()),
+                Vec::new()
+            ))
         );
     }
 
@@ -247,8 +314,9 @@ mod tests {
         // shape, with the loader's own line-numbered diagnostic embedded, and it must reach
         // the operator **verbatim** while the exit code says the config is not live.
         let (frame, message) = reload_fixture(ReloadOutcome::Failed);
-        let report = classify(&frame, ENDPOINT).expect("a reload frame resolves");
+        let (report, warnings) = classify(&frame, ENDPOINT).expect("a reload frame resolves");
         assert!(!report.ok, "a failed reload exits 1: {report:?}");
+        assert!(warnings.is_empty(), "a failed build hands out no warnings");
         assert_eq!(report.line, message, "the fault crosses verbatim");
         assert!(
             report.line.starts_with("Reload failed: ")
@@ -261,7 +329,7 @@ mod tests {
         // bug this verb closes, so the fixture keeps it.
         let (no_change, _) = reload_fixture(ReloadOutcome::Applied);
         assert_ne!(
-            classify(&no_change, ENDPOINT).map(|r| r.ok),
+            classify(&no_change, ENDPOINT).map(|(r, _)| r.ok),
             Some(report.ok),
             "the two outcomes must part on the bit, not on the prose"
         );
@@ -276,9 +344,12 @@ mod tests {
         let (frame, message) = reload_fixture(ReloadOutcome::Unknown);
         assert_eq!(
             classify(&frame, ENDPOINT),
-            Some(Report::fail(format!(
-                "afkd reload: the daemon at {ENDPOINT} did not report a reload outcome: {message}"
-            )))
+            Some((
+                Report::fail(format!(
+                    "afkd reload: the daemon at {ENDPOINT} did not report a reload outcome: {message}"
+                )),
+                Vec::new()
+            ))
         );
     }
 
@@ -296,7 +367,7 @@ mod tests {
             })]);
             assert_eq!(
                 drive(&rx, ANSWER_WAIT, ENDPOINT),
-                Report::fail(format!("afkd reload: {message}"))
+                (Report::fail(format!("afkd reload: {message}")), Vec::new())
             );
         }
     }
@@ -340,7 +411,10 @@ mod tests {
             }),
             frame,
         ]);
-        assert_eq!(drive(&rx, FAST_WAIT, ENDPOINT), Report::ok(message));
+        assert_eq!(
+            drive(&rx, FAST_WAIT, ENDPOINT),
+            (Report::ok(message), reload_warnings())
+        );
     }
 
     #[test]
@@ -351,7 +425,10 @@ mod tests {
             service: "lunchbox::develop".into(),
         })]);
         let started = std::time::Instant::now();
-        assert_eq!(drive(&rx, FAST_WAIT, ENDPOINT), silent(ENDPOINT));
+        assert_eq!(
+            drive(&rx, FAST_WAIT, ENDPOINT),
+            (silent(ENDPOINT), Vec::new())
+        );
         assert!(
             started.elapsed() >= FAST_WAIT,
             "the wait was actually waited"
@@ -359,7 +436,10 @@ mod tests {
         // A daemon that closes the connection mid-reload is the same verdict: no outcome.
         let (tx, rx) = channel(Vec::new());
         drop(tx);
-        assert_eq!(drive(&rx, FAST_WAIT, ENDPOINT), silent(ENDPOINT));
+        assert_eq!(
+            drive(&rx, FAST_WAIT, ENDPOINT),
+            (silent(ENDPOINT), Vec::new())
+        );
     }
 
     /// A blank wire snapshot entry, for the one frame above that needs a whole

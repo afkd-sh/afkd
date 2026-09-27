@@ -627,7 +627,9 @@ pub fn run_control(
 ) -> Result<Outcome, DefaultConfigPathError> {
     // Read afkd.conf best-effort for the client `top { }` defaults, exactly as `run_top`
     // does: a load failure just means no configured endpoint/password, not a fatal.
-    let config = default_config_path().ok().and_then(|p| crate::load(p).ok());
+    let config = default_config_path()
+        .ok()
+        .and_then(|p| crate::load_quiet(p).ok());
     let spec = resolve_target(target, config.as_ref());
     let mut target = match spec.addr {
         Some(addr) => Target::Tcp {

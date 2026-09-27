@@ -771,7 +771,8 @@ pub enum Meta {
     /// metadata of a surviving service whose wire fields drifted (so a regroup or
     /// cadence change updates its card, never freezing the boot-time seed), each
     /// `orphaned` name lights the 🪦 orphan marker, and each `adopted` name clears
-    /// it. Those four — and the `stale`/`dropped`/`order` verdicts below alike — are
+    /// it. Those four — and the `stale`/`dropped`/`order` verdicts and the `warnings`
+    /// below alike — are
     /// `#[serde(default, skip_serializing_if)]`, so a no-change/failed reload (and an
     /// older daemon) omits them and an older client ignores them — additive, no
     /// [`PROTO_VERSION`] bump.
@@ -830,6 +831,11 @@ pub enum Meta {
         /// order alone.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         order: Vec<String>,
+        /// The loaded config's non-fatal warnings, each its finished `ConfigWarning` Display
+        /// line (`<file>:<line>  <body>  → <fix>`). Empty for a failed or refused reload,
+        /// and from an older daemon.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        warnings: Vec<String>,
     },
     /// A **queue lane's** parallelism after a [`Command::QueueParallelism`] request (or after a
     /// reload put the declared width back) — the lane's *effective* value, read off the live
@@ -872,6 +878,7 @@ impl Meta {
             dropped: Vec::new(),
             stale: Vec::new(),
             order: Vec::new(),
+            warnings: Vec::new(),
         }
     }
 }
@@ -2219,6 +2226,7 @@ mod tests {
             dropped: vec!["ghost".into()],
             stale: Vec::new(),
             order: Vec::new(),
+            warnings: Vec::new(),
         });
         assert_eq!(from_line::<Frame>(&to_line(&rich)).unwrap(), rich);
     }
@@ -2239,6 +2247,7 @@ mod tests {
             dropped: Vec::new(),
             stale: Vec::new(),
             order: Vec::new(),
+            warnings: Vec::new(),
         });
         let line = to_line(&no_changed);
         assert!(
@@ -2250,6 +2259,46 @@ mod tests {
             "an empty `dropped` must not be serialized; got {line}"
         );
         assert_eq!(from_line::<Frame>(&line).unwrap(), no_changed);
+    }
+
+    #[test]
+    fn a_reloads_warnings_ride_the_wire_only_when_present() {
+        // `warnings` is additive like the verdicts beside it: spelled when the loaded config
+        // raised any — each the finished `ConfigWarning` line, wide-unicode path, `→` fix and
+        // all, crossing byte-for-byte — never spelled when it raised none, and decoded to none
+        // from an older daemon that predates the key.
+        let mut warned = Meta::reloaded(
+            ReloadOutcome::Applied,
+            "Config reloaded (no changes)".into(),
+        );
+        if let Meta::Reloaded { warnings, .. } = &mut warned {
+            *warnings = crate::parity::reload_warnings();
+        }
+        let warned = Frame::Meta(warned);
+        let line = to_line(&warned);
+        assert!(
+            line.contains(r#""warnings":["#),
+            "the key is spelled: {line}"
+        );
+        assert!(line.contains("サービス") && line.contains("→"), "{line}");
+        assert_eq!(from_line::<Frame>(&line).unwrap(), warned);
+
+        let quiet = Frame::Meta(Meta::reloaded(
+            ReloadOutcome::Applied,
+            "Config reloaded (no changes)".into(),
+        ));
+        let line = to_line(&quiet);
+        assert!(
+            !line.contains("warnings"),
+            "an empty `warnings` must not be serialized; got {line}"
+        );
+        assert_eq!(from_line::<Frame>(&line).unwrap(), quiet);
+
+        let old = r#"{"type":"meta","meta":"reloaded","message":"Config reloaded (no changes)","outcome":"applied"}"#;
+        assert!(matches!(
+            from_line::<Frame>(old).unwrap(),
+            Frame::Meta(Meta::Reloaded { warnings, .. }) if warnings.is_empty()
+        ));
     }
 
     #[test]

@@ -1523,6 +1523,7 @@ fn a_stop_edge_drop_folds_like_a_reload_drop_on_both_surfaces() {
         stale: Vec::new(),
         dropped: vec![STOPPED_ORPHAN.to_string()],
         order: Vec::new(),
+        warnings: Vec::new(),
     }));
 
     // Parity, half one: the surviving card set. The prefix-sharing sibling and the
@@ -1625,6 +1626,7 @@ fn a_pool_spawn_folds_like_a_reload_add_on_both_surfaces() {
         stale: Vec::new(),
         dropped: Vec::new(),
         order,
+        warnings: Vec::new(),
     }));
 
     // Parity, half one: the card set **and its order** — the whole point of carrying the
@@ -2241,13 +2243,16 @@ fn the_local_and_remote_status_reports_render_one_document_the_same_way() {
 ///   service, a metadata-changed one, an orphaned and a re-adopted name, a stale and a
 ///   dropped one, plus the post-reload config order — over the adversarial names the
 ///   `orphan_group_snapshot` fixture already owns (namespaced, wide-unicode-iconed, one leaf
-///   name shared across two groups), and its summary names five non-zero verdicts.
+///   name shared across two groups), and its summary names five non-zero verdicts. It also
+///   carries the loaded config's [`reload_warnings`], which neither surface may let into the
+///   verdict line.
 /// - `Failed` carries the loader's own single-line fault inside the `Reload failed: … -
-///   previous config still active` sentence, with **no** verdicts — which is the shape that
-///   used to be indistinguishable on the wire from the no-change reload.
+///   previous config still active` sentence, with **no** verdicts and no warnings — which is
+///   the shape that used to be indistinguishable on the wire from the no-change reload.
 /// - `Unknown` is an **older** daemon's applied reload: the verdicts and the success-shaped
 ///   prose are all there, and only the missing outcome key says the daemon never answered
-///   the question. The trap the client must not fall into, so the fixture sets it.
+///   the question. The trap the client must not fall into, so the fixture sets it. Such a
+///   daemon spells no warnings either.
 pub(crate) fn reload_fixture(outcome: ReloadOutcome) -> (Frame, String) {
     let snapshot = orphan_group_snapshot();
     let entry = |name: &str| {
@@ -2299,8 +2304,39 @@ pub(crate) fn reload_fixture(outcome: ReloadOutcome) -> (Frame, String) {
             "gamla::djup::清理",
             "gamlaste::rutin",
         ]),
+        warnings: if outcome == ReloadOutcome::Applied {
+            reload_warnings()
+        } else {
+            Vec::new()
+        },
     });
     (frame, message)
+}
+
+/// The config warnings an applied [`reload_fixture`] frame carries, rendered through the
+/// config layer's own `Display` exactly as the daemon puts them on the wire rather than
+/// written out by hand: an empty include glob in a file under a wide-unicode directory, and a
+/// suggestion-less unknown model — the one shape whose line has no `→` fix column.
+pub(crate) fn reload_warnings() -> Vec<String> {
+    use afkd_config::ConfigWarning;
+    use std::path::PathBuf;
+    [
+        ConfigWarning::EmptyIncludeGlob {
+            pattern: "*.none".to_string(),
+            line: 7,
+            file: PathBuf::from("/srv/afkd/サービス/afkd.conf"),
+        },
+        ConfigWarning::UnknownModel {
+            agent: "selfdev_critic".to_string(),
+            model: "gpt-5".to_string(),
+            line: 42,
+            suggestion: None,
+            file: PathBuf::from("/srv/afkd/サービス/afkd.conf"),
+        },
+    ]
+    .iter()
+    .map(ToString::to_string)
+    .collect()
 }
 
 #[test]
@@ -2324,7 +2360,7 @@ fn the_reload_line_a_script_prints_equals_the_one_the_footer_flashes() {
         crate::top::apply_frame(frame.clone(), &mut model, &sink_for, &mut sinks);
         let flashed = model.flash_message(now).expect("a reload posts a flash");
 
-        let report = crate::reloadclient::classify(&frame, ENDPOINT)
+        let (report, _) = crate::reloadclient::classify(&frame, ENDPOINT)
             .expect("a reload frame resolves the command");
         assert_eq!(
             report.line, flashed,
@@ -2357,7 +2393,7 @@ fn the_reload_line_a_script_prints_equals_the_one_the_footer_flashes() {
         Some(message.as_str()),
         "the footer flashes an older daemon's prose exactly as it always did"
     );
-    let report = crate::reloadclient::classify(&frame, ENDPOINT)
+    let (report, _) = crate::reloadclient::classify(&frame, ENDPOINT)
         .expect("a reload frame resolves the command");
     assert!(!report.ok, "no outcome is not a success: {report:?}");
     assert!(

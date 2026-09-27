@@ -833,11 +833,28 @@ impl SocketHost {
     /// zero clients attached is a no-op.
     ///
     /// This is the arm both **failures** and the no-change fast path take, so the outcome
-    /// is a parameter: the caller in `headless.rs` is the one that knows which.
-    pub(crate) fn broadcast_reload(&self, outcome: ReloadOutcome, message: String) {
+    /// is a parameter: the caller in `headless.rs` is the one that knows which. So are the
+    /// config's `warnings`: the no-change fast path carries the daemon's, a failure none.
+    pub(crate) fn broadcast_reload(
+        &self,
+        outcome: ReloadOutcome,
+        message: String,
+        warnings: Vec<String>,
+    ) {
         let line: Arc<str> = format!(
             "{}\n",
-            proto::to_line(&Frame::Meta(Meta::reloaded(outcome, message)))
+            proto::to_line(&Frame::Meta(Meta::Reloaded {
+                message,
+                outcome,
+                added: Vec::new(),
+                changed: Vec::new(),
+                orphaned: Vec::new(),
+                adopted: Vec::new(),
+                dropped: Vec::new(),
+                stale: Vec::new(),
+                order: Vec::new(),
+                warnings,
+            }))
         )
         .into();
         lock(&self.shared)
@@ -910,9 +927,9 @@ impl SocketHost {
     /// rather than taken as a ninth parameter: this **is** the applied arm — reaching it
     /// means the config built, reconciled and swapped — so a parameter that could only ever
     /// carry the one value would be a lie in the signature.
-    // Six reconcile verdict lists + the config order + the message: one param per independent
-    // verdict class (added/changed/orphaned/adopted/dropped/stale), mirroring
-    // `Meta::Reloaded`'s fields.
+    // Six reconcile verdict lists + the config order + the message + the config's warnings:
+    // one param per independent verdict class (added/changed/orphaned/adopted/dropped/stale),
+    // mirroring `Meta::Reloaded`'s fields.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn broadcast_reload_result(
         &self,
@@ -924,6 +941,7 @@ impl SocketHost {
         dropped: Vec<String>,
         stale: Vec<String>,
         order: Vec<String>,
+        warnings: Vec<String>,
     ) {
         // Each crossing card's lane width comes off the live registry, exactly as the attach
         // snapshot's does — the reload has already re-asserted the declared widths by now, so
@@ -944,6 +962,7 @@ impl SocketHost {
                 dropped: dropped.clone(),
                 stale: stale.clone(),
                 order: order.clone(),
+                warnings,
             }))
         )
         .into();
@@ -4096,6 +4115,7 @@ mod tests {
             Vec::new(),
             Vec::new(),
             Vec::new(),
+            Vec::new(),
         );
 
         let mut client = TestClient::connect(&path);
@@ -4138,6 +4158,7 @@ mod tests {
             ReloadOutcome::Failed,
             "Reload failed: unclosed block opened at line 1 - previous config still active"
                 .to_string(),
+            Vec::new(),
         );
         for client in [&mut a, &mut b] {
             assert_eq!(
@@ -4201,6 +4222,7 @@ mod tests {
             Vec::new(),
             Vec::new(),
             Vec::new(),
+            Vec::new(),
         );
         assert_eq!(
             a.read::<Frame>(),
@@ -4214,6 +4236,7 @@ mod tests {
                 dropped: Vec::new(),
                 stale: Vec::new(),
                 order: Vec::new(),
+                warnings: Vec::new(),
             })
         );
 
@@ -4321,6 +4344,7 @@ mod tests {
             Vec::new(),
             Vec::new(),
             Vec::new(),
+            Vec::new(),
         );
         let inner = lock(&host.shared);
         let workers: Vec<&ServiceState> = inner
@@ -4411,6 +4435,7 @@ mod tests {
             Vec::new(),
             Vec::new(),
             Vec::new(),
+            Vec::new(),
         );
         assert_eq!(
             a.read::<Frame>(),
@@ -4424,6 +4449,7 @@ mod tests {
                 dropped: Vec::new(),
                 stale: Vec::new(),
                 order: Vec::new(),
+                warnings: Vec::new(),
             }),
             "the broadcast frame carries the changed service's fresh metadata"
         );
@@ -4520,6 +4546,7 @@ mod tests {
             Vec::new(),
             Vec::new(),
             order.clone(),
+            Vec::new(),
         );
         assert!(
             matches!(a.read::<Frame>(), Frame::Meta(Meta::Reloaded { order: o, .. }) if o == order),
@@ -4594,6 +4621,7 @@ mod tests {
             vec!["ghost".into()],
             Vec::new(),
             Vec::new(),
+            Vec::new(),
         );
         assert_eq!(
             a.read::<Frame>(),
@@ -4607,6 +4635,7 @@ mod tests {
                 dropped: vec!["ghost".into()],
                 stale: Vec::new(),
                 order: Vec::new(),
+                warnings: Vec::new(),
             }),
             "the broadcast frame carries the dropped name"
         );
@@ -5039,6 +5068,7 @@ mod tests {
             Vec::new(),
             Vec::new(),
             Vec::new(),
+            Vec::new(),
         );
         {
             let inner = lock(&host.shared);
@@ -5060,6 +5090,7 @@ mod tests {
             Vec::new(),
             Vec::new(),
             vec!["victim".into()],
+            Vec::new(),
             Vec::new(),
             Vec::new(),
             Vec::new(),
@@ -5093,6 +5124,7 @@ mod tests {
             Vec::new(),
             Vec::new(),
             vec!["victim".into()],
+            Vec::new(),
             Vec::new(),
         );
         {
@@ -5132,6 +5164,7 @@ mod tests {
         host.broadcast_reload(
             ReloadOutcome::Applied,
             "config reloaded (1 change(s) applied)".to_string(),
+            Vec::new(),
         );
         drop(host);
     }
@@ -5689,6 +5722,7 @@ mod tests {
             vec!["worker".to_string()],
             Vec::new(),
             vec!["web".to_string()],
+            Vec::new(),
         );
 
         let stamped: BTreeSet<String> = lock(&host.shared)
@@ -5906,6 +5940,7 @@ mod tests {
             Vec::new(),
             Vec::new(),
             vec!["worker".into()],
+            Vec::new(),
             Vec::new(),
             Vec::new(),
         );

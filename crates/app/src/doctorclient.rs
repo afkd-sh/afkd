@@ -83,7 +83,9 @@ pub fn query_doctor(host: String) -> DoctorAnswer {
     // `query_status` do: a load failure just means no stored credential, not a fatal. The
     // configured `endpoint` cannot win here — `resolve_target` prefers the explicit target,
     // and this command always has one.
-    let config = default_config_path().ok().and_then(|p| crate::load(p).ok());
+    let config = default_config_path()
+        .ok()
+        .and_then(|p| crate::load_quiet(p).ok());
     let spec = resolve_target(Some(host), config.as_ref());
     let Some(addr) = spec.addr else {
         // Unreachable in practice: `resolve_target` yields `None` only with no target and no

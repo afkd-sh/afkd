@@ -490,6 +490,10 @@ and the previous config keeps running:
 Reload failed: unknown property in service block: bogus_key (line 4) - previous config still active
 ```
 
+A config that loads with warnings has them printed on stderr, one line apiece,
+ahead of the verdict line. They are the daemon's warnings about the file on its
+own disk, so a reload of a remote daemon reports that host's config, not yours.
+
 That exit code is the whole reason the verb exists. Signalling `SIGHUP` returns the
 moment the signal is delivered, long before the reload is even built, so it can only
 ever exit `0` — including for a config that is broken. `afkd reload` is what a deploy

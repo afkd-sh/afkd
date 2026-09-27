@@ -62,11 +62,11 @@ fn afkd(dir: &std::path::Path, args: &[&str]) -> (Option<i32>, String, String) {
     )
 }
 
-/// The **last** stderr line of an invocation — the diagnostic itself, past whatever the
-/// best-effort config read narrated first. `runs` loads `afkd.conf` for its client `top { }`
-/// defaults exactly as `status` and `top` do, and this fixture's `password none` earns a
-/// validation warning on every invocation, so an equality against the whole stream would be
-/// asserting the warning rather than the reason.
+/// The **last** stderr line of an invocation — the diagnostic itself. `runs` reads
+/// `afkd.conf` for its client `top { }` defaults exactly as `status` and `top` do, but that
+/// read is quiet: this fixture's `password none` warning belongs to the config commands, so
+/// the diagnostic is the only line today, and reading the last one keeps the assertion on the
+/// reason.
 fn reason(stderr: &str) -> &str {
     stderr.lines().next_back().unwrap_or_default()
 }

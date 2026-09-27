@@ -572,7 +572,9 @@ pub fn run_top(endpoint: Option<String>) -> Result<Outcome, DefaultConfigPathErr
     // Read afkd.conf best-effort for the client `top { }` defaults (§7): a load failure just
     // means no configured endpoint/password, not a fatal — `top` is not a config-run mode.
     let config_path = default_config_path().ok();
-    let config = config_path.as_deref().and_then(|p| crate::load(p).ok());
+    let config = config_path
+        .as_deref()
+        .and_then(|p| crate::load_quiet(p).ok());
     let spec = resolve_target(endpoint, config.as_ref());
     let mut target = match spec.addr {
         // A TCP target dials **first**, with the stored `top { password }` if there is one
@@ -1252,6 +1254,9 @@ where
             dropped,
             stale,
             order,
+            // The config's warnings are the one-shot `afkd reload`'s to print; the footer
+            // flashes the verdict alone.
+            warnings: _,
         }) => {
             let now = Instant::now();
             model.flash(message, now);
@@ -3252,6 +3257,7 @@ mod tests {
                 dropped: vec!["ghost".into()],
                 stale: Vec::new(),
                 order: Vec::new(),
+                warnings: Vec::new(),
             }),
             &mut model,
             &sink_for,
@@ -3340,6 +3346,7 @@ mod tests {
                 dropped: Vec::new(),
                 stale: Vec::new(),
                 order: Vec::new(),
+                warnings: Vec::new(),
             }),
             &mut model,
             &sink_for,
@@ -3434,6 +3441,7 @@ mod tests {
                 dropped: Vec::new(),
                 stale: vec!["web".into()],
                 order: Vec::new(),
+                warnings: Vec::new(),
             }),
             &mut model,
             &sink_for,
@@ -4138,6 +4146,7 @@ mod tests {
                 dropped: Vec::new(),
                 stale: Vec::new(),
                 order: Vec::new(),
+                warnings: Vec::new(),
             }),
             Frame::Meta(Meta::Quitting),
         ];
@@ -4306,6 +4315,7 @@ mod tests {
                 dropped: Vec::new(),
                 stale: Vec::new(),
                 order,
+                warnings: Vec::new(),
             }),
             &mut reloaded,
             &sink_for,

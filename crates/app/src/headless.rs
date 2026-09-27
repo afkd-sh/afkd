@@ -688,12 +688,13 @@ fn headless_reload(
     // convention, so the wire message drops it. The `outcome` rides along the wire beside
     // the prose: it is the only thing a scripted `afkd reload` can read, and each arm below
     // knows its own — the two failures keep the previous config, the no-op fast path is as
-    // live as an apply.
-    let narrate = |outcome: ReloadOutcome, msg: String| {
+    // live as an apply. So do the config's warnings: the no-op fast path carries them for
+    // `afkd reload` to print, the failures none.
+    let narrate = |outcome: ReloadOutcome, msg: String, warnings: Vec<String>| {
         eprintln!("afkd: {msg}");
         daemon.reload(&msg);
         if let Some(host) = host {
-            host.broadcast_reload(outcome, msg);
+            host.broadcast_reload(outcome, msg, warnings);
         }
     };
     // A per-service reconcile detail line: to stderr for the operator and to the daemon
@@ -714,6 +715,7 @@ fn headless_reload(
             return narrate(
                 ReloadOutcome::Failed,
                 format!("Reload failed: {err} - previous config still active"),
+                Vec::new(),
             );
         }
     };
@@ -733,16 +735,22 @@ fn headless_reload(
         Err(err) => narrate(
             ReloadOutcome::Failed,
             format!("Reload failed: {err} - previous config still active"),
+            Vec::new(),
         ),
         // An unhonorable sandbox / confiner-presence refusal: keep last-good.
         Ok(ReloadBuild::Refused(why)) => narrate(
             ReloadOutcome::Failed,
             format!("{why} - previous config still active"),
+            Vec::new(),
         ),
         Ok(ReloadBuild::Ready {
             config: new,
             services,
+            warnings,
         }) => {
+            // The warnings cross the wire as their finished Display lines: the config layer
+            // carries no serde, and that line is already the canonical one-line form.
+            let warnings: Vec<String> = warnings.iter().map(ToString::to_string).collect();
             // Put every declared lane back to its declared parallelism — **above** the
             // no-op fast path below, so a reload that produced a config re-asserts the
             // widths whether or not any service changed. That is the whole invariant:
@@ -778,7 +786,11 @@ fn headless_reload(
                 // nothing was swapped: the operator asked whether the config on disk is
                 // what the daemon runs, and here it demonstrably is — this arm is reached
                 // precisely because the two behave and render identically.
-                narrate(ReloadOutcome::Applied, reload_summary(0, 0, 0, 0, 0, false));
+                narrate(
+                    ReloadOutcome::Applied,
+                    reload_summary(0, 0, 0, 0, 0, false),
+                    warnings,
+                );
                 return;
             }
             let recipes: HashMap<String, SupervisedService> = services
@@ -989,6 +1001,7 @@ fn headless_reload(
                     dropped,
                     stale,
                     order,
+                    warnings,
                 );
             }
         }
