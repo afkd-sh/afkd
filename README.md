@@ -6,12 +6,12 @@
 
 </div>
 
-afkd is a daemon that supervises AI agents. You describe a job once — when it
-fires, what it does, and which agent does it — in a single config language, and
-afkd runs it while you are away from keyboard: on a clock, on a file change, on
-an inbound webhook, or on a card landing in a tracker's list. Every command it
-runs on your behalf goes through one confinement seam, and every fire leaves a
-log and a replayable trace behind.
+afkd is a daemon that supervises AI agents — systemd for AI agents. You describe
+a job once — when it fires, what it does, and which agent does it — in a single
+config language, and afkd runs it while you are away from keyboard: on a clock,
+on a file change, on an inbound webhook, or on a card landing in a tracker's
+list. Every command it runs on your behalf goes through one confinement seam,
+and every fire leaves a log and a replayable trace behind.
 
 Before you read further: afkd is Linux-only (its confinement backend is
 Bubblewrap), it is built from source rather than installed from a package, it is
