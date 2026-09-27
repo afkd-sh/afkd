@@ -55,28 +55,23 @@ two drop-ins — neither is a lesson).
 ## What a config looks like
 
 An agent definition and a service that calls it. Every Monday at 06:00 the service
-bumps the dependencies in a fresh worktree, calls the agent only if the tests broke,
-and opens a pull request once they pass; a week with nothing to bump ends quietly:
+hands a fresh worktree to an agent that bumps each dependency — reading its migration
+guide and migrating the code — then re-runs the tests and opens a pull request once
+they pass; a week with nothing to bump ends quietly:
 
 ```conf
-agent fixer {
-  worker claude {
-    model sonnet
-    permission_mode acceptEdits
-  }
+agent upgrader {
+  worker { permission_mode auto }
 }
 
 workflow bump {
-  run_cmd "cargo update"
-
+  run_agent upgrader { prompt """
+    Bump each dependency: read its
+    migration guide, then migrate.
+    """ }
+  # no changes: the run ends here
   if run_cmd "git commit -am deps" {
-    if not run_cmd "cargo test" {
-      run_agent fixer {
-        prompt "Fix the tests."
-      }
-      run_cmd "git commit -am fix"
-    }
-
+    # don't take the agent's word
     run_cmd "cargo test"
     run_cmd "git push origin HEAD"
     run_cmd "gh pr create --fill"
@@ -88,10 +83,8 @@ service weekly_bump {
   trigger daily {
     at "06:00"; days mon
   }
-
   run {
     run_cmd "git fetch"
-
     in_worktree origin/main {
       run_workflow bump
     }
