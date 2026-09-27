@@ -65,7 +65,7 @@ The list's `Trigger` cell is likewise **not** data: it is a **described cadence*
 authored by afkd (`headless::trigger_label` — `Daily at 02:00`, `Every 10m`,
 `Manual`), so it is Title Case, outside ADR-0032's "true connector prose and data
 values remain lowercase" clause. The config words it replaces (`daily`,
-`github_pr_review`) were data; the phrase that names the schedule is a label. Only
+`github_pr`) were data; the phrase that names the schedule is a label. Only
 the facet inside it — the time or duration — stays verbatim from config.
 
 ## 2. Key-hint rendering

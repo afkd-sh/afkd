@@ -1346,7 +1346,7 @@ you use and its kinds become trigger kinds like any other:
 afkd install @afkd/trello    # the trello kind
 afkd install @afkd/gitea     # gitea, gitea_pr_review
 afkd install @afkd/gitlab    # gitlab, gitlab_mr_review
-afkd install @afkd/github    # github, github_pr_review
+afkd install @afkd/github    # github_issue, github_pr
 ```
 
 Each plugin's README is its tracker's reference — settings, lifecycle actions, a worked
