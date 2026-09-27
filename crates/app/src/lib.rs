@@ -97,8 +97,8 @@ mod install;
 // reads it. Mirrors `unpack`: the whole fetch/validate/place/remove concern lives there and
 // the CLI only routes and renders.
 pub use install::{
-    install_plugin, uninstall_plugin, update_plugins, InstallReport, PluginUpdate, PluginVerbError,
-    UninstallReport, UpdateOutcome, UpdateReport,
+    install_plugin, uninstall_plugin, update_plugins, InstallProgress, InstallReport, PluginUpdate,
+    PluginVerbError, UninstallReport, UpdateOutcome, UpdateReport,
 };
 
 mod pluginworker;

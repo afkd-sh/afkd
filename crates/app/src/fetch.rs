@@ -30,7 +30,7 @@ use std::time::Duration;
 
 use afkd_system::{ChildProcessGroups, SpawnSpec, SpawnStdio};
 
-use crate::install::{wait_bounded, Bounded};
+use crate::install::{wait_bounded, Bounded, InstallProgress};
 
 /// How long `git clone` may take before the fetch gives up on it (ADR-0082 §11).
 ///
@@ -53,6 +53,10 @@ pub(crate) const FETCH_TIMEOUT: Duration = Duration::from_secs(120);
 /// oversized archive is refused without ever being held in memory. Far above any plausible
 /// plugin and far below a memory or disk hazard.
 const MAX_TARBALL_BYTES: u64 = 64 * 1024 * 1024;
+
+/// How many tarball bytes pass between two [`InstallProgress::Downloaded`] events, so a
+/// fast loopback body does not drown the observer in one event per read.
+const REPORT_STEP: u64 = 64 * 1024;
 
 /// The archive extensions that make an `http(s)` URL a tarball rather than a clone.
 const TARBALL_SUFFIXES: [&str; 2] = [".tar.gz", ".tgz"];
@@ -246,13 +250,20 @@ pub(crate) enum FetchFault {
 ///
 /// `stage` must exist and be empty: the git leg hands it straight to `git clone`, which
 /// refuses a directory holding anything.
+///
+/// `progress` hears which leg ran (`Copying`, `Cloning` or `Downloading`), and the tarball
+/// leg's running byte count.
 pub(crate) fn fetch_into(
     source: &PluginSource,
     stage: &Path,
     groups: &Arc<ChildProcessGroups>,
+    progress: &dyn Fn(InstallProgress),
 ) -> Result<PathBuf, FetchFault> {
     match source {
         PluginSource::Path(path) => {
+            progress(InstallProgress::Copying {
+                path: path.display().to_string(),
+            });
             let from = fs::canonicalize(path).map_err(|_| FetchFault::UnknownSource {
                 word: path.display().to_string(),
             })?;
@@ -260,6 +271,7 @@ pub(crate) fn fetch_into(
             Ok(stage.to_path_buf())
         }
         PluginSource::Git(url) => {
+            progress(InstallProgress::Cloning { url: url.clone() });
             clone_into(url, stage, groups)?;
             // A checkout in the operator's config directory is a surprise and a size cost,
             // and `update` re-resolves the recorded source rather than pulling, so nothing
@@ -268,7 +280,7 @@ pub(crate) fn fetch_into(
             Ok(stage.to_path_buf())
         }
         PluginSource::Tarball(url) => {
-            unpack_tarball(url, stage)?;
+            unpack_tarball(url, stage, progress)?;
             Ok(archive_root(stage))
         }
     }
@@ -350,7 +362,14 @@ fn clone_into(url: &str, stage: &Path, groups: &Arc<ChildProcessGroups>) -> Resu
 /// Nothing is buffered: the capped reader feeds the decoder, which feeds the archive
 /// walker, which writes each member out. So an archive far over the cap costs one read
 /// buffer, and a member that would escape `stage` is refused before any of it is written.
-fn unpack_tarball(url: &str, stage: &Path) -> Result<(), FetchFault> {
+///
+/// `progress` hears `Downloading` once the response headers are in — with the length the
+/// server stated, if any — and then the running count from the [`CapWatch`].
+fn unpack_tarball(
+    url: &str,
+    stage: &Path,
+    progress: &dyn Fn(InstallProgress),
+) -> Result<(), FetchFault> {
     let agent = ureq::Agent::config_builder()
         .timeout_connect(Some(CONNECT_TIMEOUT))
         .timeout_global(Some(FETCH_TIMEOUT))
@@ -371,6 +390,14 @@ fn unpack_tarball(url: &str, stage: &Path) -> Result<(), FetchFault> {
         },
     })?;
 
+    // Read before `into_body()` consumes the response. ureq answers `None` for a body with
+    // no stated length and for one it is decompressing, whose stated length is not the
+    // count of bytes this side will read.
+    progress(InstallProgress::Downloading {
+        url: url.to_string(),
+        total: response.body().content_length(),
+    });
+
     // The cap is ureq's, so the bytes never accumulate anywhere. The watch is ours,
     // because `flate2` and `tar` are each free to fold an inner `io::Error` into one of
     // their own — and the fault an operator reads has to say "too large", not "corrupt".
@@ -383,6 +410,9 @@ fn unpack_tarball(url: &str, stage: &Path) -> Result<(), FetchFault> {
     let watched = CapWatch {
         inner: capped,
         tripped: Arc::clone(&over_cap),
+        received: 0,
+        reported: 0,
+        progress,
     };
     let unpack_fault = |reason: String| match over_cap.load(Ordering::Relaxed) {
         true => FetchFault::TooLarge {
@@ -424,6 +454,12 @@ fn unpack_tarball(url: &str, stage: &Path) -> Result<(), FetchFault> {
             });
         }
     }
+    // `tar` stops at the end-of-archive blocks and never reads the gzip trailer or the
+    // record padding, so without this the count would end short of the stated length and a
+    // download bar would never fill. The tree is already written: a drain fault changes
+    // nothing an operator needs, and the cap and the whole-call budget still bound it.
+    let mut watched = archive.into_inner().into_inner();
+    let _ = io::copy(&mut watched, &mut io::sink());
     Ok(())
 }
 
@@ -454,21 +490,49 @@ fn archive_root(stage: &Path) -> PathBuf {
 /// by wrapping [`ureq::Error::BodyExceedsLimit`] in one — so by the time the archive walk
 /// gives up, the original is two layers down and may not be recoverable at all. Observing
 /// it here, at the one read that can raise it, costs a flag and keeps the fault honest.
-struct CapWatch<R> {
+///
+/// It is also the one read every body byte passes, which is why the download's running
+/// count lives here rather than in a second wrapper stacked on top: it reports
+/// [`InstallProgress::Downloaded`] each time the count crosses a [`REPORT_STEP`], and once
+/// more at the end of the body.
+struct CapWatch<'a, R> {
     inner: R,
     tripped: Arc<AtomicBool>,
+    /// Body bytes read so far.
+    received: u64,
+    /// The count last handed to `progress`.
+    reported: u64,
+    progress: &'a dyn Fn(InstallProgress),
 }
 
-impl<R: io::Read> io::Read for CapWatch<R> {
+impl<R> CapWatch<'_, R> {
+    fn report(&mut self) {
+        self.reported = self.received;
+        (self.progress)(InstallProgress::Downloaded {
+            bytes: self.received,
+        });
+    }
+}
+
+impl<R: io::Read> io::Read for CapWatch<'_, R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let out = self.inner.read(buf);
-        if let Err(err) = &out {
-            let exceeded = err
-                .get_ref()
-                .and_then(|inner| inner.downcast_ref::<ureq::Error>())
-                .is_some_and(|inner| matches!(inner, ureq::Error::BodyExceedsLimit(_)));
-            if exceeded {
-                self.tripped.store(true, Ordering::Relaxed);
+        match &out {
+            Ok(0) if !buf.is_empty() && self.received != self.reported => self.report(),
+            Ok(n) => {
+                self.received += *n as u64;
+                if self.received / REPORT_STEP > self.reported / REPORT_STEP {
+                    self.report();
+                }
+            }
+            Err(err) => {
+                let exceeded = err
+                    .get_ref()
+                    .and_then(|inner| inner.downcast_ref::<ureq::Error>())
+                    .is_some_and(|inner| matches!(inner, ureq::Error::BodyExceedsLimit(_)));
+                if exceeded {
+                    self.tripped.store(true, Ordering::Relaxed);
+                }
             }
         }
         out
@@ -826,6 +890,9 @@ mod tests {
         let mut watch = CapWatch {
             inner: FailingReader(Some(over)),
             tripped: Arc::clone(&tripped),
+            received: 0,
+            reported: 0,
+            progress: &|_| {},
         };
         let mut sink = Vec::new();
         assert!(io::copy(&mut watch, &mut sink).is_err());
@@ -842,6 +909,9 @@ mod tests {
                 "peer disconnected",
             ))),
             tripped: Arc::clone(&tripped),
+            received: 0,
+            reported: 0,
+            progress: &|_| {},
         };
         assert!(io::copy(&mut watch, &mut Vec::new()).is_err());
         assert!(!tripped.load(Ordering::Relaxed));
@@ -919,20 +989,11 @@ mod tests {
             .unwrap_or(false)
     }
 
-    #[test]
-    fn a_tarball_fetch_lands_a_tree_over_a_loopback_server() {
-        // The whole leg, end to end, without a network: a one-shot loopback server hands
-        // back a real `.tar.gz` and the fetch streams it into the stage.
-        let archive = tar_gz(
-            &[
-                ("linear-0.3.1/afkd-plugin.toml", "name = \"linear\"\n"),
-                ("linear-0.3.1/afkd-linear", "#!/bin/sh\nexec cat\n"),
-            ],
-            &["linear-0.3.1/"],
-        );
+    /// Serve `body` once from a loopback port, with a `Content-Length`, at a `.tar.gz` URL.
+    /// Returns the URL and the server thread to join once the fetch is done.
+    fn serve_tarball(body: Vec<u8>) -> (String, std::thread::JoinHandle<()>) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
         let port = listener.local_addr().expect("addr").port();
-        let body = archive.clone();
         let server = std::thread::spawn(move || {
             if let Ok((mut socket, _)) = listener.accept() {
                 let mut sink = [0u8; 1024];
@@ -947,13 +1008,31 @@ mod tests {
                 let _ = socket.flush();
             }
         });
+        (
+            format!("http://127.0.0.1:{port}/linear-0.3.1.tar.gz"),
+            server,
+        )
+    }
+
+    #[test]
+    fn a_tarball_fetch_lands_a_tree_over_a_loopback_server() {
+        // The whole leg, end to end, without a network: a one-shot loopback server hands
+        // back a real `.tar.gz` and the fetch streams it into the stage.
+        let archive = tar_gz(
+            &[
+                ("linear-0.3.1/afkd-plugin.toml", "name = \"linear\"\n"),
+                ("linear-0.3.1/afkd-linear", "#!/bin/sh\nexec cat\n"),
+            ],
+            &["linear-0.3.1/"],
+        );
+        let (url, server) = serve_tarball(archive);
 
         let root = tempfile::tempdir().expect("tempdir");
         let stage = root.path().join("work");
         std::fs::create_dir_all(&stage).expect("mk stage");
-        let url = format!("http://127.0.0.1:{port}/linear-0.3.1.tar.gz");
         let groups = ChildProcessGroups::new();
-        let landed = fetch_into(&PluginSource::classify(&url), &stage, &groups).expect("fetch");
+        let landed =
+            fetch_into(&PluginSource::classify(&url), &stage, &groups, &|_| {}).expect("fetch");
         let _ = server.join();
 
         assert_eq!(
@@ -985,8 +1064,8 @@ mod tests {
         std::fs::create_dir_all(&stage).expect("mk stage");
         let url = format!("http://127.0.0.1:{port}/gone.tar.gz");
         let groups = ChildProcessGroups::new();
-        let fault =
-            fetch_into(&PluginSource::classify(&url), &stage, &groups).expect_err("404 fails");
+        let fault = fetch_into(&PluginSource::classify(&url), &stage, &groups, &|_| {})
+            .expect_err("404 fails");
         let _ = server.join();
 
         assert!(
@@ -998,6 +1077,71 @@ mod tests {
             std::fs::read_dir(&stage).expect("read stage").count(),
             0,
             "a refused GET writes nothing"
+        );
+    }
+
+    #[test]
+    fn a_tarball_fetch_reports_its_total_then_cumulative_bytes() {
+        // A near-incompressible member (printable noise gzips to ~82%), so the served body
+        // is ~250 KiB and the 64 KiB step is crossed several times rather than the count
+        // arriving in one final event.
+        let mut state: u32 = 0x2545_f491;
+        let noise: String = (0..300 * 1024)
+            .map(|_| {
+                state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                char::from(b'!' + ((state >> 16) % 94) as u8)
+            })
+            .collect();
+        let archive = tar_gz(
+            &[
+                ("linear-0.3.1/afkd-plugin.toml", "name = \"linear\"\n"),
+                ("linear-0.3.1/assets/ノイズ.bin", &noise),
+            ],
+            &["linear-0.3.1/"],
+        );
+        let size = archive.len() as u64;
+        assert!(size > 3 * REPORT_STEP, "the body is {size} bytes");
+        let (url, server) = serve_tarball(archive);
+
+        let root = tempfile::tempdir().expect("tempdir");
+        let stage = root.path().join("work");
+        std::fs::create_dir_all(&stage).expect("mk stage");
+        let groups = ChildProcessGroups::new();
+        let seen = std::cell::RefCell::new(Vec::new());
+        fetch_into(&PluginSource::classify(&url), &stage, &groups, &|event| {
+            seen.borrow_mut().push(event)
+        })
+        .expect("fetch");
+        let _ = server.join();
+
+        let seen = seen.into_inner();
+        assert_eq!(
+            seen.first(),
+            Some(&InstallProgress::Downloading {
+                url: url.clone(),
+                total: Some(size),
+            }),
+            "{seen:?}"
+        );
+        let counts: Vec<u64> = seen[1..]
+            .iter()
+            .map(|event| match event {
+                InstallProgress::Downloaded { bytes } => *bytes,
+                other => panic!("only byte counts follow the header: {other:?}"),
+            })
+            .collect();
+        assert!(
+            counts.len() >= 3,
+            "the step throttles, not silences: {counts:?}"
+        );
+        assert!(
+            counts.windows(2).all(|pair| pair[0] < pair[1]),
+            "the count is cumulative: {counts:?}"
+        );
+        assert_eq!(
+            counts.last(),
+            Some(&size),
+            "the count ends at the body's size"
         );
     }
 }

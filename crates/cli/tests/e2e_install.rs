@@ -250,22 +250,7 @@ fn installs_from_a_tarball_url() {
         return;
     }
     let dir = dir_with_config(NEUTRAL_CONFIG);
-    plant_source(dir.path(), "linear", &manifest());
-    // …renamed to the tag-bearing wrapper a forge would serve, so the unwrap is exercised.
-    let staged = dir.path().join("archive");
-    std::fs::create_dir_all(&staged).expect("mk");
-    copy_into(
-        &dir.path().join("sources").join("linear"),
-        &staged.join("linear-0.3.1"),
-    );
-    let archive = staged.join("linear.tar.gz");
-    let packed = Command::new("tar")
-        .current_dir(&staged)
-        .args(["czf", "linear.tar.gz", "linear-0.3.1"])
-        .status()
-        .expect("run tar");
-    assert!(packed.success(), "tar refused to pack the fixture");
-    let body = std::fs::read(&archive).expect("read the archive");
+    let body = linear_tarball(dir.path());
 
     let (url, server) = serve_once("linear-0.3.1.tar.gz", body);
     let (out, err, code) = run(dir.path(), &["install", &url]);
@@ -288,6 +273,26 @@ fn installs_from_a_tarball_url() {
     );
     assert!(!placed.join(".git").exists());
     assert!(!placed.join("linear-0.3.1").exists());
+}
+
+/// Plant the shared `linear` source under `root` and pack it as a forge would serve it —
+/// inside the tag-bearing wrapper directory, so the unwrap is exercised. Returns the
+/// `.tar.gz` bytes. Needs [`tar_available`].
+fn linear_tarball(root: &Path) -> Vec<u8> {
+    plant_source(root, "linear", &manifest());
+    let staged = root.join("archive");
+    std::fs::create_dir_all(&staged).expect("mk");
+    copy_into(
+        &root.join("sources").join("linear"),
+        &staged.join("linear-0.3.1"),
+    );
+    let packed = Command::new("tar")
+        .current_dir(&staged)
+        .args(["czf", "linear.tar.gz", "linear-0.3.1"])
+        .status()
+        .expect("run tar");
+    assert!(packed.success(), "tar refused to pack the fixture");
+    std::fs::read(staged.join("linear.tar.gz")).expect("read the archive")
 }
 
 /// Whether `tar` is on `PATH` — the [`git_available`] idiom, so a `tar`-less host skips
@@ -2140,4 +2145,211 @@ fn a_scoped_name_resolves_through_the_index_and_never_as_a_path() {
         ),
         "…and the recorded source is the operator's own spelling, canonicalised"
     );
+}
+
+// ---- Progress on a terminal -------------------------------------------------------------
+//
+// `install` and `update` draw each step on stderr — a header, and under it a live line
+// frozen once the step ends — but only when stderr is a terminal. These run the binary with
+// stderr on a PTY (`run_with_stderr_on_pty`) and read the final screen; the piped leg is
+// the rest of this suite, byte-for-byte unchanged, plus the one test that says so outright.
+
+/// The spinner's ten frames — none may survive on a frozen line.
+const SPINNER: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+
+/// `manifest_body` with a `build` line declared.
+fn with_build(manifest_body: &str, line: &str) -> String {
+    manifest_body.replace(
+        "exec = \"afkd-linear\"",
+        &format!("exec = \"afkd-linear\"\nbuild = \"{line}\""),
+    )
+}
+
+/// The screen's rows, trailing blanks trimmed.
+fn rows(screen: &str) -> Vec<&str> {
+    screen.lines().map(str::trim_end).collect()
+}
+
+/// The row right under the one reading exactly `header`.
+fn row_under<'a>(screen: &'a str, header: &str) -> &'a str {
+    let rows = rows(screen);
+    let at = rows
+        .iter()
+        .position(|row| *row == header)
+        .unwrap_or_else(|| panic!("no `{header}` row on the screen:\n{screen}"));
+    rows.get(at + 1).copied().unwrap_or("")
+}
+
+/// The seconds a frozen timer row reads (`  3s`), asserting no spinner glyph is left on it.
+fn frozen_seconds(row: &str) -> u64 {
+    assert!(
+        !row.contains(SPINNER.as_slice()),
+        "a spinner glyph survived the freeze: {row:?}"
+    );
+    row.strip_prefix("  ")
+        .and_then(|figure| figure.strip_suffix('s'))
+        .and_then(|secs| secs.parse().ok())
+        .unwrap_or_else(|| panic!("not a frozen timer row: {row:?}"))
+}
+
+#[test]
+fn a_tarball_install_on_a_terminal_draws_a_full_bar() {
+    if !tar_available() {
+        eprintln!("SKIP: tar is not on PATH");
+        return;
+    }
+    let dir = dir_with_config(NEUTRAL_CONFIG);
+    let body = linear_tarball(dir.path());
+    // Under 1 KiB, so the figure the bar prints is the exact byte count.
+    assert!(body.len() < 1024, "the fixture is {} bytes", body.len());
+    let size = format!("{} B", body.len());
+
+    // `serve_once` states a `Content-Length`: that is the total the bar is drawn against.
+    let (url, server) = serve_once("linear-0.3.1.tar.gz", body);
+    let run = run_with_stderr_on_pty(dir.path(), &["install", &url]);
+    let _ = server.join();
+    assert_eq!(run.code, Some(0), "{}\n{}", run.stdout, run.screen);
+
+    assert_eq!(
+        row_under(&run.screen, &format!("Downloading {url}")),
+        format!("  {} 100%  {size} / {size}", "█".repeat(24)),
+        "the bar freezes full once the whole body has arrived:\n{}",
+        run.screen
+    );
+    assert!(
+        run.stdout
+            .contains(&format!("Installed linear 0.3.1 (provider) from {url}")),
+        "{}",
+        run.stdout
+    );
+    assert!(
+        !run.screen.contains("Installed"),
+        "the report stays on stdout:\n{}",
+        run.screen
+    );
+}
+
+#[test]
+fn a_path_install_on_a_terminal_shows_copying_and_a_frozen_build_timer() {
+    let dir = dir_with_config(NEUTRAL_CONFIG);
+    plant_source(dir.path(), "linear", &with_build(&manifest(), "sleep 2"));
+
+    let run = run_with_stderr_on_pty(dir.path(), &["install", "sources/linear"]);
+    assert_eq!(run.code, Some(0), "{}\n{}", run.stdout, run.screen);
+    assert!(
+        run.stdout.contains("Installed linear 0.3.1"),
+        "{}",
+        run.stdout
+    );
+
+    // A copy is over too soon for a live line, so the build's header follows it directly,
+    // and nothing but the frozen timer is under that.
+    let rows = rows(&run.screen);
+    let drawn: Vec<&str> = rows.iter().copied().filter(|row| !row.is_empty()).collect();
+    assert_eq!(drawn.len(), 3, "{}", run.screen);
+    assert_eq!(drawn[0], "Copying sources/linear");
+    assert_eq!(drawn[1], "Building `sleep 2`");
+    assert!(frozen_seconds(drawn[2]) >= 1, "{}", run.screen);
+
+    // The build blocks the thread that emits events, so only the ticker can have turned the
+    // spinner: more than one frame on the wire is the proof it ran.
+    let frames: std::collections::BTreeSet<char> = String::from_utf8_lossy(&run.raw)
+        .chars()
+        .filter(|glyph| SPINNER.contains(glyph))
+        .collect();
+    assert!(frames.len() >= 2, "the spinner never turned: {frames:?}");
+}
+
+#[test]
+fn update_on_a_terminal_prefixes_each_header_with_the_plugin() {
+    let dir = dir_with_config(NEUTRAL_CONFIG);
+    let linear = plant_source(dir.path(), "linear", &plugin_manifest("linear", "0.3.1"));
+    let notify = plant_source(dir.path(), "notify", &plugin_manifest("notify", "1.2.0"));
+    for name in ["linear", "notify"] {
+        let (out, err, code) = run(dir.path(), &["install", &format!("sources/{name}")]);
+        assert_eq!(code, Some(0), "installing {name}: {out}{err}");
+    }
+    edit_source(&linear, &plugin_manifest("linear", "0.4.0"));
+    // A build on one of them, so a live line sits under a prefixed header too.
+    edit_source(
+        &notify,
+        &with_build(&plugin_manifest("notify", "1.3.0"), "sleep 1"),
+    );
+
+    let run = run_with_stderr_on_pty(dir.path(), &["update"]);
+    assert_eq!(run.code, Some(0), "{}\n{}", run.stdout, run.screen);
+    assert!(
+        run.stdout.contains("linear: 0.3.1 → 0.4.0"),
+        "{}",
+        run.stdout
+    );
+    assert!(
+        run.stdout.contains("notify: 1.2.0 → 1.3.0"),
+        "{}",
+        run.stdout
+    );
+
+    // `update` copies from the source as recorded — the canonical absolute path.
+    for (name, source) in [("linear", &linear), ("notify", &notify)] {
+        let source = std::fs::canonicalize(source).expect("canonicalize");
+        let header = format!("{name}: Copying {}", source.display());
+        assert!(
+            rows(&run.screen).contains(&header.as_str()),
+            "no `{header}` row:\n{}",
+            run.screen
+        );
+    }
+    assert!(
+        frozen_seconds(row_under(&run.screen, "notify: Building `sleep 1`")) >= 1,
+        "{}",
+        run.screen
+    );
+}
+
+#[test]
+fn a_piped_install_writes_nothing_to_stderr() {
+    // The negative control for every test above: the same kind of install, with a build
+    // long enough for the spinner to have turned, draws nothing once stderr is a pipe.
+    let dir = dir_with_config(NEUTRAL_CONFIG);
+    plant_source(dir.path(), "linear", &with_build(&manifest(), "sleep 1"));
+
+    let (out, err, code) = run(dir.path(), &["install", "sources/linear"]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(out.contains("Installed linear 0.3.1"), "{out}");
+    assert!(
+        err.is_empty(),
+        "stderr is a pipe, so nothing is drawn: {err:?}"
+    );
+}
+
+#[test]
+fn a_failing_build_on_a_terminal_starts_its_fault_on_its_own_line() {
+    let dir = dir_with_config(NEUTRAL_CONFIG);
+    let line = "echo compiling; echo 'no such target' >&2; sleep 1; exit 7";
+    plant_source(dir.path(), "linear", &with_build(&manifest(), line));
+
+    let run = run_with_stderr_on_pty(dir.path(), &["install", "sources/linear"]);
+    assert_eq!(run.code, Some(1), "{}\n{}", run.stdout, run.screen);
+    assert!(run.stdout.is_empty(), "{}", run.stdout);
+
+    // The live line is frozen and ended before the fault prints, so the fault opens its own
+    // row rather than being glued onto the timer.
+    let rows = rows(&run.screen);
+    let fault = rows
+        .iter()
+        .position(|row| row.starts_with("afkd install: the declared build"))
+        .unwrap_or_else(|| panic!("no fault row at column 0:\n{}", run.screen));
+    assert_eq!(
+        rows[fault - 2],
+        format!("Building `{line}`"),
+        "{}",
+        run.screen
+    );
+    assert!(frozen_seconds(rows[fault - 1]) >= 1, "{}", run.screen);
+    // And the build's captured output is still shown in full, under the fault.
+    let after = rows[fault..].join("\n");
+    assert!(after.contains("exit 7"), "{after}");
+    assert!(after.contains("compiling"), "{after}");
+    assert!(after.contains("no such target"), "{after}");
+    nothing_was_placed(dir.path(), "linear");
 }

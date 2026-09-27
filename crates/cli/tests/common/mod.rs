@@ -347,7 +347,8 @@ impl PtyMaster {
 /// sizes the terminal: the frame-capturing harness passes `Some(...)` because it needs
 /// the columns to render every list cell in full, and its child reads that geometry
 /// back through crossterm's `size()`. `None` opens a null window — retained as the
-/// seam's neutral default. Sole caller is [`spawn_captured_sized`].
+/// seam's neutral default. Callers are [`spawn_captured_sized`] (the TUI on the slave) and
+/// [`run_with_stderr_on_pty`] (only stderr on it).
 fn open_pty(winsize: Option<libc::winsize>) -> (OwnedFd, OwnedFd) {
     let mut master_fd: libc::c_int = -1;
     let mut slave_fd: libc::c_int = -1;
@@ -681,6 +682,98 @@ pub(crate) fn spawn_captured_sized(
         master: PtyMaster { fd: master },
         parser,
         _reader: reader,
+    }
+}
+
+/// One [`run_with_stderr_on_pty`] run, collected after the child exited.
+pub(crate) struct PtyRun {
+    /// Everything the child wrote to its (piped) stdout.
+    pub(crate) stdout: String,
+    /// The raw bytes read off the PTY master: stderr, after the terminal's `\n` → `\r\n`.
+    pub(crate) raw: Vec<u8>,
+    /// The final screen those bytes paint on a [`CAPTURE_COLS`]×[`CAPTURE_ROWS`] terminal
+    /// — rows joined by `\n`, trailing blanks trimmed.
+    pub(crate) screen: String,
+    /// The exit code, `None` when a signal ended it.
+    pub(crate) code: Option<i32>,
+}
+
+/// Run a one-shot subcommand to exit with **stderr on a terminal** and stdout piped — the
+/// shape of an operator running `afkd install … > log`, and the one that lets a test see
+/// what a verb draws *only* when stderr is a terminal while still reading stdout apart.
+///
+/// stdin is null, `HOME` is pinned to `dir` as [`run_subcommand_args`] pins it, and the
+/// PTY is sized like [`spawn_captured`]'s. The master is drained on its own thread for the
+/// whole run — a child writing into a full PTY buffer would otherwise block — until the
+/// slave's last holder exits (`EIO`). The child is bounded at 60 s: a miss kills it and
+/// fails the test rather than hanging the binary.
+///
+/// The terminal translates `\n` to `\r\n`, so assert on [`PtyRun::screen`]; reach for
+/// [`PtyRun::raw`] only to see that a redraw happened at all.
+pub(crate) fn run_with_stderr_on_pty(dir: &Path, args: &[&str]) -> PtyRun {
+    let winsize = libc::winsize {
+        ws_row: CAPTURE_ROWS,
+        ws_col: CAPTURE_COLS,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    let (master, slave) = open_pty(Some(winsize));
+    let mut cmd = Command::new(bin_path());
+    clear_layout_env(&mut cmd)
+        .current_dir(dir)
+        .env("HOME", dir)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::from(slave));
+    arm_pdeathsig(&mut cmd);
+    let mut child = cmd.spawn().expect("spawn afkd");
+    // The `Command` still owns the parent's slave handle; dropping it leaves the child the
+    // sole holder, so the master reads `EIO` once the child exits.
+    drop(cmd);
+
+    let mut stdout = child.stdout.take().expect("piped stdout");
+    let stdout_reader = std::thread::spawn(move || {
+        let mut text = String::new();
+        let _ = stdout.read_to_string(&mut text);
+        text
+    });
+    let pty_reader = std::thread::spawn(move || {
+        let mut raw = Vec::new();
+        let mut buf = [0u8; 4096];
+        loop {
+            let n = unsafe {
+                libc::read(
+                    master.as_raw_fd(),
+                    buf.as_mut_ptr() as *mut libc::c_void,
+                    buf.len(),
+                )
+            };
+            // EOF or `EIO`: the slave's last holder is gone.
+            if n <= 0 {
+                break;
+            }
+            raw.extend_from_slice(&buf[..n as usize]);
+        }
+        raw
+    });
+
+    if !reap_within(&mut child, Duration::from_secs(60)) {
+        let _ = child.kill();
+        let _ = child.wait();
+        panic!("afkd {args:?} did not exit within 60s with stderr on a pty");
+    }
+    let code = child.wait().expect("reaped status").code();
+    let raw = pty_reader.join().expect("pty reader");
+    let stdout = stdout_reader.join().expect("stdout reader");
+    let mut parser = vt100::Parser::new(CAPTURE_ROWS, CAPTURE_COLS, 0);
+    parser.process(&raw);
+    let screen = parser.screen().contents();
+    PtyRun {
+        stdout,
+        raw,
+        screen,
+        code,
     }
 }
 

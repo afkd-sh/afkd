@@ -646,6 +646,26 @@ afkd install https://example.com/afkd-linear-0.3.1.tar.gz  # an archive
 Installed linear 0.3.1 (provider) from https://github.com/example/afkd-linear
 ```
 
+**On a terminal you watch it happen.** Each step prints a line on stderr as it starts, and
+under it a live line that is redrawn in place until the step ends: a filling bar for a
+download whose size the server states, and otherwise a spinner beside a timer (a clone or
+a build) or a byte count. A clone or a build gets no bar because afkd cannot know how far
+along either is, and a bar that guessed would lie. When the step ends its live line stays
+behind at its final figure:
+
+```text
+Resolving linear through https://afkd.sh/plugins.json
+Cloning https://github.com/example/afkd-linear
+  3s
+Building `cargo build --release`
+  1m12s
+Installed linear 0.3.1 (provider) from https://github.com/example/afkd-linear
+```
+
+None of it reaches a pipe or a file: with stderr redirected, the confirmation or the fault
+is all there is. A build's own output is never shown as it runs; it is captured, and
+printed in full only if the build fails.
+
 `@examples/web-ui`, the companion in this repository, is installed from a checkout by path
 — `afkd install ./examples/plugins/@examples/web-ui` — and not by name: it is an example that
 lives inside this repository, so the index has no entry to answer with. The plugins afkd
@@ -777,6 +797,10 @@ linear: 0.3.1 → 0.4.0
 notify: already current at 1.2.0
 1 advanced, 1 already current
 ```
+
+On a terminal it shows the same progress as
+[`afkd install`](#afkd-install-source--fetch-a-plugin-and-place-it), each step's line led
+by the plugin it is for, so a sweep reads plugin by plugin.
 
 Each plugin advances from **its own recorded source** — the path or URL in its placed
 manifest — and never from the index, whether it was installed by name or by URL. See

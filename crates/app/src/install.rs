@@ -49,7 +49,7 @@ use afkd_system::{ChildProcessGroups, SpawnSpec, SpawnStdio};
 use crate::factories::ProviderRegistry;
 use crate::fetch::{fetch_into, FetchFault, PluginSource};
 use crate::paths::{anchor_unset, config_dir, Family, PLUGINS_SUBDIR_LEAF};
-use crate::pluginindex::{is_name, resolve, IndexFault};
+use crate::pluginindex::{index_url, is_name, resolve, IndexFault};
 use crate::plugins::{manifest_facts, InstalledPlugin, ManifestFacts, MANIFEST_FILENAME};
 use crate::reconcile::{collect_reachable_refs, ReachableRefs};
 
@@ -83,6 +83,53 @@ pub struct InstallReport {
     pub shape: String,
     /// The source as it was **recorded**: a URL verbatim, a local path canonicalised.
     pub source: String,
+}
+
+/// A step of an `afkd install` or `afkd update` as it happens, handed to the caller's
+/// observer while the verb is still running.
+///
+/// Data, not lines, like [`InstallReport`]: the CLI owns the wording, the stream and whether
+/// anything is drawn at all. A phase carries **no end event** — the next phase, the report
+/// or the error is what ends one. Every event is emitted on the calling thread.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InstallProgress {
+    /// A bare name is being looked up in the published index at `index` — the URL actually
+    /// asked, test override included.
+    Resolving {
+        /// The name as the operator typed it.
+        name: String,
+        /// The index URL.
+        index: String,
+    },
+    /// A local directory is being copied into staging.
+    Copying {
+        /// The path as the source holds it.
+        path: String,
+    },
+    /// A git remote is being cloned.
+    Cloning {
+        /// The remote.
+        url: String,
+    },
+    /// A tarball's response headers are in and its body is about to stream.
+    Downloading {
+        /// The URL requested.
+        url: String,
+        /// The body's length when the server stated one and it is not being decompressed on
+        /// the way in; `None` otherwise.
+        total: Option<u64>,
+    },
+    /// Bytes of the tarball body read so far — cumulative, repeated while the body streams
+    /// (at most once per 64 KiB) and once more when it ends.
+    Downloaded {
+        /// The running count.
+        bytes: u64,
+    },
+    /// The manifest's `build` line is running.
+    Building {
+        /// The line as the manifest declares it.
+        command: String,
+    },
 }
 
 /// A successful `afkd uninstall`.
@@ -355,18 +402,23 @@ pub enum PluginVerbError {
 /// every failure below leaves nothing behind: the fetch, the manifest peek, the recorded
 /// source, the validation against this build's own kind vocabulary, and finally the
 /// manifest's declared `build`.
-pub fn install_plugin(source: &str) -> Result<InstallReport, PluginVerbError> {
+///
+/// `progress` sees each step as it starts ([`InstallProgress`]); pass `&|_| {}` to ignore it.
+pub fn install_plugin(
+    source: &str,
+    progress: &dyn Fn(InstallProgress),
+) -> Result<InstallReport, PluginVerbError> {
     let config_dir = config_dir().ok_or(PluginVerbError::HomeUnset)?;
     let plugins_root = config_dir.join(PLUGINS_SUBDIR_LEAF);
     // The one place a name becomes a source and an unrecognised word finally fails, before
     // anything is created — and the only place the index is ever read.
-    let requested = Requested::from_word(source)?;
+    let requested = Requested::from_word(source, progress)?;
     let recorded = requested.recorded.clone();
 
     let groups = ChildProcessGroups::new();
     let stage = StagingDir::new(&config_dir)?;
-    let (root, facts) =
-        fetch_and_peek(&requested.source, &stage, &groups).map_err(|err| requested.blame(err))?;
+    let (root, facts) = fetch_and_peek(&requested.source, &stage, &groups, progress)
+        .map_err(|err| requested.blame(err))?;
 
     let live = plugins_root.join(&facts.name);
     if live.exists() {
@@ -384,6 +436,7 @@ pub fn install_plugin(source: &str) -> Result<InstallReport, PluginVerbError> {
         &plugins_root,
         None,
         &groups,
+        progress,
     )?;
     mkdir_parent(&live)?;
     rename(&prepared, &live)?;
@@ -414,7 +467,13 @@ pub fn install_plugin(source: &str) -> Result<InstallReport, PluginVerbError> {
 ///
 /// The only failures that escape as an `Err` are the ones that make the question
 /// unanswerable: no anchor, or a name nobody has installed.
-pub fn update_plugins(name: Option<&str>) -> Result<UpdateReport, PluginVerbError> {
+///
+/// `progress` sees each plugin's steps as they start, handed the plugin's name beside the
+/// [`InstallProgress`]; a held plugin emits nothing, since it is never fetched.
+pub fn update_plugins(
+    name: Option<&str>,
+    progress: &dyn Fn(&str, InstallProgress),
+) -> Result<UpdateReport, PluginVerbError> {
     let config_dir = config_dir().ok_or(PluginVerbError::HomeUnset)?;
     let plugins_root = config_dir.join(PLUGINS_SUBDIR_LEAF);
     let installed = installed_under(&plugins_root);
@@ -428,7 +487,15 @@ pub fn update_plugins(name: Option<&str>) -> Result<UpdateReport, PluginVerbErro
     let (config, warnings) = config_of_record();
     let mut plugins = Vec::with_capacity(chosen.len());
     for entry in &chosen {
-        let outcome = advance_one(entry, &plugins_root, &config_dir, config.as_ref(), &groups);
+        let observe = |event| progress(&entry.name, event);
+        let outcome = advance_one(
+            entry,
+            &plugins_root,
+            &config_dir,
+            config.as_ref(),
+            &groups,
+            &observe,
+        );
         plugins.push(PluginUpdate {
             name: entry.name.clone(),
             outcome,
@@ -445,6 +512,7 @@ fn advance_one(
     config_dir: &Path,
     config: Option<&afkd_config::Config>,
     groups: &Arc<ChildProcessGroups>,
+    progress: &dyn Fn(InstallProgress),
 ) -> UpdateOutcome {
     // The refusal comes first: a plugin whose kind a service holds must not even be
     // fetched, let alone built.
@@ -452,7 +520,7 @@ fn advance_one(
     if !holders.is_empty() {
         return UpdateOutcome::Refused { holders };
     }
-    match advance(entry, plugins_root, config_dir, groups) {
+    match advance(entry, plugins_root, config_dir, groups, progress) {
         Ok(outcome) => outcome,
         Err(problem) => UpdateOutcome::Failed {
             problem: problem.to_string(),
@@ -467,11 +535,12 @@ fn advance(
     plugins_root: &Path,
     config_dir: &Path,
     groups: &Arc<ChildProcessGroups>,
+    progress: &dyn Fn(InstallProgress),
 ) -> Result<UpdateOutcome, PluginVerbError> {
     let resolved = PluginSource::classify(&entry.source);
     let recorded = resolved.recorded()?;
     let stage = StagingDir::new(config_dir)?;
-    let (root, facts) = fetch_and_peek(&resolved, &stage, groups)?;
+    let (root, facts) = fetch_and_peek(&resolved, &stage, groups, progress)?;
 
     // The plugin being advanced is the one whose directory this is. A source that has since
     // renamed itself is a *different* plugin: placing it would write under a name this verb
@@ -502,6 +571,7 @@ fn advance(
         plugins_root,
         Some(&entry.name),
         groups,
+        progress,
     )?;
 
     // The swap: old out, new in. Between the two renames the plugin directory does not
@@ -683,8 +753,8 @@ struct Requested {
 }
 
 impl Requested {
-    /// Decide what `word` names.
-    fn from_word(word: &str) -> Result<Self, PluginVerbError> {
+    /// Decide what `word` names. `progress` hears `Resolving` only if the index is asked.
+    fn from_word(word: &str, progress: &dyn Fn(InstallProgress)) -> Result<Self, PluginVerbError> {
         let word = word.trim();
         let direct = PluginSource::classify(word);
         // `recorded` is the whole probe: it canonicalises a path and refuses one that is
@@ -701,13 +771,21 @@ impl Requested {
             // Only a bare name goes to the index. `./nope`, `/srv/nope` and `~/x` keep the
             // fetch layer's sentence, so a mistyped path still reads as a mistyped path.
             Err(fault) if !is_name(word) => Err(fault.into()),
-            Err(_) => Self::through_the_index(word),
+            Err(_) => Self::through_the_index(word, progress),
         }
     }
 
     /// Resolve a bare `name` through the published index.
-    fn through_the_index(name: &str) -> Result<Self, PluginVerbError> {
-        let source = PluginSource::classify(&resolve(name)?);
+    fn through_the_index(
+        name: &str,
+        progress: &dyn Fn(InstallProgress),
+    ) -> Result<Self, PluginVerbError> {
+        let index = index_url();
+        progress(InstallProgress::Resolving {
+            name: name.to_string(),
+            index: index.clone(),
+        });
+        let source = PluginSource::classify(&resolve(&index, name)?);
         // Infallible in practice — the index parser refuses an entry whose source is not a
         // URL — but taken through the same door as every other source rather than unwrapped.
         let recorded = source.recorded()?;
@@ -743,10 +821,11 @@ fn fetch_and_peek(
     source: &PluginSource,
     stage: &StagingDir,
     groups: &Arc<ChildProcessGroups>,
+    progress: &dyn Fn(InstallProgress),
 ) -> Result<(PathBuf, ManifestFacts), PluginVerbError> {
     let work = stage.work();
     mkdir(&work)?;
-    let root = fetch_into(source, &work, groups)?;
+    let root = fetch_into(source, &work, groups, progress)?;
     let manifest_path = root.join(MANIFEST_FILENAME);
     if !manifest_path.is_file() {
         return Err(PluginVerbError::Manifest {
@@ -769,6 +848,9 @@ fn fetch_and_peek(
 /// stranger's build line run on this host — and discovery deliberately does not check that
 /// `exec` exists (ADR-0082 §8), so nothing about validating first depends on the build
 /// having happened.
+// The staged tree, its facts and source, the two roots, the swap target, the spawn
+// chokepoint and the progress observer — each one concern, none a data clump worth a struct.
+#[allow(clippy::too_many_arguments)]
 fn prepare(
     root: &Path,
     facts: &ManifestFacts,
@@ -777,6 +859,7 @@ fn prepare(
     plugins_root: &Path,
     replacing: Option<&str>,
     groups: &Arc<ChildProcessGroups>,
+    progress: &dyn Fn(InstallProgress),
 ) -> Result<PathBuf, PluginVerbError> {
     let named = stage.named();
     let staged = named.join(&facts.name);
@@ -789,6 +872,9 @@ fn prepare(
     // No `build` line ⇒ nothing is compiled and nothing about a toolchain is even looked
     // at, so a scripting plugin installs on a host with no compiler (ADR-0082 §10).
     if let Some(line) = &facts.build {
+        progress(InstallProgress::Building {
+            command: line.clone(),
+        });
         run_build(line, &staged, groups, BUILD_TIMEOUT)?;
     }
     Ok(staged)
@@ -1387,7 +1473,7 @@ settings = ["model"]
         let source = PluginSource::Path(fixture.to_path_buf());
         let out = (|| {
             let recorded = source.recorded()?;
-            let (tree, facts) = fetch_and_peek(&source, &stage, &groups)?;
+            let (tree, facts) = fetch_and_peek(&source, &stage, &groups, &|_| {})?;
             prepare(
                 &tree,
                 &facts,
@@ -1396,6 +1482,7 @@ settings = ["model"]
                 plugins_root,
                 None,
                 &groups,
+                &|_| {},
             )
         })();
         // The staging dir is handed BACK rather than dropped here: a successful prepare

@@ -140,16 +140,18 @@ pub(crate) fn is_name(word: &str) -> bool {
     }
 }
 
-/// Resolve `name` through the index to the source its entry points at.
-pub(crate) fn resolve(name: &str) -> Result<String, IndexFault> {
-    let url = index_url();
-    let body = fetch_index(&url)?;
-    let index = parse(&url, &body)?;
-    lookup(&url, &index, name)
+/// Resolve `name` through the index at `url` to the source its entry points at.
+///
+/// The URL is the caller's, read once from [`index_url`], so the `Resolving` progress event
+/// and the request provably name the same index.
+pub(crate) fn resolve(url: &str, name: &str) -> Result<String, IndexFault> {
+    let body = fetch_index(url)?;
+    let index = parse(url, &body)?;
+    lookup(url, &index, name)
 }
 
 /// [`INDEX_URL`], or the test-only override when one is set.
-fn index_url() -> String {
+pub(crate) fn index_url() -> String {
     std::env::var(INDEX_URL_ENV)
         .ok()
         .filter(|url| !url.is_empty())

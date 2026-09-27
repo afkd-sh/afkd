@@ -15,8 +15,10 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
 mod args;
+mod progress;
 mod render;
 
+use std::io::{self, IsTerminal};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -24,6 +26,7 @@ use afkd_app::{default_config_path, plan_run, Outcome, RunPlan};
 use anyhow::Result;
 
 use crate::args::Route;
+use crate::progress::Progress;
 
 /// Resolve the config path a command operates on: an explicit positional `[PATH]`
 /// (ADR-0018) wins unchanged; otherwise the default `afkd.conf` under the home anchor
@@ -283,12 +286,25 @@ fn plugins_mode() -> Result<Outcome> {
 /// *what* to install, and there is no default. Every named fault — an unresolvable source,
 /// a manifest afkd cannot believe, a build that failed, a plugin already installed — is
 /// stderr and exit 1.
+///
+/// On a terminal each step is drawn live on stderr ([`Progress`]); off one nothing is, so a
+/// pipe reads exactly the report or the fault. The progress is finished before either
+/// renders, so both start on a clean line.
 fn install_mode(source: Option<String>) -> Result<Outcome> {
     let Some(source) = source else {
         render::install_usage();
         return Ok(Outcome::Usage);
     };
-    match afkd_app::install_plugin(&source) {
+    let mut progress = io::stderr().is_terminal().then(Progress::stderr);
+    let result = afkd_app::install_plugin(&source, &|event| {
+        if let Some(progress) = &progress {
+            progress.install(event);
+        }
+    });
+    if let Some(progress) = &mut progress {
+        progress.finish();
+    }
+    match result {
         Ok(report) => {
             render::install_report(&report);
             Ok(Outcome::Success)
@@ -310,8 +326,19 @@ fn install_mode(source: Option<String>) -> Result<Outcome> {
 /// Exit 0 only when every plugin advanced or was already current; a sweep in which any
 /// plugin was refused or failed is exit 1, however much else moved, so a script gating on
 /// this verb cannot read a partial run as success.
+///
+/// Progress is drawn as `install_mode`'s is, each header prefixed with its plugin.
 fn update_mode(name: Option<String>) -> Result<Outcome> {
-    match afkd_app::update_plugins(name.as_deref()) {
+    let mut progress = io::stderr().is_terminal().then(Progress::stderr);
+    let result = afkd_app::update_plugins(name.as_deref(), &|plugin, event| {
+        if let Some(progress) = &progress {
+            progress.update(plugin, event);
+        }
+    });
+    if let Some(progress) = &mut progress {
+        progress.finish();
+    }
+    match result {
         Ok(report) => {
             render::update_report(&report);
             match report.ok() {
