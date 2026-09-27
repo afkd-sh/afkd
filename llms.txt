@@ -33,21 +33,50 @@ scheduling, serialization, logging, and teardown.
 ## 2. Running afkd
 
 ```text
-afkd [PATH]            supervise the config headlessly (the server/daemon path)
-afkd [PATH] --log-format json   the same run, one JSON object per log line
-afkd [PATH] --managed  the same run, declared to be under a process manager
-afkd [@host[:port]] top   attach the dashboard, locally or to the daemon the @target names; a local attach seeds each service's tree/peek/log from its latest persisted run
-afkd [@host[:port]] validate [PATH]   parse + type-check a config offline, then exit — this host's file, or the one the @target's daemon has on its disk (the target answers for the daemon's own config, so a PATH beside it is refused)
-afkd [@host[:port]] doctor [PATH]   validate, then probe whether a host can run it — this one, or the one the @target's daemon runs on (the target answers for the daemon's own config, so a PATH beside it is refused)
-afkd [@host[:port]] status   report whether a daemon is up and what each service is doing — this state dir's daemon, or the one the @target names
-afkd unpack-skills     write every bundled skill into ~/.config/afkd/skills
-afkd [@host[:port]] runs [SERVICE]   list a daemon's run corpus, newest first; the <svc>/<run> pair feeds afkd trace
-afkd trace <svc>/<run> render a completed run's tree offline from its trace.jsonl
-afkd [@host] start|stop|restart|fire|force SERVICE   send one operator verb to a daemon and report what it did
-afkd [@host] reload    ask a daemon to re-read its own config and apply it; exit 0 only if the new config is live
-afkd [@host[:port]] queue [NAME] [WIDTH]   list a daemon's queue lanes, read one lane's parallelism, or set it for as long as the daemon lives
-afkd --version         (or -V)
-afkd --help            (or -h)
+afkd [PATH]                               supervise the config headlessly (the server/daemon
+                                          path)
+afkd [PATH] --log-format json             the same run, one JSON object per log line
+afkd [PATH] --managed                     the same run, declared to be under a process manager
+afkd [@host[:port]] top                   attach the dashboard, locally or to the daemon the
+                                          @target names; a local attach seeds each service's
+                                          tree/peek/log from its latest persisted run
+afkd [@host[:port]] validate [PATH]       parse + type-check a config offline, then exit — this
+                                          host's file, or the one the @target's daemon has on
+                                          its disk (the target answers for the daemon's own
+                                          config, so a PATH beside it is refused)
+afkd [@host[:port]] doctor [PATH]         validate, then probe whether a host can run it — this
+                                          one, or the one the @target's daemon runs on (the
+                                          target answers for the daemon's own config, so a PATH
+                                          beside it is refused)
+afkd [@host[:port]] status                report whether a daemon is up and what each service is
+                                          doing — this state dir's daemon, or the one the
+                                          @target names
+afkd unpack-skills                        write every bundled skill into ~/.config/afkd/skills
+afkd plugins                              list the plugins installed under the config
+                                          directory's plugins/: name, version, shape, the kinds
+                                          each provides, and where it came from
+afkd install SOURCE                       fetch a plugin from a local path, a git URL, a tarball
+                                          URL, or a name looked up in afkd's published index,
+                                          validate it, and place it under plugins/; a scoped
+                                          @scope/leaf name is a plugin, never an @host target
+afkd update [NAME]                        advance one installed plugin, or every one of them,
+                                          from its recorded source — it updates plugins, never
+                                          afkd itself
+afkd uninstall NAME                       remove an installed plugin: its directory under
+                                          plugins/
+afkd [@host[:port]] runs [SERVICE]        list a daemon's run corpus, newest first; the
+                                          <svc>/<run> pair feeds afkd trace
+afkd trace <svc>/<run>                    render a completed run's tree offline from its
+                                          trace.jsonl
+afkd [@host] start|stop|restart|fire|force SERVICE
+                                          send one operator verb to a daemon and report what it
+                                          did
+afkd [@host] reload                       ask a daemon to re-read its own config and apply it;
+                                          exit 0 only if the new config is live
+afkd [@host[:port]] queue [NAME] [WIDTH]  list a daemon's queue lanes, read one lane's
+                                          parallelism, or set it for as long as the daemon lives
+afkd --version                            (or -V)
+afkd --help                               (or -h)
 ```
 
 **A bare `afkd` is the headless daemon** — it supervises the config with no
@@ -97,6 +126,12 @@ the change is in memory only, so a restart or any reload puts the declared width
 no service is on, a daemon with no lanes, a lane the daemon does not have (refused, never
 created), a draining daemon and an unreachable one each print a one-line reason at exit 1.
 
+**Plugins.** `afkd install SOURCE` places a plugin under the config directory's `plugins/`
+(the file layout below), `afkd plugins` lists what is installed there, and
+`afkd update [NAME]` and `afkd uninstall NAME` advance and remove one. Every command, flag,
+target form and exit code is documented in full in `docs/cli.md`, published at
+`https://afkd.sh/docs/cli`.
+
 `afkd runs` lists the run corpus that record is kept in (ADR-0079 §2d): one row per run —
 `SERVICE`, `RUN`, `WHEN`, `TOOK`, `OUTCOME` — newest first, the newest **20** per service. The
 `SERVICE` and `RUN` cells concatenate into the argument `afkd trace` takes, so reading a run's
@@ -130,7 +165,8 @@ and seeds that file on first use; `validate` and `doctor` do not.
 independently:
 
 ```text
-config  $XDG_CONFIG_HOME/afkd  else ~/.config/afkd        afkd.conf, included fragments, skills/
+config  $XDG_CONFIG_HOME/afkd  else ~/.config/afkd        afkd.conf, included fragments, skills/,
+                                                          plugins/
 state   $XDG_STATE_HOME/afkd   else ~/.local/state/afkd   lock, sock, status.json, claims.json,
                                                           due.json, codex-sessions.json,
                                                           daemon.log[.old],
@@ -199,8 +235,8 @@ into one config before validation, so a name defined in an included file collide
 with one defined in the root file.
 
 ```text
-/srv/conf/afkd.conf            contains: include "agents/shared.conf"
-/srv/conf/agents/shared.conf   ← the target resolves here, beside the includer
+/srv/conf/afkd.conf               contains: include "agents/shared.conf"
+/srv/conf/agents/shared.conf      ← the target resolves here, beside the includer
 ```
 
 A file is spliced **at most once**, however many paths reach it, so two fragments
@@ -212,7 +248,7 @@ matching file in that directory is spliced at the directive's point of reference
 the drop-in shape a config takes once it outgrows one file:
 
 ```text
-/srv/conf/afkd.conf            contains: include "conf.d/*.conf"
+/srv/conf/afkd.conf               contains: include "conf.d/*.conf"
 /srv/conf/conf.d/10-agents.conf   ← spliced 1st
 /srv/conf/conf.d/20-watch.conf    ← spliced 2nd
 /srv/conf/conf.d/2-services.conf  ← spliced 3rd  (byte order: '1' before '2')
@@ -293,16 +329,16 @@ corpus and its branches instead of starting a second set.
 `15m`, `1h`. There is no day unit. A **polling** duration may instead be a
 `<lo>..<hi>` **range** — `every 2m..3m`, `poll_interval 30s..90s` — which is
 resampled uniformly on every read, so repeated cycles jitter instead of marching in
-lockstep. The range form is read by `interval`'s `every` and by the `poll_interval`
-of every tracker plugin's trigger (§5). Every other duration setting takes a fixed one: `fswatch`'s `debounce`
-rejects a range outright, while an agent's `timeout` parses leniently and falls back
-to its 1h default on anything it cannot read — so write a fixed duration there and do
-not rely on a diagnostic. An inverted or zero-width range (`3m..2m`, `2m..2m`) is a
-load error. The two keys differ in when the **first** wait happens: `poll_interval`
-is the gap *between* checks, so a work-tracker trigger checks the moment it is armed
-(at startup, after a reload, on a hand start, or when an `instances auto` pool mints
-a copy) and only then falls into its cadence, whereas `every`'s first fire is after
-one full period.
+lockstep. The range form is read by `interval`'s `every` and by the `poll_interval` of
+every tracker plugin's trigger (§5). Every other duration setting takes a fixed one:
+`fswatch`'s `debounce` rejects a range outright, while an agent's `timeout` parses
+leniently and falls back to its 1h default on anything it cannot read — so write a fixed
+duration there and do not rely on a diagnostic. An inverted or zero-width range
+(`3m..2m`, `2m..2m`) is a load error. The two keys differ in when the **first** wait
+happens: `poll_interval` is the gap *between* checks, so a work-tracker trigger checks
+the moment it is armed (at startup, after a reload, on a hand start, or when an
+`instances auto` pool mints a copy) and only then falls into its cadence, whereas
+`every`'s first fire is after one full period.
 
 **Booleans.** `yes` `true` `1` `on` are true; `no` `false` `0` `off` are false.
 They are case-sensitive bare words, so `True` and `"true"` are not booleans where a
@@ -432,14 +468,15 @@ reference sits** — a filesystem verb's path (`is_file`, `path_exists`, `is_dir
 is a **load-time error** naming the keys that are; at run time, a reference that resolves
 nowhere **fails the step**, naming the key — never read as its own literal text.
 
-The scratch dir is *also* injected into every child's **environment** as
-`$AFKD_SCRATCH_DIR` (with `$AFKD_INSTANCE` / `$AFKD_INSTANCE_COUNT` for an `instances N`
-service, and `$AFKD_INSTANCE` alone under `instances auto`). That `$`-form is the **shell's**, not afkd's: `run_cmd "cat $AFKD_SCRATCH_DIR/x"`
-works because `/bin/sh` expands it. So — **in a config value** write `@{run:scratch_dir}`
-(afkd resolves it; `@{env:AFKD_SCRATCH_DIR}` there is an unset-variable error); **inside a
-`run_cmd` body or a prompt** write `$AFKD_SCRATCH_DIR` (the shell/agent expands it). Every
-`@{env:NAME}` is single-layer and load-time: resolved against the daemon's environment at
-load, an unset one a load-time error.
+The scratch dir is *also* injected into every child's **environment** as `$AFKD_SCRATCH_DIR`
+(with `$AFKD_INSTANCE` / `$AFKD_INSTANCE_COUNT` for an `instances N` service, and
+`$AFKD_INSTANCE` alone under `instances auto`). That `$`-form is the **shell's**, not
+afkd's: `run_cmd "cat $AFKD_SCRATCH_DIR/x"` works because `/bin/sh` expands it. So — **in a
+config value** write `@{run:scratch_dir}` (afkd resolves it; `@{env:AFKD_SCRATCH_DIR}` there
+is an unset-variable error); **inside a `run_cmd` body or a prompt** write
+`$AFKD_SCRATCH_DIR` (the shell/agent expands it). Every `@{env:NAME}` is single-layer and
+load-time: resolved against the daemon's environment at load, an unset one a load-time
+error.
 
 ### Maps and `foreach`
 
@@ -484,22 +521,25 @@ foreach name dir host in sites {
 
 ## 4. Top-level blocks
 
-| Top-level                 | Purpose                                                |
-|---------------------------|--------------------------------------------------------|
-| `service NAME { … }`      | a supervised unit: one trigger, lifecycle step bodies   |
-| `agent NAME { … }`        | a named, pre-tuned coding agent that steps invoke       |
-| `workflow NAME { … }`     | a reusable, named sequence of steps                     |
-| `sandbox NAME { … }`      | a named OS confinement policy                           |
-| `queue NAME`              | a named lane services take turns on; optional `{ parallelism N }`, where `0` pauses the lane |
-| `include "file"`          | splice another config file, or a `conf.d/*.conf` folder of them (relative to the includer) |
-| `const NAME value…`       | name a value once, reference it with `@NAME`            |
-| `map NAME { … }`          | a keyed table `foreach` stamps a family of blocks from  |
-| `foreach k v… in NAME { … }` | stamp a definition (or steps) once per `map` row     |
-| `top { … }`               | client-side settings for the `afkd top` dashboard       |
-| `bind { … }`              | host-side settings: expose the daemon over TCP          |
-| `keys { … }`              | rebind the dashboard's keys, as a patch on the defaults |
-| `plugin NAME { … }`       | settings for an installed companion plugin the daemon runs |
-| `runs_dir <path>`         | process-wide: the root every service's run tree lives  |
+| Top-level                    | Purpose                                                           |
+|------------------------------|-------------------------------------------------------------------|
+| `service NAME { … }`         | a supervised unit: one trigger, lifecycle step bodies             |
+| `agent NAME { … }`           | a named, pre-tuned coding agent that steps invoke                 |
+| `workflow NAME { … }`        | a reusable, named sequence of steps                               |
+| `sandbox NAME { … }`         | a named OS confinement policy                                     |
+| `queue NAME`                 | a named lane services take turns on; optional `{ parallelism N }` |
+| `include "file"`             | splice another config file, or a `conf.d/*.conf` folder of them   |
+| `const NAME value…`          | name a value once, reference it with `@NAME`                      |
+| `map NAME { … }`             | a keyed table `foreach` stamps a family of blocks from            |
+| `foreach k v… in NAME { … }` | stamp a definition (or steps) once per `map` row                  |
+| `top { … }`                  | client-side settings for the `afkd top` dashboard                 |
+| `bind { … }`                 | host-side settings: expose the daemon over TCP                    |
+| `keys { … }`                 | rebind the dashboard's keys, as a patch on the defaults           |
+| `plugin NAME { … }`          | settings for an installed companion plugin the daemon runs        |
+| `runs_dir <path>`            | process-wide: the root every service's run tree lives under       |
+
+A `queue` lane at `parallelism 0` is paused, and an `include` target resolves relative to
+the file doing the including (§2), never the working directory.
 
 `runs_dir` is the process-wide setting. It takes a
 path (bare or quoted, with `@{HOME}` expansion) naming the central root every
@@ -561,16 +601,16 @@ order, last definition wins per action.
 The body nests by **scope** — the view a binding is live in. There are six scope
 blocks, and `output` has two sub-blocks of its own, `tree` and `log`:
 
-| Scope block          | Live in                                                  |
-|----------------------|----------------------------------------------------------|
-| `global { … }`       | every view                                               |
-| `overview { … }`     | the service list                                         |
-| `queues { … }`       | the service list's `Queues` rows, while the cursor is on one |
-| `output { … }`       | the run view's frame, whichever pane is shown            |
-| `output { tree { … } }` | the run-tree pane, while it is shown                   |
-| `output { log { … } }`  | the log pane, while it is shown                        |
-| `info { … }`         | the service info view                                    |
-| `confirm { … }`      | the confirm modal                                        |
+| Scope block             | Live in                                                      |
+|-------------------------|--------------------------------------------------------------|
+| `global { … }`          | every view                                                   |
+| `overview { … }`        | the service list                                             |
+| `queues { … }`          | the service list's `Queues` rows, while the cursor is on one |
+| `output { … }`          | the run view's frame, whichever pane is shown                |
+| `output { tree { … } }` | the run-tree pane, while it is shown                         |
+| `output { log { … } }`  | the log pane, while it is shown                              |
+| `info { … }`            | the service info view                                        |
+| `confirm { … }`         | the confirm modal                                            |
 
 `queues` is its own top-level block, not a sub-block of `overview`: a lane row lives in
 the service list, so both scopes are live at once, but `queues` is consulted first and
@@ -594,49 +634,59 @@ vim-style chord.
 
 The legal actions, with their stock bindings:
 
-| Scope         | Action                | Default        | Effect                      |
-|---------------|-----------------------|----------------|-----------------------------|
-| `global`      | `quit`                | `q` `ctrl-c`   | quit the dashboard          |
-| `global`      | `reload`              | `ctrl-r`       | reload the config           |
-| `global`      | `help`                | `?`            | the help overlay            |
-| `overview`    | `service_start`       | `s`            | start the selected service  |
-| `overview`    | `service_stop`        | `x`            | stop it                     |
-| `overview`    | `service_fire`        | `t`            | fire it now                 |
-| `overview`    | `service_restart`     | `r`            | restart it                  |
-| `overview`    | `service_peek`        | `enter` `space`| peek its recent activity, or fold a group |
-| `overview`    | `show_output`         | `o`            | open the run view on the log |
-| `overview`    | `show_info`           | `i`            | open the info view          |
-| `overview`    | `group_collapse`      | `h` `left`     | collapse the group          |
-| `overview`    | `group_expand`        | `l` `right`    | expand it                   |
-| `overview`    | `group_collapse_all`  | `H`            | collapse every group        |
-| `overview`    | `group_expand_all`    | `L`            | expand every group          |
-| `overview`    | `view`                | `v`            | switch to the grouped tree, or back to the flat list |
-| `overview`    | `up` / `down`         | `k` `up` / `j` `down` | move the selection   |
-| `overview`    | `first` / `last`      | `g` / `G`      | jump to the ends            |
-| `overview`    | `filter`              | `/`            | start filter typing         |
-| `overview`    | `filter_clear`        | `esc`          | clear an active filter      |
-| `overview`    | `filter_busy`         | `b`            | show only the services that are busy or crashed |
-| `overview`    | `queue_widen`         | `+`            | widen the selected service's queue lane by one |
-| `overview`    | `queue_narrow`        | `-`            | narrow it by one            |
-| `queues`      | `narrow`              | `h` `left`     | narrow the queue lane at the cursor by one |
-| `queues`      | `widen`               | `l` `right`    | widen it by one             |
-| `output`      | `focus_next`          | `tab`          | switch the run view between the log and the tree |
-| `output`      | `scope`               | `s`            | scope the log to the tree cursor's node and show it |
-| `output`      | `back`                | `o` `esc`      | leave the run view          |
-| `output.tree` | `up` / `down`         | `k` `up` / `j` `down` | move the tree cursor |
-| `output.tree` | `toggle`              | `enter` `space`| fold/unfold the node under the cursor |
-| `output.tree` | `collapse` / `expand` | `h` `left` / `l` `right` | fold the node, or step to its parent/child |
-| `output.tree` | `first`               | `g`            | jump to the top of the tree |
-| `output.tree` | `follow`              | `f`            | toggle tree follow          |
-| `output.tree` | `follow_frontier`     | `G`            | jump to the live frontier   |
-| `output.tree` | `expand_all` / `collapse_all` | `L` / `H` | fold/unfold every node  |
-| `output.log`  | `up` / `down`         | `k` `up` / `j` `down` | scroll a line        |
-| `output.log`  | `half_up` / `half_down` | `ctrl-u` / `ctrl-d` | scroll a half page   |
-| `output.log`  | `page_up` / `page_down` | `pageup` / `pagedown` | scroll a page      |
-| `output.log`  | `top` / `bottom`      | `g` / `G`      | jump to the ends            |
-| `output.log`  | `follow`              | `f`            | toggle log follow (tail)    |
-| `info`        | `back`                | `i` `esc`      | leave the info view         |
-| `confirm`     | `accept` / `cancel`   | `y` / `n` `esc`| answer the modal            |
+| Scope         | Action               | Default         | Effect                                  |
+|---------------|----------------------|-----------------|-----------------------------------------|
+| `global`      | `quit`               | `q` `ctrl-c`    | quit the dashboard                      |
+| `global`      | `reload`             | `ctrl-r`        | reload the config                       |
+| `global`      | `help`               | `?`             | the help overlay                        |
+| `overview`    | `service_start`      | `s`             | start the selected service              |
+| `overview`    | `service_stop`       | `x`             | stop it                                 |
+| `overview`    | `service_fire`       | `t`             | fire it now                             |
+| `overview`    | `service_restart`    | `r`             | restart it                              |
+| `overview`    | `service_peek`       | `enter` `space` | peek recent activity, or fold a group   |
+| `overview`    | `show_output`        | `o`             | open the run view on the log            |
+| `overview`    | `show_info`          | `i`             | open the info view                      |
+| `overview`    | `group_collapse`     | `h` `left`      | collapse the group                      |
+| `overview`    | `group_expand`       | `l` `right`     | expand it                               |
+| `overview`    | `group_collapse_all` | `H`             | collapse every group                    |
+| `overview`    | `group_expand_all`   | `L`             | expand every group                      |
+| `overview`    | `view`               | `v`             | toggle the grouped tree and flat list   |
+| `overview`    | `up`                 | `k` `up`        | move the selection up                   |
+| `overview`    | `down`               | `j` `down`      | move the selection down                 |
+| `overview`    | `first`              | `g`             | jump to the first row                   |
+| `overview`    | `last`               | `G`             | jump to the last row                    |
+| `overview`    | `filter`             | `/`             | start filter typing                     |
+| `overview`    | `filter_clear`       | `esc`           | clear an active filter                  |
+| `overview`    | `filter_busy`        | `b`             | show only busy or crashed services      |
+| `overview`    | `queue_widen`        | `+`             | widen this service's queue lane by one  |
+| `overview`    | `queue_narrow`       | `-`             | narrow it by one                        |
+| `queues`      | `narrow`             | `h` `left`      | narrow the lane at the cursor by one    |
+| `queues`      | `widen`              | `l` `right`     | widen it by one                         |
+| `output`      | `focus_next`         | `tab`           | move focus between the log and the tree |
+| `output`      | `scope`              | `s`             | show the log of the tree cursor's node  |
+| `output`      | `back`               | `o` `esc`       | leave the run view                      |
+| `output.tree` | `up`                 | `k` `up`        | move the tree cursor up                 |
+| `output.tree` | `down`               | `j` `down`      | move the tree cursor down               |
+| `output.tree` | `toggle`             | `enter` `space` | fold/unfold the node under the cursor   |
+| `output.tree` | `collapse`           | `h` `left`      | fold the node, or step to its parent    |
+| `output.tree` | `expand`             | `l` `right`     | unfold the node, or step to its child   |
+| `output.tree` | `first`              | `g`             | jump to the top of the tree             |
+| `output.tree` | `follow`             | `f`             | toggle tree follow                      |
+| `output.tree` | `follow_frontier`    | `G`             | jump to the live frontier               |
+| `output.tree` | `expand_all`         | `L`             | unfold every node                       |
+| `output.tree` | `collapse_all`       | `H`             | fold every node                         |
+| `output.log`  | `up`                 | `k` `up`        | scroll up a line                        |
+| `output.log`  | `down`               | `j` `down`      | scroll down a line                      |
+| `output.log`  | `half_up`            | `ctrl-u`        | scroll up half a page                   |
+| `output.log`  | `half_down`          | `ctrl-d`        | scroll down half a page                 |
+| `output.log`  | `page_up`            | `pageup`        | scroll up a page                        |
+| `output.log`  | `page_down`          | `pagedown`      | scroll down a page                      |
+| `output.log`  | `top`                | `g`             | jump to the top                         |
+| `output.log`  | `bottom`             | `G`             | jump to the bottom                      |
+| `output.log`  | `follow`             | `f`             | toggle log follow (tail)                |
+| `info`        | `back`               | `i` `esc`       | leave the info view                     |
+| `confirm`     | `accept`             | `y`             | accept the modal                        |
+| `confirm`     | `cancel`             | `n` `esc`       | dismiss the modal                       |
 
 Two bindings **collide** when one chord fires two different actions in a single
 context, and that is a hard load error. Contexts are the grain, not scopes: an
@@ -669,22 +719,25 @@ service noop {
 
 ### `service`
 
-| Key          | Type                | Required | Default                       |
-|--------------|---------------------|----------|-------------------------------|
-| `trigger`    | `<kind> { … }`      | **yes**  | —                             |
-| `run`        | `{ <steps> }`       | **yes**  | —                             |
-| `work_dir`   | absolute path       | no       | afkd's working directory      |
-| `init`       | `{ <steps> }`       | no       | empty                         |
-| `cleanup`    | `{ <steps> }`       | no       | empty                         |
-| `env`        | `{ <bindings> }`    | no       | empty                         |
-| `autostart`  | boolean             | no       | `true`                        |
-| `persist_runs` | boolean           | no       | `true`                        |
-| `stop_on_error`| boolean           | no       | `false`                       |
-| `sandbox`    | a `sandbox` name    | no       | unconfined                    |
-| `queue`      | a `queue` name, plus an optional same-line `{ priority high\|normal\|low }` | no | no lane (runs whenever) |
-| `instances`  | integer `1`–`10`, or `auto` | no | `1`                       |
-| `icon`       | string (interpolable) | no     | 🔹                            |
-| `description` | string (interpolable) | no    | none (no `About` band)        |
+| Key             | Type                              | Required | Default                  |
+|-----------------|-----------------------------------|----------|--------------------------|
+| `trigger`       | `<kind> { … }`                    | **yes**  | —                        |
+| `run`           | `{ <steps> }`                     | **yes**  | —                        |
+| `work_dir`      | absolute path                     | no       | afkd's working directory |
+| `init`          | `{ <steps> }`                     | no       | empty                    |
+| `cleanup`       | `{ <steps> }`                     | no       | empty                    |
+| `env`           | `{ <bindings> }`                  | no       | empty                    |
+| `autostart`     | boolean                           | no       | `true`                   |
+| `persist_runs`  | boolean                           | no       | `true`                   |
+| `stop_on_error` | boolean                           | no       | `false`                  |
+| `sandbox`       | a `sandbox` name                  | no       | unconfined               |
+| `queue`         | a `queue` name, optional priority | no       | no lane (runs whenever)  |
+| `instances`     | integer `1`–`10`, or `auto`       | no       | `1`                      |
+| `icon`          | string (interpolable)             | no       | 🔹                       |
+| `description`   | string (interpolable)             | no       | none (no `About` band)   |
+
+A `queue` reference may carry a same-line `{ priority high|normal|low }` after the lane's
+name.
 
 A service with no `trigger`, or with no `run`, is rejected. Every key above is
 single-instance: writing any of them twice in one service keeps the first and is a
@@ -710,11 +763,11 @@ run is minted under the OS temp dir instead, at `$TMPDIR/afkd/runs/<service>/<st
 (so point `$TMPDIR` at a ramdisk and the scratch rides RAM). `$AFKD_SCRATCH_DIR` is a
 real writable dir during the run, as always; three outcomes at run end:
 
-| | `persist_runs true` (default) | `persist_runs false` |
-| --- | --- | --- |
-| live | `runs/<service>/<stamp>/` | `$TMPDIR/afkd/runs/<service>/<stamp>/` |
-| success | kept | deleted at run end |
-| fault | kept | **moved** to `runs/<service>/<stamp>/` |
+|         | `persist_runs true` (default) | `persist_runs false`                   |
+|---------|-------------------------------|----------------------------------------|
+| live    | `runs/<service>/<stamp>/`     | `$TMPDIR/afkd/runs/<service>/<stamp>/` |
+| success | kept                          | deleted at run end                     |
+| fault   | kept                          | **moved** to `runs/<service>/<stamp>/` |
 
 So a high-frequency probe stops flooding the runs tree — `runs/<service>/` is never
 even created for it — while a failure is still promoted onto disk where you look for
@@ -723,10 +776,10 @@ runner executes — `init` and `cleanup` as well as an `on_trigger` fire — so 
 bounce leaves nothing behind. Once the last run dir under a temp `<service>/` root is
 gone that root is removed too. Default `true` keeps every run on the runs tree.
 
-`instances N` materializes N independent copies. The first keeps the authored name
-and the rest take a `+` suffix (`name, name+1 … name+(N-1)`), and each copy
-gets `AFKD_INSTANCE` (matching its own suffix,
-`0` on the unsuffixed one) and `AFKD_INSTANCE_COUNT` added to its `env`.
+`instances N` materializes N independent copies. The first keeps the authored name and
+the rest take a `+` suffix (`name, name+1 … name+(N-1)`), and each copy gets
+`AFKD_INSTANCE` (matching its own suffix, `0` on the unsuffixed one) and
+`AFKD_INSTANCE_COUNT` added to its `env`.
 
 `instances auto` grows an **elastic pool** instead of a fixed count: the authored
 service is the base and is never renamed, retired or dropped; afkd mints the next
@@ -739,11 +792,11 @@ extra copy claims the next unit off the shared queue; on `interval`/`daily`/`hou
 `monthly`/`fswatch`/`webhook`/`none` a copy runs its own schedule, so it adds firing
 rather than capacity — a non-fatal load warning, as is `instances auto` beside a
 `queue` of parallelism 1 (the lane serializes the copies, so the pool buys no
-capacity). A copy waiting at a lane's door is never
-capacity and is never minted against, so the pool stops at the door instead of walking to
-the ceiling: on a lane of `N` it settles at N running copies plus one waiting, and a lane
-paused at `0` grows nothing at all. Narrowing a lane at run time therefore throttles the
-pools on it rather than growing them.
+capacity). A copy waiting at a lane's door is never capacity and is never minted
+against, so the pool stops at the door instead of walking to the ceiling: on a lane of
+`N` it settles at N running copies plus one waiting, and a lane paused at `0` grows
+nothing at all. Narrowing a lane at run time therefore throttles the pools on it rather
+than growing them.
 
 A service with `N >= 2`, or with `auto`, reserves every `name+<digits>` name in its
 namespace: another definition with such a name is a hard config error.
@@ -763,28 +816,25 @@ not namespacing. A **nested** namespace draws a **nested tree**: a
 `service a::b::backup` renders one header per segment, each indented under the
 previous and spelling only its own segment, with the member under the innermost
 one; a header's rollup, its collapse and its group operator keys all cover the whole
-subtree (the header spells no count; the footer words it while the header is
-selected). A namespace is a name, so two definitions spelling one differently would split
-a bucket in two: that is a load error instead. The namespace is part of the service's
-**qualified identity**
-(`ns::name`), so re-namespacing a running service is an identity change, not an
-edit: on reload the old qualified name **orphans** (🪦, keeps running detached
-from config, its `runs/old-ns::name` history abandoned) and the new one is
-**added** under its new namespace with a fresh run-history — not an in-place
-stale mark.
+subtree (the header spells no count; the footer words it while the header is selected).
+A namespace is a name, so two definitions spelling one differently would split a bucket
+in two: that is a load error instead. The namespace is part of the service's **qualified
+identity** (`ns::name`), so re-namespacing a running service is an identity change, not
+an edit: on reload the old qualified name **orphans** (🪦, keeps running detached from
+config, its `runs/old-ns__name` history abandoned) and the new one is **added** under
+its new namespace with a fresh run-history — not an in-place stale mark.
 
 `icon STRING` sets the service's `afkd top` icon, rendered as `<icon> <name>` in
 the service cell (a 2-cell icon is what pushes member names past their group's
 name, so the tree indents). Omitting it defaults to 🔹, which shows as its warning
-twin 🔸 while the service has had a failed fire **or** crashed since it started
-(clearing when the fault does — the fail counter resets and the crash re-arms on
-restart) and as ◾ while the service is stopped (trouble wins the tie: a stopped
-service that failed since it armed still shows 🔸); a custom icon is left alone. The value is any string,
-not just an emoji, and is interpolable. It is measured with
-`unicode-width`: a value with a control char, one measuring zero cells, or one
-wider than 8 display cells is a load error. Unlike the namespace, an icon is
-cosmetic — recolouring a running service is a metadata change, not a
-re-identification.
+twin 🔸 while the service has had a failed fire **or** crashed since it started (clearing
+when the fault does — the fail counter resets and the crash re-arms on restart) and as ◾
+while the service is stopped (trouble wins the tie: a stopped service that failed since
+it armed still shows 🔸); a custom icon is left alone. The value is any string, not just
+an emoji, and is interpolable. It is measured with `unicode-width`: a value with a
+control char, one measuring zero cells, or one wider than 8 display cells is a load
+error. Unlike the namespace, an icon is cosmetic — recolouring a running service is a
+metadata change, not a re-identification.
 
 `description STRING` says what the service is **for**, in one sentence. It is
 rendered as a full-width `About` band at the top of the service's info page in
@@ -811,15 +861,15 @@ reload with no restart asked for and no stale mark.
 | `worker`  | `<kind> { … }`    | **yes**  | —       |
 | `timeout` | duration          | no       | `1h`    |
 
-The worker kinds are `claude` and `codex`. See §9.
+The compiled-in worker kinds are `claude` and `codex`; a plugin can add its own. See §9.
 
 ### `sandbox`
 
-| Key          | Type                   | Required | Default                     |
-|--------------|------------------------|----------|-----------------------------|
-| `network`    | `none`/`loopback`/`host` | no     | `none`                      |
-| `read_only`  | absolute paths         | no       | nothing bound read-only     |
-| `read_write` | absolute paths         | no       | nothing bound read-write    |
+| Key          | Type                     | Required | Default                  |
+|--------------|--------------------------|----------|--------------------------|
+| `network`    | `none`/`loopback`/`host` | no       | `none`                   |
+| `read_only`  | absolute paths           | no       | nothing bound read-only  |
+| `read_write` | absolute paths           | no       | nothing bound read-write |
 
 A `read_write` path at or under `/dev` is bound so the node still works as a device
 (the backend's device bind), so a confined step can open a granted GPU node; the same
@@ -988,30 +1038,44 @@ the **live** one, read off the running daemon.
 
 A lane's parallelism is a runtime lever too, reachable two ways. `afkd top` lists every
 lane the board knows about in its own small **queue table** one blank line under the last
-service row — a header row reading `Queue  Slots  Parallelism  Held  Waiting`, then one row
-per lane, `🧵 ops::gpu   ▮▮▯ ╎ ∙            3             2      1`, where the bar under `Slots`
-is the lane's slots (solid held, hollow free) and each round `∙` past the `╎` fence is one
-service waiting. There is one solid cell per fire **holding** the lane, so the bar can run past
-the lane's own width while a narrowed lane drains —
-`🧵 ops::cpu   ▮▮ ╎ ∙∙∙∙∙         1             2      5` is one slot wide and holding two — and
-the solid run always matches the `Held` count, which is what tells that row apart from a full
-two-wide lane. Both runs are fitted to the column — one cell per slot, one dot per waiter, for
-as many as the field holds — and a run that does not fit whole ends in ` +N` naming exactly how
-many it could not draw; the three numbers to the right are always exact. A lane with nothing
-to picture — a paused `parallelism 0`, or a width the daemon has not sent (`?`), in either case
-also **holding nothing** — draws no bar but still **opens** the field with its `╎` door and
-stacks its waiters behind it,
-`🧵 ops::nfs   ╎ ∙∙∙∙∙            0             0      5`; the field is blank in exactly one
-case, no bar **and** nobody waiting. Every
-cell sits under its own header on every row, and the `Slots` column takes whatever the
-terminal's width leaves past the other four — so the section fills the screen, a lane name
-sizes only the section's first column and never anything in the list, no lane can move a count
-at all, and nothing in the service list above it moves either — where `l` widens the lane at
-the cursor by
-one and `h` narrows it; a board with no lane draws no section, and
-the section ignores the `/` filter and the busy lens so a lane stays reachable when its
-services are hidden. From a **service** row on the lane, `+` and `-` do the same two
-things. All four are bounded by `MAX_QUEUE_PARALLELISM` (32) above and `0` below, which
+service row, a header row and then one row per lane:
+
+```text
+Service       State                 Trigger
+
+🔹 render     ▶ Busy 12s            Every 1h
+
+Queue         Slots              Parallelism   Held   Waiting
+🧵 ops::gpu   ▮▮▯ ╎ ∙            3             2      1
+🧵 ops::cpu   ▮▮ ╎ ∙∙∙∙∙         1             2      5
+🧵 ops::io    ▮ ╎ ∙∙∙∙∙∙∙∙∙      1             1      9
+🧵 ops::nfs   ╎ ∙∙∙∙∙            0             0      5
+🧵 bulk       ▯▯▯▯ +28           32            0      0
+```
+
+
+On the `ops::gpu` row the bar under `Slots` is the lane's slots (solid held, hollow free),
+and each round `∙` past the `╎` fence is one service waiting. There is one solid cell per
+fire **holding** the lane, so the bar can run past the lane's own width while a narrowed
+lane drains — the `ops::cpu` row is one slot wide and holding two — and the solid run
+always matches the `Held` count, which is what tells that row apart from a full two-wide
+lane. Both runs are fitted to the column — one cell per slot, one dot per waiter, for as
+many as the field holds — and a run that does not fit whole ends in ` +N` naming exactly
+how many it could not draw, as the last row's ` +28` does; the three numbers to the
+right are always exact. A lane with nothing to picture — a paused `parallelism 0`, or a
+width the daemon has not sent (`?`), in either case also **holding nothing** — draws no
+bar but still **opens** the field with its `╎` door and stacks its waiters behind it, as
+the `ops::nfs` row does; the field is blank in exactly one case, no bar **and** nobody
+waiting. Every cell sits under its own header on every row, and the `Slots` column takes
+whatever the terminal's width leaves past the other four — so the section fills the
+screen, a lane name sizes only the section's first column and never anything in the
+list, no lane can move a count at all, and nothing in the service list above it moves
+either.
+
+On a lane row, `l` widens the lane at the cursor by one and `h` narrows it; a board with
+no lane draws no section, and the section ignores the `/` filter and the busy lens so a
+lane stays reachable when its services are hidden. From a **service** row on the lane, `+`
+and `-` do the same two things. All four are bounded by 32 above and `0` below, which
 pauses the lane, with a press at either bound flashing the value already held. The
 change is immediate — widening admits a waiter at once, and narrowing never stops a
 running fire, it only stops admitting — and lives **only in the daemon's memory**: nothing
@@ -1080,31 +1144,31 @@ service deploy {
 
 ### `daily`
 
-| Key        | Type                            | Required | Default       |
-|------------|---------------------------------|----------|---------------|
-| `at`       | one or more `"HH:MM"`           | **yes**  | —             |
-| `days`     | `mon` `tue` `wed` `thu` `fri` `sat` `sun` | no | every day |
-| `timezone` | IANA zone name                  | no       | system-local  |
-| `catch_up` | boolean                         | no       | `no`          |
+| Key        | Type                                      | Required | Default      |
+|------------|-------------------------------------------|----------|--------------|
+| `at`       | one or more `"HH:MM"`                     | **yes**  | —            |
+| `days`     | `mon` `tue` `wed` `thu` `fri` `sat` `sun` | no       | every day    |
+| `timezone` | IANA zone name                            | no       | system-local |
+| `catch_up` | boolean                                   | no       | `no`         |
 
 ### `hourly`
 
-| Key        | Type                       | Required | Default      |
-|------------|----------------------------|----------|--------------|
-| `at`       | one or more `":MM"`        | **yes**  | —            |
-| `between`  | `"HH:MM" "HH:MM"` window, half-open | no | all day |
-| `days`     | weekday words              | no       | every day    |
-| `timezone` | IANA zone name             | no       | system-local |
-| `catch_up` | boolean                    | no       | `no`         |
+| Key        | Type                                | Required | Default      |
+|------------|-------------------------------------|----------|--------------|
+| `at`       | one or more `":MM"`                 | **yes**  | —            |
+| `between`  | `"HH:MM" "HH:MM"` window, half-open | no       | all day      |
+| `days`     | weekday words                       | no       | every day    |
+| `timezone` | IANA zone name                      | no       | system-local |
+| `catch_up` | boolean                             | no       | `no`         |
 
 ### `monthly`
 
-| Key        | Type                                 | Required | Default      |
-|------------|--------------------------------------|----------|--------------|
-| `day`      | one or more of `1`–`31`, `last`, and/or `<ordinal>-<weekday>`, the weekday half a named day or the `weekday` class | **yes** | — |
-| `at`       | one or more `"HH:MM"`                | **yes**  | —            |
-| `timezone` | IANA zone name                       | no       | system-local |
-| `catch_up` | boolean                              | no       | `no`         |
+| Key        | Type                                                   | Required | Default      |
+|------------|--------------------------------------------------------|----------|--------------|
+| `day`      | one or more of `1`–`31`, `last`, `<ordinal>-<weekday>` | **yes**  | —            |
+| `at`       | one or more `"HH:MM"`                                  | **yes**  | —            |
+| `timezone` | IANA zone name                                         | no       | system-local |
+| `catch_up` | boolean                                                | no       | `no`         |
 
 A `day` token may name an ordinal weekday: `<ordinal>-<weekday>` with the ordinal one
 of `first` `second` `third` `fourth` `fifth` `last` and the weekday one of `mon` `tue`
@@ -1214,13 +1278,13 @@ service housekeeping {
 
 ### `fswatch`
 
-| Key        | Type                        | Required | Default             |
-|------------|-----------------------------|----------|---------------------|
-| `paths`    | one or more paths           | **yes**  | —                   |
-| `events`   | `create` `modify` `delete`  | no       | all three           |
-| `glob`     | one or more globs           | no       | everything, any depth |
-| `ignore`   | one or more globs           | no       | nothing excluded    |
-| `debounce` | duration                    | no       | `500ms`             |
+| Key        | Type                       | Required | Default               |
+|------------|----------------------------|----------|-----------------------|
+| `paths`    | one or more paths          | **yes**  | —                     |
+| `events`   | `create` `modify` `delete` | no       | all three             |
+| `glob`     | one or more globs          | no       | everything, any depth |
+| `ignore`   | one or more globs          | no       | nothing excluded      |
+| `debounce` | duration                   | no       | `500ms`               |
 
 A relative `paths` entry is resolved against the service's working directory; an
 absolute one is used as written. A leading `~` is a load error — afkd expands no
@@ -1305,35 +1369,39 @@ arms.
 The body of a `workflow`, or of an `init` / `run` / `cleanup` block, is a sequence
 of steps.
 
-| Step                           | Does                                                  |
-|--------------------------------|-------------------------------------------------------|
-| `run_cmd "<cmd>"`              | run a shell command; non-zero exit faults the run     |
-| `run_agent NAME { … }`         | invoke a named agent, with optional call-site overrides |
-| `run_workflow NAME`            | call another workflow                                 |
-| `run_plugin NAME VERB { … }`   | invoke a verb an installed plugin declares            |
-| `create_dir <path>`            | create a directory                                    |
-| `delete_dir <path>`            | remove a directory                                    |
-| `delete_file <path>`           | delete a file                                         |
-| `path_exists <path>`           | predicate: the path exists (file or directory)        |
-| `is_file <path>`               | predicate: the path is a regular file                 |
-| `is_dir <path>`                | predicate: the path is a directory                    |
-| `if <guard> { … }`             | run the body when the guard holds                     |
-| `else { … }`                   | run when the preceding `if` body was skipped          |
-| `times <n> { … }`              | repeat the body `n` times                             |
-| `break`                        | leave the enclosing `times`                           |
-| `fail "<reason>"`              | abort the sequence with an explicit fault             |
-| `sleep <duration>`             | wait                                                  |
-| `in_worktree <rev> { … }`      | run the body in a throwaway git worktree cut from `<rev>` |
-| `in_sandbox NAME { … }`        | confine the body under a named sandbox                |
-| `in_parallel { … }`            | run each direct child concurrently, joining fail-fast |
-| `in_env { <bindings> } { … }`  | scope environment bindings around a body              |
-| `afkd_start <name>`            | re-arm a stopped service, and every live copy of it   |
-| `afkd_stop <self\|name>`       | drain, clean up, and park a service and its copies    |
-| `afkd_restart <self\|name>`    | stop a service and every live copy of it, re-arm each |
-| `afkd_trigger <self\|name>`    | force one run per live copy, as `t` does per row      |
-| `afkd_quit`                    | drain **afkd itself** and exit 0; the process manager relaunches it |
-| `afkd_reload`                  | reload the config in place — re-read + reconcile, keep the process (and other runs) alive |
-| `afkd_queue NAME { parallelism <n> }` | set a declared lane's width for the rest of this daemon's life (in memory only) |
+| Step                          | Does                                                             |
+|-------------------------------|------------------------------------------------------------------|
+| `run_cmd "<cmd>"`             | run a shell command; non-zero exit faults the run                |
+| `run_agent NAME { … }`        | invoke a named agent, with optional call-site overrides          |
+| `run_workflow NAME`           | call another workflow                                            |
+| `run_plugin NAME VERB { … }`  | invoke a verb an installed plugin declares                       |
+| `create_dir <path>`           | create a directory                                               |
+| `delete_dir <path>`           | remove a directory                                               |
+| `delete_file <path>`          | delete a file                                                    |
+| `path_exists <path>`          | predicate: the path exists (file or directory)                   |
+| `is_file <path>`              | predicate: the path is a regular file                            |
+| `is_dir <path>`               | predicate: the path is a directory                               |
+| `if <guard> { … }`            | run the body when the guard holds                                |
+| `else { … }`                  | run when the preceding `if` body was skipped                     |
+| `times <n> { … }`             | repeat the body `n` times                                        |
+| `break`                       | leave the enclosing `times`                                      |
+| `fail "<reason>"`             | abort the sequence with an explicit fault                        |
+| `sleep <duration>`            | wait                                                             |
+| `in_worktree <rev> { … }`     | run the body in a throwaway git worktree cut from `<rev>`        |
+| `in_sandbox NAME { … }`       | confine the body under a named sandbox                           |
+| `in_parallel { … }`           | run each direct child concurrently, joining fail-fast            |
+| `in_env { <bindings> } { … }` | scope environment bindings around a body                         |
+| `afkd_start <name>`           | re-arm a stopped service, and every live copy of it              |
+| `afkd_stop <self\|name>`      | drain, clean up, and park a service and its copies               |
+| `afkd_restart <self\|name>`   | stop a service and every live copy of it, re-arm each            |
+| `afkd_trigger <self\|name>`   | force one run per live copy, as `t` does per row                 |
+| `afkd_quit`                   | drain **afkd itself**, exit 0; the process manager relaunches it |
+| `afkd_reload`                 | reload the config in place; the process and other runs live on   |
+| `afkd_queue NAME { … }`       | set a declared lane's width for the rest of this daemon's life   |
+
+`afkd_reload` re-reads and reconciles the config without restarting the process.
+`afkd_queue NAME { parallelism <n> }` takes the width in the lane's own syntax and holds
+it in memory only.
 
 ### `run_cmd`
 
@@ -1353,8 +1421,8 @@ detached command's teardown is **yours**: see §7.
 
 ### `run_plugin`
 
-`run_plugin <plugin> <verb> { … }` invokes a verb an installed
-[plugin](https://afkd.sh/plugins/) declares in its manifest, with the bag as that verb's
+`run_plugin <plugin> <verb> { … }` invokes a verb an installed plugin
+(`https://afkd.sh/docs/plugins`) declares in its manifest, with the bag as that verb's
 arguments. The keyword is **afkd's**, not the plugin's: the grammar is closed, so a config
 naming a plugin this host has not installed parses identically everywhere and is refused at
 **load** — with a "did you mean …?" over the installed names, or over that plugin's declared
@@ -1369,23 +1437,22 @@ inside `in_sandbox` is sandboxed exactly as a `run_cmd` there is. A leaf inside
 
 ### Filesystem verbs
 
-| Step          | Props                       | Notes                                        |
-|---------------|-----------------------------|----------------------------------------------|
-| `create_dir`  | `create_parents` (boolean)  | plain `mkdir`; `create_parents true` is `mkdir -p` |
-| `delete_dir`  | `recurse`, `force` (boolean)| plain `rmdir`; `recurse true` removes a tree |
-| `delete_file` | `force` (boolean)           | absent file faults unless `force true`       |
-| `path_exists` | none                        | predicate only                               |
-| `is_file`     | none                        | predicate only                               |
-| `is_dir`      | none                        | predicate only                               |
+| Step          | Props                        | Notes                                        |
+|---------------|------------------------------|----------------------------------------------|
+| `create_dir`  | `create_parents` (boolean)   | `mkdir`; `create_parents true` is `mkdir -p` |
+| `delete_dir`  | `recurse`, `force` (boolean) | plain `rmdir`; `recurse true` removes a tree |
+| `delete_file` | `force` (boolean)            | absent file faults unless `force true`       |
+| `path_exists` | none                         | predicate only                               |
+| `is_file`     | none                         | predicate only                               |
+| `is_dir`      | none                         | predicate only                               |
 
 ### Guards and control flow
 
 An `if` guard is a **boolean expression** over the command steps — `run_cmd`,
 `run_plugin`, `path_exists`, `is_file`, `is_dir`, `delete_file`, `delete_dir`,
-`create_dir` — combined
-with `&&`, `||`, `not`, and parentheses. A guard command that fails is a *false
-condition*, never a run fault. `&&` and `||` short-circuit, which is a feature when
-the guard has side effects.
+`create_dir` — combined with `&&`, `||`, `not`, and parentheses. A guard command that
+fails is a *false condition*, never a run fault. `&&` and `||` short-circuit, which is a
+feature when the guard has side effects.
 
 Precedence is `not` > `&&` > `||`, parens override, and `&&`/`||` are
 left-associative. A guard is one logical line; wrap a long one with a trailing `\`.
@@ -1494,11 +1561,11 @@ service self_update {
 
 `afkd_queue` is the third daemon-wide verb, and the first whose subject is neither afkd
 itself nor one service: `afkd_queue NAME { parallelism <n> }` sets a **lane's** width from
-a body, in the same syntax the lane declares it with. `NAME` must name a declared `queue` — an unknown lane
-is a load error, never a fresh lane — and `parallelism` is required and ranges 0–32, where
-`0` pauses the lane for the rest of the daemon's life; there is no read form, because a
-step has nowhere to print a number to. It is daemon control like `afkd_reload`, not a
-per-service verb: the lane is shared by every service on it.
+a body, in the same syntax the lane declares it with. `NAME` must name a declared `queue` —
+an unknown lane is a load error, never a fresh lane — and `parallelism` is required and
+ranges 0–32, where `0` pauses the lane for the rest of the daemon's life; there is no read
+form, because a step has nowhere to print a number to. It is daemon control like
+`afkd_reload`, not a per-service verb: the lane is shared by every service on it.
 
 The change is **immediate and in memory only** — exactly the change `afkd top`'s `+`/`-`
 makes. Nothing is written back to the config, so a restart or any reload puts the declared
@@ -1636,23 +1703,24 @@ service fix_flaky {
 ## 9. Agents
 
 An `agent` is a named, pre-tuned worker with a deadline. `run_agent NAME` invokes
-it. There are two worker kinds, `claude` and `codex`; an agent that names none gets
-`claude`.
+it. Two worker kinds are compiled in, `claude` and `codex`, and an installed plugin can
+add its own, as it can a trigger kind (§5); an agent that names none gets `claude`.
 
-| `worker claude` key | Value                                                            |
-|---------------------|------------------------------------------------------------------|
-| `model`             | free scalar, e.g. `opus`, `sonnet`, `haiku`, `opusplan`; an unknown one warns but is forwarded |
-| `effort`            | one of `low`, `medium`, `high`, `xhigh`, `max`                    |
-| `permission_mode`   | one of `acceptEdits`, `auto`, `bypassPermissions`, `dontAsk`, `manual`, `plan`; `default` is the pre-2.1.220 spelling of `manual` and still loads |
-| `tools`             | the tool universe the agent loads at all                          |
-| `allowed_tools`     | permission rules that enable a tool                               |
-| `disallowed_tools`  | permission rules that block a tool                                |
-| `session`           | a key naming the conversation this agent's calls continue          |
-| `skills`            | space-separated reusable capabilities, e.g. `code/review telegram` |
+| `worker claude` key | Value                                                                   |
+|---------------------|-------------------------------------------------------------------------|
+| `model`             | free scalar, e.g. `opus`, `sonnet`, `haiku`, `fable`, `opusplan`        |
+| `effort`            | `low`, `medium`, `high`, `xhigh`, `max`                                 |
+| `permission_mode`   | `acceptEdits`, `auto`, `bypassPermissions`, `dontAsk`, `manual`, `plan` |
+| `tools`             | the tool universe the agent loads at all                                |
+| `allowed_tools`     | permission rules that enable a tool                                     |
+| `disallowed_tools`  | permission rules that block a tool                                      |
+| `session`           | a key naming the conversation this agent's calls continue               |
+| `skills`            | space-separated reusable capabilities, e.g. `code/review telegram`      |
 
-`effort` and `permission_mode` are closed enums and reject an unknown value.
-`model` is not: an unrecognized model earns a warning and is forwarded verbatim, so
-a brand-new model works before afkd learns its name.
+`effort` and `permission_mode` are closed enums and reject an unknown value, though
+`permission_mode` still loads `default`, the pre-2.1.220 spelling of `manual`. `model` is
+not: an unrecognized model earns a warning and is forwarded verbatim, so a brand-new
+model works before afkd learns its name.
 
 **Sessions.** By default every `run_agent` call is a **cold** start: the agent gets
 the prompt and no memory of the last fire. `session "<key>"` (ADR-0067) changes that
@@ -1702,12 +1770,12 @@ bounds its reach.
 The second worker kind runs OpenAI's `codex` CLI (`codex exec`, non-interactive).
 It takes three settings, plus afkd's own `skills`:
 
-| `worker codex` key | Value                                                       |
-|--------------------|-------------------------------------------------------------|
+| `worker codex` key | Value                                                                     |
+|--------------------|---------------------------------------------------------------------------|
 | `model`            | free scalar, e.g. `gpt-5.1-codex`; forwarded verbatim, never warned about |
-| `effort`           | one of `minimal`, `low`, `medium`, `high`, `xhigh`           |
-| `session`          | a key naming the conversation this agent's calls continue     |
-| `skills`           | space-separated reusable capabilities, e.g. `code/review telegram` |
+| `effort`           | one of `minimal`, `low`, `medium`, `high`, `xhigh`                        |
+| `session`          | a key naming the conversation this agent's calls continue                 |
+| `skills`           | space-separated reusable capabilities, e.g. `code/review telegram`        |
 
 `effort` is a closed enum and rejects an unknown value — note it is **codex's** set,
 not Claude's: `minimal` is legal here and `max` is not. `model` has no recognition
@@ -1767,12 +1835,12 @@ mutates dies with that run.
 
 **A name is a relative path**, looked up under four tiers in order — first hit wins:
 
-| # | Tier                              | Looked for                                             |
-|---|-----------------------------------|--------------------------------------------------------|
-| 1 | the service's own project root    | `<work_dir>/.afkd/skills/<name>/SKILL.md`              |
-| 2 | afkd's config directory (§2)      | `<config dir>/skills/<name>/SKILL.md`                  |
-| 3 | an installed plugin, under its name | `<config dir>/plugins/<plugin>/skills/<skill>/SKILL.md` |
-| 4 | the set compiled into the binary  | a bundled skill named exactly `<name>`                 |
+| # | Tier                             | Looked for                                              |
+|---|----------------------------------|---------------------------------------------------------|
+| 1 | the service's own project root   | `<work_dir>/.afkd/skills/<name>/SKILL.md`               |
+| 2 | afkd's config directory (§2)     | `<config dir>/skills/<name>/SKILL.md`                   |
+| 3 | an installed plugin              | `<config dir>/plugins/<plugin>/skills/<skill>/SKILL.md` |
+| 4 | the set compiled into the binary | a bundled skill named exactly `<name>`                  |
 
 The compiled-in set is the **lowest-precedence** root, consulted only once every
 physical tier has missed, so a project or user copy always **shadows** a plugin's skill
@@ -1803,10 +1871,11 @@ checking commands see it first, and they disagree deliberately:
 
 - `afkd validate` **warns**. It never touches the filesystem (§2), so it can prove a
   name *is* bundled but never that it is absent — the host that runs the config may
-  supply it from either physical root — and a name outside the bundled set earns a
-  nudge, not an error.
+  supply it from any of the three on-disk tiers — and a name outside the bundled set
+  earns a nudge, not an error.
 - `afkd doctor` **fails**, exit `3`. Checking the config against *this* host is its
-  job, so it stats all three tiers and names each place it looked.
+  job, so it stats every tier — an installed plugin's own `skills` directory included —
+  and names each place it looked.
 
 So a skill you keep in your own config directory is warned about by `validate` and
 passed by `doctor`: that pair is the intended reading, not a contradiction.
@@ -1822,12 +1891,12 @@ worker kind carrying it.
 An agent's prompt comes from the call site, not the definition. `run_agent NAME { … }`
 accepts four override keys:
 
-| Override      | Effect                                                 |
-|---------------|--------------------------------------------------------|
-| `prompt`      | an inline prompt string (usually a `"""` heredoc)      |
-| `prompt_file` | a prompt read from a file at run time                  |
-| `timeout`     | replace the agent's deadline for this call             |
-| `worker { … }`| a **kindless** bag of worker-setting overrides          |
+| Override       | Effect                                            |
+|----------------|---------------------------------------------------|
+| `prompt`       | an inline prompt string (usually a `"""` heredoc) |
+| `prompt_file`  | a prompt read from a file at run time             |
+| `timeout`      | replace the agent's deadline for this call        |
+| `worker { … }` | a **kindless** bag of worker-setting overrides    |
 
 Worker settings deep-merge onto the definition; `skills` and `timeout` **replace**.
 Naming a worker kind at a call site (`worker claude { … }` inside `run_agent`) is a
@@ -2014,10 +2083,10 @@ scratch dir (§3).
    — a `trigger`, `worker`, or `sandbox` body — it is worse, because there the
    value reader is greedy to end of line and no separator error is raised:
    `id "s3cret" listen "127.0.0.1:8789"` reads as a three-element `id` list, and
-   `listen` is never set. What surfaces is either a complaint about the **first** key — whose
-   value list is now the wrong arity, or holds the next key's name as a stray word
-   — or one about a *later* key that reads as unset, because its value was
-   swallowed. Put every setting on its own line, or separate them with `;`.
+   `listen` is never set. What surfaces is either a complaint about the **first**
+   key — whose value list is now the wrong arity, or holds the next key's name as a
+   stray word — or one about a *later* key that reads as unset, because its value
+   was swallowed. Put every setting on its own line, or separate them with `;`.
 8. **`timeout` on a lifecycle verb with no wait to bound**, or `wait true` on the
    service running the step. Both are load errors. Remember `wait` already defaults
    to `true` for another service and to `false` for `self`.
@@ -2039,8 +2108,15 @@ be public. The site publishes some of what follows and not all of it, so each en
 below says which: a **web** address is openable by anyone, and an entry with only a
 repo path needs the checkout — there is no public copy of it to fetch.
 
+- `docs/getting-started.md` — from a bare Linux box to a supervised service: install
+  afkd, watch the service it seeds, and find its files. Web: `https://afkd.sh/docs`.
+- `docs/concepts.md` — the seven words the config language is built out of (service,
+  trigger, run, step, agent, sandbox, daemon) and how they fit together.
+  Web: `https://afkd.sh/docs/concepts`.
 - `docs/configuration.md` — the same vocabulary with more rationale and prose.
   Web: `https://afkd.sh/docs/configuration`.
+- `docs/cli.md` — every command, flag, target form and exit code in full; §2 is its
+  summary. Web: `https://afkd.sh/docs/cli`.
 - `docs/plugins.md` — how to write a plugin: the manifest, the trigger and worker
   protocols, and the control wire. Web: `https://afkd.sh/docs/plugins`.
 - `docs/glossary.md` — the one canonical word per concept, and the pairs it is worth

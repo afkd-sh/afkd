@@ -11286,17 +11286,15 @@ mod tests {
             "/../../docs/configuration.md"
         ));
         let llms = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../llms.txt"));
+        // Both manuals quote the same section, fenced, so both answer for every row of it.
         for want in [&header, &gpu, &cpu, &io, &bulk] {
             assert!(
                 configuration.contains(want.as_str()),
                 "docs/configuration.md quotes a section the layout does not draw: {want:?}"
             );
-        }
-        // `llms.txt` quotes two lane rows, inline: the stock one and the over-held one.
-        for want in [&gpu, &cpu] {
             assert!(
                 llms.contains(want.as_str()),
-                "llms.txt quotes a lane line the layout does not draw: {want:?}"
+                "llms.txt quotes a section the layout does not draw: {want:?}"
             );
         }
     }

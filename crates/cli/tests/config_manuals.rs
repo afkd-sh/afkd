@@ -630,6 +630,7 @@ const NON_KEY_TOKENS: &[&str] = &[
     "opus",
     "sonnet",
     "haiku",
+    "fable",
     "opusplan", // Reserved operands and enum-ish values.
     "self",     // `add_member` / `require_member` / a lifecycle verb's target
     "anyone",   // `discuss_with`'s reserved sole operand: any author but afkd
@@ -1256,6 +1257,177 @@ fn llms_txt_exists_at_the_repo_root() {
         LLMS_TXT.len()
     );
     assert!(LLMS_TXT.starts_with("# afkd"), "llms.txt needs a title");
+}
+
+/// The widest line `llms.txt` may carry, in terminal columns.
+const LLMS_TXT_MAX_COLUMNS: usize = 100;
+
+/// The display column of every table pipe on `line`: each `|` not escaped as `\|`,
+/// measured as the terminal width of the text before it. Measuring the prefix as one
+/// string (rather than summing per-char widths) keeps an emoji with its VS16 at the width
+/// a terminal gives it.
+fn pipe_columns(line: &str) -> Vec<usize> {
+    let bytes = line.as_bytes();
+    (0..bytes.len())
+        .filter(|&i| bytes[i] == b'|' && (i == 0 || bytes[i - 1] != b'\\'))
+        .map(|i| unicode_width::UnicodeWidthStr::width(&line[..i]))
+        .collect()
+}
+
+/// The address runs to whitespace, a backtick, `)`, `]` or `>`; a `#fragment` or `?query`
+/// is dropped, the bare host is `/`, and one trailing `/` is ignored. A tail that is not a
+/// path at all (`https://afkd.sh.example`) comes back as-is, so it fails the route check
+/// rather than slipping past it.
+fn afkd_sh_paths(line: &str) -> Vec<String> {
+    const HOST: &str = "https://afkd.sh";
+    line.match_indices(HOST)
+        .map(|(at, _)| {
+            let rest = &line[at + HOST.len()..];
+            let end = rest
+                .find(|c: char| c.is_whitespace() || matches!(c, '`' | ')' | ']' | '>'))
+                .unwrap_or(rest.len());
+            let address = &rest[..end];
+            let path = address.split(['#', '?']).next().unwrap_or_default();
+            match path {
+                "" | "/" => "/".to_string(),
+                _ => path.strip_suffix('/').unwrap_or(path).to_string(),
+            }
+        })
+        .collect()
+}
+
+fn published_routes() -> BTreeSet<String> {
+    let root = PathBuf::from(REPO_ROOT);
+    let mut routes = BTreeSet::new();
+    for (route, source) in [
+        ("/", "web/src/pages/index.astro"),
+        ("/llms.txt", "web/src/pages/llms.txt.ts"),
+        ("/license", "web/src/pages/license.astro"),
+        ("/plugins.json", "web/public/plugins.json"),
+    ] {
+        assert!(
+            root.join(source).is_file(),
+            "{source} is gone, so {route} is no longer a route the site publishes — drop it here"
+        );
+        routes.insert(route.to_string());
+    }
+
+    routes.insert("/docs".to_string());
+    let sync_docs = std::fs::read_to_string(root.join("web/scripts/sync-docs.mjs"))
+        .expect("read web/scripts/sync-docs.mjs");
+    let slugs: Vec<&str> = sync_docs
+        .split("slug: \"")
+        .skip(1)
+        .filter_map(|tail| tail.split_once('"').map(|(slug, _)| slug))
+        .collect();
+    assert!(
+        slugs.len() >= 5,
+        "only {} `slug: \"…\"` entries scraped out of sync-docs.mjs — has PAGES changed shape?",
+        slugs.len()
+    );
+    routes.extend(
+        slugs
+            .into_iter()
+            .filter(|slug| *slug != "index")
+            .map(|slug| format!("/docs/{slug}")),
+    );
+
+    routes.insert("/docs/gallery".to_string());
+    let gallery = std::fs::read_dir(root.join("examples/gallery")).expect("read examples/gallery");
+    for entry in gallery {
+        let path = entry.expect("gallery entry").path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("conf") {
+            continue;
+        }
+        let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
+            continue;
+        };
+        let lesson = stem.len() > 3
+            && stem.as_bytes()[..2].iter().all(u8::is_ascii_digit)
+            && stem.as_bytes()[2] == b'-'
+            && stem[3..]
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+        if lesson {
+            routes.insert(format!("/docs/gallery/{stem}"));
+        }
+    }
+    routes
+}
+
+#[test]
+fn llms_txt_is_laid_out_for_a_raw_text_reader() {
+    // The site serves `llms.txt` byte for byte and nothing renders it, so its plain-text
+    // layout is the only one it has: a table is readable only if every pipe of a column
+    // sits at one display column, and a line past 100 columns wraps in a reader's pager.
+    let mut offenders = Vec::new();
+
+    // (a) Consecutive `|` lines outside a fence are one table; each row's pipes must land
+    // where the header's do.
+    let prose = prose_lines(LLMS_TXT);
+    let mut header: Option<(usize, Vec<usize>)> = None;
+    for (line, text) in prose {
+        if !text.starts_with('|') {
+            header = None;
+            continue;
+        }
+        let columns = pipe_columns(text);
+        match &header {
+            Some((prev, want)) if *prev + 1 == line => {
+                if columns != *want {
+                    offenders.push(format!(
+                        "llms.txt:{line}: pipes at {columns:?}, the header's at {want:?}"
+                    ));
+                }
+                header = Some((line, want.clone()));
+            }
+            _ => header = Some((line, columns)),
+        }
+    }
+
+    // (b) Every line, fenced or not.
+    for (idx, text) in LLMS_TXT.lines().enumerate() {
+        let width = unicode_width::UnicodeWidthStr::width(text);
+        if width > LLMS_TXT_MAX_COLUMNS {
+            offenders.push(format!("llms.txt:{}: {width} columns", idx + 1));
+        }
+    }
+
+    assert!(
+        offenders.is_empty(),
+        "llms.txt is read as raw text: pad every table cell so each column's pipes share a \
+         display column (an emoji is 2 cells), and wrap every line at \
+         {LLMS_TXT_MAX_COLUMNS} columns:\n{}",
+        offenders.join("\n")
+    );
+}
+
+#[test]
+fn every_afkd_sh_address_in_llms_txt_is_a_published_route() {
+    let routes = published_routes();
+    let mut seen = 0;
+    let mut offenders = Vec::new();
+    for (idx, line) in LLMS_TXT.lines().enumerate() {
+        for path in afkd_sh_paths(line) {
+            seen += 1;
+            if !routes.contains(&path) {
+                offenders.push(format!(
+                    "llms.txt:{}: https://afkd.sh{path} is not a route the site publishes",
+                    idx + 1
+                ));
+            }
+        }
+    }
+    assert!(
+        seen > 0,
+        "no https://afkd.sh address found in llms.txt — the scan is reading nothing"
+    );
+    assert!(
+        offenders.is_empty(),
+        "{}\nthe site publishes: {}",
+        offenders.join("\n"),
+        routes.into_iter().collect::<Vec<_>>().join(", ")
+    );
 }
 
 #[test]
