@@ -58,13 +58,19 @@
 //! The calls share the one child and its lock, so a `renew` from the renewal thread and a
 //! `comments` from the watch thread queue on the pipe behind whatever the lane is asking.
 //!
-//! **Every protocol failure is terminal.** A child that will not spawn, dies, hangs, or
-//! answers malformed / version-skewed — on any call, optional or not — lands the service on
-//! [`DriveOutcome::Faulted`](afkd_engine::trigger::DriveOutcome) with a sentence naming
-//! the kind and the plugin — never a quiet `Drained` that leaves the service looking
+//! **Every protocol failure but a missed reply is terminal.** A child that will not spawn,
+//! dies, or answers malformed / version-skewed — on any call, optional or not — lands the
+//! service on [`DriveOutcome::Faulted`](afkd_engine::trigger::DriveOutcome) with a sentence
+//! naming the kind and the plugin — never a quiet `Drained` that leaves the service looking
 //! healthy while it does nothing. The broken handle is **latched**, so nothing respawns
 //! mid-drive; the next arming gets a fresh child. An optional call the plugin *answers*
 //! but declines (`{"ok":false}`) is only diagnosed: the wire is still in step.
+//!
+//! **A missed reply restarts the child instead** (ADR-0082 §7, amended 2026-09-27). A call
+//! that does not answer inside the deadline is often a slow network rather than a broken
+//! plugin, so its child's group is ended as above, the miss counts as a failed fire, and
+//! the next beat restarts it — the wait doubling from [`RESPAWN_BASE`] to
+//! [`RESPAWN_CEILING`] while it keeps missing. The service stays armed throughout.
 //!
 //! **stdout is protocol; stderr is the debug channel** (§6). The child's stderr is
 //! streamed into the service log under the `[<plugin>:err]` source tag exactly as an
@@ -73,10 +79,10 @@
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -120,6 +126,21 @@ const CALL_DEADLINE: Duration = Duration::from_secs(60);
 /// The cadence a plugin trigger polls on when its block names none — the same thirty
 /// seconds every in-tree poller defaults to.
 const DEFAULT_POLL_INTERVAL: Duration = Duration::from_secs(30);
+
+/// How long after its first consecutive missed reply a child is restarted: the default
+/// poll interval, so at the default cadence the restart is the next beat. A longer
+/// `poll_interval` is simply its own floor — the restart waits for a beat either way.
+const RESPAWN_BASE: Duration = DEFAULT_POLL_INTERVAL;
+
+/// The longest a child that keeps missing waits for its restart.
+const RESPAWN_CEILING: Duration = Duration::from_secs(600);
+
+/// How long the `misses`-th consecutive missed reply waits before its restart: `base`,
+/// doubling per further miss, never past `ceiling` — saturating, so no count overflows.
+fn respawn_wait(base: Duration, ceiling: Duration, misses: u32) -> Duration {
+    base.saturating_mul(2u32.saturating_pow(misses.saturating_sub(1)))
+        .min(ceiling)
+}
 
 /// The three settings afkd reads out of a plugin `trigger` block **itself** rather than
 /// leaving to the plugin: the poll cadence, the attempt bound and the mid-run watch
@@ -189,6 +210,10 @@ pub(crate) struct PluginSpine {
     process_groups: Arc<ChildProcessGroups>,
     /// How long one call may take ([`CALL_DEADLINE`] in production).
     call_deadline: Duration,
+    /// The first restart's wait after a missed reply ([`RESPAWN_BASE`] in production).
+    respawn_base: Duration,
+    /// The longest restart wait ([`RESPAWN_CEILING`] in production).
+    respawn_ceiling: Duration,
 }
 
 impl PluginSpine {
@@ -233,6 +258,8 @@ impl PluginSpine {
             sink,
             process_groups: Arc::clone(process_groups),
             call_deadline: CALL_DEADLINE,
+            respawn_base: RESPAWN_BASE,
+            respawn_ceiling: RESPAWN_CEILING,
         })
     }
 
@@ -241,6 +268,16 @@ impl PluginSpine {
     #[cfg(test)]
     fn with_call_deadline(mut self, deadline: Duration) -> Self {
         self.call_deadline = deadline;
+        self
+    }
+
+    /// Back a missed reply's restart off from `base` to `ceiling` instead of
+    /// [`RESPAWN_BASE`] and [`RESPAWN_CEILING`] — the respawn tests' seam, so the doubling
+    /// is observed in milliseconds rather than minutes.
+    #[cfg(test)]
+    fn with_respawn_backoff(mut self, base: Duration, ceiling: Duration) -> Self {
+        self.respawn_base = base;
+        self.respawn_ceiling = ceiling;
         self
     }
 }
@@ -390,10 +427,51 @@ impl Calls {
 /// `validate`/`doctor` spawn nothing, and the lane is taken first); `Dead` once the wire
 /// has broken, which is **latched** — every later call re-reports that same sentence and
 /// nothing respawns mid-drive (ADR-0082 §7).
+///
+/// `Backoff` is a *missed* reply instead: its child is already ended, and the first call
+/// at or after `due` restarts it — once the beat has reported the miss, so no thread's
+/// restart can overwrite a miss the fail count has not seen.
 enum ChildState {
     NotStarted,
     Live(Box<LiveChild>),
     Dead(String),
+    Backoff {
+        /// The miss's sentence.
+        reason: String,
+        /// Which consecutive miss this is, from 1.
+        misses: u32,
+        /// When the restart may happen.
+        due: Instant,
+        /// Whether the beat has reported it as a failed fire yet.
+        reported: bool,
+    },
+}
+
+/// Why a call to the child failed — the one distinction a failure's handling turns on.
+enum CallFailure {
+    /// No reply inside the call deadline. Often a slow network rather than a broken
+    /// plugin, so its child is restarted on a backoff.
+    Missed(String),
+    /// Anything else: a child that will not spawn, exits, writes out of turn, over the
+    /// cap, or something afkd refuses. A restart cannot fix those, so the wire latches.
+    Broken(String),
+}
+
+impl CallFailure {
+    /// The operator-facing clause, whichever failure it is.
+    fn reason(&self) -> &str {
+        match self {
+            Self::Missed(reason) | Self::Broken(reason) => reason,
+        }
+    }
+}
+
+/// What a beat does about a child that missed a reply ([`Wire::restart`]).
+enum Restart {
+    /// The wait is over: the beat polls, which restarts the child.
+    Due,
+    /// Still waiting: the beat idles.
+    Waiting,
 }
 
 /// One framed item off the child's stdout.
@@ -473,10 +551,12 @@ impl LiveChild {
     /// reading the previous call's reply, and a stale `{"fire":true,"unit":…}` re-running
     /// a unit already finished is exactly the healthy-looking failure the drive contract
     /// forbids. A line already waiting therefore ends the wire rather than being consumed.
-    fn call(&mut self, call: &str, line: &str, deadline: Duration) -> Result<String, String> {
+    ///
+    /// Only a reply that did not arrive in time is [`CallFailure::Missed`].
+    fn call(&mut self, call: &str, line: &str, deadline: Duration) -> Result<String, CallFailure> {
         match Precall::of(self.replies.try_recv()) {
-            Precall::Spoke => return Err(OUT_OF_TURN.to_string()),
-            Precall::Gone => return Err(self.gone_note()),
+            Precall::Spoke => return Err(CallFailure::Broken(OUT_OF_TURN.to_string())),
+            Precall::Gone => return Err(CallFailure::Broken(self.gone_note())),
             Precall::Clear => {}
         }
         // A write error is deliberately NOT raised: a child that exited early gives us
@@ -487,14 +567,14 @@ impl LiveChild {
         let _ = self.stdin.flush();
         match self.replies.recv_timeout(deadline) {
             Ok(ReplyLine::Line(reply)) => Ok(reply),
-            Ok(ReplyLine::OverCap) => Err(format!(
+            Ok(ReplyLine::OverCap) => Err(CallFailure::Broken(format!(
                 "it answered `{call}` with a line over {MAX_LINE} bytes"
-            )),
-            Err(mpsc::RecvTimeoutError::Timeout) => Err(format!(
+            ))),
+            Err(mpsc::RecvTimeoutError::Timeout) => Err(CallFailure::Missed(format!(
                 "it did not answer `{call}` within {}s",
                 deadline.as_secs_f64()
-            )),
-            Err(mpsc::RecvTimeoutError::Disconnected) => Err(self.gone_note()),
+            ))),
+            Err(mpsc::RecvTimeoutError::Disconnected) => Err(CallFailure::Broken(self.gone_note())),
         }
     }
 
@@ -532,6 +612,17 @@ struct Wire {
     sink: Arc<dyn LogSink>,
     process_groups: Arc<ChildProcessGroups>,
     call_deadline: Duration,
+    respawn_base: Duration,
+    respawn_ceiling: Duration,
+    /// How many replies in a row the child has missed — kept beside `child` rather than in
+    /// [`ChildState::Backoff`], because the restarted `Live` child replaces that state.
+    /// Only read and written with `child` locked, so `Relaxed` is enough; it is atomic
+    /// only because `Wire` is shared behind `&self`.
+    ///
+    /// A successful `hello` does **not** reset it; only a decoded reply to a later call
+    /// does. A child that greets and then hangs must keep backing off, not restart every
+    /// base wait forever.
+    misses: AtomicU32,
     /// The one child, behind the lock that makes the wire one-in-one-out. The lane, the
     /// renewal thread and the watch thread all take it, so their calls queue on the pipe
     /// rather than interleave; it is also what makes the `&self` trait methods able to
@@ -562,16 +653,26 @@ impl Wire {
     /// Lazy by design: nothing spawns at factory time, so `validate`/`doctor` stay
     /// hermetic (ADR-0082 §8) and the beat's queue lane is taken *before* the plugin is
     /// ever asked to poll.
+    ///
+    /// A child that missed a reply is restarted the same way once its wait is over and
+    /// the beat has reported the miss; until then this answers the miss's sentence and
+    /// spawns nothing.
     fn ensure_child<'a>(&self, state: &'a mut ChildState) -> Result<&'a mut LiveChild, String> {
-        if matches!(state, ChildState::NotStarted) {
-            *state = match self.spawn_and_greet() {
-                Ok(live) => ChildState::Live(Box::new(live)),
-                Err(problem) => ChildState::Dead(problem),
-            };
+        let start = match state {
+            ChildState::NotStarted => true,
+            ChildState::Backoff { due, reported, .. } => *reported && Instant::now() >= *due,
+            ChildState::Live(_) | ChildState::Dead(_) => false,
+        };
+        if start {
+            match self.spawn_and_greet() {
+                Ok(live) => *state = ChildState::Live(Box::new(live)),
+                Err(failure) => self.take_down(state, failure),
+            }
         }
         match state {
             ChildState::Live(live) => Ok(live),
             ChildState::Dead(reason) => Err(reason.clone()),
+            ChildState::Backoff { reason, .. } => Err(format!("{reason}; waiting to restart it")),
             // Replaced above, so this cannot be reached; it answers in the same shape
             // rather than panicking a live daemon.
             ChildState::NotStarted => Err("its child was never started".to_string()),
@@ -584,9 +685,10 @@ impl Wire {
     /// The handshake is deliberately **not** [`ForgeUnits::resolve_me`]: a failed
     /// `resolve_me` is transient by contract (the spine logs it and retries next beat),
     /// and a plugin that refuses `hello` or answers a version this build does not speak
-    /// has to crash its service, not retry forever.
-    fn spawn_and_greet(&self) -> Result<LiveChild, String> {
-        let mut live = self.spawn()?;
+    /// has to crash its service, not retry forever. A `hello` that is merely late is a
+    /// miss like any other call's.
+    fn spawn_and_greet(&self) -> Result<LiveChild, CallFailure> {
+        let mut live = self.spawn().map_err(CallFailure::Broken)?;
         match self.greet(&mut live) {
             Ok(()) => Ok(live),
             Err(problem) => {
@@ -669,7 +771,7 @@ impl Wire {
     /// provide, who is asking — the park owner, the daemon's roster and the claim owner —
     /// and the operator's whole settings block. The reply's `calls` is recorded on the
     /// child: it is what every optional call is gated on.
-    fn greet(&self, live: &mut LiveChild) -> Result<(), String> {
+    fn greet(&self, live: &mut LiveChild) -> Result<(), CallFailure> {
         let request = crate::proto::to_line(&HelloRequest {
             call: HELLO,
             proto: PLUGIN_PROTO,
@@ -680,16 +782,19 @@ impl Wire {
             settings: &self.settings,
         });
         let reply = live.call(HELLO, &request, self.call_deadline)?;
-        let hello: HelloReply = serde_json::from_str(&reply)
-            .map_err(|err| format!("it wrote a malformed `hello` reply: {err}"))?;
+        let hello: HelloReply = serde_json::from_str(&reply).map_err(|err| {
+            CallFailure::Broken(format!("it wrote a malformed `hello` reply: {err}"))
+        })?;
         if hello.proto != PLUGIN_PROTO {
-            return Err(format!(
+            return Err(CallFailure::Broken(format!(
                 "it answered `hello` with plugin protocol {}; this afkd speaks {PLUGIN_PROTO}",
                 hello.proto
-            ));
+            )));
         }
         if !hello.ok {
-            return Err("it refused the `hello` handshake".to_string());
+            return Err(CallFailure::Broken(
+                "it refused the `hello` handshake".to_string(),
+            ));
         }
         live.calls = Calls::listed(&hello.calls);
         Ok(())
@@ -727,10 +832,11 @@ impl Wire {
     /// The one chokepoint every call after `hello` goes through: take the lock, ensure the
     /// child, write the request, read its reply and hand it to `decode`.
     ///
-    /// **Any** `Err` — the child would not start, did not answer in time, wrote out of
-    /// turn, or answered something `decode` refuses — latches the wire dead before it is
-    /// returned, so every call, optional or not, inherits §7's terminal rule: a pipe that
-    /// has missed a reply cannot be trusted to be in step again.
+    /// Every failed call takes the child down, so every call, optional or not, inherits
+    /// §7's rule: a pipe that has missed a reply cannot be trusted to be in step again. A
+    /// reply that did not come in time backs the wire off to a restart; anything else —
+    /// out of turn, or something `decode` refuses — latches it dead. A child that is
+    /// already down answers its sentence with no further change.
     fn exchange_with<R>(
         &self,
         call: &str,
@@ -740,28 +846,96 @@ impl Wire {
         let line = crate::proto::to_line(request);
         let mut state = lock(&self.child);
         let answered = self
-            .ensure_child(&mut state)
-            .and_then(|live| live.call(call, &line, self.call_deadline))
-            .and_then(|reply| decode(&reply));
-        if let Err(problem) = &answered {
-            self.latch_dead(&mut state, problem.clone());
+            .ensure_child(&mut state)?
+            .call(call, &line, self.call_deadline)
+            .and_then(|reply| decode(&reply).map_err(CallFailure::Broken));
+        match answered {
+            Ok(value) => {
+                self.misses.store(0, Ordering::Relaxed);
+                Ok(value)
+            }
+            Err(failure) => {
+                let problem = failure.reason().to_string();
+                self.take_down(&mut state, failure);
+                Err(problem)
+            }
         }
-        answered
     }
 
-    /// Latch the wire broken and take the child down with it: once a call has failed,
-    /// every later call reports this same sentence and nothing is silently respawned.
-    fn latch_dead(&self, state: &mut ChildState, problem: String) {
-        if let ChildState::Live(live) = std::mem::replace(state, ChildState::Dead(problem)) {
+    /// Take the child down after `failure`: a broken wire latches `Dead`, so every later
+    /// call reports this same sentence; a missed reply enters [`ChildState::Backoff`], its
+    /// wait measured from after the old group is ended, so it is the real gap with no child
+    /// running.
+    fn take_down(&self, state: &mut ChildState, failure: CallFailure) {
+        if let ChildState::Live(live) = std::mem::replace(state, ChildState::NotStarted) {
             self.end(*live);
         }
+        *state = match failure {
+            CallFailure::Broken(reason) => ChildState::Dead(reason),
+            CallFailure::Missed(reason) => {
+                let misses = self.misses.load(Ordering::Relaxed).saturating_add(1);
+                self.misses.store(misses, Ordering::Relaxed);
+                ChildState::Backoff {
+                    reason,
+                    misses,
+                    due: Instant::now()
+                        + respawn_wait(self.respawn_base, self.respawn_ceiling, misses),
+                    reported: false,
+                }
+            }
+        };
+    }
+
+    /// The beat's view of a child that missed a reply: `None` unless it is backing off.
+    ///
+    /// A miss is reported here exactly once, whichever thread's call missed — the watch
+    /// thread's `comments` and the renewal thread's `renew` hold no [`Diagnostics`] — as
+    /// a failed fire, so a plugin that keeps missing is visibly failing rather than
+    /// quietly idle, and as one line naming the miss and its wait.
+    fn restart(&self, diag: &Diagnostics) -> Option<Restart> {
+        let (unreported, due) = {
+            let mut state = lock(&self.child);
+            let ChildState::Backoff {
+                reason,
+                misses,
+                due,
+                reported,
+            } = &mut *state
+            else {
+                return None;
+            };
+            // Claimed under the lock, reported outside it: the sink and the reporter are
+            // no business of the wire's.
+            let unreported =
+                (!std::mem::replace(reported, true)).then(|| (reason.clone(), *misses));
+            (unreported, *due)
+        };
+        if let Some((reason, misses)) = unreported {
+            let fault = self.fault(reason);
+            diag.report().fire_failed(&fault, self.call_deadline);
+            let when = if misses == 1 {
+                "on the next beat".to_string()
+            } else {
+                let wait = respawn_wait(self.respawn_base, self.respawn_ceiling, misses);
+                format!("in {}s", wait.as_secs_f64())
+            };
+            diag.diagnose(&format!(
+                "afkd: {fault}; restarting it {when} (miss {misses})"
+            ));
+        }
+        Some(if Instant::now() >= due {
+            Restart::Due
+        } else {
+            Restart::Waiting
+        })
     }
 
     /// End the arming's child: the wrapper calls this on the way out of `drive`, so the
-    /// next arming gets a fresh one ("restarted with the service", never respawned
-    /// mid-drive).
+    /// next arming gets a fresh one — a broken child is restarted with the service — and
+    /// starts with no misses counted.
     fn shutdown(&self) {
         let mut state = lock(&self.child);
+        self.misses.store(0, Ordering::Relaxed);
         if let ChildState::Live(live) = std::mem::replace(&mut *state, ChildState::NotStarted) {
             self.end(*live);
         }
@@ -990,6 +1164,9 @@ impl ForgeUnits for PluginUnits {
                 sink: Arc::clone(&cfg.sink),
                 process_groups: Arc::clone(&cfg.process_groups),
                 call_deadline: cfg.call_deadline,
+                respawn_base: cfg.respawn_base,
+                respawn_ceiling: cfg.respawn_ceiling,
+                misses: AtomicU32::new(0),
                 child: Mutex::new(ChildState::NotStarted),
             }),
             run_kind: cfg.run_kind.clone(),
@@ -1021,9 +1198,12 @@ impl ForgeUnits for PluginUnits {
         Ok(())
     }
 
-    /// Poll the child for one unit. Every failure shape is [`ClaimFault::Fatal`]: the
-    /// spine passes the sentence out untouched, `drive_poll_loop` turns it into
+    /// Poll the child for one unit. A broken wire is [`ClaimFault::Fatal`]: the spine
+    /// passes the sentence out untouched, `drive_poll_loop` turns it into
     /// [`DriveOutcome::Faulted`], and the supervisor parks the service `Crashed` with it.
+    ///
+    /// A missed reply is not: it idles the beat, is reported as a failed fire, and a
+    /// later beat restarts the child once its wait is over ([`Wire::restart`]).
     ///
     /// A plugin's own claim race — post a marker, let it settle, re-read — runs inside its
     /// `poll`, well within the call deadline. What it cannot see is afkd's stop: if the
@@ -1037,9 +1217,15 @@ impl ForgeUnits for PluginUnits {
         _clock: &dyn Clock,
         stop: &StopToken,
     ) -> Result<Option<PluginUnit>, ClaimFault<String>> {
-        let unit = self
-            .poll_child()
-            .map_err(|problem| ClaimFault::Fatal(self.wire.fault(problem)))?;
+        if let Some(Restart::Waiting) = self.wire.restart(diag) {
+            return Ok(None);
+        }
+        let unit = match self.poll_child() {
+            Ok(unit) => unit,
+            // The poll, or the restarted child's `hello`, missed its reply.
+            Err(_) if self.wire.restart(diag).is_some() => return Ok(None),
+            Err(problem) => return Err(ClaimFault::Fatal(self.wire.fault(problem))),
+        };
         match unit {
             Some(unit) if stop.is_stopped() && self.asks(&unit, |c| c.release) => {
                 let request = KeyRequest {
@@ -1172,8 +1358,9 @@ impl ForgeUnits for PluginUnits {
     /// signal-only verdict and the attempt's scratch directory — so a plugin with a
     /// clarification gate reads its own marker there, and afkd never learns its name.
     ///
-    /// A failure keeps afkd's verdict; the latched wire then fails the `finish`, which
-    /// holds the claim for the next arming.
+    /// A failure keeps afkd's verdict. A broken child then fails the `finish` and faults
+    /// the next beat's poll; a missed `classify` fails the `finish` too, which holds the
+    /// claim, and the next beat restarts the child, whose `release` settles it (ADR-0059).
     fn classify(&self, unit: &PluginUnit, scratch: &Path, facts: &RunFacts) -> UnitOutcome {
         let verdict = UnitOutcome::from_facts(facts);
         if !self.asks(unit, |c| c.classify) {
@@ -1229,9 +1416,11 @@ impl ForgeUnits for PluginUnits {
     /// key, where the plugin retries what it owes (ADR-0059).
     ///
     /// A `finish` that is refused or cannot be delivered does **not** fault its own beat
-    /// either: it also returns `false`, but the latched child makes the **next** beat's
-    /// poll fault the service with the same sentence. A working beat re-polls at
-    /// `Duration::ZERO`, so that is the very next thing that happens.
+    /// either: it also returns `false`. A broken child makes the **next** beat's poll
+    /// fault the service with the same sentence — a working beat re-polls at
+    /// `Duration::ZERO`, so that is the very next thing that happens. A missed `finish`
+    /// holds the claim instead, and the beat that restarts the child settles it through
+    /// `release` (ADR-0059).
     fn finish(
         &self,
         unit: &PluginUnit,
@@ -1271,8 +1460,9 @@ impl Trigger for PluginTrigger {
         stop: &StopToken,
     ) -> DriveOutcome {
         let outcome = self.inner.drive(runner, clock, stop);
-        // The child is restarted with the service, never respawned mid-drive: the arming
-        // owns it, so it ends here — on the drained path and the faulted one alike.
+        // A broken child is restarted with the service, never respawned mid-drive (only a
+        // missed reply's is): the arming owns it, so it ends here — on the drained path
+        // and the faulted one alike.
         self.inner.units().shutdown();
         outcome
     }
@@ -1617,7 +1807,7 @@ mod tests {
     use afkd_engine::claimjournal::ClaimJournal as _;
     use afkd_engine::context::RunContext;
     use afkd_engine::queue::{Lane, QueueSlot};
-    use afkd_engine::testutil::{FakeClock, RecordingSink, ScriptRunner, Tick};
+    use afkd_engine::testutil::{FakeClock, RecordingReporter, RecordingSink, ScriptRunner, Tick};
 
     use crate::plugins::{Builtins, Plugins};
 
@@ -1649,6 +1839,12 @@ durations = ["poll_interval", "follow_comments"]
     /// The call deadline every test injects: a hung child is observed in milliseconds
     /// rather than the production minute.
     const SHORT_DEADLINE: Duration = Duration::from_millis(400);
+
+    /// The restart backoff every test injects: the doubling is observed in milliseconds
+    /// rather than the production minutes. The ceiling sits above four times the base, so
+    /// a test sees 1×, 2× and 4× *and then* the cap.
+    const TEST_RESPAWN_BASE: Duration = Duration::from_millis(100);
+    const TEST_RESPAWN_CEILING: Duration = Duration::from_millis(500);
 
     /// A **realistic, adversarial** work item body: shell metacharacters, an SGR pair,
     /// CJK and Arabic, a bidi override/pop, an injected fake-instruction line, and a long
@@ -1718,46 +1914,7 @@ durations = ["poll_interval", "follow_comments"]
         fn by_call(calls: &[&str], replies: &[(&str, &[&str])], manifest_extra: &str) -> Self {
             let tmp = tempfile::tempdir().expect("tempdir");
             let log = tmp.path().join("calls.jsonl");
-            let hello = if calls.is_empty() {
-                r#"{"ok":true,"proto":1}"#.to_string()
-            } else {
-                serde_json::json!({"ok": true, "proto": 1, "calls": calls}).to_string()
-            };
-            let mut rows: Vec<(&str, Vec<String>)> = vec![("hello", vec![hello])];
-            for (call, answers) in replies {
-                let answers = answers.iter().map(|a| a.to_string()).collect();
-                match rows.iter_mut().find(|(name, _)| name == call) {
-                    Some(row) => row.1 = answers,
-                    None => rows.push((call, answers)),
-                }
-            }
-            for (call, neutral) in [
-                ("poll", r#"{"fire":false}"#),
-                ("release", r#"{"released":true}"#),
-                ("comments", r#"{"comments":[]}"#),
-                ("classify", r#"{"outcome":"clean"}"#),
-            ] {
-                if !rows.iter().any(|(name, _)| *name == call) {
-                    rows.push((call, vec![neutral.to_string()]));
-                }
-            }
-            let mut arms = String::new();
-            for (call, answers) in &rows {
-                for (i, answer) in answers.iter().enumerate() {
-                    arms.push_str(&format!(
-                        "    {call}:{}) printf '%s\\n' {} ;;\n",
-                        i + 1,
-                        shell_quote(answer)
-                    ));
-                }
-                if let Some(last) = answers.last() {
-                    arms.push_str(&format!(
-                        "    {call}:*) printf '%s\\n' {} ;;\n",
-                        shell_quote(last)
-                    ));
-                }
-            }
-            arms.push_str("    *) printf '%s\\n' '{\"ok\":true}' ;;\n");
+            let arms = call_arms(calls, replies, &log);
             // `call` is the first member of every request, and the alphabet the `sed`
             // keeps is the only one the `eval` below ever sees.
             let body = format!(
@@ -1770,6 +1927,37 @@ durations = ["poll_interval", "follow_comments"]
             );
             let manifest = format!("{MANIFEST}{manifest_extra}\n");
             Self::planted_with(tmp, log, &body, &manifest)
+        }
+
+        /// [`by_call`](Self::by_call)'s plugin, but counting each call **across children**:
+        /// its per-call counters live in files, so the n-th `poll` of the *plugin* — not of
+        /// one child — gets the n-th entry of its row. What a respawn test needs, where a
+        /// [`HANG`] answered by the first child must not be answered again by the next.
+        fn respawning(calls: &[&str], replies: &[(&str, &[&str])]) -> Self {
+            let tmp = tempfile::tempdir().expect("tempdir");
+            let log = tmp.path().join("calls.jsonl");
+            let counts = tmp.path().join("count");
+            let arms = call_arms(calls, replies, &log);
+            let body = format!(
+                "#!/bin/sh\nwhile IFS= read -r request; do\n\
+                 \x20 printf '%s\\n' \"$request\" >> {log}\n\
+                 \x20 call=$(printf '%s\\n' \"$request\" | sed -n 's/^{{\"call\":\"\\([a-z_]*\\)\".*/\\1/p')\n\
+                 \x20 n=$(( $(cat {counts}.\"$call\" 2>/dev/null || echo 0) + 1 ))\n\
+                 \x20 echo \"$n\" > {counts}.\"$call\"\n\
+                 \x20 case \"$call:$n\" in\n{arms}  esac\ndone\n",
+                log = shell_quote(&log.to_string_lossy()),
+                counts = shell_quote(&counts.to_string_lossy()),
+            );
+            Self::planted(tmp, log, &body)
+        }
+
+        /// The pid of every child that answered a call with [`HANG`], in order.
+        fn pids(&self) -> Vec<i32> {
+            std::fs::read_to_string(hang_log(&self.calls))
+                .unwrap_or_default()
+                .lines()
+                .map(|pid| pid.trim().parse().expect("a pid"))
+                .collect()
         }
 
         /// Plant a plugin whose `exec` is `body` verbatim — the shapes the scripted
@@ -1877,6 +2065,67 @@ durations = ["poll_interval", "follow_comments"]
         format!("'{}'", s.replace('\'', r"'\''"))
     }
 
+    /// The reply that is no reply: a [`Plugin::by_call`] / [`Plugin::respawning`] row entry
+    /// that records the child's pid in [`hang_log`] and then never answers.
+    const HANG: &str = "<hang>";
+
+    /// Where a [`HANG`]ing child records its pid: beside the call log.
+    fn hang_log(calls: &Path) -> PathBuf {
+        PathBuf::from(format!("{}.pids", calls.display()))
+    }
+
+    /// The `case` arms a by-call plugin answers with: its `hello` lists `calls` (and is
+    /// the first cut's bare `{"ok":true,"proto":1}` when `calls` is empty), every other
+    /// call `name` gets the n-th entry of its `replies` row on its n-th arrival and the
+    /// **last** one past that, and a call with no row gets the neutral answer — see
+    /// [`Plugin::by_call`]. A [`HANG`] entry records the pid beside `log` and sleeps.
+    fn call_arms(calls: &[&str], replies: &[(&str, &[&str])], log: &Path) -> String {
+        let hello = if calls.is_empty() {
+            r#"{"ok":true,"proto":1}"#.to_string()
+        } else {
+            serde_json::json!({"ok": true, "proto": 1, "calls": calls}).to_string()
+        };
+        let mut rows: Vec<(&str, Vec<String>)> = vec![("hello", vec![hello])];
+        for (call, answers) in replies {
+            let answers = answers.iter().map(|a| a.to_string()).collect();
+            match rows.iter_mut().find(|(name, _)| name == call) {
+                Some(row) => row.1 = answers,
+                None => rows.push((call, answers)),
+            }
+        }
+        for (call, neutral) in [
+            ("poll", r#"{"fire":false}"#),
+            ("release", r#"{"released":true}"#),
+            ("comments", r#"{"comments":[]}"#),
+            ("classify", r#"{"outcome":"clean"}"#),
+        ] {
+            if !rows.iter().any(|(name, _)| *name == call) {
+                rows.push((call, vec![neutral.to_string()]));
+            }
+        }
+        let answer = |reply: &str| {
+            if reply == HANG {
+                format!(
+                    "echo $$ >> {}; sleep 600",
+                    shell_quote(&hang_log(log).to_string_lossy())
+                )
+            } else {
+                format!("printf '%s\\n' {}", shell_quote(reply))
+            }
+        };
+        let mut arms = String::new();
+        for (call, answers) in &rows {
+            for (i, reply) in answers.iter().enumerate() {
+                arms.push_str(&format!("    {call}:{}) {} ;;\n", i + 1, answer(reply)));
+            }
+            if let Some(last) = answers.last() {
+                arms.push_str(&format!("    {call}:*) {} ;;\n", answer(last)));
+            }
+        }
+        arms.push_str("    *) printf '%s\\n' '{\"ok\":true}' ;;\n");
+        arms
+    }
+
     /// One `KEY value? block?` settings statement, at line 0.
     fn entry(
         key: &str,
@@ -1897,11 +2146,13 @@ durations = ["poll_interval", "follow_comments"]
     }
 
     /// An assembled trigger over `plugin`, plus the scratch root its attempts are minted
-    /// under and the sink its diagnostics (and the child's stderr) reach.
+    /// under, the sink its diagnostics (and the child's stderr) reach, and the reporter
+    /// its own diagnostics are raised on.
     struct Armed {
         trigger: Arc<PluginTrigger>,
         scratch: PathBuf,
         sink: Arc<RecordingSink>,
+        reporter: Arc<RecordingReporter>,
     }
 
     impl Armed {
@@ -1981,9 +2232,12 @@ durations = ["poll_interval", "follow_comments"]
                 &ChildProcessGroups::new(),
             )
             .expect("the block's cadence keys read")
-            .with_call_deadline(SHORT_DEADLINE);
+            .with_call_deadline(SHORT_DEADLINE)
+            .with_respawn_backoff(TEST_RESPAWN_BASE, TEST_RESPAWN_CEILING);
+            let reporter = RecordingReporter::shared();
             let mut inner = UnitTrigger::<PluginUnits>::new((), &spine, &root, scratch.clone())
                 .with_sink(Arc::clone(&sink) as Arc<dyn LogSink>)
+                .with_report(reporter.handle(service))
                 .with_claim_journal(journal)
                 .with_queue(queue);
             if let Some(interval) = renew {
@@ -1993,6 +2247,7 @@ durations = ["poll_interval", "follow_comments"]
                 trigger: Arc::new(PluginTrigger::new(inner)),
                 scratch,
                 sink,
+                reporter,
             }
         }
 
@@ -2016,6 +2271,42 @@ durations = ["poll_interval", "follow_comments"]
         /// Everything the sink captured, concatenated.
         fn logged(&self) -> String {
             self.sink.texts().join("")
+        }
+
+        /// One beat's poll, straight through the spine's `poll` seam and the trigger's
+        /// own diagnostics — so a respawn test drives single beats against the real clock
+        /// a backoff's `due` is measured on. `Err` is the [`ClaimFault::Fatal`] sentence.
+        fn beat(&self) -> Result<Option<PluginUnit>, String> {
+            self.trigger
+                .inner
+                .poll(&(), &FakeClock::new([]), &StopToken::new())
+        }
+
+        /// One beat that must idle — neither fire nor fault.
+        fn idle_beat(&self) {
+            match self.beat() {
+                Ok(None) => {}
+                Ok(Some(unit)) => panic!("the beat fired `{}`", unit.id),
+                Err(reason) => panic!("the beat faulted the service: {reason}"),
+            }
+        }
+
+        /// The miss count and restart instant of a child that is backing off; `None`
+        /// otherwise.
+        fn backoff(&self) -> Option<(u32, Instant)> {
+            match &*lock(&self.trigger.inner.units().wire.child) {
+                ChildState::Backoff { misses, due, .. } => Some((*misses, *due)),
+                _ => None,
+            }
+        }
+
+        /// Every `fire_failed` the trigger raised, as its reason.
+        fn fires_failed(&self) -> Vec<String> {
+            self.reporter
+                .snapshot()
+                .into_iter()
+                .filter_map(|event| event.strip_prefix("fire_failed:cards:").map(str::to_string))
+                .collect()
         }
     }
 
@@ -2676,45 +2967,210 @@ durations = ["poll_interval", "follow_comments"]
     }
 
     #[test]
-    fn a_hung_plugin_is_bounded_by_the_call_deadline() {
-        // A child that answers `hello` and then never answers `poll` is bounded by
-        // the call deadline rather than holding the beat forever — and the arming takes
-        // its process group down on the way out, so nothing of it survives the fault.
-        let plugin = Plugin::raw(
-            "#!/bin/sh\nread -r request\nprintf '%s\\n' \"$request\" >> <CALLS>\n\
-             printf '%s\\n' '{\"ok\":true,\"proto\":1}'\n\
-             read -r request\nprintf '%s\\n' \"$request\" >> <CALLS>\n\
-             echo $$ > <CALLS>.pid\nsleep 600\n",
-        );
+    fn a_hung_poll_restarts_the_child_on_the_next_beat_instead_of_crashing() {
+        // A child that answers `hello` and then never answers `poll`
+        // is bounded by the call deadline and its process group is ended — but the
+        // service survives it. The next due beat restarts a fresh child, which answers,
+        // and the miss is counted as one failed fire rather than crashing the service.
+        let plugin = Plugin::respawning(&[], &[("poll", &[HANG, IDLE])]);
         let armed = Armed::new(&plugin, credentials());
         let runner = Arc::new(ScriptRunner::proceeding());
-        let clock = Arc::new(FakeClock::interrupting([Tick::Elapsed]));
+        // Twenty real 20ms beats: well past the 100ms restart wait.
+        let clock = Arc::new(PacedClock::new(20));
         let started = Instant::now();
-        let reason = faulted(drive_bounded(
-            &armed.trigger,
-            &runner,
-            &clock,
-            &StopToken::new(),
-        ));
-        assert!(
-            reason.contains("did not answer `poll` within"),
-            "the sentence names the call it timed out on: {reason}"
+        assert_eq!(
+            drive_paced(&armed.trigger, &runner, &clock, &StopToken::new()),
+            DriveOutcome::Drained,
+            "a missed reply must not fault the service: {}",
+            armed.logged()
         );
         assert!(
             started.elapsed() < Duration::from_secs(60),
             "the drive outlived the 600s the plugin would have slept"
         );
+        assert_eq!(
+            plugin.calls_named("hello").len(),
+            2,
+            "one fresh child after the miss, and no more: {:?}",
+            plugin.call_names()
+        );
+        assert_eq!(runner.runs(), 0, "an idle plugin ran nothing");
 
-        let pidfile = PathBuf::from(format!("{}.pid", plugin.calls.display()));
-        let pid: i32 = std::fs::read_to_string(&pidfile)
-            .expect("the plugin recorded its pid")
-            .trim()
-            .parse()
-            .expect("a pid");
+        let pids = plugin.pids();
+        assert_eq!(pids.len(), 1, "exactly the first child hung: {pids:?}");
+        let pid = pids[0];
         // SAFETY: `kill` with signal 0 is the standard liveness probe — it sends nothing.
         assert!(
             wait_until(|| unsafe { libc::kill(pid, 0) } != 0),
-            "the hung plugin's process group survived the fault (pid {pid})"
+            "the hung plugin's process group survived the miss (pid {pid})"
+        );
+
+        let failed = armed.fires_failed();
+        assert_eq!(failed.len(), 1, "one miss, one failed fire: {failed:?}");
+        assert!(
+            failed[0].contains("trigger kind `linear` is provided by plugin `linear`")
+                && failed[0].contains("did not answer `poll` within"),
+            "the failed fire names the plugin and the call it missed: {}",
+            failed[0]
+        );
+        assert!(
+            armed.logged().contains(
+                "did not answer `poll` within 0.4s; restarting it on the next beat (miss 1)"
+            ),
+            "the operator is told the child is being restarted: {}",
+            armed.logged()
+        );
+    }
+
+    #[test]
+    fn a_child_that_keeps_missing_backs_off_doubling_to_the_ceiling() {
+        // Every child hangs on `poll`. Each miss is idle, never fatal,
+        // and waits 1×, 2×, 4× the base and then the ceiling — a linear backoff would
+        // read 300ms at the third miss and fail. Nothing restarts before `due`.
+        let plugin = Plugin::respawning(&[], &[("poll", &[HANG])]);
+        let armed = Armed::new(&plugin, credentials());
+        let base = TEST_RESPAWN_BASE;
+        let waits = [base, base * 2, base * 4, TEST_RESPAWN_CEILING];
+        for (k, wait) in (1u32..).zip(waits) {
+            if let Some((_, due)) = armed.backoff() {
+                thread::sleep(due.saturating_duration_since(Instant::now()));
+            }
+            let before = Instant::now();
+            armed.idle_beat();
+            let after = Instant::now();
+            let (misses, due) = armed.backoff().expect("the missed child is backing off");
+            assert_eq!(misses, k, "the consecutive count");
+            assert!(
+                before + wait <= due && due <= after + wait,
+                "miss {k} waits {wait:?}: due {:?} after the beat began",
+                due - before
+            );
+            assert_eq!(
+                plugin.calls_named("hello").len(),
+                k as usize,
+                "the beat that missed restarted one child, no more"
+            );
+
+            // An immediate beat is inside the wait: it restarts nothing. Checked only when
+            // it provably returned before `due`, so a stalled box cannot flake it.
+            armed.idle_beat();
+            if Instant::now() < due {
+                assert_eq!(
+                    plugin.calls_named("hello").len(),
+                    k as usize,
+                    "a beat before `due` restarted the child"
+                );
+            }
+        }
+        assert_eq!(
+            armed.fires_failed().len(),
+            4,
+            "one failed fire per miss, not per beat: {:?}",
+            armed.reporter.snapshot()
+        );
+        let logged = armed.logged();
+        for line in [
+            "restarting it on the next beat (miss 1)",
+            "restarting it in 0.2s (miss 2)",
+            "restarting it in 0.4s (miss 3)",
+            "restarting it in 0.5s (miss 4)",
+        ] {
+            assert!(logged.contains(line), "`{line}` is not logged: {logged}");
+        }
+    }
+
+    #[test]
+    fn a_reply_after_a_respawn_resets_the_backoff() {
+        // Two misses grow the wait; a restarted child's decoded `poll`
+        // reply then resets the count, so the next miss waits the base again.
+        let plugin = Plugin::respawning(&[], &[("poll", &[HANG, HANG, IDLE, HANG])]);
+        let armed = Armed::new(&plugin, credentials());
+        let wait_out = |armed: &Armed| {
+            let (_, due) = armed.backoff().expect("backing off");
+            thread::sleep(due.saturating_duration_since(Instant::now()));
+        };
+
+        armed.idle_beat();
+        assert_eq!(armed.backoff().map(|(misses, _)| misses), Some(1));
+        wait_out(&armed);
+        let before = Instant::now();
+        armed.idle_beat();
+        let after = Instant::now();
+        let (misses, due) = armed.backoff().expect("the second child missed too");
+        assert_eq!(misses, 2);
+        assert!(
+            before + TEST_RESPAWN_BASE * 2 <= due && due <= after + TEST_RESPAWN_BASE * 2,
+            "the control: the second miss waits twice the base"
+        );
+
+        wait_out(&armed);
+        armed.idle_beat();
+        assert!(
+            armed.backoff().is_none(),
+            "the third child answered its poll"
+        );
+        assert_eq!(
+            armed
+                .trigger
+                .inner
+                .units()
+                .wire
+                .misses
+                .load(Ordering::Relaxed),
+            0,
+            "a decoded reply resets the consecutive count"
+        );
+
+        let before = Instant::now();
+        armed.idle_beat();
+        let after = Instant::now();
+        let (misses, due) = armed.backoff().expect("the third child then missed");
+        assert_eq!(misses, 1, "the count started over");
+        assert!(
+            before + TEST_RESPAWN_BASE <= due && due <= after + TEST_RESPAWN_BASE,
+            "the next miss waits the base again"
+        );
+        let logged = armed.logged();
+        let last = logged
+            .lines()
+            .rfind(|line| line.contains("restarting it"))
+            .unwrap_or_default();
+        assert!(last.ends_with("(miss 1)"), "{last}");
+        assert_eq!(plugin.calls_named("hello").len(), 3);
+    }
+
+    #[test]
+    fn a_late_hello_on_a_restart_is_a_miss_not_a_crash() {
+        // A restarted child whose `hello` times out is a miss like any call's: it backs
+        // off one step further rather than faulting, and the child after it is greeted.
+        const GREETED: &str = r#"{"ok":true,"proto":1}"#;
+        let plugin = Plugin::respawning(
+            &[],
+            &[
+                ("hello", &[GREETED, HANG, GREETED]),
+                ("poll", &[HANG, IDLE]),
+            ],
+        );
+        let armed = Armed::new(&plugin, credentials());
+        armed.idle_beat();
+        let (_, due) = armed.backoff().expect("the poll missed");
+        thread::sleep(due.saturating_duration_since(Instant::now()));
+        armed.idle_beat();
+        let (misses, due) = armed.backoff().expect("the restart's `hello` missed");
+        assert_eq!(
+            misses, 2,
+            "a greeting that did not reset the count, then a miss"
+        );
+        thread::sleep(due.saturating_duration_since(Instant::now()));
+        armed.idle_beat();
+        assert!(armed.backoff().is_none(), "the third child answered");
+        assert_eq!(plugin.calls_named("hello").len(), 3);
+        let failed = armed.fires_failed();
+        assert_eq!(failed.len(), 2, "{failed:?}");
+        assert!(
+            failed[1].contains("did not answer `hello` within"),
+            "{}",
+            failed[1]
         );
     }
 
@@ -2796,6 +3252,78 @@ durations = ["poll_interval", "follow_comments"]
             journal.calls(),
             vec!["claim:cards:ENG-421", "release:cards:ENG-421"],
             "a delivered finish releases the claim and abandons nothing"
+        );
+    }
+
+    #[test]
+    fn a_finish_that_times_out_holds_the_claim_and_releases_it_after_the_respawn() {
+        // The undeliverable `finish` whose cause *is* a timeout. It
+        // holds the claim exactly as a broken one does — but the service stays armed, and
+        // once the restarted child answers, the held key is settled through `release`
+        // (ADR-0059's path, the one a daemon restart takes).
+        let plugin = Plugin::respawning(
+            &["release"],
+            &[
+                ("poll", &[ENG_421, IDLE]),
+                ("finish", &[HANG]),
+                ("release", &[r#"{"released":true}"#]),
+            ],
+        );
+        let journal = Arc::new(RecordingJournal::default());
+        let armed = Armed::journalled(&plugin, credentials(), &journal);
+        let runner = Arc::new(ScriptRunner::proceeding());
+        let clock = Arc::new(PacedClock::new(30));
+        assert_eq!(
+            drive_paced(&armed.trigger, &runner, &clock, &StopToken::new()),
+            DriveOutcome::Drained,
+            "a missed `finish` must not fault the service: {}",
+            armed.logged()
+        );
+        assert_eq!(runner.runs(), 1, "the unit ran once and was not re-claimed");
+        assert_eq!(
+            journal.calls(),
+            vec![
+                "claim:cards:linear:ENG-421",
+                "abandon:cards:linear:ENG-421",
+                "release:cards:linear:ENG-421",
+            ],
+            "the missed finish held the claim, and the restarted child released it"
+        );
+        assert!(journal.reapable().is_empty(), "nothing is left to reap");
+        assert_eq!(
+            plugin.call_names()[..6],
+            ["hello", "poll", "finish", "hello", "release", "poll"],
+            "the restart greets a fresh child, which settles the key before polling"
+        );
+        let failed = armed.fires_failed();
+        assert_eq!(failed.len(), 1, "{failed:?}");
+        assert!(
+            failed[0].contains("did not answer `finish` within"),
+            "{}",
+            failed[0]
+        );
+        assert!(
+            armed
+                .logged()
+                .contains("afkd: keeping a stale claim on linear:ENG-421"),
+            "the beat inside the wait keeps the key rather than dropping it: {}",
+            armed.logged()
+        );
+    }
+
+    #[test]
+    fn respawn_wait_doubles_and_saturates_at_the_ceiling() {
+        // The production numbers: the default poll interval, doubling per
+        // consecutive miss, capped at ten minutes — and no count, however large,
+        // overflows past the cap.
+        let secs = |misses| respawn_wait(RESPAWN_BASE, RESPAWN_CEILING, misses).as_secs();
+        assert_eq!(
+            [1, 2, 3, 4, 5, 6, 7, u32::MAX].map(secs),
+            [30, 60, 120, 240, 480, 600, 600, 600]
+        );
+        assert_eq!(
+            RESPAWN_BASE, DEFAULT_POLL_INTERVAL,
+            "the first restart is the next beat"
         );
     }
 

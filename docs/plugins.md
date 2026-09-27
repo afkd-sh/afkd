@@ -431,7 +431,7 @@ everything below is done for you, and doing it yourself is either impossible or 
 | the queue lane | a fire's `queue` slot is taken **before** you are asked, so a lane at capacity means you are not polled |
 | the claim journal and the run name | afkd mints the run directory and records the claim. `finish` tells you the name it minted |
 | the attempt bound | `max_attempts` (default 1) bounds how many attempts one unit gets |
-| the per-call deadline | 60 seconds per call. A call that does not answer in time ends the service |
+| the per-call deadline | 60 seconds per call. A call that does not answer in time counts as a failed fire; afkd restarts your child on the next beat, backing off to 10 minutes while you keep missing |
 | the scratch write | you return a unit's text as **data**; afkd writes the file |
 
 That last row is load-bearing. A work item's text is written by someone who is not the
@@ -878,14 +878,16 @@ malformed reply.
 | the executable will not spawn | the service is **faulted**, naming the kind and the plugin | the step fails, naming the kind and the plugin | the step faults, naming the verb and the plugin |
 | the child dies mid-exchange | faulted, with the exit status or signal | the step fails: "exited with status N without writing an outcome envelope" | the step faults, with the exit status or signal |
 | a reply is not valid JSON, or breaks a bound | faulted, quoting the problem | the step fails: "it wrote a malformed outcome envelope" | the step faults, quoting the problem |
-| a call does not answer in 60s | faulted | not applicable — the agent's own `timeout` bounds the run | the step faults |
+| a call does not answer in 60s | counted as a failed fire; the child is restarted on the next beat, backing off to 10 minutes | not applicable — the agent's own `timeout` bounds the run | the step faults |
 | an outcome tag afkd does not know | not applicable | the step fails, quoting the tag | not applicable — the reply is a boolean |
 
-Every trigger failure is **terminal and latched**: the service lands crashed with a
-sentence naming the kind and the plugin — never a quiet "nothing to do" that leaves a
-broken service looking healthy — and nothing respawns mid-drive. The next arming gets a
-fresh child. That holds for the optional calls too: a `{"ok":false}` is only diagnosed,
-but a broken or late reply to any call is the same latched fault.
+Every trigger failure **but a missed reply** is **terminal and latched**: the service
+lands crashed with a sentence naming the kind and the plugin — never a quiet "nothing to
+do" that leaves a broken service looking healthy — and nothing respawns mid-drive. The
+next arming gets a fresh child. A missed reply is often a slow network rather than a
+broken plugin, so it restarts the child instead (the row above), and the service stays
+armed. That holds for the optional calls too: a `{"ok":false}` is only diagnosed, a broken
+reply to any call is the same latched fault, and a late one is a miss.
 
 **Version skew is checked once, at the right moment.** A manifest whose `proto` is not the
 integer this afkd speaks is refused **at discovery**, so a skewed plugin is never spawned
