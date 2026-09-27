@@ -25,16 +25,21 @@ pub(crate) const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 /// enums that hard-reject an unknown value), an unrecognized model still forwards to
 /// `--model` verbatim — the runtime is the final judge of validity/access — so a
 /// brand-new model works before this list is updated; it only earns a non-fatal
-/// [`ConfigWarning::UnknownModel`]. Seeded from every alias + current full ID confirmed
-/// against claude v2.1.168 (the aliases have **no** `fable`; only the full ID
-/// `claude-fable-5` exists) plus the broader current catalog. Update membership as
-/// models ship.
+/// [`ConfigWarning::UnknownModel`]. Checked against claude v2.1.280's baked catalog:
+/// every alias (`opus`/`sonnet`/`haiku`/`fable`, plus `opusplan`), every
+/// `latest_per_family` id, and the earlier full IDs still in it — newest first within
+/// a family, so the substring hint in [`suggest_model`] names the current generation.
+/// Update membership as models ship.
 pub(crate) const KNOWN_MODELS: &[&str] = &[
     "opus",
     "sonnet",
     "haiku",
+    "fable",
     "opusplan",
+    "claude-fable-5-1",
     "claude-fable-5",
+    "claude-opus-5-5",
+    "claude-opus-5",
     "claude-opus-4-8",
     "claude-opus-4-7",
     "claude-opus-4-6",
@@ -202,8 +207,8 @@ pub fn validate(agent: &Agent) -> Result<(ClaudeAgentConfig, Vec<ConfigWarning>)
 
 /// The "did you mean …?" hint for an unrecognized model. First a typo-distance match
 /// via [`afkd_config::nearest_keyword`] (catches `opsu → opus`); on `None`, the first
-/// [`KNOWN_MODELS`] entry that *contains* the unknown token (catches `fable →
-/// claude-fable-5`, whose edit distance is far beyond the typo bound).
+/// [`KNOWN_MODELS`] entry that *contains* the unknown token (catches `opus-4-8 →
+/// claude-opus-4-8`, whose edit distance is far beyond the typo bound).
 fn suggest_model(unknown: &str) -> Option<String> {
     afkd_config::nearest_keyword(unknown, KNOWN_MODELS).or_else(|| {
         KNOWN_MODELS
@@ -446,9 +451,18 @@ mod tests {
 
     #[test]
     fn recognized_models_load_silently() {
-        // Every alias and full ID in `KNOWN_MODELS` (incl. `opusplan` and the full ID
-        // `claude-fable-5`, which has no `fable` alias) passes through with no warning.
-        for model in ["opus", "opusplan", "claude-fable-5"] {
+        // Every alias and full ID in `KNOWN_MODELS` passes through with no warning —
+        // incl. `opusplan`, and `fable` alongside both of its full IDs (the 2.1.280
+        // catalog aliases `fable` to `claude-fable-5-1`), and both 5.x opus IDs.
+        for model in [
+            "opus",
+            "opusplan",
+            "fable",
+            "claude-fable-5",
+            "claude-fable-5-1",
+            "claude-opus-5",
+            "claude-opus-5-5",
+        ] {
             let (cfg, warnings) =
                 validate(&agent_with(vec![scalar("model", model)])).expect("valid");
             assert_eq!(cfg.model.as_deref(), Some(model));
@@ -461,7 +475,7 @@ mod tests {
         // The key requirement: an unknown model is NEVER a hard error — it forwards to
         // `--model` verbatim and produces exactly one `UnknownModel` warning carrying the
         // agent, the value, and the setting's source line (`file` empty until stamped).
-        for model in ["fable", "gpt-5", "opsu"] {
+        for model in ["opus-4-8", "gpt-5", "opsu"] {
             let (cfg, warnings) =
                 validate(&agent_with(vec![scalar("model", model)])).expect("still valid");
             assert_eq!(
@@ -495,8 +509,11 @@ mod tests {
         // Typo (near edit distance) — `nearest_keyword` catches `opsu → opus`.
         assert_eq!(suggest_model("opsu").as_deref(), Some("opus"));
         // Too far for the edit-distance bound, but a full ID *contains* the token —
-        // the substring fallback catches `fable → claude-fable-5`.
-        assert_eq!(suggest_model("fable").as_deref(), Some("claude-fable-5"));
+        // the substring fallback catches `opus-4-8 → claude-opus-4-8`.
+        assert_eq!(
+            suggest_model("opus-4-8").as_deref(),
+            Some("claude-opus-4-8")
+        );
         // Neither matches ⇒ no guess.
         assert_eq!(suggest_model("gpt-5"), None);
     }

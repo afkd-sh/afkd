@@ -904,7 +904,7 @@ fn doctor_prints_config_warnings_before_the_host_section() {
     // child inherits the empty PATH (the shell is found by its absolute path, not PATH).
     let home = home_with_config(
         r#"
-        agent bot { worker claude { model fable } }
+        agent bot { worker claude { model gpt-5 } }
         service s { trigger interval { } run { run_agent bot { prompt "x" } } }
         "#,
     );
@@ -927,9 +927,11 @@ fn doctor_prints_config_warnings_before_the_host_section() {
         "config valid, host not ready ⇒ exit 3"
     );
     let combined = String::from_utf8_lossy(&output.stdout);
-    // The unknown-model warning (naming `fable`) lands ABOVE the first host row (`claude`).
+    // The unknown-model warning (naming `gpt-5`) lands ABOVE the first host row (`claude`).
+    // `gpt-5` earns no `→ Did you mean …` hint, so the warning line itself carries no
+    // `claude` and the `find` below can only land on the host section.
     let warn_at = combined
-        .find("fable")
+        .find("gpt-5")
         .unwrap_or_else(|| panic!("the unknown-model warning prints: {combined}"));
     let host_at = combined
         .find("claude")

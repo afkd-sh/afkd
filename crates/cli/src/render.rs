@@ -2068,7 +2068,7 @@ mod tests {
         // the config core's own wording (unlike `worker_warning_lines`, which filters to
         // the worker kind so the two run/reload surfaces don't double-print). Both kinds
         // survive, in source order, so the block is faithful ahead of the host section.
-        let warnings = vec![widen("afkd.conf", 5), unknown_model("bot", "fable")];
+        let warnings = vec![widen("afkd.conf", 5), unknown_model("bot", "gpt-5")];
         let lines = warning_lines(&warnings);
         assert_eq!(
             lines,
@@ -2079,7 +2079,7 @@ mod tests {
             lines[0].contains("Sandbox `loose`"),
             "config-layer kept: {lines:?}"
         );
-        assert!(lines[1].contains("fable"), "worker kept: {lines:?}");
+        assert!(lines[1].contains("gpt-5"), "worker kept: {lines:?}");
     }
 
     #[test]
@@ -2317,9 +2317,9 @@ mod tests {
             },
             ConfigWarning::UnknownModel {
                 agent: "coder".to_string(),
-                model: "fable".to_string(),
+                model: "opus-4-8".to_string(),
                 line: 3,
-                suggestion: Some("claude-fable-5".to_string()),
+                suggestion: Some("claude-opus-4-8".to_string()),
                 file: std::path::PathBuf::from("model.conf"),
             },
             ConfigWarning::MonthlyDayOvershoot {

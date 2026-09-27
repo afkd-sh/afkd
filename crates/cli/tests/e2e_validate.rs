@@ -295,15 +295,15 @@ fn an_unrecognized_model_is_a_warning_and_the_config_stays_valid() {
     // value forwards to claude as-is and earns one aligned `⚠` line with a "did you
     // mean" hint, but the config is still valid (exit 0, `✓ … valid`).
     let dir = dir_with_config(
-        "agent bot { worker claude { model fable } }\n\
+        "agent bot { worker claude { model opus-4-8 } }\n\
          service s { trigger interval { } run { run_agent bot { prompt \"x\" } } }\n",
     );
     let (stdout, stderr, code) = validate(dir.path());
     assert_eq!(code, Some(0), "a warning never changes the exit code");
     assert!(
         stderr.contains(
-            "Unrecognized model `fable` in agent `bot` — forwarded to the worker as \
-             written  → Did you mean `claude-fable-5`?"
+            "Unrecognized model `opus-4-8` in agent `bot` — forwarded to the worker as \
+             written  → Did you mean `claude-opus-4-8`?"
         ),
         "{stderr}"
     );
@@ -374,14 +374,14 @@ fn doctor_emits_the_unknown_model_warning_without_failing_on_it() {
     // a fault). The readiness verdict may be ready/not-ready depending on the host, so
     // the exit is only asserted to be non-error (never 1).
     let dir = dir_with_config(
-        "agent bot { worker claude { model fable } }\n\
+        "agent bot { worker claude { model opus-4-8 } }\n\
          service s { trigger interval { } run { run_agent bot { prompt \"x\" } } }\n",
     );
     let out = run_subcommand(dir.path(), "doctor");
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
         stderr.contains(
-            "Unrecognized model `fable` in agent `bot` — forwarded to the worker as written"
+            "Unrecognized model `opus-4-8` in agent `bot` — forwarded to the worker as written"
         ),
         "{stderr}"
     );

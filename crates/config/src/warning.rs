@@ -962,22 +962,22 @@ mod tests {
     fn unknown_model_renders_with_and_without_a_suggestion() {
         let with_hint = ConfigWarning::UnknownModel {
             agent: "selfdev_critic".to_string(),
-            model: "fable".to_string(),
+            model: "opus-4-8".to_string(),
             line: 45,
-            suggestion: Some("claude-fable-5".to_string()),
+            suggestion: Some("claude-opus-4-8".to_string()),
             file: PathBuf::from("selfdev.conf"),
         };
         assert_eq!(with_hint.location(), "selfdev.conf:45");
         assert_eq!(
             with_hint.card_body(),
-            "Unrecognized model `fable` in agent `selfdev_critic` — forwarded to the worker \
+            "Unrecognized model `opus-4-8` in agent `selfdev_critic` — forwarded to the worker \
              as written"
         );
-        assert_eq!(with_hint.card_fix(), "Did you mean `claude-fable-5`?");
+        assert_eq!(with_hint.card_fix(), "Did you mean `claude-opus-4-8`?");
         assert_eq!(
             with_hint.to_string(),
-            "selfdev.conf:45  Unrecognized model `fable` in agent `selfdev_critic` \
-             — forwarded to the worker as written  → Did you mean `claude-fable-5`?",
+            "selfdev.conf:45  Unrecognized model `opus-4-8` in agent `selfdev_critic` \
+             — forwarded to the worker as written  → Did you mean `claude-opus-4-8`?",
         );
         // No near match ⇒ no `→ fix` (and the `Display` drops the ` → …` tail).
         let no_hint = ConfigWarning::UnknownModel {
@@ -1347,9 +1347,9 @@ mod tests {
     fn with_source_file_stamps_the_location() {
         let unstamped = ConfigWarning::UnknownModel {
             agent: "a".to_string(),
-            model: "fable".to_string(),
+            model: "opus-4-8".to_string(),
             line: 45,
-            suggestion: Some("claude-fable-5".to_string()),
+            suggestion: Some("claude-opus-4-8".to_string()),
             file: PathBuf::new(),
         };
         assert_eq!(unstamped.location(), ":45");
@@ -1575,9 +1575,9 @@ mod tests {
             },
             ConfigWarning::UnknownModel {
                 agent: "媒体-editor".to_string(),
-                model: "fable".to_string(),
+                model: "opus-4-8".to_string(),
                 line: 5,
-                suggestion: Some("claude-fable-5".to_string()),
+                suggestion: Some("claude-opus-4-8".to_string()),
                 file: conf(),
             },
             ConfigWarning::UnknownModel {

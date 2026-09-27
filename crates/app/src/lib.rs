@@ -3943,7 +3943,7 @@ service ingest {
         std::fs::write(
             &path,
             r#"
-            agent bot { worker claude { model fable } }
+            agent bot { worker claude { model opus-4-8 } }
             service s {
               work_dir "/repo"
               trigger interval { }
@@ -3975,8 +3975,8 @@ service ingest {
             unreachable!("filtered to UnknownModel");
         };
         assert_eq!(agent, "bot");
-        assert_eq!(model, "fable");
-        assert_eq!(suggestion.as_deref(), Some("claude-fable-5"));
+        assert_eq!(model, "opus-4-8");
+        assert_eq!(suggestion.as_deref(), Some("claude-opus-4-8"));
         assert_eq!(file, &path, "the wiring seam stamped the root config path");
         let _ = std::fs::remove_file(&path);
     }
