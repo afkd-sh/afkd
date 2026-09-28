@@ -1,0 +1,2661 @@
+//! The type checker (lang-v2 §5-§8, §14, §15): the §18.2 "Types", "Procs", "Calls"
+//! and "Scopes" checks that need no settings schema.
+//!
+//! [`check`] runs after [`resolve`](crate::resolve()) over the same program. It walks
+//! every declaration in the resolver's order, giving each expression a [`Type`], and
+//! reports what does not fit: operands, arguments, returns, conditions, interpolations,
+//! `??`, field access and indexing, the shape of a call, and the statement rules of
+//! procs, `parallel` and `with`. Constants and proc signatures are typed lazily and
+//! memoized, so a name used before its declaration is typed once, in its own scope.
+//!
+//! Decisions the spec leaves to the checker:
+//! - **No cascades.** Wherever the resolver or the constant evaluator reports (an
+//!   undefined name, a package or plugin used as a value, a missing member or
+//!   expansion, what a constant cannot hold at load), the checker gives
+//!   [`Type::Unknown`] and adds nothing, and `Unknown` fits everything.
+//! - **Settings are typed, not schema-checked.** A setting's value is checked for its
+//!   own consistency (operators, interpolation, mixed lists, `??`), never against the
+//!   key's type, and an empty `[ ]` or `{ }` there takes its type from the schema.
+//! - **Plugins are open.** A plugin's members and the return of its actions are
+//!   `Unknown`, and a plugin agent's reply has typed core fields only; the manifest
+//!   types the rest.
+//! - **Arguments bind by kind** (§6.6, §8.1): a parameter without `~` only
+//!   positionally, defaulted or not, and one with `~` only by name.
+//! - **Choices.** A plain string literal where a choice is wanted, or compared with a
+//!   choice, must be one of its strings, and then has that one-string choice type.
+//! - **Parentheses are transparent** to the expression-statement rule, the left side of
+//!   `??` and the operand of `with`.
+//! - **The running service** (§14.3) is `self`, and in a slot of a service that is not
+//!   templated, that service's own name.
+//! - **Load-time ints** (`queue.set_slots`, `parallel(max=N)`) are judged when written
+//!   as a literal, a negated literal or an int constant.
+
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+
+use crate::ast::{
+    self, Arg, BinaryOp, Block, Body, DeclValue, DefKind, Definition, Else, Expr, ExprKind,
+    ForHead, ForIter, ForStmt, Ident, IfStmt, Item, MapEntry, Member, ParallelBody, Proc,
+    SettingValue, Stmt, StmtKind, StrLit, StrPart, UnaryOp,
+};
+use crate::consts::Value;
+use crate::diag::{Diagnostic, Severity, Span};
+use crate::package::{FileDiagnostic, FileId, Program};
+use crate::resolve::{flatten, identity, member_key, member_span, Resolved, Target, TopName};
+use crate::stdlib::{self, StdFn};
+use crate::suggest::nearest;
+use crate::types::{
+    kind_text, reply_field, result_field, ParamTy, Presence, ReplyField, SigParam, Signature, Type,
+    REPLY_FIELDS, RESULT_FIELDS,
+};
+
+/// What [`check`] returns: the type errors of the program.
+#[derive(Debug)]
+pub struct Checked {
+    /// Every error, ordered by file, then by where it starts.
+    pub diagnostics: Vec<FileDiagnostic>,
+}
+
+impl Checked {
+    /// Every diagnostic in the §18.1 text form, back to back.
+    pub fn render_diagnostics(&self, program: &Program) -> String {
+        self.diagnostics
+            .iter()
+            .map(|d| d.diagnostic.render(program.source(d.file)))
+            .collect()
+    }
+
+    /// Whether any diagnostic is an error.
+    pub fn has_errors(&self) -> bool {
+        self.diagnostics
+            .iter()
+            .any(|d| d.diagnostic.severity == Severity::Error)
+    }
+}
+
+/// Type-checks `program`, which `resolved` resolved.
+pub fn check<'p>(program: &'p Program, resolved: &Resolved<'p>) -> Checked {
+    let mut checker = Checker::new(program, resolved);
+    checker.walk_all();
+    checker.recursion();
+    checker.finish()
+}
+
+// --- The checker's state -------------------------------------------------------------
+
+/// A declaration, by address: every declaration of the program lives as long as it.
+type DeclKey = *const ast::Decl;
+
+fn key(decl: &ast::Decl) -> DeclKey {
+    decl
+}
+
+/// Where a declaration is: its file, its package, and the template `for` heads around
+/// it, outermost first.
+struct DeclSite<'a> {
+    decl: &'a ast::Decl,
+    file: FileId,
+    pkg: &'a str,
+    fors: Vec<&'a ForHead>,
+}
+
+/// A call from one proc to another, for the recursion check (§8.2).
+struct Edge {
+    from: DeclKey,
+    to: DeclKey,
+    file: FileId,
+    span: Span,
+}
+
+struct Checker<'a> {
+    program: &'a Program,
+    resolved: &'a Resolved<'a>,
+    /// Every declaration's site.
+    sites: HashMap<DeclKey, DeclSite<'a>>,
+    /// Each constant's type, once typed.
+    consts: HashMap<DeclKey, Type>,
+    /// The constants being typed, so a cycle, which the evaluator reports, ends.
+    typing: HashSet<DeclKey>,
+    /// Each proc's signature, once built.
+    sigs: HashMap<DeclKey, Rc<Signature>>,
+    /// Each template `for` head's binding types, by file and head start.
+    heads: HashMap<(FileId, usize), Vec<Type>>,
+    /// Reads that may be absent (§5.7): `env.NAME`, `env[e]`, `m.k`, `m[k]`.
+    absent: HashSet<(FileId, usize, usize)>,
+    edges: Vec<Edge>,
+    diags: Vec<FileDiagnostic>,
+}
+
+/// What an expression is evaluated for, which decides what may appear in it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Site {
+    /// A proc body or code slot.
+    Code,
+    /// A setting's value, typed without its schema.
+    Setting,
+    /// A constant's value, a template `for`'s head or a templated name's index: what
+    /// the constant evaluator reports there is not reported again.
+    LoadTime,
+    /// A parameter's default, which only literals and constants may make (§8.1).
+    Default,
+}
+
+/// The code an expression is in, for `return` and the running service.
+#[derive(Clone)]
+enum Code<'a> {
+    /// Not in code.
+    None,
+    /// A code slot, of this service when it is one and not templated.
+    Slot { service: Option<&'a ast::Decl> },
+    /// A proc's body, with its return type.
+    Proc {
+        decl: &'a ast::Decl,
+        ret: Option<Type>,
+    },
+}
+
+/// A local, parameter or loop variable, and its type.
+struct Local<'a> {
+    name: &'a str,
+    ty: Type,
+    /// The `parallel` branch depth it is declared at.
+    branch: usize,
+    span: Span,
+    /// A loop variable, whose assignment the resolver reports.
+    loop_var: bool,
+}
+
+/// Where the walk is: the file, the scope stack, and the context.
+struct Scope<'a> {
+    file: FileId,
+    frames: Vec<Vec<Local<'a>>>,
+    site: Site,
+    code: Code<'a>,
+    /// How many `parallel` branches the walk is inside.
+    branch: usize,
+    /// The enclosing `for`s, counted per branch level, innermost last.
+    loops: Vec<usize>,
+}
+
+impl<'a> Scope<'a> {
+    fn new(file: FileId, site: Site) -> Self {
+        Self {
+            file,
+            frames: Vec::new(),
+            site,
+            code: Code::None,
+            branch: 0,
+            loops: vec![0],
+        }
+    }
+
+    fn local(&self, name: &str) -> Option<&Local<'a>> {
+        self.frames
+            .iter()
+            .rev()
+            .flat_map(|frame| frame.iter().rev())
+            .find(|local| local.name == name)
+    }
+}
+
+/// How an expression is used, for the few checks that depend on it.
+#[derive(Clone, Copy, Default)]
+struct Pos {
+    /// The operand of `with`, where a scope belongs.
+    with_operand: bool,
+    /// A whole argument of a std namespace's function, where the resolver left an
+    /// unresolved bare word to this check.
+    std_arg: bool,
+}
+
+const VALUE: Pos = Pos {
+    with_operand: false,
+    std_arg: false,
+};
+
+/// Why a value is expected to have a type, for the note under a mismatch.
+enum Why<'s> {
+    Plain,
+    Param {
+        param: &'s SigParam,
+        callee: &'s str,
+    },
+    Return {
+        proc: &'s str,
+        ty: &'s Type,
+    },
+}
+
+/// What a call calls.
+enum Callee<'a> {
+    Proc(&'a ast::Decl),
+    Std(&'static StdFn),
+    /// A plugin action, or a callee already reported: its arguments are only typed.
+    Open,
+}
+
+/// What the static part of a field chain names, before any value's fields.
+struct Head {
+    ty: Type,
+    /// How many members it took.
+    used: usize,
+    /// `env.NAME`, which may be absent.
+    absent: bool,
+}
+
+impl Head {
+    fn value(ty: Type, used: usize) -> Self {
+        Self {
+            ty,
+            used,
+            absent: false,
+        }
+    }
+
+    /// Nothing more to type: reported, or not typeable here.
+    fn done(members: usize) -> Self {
+        Self::value(Type::Unknown, members)
+    }
+}
+
+const EMPTY_HINT: &str =
+    "write it where its type is known, such as an argument or an assignment to a typed local";
+
+impl<'a> Checker<'a> {
+    fn new(program: &'a Program, resolved: &'a Resolved<'a>) -> Self {
+        let mut checker = Self {
+            program,
+            resolved,
+            sites: HashMap::new(),
+            consts: HashMap::new(),
+            typing: HashSet::new(),
+            sigs: HashMap::new(),
+            heads: HashMap::new(),
+            absent: HashSet::new(),
+            edges: Vec::new(),
+            diags: Vec::new(),
+        };
+        for (pkg, package) in &program.packages {
+            for file in &package.files {
+                let mut fors = Vec::new();
+                for item in &file.ast.items {
+                    checker.index_item(file.id, pkg.as_str(), item, &mut fors);
+                }
+            }
+        }
+        checker
+    }
+
+    fn index_item(
+        &mut self,
+        file: FileId,
+        pkg: &'a str,
+        item: &'a Item,
+        fors: &mut Vec<&'a ForHead>,
+    ) {
+        match item {
+            Item::Decl(decl) => {
+                let site = DeclSite {
+                    decl,
+                    file,
+                    pkg,
+                    fors: fors.clone(),
+                };
+                self.sites.insert(key(decl), site);
+            }
+            Item::For(tfor) => {
+                fors.push(&tfor.head);
+                for item in &tfor.items {
+                    self.index_item(file, pkg, item, fors);
+                }
+                fors.pop();
+            }
+            Item::Daemon(_) => {}
+        }
+    }
+
+    // --- Diagnostics ------------------------------------------------------------------
+
+    fn push(&mut self, file: FileId, diagnostic: Diagnostic) {
+        self.diags.push(FileDiagnostic { file, diagnostic });
+    }
+
+    /// `(path:line)` for `span` of `file`, to close a label's text.
+    fn at(&self, file: FileId, span: Span) -> String {
+        let source = self.program.source(file);
+        format!("({}:{})", source.path(), source.position(span.start).line)
+    }
+
+    /// The source text `span` of `file` covers.
+    fn text(&self, file: FileId, span: Span) -> &'a str {
+        &self.program.source(file).text()[span.start..span.end]
+    }
+
+    fn error(&mut self, sc: &Scope<'a>, span: Span, message: impl Into<String>) {
+        self.push(sc.file, Diagnostic::error(span, message));
+    }
+
+    fn mismatch(&mut self, sc: &Scope<'a>, span: Span, expected: &Type, found: &Type, why: Why) {
+        let mut diag = Diagnostic::error(span, format!("expected {expected}, found {found}"));
+        match why {
+            Why::Plain => {}
+            Why::Param { param, callee } => {
+                if let Some((file, at)) = param.at {
+                    diag = diag.note(format!(
+                        "parameter {} of {callee} is declared here {}",
+                        param.name,
+                        self.at(file, at)
+                    ));
+                }
+            }
+            Why::Return { proc, ty } => diag = diag.note(format!("{proc} returns {ty}")),
+        }
+        if matches!(expected, Type::Choice(_)) && *found == Type::String {
+            diag = diag.hint(
+                "only a literal of the choice, or a value of the same or a narrower choice type, fits",
+            );
+        }
+        self.push(sc.file, diag);
+    }
+
+    /// A call, send, `self` or `run.*` in a parameter's default (§8.1).
+    fn not_default(&mut self, sc: &Scope<'a>, span: Span) {
+        self.error(
+            sc,
+            span,
+            "a default is a load-time value: literals and constants",
+        );
+    }
+
+    fn lookup(&self, file: FileId, name: &str) -> Option<Target<'a>> {
+        self.resolved.lookup(self.program, file, name)
+    }
+
+    // --- The walk ---------------------------------------------------------------------
+
+    fn walk_all(&mut self) {
+        let program = self.program;
+        for package in program.packages.values() {
+            for file in &package.files {
+                let mut sc = Scope::new(file.id, Site::LoadTime);
+                for item in &file.ast.items {
+                    self.walk_item(&mut sc, item);
+                }
+            }
+        }
+    }
+
+    fn walk_item(&mut self, sc: &mut Scope<'a>, item: &'a Item) {
+        match item {
+            Item::Decl(decl) => {
+                // The evaluator reports an index that is not a string or an int.
+                if let Some(index) = &decl.name.index {
+                    self.expr(sc, index, None, VALUE);
+                }
+                match &decl.value {
+                    DeclValue::Const(_) => {
+                        self.const_type(decl);
+                    }
+                    DeclValue::Def(def) => {
+                        if let Some(body) = &def.body {
+                            let service = (def.kind == DefKind::Service
+                                && decl.name.index.is_none())
+                            .then_some(decl);
+                            self.settings(sc, body, service);
+                            if def.kind == DefKind::Service {
+                                self.slot_wrap(sc, decl, body);
+                            }
+                        }
+                    }
+                    DeclValue::Proc(proc) => self.proc(sc, decl, proc),
+                }
+            }
+            Item::For(tfor) => {
+                let types = self.for_types(sc, &tfor.head, true);
+                sc.frames.push(bind_locals(&tfor.head, types, 0));
+                for item in &tfor.items {
+                    self.walk_item(sc, item);
+                }
+                sc.frames.pop();
+            }
+            Item::Daemon(daemon) => self.settings(sc, &daemon.body, None),
+        }
+    }
+
+    /// Runs `f` in `code` at `site`, outside any `parallel` branch or `for`.
+    fn in_code<R>(
+        &mut self,
+        sc: &mut Scope<'a>,
+        site: Site,
+        code: Code<'a>,
+        f: impl FnOnce(&mut Self, &mut Scope<'a>) -> R,
+    ) -> R {
+        let site = std::mem::replace(&mut sc.site, site);
+        let code = std::mem::replace(&mut sc.code, code);
+        let branch = std::mem::take(&mut sc.branch);
+        let loops = std::mem::replace(&mut sc.loops, vec![0]);
+        let out = f(self, sc);
+        sc.site = site;
+        sc.code = code;
+        sc.branch = branch;
+        sc.loops = loops;
+        out
+    }
+
+    /// A settings body: each value typed for its own consistency, each code slot
+    /// walked as code.
+    fn settings(&mut self, sc: &mut Scope<'a>, body: &'a Body, service: Option<&'a ast::Decl>) {
+        for setting in &body.settings {
+            match &setting.value {
+                SettingValue::Expr(value) => {
+                    self.in_code(sc, Site::Setting, Code::None, |this, sc| {
+                        this.expr(sc, value, None, VALUE);
+                    });
+                }
+                SettingValue::Jitter { lo, hi, .. } => {
+                    self.in_code(sc, Site::Setting, Code::None, |this, sc| {
+                        this.expr(sc, lo, None, VALUE);
+                        this.expr(sc, hi, None, VALUE);
+                    });
+                }
+                SettingValue::Block(block) => {
+                    self.in_code(sc, Site::Code, Code::Slot { service }, |this, sc| {
+                        this.block(sc, block);
+                    });
+                }
+                SettingValue::Body(body) => self.settings(sc, body, service),
+            }
+        }
+    }
+
+    /// §15.1: every slot of a service wrapped entirely in the same `sandbox(…)` or
+    /// `env.vars(…)` belongs in the service's own setting.
+    fn slot_wrap(&mut self, sc: &Scope<'a>, decl: &'a ast::Decl, body: &'a Body) {
+        let slots: Vec<&Block> = body
+            .settings
+            .iter()
+            .filter(|s| s.key.name.starts_with("on_"))
+            .filter_map(|s| match &s.value {
+                SettingValue::Block(block) => Some(block),
+                _ => None,
+            })
+            .collect();
+        let wraps: Option<Vec<(&str, &Expr)>> = slots
+            .iter()
+            .map(|block| match block.stmts.as_slice() {
+                [Stmt {
+                    kind: StmtKind::With { scope, .. },
+                    ..
+                }] => self.withable(sc.file, scope),
+                _ => None,
+            })
+            .collect();
+        let Some(wraps) = wraps else { return };
+        let Some(&(first, first_call)) = wraps.first() else {
+            return;
+        };
+        let same = wraps.iter().all(|&(which, call)| {
+            which == first && same_args(call_args(call), call_args(first_call))
+        });
+        if !same {
+            return;
+        }
+        let (scope, setting) = if first == "sandbox" {
+            ("sandbox", "sandbox")
+        } else {
+            ("env overlay", "env")
+        };
+        let name = &decl.name.ident;
+        let shown = self.text(sc.file, first_call.span);
+        self.push(
+            sc.file,
+            Diagnostic::error(
+                name.span,
+                format!(
+                    "every slot of service \"{}\" runs inside the same {shown}",
+                    name.name
+                ),
+            )
+            .hint(format!(
+                "use the service's {setting} setting, which applies the {scope} to every slot"
+            )),
+        );
+    }
+
+    /// `sandbox(…)` or `env.vars(…)`, the scope `expr` enters, if it is one of them.
+    fn withable(&self, file: FileId, expr: &'a Expr) -> Option<(&'static str, &'a Expr)> {
+        let call = strip_parens(expr);
+        let ExprKind::Call { callee, .. } = &call.kind else {
+            return None;
+        };
+        let (root, members) = flatten(callee);
+        let ExprKind::Name(name) = &root.kind else {
+            return None;
+        };
+        match (self.lookup(file, name), members.as_slice()) {
+            (Some(Target::Prelude("sandbox")), []) => Some(("sandbox", call)),
+            (Some(Target::Std("env")), [(Member::Name(vars), _)]) if vars.name == "vars" => {
+                Some(("env.vars", call))
+            }
+            _ => None,
+        }
+    }
+
+    // --- Constants, definitions and template heads ------------------------------------
+
+    /// A scope at `decl`'s site: its file and the bindings of the template `for`s
+    /// around it.
+    fn site_scope(&mut self, decl: &'a ast::Decl, site: Site) -> Scope<'a> {
+        let at = &self.sites[&key(decl)];
+        let (file, fors) = (at.file, at.fors.clone());
+        let mut sc = Scope::new(file, Site::LoadTime);
+        for head in fors {
+            let types = self.for_types(&mut sc, head, true);
+            sc.frames.push(bind_locals(head, types, 0));
+        }
+        sc.site = site;
+        sc
+    }
+
+    /// Constant `decl`'s type, from its value, typed once.
+    fn const_type(&mut self, decl: &'a ast::Decl) -> Type {
+        let k = key(decl);
+        if let Some(ty) = self.consts.get(&k) {
+            return ty.clone();
+        }
+        let DeclValue::Const(value) = &decl.value else {
+            return Type::Unknown;
+        };
+        // On a cycle, which the evaluator reports.
+        if !self.typing.insert(k) {
+            return Type::Unknown;
+        }
+        let mut sc = self.site_scope(decl, Site::LoadTime);
+        let ty = self.expr(&mut sc, value, None, VALUE);
+        self.typing.remove(&k);
+        self.consts.insert(k, ty.clone());
+        ty
+    }
+
+    /// The type a name of `decl` has as a value, read at `span`.
+    fn decl_value(&mut self, sc: &Scope<'a>, decl: &'a ast::Decl, span: Span) -> Type {
+        match &decl.value {
+            DeclValue::Const(_) => self.const_type(decl),
+            // Not known at load, which the evaluator reports.
+            DeclValue::Def(_) | DeclValue::Proc(_) if sc.site == Site::LoadTime => Type::Unknown,
+            DeclValue::Def(def) => def_type(def),
+            DeclValue::Proc(_) => {
+                let shown = self.text(sc.file, span);
+                self.push(
+                    sc.file,
+                    Diagnostic::error(span, format!("proc \"{shown}\" is not a value: call it")),
+                );
+                Type::Unknown
+            }
+        }
+    }
+
+    /// The type of one expansion of templated name `base` of `pkg`: the expansions'
+    /// common type, `Unknown` when they have none.
+    fn group_item(&mut self, sc: &Scope<'a>, pkg: &str, base: &str) -> Type {
+        let resolved = self.resolved;
+        let Some(TopName::Group(expansions)) =
+            resolved.packages.get(pkg).and_then(|p| p.names.get(base))
+        else {
+            return Type::Unknown;
+        };
+        let mut seen = HashSet::new();
+        let mut common: Option<Type> = None;
+        for declared in expansions.values() {
+            let decl = declared.decl;
+            if !seen.insert(key(decl)) {
+                continue;
+            }
+            let ty = match &decl.value {
+                DeclValue::Const(_) => self.const_type(decl),
+                DeclValue::Def(def) if sc.site != Site::LoadTime => def_type(def),
+                _ => return Type::Unknown,
+            };
+            common = match common {
+                None => Some(ty),
+                Some(common) => match common.join(&ty) {
+                    Some(joined) => Some(joined),
+                    None => return Type::Unknown,
+                },
+            };
+        }
+        common.unwrap_or(Type::Unknown)
+    }
+
+    /// The types a `for` with `head` binds, in `head.binds` order. A template head's
+    /// are typed once, and what the evaluator reports on it is not reported again.
+    fn for_types(&mut self, sc: &mut Scope<'a>, head: &'a ForHead, template: bool) -> Vec<Type> {
+        let memo = (sc.file, head.span.start);
+        if template {
+            if let Some(types) = self.heads.get(&memo) {
+                return types.clone();
+            }
+        }
+        let n = head.binds.len();
+        let types = match &head.iter {
+            ForIter::Range { lo, hi } => {
+                self.expect(sc, lo, &Type::Int, VALUE, Why::Plain);
+                self.expect(sc, hi, &Type::Int, VALUE, Why::Plain);
+                if let (Some(second), false) = (head.binds.get(1), template) {
+                    self.error(sc, second.span, "a range binds one name");
+                }
+                let mut types = vec![Type::Int];
+                types.resize(n, Type::Unknown);
+                types
+            }
+            ForIter::Expr(iter) => {
+                let ty = self.expr(sc, iter, None, VALUE);
+                match (bind_types(&ty, n), template) {
+                    (Some(types), _) => types,
+                    (None, true) => vec![Type::Unknown; n],
+                    (None, false) => {
+                        self.error(sc, iter.span, format!("cannot iterate {}", a(&ty)));
+                        vec![Type::Unknown; n]
+                    }
+                }
+            }
+        };
+        if template {
+            self.heads.insert(memo, types.clone());
+        }
+        types
+    }
+
+    // --- Procs (§8) -------------------------------------------------------------------
+
+    fn proc(&mut self, sc: &mut Scope<'a>, decl: &'a ast::Decl, proc: &'a Proc) {
+        let (mut defaulted, mut named) = (false, false);
+        for param in &proc.params {
+            let name = &param.name;
+            if param.named_only.is_some() {
+                named = true;
+                continue;
+            }
+            if named {
+                self.error(
+                    sc,
+                    name.span,
+                    format!(
+                        "positional parameter {} follows a named-only one",
+                        name.name
+                    ),
+                );
+            } else if param.default.is_none() && param.ty.is_some() && defaulted {
+                self.error(
+                    sc,
+                    name.span,
+                    format!("required parameter {} follows a defaulted one", name.name),
+                );
+            }
+            defaulted |= param.default.is_some();
+        }
+        let sig = self.proc_sig(decl);
+        let ret = proc.ret.as_ref().map(Type::from_ast);
+        let code = Code::Proc {
+            decl,
+            ret: ret.clone(),
+        };
+        self.in_code(sc, Site::Code, code, |this, sc| {
+            let params = proc
+                .params
+                .iter()
+                .zip(&sig.params)
+                .filter(|(param, _)| param.name.name != "_")
+                .map(|(param, sig)| Local {
+                    name: &param.name.name,
+                    ty: match &sig.ty {
+                        ParamTy::Is(ty) => ty.clone(),
+                        ParamTy::Sized | ParamTy::AnyMap => Type::Unknown,
+                    },
+                    branch: 0,
+                    span: param.name.span,
+                    loop_var: false,
+                })
+                .collect();
+            sc.frames.push(params);
+            this.block(sc, &proc.body);
+            sc.frames.pop();
+        });
+        if let Some(ret) = ret.filter(|_| !terminates(&proc.body)) {
+            let end = proc.body.span.end;
+            self.push(
+                sc.file,
+                Diagnostic::error(
+                    Span::new(end.saturating_sub(1), end),
+                    format!(
+                        "proc \"{}\" can reach its end without returning {ret}",
+                        decl.name.ident.name
+                    ),
+                )
+                .hint("end every path with return or fail"),
+            );
+        }
+    }
+
+    /// Proc `decl`'s signature, built once: each parameter's type is its annotation,
+    /// else its default's, and each default is checked here.
+    fn proc_sig(&mut self, decl: &'a ast::Decl) -> Rc<Signature> {
+        if let Some(sig) = self.sigs.get(&key(decl)) {
+            return Rc::clone(sig);
+        }
+        let DeclValue::Proc(proc) = &decl.value else {
+            unreachable!("only a proc has a signature");
+        };
+        let mut sc = self.site_scope(decl, Site::Default);
+        let params = proc
+            .params
+            .iter()
+            .map(|param| {
+                let written = param.ty.as_ref().map(Type::from_ast);
+                let ty = match (written, &param.default) {
+                    (Some(ty), Some(default)) => {
+                        self.expect(&mut sc, default, &ty, VALUE, Why::Plain);
+                        ty
+                    }
+                    (Some(ty), None) => ty,
+                    (None, Some(default)) => self.expr(&mut sc, default, None, VALUE),
+                    // Reported by the parser.
+                    (None, None) => Type::Unknown,
+                };
+                SigParam {
+                    name: param.name.name.clone(),
+                    ty: ParamTy::Is(ty),
+                    named_only: param.named_only.is_some(),
+                    presence: if param.default.is_some() {
+                        Presence::Default
+                    } else {
+                        Presence::Required
+                    },
+                    at: Some((sc.file, param.name.span)),
+                }
+            })
+            .collect();
+        let sig = Rc::new(Signature {
+            params,
+            ret: proc.ret.as_ref().map(Type::from_ast),
+        });
+        self.sigs.insert(key(decl), Rc::clone(&sig));
+        sig
+    }
+
+    /// §8.2: the call graph is acyclic. Each cycle is reported once, at its first call.
+    fn recursion(&mut self) {
+        let mut graph: HashMap<DeclKey, Vec<DeclKey>> = HashMap::new();
+        for edge in &self.edges {
+            graph.entry(edge.from).or_default().push(edge.to);
+            graph.entry(edge.to).or_default();
+        }
+        let mut nodes: Vec<DeclKey> = graph.keys().copied().collect();
+        nodes.sort_by_key(|node| self.decl_order(*node));
+        for scc in tarjan(&nodes, &graph) {
+            let members: HashSet<DeclKey> = scc.iter().copied().collect();
+            let Some(first) = self
+                .edges
+                .iter()
+                .filter(|e| members.contains(&e.from) && members.contains(&e.to))
+                .filter(|e| scc.len() > 1 || e.from == e.to)
+                .min_by_key(|e| (e.file, e.span.start))
+            else {
+                continue;
+            };
+            let mut chain = vec![first.from];
+            chain.extend(path(&graph, &members, first.to, first.from));
+            let names: Vec<String> = chain.iter().map(|node| self.proc_name(*node)).collect();
+            let (file, span) = (first.file, first.span);
+            self.push(
+                file,
+                Diagnostic::error(span, format!("recursive call: {}", names.join(" -> ")))
+                    .hint("a proc cannot call itself, directly or through other procs"),
+            );
+        }
+    }
+
+    fn decl_order(&self, decl: DeclKey) -> (FileId, usize) {
+        let site = &self.sites[&decl];
+        (site.file, site.decl.span.start)
+    }
+
+    /// A proc's qualified identity (§3.6), for a cycle's chain.
+    fn proc_name(&self, decl: DeclKey) -> String {
+        let site = &self.sites[&decl];
+        identity(site.pkg, &site.decl.name.ident.name)
+    }
+
+    // --- Statements (§7) --------------------------------------------------------------
+
+    fn block(&mut self, sc: &mut Scope<'a>, block: &'a Block) {
+        sc.frames.push(Vec::new());
+        for stmt in &block.stmts {
+            self.stmt(sc, stmt);
+        }
+        sc.frames.pop();
+    }
+
+    fn stmt(&mut self, sc: &mut Scope<'a>, stmt: &'a Stmt) {
+        match &stmt.kind {
+            StmtKind::Let { name, value } => {
+                let ty = self.expr(sc, value, None, VALUE);
+                self.declare(sc, name, ty);
+            }
+            StmtKind::Assign { target, op, value } => self.assign(sc, target, *op, value),
+            StmtKind::If(stmt) => {
+                let mut next: Option<&'a IfStmt> = Some(stmt);
+                while let Some(stmt) = next {
+                    self.condition(sc, &stmt.cond);
+                    self.block(sc, &stmt.then);
+                    next = match &stmt.else_ {
+                        Some(Else::If(stmt)) => Some(stmt),
+                        Some(Else::Block(block)) => {
+                            self.block(sc, block);
+                            None
+                        }
+                        None => None,
+                    };
+                }
+            }
+            StmtKind::For(stmt) => self.for_stmt(sc, stmt),
+            StmtKind::Parallel { max, body } => self.parallel(sc, max.as_ref(), body),
+            StmtKind::With { scope, body } => {
+                let pos = Pos {
+                    with_operand: true,
+                    ..VALUE
+                };
+                let ty = self.expr(sc, strip_parens(scope), None, pos);
+                if !ty.fits(&Type::Scope) {
+                    self.error(sc, scope.span, format!("with takes a scope, found {ty}"));
+                }
+                self.block(sc, body);
+            }
+            StmtKind::Return(value) => self.ret(sc, stmt.span, value.as_ref()),
+            StmtKind::Break => {
+                if sc.loops.last().is_some_and(|&n| n > 0) {
+                    return;
+                }
+                // A `parallel for`'s `for` is the branch, not a loop its body breaks.
+                let message = if sc.branch > 0 {
+                    "break cannot leave a parallel branch"
+                } else {
+                    "break outside a for"
+                };
+                self.error(sc, stmt.span, message);
+            }
+            StmtKind::Fail(Some(lit)) | StmtKind::Shell(lit) => {
+                self.interps(sc, lit);
+            }
+            StmtKind::Fail(None) => {}
+            StmtKind::Block(block) => self.block(sc, block),
+            StmtKind::Expr(value) => self.expr_stmt(sc, value),
+        }
+    }
+
+    fn declare(&mut self, sc: &mut Scope<'a>, name: &'a Ident, ty: Type) {
+        if name.name == "_" {
+            return;
+        }
+        let local = Local {
+            name: &name.name,
+            ty,
+            branch: sc.branch,
+            span: name.span,
+            loop_var: false,
+        };
+        sc.frames
+            .last_mut()
+            .expect("a declaration is inside a frame")
+            .push(local);
+    }
+
+    /// §7.9: an expression statement is a call or a send, and discards no plain value.
+    fn expr_stmt(&mut self, sc: &mut Scope<'a>, value: &'a Expr) {
+        let inner = strip_parens(value);
+        match &inner.kind {
+            ExprKind::Call { callee, args } => {
+                let ret = self.call(sc, inner, callee, args, VALUE);
+                let discarded = ret.filter(|ty| {
+                    !matches!(
+                        ty,
+                        Type::Result | Type::Reply(_) | Type::Scope | Type::Unknown
+                    )
+                });
+                if let Some(ty) = discarded {
+                    let shown = self.text(sc.file, callee.span);
+                    self.push(
+                        sc.file,
+                        Diagnostic::error(
+                            value.span,
+                            format!("the {ty} that {shown} returns is discarded"),
+                        )
+                        .hint("use it, as in a condition or an assignment, or drop the call"),
+                    );
+                }
+            }
+            ExprKind::Send { .. } => {
+                self.expr(sc, inner, None, VALUE);
+            }
+            _ => {
+                self.expr(sc, value, None, VALUE);
+                self.error(
+                    sc,
+                    value.span,
+                    "an expression statement must be a call or a send",
+                );
+            }
+        }
+    }
+
+    fn assign(&mut self, sc: &mut Scope<'a>, target: &'a Expr, op: ast::AssignOp, value: &'a Expr) {
+        let (ty, root) = self.place(sc, target);
+        if let Some((name, span)) = root {
+            let note = format!("{name} is declared here {}", self.at(sc.file, span));
+            self.push(
+                sc.file,
+                Diagnostic::error(
+                    target.span,
+                    format!("a parallel branch cannot assign {name}, declared outside it"),
+                )
+                .note(note)
+                .hint("declare a local in the branch with :=, or assign after the parallel"),
+            );
+        }
+        let takes = match op {
+            ast::AssignOp::Set => true,
+            ast::AssignOp::Add => matches!(
+                ty,
+                Type::Int | Type::Duration | Type::List(_) | Type::Unknown
+            ),
+            ast::AssignOp::Sub => matches!(ty, Type::Int | Type::Duration | Type::Unknown),
+        };
+        if takes {
+            self.expect(sc, value, &ty, VALUE, Why::Plain);
+            return;
+        }
+        let needs = match op {
+            ast::AssignOp::Add => "an int, duration or list",
+            _ => "an int or duration",
+        };
+        self.error(
+            sc,
+            target.span,
+            format!("{} needs {needs}, found {ty}", op.as_str()),
+        );
+        self.expr(sc, value, None, VALUE);
+    }
+
+    /// An assignment target's type, and its root local when a `parallel` branch may
+    /// not assign it.
+    fn place(&mut self, sc: &mut Scope<'a>, target: &'a Expr) -> (Type, Option<(&'a str, Span)>) {
+        match &target.kind {
+            ExprKind::Name(name) => match sc.local(name) {
+                Some(local) => {
+                    let outer = local.branch < sc.branch && !local.loop_var;
+                    (local.ty.clone(), outer.then_some((local.name, local.span)))
+                }
+                // `_`, or not a local: the resolver's.
+                None => (Type::Unknown, None),
+            },
+            ExprKind::Field { base, member } => {
+                let (ty, root) = self.place(sc, base);
+                (self.member(sc, &ty, member).0, root)
+            }
+            ExprKind::Index { base, index } => {
+                let (ty, root) = self.place(sc, base);
+                (self.index_value(sc, &ty, base, index), root)
+            }
+            _ => (Type::Unknown, None),
+        }
+    }
+
+    fn for_stmt(&mut self, sc: &mut Scope<'a>, stmt: &'a ForStmt) {
+        let types = self.for_types(sc, &stmt.head, false);
+        sc.frames.push(bind_locals(&stmt.head, types, sc.branch));
+        *sc.loops.last_mut().expect("a loop count per branch") += 1;
+        self.block(sc, &stmt.body);
+        *sc.loops.last_mut().expect("a loop count per branch") -= 1;
+        sc.frames.pop();
+    }
+
+    fn parallel(&mut self, sc: &mut Scope<'a>, max: Option<&'a Expr>, body: &'a ParallelBody) {
+        if let Some(max) = max {
+            self.expect(sc, max, &Type::Int, VALUE, Why::Plain);
+            if let Some(n) = self.load_int(sc, max).filter(|n| *n < 1) {
+                self.error(sc, max.span, format!("max must be at least 1, not {n}"));
+            }
+        }
+        match body {
+            ParallelBody::Block(block) => {
+                sc.frames.push(Vec::new());
+                for stmt in &block.stmts {
+                    self.branch(sc, |this, sc| this.stmt(sc, stmt));
+                }
+                sc.frames.pop();
+            }
+            ParallelBody::For(stmt) => {
+                // The `for` is the branch: its body cannot break it.
+                let types = self.for_types(sc, &stmt.head, false);
+                self.branch(sc, |this, sc| {
+                    sc.frames.push(bind_locals(&stmt.head, types, sc.branch));
+                    this.block(sc, &stmt.body);
+                    sc.frames.pop();
+                });
+            }
+        }
+    }
+
+    /// Runs `f` one `parallel` branch deeper, with no `for` of its own yet.
+    fn branch(&mut self, sc: &mut Scope<'a>, f: impl FnOnce(&mut Self, &mut Scope<'a>)) {
+        sc.branch += 1;
+        sc.loops.push(0);
+        f(self, sc);
+        sc.loops.pop();
+        sc.branch -= 1;
+    }
+
+    fn ret(&mut self, sc: &mut Scope<'a>, span: Span, value: Option<&'a Expr>) {
+        if sc.branch > 0 {
+            if let Some(value) = value {
+                self.expr(sc, value, None, VALUE);
+            }
+            self.error(sc, span, "return cannot leave a parallel branch");
+            return;
+        }
+        match (sc.code.clone(), value) {
+            (
+                Code::Proc {
+                    decl,
+                    ret: Some(ty),
+                },
+                Some(value),
+            ) => {
+                let proc = decl.name.ident.name.as_str();
+                self.expect(sc, value, &ty, VALUE, Why::Return { proc, ty: &ty });
+            }
+            (Code::Proc { ret: Some(ty), .. }, None) => {
+                self.error(sc, span, format!("return needs a value of type {ty}"));
+            }
+            (Code::Proc { decl, ret: None }, Some(value)) => {
+                self.expr(sc, value, None, VALUE);
+                self.push(
+                    sc.file,
+                    Diagnostic::error(
+                        value.span,
+                        format!(
+                            "proc \"{}\" declares no return type, so return takes no value",
+                            decl.name.ident.name
+                        ),
+                    )
+                    .hint("declare one with -> T after the parameters"),
+                );
+            }
+            (Code::Slot { .. }, Some(value)) => {
+                self.expr(sc, value, None, VALUE);
+                self.error(sc, value.span, "a slot returns no value");
+            }
+            _ => {}
+        }
+    }
+
+    /// §5.5: `if`, `&&`, `||` and `!` take a `bool`.
+    fn condition(&mut self, sc: &mut Scope<'a>, cond: &'a Expr) {
+        let ty = self.expr(sc, cond, None, VALUE);
+        if ty.fits(&Type::Bool) {
+            return;
+        }
+        let shown = self.text(sc.file, cond.span);
+        let hint = match &ty {
+            Type::Result | Type::Reply(_) => Some(format!("test whether it succeeded: {shown}.ok")),
+            Type::String | Type::Choice(_) => Some(format!("compare it: {shown} != \"\"")),
+            Type::Int => Some(format!("compare it: {shown} > 0")),
+            Type::List(_) | Type::Map(_) => Some(format!("test its length: len({shown}) > 0")),
+            _ => None,
+        };
+        let mut diag = Diagnostic::error(cond.span, format!("a condition is a bool, found {ty}"));
+        if let Some(hint) = hint {
+            diag = diag.hint(hint);
+        }
+        self.push(sc.file, diag);
+    }
+
+    // --- Expressions (§6) -------------------------------------------------------------
+
+    /// `expr`'s type, given the type the context expects, if any: an empty literal
+    /// takes it, and a plain string literal is checked against an expected choice. A
+    /// mismatch with it is the caller's to report, through [`Checker::expect`].
+    fn expr(
+        &mut self,
+        sc: &mut Scope<'a>,
+        expr: &'a Expr,
+        expected: Option<&Type>,
+        pos: Pos,
+    ) -> Type {
+        match &expr.kind {
+            ExprKind::Int(_) => Type::Int,
+            ExprKind::Duration { .. } => Type::Duration,
+            ExprKind::Bool(_) => Type::Bool,
+            ExprKind::Str(lit) => self.string(sc, expr, lit, expected),
+            ExprKind::SelfRef => match sc.site {
+                // Not known at load, which the evaluator reports.
+                Site::LoadTime => Type::Unknown,
+                Site::Default => {
+                    self.not_default(sc, expr.span);
+                    Type::Unknown
+                }
+                Site::Code | Site::Setting => Type::Service,
+            },
+            ExprKind::Name(name) => self.name(sc, name, expr.span, pos),
+            ExprKind::List(items) => self.list(sc, expr.span, items, expected),
+            ExprKind::Map(entries) => self.map(sc, expr.span, entries, expected),
+            ExprKind::Paren(inner) => self.expr(
+                sc,
+                inner,
+                expected,
+                Pos {
+                    std_arg: false,
+                    ..pos
+                },
+            ),
+            ExprKind::Unary { op, operand } => match op {
+                UnaryOp::Not => {
+                    self.condition(sc, operand);
+                    Type::Bool
+                }
+                UnaryOp::Neg => {
+                    let ty = self.expr(sc, operand, None, VALUE);
+                    if matches!(ty, Type::Int | Type::Duration | Type::Unknown) {
+                        return ty;
+                    }
+                    self.error(sc, expr.span, format!("cannot apply - to {ty}"));
+                    Type::Unknown
+                }
+            },
+            ExprKind::Binary { op, lhs, rhs, .. } => self.binary(sc, expr, *op, lhs, rhs, expected),
+            ExprKind::Field { .. } => self.chain(sc, expr),
+            ExprKind::Index { base, index } => self.index(sc, expr, base, index),
+            ExprKind::Call { callee, args } => match self.call(sc, expr, callee, args, pos) {
+                Some(ty) => ty,
+                None => {
+                    let shown = self.text(sc.file, callee.span);
+                    self.push(
+                        sc.file,
+                        Diagnostic::error(
+                            expr.span,
+                            format!("{shown} returns nothing, so it is a statement only"),
+                        ),
+                    );
+                    Type::Unknown
+                }
+            },
+            ExprKind::Send { agent, prompt } => self.send(sc, expr, agent, prompt),
+            ExprKind::Error => Type::Unknown,
+        }
+    }
+
+    /// `expr` checked against `expected`, reporting a mismatch with the note `why`
+    /// gives.
+    fn expect(
+        &mut self,
+        sc: &mut Scope<'a>,
+        expr: &'a Expr,
+        expected: &Type,
+        pos: Pos,
+        why: Why,
+    ) -> Type {
+        let ty = self.expr(sc, expr, Some(expected), pos);
+        if !ty.fits(expected) {
+            self.mismatch(sc, expr.span, expected, &ty, why);
+        }
+        ty
+    }
+
+    fn name(&mut self, sc: &mut Scope<'a>, name: &str, span: Span, pos: Pos) -> Type {
+        if name == "_" {
+            // Reported by the resolver.
+            return Type::Unknown;
+        }
+        if let Some(local) = sc.local(name) {
+            return local.ty.clone();
+        }
+        match self.lookup(sc.file, name) {
+            None => {
+                // The resolver left a bare word here to the schema, which a std
+                // function does not have.
+                if pos.std_arg {
+                    self.push(
+                        sc.file,
+                        Diagnostic::error(span, format!("unknown name \"{name}\""))
+                            .note("std functions take no bare enum words"),
+                    );
+                }
+                Type::Unknown
+            }
+            Some(Target::Decl { decl, .. }) => self.decl_value(sc, decl, span),
+            Some(Target::Group { pkg, base }) => {
+                if sc.site == Site::LoadTime {
+                    return Type::Unknown;
+                }
+                Type::Map(Box::new(self.group_item(sc, pkg, base)))
+            }
+            Some(Target::Prelude(p)) => {
+                if sc.site != Site::LoadTime {
+                    self.push(
+                        sc.file,
+                        Diagnostic::error(
+                            span,
+                            format!("prelude function \"{p}\" is not a value: call it"),
+                        ),
+                    );
+                }
+                Type::Unknown
+            }
+            // Packages, plugins and std namespaces are the resolver's; a failed import
+            // the loader's.
+            Some(Target::Package(_) | Target::Plugin | Target::Std(_) | Target::Unknown) => {
+                Type::Unknown
+            }
+        }
+    }
+
+    /// A `"…"` or backtick string (§2.6).
+    fn string(
+        &mut self,
+        sc: &mut Scope<'a>,
+        expr: &'a Expr,
+        lit: &'a StrLit,
+        expected: Option<&Type>,
+    ) -> Type {
+        let types = self.interps(sc, lit);
+        if let ([StrPart::Interp(inner)], [ty]) = (lit.parts.as_slice(), types.as_slice()) {
+            if ty.is_string() {
+                let shown = self.text(sc.file, inner.span);
+                self.push(
+                    sc.file,
+                    Diagnostic::error(
+                        expr.span,
+                        format!("a string that is only #{{{shown}}} is {shown} itself"),
+                    )
+                    .hint(format!("write {shown}")),
+                );
+            }
+        }
+        match (expected, lit.plain()) {
+            (Some(Type::Choice(choices)), Some(text)) => {
+                if choices.contains(&text) {
+                    return Type::Choice([text].into());
+                }
+                let set = Type::Choice(choices.clone());
+                let mut diag =
+                    Diagnostic::error(expr.span, format!("\"{text}\" is not one of {set}"));
+                let spellings: Vec<&str> = choices.iter().map(String::as_str).collect();
+                if let Some(near) = nearest(&text, &spellings) {
+                    diag = diag.hint(format!("did you mean \"{near}\"?"));
+                }
+                self.push(sc.file, diag);
+                Type::Unknown
+            }
+            _ => Type::String,
+        }
+    }
+
+    /// Each `#{…}` of `lit`, which must be a value that interpolates, and its type.
+    fn interps(&mut self, sc: &mut Scope<'a>, lit: &'a StrLit) -> Vec<Type> {
+        let mut types = Vec::new();
+        for part in &lit.parts {
+            if let StrPart::Interp(value) = part {
+                let ty = self.expr(sc, value, None, VALUE);
+                if !ty.interpolates() {
+                    self.push(
+                        sc.file,
+                        Diagnostic::error(value.span, format!("cannot interpolate {}", a(&ty)))
+                            .hint("#{…} takes a string, int, duration or bool"),
+                    );
+                }
+                types.push(ty);
+            }
+        }
+        types
+    }
+
+    /// An empty `[ ]` or `{ }`, which takes its type from `expected` (§5.3).
+    fn empty(&mut self, sc: &Scope<'a>, span: Span, expected: Option<&Type>, list: bool) -> Type {
+        match expected {
+            Some(ty @ (Type::List(_) | Type::Unknown)) if list => ty.clone(),
+            Some(ty @ (Type::Map(_) | Type::Unknown)) if !list => ty.clone(),
+            // Not a collection: the mismatch is the caller's.
+            Some(_) if list => Type::List(Box::new(Type::Unknown)),
+            Some(_) => Type::Map(Box::new(Type::Unknown)),
+            // The setting's schema types it.
+            None if sc.site == Site::Setting => Type::Unknown,
+            None => {
+                let message = if list {
+                    "cannot infer the item type of an empty list"
+                } else {
+                    "cannot infer the value type of an empty map"
+                };
+                self.push(sc.file, Diagnostic::error(span, message).hint(EMPTY_HINT));
+                Type::Unknown
+            }
+        }
+    }
+
+    fn list(
+        &mut self,
+        sc: &mut Scope<'a>,
+        span: Span,
+        items: &'a [Expr],
+        expected: Option<&Type>,
+    ) -> Type {
+        if items.is_empty() {
+            return self.empty(sc, span, expected, true);
+        }
+        if let Some(Type::List(item)) = expected {
+            for value in items {
+                self.expect(sc, value, item, VALUE, Why::Plain);
+            }
+            return Type::List(item.clone());
+        }
+        let values: Vec<&'a Expr> = items.iter().collect();
+        Type::List(Box::new(self.common(sc, &values, "list items")))
+    }
+
+    fn map(
+        &mut self,
+        sc: &mut Scope<'a>,
+        span: Span,
+        entries: &'a [MapEntry],
+        expected: Option<&Type>,
+    ) -> Type {
+        if entries.is_empty() {
+            return self.empty(sc, span, expected, false);
+        }
+        if let Some(Type::Map(item)) = expected {
+            for entry in entries {
+                self.expect(sc, &entry.value, item, VALUE, Why::Plain);
+            }
+            return Type::Map(item.clone());
+        }
+        let values: Vec<&'a Expr> = entries.iter().map(|e| &e.value).collect();
+        Type::Map(Box::new(self.common(sc, &values, "map values")))
+    }
+
+    /// The one type `values` share: the first that is not an empty literal, joined
+    /// with each of the rest, which take theirs from it.
+    fn common(&mut self, sc: &mut Scope<'a>, values: &[&'a Expr], what: &str) -> Type {
+        let first = values
+            .iter()
+            .position(|v| !is_empty_literal(v))
+            .unwrap_or(0);
+        let mut common = self.expr(sc, values[first], None, VALUE);
+        for (i, value) in values.iter().enumerate() {
+            if i == first {
+                continue;
+            }
+            let context = is_empty_literal(value).then_some(&common).cloned();
+            let ty = self.expr(sc, value, context.as_ref(), VALUE);
+            match common.join(&ty) {
+                Some(joined) => common = joined,
+                None => self.error(
+                    sc,
+                    value.span,
+                    format!("{what} share one type: expected {common}, found {ty}"),
+                ),
+            }
+        }
+        common
+    }
+
+    fn binary(
+        &mut self,
+        sc: &mut Scope<'a>,
+        expr: &'a Expr,
+        op: BinaryOp,
+        lhs: &'a Expr,
+        rhs: &'a Expr,
+        expected: Option<&Type>,
+    ) -> Type {
+        use BinaryOp::*;
+        match op {
+            And | Or => {
+                self.condition(sc, lhs);
+                self.condition(sc, rhs);
+                Type::Bool
+            }
+            Coalesce => self.coalesce(sc, expr, lhs, rhs, expected),
+            Add | Sub | Mul | Div => {
+                let (l, r) = self.operands(sc, lhs, rhs, expected, false);
+                let ty = match (op, &l, &r) {
+                    (_, Type::Unknown, _) | (_, _, Type::Unknown) => Some(Type::Unknown),
+                    (_, Type::Int, Type::Int) => Some(Type::Int),
+                    (Add | Sub, Type::Duration, Type::Duration) => Some(Type::Duration),
+                    (Add, Type::List(a), Type::List(b)) => {
+                        a.join(b).map(|item| Type::List(Box::new(item)))
+                    }
+                    _ => None,
+                };
+                ty.unwrap_or_else(|| {
+                    let mut diag = Diagnostic::error(
+                        expr.span,
+                        format!("cannot apply {} to {l} and {r}", op.as_str()),
+                    );
+                    if op == Add && (l.is_string() || r.is_string()) {
+                        diag = diag.hint("build strings with interpolation: \"#{a}#{b}\"");
+                    }
+                    self.push(sc.file, diag);
+                    Type::Unknown
+                })
+            }
+            Eq | Ne | Lt | Le | Gt | Ge => {
+                let (l, r) = self.operands(sc, lhs, rhs, None, matches!(op, Eq | Ne));
+                match l.join(&r) {
+                    None => self.error(sc, expr.span, format!("cannot compare {l} with {r}")),
+                    Some(ty) if matches!(op, Eq | Ne) && !ty.comparable() => {
+                        self.error(sc, expr.span, format!("{ty} values cannot be compared"));
+                    }
+                    Some(ty) if !matches!(op, Eq | Ne) && !ty.ordered() => {
+                        self.error(sc, expr.span, format!("cannot order {ty}"));
+                    }
+                    Some(_) => {}
+                }
+                Type::Bool
+            }
+            In => {
+                if is_empty_literal(rhs) {
+                    let item = self.expr(sc, lhs, None, VALUE);
+                    self.expr(sc, rhs, Some(&Type::List(Box::new(item))), VALUE);
+                    return Type::Bool;
+                }
+                let container = self.expr(sc, rhs, None, VALUE);
+                match &container {
+                    Type::List(item) => {
+                        let ty = self.expr(sc, lhs, Some(item), VALUE);
+                        if ty.join(item).is_none() {
+                            self.error(sc, expr.span, format!("cannot compare {ty} with {item}"));
+                        }
+                    }
+                    Type::Map(_) => {
+                        self.expect(sc, lhs, &Type::String, VALUE, Why::Plain);
+                    }
+                    Type::Unknown => {
+                        self.expr(sc, lhs, None, VALUE);
+                    }
+                    other => {
+                        self.expr(sc, lhs, None, VALUE);
+                        self.error(
+                            sc,
+                            rhs.span,
+                            format!("in needs a list or map on the right, found {other}"),
+                        );
+                    }
+                }
+                Type::Bool
+            }
+        }
+    }
+
+    /// The two sides of a binary operator. An empty literal or a plain string literal
+    /// takes its type from the other side, which is typed first (§5.3); only with
+    /// `choices`, for `==` and `!=`, is the literal held to a choice's strings (§5.2).
+    /// Two empty literals take `expected`.
+    fn operands(
+        &mut self,
+        sc: &mut Scope<'a>,
+        lhs: &'a Expr,
+        rhs: &'a Expr,
+        expected: Option<&Type>,
+        choices: bool,
+    ) -> (Type, Type) {
+        let context = |ty: &Type| match ty {
+            Type::Choice(_) if !choices => Type::String,
+            ty => ty.clone(),
+        };
+        let (l_ctx, r_ctx) = (contextual(lhs), contextual(rhs));
+        if l_ctx && !r_ctx {
+            let r = self.expr(sc, rhs, None, VALUE);
+            let l = self.expr(sc, lhs, Some(&context(&r)), VALUE);
+            return (l, r);
+        }
+        let l = self.expr(sc, lhs, expected.filter(|_| is_empty_literal(lhs)), VALUE);
+        let r = self.expr(sc, rhs, r_ctx.then(|| context(&l)).as_ref(), VALUE);
+        (l, r)
+    }
+
+    /// `left ?? right` (§6.4): the left side may be absent, and both sides share a type.
+    fn coalesce(
+        &mut self,
+        sc: &mut Scope<'a>,
+        expr: &'a Expr,
+        lhs: &'a Expr,
+        rhs: &'a Expr,
+        expected: Option<&Type>,
+    ) -> Type {
+        let left = strip_parens(lhs);
+        let l = self.expr(sc, lhs, expected, VALUE);
+        if l != Type::Unknown && !self.is_absent(sc, left) {
+            self.push(
+                sc.file,
+                Diagnostic::error(lhs.span, "the left side of ?? can never be absent").hint(
+                    "?? supplies a value for an unset env.NAME or env[name], or a missing map key m.k or m[key]",
+                ),
+            );
+        }
+        let ty = if l == Type::Unknown {
+            self.expr(sc, rhs, expected, VALUE)
+        } else {
+            self.expect(sc, rhs, &l, VALUE, Why::Plain);
+            l
+        };
+        // `a ?? b ?? c` reads `(a ?? b) ?? c`: absent when `b` may be.
+        if self.is_absent(sc, strip_parens(rhs)) {
+            self.absent
+                .insert((sc.file, expr.span.start, expr.span.end));
+        }
+        ty
+    }
+
+    fn is_absent(&self, sc: &Scope<'a>, expr: &Expr) -> bool {
+        self.absent
+            .contains(&(sc.file, expr.span.start, expr.span.end))
+    }
+
+    fn mark_absent(&mut self, sc: &Scope<'a>, span: Span) {
+        self.absent.insert((sc.file, span.start, span.end));
+    }
+
+    // --- Fields and indexing (§6.5) ---------------------------------------------------
+
+    /// A field chain, `a.b.c`: its static part, a package's or template's member or a
+    /// std namespace's, then each field of the value.
+    fn chain(&mut self, sc: &mut Scope<'a>, expr: &'a Expr) -> Type {
+        let (root, members) = flatten(expr);
+        let head = self.chain_head(sc, root, &members);
+        let mut ty = head.ty;
+        let mut absent = head.absent && head.used == members.len();
+        for &(member, _) in members.iter().skip(head.used) {
+            let (next, key) = self.member(sc, &ty, member);
+            ty = next;
+            absent = key;
+        }
+        if absent {
+            self.mark_absent(sc, expr.span);
+        }
+        ty
+    }
+
+    fn chain_head(
+        &mut self,
+        sc: &mut Scope<'a>,
+        root: &'a Expr,
+        members: &[(&'a Member, Span)],
+    ) -> Head {
+        let all = members.len();
+        let ExprKind::Name(name) = &root.kind else {
+            return Head::value(self.expr(sc, root, None, VALUE), 0);
+        };
+        if name == "_" {
+            return Head::done(all);
+        }
+        if let Some(local) = sc.local(name) {
+            return Head::value(local.ty.clone(), 0);
+        }
+        // Undefined, which the resolver reports.
+        let Some(target) = self.lookup(sc.file, name) else {
+            return Head::done(all);
+        };
+        let (member, _) = members[0];
+        let through = |m: &Member| Span::new(root.span.start, member_span(m).end);
+        let resolved = self.resolved;
+        match target {
+            Target::Package(pkg) => {
+                // A missing member is the resolver's.
+                match resolved.packages[pkg].names.get(&member_key(member)) {
+                    None => Head::done(all),
+                    Some(TopName::Decl(declared)) => {
+                        Head::value(self.decl_value(sc, declared.decl, through(member)), 1)
+                    }
+                    Some(TopName::Group(expansions)) => match members.get(1) {
+                        None if sc.site == Site::LoadTime => Head::done(all),
+                        None => {
+                            let base = member_key(member);
+                            Head::value(Type::Map(Box::new(self.group_item(sc, pkg, &base))), 1)
+                        }
+                        Some(&(next, _)) => match expansions.get(&member_key(next)) {
+                            None => Head::done(all),
+                            Some(declared) => {
+                                Head::value(self.decl_value(sc, declared.decl, through(next)), 2)
+                            }
+                        },
+                    },
+                }
+            }
+            Target::Group { pkg, base } => {
+                let Some(TopName::Group(expansions)) = resolved.packages[pkg].names.get(base)
+                else {
+                    return Head::done(all);
+                };
+                match expansions.get(&member_key(member)) {
+                    None => Head::done(all),
+                    Some(declared) => {
+                        Head::value(self.decl_value(sc, declared.decl, through(member)), 1)
+                    }
+                }
+            }
+            Target::Std("env") => match member {
+                Member::Name(_) => Head {
+                    ty: Type::String,
+                    used: 1,
+                    absent: true,
+                },
+                Member::Copy { span, .. } => {
+                    let key = member_key(member);
+                    self.no_member(sc, *span, "env", &key);
+                    Head::done(all)
+                }
+            },
+            Target::Std("run") => {
+                if sc.site == Site::Default {
+                    self.not_default(sc, through(member));
+                    return Head::done(all);
+                }
+                let key = member_key(member);
+                match stdlib::run_field(&key) {
+                    Some(ty) => Head::value(ty, 1),
+                    None => {
+                        self.no_member(sc, member_span(member), "run", &key);
+                        Head::done(all)
+                    }
+                }
+            }
+            Target::Std(ns) => {
+                // Not known at load, which the evaluator reports.
+                if sc.site == Site::LoadTime {
+                    return Head::done(all);
+                }
+                let key = member_key(member);
+                if stdlib::lookup(Some(ns), &key).is_some() {
+                    self.error(
+                        sc,
+                        through(member),
+                        format!("{ns}.{key} is a function: call it"),
+                    );
+                } else {
+                    self.no_member(sc, member_span(member), ns, &key);
+                }
+                Head::done(all)
+            }
+            Target::Plugin | Target::Unknown => Head::done(all),
+            Target::Decl { .. } | Target::Prelude(_) => {
+                Head::value(self.expr(sc, root, None, VALUE), 0)
+            }
+        }
+    }
+
+    fn no_member(&mut self, sc: &Scope<'a>, span: Span, ns: &str, member: &str) {
+        let mut diag = Diagnostic::error(
+            span,
+            format!("std namespace {ns} has no member \"{member}\""),
+        );
+        if let Some(near) = nearest(member, &stdlib::members(ns)) {
+            diag = diag.hint(format!("did you mean \"{near}\"?"));
+        }
+        self.push(sc.file, diag);
+    }
+
+    /// Field `member` of a value of type `ty`, and whether it read a map key, which
+    /// may be absent.
+    fn member(&mut self, sc: &Scope<'a>, ty: &Type, member: &Member) -> (Type, bool) {
+        let name = match member {
+            Member::Name(name) => name,
+            Member::Copy { .. } if matches!(ty, Type::Service | Type::Unknown) => {
+                return (ty.clone(), false);
+            }
+            Member::Copy { index, span } => {
+                self.push(
+                    sc.file,
+                    Diagnostic::error(*span, format!(".{index} selects a service's instance copy"))
+                        .note(format!("this is {}", a(ty))),
+                );
+                return (Type::Unknown, false);
+            }
+        };
+        let field = name.name.as_str();
+        let (found, fields): (Option<Type>, &[&str]) = match ty {
+            Type::Unknown => return (Type::Unknown, false),
+            Type::Map(item) => return ((**item).clone(), true),
+            Type::Result => (result_field(field), &RESULT_FIELDS),
+            Type::Reply(kind) => match reply_field(kind.as_deref(), field) {
+                ReplyField::Found(ty) => (Some(ty), &[]),
+                ReplyField::Open => return (Type::Unknown, false),
+                ReplyField::NotForKind(kinds) => {
+                    self.push(
+                        sc.file,
+                        Diagnostic::error(name.span, format!("{ty} has no field \"{field}\""))
+                            .note(format!("{field} is a {kinds} field")),
+                    );
+                    return (Type::Unknown, false);
+                }
+                ReplyField::Missing => (None, &REPLY_FIELDS),
+            },
+            Type::Service => ((field == "name").then_some(Type::String), &["name"]),
+            _ => (None, &[]),
+        };
+        if let Some(found) = found {
+            return (found, false);
+        }
+        let mut diag = Diagnostic::error(name.span, format!("{ty} has no field \"{field}\""));
+        if let Some(near) = nearest(field, fields) {
+            diag = diag.hint(format!("did you mean \"{near}\"?"));
+        }
+        self.push(sc.file, diag);
+        (Type::Unknown, false)
+    }
+
+    fn index(
+        &mut self,
+        sc: &mut Scope<'a>,
+        expr: &'a Expr,
+        base: &'a Expr,
+        index: &'a Expr,
+    ) -> Type {
+        let root = match &base.kind {
+            ExprKind::Name(name) if name != "_" && sc.local(name).is_none() => Some(name),
+            _ => None,
+        };
+        if let Some(name) = root {
+            match self.lookup(sc.file, name) {
+                // Reported by the resolver or the loader.
+                None | Some(Target::Package(_) | Target::Plugin | Target::Unknown) => {
+                    self.expr(sc, index, None, VALUE);
+                    return Type::Unknown;
+                }
+                Some(Target::Std("env")) => {
+                    self.key(sc, index, "env");
+                    self.mark_absent(sc, expr.span);
+                    return Type::String;
+                }
+                Some(Target::Std(ns)) => {
+                    self.push(
+                        sc.file,
+                        Diagnostic::error(base.span, format!("std namespace {ns} is not a value"))
+                            .hint(format!("name one of its members, as in {ns}.<name>")),
+                    );
+                    self.expr(sc, index, None, VALUE);
+                    return Type::Unknown;
+                }
+                Some(Target::Group { pkg, base: group }) => {
+                    let ty = self.expr(sc, index, None, VALUE);
+                    if !matches!(
+                        ty,
+                        Type::Int | Type::String | Type::Choice(_) | Type::Unknown
+                    ) {
+                        self.error(
+                            sc,
+                            index.span,
+                            format!(
+                                "the index of {group}[…] must be a string or an int, found {ty}"
+                            ),
+                        );
+                    }
+                    return self.group_item(sc, pkg, group);
+                }
+                Some(Target::Decl { .. } | Target::Prelude(_)) => {}
+            }
+        }
+        let ty = self.expr(sc, base, None, VALUE);
+        let item = self.index_value(sc, &ty, base, index);
+        if matches!(ty, Type::Map(_)) {
+            self.mark_absent(sc, expr.span);
+        }
+        item
+    }
+
+    /// `base[index]` on a value of type `ty`.
+    fn index_value(
+        &mut self,
+        sc: &mut Scope<'a>,
+        ty: &Type,
+        base: &'a Expr,
+        index: &'a Expr,
+    ) -> Type {
+        match ty {
+            Type::Unknown => {
+                self.expr(sc, index, None, VALUE);
+                Type::Unknown
+            }
+            Type::List(item) => {
+                self.expect(sc, index, &Type::Int, VALUE, Why::Plain);
+                (**item).clone()
+            }
+            Type::Map(item) => {
+                let shown = self.text(sc.file, base.span);
+                self.key(sc, index, shown);
+                (**item).clone()
+            }
+            Type::Service => {
+                self.expect(sc, index, &Type::Int, VALUE, Why::Plain);
+                Type::Service
+            }
+            other => {
+                self.error(sc, base.span, format!("cannot index {}", a(other)));
+                self.expr(sc, index, None, VALUE);
+                Type::Unknown
+            }
+        }
+    }
+
+    /// A bracket key of `shown`, a map or `env`: a string, and not a plain identifier
+    /// literal, which reads with a dot.
+    fn key(&mut self, sc: &mut Scope<'a>, index: &'a Expr, shown: &str) {
+        self.expect(sc, index, &Type::String, VALUE, Why::Plain);
+        if let ExprKind::Str(lit) = &index.kind {
+            if let Some(key) = lit.plain().filter(|k| is_ident(k)) {
+                self.push(
+                    sc.file,
+                    Diagnostic::error(
+                        index.span,
+                        format!("a plain key is read with a dot: write {shown}.{key}"),
+                    ),
+                );
+            }
+        }
+    }
+
+    // --- Calls (§6.6, §8.2, §14) and sends (§9.3) -------------------------------------
+
+    /// A call's return type; `None` when it returns nothing.
+    fn call(
+        &mut self,
+        sc: &mut Scope<'a>,
+        expr: &'a Expr,
+        callee: &'a Expr,
+        args: &'a [Arg],
+        pos: Pos,
+    ) -> Option<Type> {
+        match sc.site {
+            // Not known at load, which the evaluator reports; its arguments are not
+            // looked at.
+            Site::LoadTime => return Some(Type::Unknown),
+            Site::Default => {
+                self.not_default(sc, expr.span);
+                return Some(Type::Unknown);
+            }
+            Site::Code | Site::Setting => {}
+        }
+        let (sig, std) = match self.callee(sc, callee) {
+            Callee::Proc(decl) => {
+                if let Code::Proc { decl: from, .. } = sc.code {
+                    self.edges.push(Edge {
+                        from: key(from),
+                        to: key(decl),
+                        file: sc.file,
+                        span: expr.span,
+                    });
+                }
+                (self.proc_sig(decl), None)
+            }
+            Callee::Std(f) => (Rc::new(f.signature()), Some(f)),
+            Callee::Open => {
+                for arg in args {
+                    self.expr(sc, &arg.value, None, VALUE);
+                }
+                return Some(Type::Unknown);
+            }
+        };
+        let shown = self.text(sc.file, callee.span);
+        let std_arg = std.is_some_and(|f| f.ns.is_some());
+        let bound = self.bind(sc, expr.span, &sig, args, shown, std_arg);
+        if let Some(f) = std {
+            self.std_rules(sc, f, &sig, &bound);
+        }
+        if sig.ret == Some(Type::Scope) && !pos.with_operand {
+            self.push(
+                sc.file,
+                Diagnostic::error(expr.span, "a scope is valid only directly after with").hint(
+                    format!("enter it: with {} {{ … }}", self.text(sc.file, expr.span)),
+                ),
+            );
+        }
+        sig.ret.clone()
+    }
+
+    fn callee(&mut self, sc: &mut Scope<'a>, callee: &'a Expr) -> Callee<'a> {
+        let (root, members) = flatten(callee);
+        // A name that is not a local: what it names decides the callee.
+        let target = match &root.kind {
+            ExprKind::Name(name) if name != "_" && sc.local(name).is_none() => {
+                Some(self.lookup(sc.file, name))
+            }
+            _ => None,
+        };
+        let resolved = self.resolved;
+        if let Some(target) = target {
+            match (target, members.as_slice()) {
+                // Undefined, a failed import, or a package, plugin or std namespace
+                // itself: the resolver's or the loader's. A plugin's action is open.
+                (None | Some(Target::Unknown | Target::Plugin), _)
+                | (Some(Target::Package(_) | Target::Std(_)), []) => return Callee::Open,
+                (Some(Target::Prelude(p)), []) => {
+                    let f = stdlib::lookup(None, p).expect("every prelude function is typed");
+                    return Callee::Std(f);
+                }
+                (Some(Target::Decl { decl, .. }), []) => return self.decl_callee(sc, decl, callee),
+                (Some(Target::Group { base, .. }), []) => {
+                    return self.not_callable(sc, callee.span, format!("template \"{base}\""));
+                }
+                (Some(Target::Group { pkg, base }), [(member, _)]) => {
+                    let Some(TopName::Group(expansions)) = resolved.packages[pkg].names.get(base)
+                    else {
+                        return Callee::Open;
+                    };
+                    // A missing expansion is the resolver's.
+                    return match expansions.get(&member_key(member)) {
+                        Some(declared) => self.decl_callee(sc, declared.decl, callee),
+                        None => Callee::Open,
+                    };
+                }
+                (Some(Target::Package(pkg)), [(member, _), rest @ ..]) if rest.len() <= 1 => {
+                    let names = &resolved.packages[pkg].names;
+                    let declared = match (names.get(&member_key(member)), rest) {
+                        (Some(TopName::Decl(declared)), []) => declared,
+                        (Some(TopName::Group(expansions)), [(next, _)]) => {
+                            match expansions.get(&member_key(next)) {
+                                Some(declared) => declared,
+                                None => return Callee::Open,
+                            }
+                        }
+                        (Some(TopName::Group(_)), []) => {
+                            let shown = self.text(sc.file, callee.span);
+                            let what = format!("template \"{shown}\"");
+                            return self.not_callable(sc, callee.span, what);
+                        }
+                        // Missing, which the resolver reports.
+                        _ => return Callee::Open,
+                    };
+                    return self.decl_callee(sc, declared.decl, callee);
+                }
+                (Some(Target::Std(ns)), [(Member::Name(member), _)])
+                    if (ns != "env" && ns != "run") || (ns == "env" && member.name == "vars") =>
+                {
+                    return match stdlib::lookup(Some(ns), &member.name) {
+                        Some(f) => Callee::Std(f),
+                        None => {
+                            self.no_member(sc, member.span, ns, &member.name);
+                            Callee::Open
+                        }
+                    };
+                }
+                _ => {}
+            }
+        }
+        let ty = self.expr(sc, callee, None, VALUE);
+        let shown = self.text(sc.file, callee.span);
+        match ty {
+            Type::Unknown => Callee::Open,
+            Type::Agent(_) => self.agent_called(sc, callee.span, shown),
+            ty => {
+                let what = match &callee.kind {
+                    ExprKind::Name(name) if sc.local(name).is_some() => format!("local \"{name}\""),
+                    _ => format!("\"{shown}\", {},", a(&ty)),
+                };
+                self.not_callable(sc, callee.span, what)
+            }
+        }
+    }
+
+    fn decl_callee(&mut self, sc: &Scope<'a>, decl: &'a ast::Decl, callee: &'a Expr) -> Callee<'a> {
+        let shown = self.text(sc.file, callee.span);
+        match &decl.value {
+            DeclValue::Proc(_) => Callee::Proc(decl),
+            DeclValue::Def(def) if def.kind == DefKind::Agent => {
+                self.agent_called(sc, callee.span, shown)
+            }
+            DeclValue::Def(def) => self.not_callable(
+                sc,
+                callee.span,
+                format!("{} \"{shown}\"", def.kind.as_str()),
+            ),
+            DeclValue::Const(_) => {
+                self.not_callable(sc, callee.span, format!("constant \"{shown}\""))
+            }
+        }
+    }
+
+    fn agent_called(&mut self, sc: &Scope<'a>, span: Span, shown: &str) -> Callee<'a> {
+        self.push(
+            sc.file,
+            Diagnostic::error(span, format!("agent \"{shown}\" is sent to, not called"))
+                .hint(format!("send it a prompt: {shown} <- prompt")),
+        );
+        Callee::Open
+    }
+
+    fn not_callable(&mut self, sc: &Scope<'a>, span: Span, what: String) -> Callee<'a> {
+        self.push(
+            sc.file,
+            Diagnostic::error(span, format!("{what} is not callable"))
+                .note("only procs, prelude functions, std functions and plugin actions are called"),
+        );
+        Callee::Open
+    }
+
+    /// Binds `args` to `sig`'s parameters (§6.6, §8.1) and checks each against its
+    /// type. Returns the argument each parameter got.
+    fn bind(
+        &mut self,
+        sc: &mut Scope<'a>,
+        span: Span,
+        sig: &Signature,
+        args: &'a [Arg],
+        shown: &str,
+        std_arg: bool,
+    ) -> Vec<Option<&'a Arg>> {
+        let params = &sig.params;
+        let mut bound: Vec<Option<&'a Arg>> = vec![None; params.len()];
+        let positional: Vec<usize> = (0..params.len())
+            .filter(|&i| !params[i].named_only)
+            .collect();
+        let (mut next, mut named) = (0, false);
+        let pos = Pos { std_arg, ..VALUE };
+        for arg in args {
+            let slot = match &arg.name {
+                None => {
+                    if named {
+                        self.error(
+                            sc,
+                            arg.span,
+                            "a positional argument cannot follow a named one",
+                        );
+                    }
+                    // Still bound where it can be, so its parameter is not reported
+                    // missing as well.
+                    let slot = positional
+                        .get(next)
+                        .copied()
+                        .filter(|&i| bound[i].is_none());
+                    next += 1;
+                    if slot.is_none() && !named {
+                        let named_only =
+                            (0..params.len()).find(|&i| params[i].named_only && bound[i].is_none());
+                        let message = match named_only {
+                            Some(i) => {
+                                let p = &params[i].name;
+                                format!("{p} is named-only: pass it as {p}=…")
+                            }
+                            None => {
+                                let n = positional.len();
+                                let noun = if n == 1 { "argument" } else { "arguments" };
+                                format!("{shown} takes {n} positional {noun}")
+                            }
+                        };
+                        self.error(sc, arg.span, message);
+                    }
+                    slot
+                }
+                Some(name) => {
+                    named = true;
+                    match params.iter().position(|p| p.name == name.name) {
+                        None => {
+                            let mut diag = Diagnostic::error(
+                                name.span,
+                                format!("{shown} has no parameter \"{}\"", name.name),
+                            );
+                            let spellings: Vec<&str> =
+                                params.iter().map(|p| p.name.as_str()).collect();
+                            if let Some(near) = nearest(&name.name, &spellings) {
+                                diag = diag.hint(format!("did you mean \"{near}\"?"));
+                            }
+                            self.push(sc.file, diag);
+                            None
+                        }
+                        Some(i) => match bound[i] {
+                            Some(first) => {
+                                let note =
+                                    format!("the first is here {}", self.at(sc.file, first.span));
+                                self.push(
+                                    sc.file,
+                                    Diagnostic::error(
+                                        name.span,
+                                        format!("{} is passed twice", name.name),
+                                    )
+                                    .note(note),
+                                );
+                                None
+                            }
+                            None => {
+                                if !params[i].named_only {
+                                    self.error(
+                                        sc,
+                                        name.span,
+                                        format!(
+                                            "{} is positional: pass it without the name",
+                                            name.name
+                                        ),
+                                    );
+                                }
+                                Some(i)
+                            }
+                        },
+                    }
+                }
+            };
+            let Some(i) = slot else {
+                self.expr(sc, &arg.value, None, pos);
+                continue;
+            };
+            bound[i] = Some(arg);
+            let param = &params[i];
+            match &param.ty {
+                ParamTy::Is(ty) => {
+                    self.expect(
+                        sc,
+                        &arg.value,
+                        ty,
+                        pos,
+                        Why::Param {
+                            param,
+                            callee: shown,
+                        },
+                    );
+                }
+                ParamTy::Sized | ParamTy::AnyMap => {
+                    let ty = self.expr(sc, &arg.value, None, pos);
+                    let (fits, wanted) = match param.ty {
+                        ParamTy::Sized => (
+                            matches!(ty, Type::List(_) | Type::Map(_) | Type::Unknown)
+                                || ty.is_string(),
+                            "a list, map or string",
+                        ),
+                        _ => (matches!(ty, Type::Map(_) | Type::Unknown), "a map"),
+                    };
+                    if !fits {
+                        self.error(sc, arg.value.span, format!("expected {wanted}, found {ty}"));
+                    }
+                }
+            }
+        }
+        let missing: Vec<&str> = params
+            .iter()
+            .zip(&bound)
+            .filter(|(p, arg)| p.presence == Presence::Required && arg.is_none())
+            .map(|(p, _)| p.name.as_str())
+            .collect();
+        if !missing.is_empty() {
+            let noun = if missing.len() == 1 {
+                "argument"
+            } else {
+                "arguments"
+            };
+            self.error(
+                sc,
+                span,
+                format!("missing {noun} {} of {shown}", and_list(&missing)),
+            );
+        }
+        bound
+    }
+
+    /// The rules std functions add to their signatures (§14.1, §14.3, §14.4).
+    fn std_rules(&mut self, sc: &Scope<'a>, f: &StdFn, sig: &Signature, bound: &[Option<&'a Arg>]) {
+        let arg = |name: &str| {
+            sig.params
+                .iter()
+                .position(|p| p.name == name)
+                .and_then(|i| bound[i])
+        };
+        match (f.ns, f.name) {
+            (None, "sh") => {
+                if let (Some(detached), Some(timeout)) = (arg("detached"), arg("timeout")) {
+                    if literal_bool(&detached.value) == Some(true) {
+                        self.error(sc, timeout.span, "detached=true cannot take a timeout");
+                    }
+                }
+            }
+            (Some("svc"), name) => {
+                let service = arg("s");
+                let running = service.is_some_and(|s| self.is_running(sc, &s.value));
+                let wait = arg("wait");
+                if let (true, "start", Some(service)) = (running, name, service) {
+                    self.error(
+                        sc,
+                        service.span,
+                        "a service cannot start itself: it is already running",
+                    );
+                }
+                let waits = match wait.map(|w| literal_bool(&w.value)) {
+                    Some(Some(waits)) => waits,
+                    // Not a literal: not judged.
+                    Some(None) => true,
+                    None => !running,
+                };
+                if let Some(wait) = wait.filter(|w| running && literal_bool(&w.value) == Some(true))
+                {
+                    self.error(sc, wait.span, "a service cannot wait on itself");
+                }
+                if let (false, Some(timeout)) = (waits, arg("timeout")) {
+                    self.push(
+                        sc.file,
+                        Diagnostic::error(
+                            timeout.span,
+                            "timeout bounds a wait, and this call does not wait",
+                        )
+                        .hint(if running {
+                            "a call on the running service never waits: drop the timeout"
+                        } else {
+                            "drop the timeout, or wait=true"
+                        }),
+                    );
+                }
+            }
+            (Some("queue"), "set_slots") => {
+                if let Some(slots) = arg("slots") {
+                    if let Some(n) = self
+                        .load_int(sc, &slots.value)
+                        .filter(|n| !(0..=32).contains(n))
+                    {
+                        self.error(
+                            sc,
+                            slots.value.span,
+                            format!("slots must be 0 to 32, not {n}"),
+                        );
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Whether `expr` names the running service (§14.3).
+    fn is_running(&self, sc: &Scope<'a>, expr: &Expr) -> bool {
+        match &strip_parens(expr).kind {
+            ExprKind::SelfRef => true,
+            ExprKind::Name(name) if sc.local(name).is_none() => {
+                match (&sc.code, self.lookup(sc.file, name)) {
+                    (
+                        Code::Slot {
+                            service: Some(service),
+                        },
+                        Some(Target::Decl { decl, .. }),
+                    ) => std::ptr::eq(*service, decl),
+                    _ => false,
+                }
+            }
+            _ => false,
+        }
+    }
+
+    /// `expr` as an int known at load: a literal, a negated one, or an int constant.
+    fn load_int(&self, sc: &Scope<'a>, expr: &Expr) -> Option<i64> {
+        let expr = strip_parens(expr);
+        let constant =
+            |pkg: &str, name: &str| match self.resolved.packages.get(pkg)?.names.get(name)? {
+                TopName::Decl(declared) => match declared.value {
+                    Some(Value::Int(n)) => Some(n),
+                    _ => None,
+                },
+                TopName::Group(_) => None,
+            };
+        match &expr.kind {
+            ExprKind::Int(n) => Some(*n),
+            ExprKind::Unary {
+                op: UnaryOp::Neg,
+                operand,
+            } => match &strip_parens(operand).kind {
+                ExprKind::Int(n) => n.checked_neg(),
+                _ => None,
+            },
+            ExprKind::Name(name) if sc.local(name).is_none() => match self.lookup(sc.file, name)? {
+                Target::Decl { pkg, .. } => constant(pkg, name),
+                _ => None,
+            },
+            ExprKind::Field {
+                base,
+                member: Member::Name(member),
+            } => match &base.kind {
+                ExprKind::Name(name) if sc.local(name).is_none() => {
+                    match self.lookup(sc.file, name)? {
+                        Target::Package(pkg) => constant(pkg, &member.name),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn send(
+        &mut self,
+        sc: &mut Scope<'a>,
+        expr: &'a Expr,
+        agent: &'a Expr,
+        prompt: &'a Expr,
+    ) -> Type {
+        match sc.site {
+            // Not known at load, which the evaluator reports.
+            Site::LoadTime => return Type::Unknown,
+            Site::Default => {
+                self.not_default(sc, expr.span);
+                return Type::Unknown;
+            }
+            Site::Code | Site::Setting => {}
+        }
+        let ty = self.expr(sc, agent, None, VALUE);
+        self.expect(sc, prompt, &Type::String, VALUE, Why::Plain);
+        match ty {
+            Type::Agent(kind) => Type::Reply(kind),
+            Type::Unknown => Type::Unknown,
+            other => {
+                self.error(
+                    sc,
+                    agent.span,
+                    format!("only an agent can be sent to, found {other}"),
+                );
+                Type::Unknown
+            }
+        }
+    }
+
+    // --- The result -------------------------------------------------------------------
+
+    fn finish(mut self) -> Checked {
+        let mut seen = HashSet::new();
+        self.diags.retain(|d| {
+            let span = d.diagnostic.span;
+            seen.insert((d.file, span.start, span.end, d.diagnostic.message.clone()))
+        });
+        self.diags
+            .sort_by_key(|d| (d.file, d.diagnostic.span.start));
+        Checked {
+            diagnostics: self.diags,
+        }
+    }
+}
+
+// --- Helpers --------------------------------------------------------------------------
+
+/// `ty` with its article: `an int`, `a list[string]`.
+fn a(ty: &Type) -> String {
+    match ty {
+        Type::Int | Type::Agent(_) => format!("an {ty}"),
+        _ => format!("a {ty}"),
+    }
+}
+
+/// A definition's type (§5.1).
+fn def_type(def: &Definition) -> Type {
+    match def.kind {
+        DefKind::Queue => Type::Queue,
+        DefKind::Sandbox => Type::Sandbox,
+        DefKind::Service => Type::Service,
+        DefKind::Agent => Type::Agent(def.arg.as_ref().map(kind_text)),
+    }
+}
+
+/// The types a `for` over a value of type `ty` binds to its `n` names (§7.5), or
+/// `None` when it cannot be iterated.
+fn bind_types(ty: &Type, n: usize) -> Option<Vec<Type>> {
+    let (key, value) = match ty {
+        Type::List(item) => (Type::Int, (**item).clone()),
+        Type::Map(item) => (Type::String, (**item).clone()),
+        Type::Unknown => (Type::Unknown, Type::Unknown),
+        _ => return None,
+    };
+    Some(if n == 1 {
+        vec![value]
+    } else {
+        vec![key, value]
+    })
+}
+
+/// A `for` head's names as loop variables of `types`, at `branch`; `_` binds nothing.
+fn bind_locals<'a>(head: &'a ForHead, types: Vec<Type>, branch: usize) -> Vec<Local<'a>> {
+    head.binds
+        .iter()
+        .zip(types)
+        .filter(|(bind, _)| bind.name != "_")
+        .map(|(bind, ty)| Local {
+            name: &bind.name,
+            ty,
+            branch,
+            span: bind.span,
+            loop_var: true,
+        })
+        .collect()
+}
+
+fn strip_parens(mut expr: &Expr) -> &Expr {
+    while let ExprKind::Paren(inner) = &expr.kind {
+        expr = inner;
+    }
+    expr
+}
+
+/// `[ ]` or `{ }`.
+fn is_empty_literal(expr: &Expr) -> bool {
+    match &strip_parens(expr).kind {
+        ExprKind::List(items) => items.is_empty(),
+        ExprKind::Map(entries) => entries.is_empty(),
+        _ => false,
+    }
+}
+
+/// An empty literal, or a plain string literal: both take their type from context.
+fn contextual(expr: &Expr) -> bool {
+    is_empty_literal(expr)
+        || matches!(&strip_parens(expr).kind, ExprKind::Str(lit) if lit.plain().is_some())
+}
+
+/// `true` or `false` as written.
+fn literal_bool(expr: &Expr) -> Option<bool> {
+    match strip_parens(expr).kind {
+        ExprKind::Bool(value) => Some(value),
+        _ => None,
+    }
+}
+
+fn is_ident(key: &str) -> bool {
+    let mut chars = key.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// `a, b and c`.
+fn and_list(items: &[&str]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => one.to_string(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// §7.6: whether every path through `block` ends in `return` or `fail`.
+fn terminates(block: &Block) -> bool {
+    block.stmts.iter().any(|stmt| match &stmt.kind {
+        StmtKind::Return(_) | StmtKind::Fail(_) => true,
+        StmtKind::If(stmt) => if_terminates(stmt),
+        StmtKind::With { body, .. } | StmtKind::Block(body) => terminates(body),
+        _ => false,
+    })
+}
+
+fn if_terminates(stmt: &IfStmt) -> bool {
+    terminates(&stmt.then)
+        && match &stmt.else_ {
+            Some(Else::If(next)) => if_terminates(next),
+            Some(Else::Block(block)) => terminates(block),
+            None => false,
+        }
+}
+
+fn call_args(call: &Expr) -> &[Arg] {
+    match &call.kind {
+        ExprKind::Call { args, .. } => args,
+        _ => &[],
+    }
+}
+
+fn same_args(a: &[Arg], b: &[Arg]) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b).all(|(a, b)| {
+            a.name.as_ref().map(|n| &n.name) == b.name.as_ref().map(|n| &n.name)
+                && same_expr(&a.value, &b.value)
+        })
+}
+
+/// Whether `a` and `b` are the same expression, spans aside.
+fn same_expr(a: &Expr, b: &Expr) -> bool {
+    use ExprKind as K;
+    match (&a.kind, &b.kind) {
+        (K::Int(a), K::Int(b)) => a == b,
+        (K::Duration { value: a, unit: u }, K::Duration { value: b, unit: v }) => a == b && u == v,
+        (K::Str(a), K::Str(b)) => same_str(a, b),
+        (K::Bool(a), K::Bool(b)) => a == b,
+        (K::SelfRef, K::SelfRef) => true,
+        (K::Name(a), K::Name(b)) => a == b,
+        (K::List(a), K::List(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same_expr(a, b))
+        }
+        (K::Map(a), K::Map(b)) => {
+            a.len() == b.len()
+                && a.iter()
+                    .zip(b)
+                    .all(|(a, b)| a.key.name == b.key.name && same_expr(&a.value, &b.value))
+        }
+        (K::Paren(a), K::Paren(b)) => same_expr(a, b),
+        (K::Unary { op: p, operand: a }, K::Unary { op: q, operand: b }) => {
+            p == q && same_expr(a, b)
+        }
+        (
+            K::Binary {
+                op: p,
+                lhs: a,
+                rhs: c,
+                ..
+            },
+            K::Binary {
+                op: q,
+                lhs: b,
+                rhs: d,
+                ..
+            },
+        ) => p == q && same_expr(a, b) && same_expr(c, d),
+        (K::Field { base: a, member: m }, K::Field { base: b, member: n }) => {
+            member_key(m) == member_key(n) && same_expr(a, b)
+        }
+        (K::Index { base: a, index: c }, K::Index { base: b, index: d }) => {
+            same_expr(a, b) && same_expr(c, d)
+        }
+        (K::Call { callee: a, args: c }, K::Call { callee: b, args: d }) => {
+            same_expr(a, b) && same_args(c, d)
+        }
+        (
+            K::Send {
+                agent: a,
+                prompt: c,
+            },
+            K::Send {
+                agent: b,
+                prompt: d,
+            },
+        ) => same_expr(a, b) && same_expr(c, d),
+        _ => false,
+    }
+}
+
+fn same_str(a: &StrLit, b: &StrLit) -> bool {
+    a.kind == b.kind
+        && a.parts.len() == b.parts.len()
+        && a.parts.iter().zip(&b.parts).all(|(a, b)| match (a, b) {
+            (StrPart::Text(a), StrPart::Text(b)) => a == b,
+            (StrPart::Interp(a), StrPart::Interp(b)) => same_expr(a, b),
+            _ => false,
+        })
+}
+
+/// The strongly connected components of `graph`, visiting `nodes` in order (Tarjan).
+fn tarjan(nodes: &[DeclKey], graph: &HashMap<DeclKey, Vec<DeclKey>>) -> Vec<Vec<DeclKey>> {
+    struct State {
+        index: HashMap<DeclKey, usize>,
+        low: HashMap<DeclKey, usize>,
+        stack: Vec<DeclKey>,
+        on_stack: HashSet<DeclKey>,
+        out: Vec<Vec<DeclKey>>,
+    }
+    fn visit(node: DeclKey, graph: &HashMap<DeclKey, Vec<DeclKey>>, st: &mut State) {
+        let n = st.index.len();
+        st.index.insert(node, n);
+        st.low.insert(node, n);
+        st.stack.push(node);
+        st.on_stack.insert(node);
+        for &next in &graph[&node] {
+            if !st.index.contains_key(&next) {
+                visit(next, graph, st);
+                let low = st.low[&node].min(st.low[&next]);
+                st.low.insert(node, low);
+            } else if st.on_stack.contains(&next) {
+                let low = st.low[&node].min(st.index[&next]);
+                st.low.insert(node, low);
+            }
+        }
+        if st.low[&node] == st.index[&node] {
+            let mut scc = Vec::new();
+            loop {
+                let top = st.stack.pop().expect("the node is on the stack");
+                st.on_stack.remove(&top);
+                scc.push(top);
+                if top == node {
+                    break;
+                }
+            }
+            st.out.push(scc);
+        }
+    }
+    let mut st = State {
+        index: HashMap::new(),
+        low: HashMap::new(),
+        stack: Vec::new(),
+        on_stack: HashSet::new(),
+        out: Vec::new(),
+    };
+    for &node in nodes {
+        if !st.index.contains_key(&node) {
+            visit(node, graph, &mut st);
+        }
+    }
+    st.out
+}
+
+/// The shortest path from `from` to `to` inside `within`, both ends included.
+fn path(
+    graph: &HashMap<DeclKey, Vec<DeclKey>>,
+    within: &HashSet<DeclKey>,
+    from: DeclKey,
+    to: DeclKey,
+) -> Vec<DeclKey> {
+    let mut prev: HashMap<DeclKey, DeclKey> = HashMap::new();
+    let mut queue = std::collections::VecDeque::from([from]);
+    let mut seen = HashSet::from([from]);
+    while let Some(node) = queue.pop_front() {
+        if node == to {
+            break;
+        }
+        for &next in &graph[&node] {
+            if within.contains(&next) && seen.insert(next) {
+                prev.insert(next, node);
+                queue.push_back(next);
+            }
+        }
+    }
+    let mut out = vec![to];
+    let mut node = to;
+    while node != from {
+        node = prev[&node];
+        out.push(node);
+    }
+    out.reverse();
+    out
+}

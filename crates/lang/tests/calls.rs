@@ -1,0 +1,258 @@
+//! Calls through the type checker (lang-v2 §6.6, §8.1, §8.2, §14): every §18.2
+//! "Calls" check, each as the full §18.1 text a user reads, the resolver's
+//! diagnostics first.
+
+mod support;
+
+use support::{assert_typecheck, config_dir, provider};
+
+/// The main file of a tree whose package `afkd` holds the files under test.
+const MAIN: (&str, &str) = ("afkd.conf", "package main\nimport \"afkd\"\n");
+
+/// §8's `retry`, and a proc with two required parameters.
+const PROCS: (&str, &str) = (
+    "afkd/procs.conf",
+    r##"package afkd
+
+retry :: proc(cmd: string, tries := 3, ~pause: duration = 5s) -> bool {
+  for _ in 0..<tries {
+    if sh(cmd).ok { return true }
+    sleep(pause)
+  }
+  return false
+}
+
+deploy :: proc(target: string, version: string) {
+  $ deploy #{target} #{version}
+}
+"##,
+);
+
+#[test]
+fn callees_are_procs_and_functions() {
+    let dir = config_dir(&[
+        MAIN,
+        PROCS,
+        (
+            "afkd/callees.conf",
+            r##"package afkd
+
+LIMIT :: 3
+critic :: agent(claude) { model "opus" }
+heavy :: queue { slots 1 }
+
+calls :: proc() {
+  text := fs.reed("plan.md")
+  git.fecth("origin", "master")
+  critic("review the plan")
+  LIMIT()
+  heavy()
+  n := 1
+  n()
+  ok := retry("cargo test")
+}
+"##,
+        ),
+    ]);
+    assert_typecheck(
+        dir.path(),
+        &[],
+        &[],
+        r#"afkd/callees.conf:8:14: error: std namespace fs has no member "reed"
+  text := fs.reed("plan.md")
+             ^^^^
+  hint: did you mean "read"?
+afkd/callees.conf:9:7: error: std namespace git has no member "fecth"
+  git.fecth("origin", "master")
+      ^^^^^
+  hint: did you mean "fetch"?
+afkd/callees.conf:10:3: error: agent "critic" is sent to, not called
+  critic("review the plan")
+  ^^^^^^
+  hint: send it a prompt: critic <- prompt
+afkd/callees.conf:11:3: error: constant "LIMIT" is not callable
+  LIMIT()
+  ^^^^^
+  note: only procs, prelude functions, std functions and plugin actions are called
+afkd/callees.conf:12:3: error: queue "heavy" is not callable
+  heavy()
+  ^^^^^
+  note: only procs, prelude functions, std functions and plugin actions are called
+afkd/callees.conf:14:3: error: local "n" is not callable
+  n()
+  ^
+  note: only procs, prelude functions, std functions and plugin actions are called
+"#,
+    );
+}
+
+#[test]
+fn arguments_bind_by_position_then_name() {
+    let dir = config_dir(&[
+        MAIN,
+        PROCS,
+        (
+            "afkd/args.conf",
+            r##"package afkd
+
+calls :: proc() {
+  ok := false
+  sh("cargo test", timout=5m)
+  deploy()
+  deploy("staging")
+  ok = git.is_merged("HEAD")
+  sh("ls", cwd=".", cwd="/tmp")
+  ok = retry("cargo test", cmd="cargo build")
+  ok = retry(cmd="cargo test")
+  sh("cargo test", 5m)
+  sh(cwd="/tmp", "ls")
+  text := fs.read("a.md", "b.md")
+  ok = retry(5)
+  ok = retry("cargo test", 5, pause=1s)
+}
+"##,
+        ),
+    ]);
+    assert_typecheck(
+        dir.path(),
+        &[],
+        &[],
+        r#"afkd/args.conf:5:20: error: sh has no parameter "timout"
+  sh("cargo test", timout=5m)
+                   ^^^^^^
+  hint: did you mean "timeout"?
+afkd/args.conf:6:3: error: missing arguments target and version of deploy
+  deploy()
+  ^^^^^^^^
+afkd/args.conf:7:3: error: missing argument version of deploy
+  deploy("staging")
+  ^^^^^^^^^^^^^^^^^
+afkd/args.conf:8:8: error: missing argument into of git.is_merged
+  ok = git.is_merged("HEAD")
+       ^^^^^^^^^^^^^^^^^^^^^
+afkd/args.conf:9:21: error: cwd is passed twice
+  sh("ls", cwd=".", cwd="/tmp")
+                    ^^^
+  note: the first is here (afkd/args.conf:9)
+afkd/args.conf:10:28: error: cmd is passed twice
+  ok = retry("cargo test", cmd="cargo build")
+                           ^^^
+  note: the first is here (afkd/args.conf:10)
+afkd/args.conf:11:14: error: cmd is positional: pass it without the name
+  ok = retry(cmd="cargo test")
+             ^^^
+afkd/args.conf:12:20: error: timeout is named-only: pass it as timeout=…
+  sh("cargo test", 5m)
+                   ^^
+afkd/args.conf:13:18: error: a positional argument cannot follow a named one
+  sh(cwd="/tmp", "ls")
+                 ^^^^
+afkd/args.conf:14:27: error: fs.read takes 1 positional argument
+  text := fs.read("a.md", "b.md")
+                          ^^^^^^
+afkd/args.conf:15:14: error: expected string, found int
+  ok = retry(5)
+             ^
+  note: parameter cmd of retry is declared here (afkd/procs.conf:3)
+"#,
+    );
+}
+
+#[test]
+fn std_functions_add_their_own_rules() {
+    let dir = config_dir(&[
+        MAIN,
+        (
+            "afkd/std.conf",
+            r##"package afkd
+import "@test/kanban"
+
+MAX  :: 40
+NONE :: 0
+
+heavy :: queue { slots 1 }
+
+other :: service(manual) {
+  on_run {
+    $ echo other
+  }
+}
+
+develop :: service(manual) {
+  on_run {
+    sh("./server --port 8788", detached=true, timeout=1m)
+    svc.start(self)
+    svc.stop(self, wait=true)
+    svc.restart(develop, wait=true)
+    svc.run(self, timeout=1m)
+    svc.stop(other, wait=false, timeout=1m)
+    svc.stop(other, timeout=5m)
+    svc.stop(self)
+    queue.set_slots(heavy, 33)
+    queue.set_slots(heavy, -1)
+    queue.set_slots(heavy, MAX)
+    queue.set_slots(heavy, 0)
+    queue.set_slots(heavy, 32)
+    parallel(max=0) {
+      $ make a
+    }
+    parallel(max=NONE) {
+      $ make b
+    }
+    parallel(max=2) {
+      $ make c
+    }
+    fs.make_dir("cache/日本", parents=yes)
+    kanban.move_to("Review", at=top)
+  }
+}
+"##,
+        ),
+    ]);
+    let installed = [provider(dir.path(), "@test/kanban")];
+    assert_typecheck(
+        dir.path(),
+        &installed,
+        &[],
+        r#"afkd/std.conf:17:47: error: detached=true cannot take a timeout
+    sh("./server --port 8788", detached=true, timeout=1m)
+                                              ^^^^^^^^^^
+afkd/std.conf:18:15: error: a service cannot start itself: it is already running
+    svc.start(self)
+              ^^^^
+afkd/std.conf:19:20: error: a service cannot wait on itself
+    svc.stop(self, wait=true)
+                   ^^^^^^^^^
+afkd/std.conf:20:26: error: a service cannot wait on itself
+    svc.restart(develop, wait=true)
+                         ^^^^^^^^^
+afkd/std.conf:21:19: error: timeout bounds a wait, and this call does not wait
+    svc.run(self, timeout=1m)
+                  ^^^^^^^^^^
+  hint: a call on the running service never waits: drop the timeout
+afkd/std.conf:22:33: error: timeout bounds a wait, and this call does not wait
+    svc.stop(other, wait=false, timeout=1m)
+                                ^^^^^^^^^^
+  hint: drop the timeout, or wait=true
+afkd/std.conf:25:28: error: slots must be 0 to 32, not 33
+    queue.set_slots(heavy, 33)
+                           ^^
+afkd/std.conf:26:28: error: slots must be 0 to 32, not -1
+    queue.set_slots(heavy, -1)
+                           ^^
+afkd/std.conf:27:28: error: slots must be 0 to 32, not 40
+    queue.set_slots(heavy, MAX)
+                           ^^^
+afkd/std.conf:30:18: error: max must be at least 1, not 0
+    parallel(max=0) {
+                 ^
+afkd/std.conf:33:18: error: max must be at least 1, not 0
+    parallel(max=NONE) {
+                 ^^^^
+afkd/std.conf:39:37: error: unknown name "yes"
+    fs.make_dir("cache/日本", parents=yes)
+                                      ^^^
+  note: std functions take no bare enum words
+"#,
+    );
+}

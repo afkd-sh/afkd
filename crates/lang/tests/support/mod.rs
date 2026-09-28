@@ -478,6 +478,34 @@ pub(crate) fn assert_check(
     assert_text(&check(dir, installed, vars), expected);
 }
 
+/// The loader's diagnostics for `dir`'s `afkd.conf`, then the resolver's, then the
+/// checker's, in the §18.1 text form, under the environment `vars`.
+pub(crate) fn typecheck(
+    dir: &Path,
+    installed: &[InstalledPlugin],
+    vars: &[(&str, &str)],
+) -> String {
+    let program = load_dir(dir, installed);
+    let env = env_of(vars);
+    let resolved = resolve(&program, &with_env(installed, &env));
+    let checked = afkd_lang::check(&program, &resolved);
+    program.render_diagnostics()
+        + &resolved.render_diagnostics(&program)
+        + &checked.render_diagnostics(&program)
+}
+
+/// Asserts that `dir`'s config, resolved and type-checked under the environment
+/// `vars`, reports exactly `expected`.
+#[track_caller]
+pub(crate) fn assert_typecheck(
+    dir: &Path,
+    installed: &[InstalledPlugin],
+    vars: &[(&str, &str)],
+    expected: &str,
+) {
+    assert_text(&typecheck(dir, installed, vars), expected);
+}
+
 /// Asserts that `actual` is `expected`.
 #[track_caller]
 pub(crate) fn assert_text(actual: &str, expected: &str) {

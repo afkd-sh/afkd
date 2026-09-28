@@ -941,6 +941,19 @@ impl<'s> Parser<'s> {
                         }
                         None => TypeKind::Agent(None),
                     },
+                    "result" | "reply" | "scope" => {
+                        self.diags.push(
+                            Diagnostic::error(
+                                span,
+                                format!("`{word}` cannot be a parameter or return type"),
+                            )
+                            .hint(
+                                "result, reply and scope values exist only as locals (lang-v2 §5.1); \
+                                 pass or return the field you need, such as r.ok",
+                            ),
+                        );
+                        return Err(Bail);
+                    }
                     _ => {
                         self.diags.push(
                             Diagnostic::error(span, format!("unknown type `{word}`")).hint(

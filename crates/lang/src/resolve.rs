@@ -783,7 +783,62 @@ impl<'p, 'o> Resolver<'p, 'o> {
             .find(|p| **p == name)
             .map(|p| Target::Prelude(p))
     }
+}
 
+impl Resolved<'_> {
+    /// What `name` names in `file` of `program`, locals aside: [`Resolver::lookup`]'s
+    /// §3.5 order read off the finished tables, for the checker. The two must agree,
+    /// so a change to one is a change to both.
+    pub(crate) fn lookup<'r>(
+        &'r self,
+        program: &'r Program,
+        file: FileId,
+        name: &str,
+    ) -> Option<Target<'r>> {
+        let (pkg, _) = program
+            .packages
+            .iter()
+            .find(|(_, p)| p.files.iter().any(|f| f.id == file))?;
+        if let Some((base, top)) = self.packages.get(pkg)?.names.get_key_value(name) {
+            return Some(match top {
+                TopName::Decl(declared) => Target::Decl {
+                    pkg,
+                    decl: declared.decl,
+                },
+                TopName::Group(_) => Target::Group { pkg, base },
+            });
+        }
+        let scope = self.files.get(&file)?;
+        if scope.packages.contains(name) {
+            return Some(match program.packages.get_key_value(name) {
+                Some((pkg, _)) if pkg != MAIN => Target::Package(pkg),
+                _ => Target::Unknown,
+            });
+        }
+        if let Some(std) = STD.iter().find(|s| **s == name) {
+            return Some(Target::Std(std));
+        }
+        if let Some(plugin) = scope.plugins.get(name) {
+            return Some(match plugin.shape {
+                Some(PluginShape::Provider) => Target::Plugin,
+                None | Some(PluginShape::Companion) => Target::Unknown,
+                Some(PluginShape::ConfPack) => program
+                    .packages
+                    .iter()
+                    .find(|(_, p)| {
+                        matches!(&p.origin, PackageOrigin::ConfPack { plugin: install } if *install == plugin.install)
+                    })
+                    .map_or(Target::Unknown, |(pkg, _)| Target::Package(pkg)),
+            });
+        }
+        PRELUDE
+            .iter()
+            .find(|p| **p == name)
+            .map(|p| Target::Prelude(p))
+    }
+}
+
+impl<'p> Resolver<'p, '_> {
     /// Reports `name`, read at `span` of `file`, as undefined, with the best hint:
     /// the plugin or package import it lacks, else the nearest visible name. `locals`
     /// are the visible locals, innermost first, all in `file`.
