@@ -220,6 +220,7 @@ fn step_label(step: &Step) -> &'static str {
         Step::InEnv { .. } => "in_env",
         Step::Fail { .. } => "fail",
         Step::ForEach { .. } => "foreach",
+        Step::Code { .. } => "code",
     }
 }
 
@@ -280,7 +281,9 @@ fn collect_steps<'a>(
             | Step::AfkdReload { .. }
             | Step::AfkdQueue { .. }
             | Step::AfkdLifecycle { .. }
-            | Step::Fail { .. } => {}
+            | Step::Fail { .. }
+            // v2 code, which no corpus config holds.
+            | Step::Code { .. } => {}
         }
     }
 }

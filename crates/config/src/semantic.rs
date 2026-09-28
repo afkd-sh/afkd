@@ -50,6 +50,8 @@
 //! reason it is special as its own comment. The three blanket impls (`Vec`/`Option`/
 //! `Box`) below are real generic recursion the derive emits calls against.
 
+use std::sync::Arc;
+
 use crate::model::{Agent, AgentOverride, Service, Step};
 use crate::settings::SettingsTree;
 
@@ -296,6 +298,10 @@ impl StripSpans for Step {
                 *line = 0;
                 *file = None;
             }
+            // The IR's lines and file are spans like every other: a comment or a reflow
+            // in a v2 file must not restart the service running it. The `Arc` is
+            // shared with every clone of the model, so stripping copies it first.
+            Step::Code { code } => Arc::make_mut(code).strip_lines(),
             // Dead post-expansion (the loop pass leaves no `Step::ForEach`); strip the
             // body and header line anyway so the walk stays total, not panicking.
             Step::ForEach {

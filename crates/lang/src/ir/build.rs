@@ -1,0 +1,1180 @@
+//! The IR builder: [`build`] walks a program the resolver and the checker found no
+//! error in, and gives it back as an owned [`ir::Program`](super::Program).
+//!
+//! The walk follows the checker's order: packages by name, each package's files in load
+//! order, items in source order, and a template `for`'s declarations once per expansion
+//! in key order. Each setting is shaped by its key's schema, the schema the checker
+//! checked it against; code is built with the same name resolution as the checker's
+//! (§3.5), read off the resolver's finished tables.
+//!
+//! Decisions the spec leaves to the builder:
+//! - **A setting is evaluated at load**, as §19.1 has it: literals, constants, template
+//!   bindings, `env.*`, operators, interpolation, lists, maps, and a constant map's
+//!   fields and a list's items. What cannot be (an overflow, a division by zero, a
+//!   missing key without `??`, an index out of range) is an error here, in the constant
+//!   evaluator's words: the checker skips a value it cannot know, and the evaluator only
+//!   judges constants.
+//! - **Code is not evaluated**: a proc body or slot keeps its operators and calls for the
+//!   run. Only a name is resolved, a value known at load becoming [`Expr::Value`].
+//! - **A templated name** read in code is its expansion when the index is known at load,
+//!   and a [`Expr::Group`] indexed at run time otherwise, so a key no expansion has fails
+//!   the run, not the load (the checker does not judge it there either).
+//! - **A fault the checker should have caught** is an error too, never a panic: the
+//!   builder then returns every error it met, and no program.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::ptr;
+
+use super::{
+    Agent, Arg, Block, Callee, Code, Daemon, DefRef, Else, Expr, For, If, Iter, Origin,
+    ParallelBody, Param, Part, Proc, Program, Queue, Sandbox, Service, Setting, SettingValue,
+    Settings, Stmt, StmtKind,
+};
+use crate::ast::{self, BinaryOp, DeclValue, DefKind, ExprKind, Item, Member, StrLit, StrPart};
+use crate::check::{find_kind, CheckOptions, Checked, FoundKind};
+use crate::consts::{
+    apply_binary, apply_unary, deferred, push_text, Deferred, OpFault, Piece, Value,
+};
+use crate::diag::{Diagnostic, Severity, Span};
+use crate::lexer::DurationUnit;
+use crate::package::{self, FileDiagnostic, FileId, LoadedFile};
+use crate::resolve::{flatten, member_key, Declared, Resolved, Target, TopName};
+use crate::schema::{self, Schema, ValueType};
+use crate::stdlib;
+
+/// Builds the IR of `program`, which `resolved` resolved and `checked` checked with
+/// `opts`. `Err` holds every error: the load's, the resolver's and the checker's when
+/// there are any, else those of evaluating the settings.
+pub fn build<'p>(
+    program: &'p package::Program,
+    resolved: &Resolved<'p>,
+    checked: &Checked,
+    opts: &CheckOptions,
+) -> Result<Program, Vec<FileDiagnostic>> {
+    let errors: Vec<FileDiagnostic> = program
+        .diagnostics
+        .iter()
+        .chain(&resolved.diagnostics)
+        .chain(&checked.diagnostics)
+        .filter(|d| d.diagnostic.severity == Severity::Error)
+        .cloned()
+        .collect();
+    if !errors.is_empty() {
+        return Err(errors);
+    }
+    let mut builder = Builder {
+        program,
+        resolved,
+        opts,
+        diags: Vec::new(),
+        out: Program::default(),
+    };
+    for (pkg, package) in &program.packages {
+        for file in &package.files {
+            for item in &file.ast.items {
+                builder.item(pkg, file, item);
+            }
+        }
+    }
+    if builder.diags.is_empty() {
+        Ok(builder.out)
+    } else {
+        builder
+            .diags
+            .sort_by_key(|d| (d.file, d.diagnostic.span.start));
+        Err(builder.diags)
+    }
+}
+
+struct Builder<'a> {
+    program: &'a package::Program,
+    resolved: &'a Resolved<'a>,
+    opts: &'a CheckOptions<'a>,
+    diags: Vec<FileDiagnostic>,
+    out: Program,
+}
+
+/// Where the builder is: the file, the enclosing template `for`s' bindings, and the
+/// locals, parameters and loop variables in scope. §7.2 forbids shadowing, so a name
+/// is a local or not wherever it is looked up.
+struct Cx<'b> {
+    file: FileId,
+    /// The file's path, as the loader read it.
+    path: &'b Path,
+    binds: &'b [(String, Value)],
+    locals: Vec<String>,
+}
+
+impl Cx<'_> {
+    /// Whether `name` is a local, a parameter or a loop variable here.
+    fn is_local(&self, name: &str) -> bool {
+        self.locals.iter().any(|local| local == name)
+    }
+
+    /// Template binding `name`'s value.
+    fn bind(&self, name: &str) -> Option<&Value> {
+        self.binds
+            .iter()
+            .find(|(bind, _)| bind == name)
+            .map(|(_, value)| value)
+    }
+
+    /// Whether `name` is looked up in the package, its imports and std: not `_`, a local
+    /// or a binding.
+    fn is_top(&self, name: &str) -> bool {
+        name != "_" && !self.is_local(name) && self.bind(name).is_none()
+    }
+
+    /// Ends the scope that began when `mark` locals were in scope.
+    fn leave(&mut self, mark: usize) {
+        self.locals.drain(mark..);
+    }
+}
+
+/// How an expression is used, for the two cases that depend on it.
+#[derive(Clone, Copy, Default)]
+struct Pos {
+    /// A whole argument of a plugin action, where an unresolved bare name is an enum
+    /// word.
+    word: bool,
+    /// The direct left side of `??`, where an unset `env.NAME` is absent.
+    absent_ok: bool,
+}
+
+const VALUE: Pos = Pos {
+    word: false,
+    absent_ok: false,
+};
+
+/// A setting's value evaluated at load, which `??` lets be absent.
+enum Folded {
+    Value(Value),
+    Absent,
+}
+
+/// What a value is after a fault, which is reported: the build then returns its
+/// errors, so this never reaches a program.
+fn poisoned() -> Value {
+    Value::List(Vec::new())
+}
+
+impl<'a> Builder<'a> {
+    // --- Diagnostics and places -------------------------------------------------------
+
+    fn fault(&mut self, file: FileId, span: Span, message: impl Into<String>) {
+        self.diags.push(FileDiagnostic {
+            file,
+            diagnostic: Diagnostic::error(span, message),
+        });
+    }
+
+    /// A value that the checker should have rejected, at `span`.
+    fn not_known(&mut self, file: FileId, span: Span) {
+        let text = self.text(file, span);
+        self.fault(file, span, format!("{text} cannot be evaluated at load"));
+    }
+
+    fn line(&self, file: FileId, span: Span) -> usize {
+        self.program.source(file).position(span.start).line
+    }
+
+    fn text(&self, file: FileId, span: Span) -> &'a str {
+        &self.program.source(file).text()[span.start..span.end]
+    }
+
+    fn lookup(&self, file: FileId, name: &str) -> Option<Target<'a>> {
+        self.resolved.lookup(self.program, file, name)
+    }
+
+    // --- Items --------------------------------------------------------------------------
+
+    fn item(&mut self, pkg: &str, file: &LoadedFile, item: &ast::Item) {
+        match item {
+            Item::Decl(decl) => {
+                for declared in self.expansions(pkg, decl) {
+                    self.decl(pkg, file, decl, declared);
+                }
+            }
+            Item::For(tfor) => {
+                for item in &tfor.items {
+                    self.item(pkg, file, item);
+                }
+            }
+            Item::Daemon(daemon) => {
+                let mut cx = Cx {
+                    file: file.id,
+                    path: &file.path,
+                    binds: &[],
+                    locals: Vec::new(),
+                };
+                let settings = self.settings(&mut cx, Some(&daemon.body), &schema::daemon());
+                self.out.daemon = Some(Daemon {
+                    file: file.path.clone(),
+                    line: self.line(file.id, daemon.span),
+                    settings,
+                });
+            }
+        }
+    }
+
+    /// `decl` as the resolver declared it: once, or once per expansion in key order.
+    fn expansions(&self, pkg: &str, decl: &ast::Decl) -> Vec<&'a Declared<'a>> {
+        let resolved = self.resolved;
+        match resolved.packages[pkg].names.get(&decl.name.ident.name) {
+            Some(TopName::Decl(declared)) if ptr::eq(declared.decl, decl) => vec![declared],
+            Some(TopName::Group(expansions)) => expansions
+                .values()
+                .filter(|declared| ptr::eq(declared.decl, decl))
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    fn decl(&mut self, pkg: &str, file: &LoadedFile, decl: &ast::Decl, declared: &Declared) {
+        let mut cx = Cx {
+            file: file.id,
+            path: &file.path,
+            binds: &declared.bindings,
+            locals: Vec::new(),
+        };
+        let origin = Origin {
+            identity: declared.identity.clone(),
+            package: pkg.to_string(),
+            file: file.path.clone(),
+            line: self.line(file.id, decl.name.ident.span),
+        };
+        let def = match &decl.value {
+            DeclValue::Const(_) => return,
+            DeclValue::Proc(proc) => {
+                let code = self.proc_code(&mut cx, proc, origin.line);
+                self.out.procs.push(Proc { origin, code });
+                return;
+            }
+            DeclValue::Def(def) => def,
+        };
+        let body = def.body.as_ref();
+        match def.kind {
+            DefKind::Queue => {
+                let settings = self.settings(&mut cx, body, &schema::queue());
+                self.out.queues.push(Queue { origin, settings });
+            }
+            DefKind::Sandbox => {
+                let settings = self.settings(&mut cx, body, &schema::sandbox());
+                self.out.sandboxes.push(Sandbox { origin, settings });
+            }
+            DefKind::Agent => {
+                let Some(FoundKind { kind, schema }) = self.kind(file.id, decl, def) else {
+                    return;
+                };
+                let settings = self.settings(&mut cx, body, &schema.settings);
+                self.out.agents.push(Agent {
+                    origin,
+                    kind,
+                    settings,
+                });
+            }
+            DefKind::Service => {
+                let Some(FoundKind { kind, schema }) = self.kind(file.id, decl, def) else {
+                    return;
+                };
+                let schema = schema::service_reserved().with(&schema.settings);
+                let settings = self.settings(&mut cx, body, &schema);
+                self.out.services.push(Service {
+                    origin,
+                    kind,
+                    settings,
+                });
+            }
+        }
+    }
+
+    /// The kind of agent or service `def`, which the checker found.
+    fn kind(&mut self, file: FileId, decl: &ast::Decl, def: &ast::Definition) -> Option<FoundKind> {
+        let found = def.arg.as_ref().and_then(|kind| {
+            find_kind(self.resolved, self.opts.schemas, file, def.kind, kind).ok()
+        });
+        if found.is_none() {
+            let what = def.kind.as_str();
+            self.fault(
+                file,
+                decl.name.span,
+                format!("{what} has no kind afkd knows"),
+            );
+        }
+        found
+    }
+
+    fn proc_code(&mut self, cx: &mut Cx<'_>, proc: &ast::Proc, line: usize) -> Code {
+        let params = proc
+            .params
+            .iter()
+            .map(|param| Param {
+                name: param.name.name.clone(),
+                named_only: param.named_only.is_some(),
+                default: param.default.as_ref().map(|default| self.fold(cx, default)),
+            })
+            .collect();
+        cx.locals
+            .extend(proc.params.iter().map(|param| param.name.name.clone()));
+        let body = self.block(cx, &proc.body);
+        Code {
+            file: cx.path.to_path_buf(),
+            line,
+            params,
+            body,
+        }
+    }
+
+    // --- Settings -----------------------------------------------------------------------
+
+    /// `body`'s settings, each shaped by its key in `schema`.
+    fn settings(&mut self, cx: &mut Cx<'_>, body: Option<&ast::Body>, schema: &Schema) -> Settings {
+        let mut entries = Vec::new();
+        for setting in body.iter().flat_map(|body| &body.settings) {
+            let line = self.line(cx.file, setting.key.span);
+            let Some(key) = schema.key(&setting.key.name) else {
+                let name = &setting.key.name;
+                self.fault(
+                    cx.file,
+                    setting.key.span,
+                    format!("unknown setting \"{name}\""),
+                );
+                continue;
+            };
+            let value = self.setting_value(cx, &key.ty, &setting.value, line);
+            entries.push(Setting {
+                key: setting.key.name.clone(),
+                value,
+                line,
+            });
+        }
+        Settings { entries }
+    }
+
+    fn setting_value(
+        &mut self,
+        cx: &mut Cx<'_>,
+        ty: &ValueType,
+        value: &ast::SettingValue,
+        line: usize,
+    ) -> SettingValue {
+        match (ty, value) {
+            (ValueType::Slot(_), ast::SettingValue::Block(block)) => {
+                let body = self.block(cx, block);
+                SettingValue::Code(Code {
+                    file: cx.path.to_path_buf(),
+                    line,
+                    params: Vec::new(),
+                    body,
+                })
+            }
+            (ValueType::Tree(leaf), ast::SettingValue::Body(body)) => {
+                SettingValue::Tree(self.tree(cx, body, leaf))
+            }
+            (ValueType::Tree(_), ast::SettingValue::Block(block)) if block.stmts.is_empty() => {
+                SettingValue::Tree(Settings::default())
+            }
+            (ValueType::Map(..), ast::SettingValue::Block(block)) if block.stmts.is_empty() => {
+                SettingValue::Value(Value::Map(BTreeMap::new()))
+            }
+            (_, ast::SettingValue::Jitter { lo, hi, .. }) => {
+                SettingValue::Jitter(self.fold(cx, lo), self.fold(cx, hi))
+            }
+            (ty, ast::SettingValue::Expr(expr)) => self.typed(cx, ty, expr),
+            (_, value) => {
+                self.not_known(cx.file, value.span());
+                SettingValue::Value(poisoned())
+            }
+        }
+    }
+
+    /// A `top.conf` `keys` body: nested bodies whose leaves take `leaf`.
+    fn tree(&mut self, cx: &mut Cx<'_>, body: &ast::Body, leaf: &ValueType) -> Settings {
+        let mut entries = Vec::new();
+        for setting in &body.settings {
+            let value = match &setting.value {
+                ast::SettingValue::Body(inner) => SettingValue::Tree(self.tree(cx, inner, leaf)),
+                ast::SettingValue::Block(block) if block.stmts.is_empty() => {
+                    SettingValue::Tree(Settings::default())
+                }
+                ast::SettingValue::Expr(expr) => self.typed(cx, leaf, expr),
+                value => {
+                    self.not_known(cx.file, value.span());
+                    SettingValue::Value(poisoned())
+                }
+            };
+            entries.push(Setting {
+                key: setting.key.name.clone(),
+                value,
+                line: self.line(cx.file, setting.key.span),
+            });
+        }
+        Settings { entries }
+    }
+
+    /// `expr`, a setting's value or an item of one, as a key of type `ty` takes it: a
+    /// bare word stays a word where `ty` takes one (§5.2, §17.1), a sandbox or queue is
+    /// a reference, and anything else is evaluated.
+    fn typed(&mut self, cx: &mut Cx<'_>, ty: &ValueType, expr: &ast::Expr) -> SettingValue {
+        match (ty, &expr.kind) {
+            // The word even when a constant has its name (schema.rs).
+            (ValueType::Enum(_), ExprKind::Name(word)) => SettingValue::Word(word.clone()),
+            // Only a bare name is the word: a quoted "none", a constant holding it or an
+            // `env.*` reading it is a string (§17.1).
+            (ValueType::Or(_, words), ExprKind::Name(word)) if words.contains(word) => {
+                SettingValue::Word(word.clone())
+            }
+            (ValueType::List(item), ExprKind::List(items))
+                if matches!(**item, ValueType::Enum(_) | ValueType::Or(..)) =>
+            {
+                SettingValue::List(items.iter().map(|i| self.typed(cx, item, i)).collect())
+            }
+            (ValueType::Sandbox | ValueType::Queue, _) => match self.expr(cx, expr, VALUE) {
+                Expr::Def(def) => SettingValue::Ref(def),
+                _ => {
+                    self.not_known(cx.file, expr.span);
+                    SettingValue::Value(poisoned())
+                }
+            },
+            _ => SettingValue::Value(self.fold(cx, expr)),
+        }
+    }
+
+    // --- Evaluation at load (§4.1, §6, §19.1) -------------------------------------------
+
+    /// `expr`'s value at load, a fault reported.
+    fn fold(&mut self, cx: &mut Cx<'_>, expr: &ast::Expr) -> Value {
+        self.fold_value(cx, expr).unwrap_or_else(poisoned)
+    }
+
+    /// `expr`'s value at load, which may not be absent; `None` for a fault, reported.
+    fn fold_value(&mut self, cx: &mut Cx<'_>, expr: &ast::Expr) -> Option<Value> {
+        match self.fold_absent(cx, expr, false)? {
+            Folded::Value(value) => Some(value),
+            // Only `??` makes a value absent, and it is not here.
+            Folded::Absent => {
+                self.not_known(cx.file, expr.span);
+                None
+            }
+        }
+    }
+
+    /// `expr`'s value at load, which may be absent when `absent_ok`: the direct left
+    /// side of `??` (§6.4). `None` for a fault, which is reported.
+    fn fold_absent(
+        &mut self,
+        cx: &mut Cx<'_>,
+        expr: &ast::Expr,
+        absent_ok: bool,
+    ) -> Option<Folded> {
+        let file = cx.file;
+        let value = match &expr.kind {
+            ExprKind::Int(value) => Value::Int(*value),
+            ExprKind::Duration { value, unit } => self.duration(file, expr.span, *value, *unit)?,
+            ExprKind::Bool(value) => Value::Bool(*value),
+            ExprKind::Str(lit) => self.fold_str(cx, lit)?,
+            ExprKind::List(items) => {
+                let items: Vec<Option<Value>> =
+                    items.iter().map(|item| self.fold_value(cx, item)).collect();
+                Value::List(items.into_iter().collect::<Option<_>>()?)
+            }
+            ExprKind::Map(entries) => {
+                let mut map = BTreeMap::new();
+                let mut ok = true;
+                for entry in entries {
+                    match self.fold_value(cx, &entry.value) {
+                        Some(value) => {
+                            map.entry(entry.key.name.clone()).or_insert(value);
+                        }
+                        None => ok = false,
+                    }
+                }
+                ok.then_some(Value::Map(map))?
+            }
+            ExprKind::Paren(inner) => return self.fold_absent(cx, inner, absent_ok),
+            ExprKind::Unary { op, operand } => {
+                let value = self.fold_value(cx, operand)?;
+                self.applied(file, expr.span, apply_unary(*op, value))?
+            }
+            ExprKind::Binary {
+                op: BinaryOp::Coalesce,
+                lhs,
+                rhs,
+                ..
+            } => {
+                // Both sides are evaluated, as a constant's are.
+                let (left, right) = (
+                    self.fold_absent(cx, lhs, true),
+                    self.fold_absent(cx, rhs, absent_ok),
+                );
+                match (left?, right?) {
+                    (Folded::Absent, right) => return Some(right),
+                    (Folded::Value(left), Folded::Value(right)) if left.is_deferred() => {
+                        deferred(Deferred::Binary(BinaryOp::Coalesce, left, right))
+                    }
+                    (Folded::Value(left), _) => left,
+                }
+            }
+            ExprKind::Binary { op, lhs, rhs, .. } => {
+                let (lhs, rhs) = (self.fold_value(cx, lhs), self.fold_value(cx, rhs));
+                self.applied(file, expr.span, apply_binary(*op, lhs?, rhs?))?
+            }
+            ExprKind::Name(_) | ExprKind::Field { .. } | ExprKind::Index { .. } => {
+                let pos = Pos { absent_ok, ..VALUE };
+                let built = self.expr(cx, expr, pos);
+                return self.settle(file, expr.span, built, absent_ok);
+            }
+            ExprKind::SelfRef | ExprKind::Call { .. } | ExprKind::Send { .. } | ExprKind::Error => {
+                self.not_known(file, expr.span);
+                return None;
+            }
+        };
+        Some(Folded::Value(value))
+    }
+
+    /// An operator's result at `span`, a fault reported.
+    fn applied(
+        &mut self,
+        file: FileId,
+        span: Span,
+        result: Result<Option<Value>, OpFault>,
+    ) -> Option<Value> {
+        match result {
+            Ok(Some(value)) => Some(value),
+            // Operands of the wrong types, which the checker reports.
+            Ok(None) => {
+                self.not_known(file, span);
+                None
+            }
+            Err(fault) => {
+                self.fault(file, span, fault.message());
+                None
+            }
+        }
+    }
+
+    fn duration(
+        &mut self,
+        file: FileId,
+        span: Span,
+        value: u64,
+        unit: DurationUnit,
+    ) -> Option<Value> {
+        let ms = value
+            .checked_mul(unit.millis())
+            .and_then(|ms| i64::try_from(ms).ok());
+        if ms.is_none() {
+            self.fault(file, span, "duration overflow");
+        }
+        ms.map(Value::Duration)
+    }
+
+    /// A string's value: its interpolations folded into its text, or kept deferred
+    /// (§2.6, §19.2).
+    fn fold_str(&mut self, cx: &mut Cx<'_>, lit: &StrLit) -> Option<Value> {
+        let mut pieces = Vec::new();
+        let mut ok = true;
+        for part in &lit.parts {
+            match part {
+                StrPart::Text(text) => push_text(&mut pieces, text),
+                StrPart::Interp(inner) => match self.fold_value(cx, inner) {
+                    Some(Value::Deferred(value)) => match *value {
+                        Deferred::Interp(inner) => {
+                            for piece in inner {
+                                match piece {
+                                    Piece::Text(text) => push_text(&mut pieces, &text),
+                                    piece => pieces.push(piece),
+                                }
+                            }
+                        }
+                        value => pieces.push(Piece::Value(deferred(value))),
+                    },
+                    Some(value) => match value.interp_text() {
+                        Some(text) => push_text(&mut pieces, &text),
+                        None => {
+                            self.not_known(cx.file, inner.span);
+                            ok = false;
+                        }
+                    },
+                    None => ok = false,
+                },
+            }
+        }
+        if !ok {
+            return None;
+        }
+        Some(match pieces.as_slice() {
+            [] => Value::Str(String::new()),
+            [Piece::Text(text)] => Value::Str(text.clone()),
+            _ => deferred(Deferred::Interp(pieces)),
+        })
+    }
+
+    /// What a name, a field chain or an index at `span`, built as `built`, is at load
+    /// (§6.5).
+    fn settle(&mut self, file: FileId, span: Span, built: Expr, absent_ok: bool) -> Option<Folded> {
+        let value = match built {
+            Expr::Value(value) => value,
+            Expr::Absent => return Some(Folded::Absent),
+            Expr::Field { base, name } => match self.settle(file, span, *base, false)? {
+                Folded::Value(Value::Map(mut entries)) => match entries.remove(&name) {
+                    Some(value) => value,
+                    None => return self.missing_key(file, span, &name, absent_ok),
+                },
+                _ => {
+                    self.not_known(file, span);
+                    return None;
+                }
+            },
+            Expr::Index { base, index } => {
+                let base = self.settle(file, span, *base, false)?;
+                let index = self.settle(file, span, *index, false)?;
+                match (base, index) {
+                    (Folded::Value(Value::List(items)), Folded::Value(Value::Int(at))) => {
+                        match usize::try_from(at).ok().and_then(|i| items.get(i)) {
+                            Some(item) => item.clone(),
+                            None => {
+                                let len = items.len();
+                                let noun = if len == 1 { "item" } else { "items" };
+                                let message = format!(
+                                    "index {at} is out of range for a list of {len} {noun}"
+                                );
+                                self.fault(file, span, message);
+                                return None;
+                            }
+                        }
+                    }
+                    (Folded::Value(Value::Map(mut entries)), Folded::Value(Value::Str(key))) => {
+                        match entries.remove(&key) {
+                            Some(value) => value,
+                            None => return self.missing_key(file, span, &key, absent_ok),
+                        }
+                    }
+                    _ => {
+                        self.not_known(file, span);
+                        return None;
+                    }
+                }
+            }
+            Expr::EnvIndex(name) => match self.settle(file, span, *name, false)? {
+                Folded::Value(Value::Str(name)) => match self.env(&name) {
+                    Some(value) => Value::Str(value),
+                    None if absent_ok => return Some(Folded::Absent),
+                    None => {
+                        self.unset_env(file, span, &name);
+                        return None;
+                    }
+                },
+                _ => {
+                    self.not_known(file, span);
+                    return None;
+                }
+            },
+            _ => {
+                self.not_known(file, span);
+                return None;
+            }
+        };
+        Some(Folded::Value(value))
+    }
+
+    fn missing_key(
+        &mut self,
+        file: FileId,
+        span: Span,
+        key: &str,
+        absent_ok: bool,
+    ) -> Option<Folded> {
+        if absent_ok {
+            return Some(Folded::Absent);
+        }
+        let shown = self.text(file, span);
+        self.diags.push(FileDiagnostic {
+            file,
+            diagnostic: Diagnostic::error(span, format!("{shown} has no key \"{key}\""))
+                .hint("give a default with ?? where the key may be missing"),
+        });
+        None
+    }
+
+    /// The daemon's variable `name`; an empty one is unset (§14.6).
+    fn env(&self, name: &str) -> Option<String> {
+        (self.opts.env)(name).filter(|value| !value.is_empty())
+    }
+
+    fn unset_env(&mut self, file: FileId, span: Span, name: &str) {
+        self.fault(
+            file,
+            span,
+            format!("environment variable {name} is not set"),
+        );
+    }
+
+    // --- Code (§7) ----------------------------------------------------------------------
+
+    fn block(&mut self, cx: &mut Cx<'_>, block: &ast::Block) -> Block {
+        let mark = cx.locals.len();
+        let stmts = block.stmts.iter().map(|stmt| self.stmt(cx, stmt)).collect();
+        cx.leave(mark);
+        Block { stmts }
+    }
+
+    fn stmt(&mut self, cx: &mut Cx<'_>, stmt: &ast::Stmt) -> Stmt {
+        let kind = match &stmt.kind {
+            ast::StmtKind::Let { name, value } => {
+                let value = self.expr(cx, value, VALUE);
+                cx.locals.push(name.name.clone());
+                StmtKind::Let {
+                    name: name.name.clone(),
+                    value,
+                }
+            }
+            ast::StmtKind::Assign { target, op, value } => StmtKind::Assign {
+                target: self.expr(cx, target, VALUE),
+                op: *op,
+                value: self.expr(cx, value, VALUE),
+            },
+            ast::StmtKind::If(stmt) => StmtKind::If(self.if_stmt(cx, stmt)),
+            ast::StmtKind::For(stmt) => StmtKind::For(self.for_stmt(cx, stmt)),
+            ast::StmtKind::Parallel { max, body } => StmtKind::Parallel {
+                max: max.as_ref().map(|max| self.expr(cx, max, VALUE)),
+                body: match body {
+                    ast::ParallelBody::Block(block) => ParallelBody::Block(self.block(cx, block)),
+                    ast::ParallelBody::For(stmt) => ParallelBody::For(self.for_stmt(cx, stmt)),
+                },
+            },
+            ast::StmtKind::With { scope, body } => StmtKind::With {
+                scope: self.expr(cx, scope, VALUE),
+                body: self.block(cx, body),
+            },
+            ast::StmtKind::Return(value) => {
+                StmtKind::Return(value.as_ref().map(|value| self.expr(cx, value, VALUE)))
+            }
+            ast::StmtKind::Break => StmtKind::Break,
+            ast::StmtKind::Fail(reason) => {
+                StmtKind::Fail(reason.as_ref().map(|reason| self.string(cx, reason)))
+            }
+            ast::StmtKind::Block(block) => StmtKind::Block(self.block(cx, block)),
+            ast::StmtKind::Expr(value) => StmtKind::Expr(self.expr(cx, value, VALUE)),
+            ast::StmtKind::Shell(line) => StmtKind::Shell(self.parts(cx, line)),
+        };
+        Stmt {
+            kind,
+            line: self.line(cx.file, stmt.span),
+        }
+    }
+
+    fn if_stmt(&mut self, cx: &mut Cx<'_>, stmt: &ast::IfStmt) -> If {
+        If {
+            cond: self.expr(cx, &stmt.cond, VALUE),
+            then: self.block(cx, &stmt.then),
+            else_: stmt.else_.as_ref().map(|else_| match else_ {
+                ast::Else::If(stmt) => Else::If(Box::new(self.if_stmt(cx, stmt))),
+                ast::Else::Block(block) => Else::Block(self.block(cx, block)),
+            }),
+        }
+    }
+
+    fn for_stmt(&mut self, cx: &mut Cx<'_>, stmt: &ast::ForStmt) -> For {
+        // The iterated value is in the scope around the `for`.
+        let iter = match &stmt.head.iter {
+            ast::ForIter::Expr(iter) => Iter::Expr(self.expr(cx, iter, VALUE)),
+            ast::ForIter::Range { lo, hi } => Iter::Range {
+                lo: self.expr(cx, lo, VALUE),
+                hi: self.expr(cx, hi, VALUE),
+            },
+        };
+        let binds: Vec<Option<String>> = stmt
+            .head
+            .binds
+            .iter()
+            .map(|bind| (bind.name != "_").then(|| bind.name.clone()))
+            .collect();
+        let mark = cx.locals.len();
+        cx.locals.extend(binds.iter().flatten().cloned());
+        let body = self.block(cx, &stmt.body);
+        cx.leave(mark);
+        For { binds, iter, body }
+    }
+
+    // --- Expressions (§6) ---------------------------------------------------------------
+
+    fn expr(&mut self, cx: &mut Cx<'_>, expr: &ast::Expr, pos: Pos) -> Expr {
+        match &expr.kind {
+            ExprKind::Int(value) => Expr::Value(Value::Int(*value)),
+            ExprKind::Duration { value, unit } => {
+                let value = self.duration(cx.file, expr.span, *value, *unit);
+                Expr::Value(value.unwrap_or_else(poisoned))
+            }
+            ExprKind::Str(lit) => self.string(cx, lit),
+            ExprKind::Bool(value) => Expr::Value(Value::Bool(*value)),
+            ExprKind::SelfRef => Expr::SelfRef,
+            ExprKind::Name(name) => self.name(cx, name, expr.span, pos),
+            ExprKind::List(items) => Expr::List(
+                items
+                    .iter()
+                    .map(|item| self.expr(cx, item, VALUE))
+                    .collect(),
+            ),
+            ExprKind::Map(entries) => Expr::Map(
+                entries
+                    .iter()
+                    .map(|entry| (entry.key.name.clone(), self.expr(cx, &entry.value, VALUE)))
+                    .collect(),
+            ),
+            ExprKind::Paren(inner) => {
+                let pos = Pos {
+                    absent_ok: pos.absent_ok,
+                    ..VALUE
+                };
+                self.expr(cx, inner, pos)
+            }
+            ExprKind::Unary { op, operand } => Expr::Unary {
+                op: *op,
+                operand: Box::new(self.expr(cx, operand, VALUE)),
+            },
+            ExprKind::Binary { op, lhs, rhs, .. } => {
+                let coalesce = *op == BinaryOp::Coalesce;
+                let lhs_pos = Pos {
+                    absent_ok: coalesce,
+                    ..VALUE
+                };
+                let rhs_pos = Pos {
+                    absent_ok: coalesce && pos.absent_ok,
+                    ..VALUE
+                };
+                Expr::Binary {
+                    op: *op,
+                    lhs: Box::new(self.expr(cx, lhs, lhs_pos)),
+                    rhs: Box::new(self.expr(cx, rhs, rhs_pos)),
+                }
+            }
+            ExprKind::Field { .. } => self.chain(cx, expr, pos.absent_ok),
+            ExprKind::Index { base, index } => self.index(cx, base, index),
+            ExprKind::Call { callee, args } => self.call(cx, callee, args),
+            ExprKind::Send { agent, prompt } => Expr::Send {
+                agent: Box::new(self.expr(cx, agent, VALUE)),
+                prompt: Box::new(self.expr(cx, prompt, VALUE)),
+            },
+            ExprKind::Error => {
+                self.not_known(cx.file, expr.span);
+                Expr::Value(poisoned())
+            }
+        }
+    }
+
+    /// A string literal: its text when nothing in it interpolates, else its parts.
+    fn string(&mut self, cx: &mut Cx<'_>, lit: &StrLit) -> Expr {
+        match lit.plain() {
+            Some(text) => Expr::Value(Value::Str(text)),
+            None => Expr::Str(self.parts(cx, lit)),
+        }
+    }
+
+    fn parts(&mut self, cx: &mut Cx<'_>, lit: &StrLit) -> Vec<Part> {
+        lit.parts
+            .iter()
+            .map(|part| match part {
+                StrPart::Text(text) => Part::Text(text.clone()),
+                StrPart::Interp(inner) => Part::Interp(self.expr(cx, inner, VALUE)),
+            })
+            .collect()
+    }
+
+    /// Bare `name` at `span` (§3.5).
+    fn name(&mut self, cx: &mut Cx<'_>, name: &str, span: Span, pos: Pos) -> Expr {
+        if cx.is_local(name) {
+            return Expr::Local(name.to_string());
+        }
+        if let Some(value) = cx.bind(name) {
+            return Expr::Value(value.clone());
+        }
+        let resolved = self.resolved;
+        match self.lookup(cx.file, name) {
+            // The resolver's rule: an unresolved bare argument is an enum word.
+            None if pos.word => Expr::Word(name.to_string()),
+            Some(Target::Decl { pkg, .. }) => match resolved.packages[pkg].names.get(name) {
+                Some(TopName::Decl(declared)) => self.declared(cx.file, span, declared),
+                _ => self.not_a_value(cx.file, span),
+            },
+            Some(Target::Group { pkg, base }) => self.group(cx.file, span, pkg, base),
+            _ => self.not_a_value(cx.file, span),
+        }
+    }
+
+    fn not_a_value(&mut self, file: FileId, span: Span) -> Expr {
+        let text = self.text(file, span);
+        self.fault(file, span, format!("{text} is not a value"));
+        Expr::Value(poisoned())
+    }
+
+    /// What `declared`, read as the text at `span`, is as a value: a constant's value or
+    /// a definition by identity.
+    fn declared(&mut self, file: FileId, span: Span, declared: &Declared) -> Expr {
+        match &declared.decl.value {
+            DeclValue::Const(_) => match &declared.value {
+                Some(value) => Expr::Value(value.clone()),
+                None => {
+                    self.not_known(file, span);
+                    Expr::Value(poisoned())
+                }
+            },
+            DeclValue::Def(def) => Expr::Def(DefRef {
+                kind: def.kind,
+                identity: declared.identity.clone(),
+            }),
+            DeclValue::Proc(_) => {
+                let text = self.text(file, span);
+                self.fault(
+                    file,
+                    span,
+                    format!("proc \"{text}\" is not a value: call it"),
+                );
+                Expr::Value(poisoned())
+            }
+        }
+    }
+
+    /// Templated name `base` of `pkg`, read whole at `span`: a map of its constants'
+    /// values, or its expansions by key.
+    fn group(&mut self, file: FileId, span: Span, pkg: &str, base: &str) -> Expr {
+        let resolved = self.resolved;
+        let Some(TopName::Group(expansions)) = resolved.packages[pkg].names.get(base) else {
+            return self.not_a_value(file, span);
+        };
+        let items: Vec<(String, Expr)> = expansions
+            .iter()
+            .map(|(key, declared)| (key.clone(), self.declared(file, span, declared)))
+            .collect();
+        let values: Option<BTreeMap<String, Value>> = items
+            .iter()
+            .map(|(key, item)| match item {
+                Expr::Value(value) => Some((key.clone(), value.clone())),
+                _ => None,
+            })
+            .collect();
+        match values {
+            Some(values) => Expr::Value(Value::Map(values)),
+            None => Expr::Group(items),
+        }
+    }
+
+    /// Expansion `key` of templated name `base` of `pkg`.
+    fn expansion(&self, pkg: &str, base: &str, key: &str) -> Option<&'a Declared<'a>> {
+        match self.resolved.packages.get(pkg)?.names.get(base)? {
+            TopName::Group(expansions) => expansions.get(key),
+            TopName::Decl(_) => None,
+        }
+    }
+
+    /// The install name of plugin `name` as `file` imports it.
+    fn install(&self, file: FileId, name: &str) -> String {
+        self.resolved.files[&file].plugins[name].install.clone()
+    }
+
+    /// A field chain, `a.b.c` (§6.5): its static part, a package's or template's
+    /// member, `env.NAME`, `run.<field>` or a plugin's member, then each field of the
+    /// value.
+    fn chain(&mut self, cx: &mut Cx<'_>, expr: &ast::Expr, absent_ok: bool) -> Expr {
+        let (root, members) = flatten(expr);
+        let (file, span) = (cx.file, expr.span);
+        let resolved = self.resolved;
+        let first = members[0].0;
+        let (mut value, used) = match &root.kind {
+            ExprKind::Name(name) if cx.is_top(name) => match self.lookup(file, name) {
+                Some(Target::Package(pkg)) => {
+                    let key = member_key(first);
+                    match resolved.packages[pkg].names.get(&key) {
+                        Some(TopName::Decl(declared)) => (self.declared(file, span, declared), 1),
+                        Some(TopName::Group(_)) => match members.get(1) {
+                            Some(&(next, _)) => {
+                                match self.expansion(pkg, &key, &member_key(next)) {
+                                    Some(declared) => (self.declared(file, span, declared), 2),
+                                    None => (self.not_a_value(file, span), members.len()),
+                                }
+                            }
+                            None => (self.group(file, span, pkg, &key), 1),
+                        },
+                        None => (self.not_a_value(file, span), members.len()),
+                    }
+                }
+                Some(Target::Group { pkg, base }) => {
+                    match self.expansion(pkg, base, &member_key(first)) {
+                        Some(declared) => (self.declared(file, span, declared), 1),
+                        None => (self.not_a_value(file, span), members.len()),
+                    }
+                }
+                Some(Target::Std("env")) => {
+                    let var = member_key(first);
+                    match self.env(&var) {
+                        Some(value) => (Expr::Value(Value::Str(value)), 1),
+                        None if absent_ok && members.len() == 1 => (Expr::Absent, 1),
+                        None => {
+                            self.unset_env(file, span, &var);
+                            (Expr::Value(poisoned()), members.len())
+                        }
+                    }
+                }
+                Some(Target::Std("run")) => {
+                    let field = Deferred::Run(member_key(first));
+                    (Expr::Value(deferred(field)), 1)
+                }
+                Some(Target::Plugin) => {
+                    let value = Expr::PluginValue {
+                        install: self.install(file, name),
+                        name: member_key(first),
+                    };
+                    (value, 1)
+                }
+                Some(Target::Decl { .. } | Target::Prelude(_)) => (self.expr(cx, root, VALUE), 0),
+                _ => (self.not_a_value(file, span), members.len()),
+            },
+            _ => (self.expr(cx, root, VALUE), 0),
+        };
+        for &(member, _) in members.iter().skip(used) {
+            value = match (member, value) {
+                (Member::Name(name), base) => Expr::Field {
+                    base: Box::new(base),
+                    name: name.name.clone(),
+                },
+                // A service's instance copy (§12.5).
+                (
+                    Member::Copy { index, .. },
+                    Expr::Def(DefRef {
+                        kind: DefKind::Service,
+                        identity,
+                    }),
+                ) => Expr::Def(DefRef {
+                    kind: DefKind::Service,
+                    identity: format!("{identity}.{index}"),
+                }),
+                (Member::Copy { index, .. }, base) => Expr::Index {
+                    base: Box::new(base),
+                    index: Box::new(Expr::Value(Value::Int(*index))),
+                },
+            };
+        }
+        value
+    }
+
+    /// `base[index]` (§6.5, §14.6): `env[name]`, a templated name's expansion, or a
+    /// list's, map's or service's item.
+    fn index(&mut self, cx: &mut Cx<'_>, base: &ast::Expr, index: &ast::Expr) -> Expr {
+        if let ExprKind::Name(name) = &base.kind {
+            if cx.is_top(name) {
+                match self.lookup(cx.file, name) {
+                    Some(Target::Std("env")) => {
+                        return Expr::EnvIndex(Box::new(self.expr(cx, index, VALUE)));
+                    }
+                    Some(Target::Group { pkg, base: group }) => {
+                        let index = self.expr(cx, index, VALUE);
+                        let key = match &index {
+                            Expr::Value(Value::Str(key)) => Some(key.clone()),
+                            Expr::Value(Value::Int(key)) => Some(key.to_string()),
+                            _ => None,
+                        };
+                        if let Some(declared) = key.and_then(|key| self.expansion(pkg, group, &key))
+                        {
+                            return self.declared(cx.file, base.span, declared);
+                        }
+                        return Expr::Index {
+                            base: Box::new(self.group(cx.file, base.span, pkg, group)),
+                            index: Box::new(index),
+                        };
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Expr::Index {
+            base: Box::new(self.expr(cx, base, VALUE)),
+            index: Box::new(self.expr(cx, index, VALUE)),
+        }
+    }
+
+    fn call(&mut self, cx: &mut Cx<'_>, callee: &ast::Expr, args: &[ast::Arg]) -> Expr {
+        let callee = self.callee(cx, callee);
+        // Only a plugin's action takes bare enum words (§16.3); std functions take none.
+        let pos = Pos {
+            word: matches!(callee, Callee::Plugin { .. }),
+            ..VALUE
+        };
+        let args = args
+            .iter()
+            .map(|arg| Arg {
+                name: arg.name.as_ref().map(|name| name.name.clone()),
+                value: self.expr(cx, &arg.value, pos),
+            })
+            .collect();
+        Expr::Call { callee, args }
+    }
+
+    /// What a call calls, by the checker's rules (§6.6, §8.2, §14, §16.3).
+    fn callee(&mut self, cx: &mut Cx<'_>, callee: &ast::Expr) -> Callee {
+        let (root, members) = flatten(callee);
+        if let ExprKind::Name(name) = &root.kind {
+            if cx.is_top(name) {
+                if let Some(found) = self.static_callee(cx.file, name, &members) {
+                    return found;
+                }
+            }
+        }
+        Callee::Value(Box::new(self.expr(cx, callee, VALUE)))
+    }
+
+    /// A callee named outright: a proc, a prelude or std function, a plugin's action.
+    fn static_callee(
+        &self,
+        file: FileId,
+        name: &str,
+        members: &[(&Member, Span)],
+    ) -> Option<Callee> {
+        let resolved = self.resolved;
+        let proc = |declared: &Declared| match declared.decl.value {
+            DeclValue::Proc(_) => Some(Callee::Proc(declared.identity.clone())),
+            _ => None,
+        };
+        match (self.lookup(file, name)?, members) {
+            (Target::Prelude(p), []) => {
+                let f = stdlib::lookup(None, p)?;
+                Some(Callee::Std {
+                    ns: f.ns,
+                    name: f.name,
+                })
+            }
+            (Target::Decl { pkg, .. }, []) => match resolved.packages[pkg].names.get(name)? {
+                TopName::Decl(declared) => proc(declared),
+                TopName::Group(_) => None,
+            },
+            (Target::Group { pkg, base }, [(member, _)]) => {
+                proc(self.expansion(pkg, base, &member_key(member))?)
+            }
+            (Target::Package(pkg), [(member, _), rest @ ..]) if rest.len() <= 1 => {
+                let key = member_key(member);
+                match (resolved.packages[pkg].names.get(&key)?, rest) {
+                    (TopName::Decl(declared), []) => proc(declared),
+                    (TopName::Group(_), [(next, _)]) => {
+                        proc(self.expansion(pkg, &key, &member_key(next))?)
+                    }
+                    _ => None,
+                }
+            }
+            (Target::Std(ns), [(Member::Name(member), _)]) => {
+                let f = stdlib::lookup(Some(ns), &member.name)?;
+                Some(Callee::Std {
+                    ns: f.ns,
+                    name: f.name,
+                })
+            }
+            (Target::Plugin, [_, ..]) => {
+                let action: Vec<String> = members.iter().map(|(m, _)| member_key(m)).collect();
+                Some(Callee::Plugin {
+                    install: self.install(file, name),
+                    action: action.join("."),
+                })
+            }
+            _ => None,
+        }
+    }
+}

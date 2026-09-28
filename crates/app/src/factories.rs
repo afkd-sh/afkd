@@ -769,6 +769,8 @@ fn check_plugin_commands(
             // `Config`), walked anyway so the check never fails open if that
             // invariant regresses.
             | Step::ForEach { body, .. } => check_plugin_commands(providers, body, errors),
+            // v2 code: unloaded until step 15, which walks the IR's plugin actions here.
+            Step::Code { .. } => {}
             _ => {}
         }
     }

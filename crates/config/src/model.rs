@@ -6,6 +6,7 @@
 //! no parsing logic and performs no I/O, and it names no vendor.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use afkd_config_derive::StripSpans;
@@ -557,6 +558,17 @@ pub enum Step {
         body: Vec<Step>,
         /// Source line of the `foreach` keyword (for the header-level diagnostics).
         line: usize,
+    },
+    /// A v2 proc body or code slot, checked (lang-v2 §7, §8, §12.3): the resolved
+    /// statement tree [`afkd_lang::ir`] builds, run by step 12's evaluator rather than by
+    /// the v1 interpreter. [`crate::lower`] puts one as the whole body of a proc's
+    /// workflow and of each lowered service slot.
+    ///
+    /// Shared behind an `Arc` because a body is cloned with every model clone (a reload
+    /// diff, an instance copy) and is never mutated after lowering.
+    Code {
+        /// The code: its parameters, file, line and statements.
+        code: Arc<afkd_lang::ir::Code>,
     },
 }
 

@@ -10,6 +10,10 @@
 //! - `validate` runs the semantic pass over that merged config (name
 //!   uniqueness, "a service must have a trigger", unknown-property rejection).
 //!
+//! Beside the v1 pipeline, [`lower`] maps a checked config language v2 program
+//! (`afkd_lang::ir`) onto the same model, its code carried as [`Step::Code`]; the daemon
+//! does not load v2 yet.
+//!
 //! The crate is pure and I/O-light: it performs no model calls and no process
 //! concerns. File reads go through the [`SourceLoader`] seam so includes resolve
 //! from the filesystem in production and from an in-memory map in tests.
@@ -52,6 +56,7 @@ mod keymap;
 mod lexer;
 mod loader;
 mod loops;
+mod lower;
 mod model;
 mod namespace;
 mod raw;
@@ -75,6 +80,7 @@ pub use error::{ConfigError, GuardLead};
 pub use glob::glob_matches;
 pub use keymap::{KeyChord, KeyToken, Keymap, NamedKey, Scope};
 pub use loader::{normalize, resolve_include, FsLoader, MemoryLoader, SourceLoader};
+pub use lower::{lower, LowerError};
 pub use model::{
     instance_base, instance_family, instance_name, instance_split, variant_name, Agent,
     AgentOverride, BindSetting, Config, EnvBinding, Guard, LifecycleAction, LifecycleTarget,

@@ -835,6 +835,8 @@ fn stamp_fail_file(steps: &mut [Step], file: &Path) {
             // A step `foreach` body may hold a `fail`; stamp it at merge so the clones
             // the loop pass makes inherit the file (ADR-0061 §4 / ADR-0039 §C).
             | Step::ForEach { body, .. } => stamp_fail_file(body, file),
+            // IR code carries its own file (`Code.file`).
+            Step::Code { .. } => {}
             _ => {}
         }
     }

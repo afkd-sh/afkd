@@ -21,6 +21,9 @@
 //! - [`schema`] holds the settings schemas of lang-v2 §9-§17, compiled in or read
 //!   from a plugin's manifest, the checks every settings body shares, and the
 //!   `top.conf` check;
+//! - [`ir`] gives a program that checked clean back as owned data, its settings
+//!   evaluated and its code resolved (lang-v2 §19.1), which `afkd-config` lowers onto
+//!   its runtime model;
 //! - [`diag`] carries those errors and renders them in the §18.1 shape, as text or
 //!   as one JSON object per diagnostic.
 //!
@@ -56,6 +59,7 @@ pub mod ast;
 pub mod check;
 pub mod consts;
 pub mod diag;
+pub mod ir;
 pub mod lexer;
 pub mod package;
 pub mod parser;
@@ -71,6 +75,7 @@ pub use ast::{
 pub use check::{check, CheckOptions, Checked};
 pub use consts::{Deferred, Piece, Value};
 pub use diag::{Diagnostic, Label, LabelKind, Position, Severity, SourceFile, Span};
+pub use ir::build;
 pub use lexer::{lex, DurationUnit, Interp, Keyword, Lexed, Segment, Token, TokenKind};
 pub use package::{
     load, load_settings, FileDiagnostic, FileId, FileImports, InstalledPlugin, LoadOptions,

@@ -596,6 +596,31 @@ pub(crate) fn typecheck(
         + &checked.render_diagnostics(&program)
 }
 
+/// The IR of `dir`'s config under the environment `vars`, with the plugin schemas of
+/// [`TestSchemas`], or every error in the §18.1 text form, back to back.
+pub(crate) fn build_ir(
+    dir: &Path,
+    installed: &[InstalledPlugin],
+    vars: &[(&str, &str)],
+) -> Result<afkd_lang::ir::Program, String> {
+    let program = load_dir(dir, installed);
+    let env = env_of(vars);
+    let resolved = resolve(&program, &with_env(installed, &env));
+    let schemas = TestSchemas::new();
+    let opts = CheckOptions {
+        installed,
+        schemas: &schemas,
+        env: &env,
+    };
+    let checked = afkd_lang::check(&program, &resolved, &opts);
+    afkd_lang::build(&program, &resolved, &checked, &opts).map_err(|errors| {
+        errors
+            .iter()
+            .map(|d| d.diagnostic.render(program.source(d.file)))
+            .collect()
+    })
+}
+
 /// Asserts that `dir`'s config, resolved and type-checked under the environment
 /// `vars`, reports exactly `expected`.
 #[track_caller]

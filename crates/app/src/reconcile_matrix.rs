@@ -2913,6 +2913,8 @@ mod alphabet {
                 body: _,
                 line: _,
             } => "foreach",
+            // v2 code: no v1 config spells it, so the generator never emits one.
+            Step::Code { code: _ } => "code",
         }
     }
 
@@ -2996,7 +2998,9 @@ mod alphabet {
                     reason: _,
                     line: _,
                     file: _,
-                } => {}
+                }
+                // v2 code, which no v1 config holds.
+                | Step::Code { code: _ } => {}
             }
         }
     }

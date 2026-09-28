@@ -1328,6 +1328,8 @@ fn collect_retuning(steps: &[Step], out: &mut Vec<(String, AgentOverride)>) {
             | Step::InParallel { body } => {
                 collect_retuning(body, out);
             }
+            // v2 code: unloaded until step 15, which walks the IR's agent references here.
+            Step::Code { .. } => {}
             _ => {}
         }
     }
@@ -1457,6 +1459,8 @@ fn collect_call_site_skills(steps: &[Step], out: &mut Vec<(String, String)>) {
             | Step::InParallel { body } => {
                 collect_call_site_skills(body, out);
             }
+            // v2 code: unloaded until step 15, which walks the IR's agent references here.
+            Step::Code { .. } => {}
             _ => {}
         }
     }
@@ -2595,6 +2599,10 @@ fn collect_in_sandbox_names<'a>(
                     collect_in_sandbox_names(&wf.steps, config, names, seen_workflows);
                 }
             }
+            // v2 code: unloaded until step 15, which walks the IR's `with sandbox(…)` scopes
+            // here. This walk fails open on an under-report (ADR-0011 §5), so step 15 must not
+            // leave this arm as it is.
+            Step::Code { .. } => {}
             _ => {}
         }
     }
@@ -3187,7 +3195,10 @@ mod tests {
                 | Step::AfkdLifecycle { .. }
                 // `fail` is a terminal action leaf: a service whose only reachable
                 // step is a `fail` still has a non-empty action set (ADR-0039).
-                | Step::Fail { .. } => count += 1,
+                | Step::Fail { .. }
+                // A v2 code slot is one action leaf until step 12 walks its statements:
+                // a body that holds one is not empty.
+                | Step::Code { .. } => count += 1,
                 Step::RunWorkflow { name } => {
                     count += 1;
                     if !seen_workflows.contains(&name.as_str()) {

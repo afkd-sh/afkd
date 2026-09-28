@@ -324,6 +324,10 @@ pub(crate) fn collect_reachable_refs<'a>(
                 line: _,
                 file: _,
             } => {}
+            // The daemon loads no v2 program until step 15, so no body holds one yet.
+            // Step 15 must replace this arm with the agents, sandboxes and procs the
+            // IR names, or a v2 service would miss a stale-marker on their edit.
+            Step::Code { code: _ } => {}
         }
     }
 }

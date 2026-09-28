@@ -1,0 +1,861 @@
+//! Lowering a checked v2 program onto the runtime model (lang-v2 §20.2, ADR-0083 step
+//! 11): [`lower`] turns the [`afkd_lang::ir::Program`] a clean `afkd_lang::build`
+//! returns into the [`Config`] the engine runs.
+//!
+//! The declarative half maps onto today's types key for key, spelled the way v1's
+//! grammar spells the same config, so the providers read a lowered settings tree exactly
+//! as they read a parsed one: a list of one item is a scalar and of more a list, a
+//! duration is its largest whole unit (`30m`), a jitter range is `lo..hi`, and a
+//! `run.*` value is the `@{run:…}` reference the runtime late-binds. Code (proc bodies
+//! and the service slots) is carried whole as [`Step::Code`], which step 12's evaluator
+//! runs. Nothing here is wired to the daemon yet (step 15).
+//!
+//! Decisions the spec leaves to the lowering:
+//! - **Identities are names.** A definition is named by its v2 identity (`afkd.develop`,
+//!   or bare in `package main`), and its namespace, a service's dashboard group, is its
+//!   package, or empty for `main`.
+//! - **Only what was written** goes into a trigger's, agent's or sandbox's settings
+//!   tree, in source order, as v1 keeps it; its provider owns the defaults. A typed
+//!   field of the model takes the §12.1 or §9.1 default when absent.
+//! - **A trigger hook slot** (`on_claim`, `on_done`, …) has no place in today's model, so
+//!   it is an error here rather than a slot dropped silently (step 17 lowers it).
+//! - **A value the late binder would misread** is an error: text holding `@{run:`
+//!   literally, and a deferred value other than `run.*` itself or an interpolation of it
+//!   (an operator over `run.*`), which a v1 reference cannot spell.
+//! - **Claude's spellings** are the one vendor table: `allow`/`deny` become
+//!   `allowed_tools`/`disallowed_tools`, and a `permission_mode` word its camelCase
+//!   (§20.2). It is scoped to worker kind `claude`, the only place config names it.
+
+use std::collections::HashMap;
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use afkd_lang::ir::{self, Kind};
+use afkd_lang::{Deferred, Piece, Value};
+
+use crate::grammar::RawInstances;
+use crate::model::{
+    Agent, BindSetting, Config, EnvBinding, Queue, QueuePriority, QueueRef, RunsDirSetting,
+    Sandbox, Service, Step, Trigger, Workflow,
+};
+use crate::raw::Located;
+use crate::settings::{SettingsEntry, SettingsTree, SettingsValue};
+use crate::validate::{expand_instances, DEFAULT_ICON};
+
+/// A checked v2 program that today's model cannot hold, and where.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LowerError {
+    /// The file the construct is written in.
+    pub file: PathBuf,
+    /// Its line.
+    pub line: usize,
+    /// What cannot be lowered.
+    pub message: String,
+}
+
+impl fmt::Display for LowerError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}:{}: {}", self.file.display(), self.line, self.message)
+    }
+}
+
+impl std::error::Error for LowerError {}
+
+/// `run.<field>` as the `@{run:<key>}` reference the runtime late-binds: v1's names for
+/// the three fields a setting may hold (§14.7, §20.2).
+const RUN_KEYS: [(&str, &str); 3] = [
+    ("scratch_dir", "scratch_dir"),
+    ("id", "name"),
+    ("claim", "thread"),
+];
+
+/// The opening of a run reference, which lowered text must not hold literally.
+const RUN_REF: &str = "@{run:";
+
+/// Claude's v1 key names for v2's (§20.2).
+const CLAUDE_KEYS: [(&str, &str); 2] = [("allow", "allowed_tools"), ("deny", "disallowed_tools")];
+
+/// Claude's `permission_mode` spellings for v2's words; `auto`, `manual` and `plan` are
+/// the same in both. No other claude key takes these words, so the table applies to
+/// every enum word of a claude agent.
+const CLAUDE_PERMISSION_MODES: [(&str, &str); 3] = [
+    ("accept_edits", "acceptEdits"),
+    ("bypass_permissions", "bypassPermissions"),
+    ("dont_ask", "dontAsk"),
+];
+
+/// Trigger keys v1 spells differently, by kind (§20.2).
+const TRIGGER_KEYS: [(&str, &str, &str); 2] =
+    [("fswatch", "match", "glob"), ("webhook", "secret", "id")];
+
+/// The worker settings afkd types on [`Agent`] rather than leaving to the provider.
+const AGENT_TYPED: [&str; 2] = ["timeout", "skills"];
+
+/// An agent's deadline when it names none (§9.1).
+const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60 * 60);
+
+/// Lowers `program`, which `afkd_lang::build` built, onto the runtime model. `Err`
+/// holds every construct the model cannot hold, not only the first.
+pub fn lower(program: &ir::Program) -> Result<Config, Vec<LowerError>> {
+    let mut lowering = Lowering::default();
+    let reserved: Vec<String> = afkd_lang::schema::service_reserved()
+        .names()
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    let mut services = Vec::new();
+    let mut instances = HashMap::new();
+    for service in &program.services {
+        if let Some((service, sizing)) = lowering.service(service, &reserved) {
+            instances.insert(service.item.name.clone(), sizing);
+            services.push(service);
+        }
+    }
+    let (runs_dir, bind) = match &program.daemon {
+        Some(daemon) => lowering.daemon(daemon),
+        None => (None, None),
+    };
+    let config = Config {
+        workflows: program.procs.iter().map(lower_proc).collect(),
+        services: expand_instances(services, &instances),
+        agents: program
+            .agents
+            .iter()
+            .map(|agent| lowering.agent(agent))
+            .collect(),
+        sandboxes: program
+            .sandboxes
+            .iter()
+            .enumerate()
+            .map(|(order, sandbox)| lowering.sandbox(sandbox, order))
+            .collect(),
+        queues: program
+            .queues
+            .iter()
+            .enumerate()
+            .map(|(order, queue)| lowering.queue(queue, order))
+            .collect(),
+        runs_dir,
+        bind,
+        ..Config::default()
+    };
+    if lowering.errors.is_empty() {
+        Ok(config)
+    } else {
+        Err(lowering.errors)
+    }
+}
+
+/// A definition's namespace: its package, or none for `main` (§3.6, §20.3).
+fn namespace(origin: &ir::Origin) -> String {
+    if origin.package == "main" {
+        String::new()
+    } else {
+        origin.package.clone()
+    }
+}
+
+fn code_step(code: &ir::Code) -> Step {
+    Step::Code {
+        code: Arc::new(code.clone()),
+    }
+}
+
+fn lower_proc(proc: &ir::Proc) -> Workflow {
+    Workflow {
+        name: proc.origin.identity.clone(),
+        namespace: namespace(&proc.origin),
+        line: proc.origin.line,
+        steps: vec![code_step(&proc.code)],
+    }
+}
+
+/// v1's shape for a value of `atoms`: one is a scalar, any other number a list.
+fn atoms_value(mut atoms: Vec<String>) -> SettingsValue {
+    if atoms.len() == 1 {
+        SettingsValue::Scalar(atoms.remove(0))
+    } else {
+        SettingsValue::List(atoms)
+    }
+}
+
+/// Where a construct being lowered is written, for its errors.
+#[derive(Clone, Copy)]
+struct At<'a> {
+    file: &'a Path,
+    line: usize,
+}
+
+#[derive(Default)]
+struct Lowering {
+    errors: Vec<LowerError>,
+}
+
+impl Lowering {
+    fn error(&mut self, at: At<'_>, message: impl Into<String>) {
+        self.errors.push(LowerError {
+            file: at.file.to_path_buf(),
+            line: at.line,
+            message: message.into(),
+        });
+    }
+
+    // --- Values -------------------------------------------------------------------------
+
+    /// `value` as one v1 atom: text as it is, an int in decimal, a bool as
+    /// `true`/`false`, a duration in its largest whole unit, a `run.*` as its reference.
+    fn atom(&mut self, at: At<'_>, key: &str, value: &Value) -> Option<String> {
+        let text = match value {
+            Value::Str(text) => text.clone(),
+            Value::Deferred(deferred) => return self.deferred(at, key, deferred),
+            Value::Int(_) | Value::Bool(_) | Value::Duration(_) => value.interp_text()?,
+            Value::List(_) | Value::Map(_) => {
+                self.error(
+                    at,
+                    format!("{key}: a nested list or map has no v1 spelling"),
+                );
+                return None;
+            }
+        };
+        self.literal(at, key, text)
+    }
+
+    /// Literal `text`, which must not read as a run reference once lowered.
+    fn literal(&mut self, at: At<'_>, key: &str, text: String) -> Option<String> {
+        if text.contains(RUN_REF) {
+            self.error(
+                at,
+                format!(
+                    "{key}: the text \"{text}\" holds {RUN_REF}, which the runtime would read as a run reference"
+                ),
+            );
+            return None;
+        }
+        Some(text)
+    }
+
+    /// A deferred value as the `@{run:…}` text the runtime late-binds.
+    fn deferred(&mut self, at: At<'_>, key: &str, deferred: &Deferred) -> Option<String> {
+        match deferred {
+            Deferred::Run(field) => match RUN_KEYS.iter().find(|(f, _)| f == field) {
+                Some((_, v1)) => Some(format!("{RUN_REF}{v1}}}")),
+                None => {
+                    self.error(
+                        at,
+                        format!("{key}: run.{field} cannot be represented in the runtime model"),
+                    );
+                    None
+                }
+            },
+            Deferred::Interp(pieces) => {
+                let mut out = String::new();
+                for piece in pieces {
+                    match piece {
+                        Piece::Text(text) => out += &self.literal(at, key, text.clone())?,
+                        Piece::Value(Value::Deferred(inner)) => {
+                            out += &self.deferred(at, key, inner)?;
+                        }
+                        Piece::Value(value) => out += &self.atom(at, key, value)?,
+                    }
+                }
+                Some(out)
+            }
+            Deferred::Unary(..) | Deferred::Binary(..) => {
+                self.error(
+                    at,
+                    format!("{key}: {deferred} cannot be represented in the runtime model"),
+                );
+                None
+            }
+        }
+    }
+
+    /// `value`'s atoms: a list's items, or the value alone.
+    fn atoms(&mut self, at: At<'_>, key: &str, value: &Value) -> Option<Vec<String>> {
+        match value {
+            Value::List(items) => items.iter().map(|item| self.atom(at, key, item)).collect(),
+            value => Some(vec![self.atom(at, key, value)?]),
+        }
+    }
+
+    /// Setting `key` = `value` as a v1 settings entry: its inline value, or its nested
+    /// block. `word` spells an enum word.
+    fn entry(
+        &mut self,
+        at: At<'_>,
+        key: &str,
+        value: &ir::SettingValue,
+        word: &dyn Fn(&str) -> String,
+    ) -> Option<SettingsEntry> {
+        let (value, block) = match value {
+            ir::SettingValue::Value(Value::Map(entries)) => {
+                let entries = entries
+                    .iter()
+                    .map(|(key, value)| {
+                        let value = ir::SettingValue::Value(value.clone());
+                        self.entry(at, key, &value, word)
+                    })
+                    .collect::<Option<Vec<_>>>()?;
+                (None, Some(SettingsTree::from_entries(entries)))
+            }
+            ir::SettingValue::Value(value) => {
+                (Some(atoms_value(self.atoms(at, key, value)?)), None)
+            }
+            ir::SettingValue::Word(w) => (Some(SettingsValue::Scalar(word(w))), None),
+            ir::SettingValue::List(items) => {
+                let atoms = items
+                    .iter()
+                    .map(|item| match item {
+                        ir::SettingValue::Word(w) => Some(word(w)),
+                        ir::SettingValue::Value(value) => self.atom(at, key, value),
+                        _ => {
+                            self.error(at, format!("{key}: a nested list has no v1 spelling"));
+                            None
+                        }
+                    })
+                    .collect::<Option<Vec<_>>>()?;
+                (Some(atoms_value(atoms)), None)
+            }
+            ir::SettingValue::Jitter(lo, hi) => {
+                let (lo, hi) = (self.atom(at, key, lo)?, self.atom(at, key, hi)?);
+                (Some(SettingsValue::Scalar(format!("{lo}..{hi}"))), None)
+            }
+            ir::SettingValue::Ref(def) => (Some(SettingsValue::Scalar(def.identity.clone())), None),
+            ir::SettingValue::Tree(settings) => (
+                None,
+                Some(self.tree(at.file, settings, &|k| k.to_string(), word)),
+            ),
+            ir::SettingValue::Code(_) => {
+                self.error(
+                    at,
+                    format!("trigger hook slot `{key}` is not lowered yet (step 17)"),
+                );
+                return None;
+            }
+        };
+        Some(SettingsEntry {
+            key: key.to_string(),
+            line: at.line,
+            value,
+            block,
+        })
+    }
+
+    /// `settings` as a v1 settings tree, each key spelled by `rename` and each enum word
+    /// by `word`.
+    fn tree(
+        &mut self,
+        file: &Path,
+        settings: &ir::Settings,
+        rename: &dyn Fn(&str) -> String,
+        word: &dyn Fn(&str) -> String,
+    ) -> SettingsTree {
+        let entries = settings
+            .entries
+            .iter()
+            .filter_map(|setting| {
+                let at = At {
+                    file,
+                    line: setting.line,
+                };
+                self.entry(at, &rename(&setting.key), &setting.value, word)
+            })
+            .collect();
+        SettingsTree::from_entries(entries)
+    }
+
+    /// A setting that must be text: a path, an icon, a lane.
+    fn text(&mut self, at: At<'_>, key: &str, value: &ir::SettingValue) -> Option<String> {
+        match value {
+            ir::SettingValue::Value(value @ (Value::Str(_) | Value::Deferred(_))) => {
+                self.atom(at, key, value)
+            }
+            _ => {
+                self.error(at, format!("{key}: expected text"));
+                None
+            }
+        }
+    }
+
+    fn bool(&mut self, at: At<'_>, key: &str, value: &ir::SettingValue) -> Option<bool> {
+        match value {
+            ir::SettingValue::Value(Value::Bool(value)) => Some(*value),
+            _ => {
+                self.error(at, format!("{key}: expected true or false"));
+                None
+            }
+        }
+    }
+
+    fn word<'v>(&mut self, at: At<'_>, key: &str, value: &'v ir::SettingValue) -> Option<&'v str> {
+        match value {
+            ir::SettingValue::Word(word) => Some(word),
+            _ => {
+                self.error(at, format!("{key}: expected a bare word"));
+                None
+            }
+        }
+    }
+
+    fn reference(&mut self, at: At<'_>, key: &str, value: &ir::SettingValue) -> Option<String> {
+        match value {
+            ir::SettingValue::Ref(def) => Some(def.identity.clone()),
+            _ => {
+                self.error(at, format!("{key}: expected a definition"));
+                None
+            }
+        }
+    }
+
+    // --- Definitions --------------------------------------------------------------------
+
+    fn queue(&mut self, queue: &ir::Queue, order: usize) -> Queue {
+        let origin = &queue.origin;
+        let mut parallelism = 1;
+        for setting in &queue.settings.entries {
+            let at = At {
+                file: &origin.file,
+                line: setting.line,
+            };
+            match (&*setting.key, &setting.value) {
+                ("slots", ir::SettingValue::Value(Value::Int(n))) => match usize::try_from(*n) {
+                    Ok(n) => parallelism = n,
+                    Err(_) => self.error(at, format!("slots: {n} is not a lane width")),
+                },
+                (key, _) => self.error(at, format!("queue setting `{key}` is not lowered")),
+            }
+        }
+        Queue {
+            name: origin.identity.clone(),
+            namespace: namespace(origin),
+            parallelism,
+            line: origin.line,
+            file: origin.file.clone(),
+            order,
+        }
+    }
+
+    fn sandbox(&mut self, sandbox: &ir::Sandbox, order: usize) -> Sandbox {
+        let origin = &sandbox.origin;
+        Sandbox {
+            name: origin.identity.clone(),
+            namespace: namespace(origin),
+            line: origin.line,
+            file: origin.file.clone(),
+            policy: self.tree(
+                &origin.file,
+                &sandbox.settings,
+                &|key| key.to_string(),
+                &|word| word.to_string(),
+            ),
+            order,
+        }
+    }
+
+    fn agent(&mut self, agent: &ir::Agent) -> Agent {
+        let origin = &agent.origin;
+        let (worker_kind, claude) = match &agent.kind {
+            Kind::Builtin(kind) => (kind.clone(), kind == "claude"),
+            Kind::Plugin { kind, .. } => (kind.clone(), false),
+        };
+        let mut timeout = DEFAULT_TIMEOUT;
+        let mut skills = Vec::new();
+        for setting in &agent.settings.entries {
+            let at = At {
+                file: &origin.file,
+                line: setting.line,
+            };
+            match (&*setting.key, &setting.value) {
+                ("timeout", ir::SettingValue::Value(Value::Duration(ms))) => {
+                    match u64::try_from(*ms) {
+                        Ok(ms) => timeout = Duration::from_millis(ms),
+                        Err(_) => self.error(at, "timeout: a deadline cannot be negative"),
+                    }
+                }
+                ("skills", ir::SettingValue::Value(value)) => {
+                    skills = self.atoms(at, "skills", value).unwrap_or_default();
+                }
+                (key @ ("timeout" | "skills"), _) => {
+                    self.error(
+                        at,
+                        format!("{key}: expected a duration or a list of strings"),
+                    );
+                }
+                _ => {}
+            }
+        }
+        let others = ir::Settings {
+            entries: agent
+                .settings
+                .entries
+                .iter()
+                .filter(|setting| !AGENT_TYPED.contains(&setting.key.as_str()))
+                .cloned()
+                .collect(),
+        };
+        let settings = if claude {
+            self.tree(&origin.file, &others, &claude_key, &claude_word)
+        } else {
+            self.tree(&origin.file, &others, &|key| key.to_string(), &|word| {
+                word.to_string()
+            })
+        };
+        Agent {
+            name: origin.identity.clone(),
+            namespace: namespace(origin),
+            line: origin.line,
+            worker_kind,
+            timeout,
+            skills,
+            settings,
+        }
+    }
+
+    /// A service, and how many copies of it `instances` asks for.
+    fn service(
+        &mut self,
+        service: &ir::Service,
+        reserved: &[String],
+    ) -> Option<(Located<Service>, RawInstances)> {
+        let origin = &service.origin;
+        let errors = self.errors.len();
+        let kind = match &service.kind {
+            // v1 spells the trigger that never fires on its own `none` (§20.2).
+            Kind::Builtin(kind) if kind == "manual" => "none".to_string(),
+            Kind::Builtin(kind) | Kind::Plugin { kind, .. } => kind.clone(),
+        };
+        let mut lowered = Service {
+            name: origin.identity.clone(),
+            line: origin.line,
+            root: PathBuf::from("."),
+            trigger: Trigger {
+                kind: kind.clone(),
+                line: origin.line,
+                settings: SettingsTree::default(),
+            },
+            autostart: true,
+            persist_runs: true,
+            stop_on_error: false,
+            env: Vec::new(),
+            sandbox: None,
+            queue: None,
+            init: Vec::new(),
+            on_trigger: Vec::new(),
+            cleanup: Vec::new(),
+            group: namespace(origin),
+            icon: DEFAULT_ICON.to_string(),
+            description: String::new(),
+            pool: None,
+        };
+        let mut sizing = RawInstances::Fixed(1);
+        let mut priority = QueuePriority::default();
+        let mut trigger = Vec::new();
+        for setting in &service.settings.entries {
+            let at = At {
+                file: &origin.file,
+                line: setting.line,
+            };
+            let (key, value) = (setting.key.as_str(), &setting.value);
+            if !reserved.iter().any(|r| r == key) {
+                // A trigger's own key, or a hook slot, which `entry` reports.
+                trigger.push(setting.clone());
+                continue;
+            }
+            match key {
+                "on_start" | "on_run" | "on_stop" => {
+                    let ir::SettingValue::Code(code) = value else {
+                        self.error(at, format!("{key} is a code slot"));
+                        continue;
+                    };
+                    let body = match key {
+                        "on_start" => &mut lowered.init,
+                        "on_run" => &mut lowered.on_trigger,
+                        _ => &mut lowered.cleanup,
+                    };
+                    *body = vec![code_step(code)];
+                }
+                "work_dir" => {
+                    if let Some(dir) = self.text(at, key, value) {
+                        lowered.root = PathBuf::from(dir);
+                    }
+                }
+                "sandbox" => lowered.sandbox = self.reference(at, key, value),
+                "queue" => {
+                    if let Some(name) = self.reference(at, key, value) {
+                        lowered.queue = Some(QueueRef {
+                            name,
+                            priority: QueuePriority::Normal,
+                        });
+                    }
+                }
+                "priority" => {
+                    let word = self.word(at, key, value);
+                    match word.and_then(QueuePriority::from_word) {
+                        Some(level) => priority = level,
+                        None => self.error(at, "priority: expected low, normal or high"),
+                    }
+                }
+                "env" => lowered.env = self.env(at, value),
+                "autostart" => lowered.autostart = self.bool(at, key, value).unwrap_or(true),
+                "stop_on_fail" => {
+                    lowered.stop_on_error = self.bool(at, key, value).unwrap_or(false);
+                }
+                "keep_runs" => {
+                    lowered.persist_runs = self.word(at, key, value) != Some("on_fail");
+                }
+                "instances" => match value {
+                    ir::SettingValue::Value(Value::Int(n)) => match usize::try_from(*n) {
+                        Ok(n) => sizing = RawInstances::Fixed(n),
+                        Err(_) => self.error(at, format!("instances: {n} is not a count")),
+                    },
+                    ir::SettingValue::Word(word) if word == "auto" => sizing = RawInstances::Auto,
+                    _ => self.error(at, "instances: expected a count or auto"),
+                },
+                "icon" => {
+                    if let Some(icon) = self.text(at, key, value) {
+                        lowered.icon = icon;
+                    }
+                }
+                "description" => {
+                    if let Some(text) = self.text(at, key, value) {
+                        lowered.description = text;
+                    }
+                }
+                _ => self.error(at, format!("service setting `{key}` is not lowered")),
+            }
+        }
+        if let Some(queue) = &mut lowered.queue {
+            queue.priority = priority;
+        }
+        let trigger = ir::Settings { entries: trigger };
+        let rename = |key: &str| {
+            TRIGGER_KEYS
+                .iter()
+                .find(|(k, v2, _)| *k == kind && *v2 == key)
+                .map_or(key, |(_, _, v1)| v1)
+                .to_string()
+        };
+        // v1's monthly day tokens are hyphenated: `first-mon`, `last-weekday` (§13.4).
+        let word = |word: &str| {
+            if kind == "monthly" {
+                word.replace('_', "-")
+            } else {
+                word.to_string()
+            }
+        };
+        lowered.trigger.settings = self.tree(&origin.file, &trigger, &rename, &word);
+        (self.errors.len() == errors).then(|| {
+            let located = Located {
+                file: origin.file.clone(),
+                item: lowered,
+                order: 0,
+            };
+            (located, sizing)
+        })
+    }
+
+    /// A service's `env` map as its bindings. The map is keyed in byte order, not source
+    /// order, and nothing depends on it: each binding is its own variable, a key is
+    /// written once, and `StripSpans` sorts the bindings anyway.
+    fn env(&mut self, at: At<'_>, value: &ir::SettingValue) -> Vec<EnvBinding> {
+        let ir::SettingValue::Value(Value::Map(entries)) = value else {
+            self.error(at, "env: expected a map");
+            return Vec::new();
+        };
+        entries
+            .iter()
+            .filter_map(|(name, value)| {
+                let value = self.atom(at, name, value)?;
+                Some(EnvBinding {
+                    name: name.clone(),
+                    value,
+                    line: at.line,
+                })
+            })
+            .collect()
+    }
+
+    /// The `daemon` block (§17.1) as v1's `runs_dir` and `bind { listen; password }`.
+    fn daemon(&mut self, daemon: &ir::Daemon) -> (Option<RunsDirSetting>, Option<BindSetting>) {
+        let mut runs_dir = None;
+        let mut bind = Vec::new();
+        let mut password_none = false;
+        for setting in &daemon.settings.entries {
+            let at = At {
+                file: &daemon.file,
+                line: setting.line,
+            };
+            match (setting.key.as_str(), &setting.value) {
+                ("runs_dir", value) => {
+                    runs_dir = self
+                        .text(at, "runs_dir", value)
+                        .map(|value| RunsDirSetting {
+                            value,
+                            line: setting.line,
+                        });
+                }
+                // Only the bare word opens the endpoint: a quoted "none", a constant or an
+                // `env.*` holding it is a literal password (§17.1). v1 then keeps no
+                // `password` entry, so nothing downstream can mistake the sentinel.
+                ("password", ir::SettingValue::Word(word)) if word == "none" => {
+                    password_none = true;
+                }
+                _ => bind.push(setting.clone()),
+            }
+        }
+        let bind = (password_none || !bind.is_empty()).then(|| BindSetting {
+            settings: self.tree(
+                &daemon.file,
+                &ir::Settings { entries: bind },
+                &|key| key.to_string(),
+                &|word| word.to_string(),
+            ),
+            password_none,
+            line: daemon.line,
+        });
+        (runs_dir, bind)
+    }
+}
+
+fn claude_key(key: &str) -> String {
+    CLAUDE_KEYS
+        .iter()
+        .find(|(v2, _)| *v2 == key)
+        .map_or(key, |(_, v1)| v1)
+        .to_string()
+}
+
+fn claude_word(word: &str) -> String {
+    CLAUDE_PERMISSION_MODES
+        .iter()
+        .find(|(v2, _)| *v2 == word)
+        .map_or(word, |(_, v1)| v1)
+        .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    //! The value spellings, over hand-built IR; the whole programs are
+    //! `tests/lower_v2.rs`'s.
+
+    use super::*;
+
+    fn at() -> At<'static> {
+        At {
+            file: Path::new("afkd.conf"),
+            line: 7,
+        }
+    }
+
+    fn run(field: &str) -> Value {
+        Value::Deferred(Box::new(Deferred::Run(field.into())))
+    }
+
+    fn entry(value: ir::SettingValue) -> (Option<SettingsEntry>, Vec<LowerError>) {
+        let mut lowering = Lowering::default();
+        let entry = lowering.entry(at(), "key", &value, &|w| w.to_string());
+        (entry, lowering.errors)
+    }
+
+    fn scalar(value: ir::SettingValue) -> Option<SettingsValue> {
+        let (entry, errors) = entry(value);
+        assert!(errors.is_empty(), "{errors:?}");
+        entry.and_then(|e| e.value)
+    }
+
+    #[test]
+    fn values_take_v1s_atom_shapes() {
+        let list = |items: Vec<Value>| ir::SettingValue::Value(Value::List(items));
+        let text = |t: &str| Value::Str(t.into());
+        assert_eq!(
+            scalar(ir::SettingValue::Value(Value::Duration(90 * 60_000))),
+            Some(SettingsValue::Scalar("90m".into()))
+        );
+        assert_eq!(
+            scalar(list(vec![text("日本語 ツール")])),
+            Some(SettingsValue::Scalar("日本語 ツール".into()))
+        );
+        assert_eq!(
+            scalar(list(vec![text("Edit"), text("Bash(git push *)")])),
+            Some(SettingsValue::List(vec![
+                "Edit".into(),
+                "Bash(git push *)".into()
+            ]))
+        );
+        assert_eq!(
+            scalar(list(Vec::new())),
+            Some(SettingsValue::List(Vec::new()))
+        );
+        assert_eq!(
+            scalar(ir::SettingValue::Jitter(
+                Value::Duration(120_000),
+                Value::Duration(180_000)
+            )),
+            Some(SettingsValue::Scalar("2m..3m".into()))
+        );
+        assert_eq!(
+            scalar(ir::SettingValue::Value(Value::Bool(false))),
+            Some(SettingsValue::Scalar("false".into()))
+        );
+    }
+
+    #[test]
+    fn run_fields_become_the_references_the_runtime_binds() {
+        let interp = Value::Deferred(Box::new(Deferred::Interp(vec![
+            Piece::Text("/srv/ünï/".into()),
+            Piece::Value(run("id")),
+            Piece::Text("/".into()),
+            Piece::Value(run("scratch_dir")),
+        ])));
+        assert_eq!(
+            scalar(ir::SettingValue::Value(interp)),
+            Some(SettingsValue::Scalar(
+                "/srv/ünï/@{run:name}/@{run:scratch_dir}".into()
+            ))
+        );
+        assert_eq!(
+            scalar(ir::SettingValue::Value(run("claim"))),
+            Some(SettingsValue::Scalar("@{run:thread}".into()))
+        );
+    }
+
+    #[test]
+    fn what_the_late_binder_would_misread_is_an_error() {
+        let literal = ir::SettingValue::Value(Value::Str("keep @{run:name} literal".into()));
+        let (entry_of, errors) = entry(literal);
+        assert_eq!(entry_of, None);
+        assert_eq!(
+            errors[0].to_string(),
+            "afkd.conf:7: key: the text \"keep @{run:name} literal\" holds @{run:, which the runtime would read as a run reference"
+        );
+        let sum = Value::Deferred(Box::new(Deferred::Binary(
+            afkd_lang::ast::BinaryOp::Add,
+            run("id"),
+            Value::Str("x".into()),
+        )));
+        let (_, errors) = entry(ir::SettingValue::Value(sum));
+        assert_eq!(
+            errors[0].message,
+            "key: run.id + \"x\" cannot be represented in the runtime model"
+        );
+        let (_, errors) = entry(ir::SettingValue::Value(run("cost")));
+        assert_eq!(
+            errors[0].message,
+            "key: run.cost cannot be represented in the runtime model"
+        );
+    }
+
+    #[test]
+    fn claudes_spellings_are_one_table() {
+        assert_eq!(claude_key("allow"), "allowed_tools");
+        assert_eq!(claude_key("deny"), "disallowed_tools");
+        assert_eq!(claude_key("tools"), "tools");
+        assert_eq!(claude_word("bypass_permissions"), "bypassPermissions");
+        assert_eq!(claude_word("accept_edits"), "acceptEdits");
+        assert_eq!(claude_word("dont_ask"), "dontAsk");
+        assert_eq!(claude_word("manual"), "manual");
+        assert_eq!(claude_word("high"), "high");
+    }
+}

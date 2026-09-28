@@ -605,6 +605,8 @@ fn subst_step(step: &mut Step, binding: &Binding) {
         | Step::AfkdQuit { .. }
         | Step::AfkdReload { .. }
         | Step::Sleep { .. } => {}
+        // v2 code has no `foreach`: a checked program's templates are expanded already.
+        Step::Code { .. } => {}
         Step::AfkdLifecycle { target, .. } => {
             // A `Named` operand is a definition-name reference (an `afkd_trigger
             // "@{repo}"` sibling, §13); `self` is a reserved literal.

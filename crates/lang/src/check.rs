@@ -124,6 +124,8 @@ pub fn check<'p>(program: &'p Program, resolved: &Resolved<'p>, opts: &CheckOpti
 
 mod settings;
 
+pub(crate) use settings::{find_kind, FoundKind};
+
 // --- The checker's state -------------------------------------------------------------
 
 /// A declaration, by address: every declaration of the program lives as long as it.

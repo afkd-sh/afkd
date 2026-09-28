@@ -119,7 +119,7 @@ impl Value {
     }
 }
 
-fn deferred(value: Deferred) -> Value {
+pub(crate) fn deferred(value: Deferred) -> Value {
     Value::Deferred(Box::new(value))
 }
 
@@ -1364,18 +1364,8 @@ impl<'p> Resolver<'p, '_> {
     }
 
     fn unary(&mut self, cx: Cx<'_, 'p>, span: Span, op: UnaryOp, value: Value) -> Option<Value> {
-        if value.is_deferred() {
-            return Some(deferred(Deferred::Unary(op, value)));
-        }
-        match (op, value) {
-            (UnaryOp::Neg, Value::Int(v)) => self.checked(cx, span, v.checked_neg(), Value::Int),
-            (UnaryOp::Neg, Value::Duration(v)) => {
-                self.checked(cx, span, v.checked_neg(), Value::Duration)
-            }
-            (UnaryOp::Not, Value::Bool(v)) => Some(Value::Bool(!v)),
-            // Another operand is the checker's.
-            _ => None,
-        }
+        let result = apply_unary(op, value);
+        self.op_result(cx, span, result)
     }
 
     fn binary(
@@ -1386,79 +1376,118 @@ impl<'p> Resolver<'p, '_> {
         lhs: Value,
         rhs: Value,
     ) -> Option<Value> {
-        use Value::{Bool, Duration, Int, List, Map, Str};
-        if lhs.is_deferred() || rhs.is_deferred() {
-            return Some(deferred(Deferred::Binary(op, lhs, rhs)));
-        }
-        match (op, lhs, rhs) {
-            (BinaryOp::Add, Int(a), Int(b)) => self.checked(cx, span, a.checked_add(b), Int),
-            (BinaryOp::Sub, Int(a), Int(b)) => self.checked(cx, span, a.checked_sub(b), Int),
-            (BinaryOp::Mul, Int(a), Int(b)) => self.checked(cx, span, a.checked_mul(b), Int),
-            (BinaryOp::Div, Int(_), Int(0)) => {
-                self.push(cx.file, Diagnostic::error(span, "division by zero"));
-                None
-            }
-            (BinaryOp::Div, Int(a), Int(b)) => self.checked(cx, span, a.checked_div(b), Int),
-            (BinaryOp::Add, Duration(a), Duration(b)) => {
-                self.checked(cx, span, a.checked_add(b), Duration)
-            }
-            (BinaryOp::Sub, Duration(a), Duration(b)) => {
-                self.checked(cx, span, a.checked_sub(b), Duration)
-            }
-            (BinaryOp::Add, List(mut a), List(b)) => {
-                a.extend(b);
-                Some(List(a))
-            }
-            (BinaryOp::Eq | BinaryOp::Ne, a, b)
-                if std::mem::discriminant(&a) == std::mem::discriminant(&b) =>
-            {
-                Some(Bool((a == b) == (op == BinaryOp::Eq)))
-            }
-            (BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge, a, b) => {
-                let ordering = match (a, b) {
-                    (Int(a), Int(b)) | (Duration(a), Duration(b)) => a.cmp(&b),
-                    (Str(a), Str(b)) => a.cmp(&b),
-                    _ => return None,
-                };
-                Some(Bool(match op {
-                    BinaryOp::Lt => ordering.is_lt(),
-                    BinaryOp::Le => ordering.is_le(),
-                    BinaryOp::Gt => ordering.is_gt(),
-                    _ => ordering.is_ge(),
-                }))
-            }
-            (BinaryOp::In, item, List(items)) => Some(Bool(items.contains(&item))),
-            (BinaryOp::In, Str(key), Map(entries)) => Some(Bool(entries.contains_key(&key))),
-            (BinaryOp::And, Bool(a), Bool(b)) => Some(Bool(a && b)),
-            (BinaryOp::Or, Bool(a), Bool(b)) => Some(Bool(a || b)),
-            // Another pairing is the checker's.
-            _ => None,
-        }
+        let result = apply_binary(op, lhs, rhs);
+        self.op_result(cx, span, result)
     }
 
-    /// `result` wrapped by `wrap`, or an overflow reported at `span`.
-    fn checked(
+    /// An operator's result, its fault reported at `span`.
+    fn op_result(
         &mut self,
         cx: Cx<'_, 'p>,
         span: Span,
-        result: Option<i64>,
-        wrap: fn(i64) -> Value,
+        result: Result<Option<Value>, OpFault>,
     ) -> Option<Value> {
-        let value = result.map(wrap);
-        if value.is_none() {
-            let what = if matches!(wrap(0), Value::Duration(_)) {
-                "duration overflow"
-            } else {
-                "integer overflow"
-            };
-            self.push(cx.file, Diagnostic::error(span, what));
+        result.unwrap_or_else(|fault| {
+            self.push(cx.file, Diagnostic::error(span, fault.message()));
+            None
+        })
+    }
+}
+
+/// Why an operator over values known at load has no value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OpFault {
+    /// The result does not fit: `integer overflow` or `duration overflow`.
+    Overflow(&'static str),
+    /// An int divided by zero.
+    DivZero,
+}
+
+impl OpFault {
+    /// The error's message.
+    pub(crate) fn message(self) -> &'static str {
+        match self {
+            OpFault::Overflow(what) => what,
+            OpFault::DivZero => "division by zero",
         }
-        value
+    }
+}
+
+/// `op value` (§6.2): a deferred operand keeps the operator for the run. `Ok(None)` is
+/// an operand of the wrong type, which is the checker's.
+pub(crate) fn apply_unary(op: UnaryOp, value: Value) -> Result<Option<Value>, OpFault> {
+    if value.is_deferred() {
+        return Ok(Some(deferred(Deferred::Unary(op, value))));
+    }
+    match (op, value) {
+        (UnaryOp::Neg, Value::Int(v)) => checked(v.checked_neg(), Value::Int),
+        (UnaryOp::Neg, Value::Duration(v)) => checked(v.checked_neg(), Value::Duration),
+        (UnaryOp::Not, Value::Bool(v)) => Ok(Some(Value::Bool(!v))),
+        // Another operand is the checker's.
+        _ => Ok(None),
+    }
+}
+
+/// `lhs op rhs` (§6.1-§6.3), `??` aside: a deferred operand keeps the operator for the
+/// run. `Ok(None)` is a pairing of the wrong types, which is the checker's.
+pub(crate) fn apply_binary(op: BinaryOp, lhs: Value, rhs: Value) -> Result<Option<Value>, OpFault> {
+    use Value::{Bool, Duration, Int, List, Map, Str};
+    if lhs.is_deferred() || rhs.is_deferred() {
+        return Ok(Some(deferred(Deferred::Binary(op, lhs, rhs))));
+    }
+    let value = match (op, lhs, rhs) {
+        (BinaryOp::Add, Int(a), Int(b)) => return checked(a.checked_add(b), Int),
+        (BinaryOp::Sub, Int(a), Int(b)) => return checked(a.checked_sub(b), Int),
+        (BinaryOp::Mul, Int(a), Int(b)) => return checked(a.checked_mul(b), Int),
+        (BinaryOp::Div, Int(_), Int(0)) => return Err(OpFault::DivZero),
+        (BinaryOp::Div, Int(a), Int(b)) => return checked(a.checked_div(b), Int),
+        (BinaryOp::Add, Duration(a), Duration(b)) => return checked(a.checked_add(b), Duration),
+        (BinaryOp::Sub, Duration(a), Duration(b)) => return checked(a.checked_sub(b), Duration),
+        (BinaryOp::Add, List(mut a), List(b)) => {
+            a.extend(b);
+            List(a)
+        }
+        (BinaryOp::Eq | BinaryOp::Ne, a, b)
+            if std::mem::discriminant(&a) == std::mem::discriminant(&b) =>
+        {
+            Bool((a == b) == (op == BinaryOp::Eq))
+        }
+        (BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge, a, b) => {
+            let ordering = match (a, b) {
+                (Int(a), Int(b)) | (Duration(a), Duration(b)) => a.cmp(&b),
+                (Str(a), Str(b)) => a.cmp(&b),
+                _ => return Ok(None),
+            };
+            Bool(match op {
+                BinaryOp::Lt => ordering.is_lt(),
+                BinaryOp::Le => ordering.is_le(),
+                BinaryOp::Gt => ordering.is_gt(),
+                _ => ordering.is_ge(),
+            })
+        }
+        (BinaryOp::In, item, List(items)) => Bool(items.contains(&item)),
+        (BinaryOp::In, Str(key), Map(entries)) => Bool(entries.contains_key(&key)),
+        (BinaryOp::And, Bool(a), Bool(b)) => Bool(a && b),
+        (BinaryOp::Or, Bool(a), Bool(b)) => Bool(a || b),
+        // Another pairing is the checker's.
+        _ => return Ok(None),
+    };
+    Ok(Some(value))
+}
+
+/// `result` wrapped by `wrap`, or an overflow of `wrap`'s kind.
+fn checked(result: Option<i64>, wrap: fn(i64) -> Value) -> Result<Option<Value>, OpFault> {
+    match result {
+        Some(value) => Ok(Some(wrap(value))),
+        None if matches!(wrap(0), Value::Duration(_)) => {
+            Err(OpFault::Overflow("duration overflow"))
+        }
+        None => Err(OpFault::Overflow("integer overflow")),
     }
 }
 
 /// Appends `text` to `pieces`, joining it to text before it.
-fn push_text(pieces: &mut Vec<Piece>, text: &str) {
+pub(crate) fn push_text(pieces: &mut Vec<Piece>, text: &str) {
     match pieces.last_mut() {
         Some(Piece::Text(last)) => last.push_str(text),
         _ => pieces.push(Piece::Text(text.to_string())),

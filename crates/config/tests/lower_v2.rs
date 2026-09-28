@@ -1,0 +1,411 @@
+//! A checked v2 program lowered onto the runtime model (lang-v2 §20, ADR-0083 step 11):
+//! its declarative half equals what the v1 loader builds from the same config, compared
+//! span-blind, and its code lands whole in the slots it was written in.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::Path;
+
+use afkd_config::{
+    lower, semantically_eq, Config, ConfigLoader, MemoryLoader, SettingsValue, Step, StripSpans,
+};
+use afkd_lang::ir::{Callee, Expr, StmtKind};
+use afkd_lang::schema::{Key, KindSchema, PluginSchema, Schema, Schemas, Timing, ValueType};
+use afkd_lang::{CheckOptions, InstalledPlugin, LoadOptions, PluginShape, ResolveOptions};
+
+/// §20.5's v2 half, the fixture the lang crate type-checks: one copy of it.
+const BEFORE_AFTER_V2: &str = include_str!("../../lang/tests/fixtures/before_after.conf");
+const BEFORE_AFTER_V1: &str = include_str!("fixtures/before_after_v1.conf");
+const WIDE_V2: &str = include_str!("fixtures/wide_v2.conf");
+const WIDE_V1: &str = include_str!("fixtures/wide_v1.conf");
+
+/// The plugins these tests install: `@test/kanban`, a tracker whose main trigger kind
+/// `card` claims, with a worker kind `fast`.
+struct TestSchemas {
+    plugins: BTreeMap<String, PluginSchema>,
+}
+
+impl TestSchemas {
+    fn new() -> Self {
+        let card = KindSchema {
+            settings: Schema::new(vec![
+                Key::new("board", ValueType::string()).required(),
+                Key::new("pick_from", ValueType::string()).required(),
+                Key::new("on_claim", ValueType::Slot(Timing::PreRun)),
+            ]),
+            claims: true,
+        };
+        let fast = KindSchema {
+            settings: Schema::new(vec![Key::new(
+                "tier",
+                ValueType::words(&["small", "large"]),
+            )]),
+            claims: false,
+        };
+        let kanban = PluginSchema {
+            main: Some("card".into()),
+            triggers: BTreeMap::from([("card".into(), card)]),
+            workers: BTreeMap::from([("fast".into(), fast)]),
+            config: None,
+        };
+        Self {
+            plugins: BTreeMap::from([("@test/kanban".into(), kanban)]),
+        }
+    }
+}
+
+impl Schemas for TestSchemas {
+    fn plugin(&self, install: &str) -> Option<&PluginSchema> {
+        self.plugins.get(install)
+    }
+
+    fn has_skill(&self, _: &str) -> bool {
+        true
+    }
+}
+
+fn installed(dir: &Path) -> Vec<InstalledPlugin> {
+    vec![InstalledPlugin {
+        name: "@test/kanban".into(),
+        dir: dir.join("plugins/@test/kanban"),
+        shape: PluginShape::Provider,
+    }]
+}
+
+/// `src` as an `afkd.conf`, lowered by [`lower_dir`].
+fn try_v2(src: &str, vars: &[(&str, &str)]) -> Result<Config, String> {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    fs::write(dir.path().join("afkd.conf"), src).expect("write afkd.conf");
+    lower_dir(dir.path(), vars)
+}
+
+/// `dir`'s `afkd.conf`, loaded, resolved, checked and built by `afkd_lang` under the
+/// environment `vars`, then lowered: the lowering's errors, or the build's rendered.
+fn lower_dir(dir: &Path, vars: &[(&str, &str)]) -> Result<Config, String> {
+    let installed = installed(dir);
+    let load = LoadOptions {
+        installed: &installed,
+        runs_dir: None,
+    };
+    let program = afkd_lang::load(&dir.join("afkd.conf"), &load);
+    let vars: BTreeMap<String, String> = vars
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+    let env = move |name: &str| vars.get(name).cloned();
+    let resolved = afkd_lang::resolve(
+        &program,
+        &ResolveOptions {
+            installed: &installed,
+            env: &env,
+        },
+    );
+    let schemas = TestSchemas::new();
+    let opts = CheckOptions {
+        installed: &installed,
+        schemas: &schemas,
+        env: &env,
+    };
+    let checked = afkd_lang::check(&program, &resolved, &opts);
+    let ir = afkd_lang::build(&program, &resolved, &checked, &opts).map_err(|errors| {
+        errors
+            .iter()
+            .map(|d| d.diagnostic.render(program.source(d.file)))
+            .collect::<String>()
+    })?;
+    lower(&ir).map_err(|errors| errors.iter().map(|e| format!("{}\n", e.message)).collect())
+}
+
+#[track_caller]
+fn v2(src: &str, vars: &[(&str, &str)]) -> Config {
+    try_v2(src, vars).unwrap_or_else(|errors| panic!("v2 did not lower:\n{errors}"))
+}
+
+#[track_caller]
+fn v1(src: &str) -> Config {
+    ConfigLoader::builder()
+        .loader(MemoryLoader::new().with("afkd.conf", src))
+        .root("afkd.conf")
+        .load()
+        .unwrap_or_else(|err| panic!("v1 did not load: {err}"))
+}
+
+/// The declarative half of `config`, span-blind: its code (every workflow's steps and
+/// every service slot) left out, since v2's is IR and v1's steps.
+fn declarative(config: &Config) -> Config {
+    let mut config = config.clone().stripped();
+    for workflow in &mut config.workflows {
+        workflow.steps.clear();
+    }
+    for service in &mut config.services {
+        service.init.clear();
+        service.on_trigger.clear();
+        service.cleanup.clear();
+    }
+    config
+}
+
+#[track_caller]
+fn assert_same_model(v2: &Config, v1: &Config) {
+    let (v2, v1) = (declarative(v2), declarative(v1));
+    // Field by field first, so a failure names the part that differs.
+    assert_eq!(v2.queues, v1.queues);
+    assert_eq!(v2.sandboxes, v1.sandboxes);
+    assert_eq!(v2.agents, v1.agents);
+    assert_eq!(v2.services, v1.services);
+    assert_eq!(v2.runs_dir, v1.runs_dir);
+    assert_eq!(v2.bind, v1.bind);
+    assert_eq!(v2, v1);
+}
+
+/// The single step of a body, as v2 code.
+#[track_caller]
+fn code(steps: &[Step]) -> &afkd_lang::ir::Code {
+    match steps {
+        [Step::Code { code }] => code,
+        other => panic!("one code step, not {other:?}"),
+    }
+}
+
+#[test]
+fn the_before_after_pair_lowers_to_the_v1_model() {
+    let (after, before) = (v2(BEFORE_AFTER_V2, &[]), v1(BEFORE_AFTER_V1));
+    assert_same_model(&after, &before);
+
+    // The code landed where it was written: the proc is its workflow's one step, and
+    // `on_run` is the service's per-run body.
+    let [task] = after.workflows.as_slice() else {
+        panic!("one workflow: {:?}", after.workflows);
+    };
+    assert_eq!(task.name, "task");
+    assert!(code(&task.steps).params.is_empty());
+    let roadmap = &after.services[0];
+    let body = &code(&roadmap.on_trigger).body.stmts;
+    assert_eq!(
+        body.iter().map(|s| &s.kind).collect::<Vec<_>>(),
+        [&StmtKind::Expr(Expr::Call {
+            callee: Callee::Proc("task".into()),
+            args: Vec::new(),
+        })]
+    );
+    assert!(roadmap.init.is_empty() && roadmap.cleanup.is_empty());
+}
+
+#[test]
+fn a_wide_before_after_pair_lowers_to_the_v1_model() {
+    let (after, before) = (v2(WIDE_V2, &[]), v1(WIDE_V1));
+    assert_same_model(&after, &before);
+
+    // What the comparison strips as cosmetic, compared unstripped.
+    let cosmetic = |config: &Config| -> Vec<(String, String, String)> {
+        config
+            .services
+            .iter()
+            .map(|s| (s.name.clone(), s.icon.clone(), s.description.clone()))
+            .collect()
+    };
+    assert_eq!(cosmetic(&after), cosmetic(&before));
+    let nightly = &after.services[0];
+    assert_eq!(nightly.icon, "🧩🧩");
+    assert_eq!(
+        nightly.description,
+        "Nightly rebuild · 夜間ビルド — ünïcödé"
+    );
+    assert_eq!(after.services[1].icon, "🔹");
+
+    // The spellings the equality rests on, spelled out.
+    assert_eq!(
+        after.agents[0].settings.opt_scalar("permission_mode"),
+        Some("acceptEdits")
+    );
+    assert_eq!(
+        after.services[0].trigger.settings.entries()[0].value,
+        Some(SettingsValue::List(vec![
+            "1".into(),
+            "first-mon".into(),
+            "last".into()
+        ]))
+    );
+    let names: Vec<&str> = after.services.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(
+        names,
+        ["nightly", "watch.0", "watch.1", "watch.2", "hook.0", "poll", "by_hand"]
+    );
+    let bind = after.bind.as_ref().expect("a bind");
+    assert!(bind.password_none);
+    assert_eq!(bind.settings.opt_scalar("password"), None);
+}
+
+#[test]
+fn a_quoted_none_password_lowers_to_the_v1_literal() {
+    let after = v2(
+        "package main\n\ndaemon {\n  listen   \"127.0.0.1:8787\"\n  password \"none\"\n}\n",
+        &[],
+    );
+    let before = v1("bind {\n  listen   \"127.0.0.1:8787\"\n  password \"none\"\n}\n");
+    assert_same_model(&after, &before);
+    for config in [&after, &before] {
+        let bind = config.bind.as_ref().expect("a bind");
+        assert!(!bind.password_none);
+        assert_eq!(bind.settings.opt_scalar("password"), Some("none"));
+    }
+}
+
+#[test]
+fn password_is_open_only_for_the_bare_word() {
+    let bind = |password: &str, vars: &[(&str, &str)]| {
+        let src = format!(
+            "package main\n\nPW :: \"none\"\n\ndaemon {{\n  listen   \"127.0.0.1:8787\"\n  password {password}\n}}\n"
+        );
+        v2(&src, vars).bind.expect("a bind")
+    };
+    let open = bind("none", &[]);
+    assert!(open.password_none);
+    assert_eq!(open.settings.opt_scalar("password"), None);
+    assert_eq!(open.settings.opt_scalar("listen"), Some("127.0.0.1:8787"));
+    for (written, vars) in [
+        ("\"none\"", &[][..]),
+        ("env.AFKD_PASSWORD", &[("AFKD_PASSWORD", "none")][..]),
+        ("PW", &[][..]),
+    ] {
+        let closed = bind(written, vars);
+        assert!(!closed.password_none, "password {written}");
+        assert_eq!(
+            closed.settings.opt_scalar("password"),
+            Some("none"),
+            "password {written}"
+        );
+    }
+}
+
+#[test]
+fn package_identities_name_the_model() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let write = |path: &str, text: &str| {
+        let path = dir.path().join(path);
+        fs::create_dir_all(path.parent().expect("a parent")).expect("mkdir");
+        fs::write(path, text).expect("write");
+    };
+    write("afkd.conf", "package main\n\nimport \"afkd\"\n");
+    write(
+        "shared/queues.conf",
+        "package shared\n\ndevelop :: queue { slots 3 }\n",
+    );
+    write(
+        "afkd/develop.conf",
+        "package afkd\n\nimport \"shared\"\n\ndevelop :: service(manual) {\n  queue shared.develop\n  on_run {\n    $ make\n  }\n}\n\nbuild :: proc() {\n  $ make\n}\n",
+    );
+    let config =
+        lower_dir(dir.path(), &[]).unwrap_or_else(|errors| panic!("v2 did not lower:\n{errors}"));
+    let develop = &config.services[0];
+    assert_eq!(develop.name, "afkd.develop");
+    assert_eq!(develop.group, "afkd");
+    assert_eq!(
+        develop.queue.as_ref().map(|q| q.name.as_str()),
+        Some("shared.develop")
+    );
+    assert_eq!(config.queues[0].name, "shared.develop");
+    assert_eq!(config.queues[0].namespace, "shared");
+    assert_eq!(config.queues[0].parallelism, 3);
+    assert_eq!(config.workflows[0].name, "afkd.build");
+    assert_eq!(config.workflows[0].namespace, "afkd");
+}
+
+#[test]
+fn a_plugin_kind_lowers_to_its_manifest_name() {
+    let config = v2(
+        r#"package main
+
+import "@test/kanban"
+
+groomer :: agent(kanban.fast) {
+  tier large
+}
+
+groom :: service(kanban) {
+  board         "https://kanban.example/b/42/看板"
+  pick_from     "Discussion"
+  poll_interval 1m to 3m
+
+  on_run {
+    $ true
+  }
+}
+"#,
+        &[],
+    );
+    assert_eq!(config.agents[0].worker_kind, "fast");
+    assert_eq!(config.agents[0].settings.opt_scalar("tier"), Some("large"));
+    let trigger = &config.services[0].trigger;
+    assert_eq!(trigger.kind, "card");
+    assert_eq!(
+        trigger.settings.opt_scalar("board"),
+        Some("https://kanban.example/b/42/看板")
+    );
+    assert_eq!(trigger.settings.opt_scalar("poll_interval"), Some("1m..3m"));
+}
+
+#[test]
+fn a_trigger_hook_slot_is_not_lowered_yet() {
+    let errors = try_v2(
+        r#"package main
+
+import "@test/kanban"
+
+groom :: service(kanban) {
+  board     "b"
+  pick_from "Discussion"
+  on_claim {
+    $ true
+  }
+  on_run {
+    $ true
+  }
+}
+"#,
+        &[],
+    )
+    .expect_err("an on_claim slot");
+    assert_eq!(
+        errors,
+        "trigger hook slot `on_claim` is not lowered yet (step 17)\n"
+    );
+}
+
+#[test]
+fn text_the_late_binder_would_misread_is_an_error() {
+    // An operator over `run.*` would be one too, but the checker admits none in a
+    // setting: `lower.rs`'s unit tests hold that half over hand-built IR.
+    let errors = try_v2(
+        r#"package main
+
+odd :: service(manual) {
+  env { NOTE: "keep @{run:name} literal" }
+  on_run {
+    $ true
+  }
+}
+"#,
+        &[],
+    )
+    .expect_err("a value the model cannot hold");
+    assert_eq!(
+        errors,
+        "NOTE: the text \"keep @{run:name} literal\" holds @{run:, which the runtime would read as a run reference\n"
+    );
+}
+
+#[test]
+fn a_comment_or_reflow_in_v2_code_does_not_restart_a_service() {
+    let body = "package main\n\ns :: service(manual) {\n  on_run {\n    $ make all\n    fs.remove_file(\"out.log\", force=true)\n  }\n}\n";
+    let base = v2(body, &[]);
+    let commented = v2(
+        &body.replace("package main\n", "package main\n// a comment\n\n"),
+        &[],
+    );
+    assert_ne!(base, commented, "the lines moved");
+    assert!(semantically_eq(&base, &commented));
+
+    let edited = v2(&body.replace("make all", "make check"), &[]);
+    assert!(!semantically_eq(&base, &edited));
+}

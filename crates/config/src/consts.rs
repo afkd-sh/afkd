@@ -1740,6 +1740,9 @@ fn walk_step(
         | Step::AfkdQuit { .. }
         | Step::AfkdReload { .. }
         | Step::Sleep { .. } => {}
+        // v2 code is lowered from a checked program, whose constants are already
+        // evaluated: it never passes through this v1 pass.
+        Step::Code { .. } => {}
         Step::AfkdLifecycle { target, .. } => {
             // A `Named` operand is a definition-name reference (like `in_sandbox
             // NAME`), so `@CONST` substitutes here and `validate` — which runs after

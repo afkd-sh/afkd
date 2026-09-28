@@ -45,11 +45,13 @@ use crate::ast::{
 };
 use crate::consts::{Deferred, Piece, Value};
 use crate::diag::{Diagnostic, Span};
+use crate::ir;
 use crate::package::{FileDiagnostic, FileId, PluginShape};
-use crate::resolve::{flatten, member_key, member_span, Target, TopName};
+use crate::resolve::{flatten, member_key, member_span, Resolved, Target, TopName};
 use crate::schema::{
-    self, check_body, check_file, BodySite, Key, KindSchema, RunRead, Schema, SettingsCx, Timing,
-    ValueType, AGENT_KINDS, MAX_DESCRIPTION_LEN, MAX_ICON_WIDTH, MIN_SECRET_LEN, TRIGGER_KINDS,
+    self, check_body, check_file, BodySite, Key, KindSchema, RunRead, Schema, Schemas, SettingsCx,
+    Timing, ValueType, AGENT_KINDS, MAX_DESCRIPTION_LEN, MAX_ICON_WIDTH, MIN_SECRET_LEN,
+    TRIGGER_KINDS,
 };
 use crate::suggest::nearest;
 use crate::types::{kind_text, Type};
@@ -744,103 +746,60 @@ impl<'a> Checker<'a> {
         role: DefKind,
         kind: &QName,
     ) -> Option<KindSchema> {
-        let first = kind.segments[0].name.as_str();
-        let compiled: &[&str] = match role {
-            DefKind::Agent => &AGENT_KINDS,
-            _ => &TRIGGER_KINDS,
+        let fault = match find_kind(self.resolved, self.opts.schemas, file, role, kind) {
+            Ok(found) => return Some(found.schema),
+            Err(KindFault::Reported) => return None,
+            Err(fault) => fault,
         };
-        if compiled.contains(&first) {
-            // A compiled-in kind with more segments is the resolver's.
-            if kind.segments.len() > 1 {
-                return None;
-            }
-            return match role {
-                DefKind::Agent => schema::agent(first).map(|settings| KindSchema {
-                    settings,
-                    claims: false,
-                }),
-                _ => schema::trigger(first),
-            };
-        }
-        // Not imported, not installed, or not a provider: the resolver's or the loader's.
-        let plugin = self.resolved.files.get(&file)?.plugins.get(first)?;
-        if plugin.shape != Some(PluginShape::Provider) {
-            return None;
-        }
+        let first = kind.segments[0].name.as_str();
         let what = role.as_str();
         let written = kind_text(kind);
-        let install = plugin.install.clone();
-        let Some(manifest) = self.opts.schemas.plugin(&install) else {
-            self.push(
-                file,
+        let diag = match fault {
+            KindFault::Reported => return None,
+            KindFault::NoManifest { install } => {
                 Diagnostic::error(kind.span, format!("unknown {what} kind \"{written}\""))
-                    .note(format!("plugin {install} provides no {what} kinds")),
-            );
-            return None;
-        };
-        let worker = role == DefKind::Agent;
-        let (kinds, others, other_what) = if worker {
-            (&manifest.workers, &manifest.triggers, "service")
-        } else {
-            (&manifest.triggers, &manifest.workers, "agent")
-        };
-        let main = manifest.main.as_deref().filter(|m| kinds.contains_key(*m));
-        let spelled = |k: &str| {
-            if Some(k) == main {
-                first.to_string()
-            } else {
-                format!("{first}.{k}")
+                    .note(format!("plugin {install} provides no {what} kinds"))
             }
-        };
-        let diag = match kind.segments.as_slice() {
-            [_] => match main {
-                Some(main) => return Some(schema::plugin_kind(&kinds[main], worker)),
-                None => {
-                    let diag = Diagnostic::error(
-                        kind.span,
-                        format!("plugin {first} marks no main {what} kind"),
-                    );
-                    if kinds.is_empty() {
-                        diag.note(format!("{install} provides no {what} kinds"))
-                    } else {
-                        let named: Vec<String> = kinds
-                            .keys()
-                            .map(|k| format!("{what}({first}.{k})"))
-                            .collect();
-                        diag.hint(format!("name one of its kinds: {}", named.join(", ")))
-                    }
-                }
-            },
-            [_, second] => {
-                let k = second.name.as_str();
-                if Some(k) == main {
-                    Diagnostic::error(
-                        kind.span,
-                        format!("{written} is the main kind of plugin {first}"),
-                    )
-                    .hint(format!("write {what}({first})"))
-                } else if kinds.contains_key(k) {
-                    return Some(schema::plugin_kind(&kinds[k], worker));
-                } else if others.contains_key(k) {
-                    Diagnostic::error(
-                        kind.span,
-                        format!(
-                            "{written} is {} kind, not {} kind",
-                            article(other_what),
-                            article(what)
-                        ),
-                    )
-                    .hint(format!(
-                        "declare {} of it: {other_what}({written})",
-                        article(other_what)
-                    ))
+            KindFault::NoMain { install, kinds } => {
+                let diag = Diagnostic::error(
+                    kind.span,
+                    format!("plugin {first} marks no main {what} kind"),
+                );
+                if kinds.is_empty() {
+                    diag.note(format!("{install} provides no {what} kinds"))
                 } else {
-                    let names: Vec<String> = kinds.keys().map(|k| spelled(k)).collect();
-                    unknown_plugin_kind(kind.span, &written, &names, &install, what)
+                    let named: Vec<String> = kinds
+                        .iter()
+                        .map(|k| format!("{what}({first}.{k})"))
+                        .collect();
+                    diag.hint(format!("name one of its kinds: {}", named.join(", ")))
                 }
             }
-            _ => {
-                let names: Vec<String> = kinds.keys().map(|k| spelled(k)).collect();
+            KindFault::Main => Diagnostic::error(
+                kind.span,
+                format!("{written} is the main kind of plugin {first}"),
+            )
+            .hint(format!("write {what}({first})")),
+            KindFault::OtherRole => {
+                let other_what = if role == DefKind::Agent {
+                    "service"
+                } else {
+                    "agent"
+                };
+                Diagnostic::error(
+                    kind.span,
+                    format!(
+                        "{written} is {} kind, not {} kind",
+                        article(other_what),
+                        article(what)
+                    ),
+                )
+                .hint(format!(
+                    "declare {} of it: {other_what}({written})",
+                    article(other_what)
+                ))
+            }
+            KindFault::Unknown { install, names } => {
                 unknown_plugin_kind(kind.span, &written, &names, &install, what)
             }
         };
@@ -1318,6 +1277,130 @@ impl<'a> Checker<'a> {
                 (None, None) => {}
             }
         }
+    }
+}
+
+/// A kind [`find_kind`] found: what the IR calls it, and its schema.
+pub(crate) struct FoundKind {
+    pub(crate) kind: ir::Kind,
+    pub(crate) schema: KindSchema,
+}
+
+/// Why [`find_kind`] found no kind.
+pub(crate) enum KindFault {
+    /// The resolver or the loader reported it: a compiled-in kind with more segments, or
+    /// a plugin not imported, not installed or not a provider.
+    Reported,
+    /// The plugin's manifest has no schema.
+    NoManifest { install: String },
+    /// `K(leaf)` of a plugin that marks no main kind of the role; `kinds` are its kinds.
+    NoMain { install: String, kinds: Vec<String> },
+    /// `K(leaf.main)`, the main kind spelled out.
+    Main,
+    /// A kind of the other role: `service(leaf.worker)`.
+    OtherRole,
+    /// No such kind; `names` are the role's kinds as written.
+    Unknown { install: String, names: Vec<String> },
+}
+
+/// Kind `kind` of an `agent(…)` (`role` [`DefKind::Agent`]) or `service(…)` in `file`: a
+/// compiled-in kind, or a kind of a provider plugin the file imports (§16.3), with its
+/// schema. The checker reports a fault; the IR builder only runs on a program with none.
+pub(crate) fn find_kind(
+    resolved: &Resolved<'_>,
+    schemas: &dyn Schemas,
+    file: FileId,
+    role: DefKind,
+    kind: &QName,
+) -> Result<FoundKind, KindFault> {
+    let first = kind.segments[0].name.as_str();
+    let compiled: &[&str] = match role {
+        DefKind::Agent => &AGENT_KINDS,
+        _ => &TRIGGER_KINDS,
+    };
+    if compiled.contains(&first) {
+        // A compiled-in kind with more segments is the resolver's.
+        if kind.segments.len() > 1 {
+            return Err(KindFault::Reported);
+        }
+        let schema = match role {
+            DefKind::Agent => schema::agent(first).map(|settings| KindSchema {
+                settings,
+                claims: false,
+            }),
+            _ => schema::trigger(first),
+        };
+        return schema
+            .map(|schema| FoundKind {
+                kind: ir::Kind::Builtin(first.to_string()),
+                schema,
+            })
+            .ok_or(KindFault::Reported);
+    }
+    // Not imported, not installed, or not a provider: the resolver's or the loader's.
+    let plugin = resolved
+        .files
+        .get(&file)
+        .and_then(|scope| scope.plugins.get(first))
+        .filter(|plugin| plugin.shape == Some(PluginShape::Provider))
+        .ok_or(KindFault::Reported)?;
+    let install = plugin.install.clone();
+    let Some(manifest) = schemas.plugin(&install) else {
+        return Err(KindFault::NoManifest { install });
+    };
+    let worker = role == DefKind::Agent;
+    let (kinds, others) = if worker {
+        (&manifest.workers, &manifest.triggers)
+    } else {
+        (&manifest.triggers, &manifest.workers)
+    };
+    let main = manifest.main.as_deref().filter(|m| kinds.contains_key(*m));
+    let found = |name: &str| FoundKind {
+        kind: ir::Kind::Plugin {
+            install: install.clone(),
+            kind: name.to_string(),
+        },
+        schema: schema::plugin_kind(&kinds[name], worker),
+    };
+    let spelled = || -> Vec<String> {
+        kinds
+            .keys()
+            .map(|k| {
+                if Some(k.as_str()) == main {
+                    first.to_string()
+                } else {
+                    format!("{first}.{k}")
+                }
+            })
+            .collect()
+    };
+    match kind.segments.as_slice() {
+        [_] => match main {
+            Some(main) => Ok(found(main)),
+            None => Err(KindFault::NoMain {
+                install: install.clone(),
+                kinds: kinds.keys().cloned().collect(),
+            }),
+        },
+        [_, second] => {
+            let k = second.name.as_str();
+            if Some(k) == main {
+                Err(KindFault::Main)
+            } else if kinds.contains_key(k) {
+                Ok(found(k))
+            } else if others.contains_key(k) {
+                Err(KindFault::OtherRole)
+            } else {
+                Err(KindFault::Unknown {
+                    install: install.clone(),
+                    names: spelled(),
+                })
+            }
+        }
+        _ => Err(KindFault::Unknown {
+            install: install.clone(),
+            names: spelled(),
+        }),
     }
 }
 

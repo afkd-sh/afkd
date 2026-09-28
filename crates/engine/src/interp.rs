@@ -360,6 +360,9 @@ fn step_has_ref(step: &Step) -> bool {
         Step::RunAgent { over, .. } => prompt_has_ref(&over.prompt),
         Step::InEnv { bindings, .. } => bindings.iter().any(|b| has(&b.value)),
         Step::If { guard, .. } => guard_has_ref(guard),
+        // IR code keeps `run.*` as deferred values its evaluator binds, never a v1
+        // `@{run:…}` literal.
+        Step::Code { .. } => false,
         _ => false,
     }
 }
@@ -529,11 +532,13 @@ fn trace_descriptor(step: &Step) -> Option<(NodeKind, String, String)> {
             fail_message(reason.as_deref(), *line, file),
             String::new(),
         ),
+        // v2 code narrates its own statements once step 12's evaluator runs it.
         Step::Break { .. }
         | Step::AfkdQuit { .. }
         | Step::AfkdReload { .. }
         | Step::InEnv { .. }
-        | Step::ForEach { .. } => return None,
+        | Step::ForEach { .. }
+        | Step::Code { .. } => return None,
     })
 }
 
@@ -599,6 +604,7 @@ fn step_label(step: &Step) -> &'static str {
         Step::InEnv { .. } => "in_env",
         Step::Fail { .. } => "fail",
         Step::ForEach { .. } => "foreach",
+        Step::Code { .. } => "code",
     }
 }
 
@@ -1806,6 +1812,11 @@ impl<'a> Interpreter<'a> {
             Step::ForEach { .. } => {
                 unreachable!("foreach is expanded by the loop pass before lowering")
             }
+            // Nothing loads a v2 program until step 15, and step 12's evaluator runs its
+            // code: until then a body reaching here faults rather than panicking.
+            Step::Code { .. } => Flow::of(Signal::Fault(
+                "v2 code runs from step 12's evaluator, which is not built yet".into(),
+            )),
         }
     }
 
@@ -4833,6 +4844,33 @@ mod tests {
             file: Some(PathBuf::from("afkd.conf")),
         }]);
         assert_eq!(lines, vec!["[svc] [fail] afkd.conf:42: tests failed"]);
+    }
+
+    /// v2 code is step 12's evaluator's to run: until then the interpreter faults on
+    /// it, and the sequence stops there, rather than panicking the service.
+    #[test]
+    fn v2_code_faults_until_its_evaluator_runs_it() {
+        let p = Parts::new();
+        let code = afkd_lang::ir::Code {
+            file: PathBuf::from("afkd.conf"),
+            line: 3,
+            params: Vec::new(),
+            body: afkd_lang::ir::Block::default(),
+        };
+        let signal = p.run(&[
+            Step::Code {
+                code: std::sync::Arc::new(code),
+            },
+            cmd("after"),
+        ]);
+        assert_eq!(
+            signal,
+            Signal::Fault("v2 code runs from step 12's evaluator, which is not built yet".into())
+        );
+        assert!(
+            p.commands.seen().is_empty(),
+            "the step after it must not run"
+        );
     }
 
     /// C4: `fail` aborts the enclosing sequence — a step after it does not run.

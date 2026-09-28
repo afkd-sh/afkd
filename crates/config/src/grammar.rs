@@ -9694,6 +9694,8 @@ workflow w { times 3 { if is_file "p" { in_sandbox s { run_cmd "x" } } } }"#,
                 ser_steps(body, out);
                 out.push('}');
             }
+            // `arb_step` does not generate v2 code either: it has no v1 surface.
+            Step::Code { .. } => unreachable!("v2 code has no v1 spelling"),
         }
     }
 

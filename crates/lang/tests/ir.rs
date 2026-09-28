@@ -1,0 +1,565 @@
+//! The IR of a checked program (lang-v2 §4-§17, §19.1): settings shaped by their schema
+//! and evaluated at load, code with every name resolved, templates expanded, and a
+//! program with any error giving its errors instead.
+
+mod support;
+
+use std::path::Path;
+
+use afkd_lang::ast::{BinaryOp, DefKind};
+use afkd_lang::ir::{
+    Arg, Callee, DefRef, Expr, Iter, Kind, Part, Program, SettingValue, Settings, StmtKind,
+};
+use afkd_lang::{Deferred, Piece, Value};
+use support::{build_ir, config_dir, provider};
+
+/// The environment §24's selfdev fixture reads.
+const SELFDEV_ENV: [(&str, &str); 4] = [
+    ("HOME", "/home/user"),
+    ("KANBAN_API_KEY", "key"),
+    ("KANBAN_TOKEN", "token"),
+    ("GH_TOKEN", "ghp_x"),
+];
+
+/// The IR of a tree whose `afkd.conf` is `src`, under the environment `vars`.
+#[track_caller]
+fn ir_of(src: &str, vars: &[(&str, &str)]) -> Program {
+    let dir = config_dir(&[("afkd.conf", src)]);
+    match build_ir(dir.path(), &[], vars) {
+        Ok(program) => program,
+        Err(errors) => panic!("expected a clean build, got:\n{errors}"),
+    }
+}
+
+/// The errors of a tree whose `afkd.conf` is `src`.
+#[track_caller]
+fn errors_of(src: &str) -> String {
+    let dir = config_dir(&[("afkd.conf", src)]);
+    match build_ir(dir.path(), &[], &[]) {
+        Ok(program) => panic!("expected errors, built {program:#?}"),
+        Err(errors) => errors,
+    }
+}
+
+fn text(value: &str) -> Value {
+    Value::Str(value.into())
+}
+
+fn run(field: &str) -> Value {
+    Value::Deferred(Box::new(Deferred::Run(field.into())))
+}
+
+fn service<'p>(program: &'p Program, identity: &str) -> &'p Settings {
+    let found = program
+        .services
+        .iter()
+        .find(|s| s.origin.identity == identity);
+    &found
+        .unwrap_or_else(|| panic!("no service {identity}"))
+        .settings
+}
+
+/// The single statement of code slot `key` of `settings`.
+#[track_caller]
+fn slot<'s>(settings: &'s Settings, key: &str) -> &'s [afkd_lang::ir::Stmt] {
+    match settings.get(key) {
+        Some(SettingValue::Code(code)) => &code.body.stmts,
+        other => panic!("{key} is not a code slot: {other:?}"),
+    }
+}
+
+#[test]
+fn the_before_after_task_is_a_resolved_statement_tree() {
+    let program = ir_of(include_str!("fixtures/before_after.conf"), &[]);
+    let [task] = program.procs.as_slice() else {
+        panic!("one proc: {:?}", program.procs);
+    };
+    assert_eq!(task.origin.identity, "task");
+    assert_eq!(task.origin.line, 24);
+    assert!(task.code.params.is_empty());
+    let stmts = &task.code.body.stmts;
+    assert_eq!(stmts.len(), 3);
+
+    // for _ in 0..<3 { builder <- …; critic <- …; if fs.is_file("#{run.scratch_dir}/…") { break } }
+    let StmtKind::For(repeat) = &stmts[0].kind else {
+        panic!("a for: {:?}", stmts[0]);
+    };
+    assert_eq!(repeat.binds, [None]);
+    assert_eq!(
+        repeat.iter,
+        Iter::Range {
+            lo: Expr::Value(Value::Int(0)),
+            hi: Expr::Value(Value::Int(3)),
+        }
+    );
+    let builder = DefRef {
+        kind: DefKind::Agent,
+        identity: "builder".into(),
+    };
+    assert_eq!(
+        repeat.body.stmts[0].kind,
+        StmtKind::Expr(Expr::Send {
+            agent: Box::new(Expr::Def(builder)),
+            prompt: Box::new(Expr::Value(text("Implement the next item in TODO.md."))),
+        })
+    );
+    let StmtKind::If(check) = &repeat.body.stmts[2].kind else {
+        panic!("an if: {:?}", repeat.body.stmts[2]);
+    };
+    let is_file = Expr::Call {
+        callee: Callee::Std {
+            ns: Some("fs"),
+            name: "is_file",
+        },
+        args: vec![Arg {
+            name: None,
+            value: Expr::Str(vec![
+                Part::Interp(Expr::Value(run("scratch_dir"))),
+                Part::Text("/review.ok".into()),
+            ]),
+        }],
+    };
+    assert_eq!(check.cond, is_file);
+    assert_eq!(check.then.stmts[0].kind, StmtKind::Break);
+
+    // if !fs.is_file(…) { fail "…" }
+    let StmtKind::If(signed_off) = &stmts[1].kind else {
+        panic!("an if: {:?}", stmts[1]);
+    };
+    assert!(matches!(&signed_off.cond, Expr::Unary { operand, .. } if **operand == is_file));
+    assert_eq!(
+        signed_off.then.stmts[0].kind,
+        StmtKind::Fail(Some(Expr::Value(text("the critic never signed off"))))
+    );
+    assert_eq!(
+        stmts[2].kind,
+        StmtKind::Shell(vec![Part::Text("git commit -am 'automated change'".into())])
+    );
+    assert_eq!(stmts[2].line, 33);
+
+    // The service's slot calls the proc by identity; its settings are as written.
+    let roadmap = service(&program, "roadmap");
+    assert_eq!(
+        slot(roadmap, "on_run")[0].kind,
+        StmtKind::Expr(Expr::Call {
+            callee: Callee::Proc("task".into()),
+            args: Vec::new(),
+        })
+    );
+    let keys: Vec<&str> = roadmap.entries.iter().map(|s| s.key.as_str()).collect();
+    assert_eq!(keys, ["every", "work_dir", "sandbox", "on_run"]);
+    assert_eq!(
+        roadmap.get("every"),
+        Some(&SettingValue::Value(Value::Duration(30 * 60_000)))
+    );
+    assert_eq!(
+        roadmap.get("work_dir"),
+        Some(&SettingValue::Value(text("/srv/widgets")))
+    );
+    assert_eq!(
+        roadmap.get("sandbox"),
+        Some(&SettingValue::Ref(DefRef {
+            kind: DefKind::Sandbox,
+            identity: "repo_only".into(),
+        }))
+    );
+    let jail = &program.sandboxes[0].settings;
+    assert_eq!(
+        jail.get("read_write"),
+        Some(&SettingValue::Value(Value::List(vec![
+            text("/srv/widgets"),
+            run("scratch_dir"),
+        ])))
+    );
+    assert_eq!(
+        jail.get("network"),
+        Some(&SettingValue::Word("loopback".into()))
+    );
+}
+
+#[test]
+fn a_templated_service_expands_in_key_order_with_its_binding_folded() {
+    let program = ir_of(
+        r#"package main
+
+REPOS :: { blog: "/srv/blog", api: "/srv/api" }
+
+for repo, dir in REPOS {
+  hooks[repo] :: service(webhook) {
+    secret "hook-#{repo}-secret-long-enough-to-pass-the-length-check"
+    listen "127.0.0.1:9000"
+    work_dir dir
+    on_run {
+      $ deploy #{repo} → 本番
+    }
+  }
+}
+"#,
+        &[],
+    );
+    let identities: Vec<&str> = program
+        .services
+        .iter()
+        .map(|s| s.origin.identity.as_str())
+        .collect();
+    assert_eq!(identities, ["hooks.api", "hooks.blog"]);
+    let api = service(&program, "hooks.api");
+    assert_eq!(
+        api.get("secret"),
+        Some(&SettingValue::Value(text(
+            "hook-api-secret-long-enough-to-pass-the-length-check"
+        )))
+    );
+    assert_eq!(
+        api.get("work_dir"),
+        Some(&SettingValue::Value(text("/srv/api")))
+    );
+    // The binding is a value in code too, the `$` line's text kept as written.
+    assert_eq!(
+        slot(api, "on_run")[0].kind,
+        StmtKind::Shell(vec![
+            Part::Text("deploy ".into()),
+            Part::Interp(Expr::Value(text("api"))),
+            Part::Text(" → 本番".into()),
+        ])
+    );
+    assert_eq!(program.services[0].kind, Kind::Builtin("webhook".into()));
+}
+
+#[test]
+fn enum_words_stay_words_and_strings_stay_strings() {
+    // A constant named `high` does not turn `effort high` into its value.
+    let program = ir_of(
+        r#"package main
+
+high :: "not the word"
+
+b :: agent(claude) {
+  effort          high
+  permission_mode accept_edits
+  model           high
+}
+"#,
+        &[],
+    );
+    let agent = &program.agents[0].settings;
+    assert_eq!(
+        agent.get("effort"),
+        Some(&SettingValue::Word("high".into()))
+    );
+    assert_eq!(
+        agent.get("permission_mode"),
+        Some(&SettingValue::Word("accept_edits".into()))
+    );
+    assert_eq!(
+        agent.get("model"),
+        Some(&SettingValue::Value(text("not the word")))
+    );
+
+    let program = ir_of(
+        r#"package main
+
+m :: service(monthly) {
+  day [ 1, first_mon, last ]
+  at  [ "09:00" ]
+  on_run {
+    $ true
+  }
+}
+"#,
+        &[],
+    );
+    assert_eq!(
+        service(&program, "m").get("day"),
+        Some(&SettingValue::List(vec![
+            SettingValue::Value(Value::Int(1)),
+            SettingValue::Word("first_mon".into()),
+            SettingValue::Word("last".into()),
+        ]))
+    );
+}
+
+#[test]
+fn only_a_bare_none_is_the_password_sentinel() {
+    let daemon = |password: &str, vars: &[(&str, &str)]| {
+        let src = format!(
+            "package main\n\nPW :: \"none\"\n\ndaemon {{\n  listen   \"127.0.0.1:8787\"\n  password {password}\n}}\n"
+        );
+        ir_of(&src, vars).daemon.expect("a daemon block").settings
+    };
+    assert_eq!(
+        daemon("none", &[]).get("password"),
+        Some(&SettingValue::Word("none".into()))
+    );
+    // Quoted, through a constant, or through the environment: a literal password.
+    for (written, vars) in [
+        ("\"none\"", &[][..]),
+        ("PW", &[][..]),
+        ("env.AFKD_PASSWORD", &[("AFKD_PASSWORD", "none")][..]),
+    ] {
+        assert_eq!(
+            daemon(written, vars).get("password"),
+            Some(&SettingValue::Value(text("none"))),
+            "password {written}"
+        );
+    }
+}
+
+#[test]
+fn code_resolves_words_absence_and_instance_copies() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/selfdev");
+    let installed = [provider(&root, "@test/kanban")];
+    let dir = config_dir(&[(
+        "afkd.conf",
+        r#"package main
+
+import "@test/kanban"
+
+develop :: service(manual) {
+  instances 2
+  on_run {
+    $ true
+  }
+}
+
+groom :: service(kanban) {
+  board     "https://kanban.example/b/1"
+  api_key   "k"
+  token     "t"
+  pick_from "Discussion"
+
+  on_claim {
+    kanban.move_to("In Progress", at=top)
+    kanban.move_to("In Progress", at="top")
+  }
+  on_run {
+    label := env.AFKD_LABEL ?? "ラベル"
+    other := env.AFKD_OTHER ?? "d"
+    svc.stop(develop.1)
+    $ echo #{label} #{other}
+  }
+}
+"#,
+    )]);
+    let program = build_ir(dir.path(), &installed, &[("AFKD_OTHER", "set")])
+        .unwrap_or_else(|errors| panic!("expected a clean build, got:\n{errors}"));
+    let groom = service(&program, "groom");
+    assert_eq!(
+        program.services[1].kind,
+        Kind::Plugin {
+            install: "@test/kanban".into(),
+            kind: "card".into(),
+        }
+    );
+    let move_to = |at: Expr| {
+        StmtKind::Expr(Expr::Call {
+            callee: Callee::Plugin {
+                install: "@test/kanban".into(),
+                action: "move_to".into(),
+            },
+            args: vec![
+                Arg {
+                    name: None,
+                    value: Expr::Value(text("In Progress")),
+                },
+                Arg {
+                    name: Some("at".into()),
+                    value: at,
+                },
+            ],
+        })
+    };
+    let claim = slot(groom, "on_claim");
+    assert_eq!(claim[0].kind, move_to(Expr::Word("top".into())));
+    assert_eq!(claim[1].kind, move_to(Expr::Value(text("top"))));
+
+    let body = slot(groom, "on_run");
+    let coalesce = |lhs: Expr, rhs: &str| Expr::Binary {
+        op: BinaryOp::Coalesce,
+        lhs: Box::new(lhs),
+        rhs: Box::new(Expr::Value(text(rhs))),
+    };
+    assert_eq!(
+        body[0].kind,
+        StmtKind::Let {
+            name: "label".into(),
+            value: coalesce(Expr::Absent, "ラベル"),
+        }
+    );
+    assert_eq!(
+        body[1].kind,
+        StmtKind::Let {
+            name: "other".into(),
+            value: coalesce(Expr::Value(text("set")), "d"),
+        }
+    );
+    assert_eq!(
+        body[2].kind,
+        StmtKind::Expr(Expr::Call {
+            callee: Callee::Std {
+                ns: Some("svc"),
+                name: "stop",
+            },
+            args: vec![Arg {
+                name: None,
+                value: Expr::Def(DefRef {
+                    kind: DefKind::Service,
+                    identity: "develop.1".into(),
+                }),
+            }],
+        })
+    );
+    assert_eq!(
+        body[3].kind,
+        StmtKind::Shell(vec![
+            Part::Text("echo ".into()),
+            Part::Interp(Expr::Local("label".into())),
+            Part::Text(" ".into()),
+            Part::Interp(Expr::Local("other".into())),
+        ])
+    );
+}
+
+#[test]
+fn the_selfdev_tree_builds_with_its_packages_and_plugin() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/selfdev");
+    let installed = [provider(&root, "@test/kanban")];
+    let program = build_ir(&root, &installed, &SELFDEV_ENV)
+        .unwrap_or_else(|errors| panic!("expected a clean build, got:\n{errors}"));
+    let queues: Vec<&str> = program
+        .queues
+        .iter()
+        .map(|q| q.origin.identity.as_str())
+        .collect();
+    assert_eq!(queues, ["shared.develop", "shared.discuss"]);
+    let develop = service(&program, "afkd.develop");
+    assert_eq!(program.services[0].origin.package, "afkd");
+    assert_eq!(
+        develop.get("queue"),
+        Some(&SettingValue::Ref(DefRef {
+            kind: DefKind::Queue,
+            identity: "shared.develop".into(),
+        }))
+    );
+    assert_eq!(
+        develop.get("poll_interval"),
+        Some(&SettingValue::Jitter(
+            Value::Duration(60_000),
+            Value::Duration(180_000)
+        ))
+    );
+    assert_eq!(
+        develop.get("api_key"),
+        Some(&SettingValue::Value(text("key")))
+    );
+    // `"#{env.HOME}/.cargo/"` folds at load; `run.scratch_dir` stays deferred.
+    let jail = &program.sandboxes[0].settings;
+    let Some(SettingValue::Value(Value::List(binds))) = jail.get("read_write") else {
+        panic!("read_write is a list: {jail:?}");
+    };
+    assert_eq!(binds[2], run("scratch_dir"));
+    assert_eq!(binds[4], text("/home/user/.cargo/"));
+    // `session run.claim` is deferred to the run.
+    let discusser = program
+        .agents
+        .iter()
+        .find(|a| a.origin.identity == "afkd.discusser")
+        .expect("the discusser agent");
+    assert_eq!(
+        discusser.settings.get("session"),
+        Some(&SettingValue::Value(run("claim")))
+    );
+    // A post-run hook's interpolation keeps its run fields deferred.
+    let StmtKind::Expr(Expr::Call { args, .. }) = &slot(develop, "on_done")[1].kind else {
+        panic!("a call");
+    };
+    let Expr::Str(parts) = &args[0].value else {
+        panic!("an interpolated string: {:?}", args[0]);
+    };
+    assert_eq!(parts[1], Part::Interp(Expr::Value(run("duration"))));
+    let [prompt] = program
+        .procs
+        .iter()
+        .filter(|p| p.origin.identity == "afkd.discuss_task")
+        .collect::<Vec<_>>()[..]
+    else {
+        panic!("one discuss_task");
+    };
+    assert_eq!(prompt.origin.package, "afkd");
+}
+
+#[test]
+fn a_deferred_interpolation_folds_its_known_pieces() {
+    let program = ir_of(
+        r##"package main
+
+BASE :: "/srv/ünïcödé"
+
+w :: service(manual) {
+  work_dir "#{BASE}/runs/#{run.id}/日本"
+  env { RUN_DIR: "#{run.scratch_dir}/out", EMPTY: "" }
+  on_run {
+    $ true
+  }
+}
+"##,
+        &[],
+    );
+    let w = service(&program, "w");
+    assert_eq!(
+        w.get("work_dir"),
+        Some(&SettingValue::Value(Value::Deferred(Box::new(
+            Deferred::Interp(vec![
+                Piece::Text("/srv/ünïcödé/runs/".into()),
+                Piece::Value(run("id")),
+                Piece::Text("/日本".into()),
+            ])
+        ))))
+    );
+    let Some(SettingValue::Value(Value::Map(env))) = w.get("env") else {
+        panic!("env is a map: {w:?}");
+    };
+    assert_eq!(env["EMPTY"], text(""));
+}
+
+#[test]
+fn a_program_with_an_error_builds_nothing() {
+    let errors = errors_of(
+        r#"package main
+
+t :: proc() {
+  n := 1 + "two"
+}
+"#,
+    );
+    assert_eq!(
+        errors.lines().next(),
+        Some("afkd.conf:4:8: error: cannot apply + to int and string"),
+        "{errors}"
+    );
+}
+
+#[test]
+fn a_setting_that_cannot_be_evaluated_is_an_error() {
+    let errors = errors_of(
+        r#"package main
+
+big :: queue { slots 9223372036854775807 + 1 }
+
+b :: agent(claude) {
+  timeout 2562047788015h + 2562047788015h
+}
+"#,
+    );
+    assert_eq!(
+        errors
+            .lines()
+            .filter(|l| l.contains(": error: "))
+            .collect::<Vec<_>>(),
+        [
+            "afkd.conf:3:22: error: integer overflow",
+            "afkd.conf:6:11: error: duration overflow",
+        ],
+        "{errors}"
+    );
+}

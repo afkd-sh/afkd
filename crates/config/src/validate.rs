@@ -2091,7 +2091,7 @@ fn reject_reserved_instance_names(raw: &RawConfig, errors: &mut Vec<Finding>) {
 /// under reconcile (`[[effectivedef-includes-source-line]]`). Sizings come from
 /// `instances` (keyed by the authored name), defaulting to `Fixed(1)` for any service
 /// not present.
-fn expand_instances(
+pub(crate) fn expand_instances(
     services: Vec<Located<Service>>,
     instances: &HashMap<String, RawInstances>,
 ) -> Vec<Service> {
