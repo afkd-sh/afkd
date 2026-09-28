@@ -39,7 +39,7 @@ use afkd_engine::watch::{WatchFilter, WatchTrigger};
 use afkd_engine::webhook::WebhookTrigger;
 use afkd_engine::webhooksource::{DeliveryOutcome, WebhookSource};
 use afkd_engine::worker::{RunOutcome, Worker, WorkerError, WorkerTask};
-use afkd_forge::drive::UnitTrigger;
+use afkd_forge::drive::{DisposeRunDir, UnitTrigger};
 use afkd_system::{ChildProcessGroups, LazyFsWatch, SystemClock, SystemWallClock, WebhookRegistry};
 
 use crate::companion::CompanionSpec;
@@ -170,6 +170,24 @@ pub(crate) struct ServiceCtx {
     /// alone. `None` on the hermetic `validate`/`doctor` build, like `run_log`/
     /// `trace_sink`.
     pub(crate) queue: Option<afkd_engine::queue::Lane>,
+    /// `Some(<temp>/afkd/runs/<service>)` only for a `persist_runs false` service: the
+    /// temp base a plugin trigger mints each attempt's live scratch under, before
+    /// [`unit_ephemeral_scratch`] disposes of it. Read only by the plugin trigger
+    /// factory; the keyless path gets the same value through
+    /// `ServiceRunner::with_ephemeral_scratch_root`. `None` for `persist_runs true`.
+    pub(crate) ephemeral_scratch_root: Option<PathBuf>,
+}
+
+/// A plugin trigger's `persist_runs false` wiring for the temp base `root`: the base plus
+/// [`afkd_system::fs::dispose_run_dir`], the same disposal the keyless `ServiceRunner`
+/// reaps through, so the two paths cannot drift. `None` stays `None` (keep every run).
+pub(crate) fn unit_ephemeral_scratch(root: Option<PathBuf>) -> Option<(PathBuf, DisposeRunDir)> {
+    root.map(|temp| {
+        (
+            temp,
+            Arc::new(afkd_system::fs::dispose_run_dir) as DisposeRunDir,
+        )
+    })
 }
 
 /// The claim-journal binding for `ctx`'s service (ADR-0059), or `None` off the
@@ -855,7 +873,7 @@ pub(crate) fn companion_specs(providers: &ProviderRegistry, config: &Config) -> 
 ///
 /// It **claims a unit** (`provides_thread: true`) and **prepares scratch**: the plugin
 /// hands work items over as data and the spine writes their files — the `task.md` entry
-/// under the untrusted-text frame — exactly as the six forge triggers do.
+/// under the untrusted-text frame — as every claim-bearing trigger's spine does.
 ///
 /// Nothing spawns here. The child is started lazily at the first poll of an arming, so
 /// `validate` and `doctor` (which build through this same path) stay hermetic and never
@@ -879,16 +897,20 @@ pub(crate) fn plugin_trigger_factory(
     )
     .map_err(|e| invalid_setting(&decl.kind, e))?;
     let trigger = UnitTrigger::<PluginUnits>::new((), &spine, &ctx.root, ctx.scratch_root.clone())
-        // The same chain the six forge factories chain: the trigger's own diagnostics to
-        // the service scrollback and a non-fire status signal, the shared dir-naming
-        // clock, the per-attempt `run.log`/`trace.jsonl`, the claim journal, and the lane.
+        // The trigger's own diagnostics to the service scrollback and a non-fire status
+        // signal, the shared dir-naming clock, the per-attempt `run.log`/`trace.jsonl`,
+        // the claim journal, the lane, the `persist_runs false` temp scratch and its
+        // disposal, and the free-space floor — which gates this claim-bearing trigger
+        // only, never a keyless one.
         .with_sink(Arc::clone(&ctx.sink))
         .with_report(ctx.report.clone())
         .with_naming_clock(Arc::clone(&ctx.naming_clock))
         .with_run_log(ctx.run_log.clone())
         .with_trace_sink(ctx.trace_sink.clone())
         .with_claim_journal(claim_tracker(ctx))
-        .with_queue(ctx.queue.clone());
+        .with_queue(ctx.queue.clone())
+        .with_ephemeral_scratch(unit_ephemeral_scratch(ctx.ephemeral_scratch_root.clone()))
+        .with_space_probe(Some(Arc::new(afkd_system::fs::free_bytes)));
     Ok(BuiltTrigger {
         trigger: Arc::new(PluginTrigger::new(trigger)),
         prepares_scratch: true,
@@ -2424,6 +2446,7 @@ mod tests {
             trace_sink: None,
             webhook_bind: false,
             queue: None,
+            ephemeral_scratch_root: None,
         }
     }
 
@@ -2818,6 +2841,7 @@ mod tests {
             // The default level: this factory test's subject is the wiring of the lane
             // into the beat, not the order the lane grants in.
             queue: Some(afkd_engine::queue::Lane::from(Arc::clone(&slot))),
+            ephemeral_scratch_root: None,
         };
         let scalars = |entries: &[(&str, &str)]| {
             SettingsTree::from_entries(
@@ -2915,6 +2939,7 @@ mod tests {
             trace_sink: None,
             webhook_bind: false,
             queue: None,
+            ephemeral_scratch_root: None,
         };
         let groups = ChildProcessGroups::new();
         // Scalar values (not the `settings` helper's whitespace lists) so `debounce`
@@ -2994,6 +3019,7 @@ mod tests {
             trace_sink: None,
             webhook_bind: false,
             queue: None,
+            ephemeral_scratch_root: None,
         }
     }
 

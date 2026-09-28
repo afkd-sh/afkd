@@ -74,10 +74,9 @@ impl FileSystem for RealFileSystem {
 /// non-regular entries (an internal symlink, rare in a skill) fall to `fs::copy`
 /// too, which follows and copies content.
 ///
-/// Two callers: skill staging above, and the `persist_runs false` fault relocation in
-/// [`crate::service::ServiceRunner`], which moves a faulted run dir off the ephemeral
-/// temp base onto the persistent runs tree — a **cross-device** move, so a `rename`
-/// would fail with `EXDEV` and this recursive copy is the move.
+/// One caller, skill staging above, which follows symlinks on purpose: a staged skill is
+/// a real copy that points at nothing outside the scratch (ADR-0062 amendment). Moving a
+/// run dir must not follow them — that is [`copy_tree_preserving_links`].
 pub(crate) fn copy_dir_all(src: &Path, dst: &Path) -> io::Result<()> {
     fs::create_dir_all(dst)?;
     for entry in fs::read_dir(src)? {
@@ -91,6 +90,103 @@ pub(crate) fn copy_dir_all(src: &Path, dst: &Path) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Recursively copy the directory tree `src` into `dst` **without following a link**:
+/// the run-dir move behind [`dispose_run_dir`]. Temp and the persistent runs tree are
+/// different devices by construction (tmpfs → disk), so a `rename` would fail with
+/// `EXDEV` and this copy is the move.
+///
+/// Every entry is typed by [`fs::DirEntry::file_type`], which does not follow links. A
+/// symlink is recreated verbatim — the same target text, via [`fs::read_link`] — so a
+/// `node_modules/.bin` link, a venv's `lib64 -> lib` or a dangling link all arrive as
+/// the links they were (following a directory link, as [`copy_dir_all`] does, fails the
+/// copy outright). Directories recurse; regular files go through [`fs::copy`], which
+/// keeps the permission bits. Anything else — a FIFO, a socket, a device node — is
+/// skipped: it holds no content worth keeping, and `fs::copy` would block forever
+/// opening a FIFO or fail on a socket, aborting the whole move.
+fn copy_tree_preserving_links(src: &Path, dst: &Path) -> io::Result<()> {
+    fs::create_dir_all(dst)?;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let from = entry.path();
+        let to = dst.join(entry.file_name());
+        let file_type = entry.file_type()?;
+        if file_type.is_symlink() {
+            std::os::unix::fs::symlink(fs::read_link(&from)?, &to)?;
+        } else if file_type.is_dir() {
+            copy_tree_preserving_links(&from, &to)?;
+        } else if file_type.is_file() {
+            fs::copy(&from, &to)?;
+        }
+    }
+    Ok(())
+}
+
+/// Dispose of a `persist_runs false` run dir at the end of its run: the one
+/// implementation behind both the keyless `ServiceRunner`'s reap and a plugin trigger's
+/// per-attempt dir, so the two cannot drift. Best-effort: every error is swallowed,
+/// leaving at worst the dir where it already sits.
+///
+/// Three arms, on `clean` (the run ended well) and `keep_under` (where a kept run goes):
+///
+/// - **Clean** — delete, in two steps: `run_dir` goes with `remove_dir_all`, then the
+///   per-service root above it goes with `remove_dir` — a strict `rmdir` that **refuses
+///   a non-empty directory**, which is the whole guard. A kept sibling, or a concurrent
+///   run that has already minted its own dir, leaves the root non-empty, so the removal
+///   simply fails and is swallowed; no lock and no TOCTOU window. `remove_dir_all` there
+///   would delete exactly those dirs.
+/// - **Not clean, `keep_under` is `Some(root)`** — keep it, so a failure stays
+///   debuggable: `run_dir` is sitting in volatile temp, where it dies on reboot and is not
+///   where anyone looks, so it is **moved** to `<root>/<run_dir's last component>` by
+///   [`copy_tree_preserving_links`], then the same two-step delete of the source. The
+///   delete runs **only** if the copy succeeded, so a failure leaves the run whole in temp
+///   rather than half-copied. A `run_dir` with no last component (`/`, `..`) is left
+///   alone rather than inventing a destination name.
+/// - **Not clean, `keep_under` is `None`** — nothing: the dir already lives where it is
+///   kept.
+///
+/// The caller closes every handle into `run_dir` (the `run.log`/`trace.jsonl` writers)
+/// first, so both transcripts are complete before they are copied or removed.
+pub fn dispose_run_dir(run_dir: &Path, keep_under: Option<&Path>, clean: bool) {
+    if !clean {
+        let Some(root) = keep_under else {
+            return;
+        };
+        let Some(name) = run_dir.file_name() else {
+            return;
+        };
+        if copy_tree_preserving_links(run_dir, &root.join(name)).is_err() {
+            return;
+        }
+    }
+    remove_run_dir(run_dir);
+}
+
+/// The two-step delete both arms of [`dispose_run_dir`] end on: the run dir whole, then
+/// its parent only if that left it empty.
+fn remove_run_dir(run_dir: &Path) {
+    let _ = fs::remove_dir_all(run_dir);
+    if let Some(service_root) = run_dir.parent() {
+        let _ = fs::remove_dir(service_root);
+    }
+}
+
+/// The bytes an unprivileged writer can still put on the filesystem holding `path` —
+/// `f_bavail * f_frsize` from `statvfs(2)`. A `path` that does not exist yet (a runs
+/// tree before its first run) is measured at its nearest existing ancestor, which is on
+/// the filesystem it will be created on; if none exists the error of probing `path`
+/// itself surfaces.
+pub fn free_bytes(path: &Path) -> io::Result<u64> {
+    let probe = path
+        .ancestors()
+        .find(|p| !p.as_os_str().is_empty() && matches!(p.try_exists(), Ok(true)))
+        .unwrap_or(path);
+    let st = nix::sys::statvfs::statvfs(probe).map_err(io::Error::from)?;
+    // `fsblkcnt_t`/`c_ulong` are not `u64` on every target.
+    #[allow(clippy::unnecessary_cast)]
+    let free = (st.blocks_available() as u64).saturating_mul(st.fragment_size() as u64);
+    Ok(free)
 }
 
 #[cfg(test)]
@@ -239,6 +335,166 @@ mod tests {
         assert!(
             dst.symlink_metadata().is_err(),
             "no copy is planted when the parent create fails"
+        );
+    }
+
+    #[test]
+    fn link_skill_still_follows_an_internal_symlink() {
+        // Skill staging copies *through* a link (ADR-0062 amendment): a staged skill is a
+        // real copy that points at nothing outside the scratch. Unify it with the run-dir
+        // move's link-preserving copy and this link arrives as a link.
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = TempDir::new().unwrap();
+        let src = dir.path().join("skill-src");
+        std::fs::create_dir_all(&src).unwrap();
+        let helper = src.join("helper.sh");
+        std::fs::write(&helper, "#!/bin/sh\necho ヘルパー\n").unwrap();
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::os::unix::fs::symlink("helper.sh", src.join("alias.sh")).unwrap();
+
+        let dst = dir.path().join(".skills/my-skill");
+        RealFileSystem::new().link_skill(&src, &dst).unwrap();
+
+        let alias = dst.join("alias.sh");
+        let meta = alias.symlink_metadata().unwrap();
+        assert!(
+            meta.file_type().is_file(),
+            "the staged alias is a real file"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&alias).unwrap(),
+            "#!/bin/sh\necho ヘルパー\n"
+        );
+        assert_ne!(meta.permissions().mode() & 0o111, 0, "with the exec bit");
+    }
+
+    /// A kept run dir as an agent leaves it: a multi-line CJK brief, a nested dir with a
+    /// wide name, and every link shape — relative to a dir, to a file, dangling, absolute.
+    fn plant_run_dir(run: &Path) -> Vec<(&'static str, &'static str)> {
+        std::fs::create_dir_all(run.join("sub/深い")).unwrap();
+        std::fs::write(run.join("task.md"), "# 課題 🦀\n\nline two\n").unwrap();
+        std::fs::write(run.join("sub/深い/file.txt"), "ネスト\n").unwrap();
+        let links = vec![
+            ("link_dir", "sub"),
+            ("link_file", "task.md"),
+            ("dangling", "does/not/exist"),
+            ("abs", "/nonexistent/absolute/target"),
+        ];
+        for (link, target) in &links {
+            std::os::unix::fs::symlink(target, run.join(link)).unwrap();
+        }
+        links
+    }
+
+    #[test]
+    fn dispose_run_dir_relocates_a_kept_dir_with_every_symlink_shape() {
+        let dir = TempDir::new().unwrap();
+        let run = dir.path().join("tmp/svc/260928-014500-card-kH0HMRPD-1");
+        let links = plant_run_dir(&run);
+        let persist = dir.path().join("runs/svc");
+
+        dispose_run_dir(&run, Some(&persist), false);
+
+        let kept = persist.join("260928-014500-card-kH0HMRPD-1");
+        for (link, target) in links {
+            let path = kept.join(link);
+            assert!(
+                path.symlink_metadata().unwrap().file_type().is_symlink(),
+                "{link} arrives as a symlink",
+            );
+            assert_eq!(std::fs::read_link(&path).unwrap(), Path::new(target));
+        }
+        assert_eq!(
+            std::fs::read_to_string(kept.join("task.md")).unwrap(),
+            "# 課題 🦀\n\nline two\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(kept.join("sub/深い/file.txt")).unwrap(),
+            "ネスト\n"
+        );
+        assert!(!run.exists(), "the source is gone once the copy landed");
+        assert!(
+            !dir.path().join("tmp/svc").exists(),
+            "and so is its emptied parent",
+        );
+    }
+
+    #[test]
+    fn dispose_run_dir_deletes_a_clean_dir_and_only_an_empty_parent() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().join("tmp/svc");
+        let run = root.join("260928-014500-card-a-1");
+        let sibling = root.join("260928-014501-card-b-1");
+        plant_run_dir(&run);
+        std::fs::create_dir_all(&sibling).unwrap();
+        let persist = dir.path().join("runs/svc");
+
+        // A clean run is never copied, keep root or not.
+        dispose_run_dir(&run, Some(&persist), true);
+        assert!(!run.exists(), "a clean run dir is deleted");
+        assert!(!persist.exists(), "and never copied");
+        assert!(sibling.is_dir(), "a sibling keeps the parent alive");
+
+        dispose_run_dir(&sibling, None, true);
+        assert!(!root.exists(), "the last clean run takes the empty parent");
+    }
+
+    #[test]
+    fn dispose_run_dir_keeps_an_unclean_dir_in_place_without_a_keep_root() {
+        let dir = TempDir::new().unwrap();
+        let run = dir.path().join("runs/svc/260928-014500-card-a-1");
+        plant_run_dir(&run);
+
+        dispose_run_dir(&run, None, false);
+        assert_eq!(
+            std::fs::read_to_string(run.join("task.md")).unwrap(),
+            "# 課題 🦀\n\nline two\n",
+            "a kept run already on the persistent tree stays where it is",
+        );
+    }
+
+    #[test]
+    fn dispose_run_dir_leaves_a_dir_with_no_last_component_alone() {
+        // The clean arm is not driven here: `remove_dir_all("/")` is not a test. The same
+        // `file_name()` guard is all that stands between the keep arm and a made-up name.
+        let dir = TempDir::new().unwrap();
+        let persist = dir.path().join("runs/svc");
+        dispose_run_dir(Path::new("/"), Some(&persist), false);
+        assert!(!persist.exists(), "no destination is invented for `/`");
+    }
+
+    #[test]
+    fn a_fifo_in_a_kept_dir_is_skipped_not_blocked_on() {
+        // `fs::copy` opens a FIFO for reading and blocks until a writer shows up — which
+        // never happens. The move skips it and carries the rest.
+        let dir = TempDir::new().unwrap();
+        let run = dir.path().join("tmp/svc/260928-014500-card-a-1");
+        plant_run_dir(&run);
+        nix::unistd::mkfifo(&run.join("agent.pipe"), nix::sys::stat::Mode::S_IRWXU).unwrap();
+        let persist = dir.path().join("runs/svc");
+
+        dispose_run_dir(&run, Some(&persist), false);
+
+        let kept = persist.join("260928-014500-card-a-1");
+        assert_eq!(
+            std::fs::read_to_string(kept.join("task.md")).unwrap(),
+            "# 課題 🦀\n\nline two\n"
+        );
+        assert!(
+            kept.join("agent.pipe").symlink_metadata().is_err(),
+            "the FIFO is not carried over",
+        );
+        assert!(!run.exists(), "and the move still completed");
+    }
+
+    #[test]
+    fn free_bytes_reads_an_existing_dir_and_walks_up_from_a_missing_one() {
+        let dir = TempDir::new().unwrap();
+        assert!(free_bytes(dir.path()).unwrap() > 0);
+        assert!(
+            free_bytes(&dir.path().join("not/yet/made")).unwrap() > 0,
+            "a path not created yet is measured at its nearest existing ancestor",
         );
     }
 }

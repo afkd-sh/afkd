@@ -719,6 +719,10 @@ fn build_service_trigger(
         // No lane either: nothing here ever polls, claims or fires, so a claim-bearing
         // trigger has nothing to serialize against.
         queue: None,
+        // Built exactly as the run path builds it, so the trigger `validate` constructs is
+        // the one a run would; nothing here ever mints a dir under it.
+        ephemeral_scratch_root: (!service.persist_runs)
+            .then(|| ephemeral_scratch_root(&std::env::temp_dir(), service)),
     };
     match provision {
         TriggerProvision::Builtin(factory) => {
@@ -1951,6 +1955,11 @@ fn build_service(
         // The lane resolved just above, for the claim-bearing triggers that must hold it
         // across their poll and claim rather than only across the fire beneath them.
         queue: queue.clone(),
+        // A `persist_runs false` plugin trigger's live scratch base: the same temp base
+        // the keyless runner below gets through `.with_ephemeral_scratch_root`, so both
+        // paths put a live run at `<temp>/afkd/runs/<service>/<run-name>/`.
+        ephemeral_scratch_root: (!service.persist_runs)
+            .then(|| ephemeral_scratch_root(&std::env::temp_dir(), service)),
     };
     // The run path ignores `built.warnings` (a `monthly` overshoot, ADR-0048): the
     // overshoot is surfaced up-front by `validate_report`, so re-emitting it on run/
@@ -2176,9 +2185,10 @@ fn build_service(
     // …and, for that same opt-out, move its LIVE scratch off the persistent tree
     // entirely: an opted-out keyless service mints each run under the OS temp dir, so
     // `<state dir>/runs/<service>/` is never created for it (a faulted run is relocated
-    // back onto the persistent tree by the runner's teardown). Only the keyless path —
-    // a `CallerPrepared` vendor trigger mints and owns its own dir, which neither the
-    // reap nor this redirect governs.
+    // back onto the persistent tree by the runner's teardown). Only the keyless path — a
+    // `CallerPrepared` plugin trigger mints its own per-attempt dir, and the trigger does
+    // both itself, through the same functions (`ServiceCtx::ephemeral_scratch_root`,
+    // `afkd_system::fs::dispose_run_dir`).
     .with_ephemeral_scratch_root(
         (!service.persist_runs && !built.prepares_scratch)
             .then(|| ephemeral_scratch_root(&std::env::temp_dir(), service)),
@@ -2330,8 +2340,9 @@ fn runs_base(config: &Config, state: Option<&Path>, service_root: &Path) -> Path
 /// by [`afkd_config::name_segment`] (`::` → `__`), collisions included.
 ///
 /// A `persist_runs false` service mints its **live** scratch under
-/// [`ephemeral_scratch_root`] instead, and this stays the destination its *faulted* runs
-/// are relocated onto — the persistent place a human looks for a failure.
+/// [`ephemeral_scratch_root`] instead, and this stays the destination its *faulted* (or,
+/// on a plugin trigger, *parked*) runs are relocated onto — the persistent place a human
+/// looks for a failure.
 fn scratch_root(config: &Config, service: &Service) -> std::path::PathBuf {
     runs_base(config, paths::state_dir().as_deref(), &service.root)
         .join(name_segment(&service.name))
@@ -2358,16 +2369,17 @@ fn service_roster(config: &Config) -> Vec<String> {
     names
 }
 
-/// The **ephemeral** per-service scratch base a `persist_runs false` service's keyless
-/// runs are minted under: `<temp>/afkd/runs/<service>` — the pre-ADR-0050 anchor, so an
-/// opted-out service's live scratch rides the temp dir's tmpfs and `<state dir>/runs/`
-/// is never created for it at all. `temp` is a parameter, not an `env::temp_dir()` read
+/// The **ephemeral** per-service scratch base a `persist_runs false` service's runs — a
+/// keyless fire and a plugin trigger's attempt alike — are minted under:
+/// `<temp>/afkd/runs/<service>` — the pre-ADR-0050 anchor, so an opted-out service's live
+/// scratch rides the temp dir's tmpfs and `<state dir>/runs/` is never created for it at
+/// all. `temp` is a parameter, not an `env::temp_dir()` read
 /// (the same pure-seam convention `runs_base` and `tracefile` follow — the env read lives
 /// in the one caller), so this is deterministically testable.
 ///
 /// A `runs_dir` directive does **not** enter here: it repoints the *persistent* base, and
 /// an opted-out service's live scratch is not persistent. `runs_dir` still governs where
-/// a *faulted* opted-out run is relocated to, via [`scratch_root`]. The service segment is
+/// a kept opted-out run is relocated to, via [`scratch_root`]. The service segment is
 /// [`afkd_config::name_segment`]'s encoding, as on the persistent side.
 fn ephemeral_scratch_root(temp: &Path, service: &Service) -> std::path::PathBuf {
     temp.join(TEMP_RUNS_SUBDIR)

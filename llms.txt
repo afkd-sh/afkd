@@ -547,6 +547,11 @@ service's `<service>/<run-name>/` run tree — its `run.log` and scratch — is 
 under; it defaults to the state directory's `runs/`. Declaring it twice, anywhere in
 the include tree, is an error.
 
+A board or forge poller claims nothing while the filesystem holding its runs tree has
+less than 2 GiB free: the beat passes without touching the tracker, and the service log
+says so once, then once more when there is room. Timer, watch and webhook triggers are
+never held back, so a service that prunes old runs keeps running on a full disk.
+
 `top { … }` and `bind { … }` configure the daemon/client split (ADR-0060) rather
 than any service. The config core recognizes the blocks but no key inside them; the
 wiring reads a small vocabulary — the `bind` host block takes `listen`
@@ -759,21 +764,24 @@ The default `false` is today's behaviour, where a fault is reported and the next
 comes anyway.
 
 `persist_runs false` moves the service's scratch **off the runs tree entirely**: each
-run is minted under the OS temp dir instead, at `$TMPDIR/afkd/runs/<service>/<stamp>/`
+run is minted under the OS temp dir instead, at `$TMPDIR/afkd/runs/<service>/<run-name>/`
 (so point `$TMPDIR` at a ramdisk and the scratch rides RAM). `$AFKD_SCRATCH_DIR` is a
 real writable dir during the run, as always; three outcomes at run end:
 
-|         | `persist_runs true` (default) | `persist_runs false`                   |
-|---------|-------------------------------|----------------------------------------|
-| live    | `runs/<service>/<stamp>/`     | `$TMPDIR/afkd/runs/<service>/<stamp>/` |
-| success | kept                          | deleted at run end                     |
-| fault   | kept                          | **moved** to `runs/<service>/<stamp>/` |
+|              | `persist_runs true` (default) | `persist_runs false`                      |
+|--------------|-------------------------------|-------------------------------------------|
+| live         | `runs/<service>/<run-name>/`  | `$TMPDIR/afkd/runs/<service>/<run-name>/` |
+| clean        | kept                          | deleted at run end                        |
+| fault / park | kept                          | **moved** to `runs/<service>/<run-name>/` |
 
 So a high-frequency probe stops flooding the runs tree — `runs/<service>/` is never
 even created for it — while a failure is still promoted onto disk where you look for
-it (under `runs_dir` when that is set), transcripts included. It covers every body the
-runner executes — `init` and `cleanup` as well as an `on_trigger` fire — so a daemon
-bounce leaves nothing behind. Once the last run dir under a temp `<service>/` root is
+it (under `runs_dir` when that is set), transcripts included and symlinks kept as
+symlinks. It works the same on every trigger kind: on a board or forge poller each
+attempt is its own run, so a unit that fails once and then succeeds keeps the failed
+attempt and drops the clean one. On a timer, watch or webhook trigger it covers every
+body the runner executes — `init` and `cleanup` as well as an `on_trigger` fire — so a
+daemon bounce leaves nothing behind. Once the last run dir under a temp `<service>/` root is
 gone that root is removed too. Default `true` keeps every run on the runs tree.
 
 `instances N` materializes N independent copies. The first keeps the authored name and

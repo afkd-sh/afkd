@@ -578,7 +578,7 @@ reply, and afkd sends those and **only** those; a plugin that lists none is aske
 | `release` | at the top of a beat, for each claim a previous run left in afkd's journal or whose `finish` you answered `held` — and right after a `poll` that handed over a unit while afkd was stopping, so the unit is not fired into a shutdown | `{"released":true}` if you released it; `false` to keep it and be asked again next arming; `null` if the key names nothing you can release, so afkd forgets it |
 | `renew` | every 5 minutes while a unit's run is in flight, `renewal` counting from 1 | `{"ok":true}`; `false` is logged and the run carries on |
 | `comments` | every `follow_comments` while a unit runs, and once more when its last agent stops | `{"comments":[…]}` — every comment on the unit, each with an `id`, an `author`, a `body` and an RFC 3339 `at` (`author_name` defaults to `author`); `null` if you could not look |
-| `classify` | after every attempt, with afkd's own verdict and the attempt's scratch directory | `{"outcome":"clean"}`, `"park"` or `"failed"` — yours is final |
+| `classify` | after every attempt, with afkd's own verdict and the attempt's scratch directory — under the service's `persist_runs false`, a directory in the OS temp dir that is gone or moved once you reply | `{"outcome":"clean"}`, `"park"` or `"failed"` — yours is final |
 | `attempt_failed` | after an attempt faulted: attempt `n` of `max`, with the fault's own sentence | `{"ok":true}`; `false` is logged and the next attempt runs |
 
 - **Your claim race lives in `poll`.** If other agents take work from the same place, post
@@ -591,7 +591,10 @@ reply, and afkd sends those and **only** those; a plugin that lists none is aske
   when your tracker is unreachable keeps a comment from being missed.
 - **`classify` is how a unit parks.** The scratch directory is the one the attempt ran
   in, so a skill that asks a human a question can leave a marker file there and your plugin
-  can read it — afkd never needs to know its name.
+  can read it — afkd never needs to know its name. Read it during `classify` and keep no
+  path into it for later: under the service's `persist_runs false` the directory is in the
+  OS temp dir, and as soon as `classify` returns it is deleted (clean) or moved onto the
+  runs tree (park or failed).
 - **The calls share one child.** A `renew` or a `comments` can arrive while you are between
   other calls, never during one: afkd sends one request at a time and waits for its reply.
 - **A bare fire gets none of them.** `{"fire":true}` with no unit has nothing to release,

@@ -41,7 +41,7 @@ use afkd_engine::worker::Worker;
 
 use crate::clock::SystemClock;
 use crate::command::ShellCommandRunner;
-use crate::fs::{copy_dir_all, RealFileSystem};
+use crate::fs::{dispose_run_dir, RealFileSystem};
 use crate::logclock::SystemLogClock;
 use crate::prefix::LinePrefix;
 use crate::subprocess::ChildProcessGroups;
@@ -628,31 +628,19 @@ impl ServiceRunner {
     /// bookend to the `create_dir_all` in [`Self::context_for`]. A no-op unless the
     /// service opted out (`!persist_runs`) and this is the keyless
     /// [`ScratchPolicy::PerRunSubdir`] path (so `run_dir` is the `<stamp>/` subdir the
-    /// runner itself minted — never the vendor's `CallerPrepared` dir). Applies to every
-    /// body the runner executes — an `on_trigger` fire and an `init`/`cleanup` lifecycle
-    /// body alike. Best-effort like the create it mirrors: an error is swallowed, leaving
-    /// at worst the dir where it already sits.
+    /// runner itself minted — never the vendor's `CallerPrepared` dir: a plugin trigger's
+    /// `init`/`cleanup` runs in the base context, and reaping that would delete the
+    /// service's whole runs root). Applies to every body the runner executes — an
+    /// `on_trigger` fire and an `init`/`cleanup` lifecycle body alike.
     ///
-    /// Two arms, on the run's outcome:
-    ///
-    /// - **Success** ([`Signal::Proceed`]/[`Signal::Break`]) — delete, in two steps: the
-    ///   per-run `<stamp>/` goes with `remove_dir_all`, then the `runs/<service>/` root
-    ///   above it goes with `remove_dir` — a strict `rmdir` that **refuses a non-empty
-    ///   directory**, which is the whole guard. A retained faulted sibling, or a
-    ///   concurrent fire that has already minted its own `<stamp>/`, leaves the root
-    ///   non-empty, so the removal simply fails and is swallowed; no lock and no TOCTOU
-    ///   window. `remove_dir_all` here would delete exactly those dirs.
-    /// - **Fault** (anything else) — keep it, so a failure stays debuggable. With an
-    ///   [`ephemeral_scratch_root`](Self::with_ephemeral_scratch_root) the dir is sitting
-    ///   in volatile temp, where it dies on reboot and is not where anyone looks, so it is
-    ///   **relocated** onto `persistent_root` (the service's `runs_base` dir — `runs_dir`
-    ///   when configured, else `<state dir>/runs/<service>`) as `<persistent_root>/<stamp>`.
-    ///   Temp and the persistent tree are different devices by construction, so the move is
-    ///   a recursive copy — [`copy_dir_all`] — then the same two-step delete of the source;
-    ///   the delete runs **only** if the copy succeeded, so a failure leaves the run whole
-    ///   in temp rather than half-copied. With no ephemeral base (`persist_runs true`'s
-    ///   sibling case, and every unit-test runner) there is nothing to relocate *from*: the
-    ///   dir is already on the persistent tree and is simply kept in place.
+    /// The disposal itself is [`dispose_run_dir`], the one a plugin trigger's attempts go
+    /// through too: a [`Signal::Proceed`]/[`Signal::Break`] run is clean and deleted; a
+    /// faulted one is kept, and with an
+    /// [`ephemeral_scratch_root`](Self::with_ephemeral_scratch_root) — the dir is sitting
+    /// in volatile temp — moved onto `persistent_root` (the service's `runs_base` dir —
+    /// `runs_dir` when configured, else `<state dir>/runs/<service>`) as
+    /// `<persistent_root>/<stamp>`. With no ephemeral base (every unit-test runner) the dir
+    /// is already on the persistent tree and is simply kept in place.
     ///
     /// Called after the inner guard scope dropped the `run.log`/`trace.jsonl` handles, so
     /// both transcripts are complete before they are copied or removed.
@@ -660,38 +648,13 @@ impl ServiceRunner {
         if self.persist_runs || !matches!(self.scratch, ScratchPolicy::PerRunSubdir { .. }) {
             return;
         }
-        if !matches!(outcome, Signal::Proceed | Signal::Break) {
-            self.relocate_faulted_run_dir(run_dir, persistent_root);
-            return;
-        }
-        let _ = std::fs::remove_dir_all(run_dir);
-        if let Some(service_root) = run_dir.parent() {
-            let _ = std::fs::remove_dir(service_root);
-        }
-    }
-
-    /// Move a faulted ephemeral run dir off temp onto the persistent runs tree — the fault
-    /// arm of [`Self::reap_run_dir`], see there for why. A no-op when the service has no
-    /// ephemeral base (the dir already lives on the persistent tree) or when `run_dir` has
-    /// no final component (`/`, `..`), which leaves the dir untouched rather than inventing
-    /// a destination name.
-    fn relocate_faulted_run_dir(&self, run_dir: &Path, persistent_root: &Path) {
-        if self.ephemeral_scratch_root.is_none() {
-            return;
-        }
-        let Some(stamp) = run_dir.file_name() else {
-            return;
-        };
-        // Cross-device by construction (tmpfs → disk), so a bare `rename` would fail with
-        // `EXDEV`: copy the tree, and only then take the source, so a copy error leaves the
-        // faulted run intact in temp.
-        if copy_dir_all(run_dir, &persistent_root.join(stamp)).is_err() {
-            return;
-        }
-        let _ = std::fs::remove_dir_all(run_dir);
-        if let Some(service_root) = run_dir.parent() {
-            let _ = std::fs::remove_dir(service_root);
-        }
+        dispose_run_dir(
+            run_dir,
+            self.ephemeral_scratch_root
+                .as_ref()
+                .map(|_| persistent_root),
+            matches!(outcome, Signal::Proceed | Signal::Break),
+        );
     }
 }
 
@@ -1594,6 +1557,59 @@ mod tests {
             std::fs::read_to_string(run_dir.join("sub/deep.txt")).unwrap(),
             nested,
             "the nested multi-line UTF-8 artifact survived the recursive copy byte-for-byte",
+        );
+        assert!(
+            !dir.path().join("tmp").exists(),
+            "nothing is left behind in temp",
+        );
+    }
+
+    /// A faulted ephemeral fire whose scratch holds the links an agent's scratch
+    /// ordinarily does — a venv-style `lib64 -> lib` directory link, a link to a file, and
+    /// a dangling one — relocates **fully**, each arriving as a link with the same target.
+    /// Following them, as the skill-staging copy does, fails on the directory link, aborts
+    /// the relocation and strands the fault in temp.
+    #[test]
+    fn a_faulted_ephemeral_fire_relocates_its_symlinks_as_symlinks() {
+        let dir = TempDir::new().unwrap();
+        let runner = ephemeral_runner(
+            &dir,
+            vec![
+                run_cmd(
+                    r#"cd "$AFKD_SCRATCH_DIR" && mkdir -p lib/python3.12 && printf 'site\n' > lib/python3.12/site.py && ln -s lib lib64 && printf '# タスク\nbody\n' > task.md && ln -s task.md brief && ln -s node_modules/.bin/gone dangling"#,
+                ),
+                run_cmd("false"),
+            ],
+        );
+        assert!(
+            matches!(runner.run_once(&base_in(&dir)), Signal::Fault(_)),
+            "the nonzero run_cmd faults the fire",
+        );
+
+        let kept = dir.path().join(format!("scratch/{FIXED_NAME}"));
+        for (link, target) in [
+            ("lib64", "lib"),
+            ("brief", "task.md"),
+            ("dangling", "node_modules/.bin/gone"),
+        ] {
+            let path = kept.join(link);
+            assert!(
+                path.symlink_metadata()
+                    .unwrap_or_else(|e| panic!("{link} was relocated: {e}"))
+                    .file_type()
+                    .is_symlink(),
+                "{link} arrives as a symlink, not a copy of what it points at",
+            );
+            assert_eq!(
+                std::fs::read_link(&path).unwrap(),
+                Path::new(target),
+                "{link} keeps its target",
+            );
+        }
+        assert_eq!(
+            std::fs::read_to_string(kept.join("lib64/python3.12/site.py")).unwrap(),
+            "site\n",
+            "the directory link still resolves inside the kept dir",
         );
         assert!(
             !dir.path().join("tmp").exists(),

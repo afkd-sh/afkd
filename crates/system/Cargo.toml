@@ -15,7 +15,7 @@ afkd-config.workspace = true
 afkd-engine.workspace = true
 afkd-sandbox.workspace = true
 jiff = "0.2.29"
-nix = { version = "0.31", features = ["signal", "process"] }
+nix = { version = "0.31", features = ["signal", "process", "fs"] }
 notify = "8"
 signal-hook = "0.4"
 

@@ -405,6 +405,29 @@ pub trait ForgeUnits: Send + Sync {
     ) -> bool;
 }
 
+/// How a `persist_runs false` trigger disposes of an attempt's run dir once the attempt
+/// is classified: `(run_dir, keep_under, clean)`. Injected because forge cannot name the
+/// `afkd-system` function the composition root hands in (`dispose_run_dir`, the one the
+/// keyless `ServiceRunner` reaps through), so the two paths share one implementation.
+pub type DisposeRunDir = Arc<dyn Fn(&Path, Option<&Path>, bool) + Send + Sync>;
+
+/// Measures the bytes free on the filesystem holding a path — injected, like
+/// [`DisposeRunDir`], so forge stays free of `statvfs`.
+pub type SpaceProbe = Arc<dyn Fn(&Path) -> std::io::Result<u64> + Send + Sync>;
+
+/// The free-space floor, in GiB, under which a trigger with a [`SpaceProbe`] claims
+/// nothing. A full disk is a host fault, not a unit's: holding the claim bills it to
+/// nobody.
+const MIN_FREE_GIB: u64 = 2;
+
+/// [`MIN_FREE_GIB`] in bytes.
+const MIN_FREE_BYTES: u64 = MIN_FREE_GIB << 30;
+
+/// `bytes` as GiB to one decimal, for the floor's log lines.
+fn gib(bytes: u64) -> String {
+    format!("{:.1} GiB", bytes as f64 / (1u64 << 30) as f64)
+}
+
 /// A unit-driven forge trigger: the vendor-blind drive over a [`ForgeUnits`] half.
 ///
 /// Strictly serial — each poll claims at most one unit and runs it to completion
@@ -475,6 +498,17 @@ pub struct UnitTrigger<U: ForgeUnits> {
     /// decides a poller's place in the line. `None` for an unqueued service and on the
     /// hermetic `validate`/`doctor` build, both of which are byte-for-byte today's beat.
     queue: Option<Lane>,
+    /// Under `persist_runs false`: the temp base each attempt's live scratch is minted
+    /// under instead of `scratch_root`, and the disposal that deletes a clean attempt's
+    /// dir and moves a parked or failed one onto `scratch_root`. `None` ⇒ every attempt
+    /// mints under `scratch_root` and is kept there whole.
+    ephemeral: Option<(PathBuf, DisposeRunDir)>,
+    /// Measures the free space under `scratch_root` before each claim, so a nearly full
+    /// runs disk claims nothing ([`MIN_FREE_BYTES`]). `None` ⇒ no floor.
+    space_probe: Option<SpaceProbe>,
+    /// Whether the last measured free space was under the floor — the edge the low and
+    /// recovery lines are logged on, so each transition logs once, not every beat.
+    disk_low: AtomicBool,
 }
 
 impl<U: ForgeUnits> UnitTrigger<U> {
@@ -507,6 +541,9 @@ impl<U: ForgeUnits> UnitTrigger<U> {
             claim_journal: None,
             undelivered: Mutex::new(HashSet::new()),
             queue: None,
+            ephemeral: None,
+            space_probe: None,
+            disk_low: AtomicBool::new(false),
         }
     }
 
@@ -557,6 +594,25 @@ impl<U: ForgeUnits> UnitTrigger<U> {
         self
     }
 
+    /// Opt the service's attempts out of the persistent runs tree (`persist_runs false`):
+    /// each attempt's live scratch is minted under the temp base instead, and once the
+    /// attempt is classified the disposal deletes it (clean) or moves it onto
+    /// `scratch_root` (parked or failed). `None` — the default, and `persist_runs true` —
+    /// mints every attempt under `scratch_root` and leaves it there.
+    pub fn with_ephemeral_scratch(mut self, ephemeral: Option<(PathBuf, DisposeRunDir)>) -> Self {
+        self.ephemeral = ephemeral;
+        self
+    }
+
+    /// Hold every claim while the filesystem under `scratch_root` has less than
+    /// [`MIN_FREE_BYTES`] free. Only the plugin trigger factory wires one: keyless
+    /// triggers are not gated, since a pruning service is exactly what has to keep
+    /// running on a full disk. `None` (the default) never probes.
+    pub fn with_space_probe(mut self, probe: Option<SpaceProbe>) -> Self {
+        self.space_probe = probe;
+        self
+    }
+
     /// Bind the claim journal (ADR-0059) so the trigger records its claimed units and,
     /// at its first poll, releases a crashed previous run's leftover claims.
     pub fn with_claim_journal(mut self, tracker: Option<ClaimTracker>) -> Self {
@@ -588,12 +644,19 @@ impl<U: ForgeUnits> UnitTrigger<U> {
     /// [`Diagnostics::err`] — that raises a transient `service_error` signal, and a
     /// second, softer edge next to a terminal crash would only misreport it; the
     /// supervisor makes the single announcement.
+    ///
+    /// A nearly full runs disk is a no-claim beat, not a fault: under the free-space
+    /// floor ([`Self::has_room`]) nothing is claimed and nothing journalled, so a host
+    /// fault spends no unit's attempts.
     pub fn poll(
         &self,
         me: &U::Identity,
         clock: &dyn Clock,
         stop: &StopToken,
     ) -> Result<Option<U::Unit>, String> {
+        if !self.has_room() {
+            return Ok(None);
+        }
         let unit = match self.units.try_claim_next(me, &self.diag, clock, stop) {
             Ok(None) => return Ok(None),
             Ok(Some(unit)) => unit,
@@ -609,6 +672,40 @@ impl<U: ForgeUnits> UnitTrigger<U> {
             tracker.claim(&self.units.unit_key(&unit));
         }
         Ok(Some(unit))
+    }
+
+    /// Whether the runs tree has room for another claim: at least [`MIN_FREE_BYTES`] free
+    /// under `scratch_root`, where a kept run lands. No probe, or a probe that fails,
+    /// counts as room — the floor holds claims only on a measured shortfall. The drop
+    /// under the floor is logged once as a diagnostic, the climb back over it once as
+    /// narration; a probe error changes neither, since only a measurement can say the
+    /// disk recovered.
+    fn has_room(&self) -> bool {
+        let Some(probe) = &self.space_probe else {
+            return true;
+        };
+        let Ok(free) = probe(&self.scratch_root) else {
+            return true;
+        };
+        if free < MIN_FREE_BYTES {
+            if !self.disk_low.swap(true, Ordering::SeqCst) {
+                self.diag.err(&format!(
+                    "{} free under {}, below the {MIN_FREE_GIB} GiB floor; claiming nothing \
+                     until there is room",
+                    gib(free),
+                    self.scratch_root.display()
+                ));
+            }
+            return false;
+        }
+        if self.disk_low.swap(false, Ordering::SeqCst) {
+            self.diag.narrate(&format!(
+                "afkd: {} free under {}, back over the {MIN_FREE_GIB} GiB floor; claiming again",
+                gib(free),
+                self.scratch_root.display()
+            ));
+        }
+        true
     }
 
     /// Release a crashed previous run's leftover claims (ADR-0059): for each in-flight
@@ -879,6 +976,12 @@ impl<U: ForgeUnits> UnitTrigger<U> {
     /// The third value is what that sweep found [`Unheard`] — nothing when the unit is
     /// unwatched, and nothing on the panic path, where the guard's `Drop` is the only
     /// teardown that runs.
+    ///
+    /// The dir lives under `scratch_root` and stays there, unless the service opted out
+    /// of keeping runs ([`with_ephemeral_scratch`](Self::with_ephemeral_scratch)): then it
+    /// lives under the temp base, and right after `classify` — the last reader of the
+    /// scratch — it is deleted (clean) or moved onto `scratch_root` (parked or failed).
+    /// A panicking attempt unwinds past that and stays in temp.
     pub fn run_one_attempt(
         &self,
         runner: &(dyn StepsRunner + Sync),
@@ -887,23 +990,29 @@ impl<U: ForgeUnits> UnitTrigger<U> {
         n: u32,
         memory: &ClaimMemory,
     ) -> (UnitOutcome, RunFacts, Unheard) {
+        // Where this attempt's dir lives while it runs: the temp base under
+        // `persist_runs false`, else the persistent tree it stays on.
+        let live_root: &Path = self
+            .ephemeral
+            .as_ref()
+            .map_or(&self.scratch_root, |(temp, _)| temp);
         // Mint the §5 run name (`…-<kind>-<id>-<attempt>`) once, shared by the dir and
         // the run token; `unit_key` stays the claim identity, untouched (§6a).
         let name = unit_run_name(
             &*self.naming_clock,
-            &self.scratch_root,
+            live_root,
             self.units.run_kind(),
             self.units.unit_id(unit),
             n,
         );
-        let scratch = self.prepare_scratch(unit, &name);
+        let scratch = self.prepare_scratch(live_root, unit, &name);
         // Open this attempt's `run.log` inside the dir just minted and install it into
         // the tee for the run's extent (ADR-0050 §3/§4); the guard clears the tee — and
         // the armed `trace.jsonl` — on the way out.
-        let _run_log = RunFileLog::open(
+        let run_log = RunFileLog::open(
             self.run_log.as_ref(),
             self.trace_sink.as_ref(),
-            &self.scratch_root,
+            live_root,
             &name,
         );
         let token = RunToken::new(name);
@@ -959,14 +1068,28 @@ impl<U: ForgeUnits> UnitTrigger<U> {
         // `in_worktree` teardown, and it belongs to this attempt alone, so no earlier
         // park can speak for this one.
         let outcome = self.units.classify(unit, &scratch, &facts);
+        if let Some((_, dispose)) = &self.ephemeral {
+            // Close everything open in the dir first — the watch (already taken by the
+            // sweep, so this only makes the order explicit) and the `run.log`/
+            // `trace.jsonl` writers — so the transcripts are complete before they are
+            // moved or deleted.
+            drop(watch_guard);
+            drop(run_log);
+            dispose(
+                &scratch,
+                Some(&self.scratch_root),
+                outcome == UnitOutcome::Clean,
+            );
+        }
         (outcome, facts, unheard)
     }
 
-    /// Create the attempt's run directory and write the vendor's scratch layout into
-    /// it. Best-effort: a write failure is diagnosed (naming the vendor's own word) and
-    /// surfaces later as a fault.
-    fn prepare_scratch(&self, unit: &U::Unit, name: &str) -> PathBuf {
-        let dir = self.scratch_root.join(name);
+    /// Create the attempt's run directory `<root>/<name>` and write the vendor's scratch
+    /// layout into it — `root` is `scratch_root`, or the temp base under
+    /// `persist_runs false`. Best-effort: a write failure is diagnosed (naming the
+    /// vendor's own word) and surfaces later as a fault.
+    fn prepare_scratch(&self, root: &Path, unit: &U::Unit, name: &str) -> PathBuf {
+        let dir = root.join(name);
         if let Err(e) = self.write_layout(&dir, unit) {
             let key = self.units.unit_key(unit);
             self.diag.diagnose(&format!(
@@ -1651,10 +1774,19 @@ mod tests {
         }
     }
 
+    /// Every [`DisposeRunDir`] call an ephemeral harness saw, as
+    /// `(run_dir, keep_under, clean)`.
+    type DisposeLog = Arc<Mutex<Vec<(PathBuf, Option<PathBuf>, bool)>>>;
+
     /// A trigger over a scripted vendor, with its diagnostics captured.
     struct Harness {
         _tmp: TempDir,
         scratch_root: PathBuf,
+        /// The temp base [`Harness::ephemeral`] mints attempts under — a sibling of
+        /// `scratch_root`, so a test can tell the two apart.
+        temp_root: PathBuf,
+        /// Every disposal an ephemeral harness made, in order.
+        disposed: DisposeLog,
         script: Arc<Script>,
         capture: Arc<RecordingSink>,
         recorder: Arc<RecordingReporter>,
@@ -1676,6 +1808,8 @@ mod tests {
             .with_sink(Arc::clone(&capture) as Arc<dyn LogSink>)
             .with_report(recorder.handle("svc"));
             Self {
+                temp_root: tmp.path().join("tmp"),
+                disposed: DisposeLog::default(),
                 _tmp: tmp,
                 scratch_root,
                 script,
@@ -1686,6 +1820,35 @@ mod tests {
         }
         fn new(script: Arc<Script>) -> Self {
             Self::with(script, ScriptCfg::default())
+        }
+        /// This harness as a `persist_runs false` service: attempts mint under
+        /// `temp_root`, on the fixed naming clock, and are disposed of through a
+        /// recording stand-in for `afkd_system::fs::dispose_run_dir` (forge cannot name
+        /// it) — delete when clean, else move under the keep root. Both roots share one
+        /// tempdir, so a `rename` is the move.
+        fn ephemeral(mut self) -> Self {
+            let disposed = Arc::clone(&self.disposed);
+            let dispose: DisposeRunDir = Arc::new(move |run_dir, keep_under, clean| {
+                lock(&disposed).push((
+                    run_dir.to_path_buf(),
+                    keep_under.map(Path::to_path_buf),
+                    clean,
+                ));
+                if clean {
+                    std::fs::remove_dir_all(run_dir).unwrap();
+                } else if let Some(root) = keep_under {
+                    std::fs::create_dir_all(root).unwrap();
+                    std::fs::rename(run_dir, root.join(run_dir.file_name().unwrap())).unwrap();
+                } else {
+                    return;
+                }
+                let _ = std::fs::remove_dir(run_dir.parent().unwrap());
+            });
+            self.trigger = self
+                .trigger
+                .with_naming_clock(Arc::new(FixedClock))
+                .with_ephemeral_scratch(Some((self.temp_root.clone(), dispose)));
+            self
         }
         fn events(&self) -> Vec<String> {
             self.recorder.snapshot()
@@ -3684,6 +3847,374 @@ mod tests {
             fire(FAST_RENEW),
             fire(crate::claim::CLAIM_RENEW),
             "a vendor with no renewal hook was moved by the renewal interval"
+        );
+    }
+
+    // --- `persist_runs false`: live scratch in temp, disposed of after `classify` ---
+
+    /// Every entry name under `root`, sorted — what is left there.
+    fn run_dirs(root: &Path) -> Vec<String> {
+        let Ok(entries) = std::fs::read_dir(root) else {
+            return Vec::new();
+        };
+        let mut names: Vec<String> = entries
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn an_ephemeral_attempt_runs_under_the_temp_base_and_a_clean_one_is_gone_after() {
+        let h = Harness::new(Script::shared()).ephemeral();
+        let runner = ScriptRunner::new([Signal::Proceed]);
+
+        let (outcome, _, _) = h.trigger.run_one_attempt(
+            &runner,
+            &StopToken::new(),
+            &ScriptUnit::new("acme/widgets", 7),
+            1,
+            &ClaimMemory::default(),
+        );
+
+        assert_eq!(outcome, UnitOutcome::Clean);
+        let live = h.temp_root.join("260708-094000-issue-7-1");
+        assert_eq!(
+            runner.seen()[0].scratch_dir,
+            live,
+            "the agent's `$AFKD_SCRATCH_DIR` is under the temp base, not `scratch_root`",
+        );
+        assert!(!live.exists(), "a clean attempt's dir is deleted");
+        assert!(
+            run_dirs(&h.scratch_root).is_empty(),
+            "and never lands on the persistent tree",
+        );
+        assert_eq!(
+            lock(&h.disposed).clone(),
+            vec![(live, Some(h.scratch_root.clone()), true)],
+        );
+    }
+
+    #[test]
+    fn a_parked_ephemeral_attempt_classifies_on_its_marker_then_moves_whole() {
+        let h = Harness::new(Script::shared()).ephemeral();
+        let runner = MarkerRunner::new();
+
+        let (outcome, _, _) = h.trigger.run_one_attempt(
+            &runner,
+            &StopToken::new(),
+            &ScriptUnit::new("acme/widgets", 7),
+            1,
+            &ClaimMemory::default(),
+        );
+
+        assert_eq!(outcome, UnitOutcome::Park, "classify read the marker");
+        let live = h.temp_root.join("260708-094000-issue-7-1");
+        assert_eq!(
+            lock(&h.script.classified).clone(),
+            vec![live.clone()],
+            "classify saw the live temp scratch, before it was moved",
+        );
+        let kept = h.scratch_root.join("260708-094000-issue-7-1");
+        assert!(
+            kept.join(crate::PARK_FILE).is_file(),
+            "the marker moved with it"
+        );
+        assert_eq!(
+            std::fs::read_to_string(kept.join(ISSUE_DIR).join(NUMBER_FILE)).unwrap(),
+            "7",
+            "and so did the rest of the layout",
+        );
+        assert!(kept.join(TASK_FILE).is_file());
+        assert!(!h.temp_root.exists(), "nothing is left in temp");
+    }
+
+    #[test]
+    fn a_failed_ephemeral_attempt_moves_onto_the_persistent_tree() {
+        let h = Harness::new(Script::shared()).ephemeral();
+
+        let (outcome, _, _) = h.trigger.run_one_attempt(
+            &ScriptRunner::new([Signal::Fault("cargo test: 3 failed".into())]),
+            &StopToken::new(),
+            &ScriptUnit::new("acme/widgets", 7),
+            1,
+            &ClaimMemory::default(),
+        );
+
+        assert_eq!(outcome, UnitOutcome::Failed);
+        assert!(h
+            .scratch_root
+            .join("260708-094000-issue-7-1")
+            .join(TASK_FILE)
+            .is_file());
+        assert!(!h.temp_root.exists(), "nothing is left in temp");
+    }
+
+    #[test]
+    fn a_fail_then_clean_unit_keeps_the_failure_and_drops_the_success() {
+        let h = Harness::with(
+            Script::shared(),
+            ScriptCfg {
+                max_attempts: 2,
+                ..ScriptCfg::default()
+            },
+        )
+        .ephemeral();
+        let tee = Arc::new(RunFileTee::new(
+            Arc::new(EpochLogClock),
+            RecordingSink::shared(),
+        ));
+        let trigger = h.trigger.with_run_log(Some(Arc::clone(&tee)));
+        /// A runner that narrates into the attempt's `run.log` — through the tee, as a
+        /// real run does — before it faults or proceeds.
+        struct LoggingRunner {
+            tee: Arc<RunFileTee>,
+            inner: ScriptRunner,
+        }
+        impl StepsRunner for LoggingRunner {
+            fn run_once(&self, base: &RunContext) -> Signal {
+                self.tee.write_line(
+                    LogStream::Stdout,
+                    format!("試行 in {}\n", base.run_token.as_str()).as_bytes(),
+                );
+                self.inner.run_once(base)
+            }
+            fn run_body(&self, base: &RunContext, _body: &[afkd_config::Step]) -> Signal {
+                self.run_once(base)
+            }
+        }
+        let runner = LoggingRunner {
+            tee,
+            inner: ScriptRunner::new([Signal::Fault("boom".into()), Signal::Proceed]),
+        };
+
+        let (outcome, _) = trigger.run_attempts(
+            &runner,
+            &StopToken::new(),
+            &ScriptUnit::new("acme/widgets", 7),
+        );
+
+        assert_eq!(outcome, UnitOutcome::Clean);
+        assert_eq!(
+            run_dirs(&h.scratch_root),
+            vec!["260708-094000-issue-7-1".to_string()],
+            "only the failed attempt is kept",
+        );
+        let log = std::fs::read_to_string(
+            h.scratch_root
+                .join("260708-094000-issue-7-1")
+                .join(RUN_LOG_FILE),
+        )
+        .unwrap();
+        assert!(
+            log.contains("試行 in 260708-094000-issue-7-1"),
+            "its `run.log` was closed complete before the move: {log:?}",
+        );
+        assert!(!h.temp_root.exists(), "the clean attempt is gone from temp");
+        let calls: Vec<(String, bool)> = lock(&h.disposed)
+            .iter()
+            .map(|(dir, _, clean)| {
+                (
+                    dir.file_name().unwrap().to_string_lossy().into_owned(),
+                    *clean,
+                )
+            })
+            .collect();
+        assert_eq!(
+            calls,
+            vec![
+                ("260708-094000-issue-7-1".to_string(), false),
+                ("260708-094000-issue-7-2".to_string(), true),
+            ],
+            "each attempt is disposed of on its own",
+        );
+    }
+
+    #[test]
+    fn without_ephemeral_scratch_attempts_mint_under_scratch_root_and_stay() {
+        for opted_in in [false, true] {
+            let h = Harness::with(
+                Script::shared(),
+                ScriptCfg {
+                    max_attempts: 2,
+                    ..ScriptCfg::default()
+                },
+            );
+            let mut trigger = h.trigger.with_naming_clock(Arc::new(FixedClock));
+            if opted_in {
+                trigger = trigger.with_ephemeral_scratch(None);
+            }
+            let runner = ScriptRunner::new([Signal::Fault("boom".into()), Signal::Proceed]);
+
+            trigger.run_attempts(
+                &runner,
+                &StopToken::new(),
+                &ScriptUnit::new("acme/widgets", 7),
+            );
+
+            assert_eq!(
+                runner.seen()[0].scratch_dir.parent(),
+                Some(&*h.scratch_root)
+            );
+            assert_eq!(
+                run_dirs(&h.scratch_root),
+                vec![
+                    "260708-094000-issue-7-1".to_string(),
+                    "260708-094000-issue-7-2".to_string(),
+                ],
+                "the failed and the clean attempt both stay whole (explicit None: {opted_in})",
+            );
+            assert!(!h.temp_root.exists());
+        }
+    }
+
+    // --- The free-space floor ---
+
+    /// The free bytes a [`scripted_probe`] reports; `None` is a failed `statvfs`.
+    type ProbeFree = Arc<Mutex<Option<u64>>>;
+
+    /// A probe reporting whatever its [`ProbeFree`] holds — 1.5 GiB to start — and
+    /// recording every path it was asked about.
+    fn scripted_probe() -> (SpaceProbe, ProbeFree, Arc<Mutex<Vec<PathBuf>>>) {
+        let free = Arc::new(Mutex::new(Some((1 << 30) + (1 << 29))));
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let probe: SpaceProbe = {
+            let (free, asked) = (Arc::clone(&free), Arc::clone(&asked));
+            Arc::new(move |path| {
+                lock(&asked).push(path.to_path_buf());
+                lock(&free).ok_or_else(|| std::io::Error::other("statvfs: EIO"))
+            })
+        };
+        (probe, free, asked)
+    }
+
+    /// How many low and how many recovery lines `capture` holds.
+    fn floor_lines(capture: &RecordingSink) -> (usize, usize) {
+        let texts = capture.texts();
+        (
+            texts
+                .iter()
+                .filter(|l| l.contains("below the 2 GiB floor"))
+                .count(),
+            texts
+                .iter()
+                .filter(|l| l.contains("back over the 2 GiB floor"))
+                .count(),
+        )
+    }
+
+    #[test]
+    fn a_low_disk_claims_nothing_and_says_so_once() {
+        let (tracker, journal) = journal();
+        let (probe, free, asked) = scripted_probe();
+        let script = Script::shared();
+        script.queue([ScriptUnit::new("acme/widgets", 7)]);
+        let h = Harness::new(Arc::clone(&script));
+        let trigger = h
+            .trigger
+            .with_claim_journal(Some(tracker))
+            .with_space_probe(Some(probe));
+        let poll = || {
+            trigger
+                .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+                .expect("a low disk is not a fatal verdict")
+        };
+
+        for _ in 0..3 {
+            assert!(poll().is_none(), "nothing is claimed under the floor");
+        }
+        assert!(lock(&script.polls).is_empty(), "the vendor was never asked");
+        assert!(
+            journal.in_flight("svc").is_empty(),
+            "nothing was journalled"
+        );
+        assert_eq!(lock(&asked).clone(), vec![h.scratch_root.clone(); 3]);
+        assert_eq!(floor_lines(&h.capture), (1, 0), "the drop is logged once");
+        assert!(h.capture.saw(&format!(
+            "afkd: 1.5 GiB free under {}, below the 2 GiB floor; claiming nothing until \
+             there is room",
+            h.scratch_root.display()
+        )));
+        // Only the floor's own: the scripted claim diagnoses a `service_error` of its own.
+        let errors = |recorder: &RecordingReporter| {
+            recorder
+                .snapshot()
+                .iter()
+                .filter(|e| e.starts_with("service_error") && e.contains("GiB floor"))
+                .count()
+        };
+        assert_eq!(errors(&h.recorder), 1, "one service_error for the drop");
+
+        *lock(&free) = Some(5 << 30);
+        assert!(poll().is_some(), "back over the floor, the unit is claimed");
+        assert!(poll().is_none(), "an idle beat");
+        assert_eq!(
+            floor_lines(&h.capture),
+            (1, 1),
+            "the recovery is logged once"
+        );
+        assert!(h.capture.saw(&format!(
+            "afkd: 5.0 GiB free under {}, back over the 2 GiB floor; claiming again",
+            h.scratch_root.display()
+        )));
+        assert_eq!(
+            errors(&h.recorder),
+            1,
+            "the recovery is narration, not an error"
+        );
+        assert_eq!(journal.in_flight("svc"), vec!["acme/widgets#7".to_string()]);
+    }
+
+    #[test]
+    fn exactly_the_floor_claims() {
+        let (probe, free, _) = scripted_probe();
+        *lock(&free) = Some(MIN_FREE_BYTES);
+        let script = Script::shared();
+        script.queue([ScriptUnit::new("acme/widgets", 7)]);
+        let h = Harness::new(Arc::clone(&script));
+        let trigger = h.trigger.with_space_probe(Some(probe));
+
+        let claimed = trigger
+            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .unwrap();
+
+        assert!(claimed.is_some(), "the floor itself is room");
+        assert_eq!(floor_lines(&h.capture), (0, 0));
+    }
+
+    #[test]
+    fn a_probe_error_claims_as_normal() {
+        let (probe, free, _) = scripted_probe();
+        let script = Script::shared();
+        script.queue([
+            ScriptUnit::new("acme/widgets", 7),
+            ScriptUnit::new("acme/widgets", 8),
+        ]);
+        let h = Harness::new(Arc::clone(&script));
+        let trigger = h.trigger.with_space_probe(Some(probe));
+        let poll = || {
+            trigger
+                .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+                .unwrap()
+        };
+
+        *lock(&free) = None;
+        assert!(poll().is_some(), "a failed probe counts as room");
+        assert_eq!(floor_lines(&h.capture), (0, 0), "and says nothing");
+
+        // Under the floor, then a failed probe: it claims, but only a measurement can
+        // say the disk recovered, so no recovery line yet.
+        *lock(&free) = Some(1 << 30);
+        assert!(poll().is_none());
+        *lock(&free) = None;
+        assert!(poll().is_some(), "a failed probe claims even while low");
+        assert_eq!(floor_lines(&h.capture), (1, 0));
+        *lock(&free) = Some(3 << 30);
+        assert!(poll().is_none(), "the queue is drained");
+        assert_eq!(
+            floor_lines(&h.capture),
+            (1, 1),
+            "the measured recovery is logged"
         );
     }
 }

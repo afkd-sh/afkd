@@ -2205,6 +2205,29 @@ durations = ["poll_interval", "follow_comments"]
             Self::full(plugin, settings, Some(journal), None)
         }
 
+        /// Arm `plugin` as a `persist_runs false` service: attempts mint under
+        /// [`Self::temp_base`] and are disposed of through the same
+        /// [`crate::factories::unit_ephemeral_scratch`] wiring — and so the real
+        /// `afkd_system::fs::dispose_run_dir` — the production factory chains.
+        fn ephemeral(plugin: &Plugin, settings: Vec<SettingsEntry>) -> Self {
+            Self::assemble(
+                plugin,
+                settings,
+                "cards",
+                &["cards"],
+                None,
+                None,
+                None,
+                Some(Self::temp_base(plugin)),
+            )
+        }
+
+        /// The temp base an [`ephemeral`](Self::ephemeral) arming mints attempts under —
+        /// beside, never inside, the persistent `scratch`.
+        fn temp_base(plugin: &Plugin) -> PathBuf {
+            plugin.tmp.path().join("tmp")
+        }
+
         fn build(
             plugin: &Plugin,
             settings: Vec<SettingsEntry>,
@@ -2213,6 +2236,22 @@ durations = ["poll_interval", "follow_comments"]
             queue: Option<Lane>,
             journal: Option<afkd_engine::claimjournal::ClaimTracker>,
             renew: Option<Duration>,
+        ) -> Self {
+            Self::assemble(
+                plugin, settings, service, roster, queue, journal, renew, None,
+            )
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        fn assemble(
+            plugin: &Plugin,
+            settings: Vec<SettingsEntry>,
+            service: &str,
+            roster: &[&str],
+            queue: Option<Lane>,
+            journal: Option<afkd_engine::claimjournal::ClaimTracker>,
+            renew: Option<Duration>,
+            ephemeral: Option<PathBuf>,
         ) -> Self {
             let root = plugin.tmp.path().join("work");
             let scratch = plugin.tmp.path().join("runs");
@@ -2239,7 +2278,8 @@ durations = ["poll_interval", "follow_comments"]
                 .with_sink(Arc::clone(&sink) as Arc<dyn LogSink>)
                 .with_report(reporter.handle(service))
                 .with_claim_journal(journal)
-                .with_queue(queue);
+                .with_queue(queue)
+                .with_ephemeral_scratch(crate::factories::unit_ephemeral_scratch(ephemeral));
             if let Some(interval) = renew {
                 inner = inner.with_renew_interval(interval);
             }
@@ -3970,10 +4010,10 @@ durations = ["poll_interval", "follow_comments"]
         }
     }
 
-    /// [`drive_bounded`] for a [`ContextRunner`].
-    fn drive_context(
+    /// [`drive_bounded`] for a [`ContextRunner`] — or any other runner a test brings.
+    fn drive_context<R: StepsRunner + Send + Sync + 'static>(
         trigger: &Arc<PluginTrigger>,
-        runner: &Arc<ContextRunner>,
+        runner: &Arc<R>,
         clock: &Arc<FakeClock>,
     ) -> DriveOutcome {
         let (tx, rx) = mpsc::channel();
@@ -4332,6 +4372,116 @@ durations = ["poll_interval", "follow_comments"]
         );
         assert_eq!(runner.runs(), 2, "both attempts still ran");
         assert_eq!(plugin.call_names(), ["hello", "poll", "finish"]);
+    }
+
+    /// A runner that leaves what an agent's scratch ordinarily holds beside the brief:
+    /// a nested notes file, a venv-style `lib64 -> lib` directory link, a link to a file
+    /// and a dangling link — then proceeds.
+    struct LinkingRunner;
+
+    /// The links [`LinkingRunner`] plants, as `(name, target)`.
+    const PLANTED_LINKS: [(&str, &str); 3] = [
+        ("lib64", "lib"),
+        ("brief.md", "task.md"),
+        ("dangling", "node_modules/.bin/gone"),
+    ];
+
+    impl StepsRunner for LinkingRunner {
+        fn run_once(&self, base: &RunContext) -> Signal {
+            self.run_once_facts(base).outcome
+        }
+
+        fn run_once_facts(&self, base: &RunContext) -> RunFacts {
+            let dir = &base.scratch_dir;
+            std::fs::create_dir_all(dir.join("lib/python3.12")).unwrap();
+            std::fs::write(dir.join("lib/python3.12/notes.md"), "# メモ\n\nkept 🦀\n").unwrap();
+            for (link, target) in PLANTED_LINKS {
+                std::os::unix::fs::symlink(target, dir.join(link)).unwrap();
+            }
+            proceeded()
+        }
+
+        fn run_body(&self, base: &RunContext, _body: &[afkd_config::Step]) -> Signal {
+            self.run_once(base)
+        }
+    }
+
+    #[test]
+    fn a_parked_plugin_attempt_under_persist_runs_false_lands_whole_with_its_links() {
+        // `persist_runs false` on a plugin trigger: the attempt runs — and `classify` sees
+        // it — in the temp base, and a parked attempt is then moved whole onto the
+        // persistent tree by the real `dispose_run_dir`, its links arriving as links.
+        let plugin = Plugin::by_call(
+            &["classify"],
+            &[
+                ("poll", &[&unit_reply("# 課題\n\nShip it.\n"), IDLE]),
+                ("classify", &[r#"{"outcome":"park"}"#]),
+            ],
+            "",
+        );
+        let armed = Armed::ephemeral(&plugin, credentials());
+        let temp = Armed::temp_base(&plugin);
+        let runner = Arc::new(LinkingRunner);
+        assert_eq!(
+            drive_context(&armed.trigger, &runner, &one_beat()),
+            DriveOutcome::Drained
+        );
+
+        let classified = PathBuf::from(plugin.call("classify")["scratch"].as_str().unwrap());
+        assert!(
+            classified.starts_with(&temp),
+            "classify saw the live scratch in temp: {}",
+            classified.display()
+        );
+        assert_eq!(plugin.call("finish")["outcome"], "park");
+        let kept = armed.run_dir();
+        assert_eq!(
+            kept.file_name(),
+            classified.file_name(),
+            "the same attempt, moved"
+        );
+        for (link, target) in PLANTED_LINKS {
+            let path = kept.join(link);
+            assert!(
+                path.symlink_metadata().unwrap().file_type().is_symlink(),
+                "{link} arrives as a symlink"
+            );
+            assert_eq!(std::fs::read_link(&path).unwrap(), Path::new(target));
+        }
+        assert_eq!(
+            std::fs::read_to_string(kept.join("lib64/python3.12/notes.md")).unwrap(),
+            "# メモ\n\nkept 🦀\n"
+        );
+        assert!(
+            std::fs::read_to_string(kept.join("task.md"))
+                .unwrap()
+                .contains("# 課題\n\nShip it.\n"),
+            "the framed brief came along"
+        );
+        assert!(!temp.exists(), "nothing is left in temp");
+    }
+
+    #[test]
+    fn a_clean_plugin_attempt_under_persist_runs_false_leaves_nothing() {
+        let plugin = Plugin::by_call(&[], &[("poll", &[&unit_reply("Ship it."), IDLE])], "");
+        let armed = Armed::ephemeral(&plugin, credentials());
+        let temp = Armed::temp_base(&plugin);
+        let runner = Arc::new(ContextRunner::new(vec![proceeded()]));
+        assert_eq!(
+            drive_context(&armed.trigger, &runner, &one_beat()),
+            DriveOutcome::Drained
+        );
+
+        assert_eq!(plugin.call("finish")["outcome"], "clean");
+        assert!(
+            runner.seen()[0].scratch_dir.starts_with(&temp),
+            "the attempt ran in the temp base"
+        );
+        assert!(
+            armed.run_dirs().is_empty(),
+            "nothing on the persistent tree"
+        );
+        assert!(!temp.exists(), "and nothing left in temp");
     }
 
     #[test]
