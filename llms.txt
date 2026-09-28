@@ -1344,7 +1344,7 @@ you use and its kinds become trigger kinds like any other:
 
 ```text
 afkd install @afkd/trello    # the trello kind
-afkd install @afkd/gitea     # gitea, gitea_pr_review
+afkd install @afkd/gitea     # gitea_issue, gitea_pr
 afkd install @afkd/gitlab    # gitlab_issue, gitlab_mr
 afkd install @afkd/github    # github_issue, github_pr
 ```
