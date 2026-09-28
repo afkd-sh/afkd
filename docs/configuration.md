@@ -993,7 +993,7 @@ afkd install @afkd/github
 
 - [`@afkd/trello`](https://github.com/afkd-sh/afkd-plugins/tree/main/@afkd/trello#readme) provides the trello kind;
 - [`@afkd/gitea`](https://github.com/afkd-sh/afkd-plugins/tree/main/@afkd/gitea#readme) provides gitea and gitea_pr_review;
-- [`@afkd/gitlab`](https://github.com/afkd-sh/afkd-plugins/tree/main/@afkd/gitlab#readme) provides gitlab and gitlab_mr_review;
+- [`@afkd/gitlab`](https://github.com/afkd-sh/afkd-plugins/tree/main/@afkd/gitlab#readme) provides gitlab_issue and gitlab_mr;
 - [`@afkd/github`](https://github.com/afkd-sh/afkd-plugins/tree/main/@afkd/github#readme) provides github_issue and github_pr.
 
 Each README is that tracker's reference: its settings, its lifecycle actions, and a
