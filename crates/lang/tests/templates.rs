@@ -1,0 +1,440 @@
+//! Template expansion over real config trees (lang-v2 §4.4, §3.6): the spec's example,
+//! nested and range `for`s, lazy expansion, and every §18.2 "Templating" check as the
+//! full §18.1 text.
+
+mod support;
+
+use afkd_lang::{resolve, DeclValue, TopName};
+use support::{assert_check, assert_text, config_dir, env_of, load_dir, values, with_env};
+
+/// §4.4's example verbatim, plus the `develop` service it runs, in package `pkg`.
+fn spec_example(pkg: &str) -> String {
+    format!(
+        r#"package {pkg}
+
+repos :: {{
+  blog: env.HOOK_BLOG,
+  api:  env.HOOK_API,
+}}
+
+for repo, hook in repos {{
+  hooks[repo] :: service(webhook) {{
+    secret hook
+    on_run {{ svc.run(develop) }}
+  }}
+}}
+
+develop :: service(manual) {{
+  on_run {{
+    $ make deploy
+  }}
+}}
+"#
+    )
+}
+
+const HOOKS: [(&str, &str); 2] = [("HOOK_BLOG", "blog-secret"), ("HOOK_API", "api-secret")];
+
+#[test]
+fn the_spec_example_expands_to_hooks_blog_and_hooks_api() {
+    let dir = config_dir(&[("afkd.conf", &spec_example("main"))]);
+    assert_check(dir.path(), &[], &HOOKS, "");
+    let program = load_dir(dir.path(), &[]);
+    let env = env_of(&HOOKS);
+    let resolved = resolve(&program, &with_env(&[], &env));
+    let TopName::Group(hooks) = &resolved.packages["main"].names["hooks"] else {
+        panic!("hooks is not templated");
+    };
+    assert_eq!(hooks.keys().collect::<Vec<_>>(), ["api", "blog"]);
+    let blog = &hooks["blog"];
+    assert_eq!(blog.identity, "hooks.blog");
+    assert_eq!(hooks["api"].identity, "hooks.api");
+    let bindings: Vec<String> = blog
+        .bindings
+        .iter()
+        .map(|(name, value)| format!("{name} = {value}"))
+        .collect();
+    assert_eq!(bindings, [r#"repo = "blog""#, r#"hook = "blog-secret""#]);
+    assert!(matches!(blog.decl.value, DeclValue::Def(_)));
+
+    // In another package the identities carry the package (§3.6).
+    let dir = config_dir(&[
+        ("afkd.conf", "package main\nimport \"web\"\n"),
+        ("web/hooks.conf", &spec_example("web")),
+    ]);
+    assert_check(dir.path(), &[], &HOOKS, "");
+    let program = load_dir(dir.path(), &[]);
+    let resolved = resolve(&program, &with_env(&[], &env));
+    assert_text(
+        &values(&resolved, "web"),
+        r#"develop [web.develop] = -
+hooks[api] [web.hooks.api] (repo = "api", hook = "api-secret") = -
+hooks[blog] [web.hooks.blog] (repo = "blog", hook = "blog-secret") = -
+repos [web.repos] = { api: "api-secret", blog: "blog-secret" }
+"#,
+    );
+
+    // An unset variable the map reads is the one error: the `for` over the failed map
+    // expands nothing and reports nothing more.
+    assert_check(
+        dir.path(),
+        &[],
+        &HOOKS[..1],
+        r#"web/hooks.conf:5:9: error: environment variable HOOK_API is not set
+  api:  env.HOOK_API,
+        ^^^^^^^^^^^^
+  hint: set it in the daemon's environment, or give a default: env.HOOK_API ?? "…"
+"#,
+    );
+}
+
+#[test]
+fn nested_for_ranges_and_lazy_expansion() {
+    let dir = config_dir(&[(
+        "afkd.conf",
+        r##"package main
+
+sites :: {
+  blog: { hosts: { eu: 1, us: 2 } },
+  shop: { hosts: { ap: 3 } },
+}
+for site, s in sites {
+  for host, n in s.hosts {
+    ports["#{site}-#{host}"] :: 8000 + n
+  }
+}
+
+for i in 0..<3 {
+  copies[i] :: "copy #{i} of 3"
+}
+SECOND :: copies.1
+THIRD  :: copies[2]
+
+// `BLOG` reads an expansion of `urls`, whose `for` comes later in the file.
+BLOG :: urls.blog
+for u in [ BLOG ] {
+  mirrors[u] :: queue
+}
+for r in [ "blog", "api" ] {
+  urls[r]  :: "https://#{r}.example"
+  alias[r] :: urls.api
+}
+"##,
+    )]);
+    assert_check(dir.path(), &[], &[], "");
+    let program = load_dir(dir.path(), &[]);
+    let env = env_of(&[]);
+    let resolved = resolve(&program, &with_env(&[], &env));
+    assert_text(
+        &values(&resolved, "main"),
+        r#"BLOG [BLOG] = "https://blog.example"
+SECOND [SECOND] = "copy 1 of 3"
+THIRD [THIRD] = "copy 2 of 3"
+alias[api] [alias.api] (r = "api") = "https://api.example"
+alias[blog] [alias.blog] (r = "blog") = "https://api.example"
+copies[0] [copies.0] (i = 0) = "copy 0 of 3"
+copies[1] [copies.1] (i = 1) = "copy 1 of 3"
+copies[2] [copies.2] (i = 2) = "copy 2 of 3"
+mirrors[https://blog.example] [mirrors.https://blog.example] (u = "https://blog.example") = -
+ports[blog-eu] [ports.blog-eu] (site = "blog", s = { hosts: { eu: 1, us: 2 } }, host = "eu", n = 1) = 8001
+ports[blog-us] [ports.blog-us] (site = "blog", s = { hosts: { eu: 1, us: 2 } }, host = "us", n = 2) = 8002
+ports[shop-ap] [ports.shop-ap] (site = "shop", s = { hosts: { ap: 3 } }, host = "ap", n = 3) = 8003
+sites [sites] = { blog: { hosts: { eu: 1, us: 2 } }, shop: { hosts: { ap: 3 } } }
+urls[api] [urls.api] (r = "api") = "https://api.example"
+urls[blog] [urls.blog] (r = "blog") = "https://blog.example"
+"#,
+    );
+}
+
+#[test]
+fn iterating_a_non_constant() {
+    let dir = config_dir(&[(
+        "afkd.conf",
+        r##"package main
+
+builder :: agent(claude) { }
+NAME    :: "abc"
+for r in builder { a[r] :: queue }
+for r in len([ 1 ]) { b[r] :: queue }
+for r in run.id { c[r] :: queue }
+for r in NAME { d[r] :: queue }
+for r in 0..<run.turns { e[r] :: queue }
+for i, j in 0..<3 { f[i] :: queue }
+for r in [ run.id ] { g[r] :: queue }
+"##,
+    )]);
+    assert_check(
+        dir.path(),
+        &[],
+        &[],
+        r#"afkd.conf:5:10: error: a template for iterates a value known at load
+for r in builder { a[r] :: queue }
+         ^^^^^^^
+  note: this is agent "builder"
+  hint: iterate a constant list, map or range
+afkd.conf:6:10: error: a template for iterates a value known at load
+for r in len([ 1 ]) { b[r] :: queue }
+         ^^^^^^^^^^
+  note: this is a call
+  hint: iterate a constant list, map or range
+afkd.conf:7:10: error: a template for iterates a value known at load
+for r in run.id { c[r] :: queue }
+         ^^^^^^
+  note: this is run.* (deferred)
+  hint: iterate a constant list, map or range
+afkd.conf:8:10: error: a template for iterates a value known at load
+for r in NAME { d[r] :: queue }
+         ^^^^
+  note: this is a string
+  hint: iterate a constant list, map or range
+afkd.conf:9:10: error: a template for iterates a value known at load
+for r in 0..<run.turns { e[r] :: queue }
+         ^^^^^^^^^^^^^
+  note: this is run.* (deferred)
+  hint: iterate a constant list, map or range
+afkd.conf:10:8: error: a range binds one name
+for i, j in 0..<3 { f[i] :: queue }
+       ^
+afkd.conf:11:25: error: the index of g[…] must be a string or an int
+for r in [ run.id ] { g[r] :: queue }
+                        ^
+  note: it is run.id
+"#,
+    );
+}
+
+#[test]
+fn un_indexed_and_misplaced_names() {
+    let dir = config_dir(&[(
+        "afkd.conf",
+        r##"package main
+
+for repo in [ "blog" ] {
+  plain :: queue
+  lanes[[ repo ]] :: queue
+  for _ in [ 1 ] {
+    inner :: queue
+  }
+}
+top["x"] :: queue
+"##,
+    )]);
+    assert_check(
+        dir.path(),
+        &[],
+        &[],
+        r#"afkd.conf:4:3: error: a template for declares only indexed names
+  plain :: queue
+  ^^^^^
+  hint: write plain[repo] :: …
+afkd.conf:5:9: error: the index of lanes[…] must be a string or an int
+  lanes[[ repo ]] :: queue
+        ^^^^^^^^
+  note: it is [ "blog" ]
+afkd.conf:7:5: error: a template for declares only indexed names
+    inner :: queue
+    ^^^^^
+  hint: write inner[repo] :: …
+afkd.conf:10:1: error: an indexed name is declared only inside a template for
+top["x"] :: queue
+^^^^^^^^
+"#,
+    );
+}
+
+#[test]
+fn colliding_expansions() {
+    let dir = config_dir(&[
+        ("afkd.conf", "package main\nimport \"afkd\"\n"),
+        (
+            "afkd/a.conf",
+            r##"package afkd
+
+for r in [ "blog", "blog" ] { dup[r] :: queue }
+for k, v in { a: "x", b: "x" } { by_value[v] :: queue }
+for r in [ "Blog", "blog" ] { case[r] :: queue }
+for r in [ "日本" ] { lanes[r] :: queue }
+"##,
+        ),
+        (
+            "afkd/b.conf",
+            "package afkd\n\nfor r in [ \"日本\" ] { lanes[r] :: queue }\n",
+        ),
+    ]);
+    assert_check(
+        dir.path(),
+        &[],
+        &[],
+        r#"afkd/a.conf:3:31: error: afkd.dup.blog is declared twice
+for r in [ "blog", "blog" ] { dup[r] :: queue }
+                              ^^^^^^
+  note: first when r = "blog" (afkd/a.conf:3)
+  note: again when r = "blog"
+afkd/a.conf:4:34: error: afkd.by_value.x is declared twice
+for k, v in { a: "x", b: "x" } { by_value[v] :: queue }
+                                 ^^^^^^^^^^^
+  note: first when k = "a", v = "x" (afkd/a.conf:4)
+  note: again when k = "b", v = "x"
+afkd/a.conf:5:31: error: afkd.case.blog and afkd.case.Blog differ only in case
+for r in [ "Blog", "blog" ] { case[r] :: queue }
+                              ^^^^^^^
+  note: first when r = "Blog" (afkd/a.conf:5)
+  note: again when r = "blog"
+afkd/b.conf:3:21: error: afkd.lanes.日本 is declared twice
+for r in [ "日本" ] { lanes[r] :: queue }
+                      ^^^^^^^^
+  note: first when r = "日本" (afkd/a.conf:6)
+  note: again when r = "日本"
+"#,
+    );
+}
+
+#[test]
+fn template_binds_follow_the_name_rules() {
+    let dir = config_dir(&[(
+        "afkd.conf",
+        r##"package main
+
+REPO :: "/srv"
+for REPO in [ "a" ] { a[REPO] :: queue }
+for run in [ "a" ] { b[run] :: queue }
+for r in [ "a" ] {
+  for r in [ "b" ] { c[r] :: queue }
+}
+for r in [ "a" ] {
+  d[r] :: proc() {
+    r = "x"
+    r := "y"
+  }
+}
+"##,
+    )]);
+    assert_check(
+        dir.path(),
+        &[],
+        &[],
+        r#"afkd.conf:4:5: error: "REPO" is already declared
+for REPO in [ "a" ] { a[REPO] :: queue }
+    ^^^^
+  note: the top-level REPO is here (afkd.conf:3)
+  hint: a local cannot reuse a name from an enclosing block or the package; pick another name
+afkd.conf:5:5: error: "run" is a reserved word and cannot be a name
+for run in [ "a" ] { b[run] :: queue }
+    ^^^
+  hint: pick another name
+afkd.conf:7:7: error: "r" is already declared
+  for r in [ "b" ] { c[r] :: queue }
+      ^
+  note: the loop variable r is here (afkd.conf:6)
+  hint: a local cannot reuse a name from an enclosing block or the package; pick another name
+afkd.conf:11:5: error: cannot assign to loop variable "r"
+    r = "x"
+    ^
+  hint: copy it into a local with :=
+afkd.conf:12:5: error: "r" is already declared
+    r := "y"
+    ^
+  note: the loop variable r is here (afkd.conf:9)
+  hint: a local cannot reuse a name from an enclosing block or the package; pick another name
+"#,
+    );
+}
+
+#[test]
+fn a_for_iterates_a_bounded_number_of_items() {
+    let dir = config_dir(&[(
+        "afkd.conf",
+        r##"package main
+
+for i in 0..<9223372036854775807 { huge[i] :: queue }
+for a in 0..<100 {
+  for b in 0..<100 { grid["#{a}-#{b}"] :: queue }
+}
+for i in 0..<10_000 { full[i] :: i * 2 }
+for i in 5..<0 { none[i] :: queue }
+
+// What reads a `for` past the bound reports nothing more.
+FIRST :: huge.0
+"##,
+    )]);
+    assert_check(
+        dir.path(),
+        &[],
+        &[],
+        r##"afkd.conf:3:10: error: a template for iterates at most 10000 items
+for i in 0..<9223372036854775807 { huge[i] :: queue }
+         ^^^^^^^^^^^^^^^^^^^^^^^
+  note: this range has 9223372036854775807 items
+afkd.conf:5:12: error: a template for iterates at most 10000 items
+  for b in 0..<100 { grid["#{a}-#{b}"] :: queue }
+           ^^^^^^^
+  note: this range has 100 items
+  note: the for around it has iterated 10000 items already
+"##,
+    );
+    let program = load_dir(dir.path(), &[]);
+    let env = env_of(&[]);
+    let resolved = resolve(&program, &with_env(&[], &env));
+    let names = &resolved.packages["main"].names;
+    let group = |name: &str| match &names[name] {
+        TopName::Group(expansions) => expansions,
+        TopName::Decl(_) => panic!("{name} is not templated"),
+    };
+    assert!(group("huge").is_empty());
+    assert!(group("grid").is_empty());
+    assert!(group("none").is_empty());
+    let full = group("full");
+    assert_eq!(full.len(), 10_000);
+    let last = &full["9999"];
+    assert_eq!(last.identity, "full.9999");
+    assert_eq!(
+        last.value.as_ref().map(ToString::to_string).as_deref(),
+        Some("19998")
+    );
+}
+
+#[test]
+fn names_in_a_body_that_expands_to_nothing_still_resolve() {
+    let dir = config_dir(&[(
+        "afkd.conf",
+        r##"package main
+
+repos :: { }
+for repo, hook in repos {
+  hooks[repo] :: service(webhok) { secret hook }
+  urls[repo]  :: `
+    https://日本.example/#{repp} — docs
+  `
+}
+for r in [ ] {
+  x[nope] :: 1
+  for s in missing { y[s] :: queue }
+}
+// Expanded twice, reported once.
+for r in [ "a", "b" ] { z[r] :: typo }
+"##,
+    )]);
+    assert_check(
+        dir.path(),
+        &[],
+        &[],
+        r#"afkd.conf:5:26: error: unknown service kind "webhok"
+  hooks[repo] :: service(webhok) { secret hook }
+                         ^^^^^^
+  hint: did you mean "webhook"?
+afkd.conf:7:26: error: unknown name "repp"
+    https://日本.example/#{repp} — docs
+                           ^^^^
+  hint: did you mean "repo" (afkd.conf:4)?
+afkd.conf:11:5: error: unknown name "nope"
+  x[nope] :: 1
+    ^^^^
+afkd.conf:12:12: error: unknown name "missing"
+  for s in missing { y[s] :: queue }
+           ^^^^^^^
+afkd.conf:15:33: error: unknown name "typo"
+for r in [ "a", "b" ] { z[r] :: typo }
+                                ^^^^
+"#,
+    );
+}

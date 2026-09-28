@@ -1,0 +1,384 @@
+//! The constant evaluator over real config trees (lang-v2 §4.1, §5.7, §6, §14.6,
+//! §19.2): values as `Display` prints them, deferred `run.*`, and every §18.2
+//! "Constants" check as the full §18.1 text.
+
+mod support;
+
+use afkd_lang::{resolve, InstalledPlugin, PluginShape};
+use support::{assert_check, assert_text, config_dir, env_of, load_dir, values, with_env};
+
+/// Each top-level name of package `pkg` of `dir`'s config and its value.
+fn evaluated(
+    dir: &std::path::Path,
+    installed: &[InstalledPlugin],
+    vars: &[(&str, &str)],
+    pkg: &str,
+) -> String {
+    let program = load_dir(dir, installed);
+    let env = env_of(vars);
+    let resolved = resolve(&program, &with_env(installed, &env));
+    values(&resolved, pkg)
+}
+
+#[test]
+fn constants_evaluate() {
+    let dir = config_dir(&[
+        (
+            "afkd.conf",
+            r##"package main
+import "shared"
+import "@test/notes"
+
+N      :: 1_000 * -2 + 10 / 3 - 1
+LONG   :: 90m
+BACK   :: -5m
+TEXTS  :: "#{LONG} #{1500ms} #{N} #{true} #{0s}"
+CHECKS :: !(1 < 2) || 3 >= 3 && "a" < "b"
+IN     :: [ 2 in [ 1, 2 ], "blog" in sites, "x" in sites ]
+EQ     :: [ LIST == [ 1, 2, 3 ], sites != { }, 30s == 30000ms ]
+PROMPT :: `
+  日本語 🦀 #{N}
+  ##{literal}
+  `
+LIST   :: [ 1 ] + [ 2, 3 ]
+sites  :: {
+  blog:     { dir: "/srv/blog", port: 8080 },
+  "web-ui": { dir: "/srv/ui", port: 8081 },
+}
+BLOG   :: sites.blog.dir
+UI     :: sites["web-ui"].port
+LAST   :: LIST[2]
+SHARED :: shared.GREETING
+NOTES  :: notes.TRIAGE
+UNSET  :: env.HOOK_UNSET ?? "dev-hook"
+EMPTY  :: (env.HOOK_EMPTY) ?? "dev-hook"
+SET    :: env.HOOK_SET ?? "dev-hook"
+KEY    :: sites.shop ?? { dir: "/srv/shop", port: 1 }
+"##,
+        ),
+        (
+            "shared/consts.conf",
+            "package shared\nGREETING :: \"#{WHO}, \\\"hi\\\"\\n\"\nWHO :: \"world\"\n",
+        ),
+        (
+            "plugins/@test/notes/notes.conf",
+            "package notes\nTRIAGE :: 42\n",
+        ),
+    ]);
+    let installed = [InstalledPlugin {
+        name: "@test/notes".into(),
+        dir: dir.path().join("plugins/@test/notes"),
+        shape: PluginShape::ConfPack,
+    }];
+    let vars = [("HOOK_EMPTY", ""), ("HOOK_SET", "s3cret")];
+    assert_check(dir.path(), &installed, &vars, "");
+    assert_text(
+        &evaluated(dir.path(), &installed, &vars, "main"),
+        r#"BACK [BACK] = -5m
+BLOG [BLOG] = "/srv/blog"
+CHECKS [CHECKS] = true
+EMPTY [EMPTY] = "dev-hook"
+EQ [EQ] = [ true, true, true ]
+IN [IN] = [ true, true, false ]
+KEY [KEY] = { dir: "/srv/shop", port: 1 }
+LAST [LAST] = 3
+LIST [LIST] = [ 1, 2, 3 ]
+LONG [LONG] = 90m
+N [N] = -1998
+NOTES [NOTES] = 42
+PROMPT [PROMPT] = "日本語 🦀 -1998\n##{literal}"
+SET [SET] = "s3cret"
+SHARED [SHARED] = "world, \"hi\"\n"
+TEXTS [TEXTS] = "90m 1500ms -1998 true 0s"
+UI [UI] = 8081
+UNSET [UNSET] = "dev-hook"
+sites [sites] = { blog: { dir: "/srv/blog", port: 8080 }, "web-ui": { dir: "/srv/ui", port: 8081 } }
+"#,
+    );
+    assert_text(
+        &evaluated(dir.path(), &installed, &vars, "shared"),
+        r#"GREETING [shared.GREETING] = "world, \"hi\"\n"
+WHO [shared.WHO] = "world"
+"#,
+    );
+}
+
+#[test]
+fn run_values_stay_deferred() {
+    let dir = config_dir(&[(
+        "afkd.conf",
+        r##"package main
+
+REPO    :: "/srv/afkd"
+ID      :: run.id
+SCRATCH :: "#{run.scratch_dir}/x"
+PATHS   :: [ REPO, run.scratch_dir ]
+NESTED  :: "#{SCRATCH}/plan.md"
+TURNS   :: (run.turns + 1) * 2
+CLAIM   :: run.claim ?? "none"
+"##,
+    )]);
+    assert_check(dir.path(), &[], &[], "");
+    assert_text(
+        &evaluated(dir.path(), &[], &[], "main"),
+        r##"CLAIM [CLAIM] = run.claim ?? "none"
+ID [ID] = run.id
+NESTED [NESTED] = "#{run.scratch_dir}/x/plan.md"
+PATHS [PATHS] = [ "/srv/afkd", run.scratch_dir ]
+REPO [REPO] = "/srv/afkd"
+SCRATCH [SCRATCH] = "#{run.scratch_dir}/x"
+TURNS [TURNS] = (run.turns + 1) * 2
+"##,
+    );
+}
+
+#[test]
+fn env_unset_or_empty_without_a_default() {
+    let dir = config_dir(&[(
+        "afkd.conf",
+        r##"package main
+
+TOKEN  :: env.GH_TOKEN
+EMPTY  :: env.EMPTY_VAR
+INSIDE :: "#{env.GH_TOKEN}" ?? "x"
+FINE   :: env.GH_TOKEN ?? env.EMPTY_VAR ?? "x"
+builder :: agent(claude) {
+  model env.MODEL
+  on_stop {
+    token := env.GH_TOKEN
+    with env.vars({ A: "b" }) {
+      $ echo #{env.HOME}
+    }
+    later := env["GH_#{token}"]
+  }
+}
+"##,
+    )]);
+    assert_check(
+        dir.path(),
+        &[],
+        &[("EMPTY_VAR", ""), ("HOME", "/home/user")],
+        r##"afkd.conf:3:11: error: environment variable GH_TOKEN is not set
+TOKEN  :: env.GH_TOKEN
+          ^^^^^^^^^^^^
+  hint: set it in the daemon's environment, or give a default: env.GH_TOKEN ?? "…"
+afkd.conf:4:11: error: environment variable EMPTY_VAR is empty
+EMPTY  :: env.EMPTY_VAR
+          ^^^^^^^^^^^^^
+  hint: set it in the daemon's environment, or give a default: env.EMPTY_VAR ?? "…"
+afkd.conf:5:14: error: environment variable GH_TOKEN is not set
+INSIDE :: "#{env.GH_TOKEN}" ?? "x"
+             ^^^^^^^^^^^^
+  hint: set it in the daemon's environment, or give a default: env.GH_TOKEN ?? "…"
+afkd.conf:8:9: error: environment variable MODEL is not set
+  model env.MODEL
+        ^^^^^^^^^
+  hint: set it in the daemon's environment, or give a default: env.MODEL ?? "…"
+afkd.conf:10:14: error: environment variable GH_TOKEN is not set
+    token := env.GH_TOKEN
+             ^^^^^^^^^^^^
+  hint: set it in the daemon's environment, or give a default: env.GH_TOKEN ?? "…"
+"##,
+    );
+}
+
+#[test]
+fn cycles_name_the_chain() {
+    let dir = config_dir(&[
+        (
+            "afkd.conf",
+            r##"package main
+import "afkd"
+
+SELF  :: SELF
+A     :: B + 1
+B     :: A + 1
+LATER :: A
+for r in [ urls.a ] {
+  urls[r] :: "https://#{r}"
+}
+for r in [ "a" ] {
+  loop[r] :: loop.a
+}
+"##,
+        ),
+        (
+            "afkd/a.conf",
+            "package afkd\nimport \"shared\"\nA :: shared.B\n",
+        ),
+        (
+            "shared/b.conf",
+            "package shared\nimport \"afkd\"\nB :: afkd.A\n",
+        ),
+    ]);
+    assert_check(
+        dir.path(),
+        &[],
+        &[],
+        r#"shared/b.conf:2:1: error: import cycle: afkd -> shared -> afkd
+import "afkd"
+^^^^^^^^^^^^^
+  hint: move what the packages share into one that each of them imports
+afkd.conf:4:1: error: constant cycle: SELF -> SELF
+SELF  :: SELF
+^^^^
+  hint: a constant cannot depend on itself
+afkd.conf:5:1: error: constant cycle: A -> B -> A
+A     :: B + 1
+^
+  hint: a constant cannot depend on itself
+afkd.conf:8:1: error: constant cycle: for r (afkd.conf:8) -> for r (afkd.conf:8)
+for r in [ urls.a ] {
+^^^^^^^^^^^^^^^^^^^
+  hint: a constant cannot depend on itself
+afkd.conf:12:3: error: constant cycle: loop.a -> loop.a
+  loop[r] :: loop.a
+  ^^^^^^^
+  hint: a constant cannot depend on itself
+afkd/a.conf:3:1: error: constant cycle: afkd.A -> shared.B -> afkd.A
+A :: shared.B
+^
+  hint: a constant cannot depend on itself
+"#,
+    );
+}
+
+#[test]
+fn non_load_time_expressions() {
+    let dir = config_dir(&[(
+        "afkd.conf",
+        r##"package main
+import "@test/kanban"
+
+builder :: agent(claude) { }
+gate :: proc() { }
+for r in [ "blog" ] {
+  hooks[r] :: queue
+}
+CALL  :: len([ 1 ])
+SEND  :: builder <- "x"
+SELF  :: self
+DEF   :: builder
+PROC  :: gate
+FN    :: sh
+FS    :: fs.read
+VALUE :: kanban.me
+GROUP :: hooks
+HOOK  :: hooks.blog
+LIST  :: [ "a", builder ]
+"##,
+    )]);
+    let installed = [support::provider(dir.path(), "@test/kanban")];
+    assert_check(
+        dir.path(),
+        &installed,
+        &[],
+        r#"afkd.conf:9:10: error: a constant must be known at load: a call is not
+CALL  :: len([ 1 ])
+         ^^^^^^^^^^
+  hint: a constant holds literals, other constants, env.* and run.*, operators, interpolation, lists and maps
+afkd.conf:10:10: error: a constant must be known at load: an agent send is not
+SEND  :: builder <- "x"
+         ^^^^^^^^^^^^^^
+  hint: a constant holds literals, other constants, env.* and run.*, operators, interpolation, lists and maps
+afkd.conf:11:10: error: a constant must be known at load: self is not
+SELF  :: self
+         ^^^^
+  hint: a constant holds literals, other constants, env.* and run.*, operators, interpolation, lists and maps
+afkd.conf:12:10: error: a constant must be known at load: agent "builder" is not
+DEF   :: builder
+         ^^^^^^^
+  hint: a constant holds literals, other constants, env.* and run.*, operators, interpolation, lists and maps
+afkd.conf:13:10: error: a constant must be known at load: proc "gate" is not
+PROC  :: gate
+         ^^^^
+  hint: a constant holds literals, other constants, env.* and run.*, operators, interpolation, lists and maps
+afkd.conf:14:10: error: a constant must be known at load: prelude function "sh" is not
+FN    :: sh
+         ^^
+  hint: a constant holds literals, other constants, env.* and run.*, operators, interpolation, lists and maps
+afkd.conf:15:10: error: a constant must be known at load: fs.read is not
+FS    :: fs.read
+         ^^^^^^^
+  hint: a constant holds literals, other constants, env.* and run.*, operators, interpolation, lists and maps
+afkd.conf:16:10: error: a constant must be known at load: plugin value kanban.me is not
+VALUE :: kanban.me
+         ^^^^^^^^^
+  hint: a constant holds literals, other constants, env.* and run.*, operators, interpolation, lists and maps
+afkd.conf:17:10: error: a constant must be known at load: template hooks is not
+GROUP :: hooks
+         ^^^^^
+  hint: a constant holds literals, other constants, env.* and run.*, operators, interpolation, lists and maps
+afkd.conf:18:10: error: a constant must be known at load: queue "hooks.blog" is not
+HOOK  :: hooks.blog
+         ^^^^^^^^^^
+  hint: a constant holds literals, other constants, env.* and run.*, operators, interpolation, lists and maps
+afkd.conf:19:17: error: a constant must be known at load: agent "builder" is not
+LIST  :: [ "a", builder ]
+                ^^^^^^^
+  hint: a constant holds literals, other constants, env.* and run.*, operators, interpolation, lists and maps
+"#,
+    );
+}
+
+#[test]
+fn value_errors() {
+    let dir = config_dir(&[(
+        "afkd.conf",
+        r##"package main
+
+sites :: { blog: "/srv/blog" }
+DIV   :: 1 / 0
+ADD   :: 9223372036854775807 + 1
+SUB   :: -9223372036854775807 - 2
+LIT   :: 3000000000000h
+SUM   :: 2000000000000h + 2000000000000h
+KEY   :: sites.blgo
+QUOTE :: sites["nope"]
+AT    :: [ 1, 2, 3 ][5]
+NEG   :: [ 1 ][-1]
+AFTER :: DIV + 1
+TYPE  :: "a" + 1
+"##,
+    )]);
+    assert_check(
+        dir.path(),
+        &[],
+        &[],
+        r#"afkd.conf:4:10: error: division by zero
+DIV   :: 1 / 0
+         ^^^^^
+afkd.conf:5:10: error: integer overflow
+ADD   :: 9223372036854775807 + 1
+         ^^^^^^^^^^^^^^^^^^^^^^^
+afkd.conf:6:10: error: integer overflow
+SUB   :: -9223372036854775807 - 2
+         ^^^^^^^^^^^^^^^^^^^^^^^^
+afkd.conf:7:10: error: duration overflow
+LIT   :: 3000000000000h
+         ^^^^^^^^^^^^^^
+afkd.conf:8:10: error: duration overflow
+SUM   :: 2000000000000h + 2000000000000h
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+afkd.conf:9:16: error: constant map sites has no key "blgo"
+KEY   :: sites.blgo
+               ^^^^
+  hint: did you mean "blog"?
+  hint: give a default with ?? where the key may be missing
+afkd.conf:10:16: error: constant map sites has no key "nope"
+QUOTE :: sites["nope"]
+               ^^^^^^
+  hint: give a default with ?? where the key may be missing
+afkd.conf:11:10: error: index 5 is out of range for a list of 3 items
+AT    :: [ 1, 2, 3 ][5]
+         ^^^^^^^^^^^^^^
+afkd.conf:12:10: error: index -1 is out of range for a list of 1 item
+NEG   :: [ 1 ][-1]
+         ^^^^^^^^^
+"#,
+    );
+    // A failed constant has no value, nor does anything that reads it.
+    let out = evaluated(dir.path(), &[], &[], "main");
+    assert!(out.contains("AFTER [AFTER] = -\n"), "{out}");
+    assert!(out.contains("TYPE [TYPE] = -\n"), "{out}");
+}

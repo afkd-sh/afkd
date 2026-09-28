@@ -1,6 +1,6 @@
-//! Shared helpers for the lexer's and parser's golden tests: a token dump, a syntax
-//! tree dump and the rendered diagnostics, all over the path every fixture is "read
-//! from".
+//! Shared helpers for the golden tests: a token dump, a syntax tree dump and the
+//! rendered diagnostics, all over the path every fixture is "read from", and config
+//! trees in a temp dir for the resolver's.
 
 // Each test binary compiles this module and uses only part of it.
 #![allow(dead_code)]
@@ -10,7 +10,15 @@ use afkd_lang::ast::{
     IfStmt, Item, Member, ParallelBody, Param, QName, Setting, SettingValue, Stmt, StmtKind,
     StrKind, StrLit, StrPart, Type, TypeKind,
 };
-use afkd_lang::{lex, parse, Segment, SourceFile, Token, TokenKind};
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::Path;
+
+use afkd_lang::{
+    lex, load, parse, resolve, InstalledPlugin, LoadOptions, PluginShape, Program, ResolveOptions,
+    Resolved, Segment, SourceFile, Token, TokenKind, TopName,
+};
+use tempfile::TempDir;
 
 /// The path fixtures render their diagnostics against.
 pub(crate) const PATH: &str = "kanban/main.conf";
@@ -400,5 +408,113 @@ fn string(lit: &StrLit) -> String {
         }
     }
     out.push_str(close);
+    out
+}
+
+/// A config directory holding `files`, each a `/`-separated path and its text.
+pub(crate) fn config_dir(files: &[(&str, &str)]) -> TempDir {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    for (path, text) in files {
+        let path = dir.path().join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    dir
+}
+
+/// Provider plugin `name` installed under `dir`'s `plugins/`.
+pub(crate) fn provider(dir: &Path, name: &str) -> InstalledPlugin {
+    InstalledPlugin {
+        name: name.into(),
+        dir: dir.join("plugins").join(name),
+        shape: PluginShape::Provider,
+    }
+}
+
+/// Loads `dir`'s `afkd.conf`.
+pub(crate) fn load_dir(dir: &Path, installed: &[InstalledPlugin]) -> Program {
+    let opts = LoadOptions {
+        installed,
+        runs_dir: None,
+    };
+    load(&dir.join("afkd.conf"), &opts)
+}
+
+/// Options that read `env` in place of the process environment.
+pub(crate) fn with_env<'a>(
+    installed: &'a [InstalledPlugin],
+    env: &'a dyn Fn(&str) -> Option<String>,
+) -> ResolveOptions<'a> {
+    ResolveOptions { installed, env }
+}
+
+/// An environment of exactly `vars`.
+pub(crate) fn env_of(vars: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
+    let vars: BTreeMap<String, String> = vars
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+    move |name| vars.get(name).cloned()
+}
+
+/// The loader's diagnostics for `dir`'s `afkd.conf`, then the resolver's, in the
+/// §18.1 text form, under the environment `vars`.
+pub(crate) fn check(dir: &Path, installed: &[InstalledPlugin], vars: &[(&str, &str)]) -> String {
+    let program = load_dir(dir, installed);
+    let env = env_of(vars);
+    let resolved = resolve(&program, &with_env(installed, &env));
+    program.render_diagnostics() + &resolved.render_diagnostics(&program)
+}
+
+/// Asserts that `dir`'s config, resolved under the environment `vars`, reports exactly
+/// `expected`.
+#[track_caller]
+pub(crate) fn assert_check(
+    dir: &Path,
+    installed: &[InstalledPlugin],
+    vars: &[(&str, &str)],
+    expected: &str,
+) {
+    assert_text(&check(dir, installed, vars), expected);
+}
+
+/// Asserts that `actual` is `expected`.
+#[track_caller]
+pub(crate) fn assert_text(actual: &str, expected: &str) {
+    assert_eq!(actual, expected);
+}
+
+/// Each top-level name of package `pkg` with its identity and value, one per line:
+/// `NAME [identity] = value`, an expansion as `name[key] [identity] = value` with its
+/// bindings, and `-` for no value.
+pub(crate) fn values(resolved: &Resolved, pkg: &str) -> String {
+    let show = |value: &Option<afkd_lang::Value>| {
+        value
+            .as_ref()
+            .map_or_else(|| "-".to_string(), ToString::to_string)
+    };
+    let mut out = String::new();
+    for (name, top) in &resolved.packages[pkg].names {
+        match top {
+            TopName::Decl(decl) => {
+                out += &format!("{name} [{}] = {}\n", decl.identity, show(&decl.value));
+            }
+            TopName::Group(expansions) => {
+                for (key, decl) in expansions {
+                    let binds: Vec<String> = decl
+                        .bindings
+                        .iter()
+                        .map(|(bind, value)| format!("{bind} = {value}"))
+                        .collect();
+                    out += &format!(
+                        "{name}[{key}] [{}] ({}) = {}\n",
+                        decl.identity,
+                        binds.join(", "),
+                        show(&decl.value)
+                    );
+                }
+            }
+        }
+    }
     out
 }

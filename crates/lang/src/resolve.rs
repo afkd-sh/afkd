@@ -1,0 +1,1718 @@
+//! Name resolution (lang-v2 §2.4, §2.5, §3.5, §7.2, §7.3, §16.1, §16.2): the §18.2
+//! "Names" checks, and the driver of the load-time evaluation in
+//! [`consts`](crate::consts).
+//!
+//! [`resolve`] runs over a loaded [`Program`] in four steps:
+//! 1. **File scopes.** Each file's imports bind names in that file only: a package
+//!    under its own name, a plugin under its leaf or `as` name (§3.4, §16.2).
+//! 2. **Top-level tables.** Every package's declarations across its files, a templated
+//!    name (`hooks[repo]`) as one group however many `for`s feed it (§4.4).
+//! 3. **Evaluation.** Every constant and every template `for`, lazily and memoized, so
+//!    a template may iterate a constant that reads another template's expansion.
+//! 4. **The code walk.** Every definition, proc and `daemon` block, with a scope stack
+//!    for parameters, locals and loop variables (§3.5, §7.2, §7.3).
+//!
+//! Decisions the spec leaves to the resolver:
+//! - **Enum words.** A bare word is a schema enum value where a schema can take one:
+//!   a setting's whole value, an item of a list that is a setting's whole value, and a
+//!   whole argument of a std or plugin call (`effort high`, `days [ mon ]`,
+//!   `kanban.move_to("Review", at=top)`). There an unresolved name is left to the
+//!   schema check; anywhere else it is an error.
+//! - **Dotted first segment.** A top-level name of the current package is a first
+//!   segment too, ahead of imports, std namespaces and plugins, since `hooks.blog` and
+//!   `sites.blog` need it (§4.4, §6.5). A top-level name equal to a name imported in one
+//!   of the package's files is an error, so the order never decides anything.
+//! - **Shadowing** (§7.2) covers template `for` bindings, parameters, locals and `for`
+//!   bindings alike: none may reuse a visible local, parameter or loop variable, a
+//!   top-level name of the package, or a name imported in the file.
+//! - **`env.NAME` is read wherever it is written** (§14.6), code included, so an unset
+//!   or empty one is an error there too unless it is the direct left side of `??`.
+//!   `env.vars(…)` is the withable, not a read.
+//! - **No cascades.** A failed import still binds its name, to nothing, and a failed
+//!   constant has no value, so neither reports again where it is used. Diagnostics are
+//!   deduplicated, since a template body's constants are evaluated once per expansion.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::fmt;
+
+use crate::ast::{
+    self, Block, Body, DeclValue, DefKind, Else, Expr, ExprKind, ForIter, ForStmt, Ident, Item,
+    Member, ParallelBody, QName, SettingValue, Stmt, StmtKind, StrLit, StrPart, TemplateFor,
+    TypeKind,
+};
+use crate::consts::{Bind, Memo, Value};
+use crate::diag::{Diagnostic, Severity, Span};
+use crate::package::{
+    FileDiagnostic, FileId, InstalledPlugin, LoadedFile, PackageOrigin, PluginShape, Program,
+};
+use crate::suggest::nearest;
+
+/// The std namespaces (§2.5, §14).
+const STD: [&str; 7] = ["fs", "svc", "queue", "git", "env", "run", "daemon"];
+
+/// The prelude functions (§14.1).
+const PRELUDE: [&str; 5] = ["sh", "sleep", "sandbox", "len", "delete_key"];
+
+/// §2.5's reserved words: the keywords, the definition kinds, the std namespaces and
+/// the prelude.
+const RESERVED: [&str; 30] = [
+    "package",
+    "import",
+    "proc",
+    "if",
+    "else",
+    "for",
+    "in",
+    "return",
+    "break",
+    "fail",
+    "with",
+    "parallel",
+    "to",
+    "true",
+    "false",
+    "self",
+    "agent",
+    "sandbox",
+    "queue",
+    "service",
+    "daemon",
+    "fs",
+    "svc",
+    "git",
+    "env",
+    "run",
+    "sh",
+    "sleep",
+    "len",
+    "delete_key",
+];
+
+/// The compiled-in agent kinds (§9.2).
+const AGENT_KINDS: [&str; 2] = ["claude", "codex"];
+
+/// The compiled-in service kinds (§13).
+const SERVICE_KINDS: [&str; 7] = [
+    "interval", "daily", "hourly", "monthly", "fswatch", "webhook", "manual",
+];
+
+const MAIN: &str = "main";
+
+/// Why a name cannot be a local, parameter or loop variable (§7.2).
+const SHADOW_HINT: &str =
+    "a local cannot reuse a name from an enclosing block or the package; pick another name";
+
+/// What [`resolve`] needs besides the program.
+pub struct ResolveOptions<'a> {
+    /// The installed plugins, the list [`LoadOptions`](crate::LoadOptions) had.
+    pub installed: &'a [InstalledPlugin],
+    /// The daemon's environment, which `env.NAME` reads at load (§14.6).
+    pub env: &'a dyn Fn(&str) -> Option<String>,
+}
+
+impl<'a> ResolveOptions<'a> {
+    /// Options that read the process environment, a value that is not UTF-8 lossily.
+    pub fn new(installed: &'a [InstalledPlugin]) -> Self {
+        Self {
+            installed,
+            env: &process_env,
+        }
+    }
+}
+
+impl fmt::Debug for ResolveOptions<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ResolveOptions")
+            .field("installed", &self.installed)
+            .finish_non_exhaustive()
+    }
+}
+
+fn process_env(name: &str) -> Option<String> {
+    std::env::var_os(name).map(|value| value.to_string_lossy().into_owned())
+}
+
+/// What [`resolve`] returns: every package's names, each file's imported names, and
+/// the diagnostics of resolution and evaluation.
+#[derive(Debug)]
+pub struct Resolved<'p> {
+    /// Every loaded package's top-level names, keyed by package.
+    pub packages: BTreeMap<String, PackageNames<'p>>,
+    /// The names each loaded file imports.
+    pub files: BTreeMap<FileId, FileScope>,
+    /// Every error, ordered by file, then by where it starts.
+    pub diagnostics: Vec<FileDiagnostic>,
+}
+
+impl Resolved<'_> {
+    /// Every diagnostic in the §18.1 text form, back to back.
+    pub fn render_diagnostics(&self, program: &Program) -> String {
+        self.diagnostics
+            .iter()
+            .map(|d| d.diagnostic.render(program.source(d.file)))
+            .collect()
+    }
+
+    /// Whether any diagnostic is an error.
+    pub fn has_errors(&self) -> bool {
+        self.diagnostics
+            .iter()
+            .any(|d| d.diagnostic.severity == Severity::Error)
+    }
+}
+
+/// One package's top-level names.
+#[derive(Debug, Default)]
+pub struct PackageNames<'p> {
+    /// By name; a templated name holds its expansions.
+    pub names: BTreeMap<String, TopName<'p>>,
+}
+
+/// What a top-level name declares.
+#[derive(Debug)]
+pub enum TopName<'p> {
+    /// A constant, definition or proc.
+    Decl(Declared<'p>),
+    /// A templated name (§4.4): its expansions by key.
+    Group(BTreeMap<String, Declared<'p>>),
+}
+
+/// One declaration, or one expansion of a templated one.
+#[derive(Debug, Clone)]
+pub struct Declared<'p> {
+    /// The qualified identity (§3.6): `REPO`, `afkd.builder`, `hooks.blog`.
+    pub identity: String,
+    /// The file it is declared in.
+    pub file: FileId,
+    /// Its declaration.
+    pub decl: &'p ast::Decl,
+    /// The enclosing template `for`s' bindings, outermost first; `_` is not bound.
+    pub bindings: Vec<(String, Value)>,
+    /// A constant's value, when it evaluated.
+    pub value: Option<Value>,
+}
+
+/// The names one file imports (§3.4, §16.2).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FileScope {
+    /// The packages, each under its own name: package imports have no `as`.
+    pub packages: BTreeSet<String>,
+    /// The plugins, by the name the file uses: the leaf, or the `as` name.
+    pub plugins: BTreeMap<String, ImportedPlugin>,
+}
+
+/// A plugin as one file imports it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportedPlugin {
+    /// The install name, `@scope/name`.
+    pub install: String,
+    /// Its shape, or `None` when it is not installed.
+    pub shape: Option<PluginShape>,
+}
+
+/// Resolves every name of `program`, and evaluates its constants and templates.
+pub fn resolve<'p>(program: &'p Program, opts: &ResolveOptions) -> Resolved<'p> {
+    let mut resolver = Resolver::new(program, opts);
+    for package in program.packages.values() {
+        for file in &package.files {
+            resolver.bind_imports(file);
+        }
+    }
+    resolver.build_tables();
+    resolver.evaluate_all();
+    resolver.walk_all();
+    resolver.finish()
+}
+
+// --- The resolver's state -----------------------------------------------------------
+
+/// One top-level name of a package.
+pub(crate) struct Top<'p> {
+    /// The file of its first declaration.
+    pub(crate) file: FileId,
+    /// That declaration's name.
+    pub(crate) span: Span,
+    pub(crate) kind: TopKind<'p>,
+}
+
+pub(crate) enum TopKind<'p> {
+    /// A constant, definition or proc.
+    Decl(&'p ast::Decl),
+    /// A templated name, fed by these top-level `for`s, indexes into
+    /// [`Resolver::fors`], in file then source order.
+    Group(Vec<usize>),
+}
+
+/// A top-level template `for`.
+#[derive(Clone, Copy)]
+pub(crate) struct TopFor<'p> {
+    pub(crate) file: FileId,
+    pub(crate) pkg: &'p str,
+    pub(crate) tfor: &'p TemplateFor,
+}
+
+/// A plugin as a file imports it.
+struct PluginName<'p> {
+    /// The install name.
+    install: &'p str,
+    /// The index into [`ResolveOptions::installed`], or `None` when not installed.
+    index: Option<usize>,
+    /// The `import` line.
+    span: Span,
+}
+
+/// The names one file imports.
+#[derive(Default)]
+struct FileNames<'p> {
+    /// Each package name, and its `import` line.
+    packages: HashMap<&'p str, Span>,
+    /// Each plugin, by the name the file uses.
+    plugins: HashMap<&'p str, PluginName<'p>>,
+}
+
+/// What a name resolves to, beyond locals (§3.5).
+#[derive(Clone, Copy)]
+pub(crate) enum Target<'p> {
+    /// A constant, definition or proc of package `pkg`.
+    Decl { pkg: &'p str, decl: &'p ast::Decl },
+    /// A templated name of package `pkg`.
+    Group { pkg: &'p str, base: &'p str },
+    /// A loaded package, a conf pack's included.
+    Package(&'p str),
+    /// A provider plugin.
+    Plugin,
+    /// A std namespace.
+    Std(&'static str),
+    /// A prelude function.
+    Prelude(&'static str),
+    /// An import that failed to load, which was reported already.
+    Unknown,
+}
+
+/// A local, parameter or loop variable in the code walk.
+struct Local<'p> {
+    name: &'p str,
+    span: Span,
+    role: Role,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Role {
+    Param,
+    Local,
+    Loop,
+}
+
+impl Role {
+    fn noun(self) -> &'static str {
+        match self {
+            Role::Param => "parameter",
+            Role::Local => "local",
+            Role::Loop => "loop variable",
+        }
+    }
+}
+
+/// Where the code walk is: the file, its package, and the scope stack, template `for`
+/// bindings outermost.
+struct Walk<'p> {
+    file: FileId,
+    pkg: &'p str,
+    frames: Vec<Vec<Local<'p>>>,
+}
+
+impl<'p> Walk<'p> {
+    fn local(&self, name: &str) -> Option<&Local<'p>> {
+        self.frames
+            .iter()
+            .rev()
+            .flat_map(|frame| frame.iter().rev())
+            .find(|local| local.name == name)
+    }
+
+    /// The visible locals' names and spans, innermost first.
+    fn visible(&self) -> Vec<(&'p str, Span)> {
+        self.frames
+            .iter()
+            .rev()
+            .flat_map(|frame| frame.iter().rev())
+            .map(|local| (local.name, local.span))
+            .collect()
+    }
+}
+
+/// How an expression is used, for the few checks that depend on it.
+#[derive(Clone, Copy, Default)]
+struct Pos {
+    /// A schema could take a bare enum word here, so an unresolved bare name is not
+    /// an error.
+    enum_word: bool,
+    /// The direct left side of `??`, so an unset `env.NAME` is not an error.
+    absent_ok: bool,
+    /// The callee of a call.
+    callee: bool,
+}
+
+const VALUE: Pos = Pos {
+    enum_word: false,
+    absent_ok: false,
+    callee: false,
+};
+
+const ENUM: Pos = Pos {
+    enum_word: true,
+    ..VALUE
+};
+
+pub(crate) struct Resolver<'p, 'o> {
+    pub(crate) program: &'p Program,
+    pub(crate) opts: &'o ResolveOptions<'o>,
+    /// Each loaded file's package.
+    pub(crate) file_pkg: HashMap<FileId, &'p str>,
+    names: HashMap<FileId, FileNames<'p>>,
+    /// Each package's top-level names.
+    pub(crate) tables: HashMap<&'p str, BTreeMap<&'p str, Top<'p>>>,
+    /// Every top-level template `for`.
+    pub(crate) fors: Vec<TopFor<'p>>,
+    /// The evaluator's memo.
+    pub(crate) memo: Memo<'p>,
+    diags: Vec<FileDiagnostic>,
+}
+
+impl<'p, 'o> Resolver<'p, 'o> {
+    fn new(program: &'p Program, opts: &'o ResolveOptions<'o>) -> Self {
+        let file_pkg = program
+            .packages
+            .values()
+            .flat_map(|package| package.files.iter().map(|f| (f.id, package.name.as_str())))
+            .collect();
+        Self {
+            program,
+            opts,
+            file_pkg,
+            names: HashMap::new(),
+            tables: HashMap::new(),
+            fors: Vec::new(),
+            memo: Memo::default(),
+            diags: Vec::new(),
+        }
+    }
+
+    // --- Diagnostics ------------------------------------------------------------------
+
+    pub(crate) fn push(&mut self, file: FileId, diagnostic: Diagnostic) {
+        self.diags.push(FileDiagnostic { file, diagnostic });
+    }
+
+    /// `(path:line)` for `span` of `file`, to close a label's text.
+    pub(crate) fn at(&self, file: FileId, span: Span) -> String {
+        let source = self.program.source(file);
+        format!("({}:{})", source.path(), source.position(span.start).line)
+    }
+
+    /// The source text `span` of `file` covers.
+    pub(crate) fn text(&self, file: FileId, span: Span) -> &'p str {
+        &self.program.source(file).text()[span.start..span.end]
+    }
+
+    fn reserved(&mut self, file: FileId, span: Span, name: &str) {
+        self.push(
+            file,
+            Diagnostic::error(
+                span,
+                format!("\"{name}\" is a reserved word and cannot be a name"),
+            )
+            .hint("pick another name"),
+        );
+    }
+
+    fn discard_declared(&mut self, file: FileId, span: Span) {
+        self.push(
+            file,
+            Diagnostic::error(span, "\"_\" discards a value and binds only in a for"),
+        );
+    }
+
+    pub(crate) fn discard_read(&mut self, file: FileId, span: Span) {
+        self.push(
+            file,
+            Diagnostic::error(span, "\"_\" cannot be read")
+                .hint("bind a name in the for to use the value"),
+        );
+    }
+
+    // --- Step 1: file scopes (§3.4, §16.1, §16.2) -------------------------------------
+
+    fn bind_imports(&mut self, file: &'p LoadedFile) {
+        let id = file.id;
+        let mut names = FileNames::default();
+        for import in &file.imports.packages {
+            let name = import.name.as_str();
+            if name.is_empty() {
+                // An interpolated path, which the parser reported.
+                continue;
+            }
+            if let Some(&first) = names.packages.get(name) {
+                let note = format!("the first is here {}", self.at(id, first));
+                self.push(
+                    id,
+                    Diagnostic::error(
+                        import.span,
+                        format!("package \"{name}\" is imported twice in this file"),
+                    )
+                    .note(note),
+                );
+                continue;
+            }
+            // A reserved package name is reported on its `package` line.
+            if !is_reserved(name) {
+                names.packages.insert(name, import.span);
+            }
+        }
+
+        let installed = self.opts.installed;
+        let mut leaves: HashMap<&str, BTreeSet<&str>> = HashMap::new();
+        for import in &file.imports.plugins {
+            leaves
+                .entry(leaf(&import.name))
+                .or_default()
+                .insert(&import.name);
+        }
+        let mut seen: HashMap<&str, Span> = HashMap::new();
+        for import in &file.imports.plugins {
+            let install = import.name.as_str();
+            if let Some(&first) = seen.get(install) {
+                let note = format!("the first is here {}", self.at(id, first));
+                self.push(
+                    id,
+                    Diagnostic::error(
+                        import.span,
+                        format!("\"{install}\" is imported twice in this file"),
+                    )
+                    .note(note),
+                );
+                continue;
+            }
+            seen.insert(install, import.span);
+            let leaf = leaf(install);
+            let used = match &import.alias {
+                Some(alias) => {
+                    if leaves[leaf].len() < 2 {
+                        self.push(
+                            id,
+                            Diagnostic::error(
+                                alias.span,
+                                format!(
+                                    "\"as\" is only for a leaf clash: no other plugin imported in this file has the leaf {leaf}"
+                                ),
+                            )
+                            .hint(format!("drop \"as {}\" and use it as {leaf}", alias.name)),
+                        );
+                    }
+                    if is_reserved(&alias.name) {
+                        self.reserved(id, alias.span, &alias.name);
+                        continue;
+                    }
+                    alias.name.as_str()
+                }
+                None => {
+                    if STD.contains(&leaf) {
+                        self.push(
+                            id,
+                            Diagnostic::error(
+                                import.span,
+                                format!("plugin name \"{leaf}\" is a std namespace"),
+                            )
+                            .hint(format!(
+                                "import it under another name: import \"{install}\" as {}",
+                                alias_for(install)
+                            )),
+                        );
+                        continue;
+                    }
+                    if is_reserved(leaf) {
+                        self.reserved(id, import.span, leaf);
+                        continue;
+                    }
+                    leaf
+                }
+            };
+            if let Some(&package) = names.packages.get(used) {
+                let note = format!("the package import is here {}", self.at(id, package));
+                self.push(
+                    id,
+                    Diagnostic::error(
+                        import.span,
+                        format!("plugin name \"{used}\" is also a package imported in this file"),
+                    )
+                    .note(note),
+                );
+                continue;
+            }
+            if let Some(first) = names.plugins.get(used) {
+                let note = format!("the first is here {}", self.at(id, first.span));
+                self.push(
+                    id,
+                    Diagnostic::error(
+                        import.span,
+                        format!("two plugins imported in this file are both named {used}"),
+                    )
+                    .note(note)
+                    .hint(format!(
+                        "rename all but one with as, as in import \"{install}\" as {}",
+                        alias_for(install)
+                    )),
+                );
+                continue;
+            }
+            let index = installed.iter().position(|p| p.name == install);
+            names.plugins.insert(
+                used,
+                PluginName {
+                    install,
+                    index,
+                    span: import.span,
+                },
+            );
+        }
+        self.names.insert(id, names);
+    }
+
+    // --- Step 2: top-level tables (§2.4, §2.5, §4, §4.4) ------------------------------
+
+    fn build_tables(&mut self) {
+        let program = self.program;
+        for (pkg, package) in &program.packages {
+            let pkg = pkg.as_str();
+            // A package's name is checked once, on the `package` line of its first file.
+            let line = package
+                .files
+                .first()
+                .and_then(|f| Some((f.id, &f.ast.package.as_ref()?.name)));
+            if let Some((id, name)) = line.filter(|(_, name)| is_reserved(&name.name)) {
+                self.reserved(id, name.span, &name.name);
+            }
+            self.tables.insert(pkg, BTreeMap::new());
+            for file in &package.files {
+                for item in &file.ast.items {
+                    self.table_item(pkg, file.id, item, None);
+                }
+            }
+        }
+        // A top-level name must not also be a name imported in one of the package's
+        // files, so a first segment never has two meanings (§3.5).
+        for (pkg, package) in &program.packages {
+            for file in &package.files {
+                let names = &self.names[&file.id];
+                let mut clashes: Vec<(&str, Span)> = names
+                    .packages
+                    .iter()
+                    .map(|(name, span)| (*name, *span))
+                    .chain(names.plugins.iter().map(|(name, p)| (*name, p.span)))
+                    .filter(|(name, _)| self.tables[pkg.as_str()].contains_key(name))
+                    .collect();
+                clashes.sort_by_key(|(_, span)| span.start);
+                for (name, span) in clashes {
+                    let top = &self.tables[pkg.as_str()][name];
+                    let note = format!("the declaration is here {}", self.at(top.file, top.span));
+                    self.push(
+                        file.id,
+                        Diagnostic::error(
+                            span,
+                            format!("\"{name}\" is both a top-level name of package {pkg} and a name imported in this file"),
+                        )
+                        .note(note),
+                    );
+                }
+            }
+        }
+    }
+
+    /// Adds `item`'s names to `pkg`'s table. `in_for` is the top-level template `for`
+    /// the item is in, and the innermost binding other than `_`, for the hint.
+    fn table_item(
+        &mut self,
+        pkg: &'p str,
+        file: FileId,
+        item: &'p Item,
+        in_for: Option<(usize, Option<&'p str>)>,
+    ) {
+        match item {
+            Item::Decl(decl) => {
+                let ident = &decl.name.ident;
+                match (in_for, &decl.name.index) {
+                    (None, None) => self.declare_top(pkg, file, ident, TopKind::Decl(decl)),
+                    (None, Some(_)) => self.push(
+                        file,
+                        Diagnostic::error(
+                            decl.name.span,
+                            "an indexed name is declared only inside a template for",
+                        ),
+                    ),
+                    (Some((id, _)), Some(_)) => {
+                        self.declare_top(pkg, file, ident, TopKind::Group(vec![id]));
+                    }
+                    (Some((_, bind)), None) => {
+                        let bind = bind.unwrap_or("key");
+                        self.push(
+                            file,
+                            Diagnostic::error(
+                                ident.span,
+                                "a template for declares only indexed names",
+                            )
+                            .hint(format!("write {}[{bind}] :: …", ident.name)),
+                        );
+                    }
+                }
+            }
+            Item::For(tfor) => {
+                let id = match in_for {
+                    Some((id, _)) => id,
+                    None => {
+                        self.fors.push(TopFor { file, pkg, tfor });
+                        self.fors.len() - 1
+                    }
+                };
+                let bind = tfor
+                    .head
+                    .binds
+                    .iter()
+                    .map(|b| b.name.as_str())
+                    .find(|b| *b != "_")
+                    .or(in_for.and_then(|(_, outer)| outer));
+                for item in &tfor.items {
+                    self.table_item(pkg, file, item, Some((id, bind)));
+                }
+            }
+            Item::Daemon(_) => {}
+        }
+    }
+
+    fn declare_top(&mut self, pkg: &'p str, file: FileId, ident: &'p Ident, kind: TopKind<'p>) {
+        let name = ident.name.as_str();
+        if name == "_" {
+            self.discard_declared(file, ident.span);
+            return;
+        }
+        if is_reserved(name) {
+            self.reserved(file, ident.span, name);
+            return;
+        }
+        let table = self.tables.get_mut(pkg).expect("every package has a table");
+        if let Some(top) = table.get_mut(name) {
+            // Any number of `for`s may feed one templated name.
+            if let (TopKind::Group(fors), TopKind::Group(new)) = (&mut top.kind, &kind) {
+                fors.extend(
+                    new.iter()
+                        .filter(|id| !fors.contains(id))
+                        .collect::<Vec<_>>(),
+                );
+                return;
+            }
+            let (first_file, first_span) = (top.file, top.span);
+            let note = format!("first declared here {}", self.at(first_file, first_span));
+            self.push(
+                file,
+                Diagnostic::error(
+                    ident.span,
+                    format!("\"{name}\" is declared twice in package {pkg}"),
+                )
+                .note(note),
+            );
+            return;
+        }
+        let top = Top {
+            file,
+            span: ident.span,
+            kind,
+        };
+        let other = table
+            .iter()
+            .find(|(other, _)| other.eq_ignore_ascii_case(name))
+            .map(|(other, t)| (*other, t.file, t.span));
+        table.insert(name, top);
+        if let Some((other, at_file, at_span)) = other {
+            let note = format!("\"{other}\" is declared here {}", self.at(at_file, at_span));
+            self.push(file, case_only(ident.span, name, other, note));
+        }
+    }
+
+    // --- Lookup (§3.5) ----------------------------------------------------------------
+
+    /// What `name` names in `file`, locals aside: the package's top level, then the
+    /// file's imported packages, the std namespaces, the file's plugins, the prelude.
+    pub(crate) fn lookup(&self, file: FileId, name: &str) -> Option<Target<'p>> {
+        let pkg = self.file_pkg[&file];
+        if let Some((&base, top)) = self.tables[pkg].get_key_value(name) {
+            return Some(match top.kind {
+                TopKind::Decl(decl) => Target::Decl { pkg, decl },
+                TopKind::Group(_) => Target::Group { pkg, base },
+            });
+        }
+        let names = &self.names[&file];
+        if names.packages.contains_key(name) {
+            return Some(match self.program.packages.get_key_value(name) {
+                Some((pkg, _)) if pkg != MAIN => Target::Package(pkg),
+                _ => Target::Unknown,
+            });
+        }
+        if let Some(std) = STD.iter().find(|s| **s == name) {
+            return Some(Target::Std(std));
+        }
+        if let Some(plugin) = names.plugins.get(name) {
+            let install = plugin.install;
+            let Some(index) = plugin.index else {
+                return Some(Target::Unknown);
+            };
+            return Some(match self.opts.installed[index].shape {
+                PluginShape::Provider => Target::Plugin,
+                PluginShape::Companion => Target::Unknown,
+                // A pack whose package clashed was not loaded, which the loader reported.
+                PluginShape::ConfPack => self
+                    .program
+                    .packages
+                    .iter()
+                    .find(|(_, p)| {
+                        matches!(&p.origin, PackageOrigin::ConfPack { plugin } if *plugin == install)
+                    })
+                    .map_or(Target::Unknown, |(pkg, _)| Target::Package(pkg)),
+            });
+        }
+        PRELUDE
+            .iter()
+            .find(|p| **p == name)
+            .map(|p| Target::Prelude(p))
+    }
+
+    /// Reports `name`, read at `span` of `file`, as undefined, with the best hint:
+    /// the plugin or package import it lacks, else the nearest visible name. `locals`
+    /// are the visible locals, innermost first, all in `file`.
+    pub(crate) fn undefined(
+        &mut self,
+        file: FileId,
+        span: Span,
+        name: &str,
+        locals: &[(&str, Span)],
+    ) {
+        let mut diag = Diagnostic::error(span, format!("unknown name \"{name}\""));
+        let pkg = self.file_pkg[&file];
+        let names = &self.names[&file];
+        let imported: HashSet<&str> = names.plugins.values().map(|p| p.install).collect();
+        let installs: Vec<&str> = self
+            .opts
+            .installed
+            .iter()
+            .filter(|p| {
+                p.shape != PluginShape::Companion
+                    && p.leaf() == name
+                    && !imported.contains(p.name.as_str())
+            })
+            .map(|p| p.name.as_str())
+            .collect();
+        if !installs.is_empty() {
+            diag = diag.hint(import_hint(name, &installs));
+        } else if name != MAIN && self.program.packages.contains_key(name) {
+            diag = diag.hint(if name == pkg {
+                format!("{name} is this file's own package: use its names without the package")
+            } else {
+                format!("package {name} is not imported in this file: add import \"{name}\"")
+            });
+        } else {
+            let mut candidates: Vec<(&str, Option<String>)> = locals
+                .iter()
+                .map(|(local, at)| (*local, Some(self.at(file, *at))))
+                .collect();
+            candidates.extend(
+                self.tables[pkg]
+                    .iter()
+                    .map(|(top, t)| (*top, Some(self.at(t.file, t.span)))),
+            );
+            let mut imported: Vec<&str> = names
+                .packages
+                .keys()
+                .chain(names.plugins.keys())
+                .copied()
+                .collect();
+            imported.sort_unstable();
+            candidates.extend(imported.into_iter().map(|n| (n, None)));
+            candidates.extend(STD.iter().chain(&PRELUDE).map(|n| (*n, None)));
+            let spellings: Vec<&str> = candidates.iter().map(|(n, _)| *n).collect();
+            if let Some(near) = nearest(name, &spellings) {
+                let at = candidates
+                    .iter()
+                    .find(|(n, _)| *n == near)
+                    .and_then(|(_, at)| at.clone());
+                diag = diag.hint(match at {
+                    Some(at) => format!("did you mean \"{near}\" {at}?"),
+                    None => format!("did you mean \"{near}\"?"),
+                });
+            }
+        }
+        self.push(file, diag);
+    }
+
+    /// Reports `member` of package `pkg`, read at `span` of `file`, as unknown.
+    pub(crate) fn unknown_member(&mut self, file: FileId, span: Span, pkg: &str, member: &str) {
+        let table = &self.tables[pkg];
+        let spellings: Vec<&str> = table.keys().copied().collect();
+        let mut diag = Diagnostic::error(span, format!("package {pkg} has no name \"{member}\""));
+        if let Some(near) = nearest(member, &spellings) {
+            let top = &table[near];
+            diag = diag.hint(format!(
+                "did you mean \"{near}\" {}?",
+                self.at(top.file, top.span)
+            ));
+        }
+        self.push(file, diag);
+    }
+
+    /// Reports `key` as no expansion of the templated name `shown`, whose keys are
+    /// `keys`.
+    pub(crate) fn unknown_expansion(
+        &mut self,
+        file: FileId,
+        span: Span,
+        shown: &str,
+        key: &str,
+        keys: &[String],
+    ) {
+        let spellings: Vec<&str> = keys.iter().map(String::as_str).collect();
+        let diag = Diagnostic::error(span, format!("{shown} has no expansion \"{key}\""));
+        let diag = match nearest(key, &spellings) {
+            Some(near) => diag.hint(format!("did you mean \"{near}\"?")),
+            None if keys.is_empty() => diag.note("it has no expansions"),
+            None => diag.note(format!("its expansions are {}", keys.join(", "))),
+        };
+        self.push(file, diag);
+    }
+
+    /// Reports a package, plugin or std namespace, named `name` at `span`, used as a
+    /// value.
+    pub(crate) fn not_a_value(&mut self, file: FileId, span: Span, target: Target<'p>, name: &str) {
+        let what = match target {
+            Target::Package(pkg) => format!("package {pkg}"),
+            Target::Plugin => format!("plugin {name}"),
+            Target::Std(ns) => format!("std namespace {ns}"),
+            _ => return,
+        };
+        self.push(
+            file,
+            Diagnostic::error(span, format!("{what} is not a value"))
+                .hint(format!("name one of its members, as in {name}.<name>")),
+        );
+    }
+
+    /// Reads `env.NAME` from the daemon's environment. `Some(None)` is an unset or
+    /// empty variable where `absent_ok` allows one; `None` is one reported.
+    pub(crate) fn read_env(
+        &mut self,
+        file: FileId,
+        span: Span,
+        name: &str,
+        absent_ok: bool,
+    ) -> Option<Option<String>> {
+        let state = match (self.opts.env)(name) {
+            Some(value) if !value.is_empty() => return Some(Some(value)),
+            Some(_) => "empty",
+            None => "not set",
+        };
+        if absent_ok {
+            return Some(None);
+        }
+        self.push(
+            file,
+            Diagnostic::error(span, format!("environment variable {name} is {state}")).hint(
+                format!(
+                    "set it in the daemon's environment, or give a default: env.{name} ?? \"…\""
+                ),
+            ),
+        );
+        None
+    }
+
+    // --- Step 4: the code walk (§3.5, §7.2, §7.3) -------------------------------------
+
+    fn walk_all(&mut self) {
+        let program = self.program;
+        for (pkg, package) in &program.packages {
+            for file in &package.files {
+                let mut walk = Walk {
+                    file: file.id,
+                    pkg,
+                    frames: Vec::new(),
+                };
+                for item in &file.ast.items {
+                    self.walk_item(&mut walk, item);
+                }
+            }
+        }
+    }
+
+    fn walk_item(&mut self, w: &mut Walk<'p>, item: &'p Item) {
+        match item {
+            Item::Decl(decl) => match &decl.value {
+                // A plain constant is resolved as it is evaluated. A templated one, and
+                // an index, are evaluated once per expansion, which may be none, so they
+                // are resolved here too; what both report is deduplicated.
+                DeclValue::Const(value) => {
+                    if let Some(index) = &decl.name.index {
+                        self.walk_expr(w, index, VALUE);
+                        self.walk_expr(w, value, VALUE);
+                    }
+                }
+                DeclValue::Def(def) => {
+                    if let Some(index) = &decl.name.index {
+                        self.walk_expr(w, index, VALUE);
+                    }
+                    if let Some(kind) = &def.arg {
+                        self.check_kind(w.file, def.kind, kind);
+                    }
+                    if let Some(body) = &def.body {
+                        self.walk_body(w, body);
+                    }
+                }
+                DeclValue::Proc(proc) => {
+                    if let Some(index) = &decl.name.index {
+                        self.walk_expr(w, index, VALUE);
+                    }
+                    for param in &proc.params {
+                        if let Some(ty) = &param.ty {
+                            self.walk_type(w.file, ty);
+                        }
+                        if let Some(default) = &param.default {
+                            self.walk_expr(w, default, VALUE);
+                        }
+                    }
+                    if let Some(ty) = &proc.ret {
+                        self.walk_type(w.file, ty);
+                    }
+                    w.frames.push(Vec::new());
+                    for param in &proc.params {
+                        self.declare(w, &param.name, Role::Param);
+                    }
+                    self.walk_block(w, &proc.body);
+                    w.frames.pop();
+                }
+            },
+            Item::For(tfor) => {
+                // A nested `for`'s value is evaluated once per row of the one around
+                // it, which may have none, so it is resolved here too.
+                self.walk_iter(w, &tfor.head.iter);
+                w.frames.push(Vec::new());
+                for bind in &tfor.head.binds {
+                    self.declare(w, bind, Role::Loop);
+                }
+                for item in &tfor.items {
+                    self.walk_item(w, item);
+                }
+                w.frames.pop();
+            }
+            Item::Daemon(daemon) => self.walk_body(w, &daemon.body),
+        }
+    }
+
+    fn walk_type(&mut self, file: FileId, ty: &'p ast::Type) {
+        match &ty.kind {
+            TypeKind::Agent(Some(kind)) => self.check_kind(file, DefKind::Agent, kind),
+            TypeKind::List(item) | TypeKind::Map(item) => self.walk_type(file, item),
+            _ => {}
+        }
+    }
+
+    fn walk_body(&mut self, w: &mut Walk<'p>, body: &'p Body) {
+        for setting in &body.settings {
+            match &setting.value {
+                SettingValue::Expr(value) => match &value.kind {
+                    ExprKind::Name(_) => self.walk_expr(w, value, ENUM),
+                    ExprKind::List(items) => {
+                        for item in items {
+                            let pos = match item.kind {
+                                ExprKind::Name(_) => ENUM,
+                                _ => VALUE,
+                            };
+                            self.walk_expr(w, item, pos);
+                        }
+                    }
+                    _ => self.walk_expr(w, value, VALUE),
+                },
+                SettingValue::Jitter { lo, hi, .. } => {
+                    self.walk_expr(w, lo, VALUE);
+                    self.walk_expr(w, hi, VALUE);
+                }
+                SettingValue::Block(block) => self.walk_block(w, block),
+                SettingValue::Body(body) => self.walk_body(w, body),
+            }
+        }
+    }
+
+    fn walk_block(&mut self, w: &mut Walk<'p>, block: &'p Block) {
+        w.frames.push(Vec::new());
+        for stmt in &block.stmts {
+            self.walk_stmt(w, stmt);
+        }
+        w.frames.pop();
+    }
+
+    fn walk_stmt(&mut self, w: &mut Walk<'p>, stmt: &'p Stmt) {
+        match &stmt.kind {
+            StmtKind::Let { name, value } => {
+                self.walk_expr(w, value, VALUE);
+                self.declare(w, name, Role::Local);
+            }
+            StmtKind::Assign { target, value, .. } => {
+                self.walk_assign(w, target);
+                self.walk_expr(w, value, VALUE);
+            }
+            StmtKind::If(stmt) => {
+                let mut next = Some(stmt);
+                while let Some(stmt) = next {
+                    self.walk_expr(w, &stmt.cond, VALUE);
+                    self.walk_block(w, &stmt.then);
+                    next = match &stmt.else_ {
+                        Some(Else::If(stmt)) => Some(stmt),
+                        Some(Else::Block(block)) => {
+                            self.walk_block(w, block);
+                            None
+                        }
+                        None => None,
+                    };
+                }
+            }
+            StmtKind::For(stmt) => self.walk_for(w, stmt),
+            StmtKind::Parallel { max, body } => {
+                if let Some(max) = max {
+                    self.walk_expr(w, max, VALUE);
+                }
+                match body {
+                    ParallelBody::Block(block) => self.walk_block(w, block),
+                    ParallelBody::For(stmt) => self.walk_for(w, stmt),
+                }
+            }
+            StmtKind::With { scope, body } => {
+                self.walk_expr(w, scope, VALUE);
+                self.walk_block(w, body);
+            }
+            StmtKind::Return(value) => {
+                if let Some(value) = value {
+                    self.walk_expr(w, value, VALUE);
+                }
+            }
+            StmtKind::Break | StmtKind::Fail(None) => {}
+            StmtKind::Fail(Some(lit)) | StmtKind::Shell(lit) => self.walk_str(w, lit),
+            StmtKind::Block(block) => self.walk_block(w, block),
+            StmtKind::Expr(value) => self.walk_expr(w, value, VALUE),
+        }
+    }
+
+    fn walk_for(&mut self, w: &mut Walk<'p>, stmt: &'p ForStmt) {
+        self.walk_iter(w, &stmt.head.iter);
+        w.frames.push(Vec::new());
+        for bind in &stmt.head.binds {
+            self.declare(w, bind, Role::Loop);
+        }
+        self.walk_block(w, &stmt.body);
+        w.frames.pop();
+    }
+
+    /// A `for`'s iterated value, in the scope around the `for`.
+    fn walk_iter(&mut self, w: &mut Walk<'p>, iter: &'p ForIter) {
+        match iter {
+            ForIter::Expr(iter) => self.walk_expr(w, iter, VALUE),
+            ForIter::Range { lo, hi } => {
+                self.walk_expr(w, lo, VALUE);
+                self.walk_expr(w, hi, VALUE);
+            }
+        }
+    }
+
+    fn walk_str(&mut self, w: &mut Walk<'p>, lit: &'p StrLit) {
+        for part in &lit.parts {
+            if let StrPart::Interp(value) = part {
+                self.walk_expr(w, value, VALUE);
+            }
+        }
+    }
+
+    fn walk_expr(&mut self, w: &mut Walk<'p>, expr: &'p Expr, pos: Pos) {
+        match &expr.kind {
+            ExprKind::Int(_)
+            | ExprKind::Duration { .. }
+            | ExprKind::Bool(_)
+            | ExprKind::SelfRef
+            | ExprKind::Error => {}
+            ExprKind::Str(lit) => self.walk_str(w, lit),
+            ExprKind::Name(name) => {
+                if let Some(target) = self.walk_root(w, name, expr.span, pos.enum_word) {
+                    self.not_a_value(w.file, expr.span, target, name);
+                }
+            }
+            ExprKind::List(items) => {
+                for item in items {
+                    self.walk_expr(w, item, VALUE);
+                }
+            }
+            ExprKind::Map(entries) => {
+                for entry in entries {
+                    self.walk_expr(w, &entry.value, VALUE);
+                }
+            }
+            ExprKind::Paren(inner) => self.walk_expr(
+                w,
+                inner,
+                Pos {
+                    absent_ok: pos.absent_ok,
+                    ..VALUE
+                },
+            ),
+            ExprKind::Unary { operand, .. } => self.walk_expr(w, operand, VALUE),
+            ExprKind::Binary { op, lhs, rhs, .. } => {
+                let coalesce = *op == ast::BinaryOp::Coalesce;
+                let lhs_pos = Pos {
+                    absent_ok: coalesce,
+                    ..VALUE
+                };
+                let rhs_pos = Pos {
+                    absent_ok: coalesce && pos.absent_ok,
+                    ..VALUE
+                };
+                self.walk_expr(w, lhs, lhs_pos);
+                self.walk_expr(w, rhs, rhs_pos);
+            }
+            ExprKind::Field { .. } => self.walk_chain(w, expr, pos),
+            ExprKind::Index { base, index } => {
+                if let ExprKind::Name(name) = &base.kind {
+                    if let Some(target @ (Target::Package(_) | Target::Plugin)) =
+                        self.walk_root(w, name, base.span, false)
+                    {
+                        self.not_a_value(w.file, base.span, target, name);
+                    }
+                } else {
+                    self.walk_expr(w, base, VALUE);
+                }
+                self.walk_expr(w, index, VALUE);
+            }
+            ExprKind::Call { callee, args } => {
+                let enums = self.takes_enums(w, callee);
+                self.walk_expr(
+                    w,
+                    callee,
+                    Pos {
+                        callee: true,
+                        ..VALUE
+                    },
+                );
+                for arg in args {
+                    let pos = if enums { ENUM } else { VALUE };
+                    self.walk_expr(w, &arg.value, pos);
+                }
+            }
+            ExprKind::Send { agent, prompt } => {
+                self.walk_expr(w, agent, VALUE);
+                self.walk_expr(w, prompt, VALUE);
+            }
+        }
+    }
+
+    /// Resolves the name `name` at `span` in the walk, reporting it when it is `_` or
+    /// undefined (unless `enum_word`). Returns the target when it is a package, plugin
+    /// or std namespace, for the caller to judge; `None` for anything else.
+    fn walk_root(
+        &mut self,
+        w: &Walk<'p>,
+        name: &str,
+        span: Span,
+        enum_word: bool,
+    ) -> Option<Target<'p>> {
+        if name == "_" {
+            self.discard_read(w.file, span);
+            return None;
+        }
+        if w.local(name).is_some() {
+            return None;
+        }
+        match self.lookup(w.file, name) {
+            Some(target @ (Target::Package(_) | Target::Plugin | Target::Std(_))) => Some(target),
+            Some(_) => None,
+            None => {
+                if !enum_word {
+                    let locals = w.visible();
+                    self.undefined(w.file, span, name, &locals);
+                }
+                None
+            }
+        }
+    }
+
+    /// Whether a call to `callee` takes bare enum words: a std or plugin member.
+    fn takes_enums(&self, w: &Walk<'p>, callee: &Expr) -> bool {
+        let (root, members) = flatten(callee);
+        let ExprKind::Name(name) = &root.kind else {
+            return false;
+        };
+        !members.is_empty()
+            && w.local(name).is_none()
+            && matches!(
+                self.lookup(w.file, name),
+                Some(Target::Std(_) | Target::Plugin)
+            )
+    }
+
+    /// A field chain, `a.b.c`: its root is resolved, and the members a package or a
+    /// templated name must have are checked. A std namespace's, a plugin's and a value's
+    /// members are the type checker's.
+    fn walk_chain(&mut self, w: &mut Walk<'p>, expr: &'p Expr, pos: Pos) {
+        let (root, members) = flatten(expr);
+        let ExprKind::Name(name) = &root.kind else {
+            self.walk_expr(w, root, VALUE);
+            return;
+        };
+        if name == "_" {
+            self.discard_read(w.file, root.span);
+            return;
+        }
+        if w.local(name).is_some() {
+            return;
+        }
+        let Some(target) = self.lookup(w.file, name) else {
+            let locals = w.visible();
+            self.undefined(w.file, root.span, name, &locals);
+            return;
+        };
+        let (member, base) = members[0];
+        match target {
+            Target::Package(pkg) => {
+                let key = member_key(member);
+                let top = self.tables[pkg]
+                    .get_key_value(key.as_str())
+                    .map(|(n, t)| (*n, matches!(t.kind, TopKind::Group(_))));
+                match top {
+                    None => self.unknown_member(w.file, member_span(member), pkg, &key),
+                    Some((base_name, true)) => {
+                        if let Some(&(next, next_base)) = members.get(1) {
+                            self.check_expansion(w.file, pkg, base_name, next, next_base);
+                        }
+                    }
+                    Some(_) => {}
+                }
+            }
+            Target::Group {
+                pkg,
+                base: base_name,
+            } => {
+                self.check_expansion(w.file, pkg, base_name, member, base);
+            }
+            Target::Std("env") => {
+                let Member::Name(var) = member else { return };
+                let vars = var.name == "vars" && pos.callee && members.len() == 1;
+                if !vars {
+                    let span = Span::new(root.span.start, var.span.end);
+                    let absent_ok = pos.absent_ok && members.len() == 1;
+                    self.read_env(w.file, span, &var.name, absent_ok);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Checks that `member`, read off templated name `base` of `pkg` at `base_span`,
+    /// is one of its expansions.
+    fn check_expansion(
+        &mut self,
+        file: FileId,
+        pkg: &'p str,
+        base: &'p str,
+        member: &'p Member,
+        base_span: Span,
+    ) {
+        let key = member_key(member);
+        if let Some(keys) = self.missing_expansion(pkg, base, &key) {
+            let shown = self.text(file, base_span);
+            self.unknown_expansion(file, member_span(member), shown, &key, &keys);
+        }
+    }
+
+    fn walk_assign(&mut self, w: &mut Walk<'p>, target: &'p Expr) {
+        let mut root = target;
+        loop {
+            match &root.kind {
+                ExprKind::Field { base, .. } => root = base,
+                ExprKind::Index { base, index } => {
+                    self.walk_expr(w, index, VALUE);
+                    root = base;
+                }
+                _ => break,
+            }
+        }
+        // The parser takes only a name followed by fields and indexes as a target.
+        let ExprKind::Name(name) = &root.kind else {
+            return;
+        };
+        if name == "_" {
+            self.discard_declared(w.file, root.span);
+            return;
+        }
+        let (message, hint) = if let Some(local) = w.local(name) {
+            if local.role != Role::Loop {
+                return;
+            }
+            (
+                format!("cannot assign to loop variable \"{name}\""),
+                Some("copy it into a local with :="),
+            )
+        } else {
+            let fixed = Some("definitions are fixed at load");
+            match self.lookup(w.file, name) {
+                None => {
+                    let locals = w.visible();
+                    self.undefined(w.file, root.span, name, &locals);
+                    return;
+                }
+                Some(Target::Unknown) => return,
+                Some(Target::Decl { decl, .. }) => match &decl.value {
+                    DeclValue::Const(_) => (
+                        format!("cannot assign to constant \"{name}\""),
+                        Some("constants are immutable; copy it into a local with :="),
+                    ),
+                    DeclValue::Def(def) => (
+                        format!("cannot assign to {} \"{name}\"", def.kind.as_str()),
+                        fixed,
+                    ),
+                    DeclValue::Proc(_) => (format!("cannot assign to proc \"{name}\""), fixed),
+                },
+                Some(Target::Group { .. }) => {
+                    (format!("cannot assign to template \"{name}\""), fixed)
+                }
+                Some(Target::Package(pkg)) => (
+                    format!("cannot assign to a name of package \"{pkg}\""),
+                    None,
+                ),
+                Some(Target::Plugin) => (
+                    format!("cannot assign to a name of plugin \"{name}\""),
+                    None,
+                ),
+                Some(Target::Std(ns)) => (
+                    format!("cannot assign to a name of std namespace \"{ns}\""),
+                    None,
+                ),
+                Some(Target::Prelude(p)) => {
+                    (format!("cannot assign to prelude function \"{p}\""), None)
+                }
+            }
+        };
+        let diag = Diagnostic::error(target.span, message);
+        self.push(
+            w.file,
+            if let Some(hint) = hint {
+                diag.hint(hint)
+            } else {
+                diag
+            },
+        );
+    }
+
+    /// Declares `ident` in the innermost frame as a `role`, after the §2.4, §2.5 and
+    /// §7.2 checks. `_` binds nothing: it is legal only as a loop variable.
+    fn declare(&mut self, w: &mut Walk<'p>, ident: &'p Ident, role: Role) {
+        let (file, name) = (w.file, ident.name.as_str());
+        if name == "_" {
+            if role != Role::Loop {
+                self.discard_declared(file, ident.span);
+            }
+            return;
+        }
+        let local = Local {
+            name,
+            span: ident.span,
+            role,
+        };
+        if is_reserved(name) {
+            // Bound all the same, so its uses do not report again.
+            self.reserved(file, ident.span, name);
+            w.frames
+                .last_mut()
+                .expect("a declaration is inside a frame")
+                .push(local);
+            return;
+        }
+        let frame = w.frames.last().expect("a declaration is inside a frame");
+        if let Some(first) = frame.iter().find(|l| l.name == name) {
+            let at = self.at(file, first.span);
+            let diag = match role {
+                Role::Param => Diagnostic::error(
+                    ident.span,
+                    format!("parameter \"{name}\" is declared twice"),
+                )
+                .note(format!("the first is here {at}")),
+                Role::Local => Diagnostic::error(
+                    ident.span,
+                    format!("\"{name}\" is already declared in this block"),
+                )
+                .note(format!("the first is here {at}"))
+                .hint("use `=` to reassign"),
+                Role::Loop => {
+                    Diagnostic::error(ident.span, format!("\"{name}\" is already declared"))
+                        .note(format!("the first is here {at}"))
+                }
+            };
+            self.push(file, diag);
+            return;
+        }
+        if let Some(note) = self.shadowed(w, name) {
+            self.push(
+                file,
+                Diagnostic::error(ident.span, format!("\"{name}\" is already declared"))
+                    .note(note)
+                    .hint(SHADOW_HINT),
+            );
+        } else if let Some(other) = frame.iter().find(|l| l.name.eq_ignore_ascii_case(name)) {
+            let note = format!(
+                "\"{}\" is declared here {}",
+                other.name,
+                self.at(file, other.span)
+            );
+            self.push(file, case_only(ident.span, name, other.name, note));
+        }
+        w.frames
+            .last_mut()
+            .expect("a declaration is inside a frame")
+            .push(local);
+    }
+
+    /// The note naming what `name` would shadow (§7.2), if anything: a visible local,
+    /// parameter or loop variable, a top-level name of the package, or a name imported
+    /// in the file.
+    fn shadowed(&self, w: &Walk<'p>, name: &str) -> Option<String> {
+        if let Some(local) = w.local(name) {
+            let at = self.at(w.file, local.span);
+            return Some(format!("the {} {name} is here {at}", local.role.noun()));
+        }
+        if let Some(top) = self.tables[w.pkg].get(name) {
+            let at = self.at(top.file, top.span);
+            return Some(format!("the top-level {name} is here {at}"));
+        }
+        let names = &self.names[&w.file];
+        if let Some(&span) = names.packages.get(name) {
+            let at = self.at(w.file, span);
+            return Some(format!("the imported package {name} is here {at}"));
+        }
+        if let Some(plugin) = names.plugins.get(name) {
+            let at = self.at(w.file, plugin.span);
+            return Some(format!("the imported plugin {name} is here {at}"));
+        }
+        None
+    }
+
+    /// Checks the kind of an `agent(K)` or `service(K)` (§4.2, §16.3): a compiled-in
+    /// kind, or a provider plugin this file imports, whose kinds the plugin checks.
+    fn check_kind(&mut self, file: FileId, def: DefKind, kind: &QName) {
+        let compiled: &[&str] = match def {
+            DefKind::Agent => &AGENT_KINDS,
+            DefKind::Service => &SERVICE_KINDS,
+            DefKind::Queue | DefKind::Sandbox => return,
+        };
+        let first = kind.segments[0].name.as_str();
+        let is_compiled = compiled.contains(&first);
+        if is_compiled && kind.segments.len() == 1 {
+            return;
+        }
+        let names = &self.names[&file];
+        if !is_compiled {
+            if let Some(plugin) = names.plugins.get(first) {
+                match plugin.index.map(|i| self.opts.installed[i].shape) {
+                    // Not installed, or a companion: the loader reported the import.
+                    None | Some(PluginShape::Companion | PluginShape::Provider) => return,
+                    Some(PluginShape::ConfPack) => {}
+                }
+            }
+        }
+        let written = self.text(file, kind.span);
+        let what = def.as_str();
+        let mut diag = Diagnostic::error(kind.span, format!("unknown {what} kind \"{written}\""));
+        let imported: HashSet<&str> = names.plugins.values().map(|p| p.install).collect();
+        let installs: Vec<&str> = self
+            .opts
+            .installed
+            .iter()
+            .filter(|p| {
+                p.shape == PluginShape::Provider
+                    && p.leaf() == first
+                    && !imported.contains(p.name.as_str())
+            })
+            .map(|p| p.name.as_str())
+            .collect();
+        let mut providers: Vec<&str> = names
+            .plugins
+            .iter()
+            .filter(|(_, p)| {
+                p.index
+                    .is_some_and(|i| self.opts.installed[i].shape == PluginShape::Provider)
+            })
+            .map(|(name, _)| *name)
+            .collect();
+        providers.sort_unstable();
+        let candidates: Vec<&str> = compiled.iter().copied().chain(providers).collect();
+        if !is_compiled && !installs.is_empty() {
+            diag = diag.hint(import_hint(first, &installs));
+        } else if let Some(near) = nearest(first, &candidates).filter(|_| !is_compiled) {
+            diag = diag.hint(format!("did you mean \"{near}\"?"));
+        } else {
+            diag = diag.hint(format!(
+                "compiled-in {what} kinds are {}; a plugin adds its kinds where it is imported",
+                and_list(compiled)
+            ));
+        }
+        self.push(file, diag);
+    }
+
+    // --- The result -------------------------------------------------------------------
+
+    fn finish(mut self) -> Resolved<'p> {
+        let mut packages = BTreeMap::new();
+        for (&pkg, table) in &self.tables {
+            let mut names = BTreeMap::new();
+            for (&name, top) in table {
+                let entry = match &top.kind {
+                    TopKind::Decl(decl) => TopName::Decl(Declared {
+                        identity: identity(pkg, name),
+                        file: top.file,
+                        decl,
+                        bindings: Vec::new(),
+                        value: self.memo.const_value(pkg, name),
+                    }),
+                    TopKind::Group(_) => TopName::Group(self.memo.expansions_of(pkg, name)),
+                };
+                names.insert(name.to_string(), entry);
+            }
+            packages.insert(pkg.to_string(), PackageNames { names });
+        }
+        let installed = self.opts.installed;
+        let files = self
+            .names
+            .iter()
+            .map(|(&id, names)| {
+                let scope = FileScope {
+                    packages: names.packages.keys().map(|n| n.to_string()).collect(),
+                    plugins: names
+                        .plugins
+                        .iter()
+                        .map(|(name, p)| {
+                            let plugin = ImportedPlugin {
+                                install: p.install.to_string(),
+                                shape: p.index.map(|i| installed[i].shape),
+                            };
+                            (name.to_string(), plugin)
+                        })
+                        .collect(),
+                };
+                (id, scope)
+            })
+            .collect();
+        let mut seen = HashSet::new();
+        self.diags.retain(|d| {
+            let span = d.diagnostic.span;
+            seen.insert((d.file, span.start, span.end, d.diagnostic.message.clone()))
+        });
+        self.diags
+            .sort_by_key(|d| (d.file, d.diagnostic.span.start));
+        Resolved {
+            packages,
+            files,
+            diagnostics: self.diags,
+        }
+    }
+}
+
+// --- Helpers --------------------------------------------------------------------------
+
+fn is_reserved(name: &str) -> bool {
+    RESERVED.contains(&name)
+}
+
+/// The qualified identity of `name` in package `pkg` (§3.6).
+pub(crate) fn identity(pkg: &str, name: &str) -> String {
+    if pkg == MAIN {
+        name.to_string()
+    } else {
+        format!("{pkg}.{name}")
+    }
+}
+
+/// The last segment of a plugin's install name (§16.2).
+fn leaf(install: &str) -> &str {
+    install.rsplit('/').next().unwrap_or(install)
+}
+
+/// An `as` name for `install` that no other plugin shares: its scope and leaf.
+fn alias_for(install: &str) -> String {
+    install
+        .trim_start_matches('@')
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect()
+}
+
+/// §16.1's hint for a plugin named `name` that the file does not import, any of
+/// `installs` being the plugin meant.
+fn import_hint(name: &str, installs: &[&str]) -> String {
+    let imports: Vec<String> = installs
+        .iter()
+        .map(|install| format!("import \"{install}\""))
+        .collect();
+    format!(
+        "no plugin named {name} is imported in this file: add {}",
+        imports.join(" or ")
+    )
+}
+
+/// `a, b and c`.
+fn and_list(items: &[&str]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => one.to_string(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// §2.4's case-only duplicate, `name` at `span` against `other`, which `note` locates.
+fn case_only(span: Span, name: &str, other: &str, note: String) -> Diagnostic {
+    Diagnostic::error(
+        span,
+        format!("\"{name}\" and \"{other}\" differ only in case"),
+    )
+    .note(note)
+    .hint("names are case-sensitive but must not differ only in case; rename one")
+}
+
+/// `expr`'s field chain: its root and each member with the span of what it is read
+/// off, innermost first. A root that is not a field is `expr` itself, with no members.
+pub(crate) fn flatten(expr: &Expr) -> (&Expr, Vec<(&Member, Span)>) {
+    let mut members = Vec::new();
+    let mut root = expr;
+    while let ExprKind::Field { base, member } = &root.kind {
+        members.push((member, base.span));
+        root = base;
+    }
+    members.reverse();
+    (root, members)
+}
+
+/// A member as a key: its name, or a copy index in decimal (§4.4, §12.5).
+pub(crate) fn member_key(member: &Member) -> String {
+    match member {
+        Member::Name(name) => name.name.clone(),
+        Member::Copy { index, .. } => index.to_string(),
+    }
+}
+
+pub(crate) fn member_span(member: &Member) -> Span {
+    match member {
+        Member::Name(name) => name.span,
+        Member::Copy { span, .. } => *span,
+    }
+}
+
+/// The names and spans of template bindings, innermost first, as the undefined-name
+/// hint takes visible locals.
+pub(crate) fn bind_spans<'b>(binds: &'b [Bind<'_>]) -> Vec<(&'b str, Span)> {
+    binds.iter().rev().map(|b| (b.name, b.span)).collect()
+}

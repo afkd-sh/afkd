@@ -1,0 +1,1544 @@
+//! Load-time values (lang-v2 §4.1, §4.4, §5.7, §6, §19.2): the constant evaluator and
+//! template expansion, which [`resolve`](crate::resolve()) drives.
+//!
+//! A constant evaluates to a [`Value`]. One that holds `run.*` is partly
+//! [`Deferred`]: what is known at load is folded, and the rest is kept as a tree to be
+//! resolved per run (§19.2). Expansion of a top-level `for` computes its keys, and the
+//! values of the templated constants it declares, lazily and memoized together with
+//! the constants, so a template may iterate a constant that reads another template's
+//! expansion, and a cycle through either is one error naming the chain.
+//!
+//! Decisions the spec leaves to the evaluator:
+//! - **Type errors are the checker's.** An operand of the wrong type (`"a" + 1`) makes
+//!   the constant fail without a message here, so one mistake is not reported twice.
+//!   Failures of the value itself are reported: overflow, division by zero, a missing
+//!   key without `??`, a list index out of range, an unset or empty `env.NAME`.
+//! - **No cascades.** A failed constant has no value, and whatever reads it fails
+//!   silently.
+//! - **Both operands of `&&` and `||` are evaluated.** A constant has no effects, so
+//!   short-circuiting would only hide a wrong name on the right.
+//! - **A template key** is a string, or an int written in decimal; keys differing only
+//!   in case collide, since identities must stay distinct on case-insensitive
+//!   filesystems (§3.6). Maps iterate in byte-wise key order (§7.5).
+//! - **Expansion is bounded.** A top-level `for` iterates at most [`MAX_ITEMS`] items,
+//!   its nested `for`s' included, counted before a range is built; past that it is an
+//!   error and expands nothing.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fmt;
+use std::ops::{ControlFlow, Range};
+
+use crate::ast::{
+    self, BinaryOp, DeclValue, Expr, ExprKind, ForHead, ForIter, Item, Member, StrLit, StrPart,
+    TemplateFor, UnaryOp,
+};
+use crate::diag::{Diagnostic, Span};
+use crate::package::FileId;
+use crate::resolve::{
+    bind_spans, flatten, identity, member_key, member_span, Declared, Resolver, Target, Top,
+    TopFor, TopKind,
+};
+use crate::suggest::nearest;
+
+/// A value known at load, or partly known and partly [`Deferred`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Value {
+    /// An `int`.
+    Int(i64),
+    /// A `bool`.
+    Bool(bool),
+    /// A `string`.
+    Str(String),
+    /// A `duration`, in milliseconds.
+    Duration(i64),
+    /// A `list`.
+    List(Vec<Value>),
+    /// A `map`, in byte-wise key order.
+    Map(BTreeMap<String, Value>),
+    /// A value that holds `run.*`, resolved per run.
+    Deferred(Box<Deferred>),
+}
+
+/// What a value holding `run.*` keeps until the run (§19.2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Deferred {
+    /// `run.<field>`; the field is the checker's to validate.
+    Run(String),
+    /// A string with a deferred interpolation.
+    Interp(Vec<Piece>),
+    /// A unary operator over a deferred operand.
+    Unary(UnaryOp, Value),
+    /// A binary operator with a deferred operand.
+    Binary(BinaryOp, Value, Value),
+}
+
+/// A piece of a [`Deferred::Interp`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Piece {
+    /// Text, known at load.
+    Text(String),
+    /// A deferred value, interpolated per run.
+    Value(Value),
+}
+
+impl Value {
+    /// The text `#{…}` inserts for this value (§2.6): a string as is, an int in
+    /// decimal, a bool as `true` or `false`, a duration in its largest whole unit.
+    /// `None` for a value that does not interpolate, or a deferred one.
+    pub fn interp_text(&self) -> Option<String> {
+        match self {
+            Value::Str(text) => Some(text.clone()),
+            Value::Int(value) => Some(value.to_string()),
+            Value::Bool(value) => Some(value.to_string()),
+            Value::Duration(ms) => Some(duration_text(*ms)),
+            Value::List(_) | Value::Map(_) | Value::Deferred(_) => None,
+        }
+    }
+
+    /// Whether the value, or any item or entry of it, is deferred.
+    pub fn is_deferred(&self) -> bool {
+        match self {
+            Value::Deferred(_) => true,
+            Value::List(items) => items.iter().any(Value::is_deferred),
+            Value::Map(entries) => entries.values().any(Value::is_deferred),
+            Value::Int(_) | Value::Bool(_) | Value::Str(_) | Value::Duration(_) => false,
+        }
+    }
+
+    /// How a note names the value's kind.
+    fn describe(&self) -> &'static str {
+        match self {
+            Value::Int(_) => "an int",
+            Value::Bool(_) => "a bool",
+            Value::Str(_) => "a string",
+            Value::Duration(_) => "a duration",
+            Value::List(_) => "a list",
+            Value::Map(_) => "a map",
+            Value::Deferred(_) => "run.* (deferred)",
+        }
+    }
+}
+
+fn deferred(value: Deferred) -> Value {
+    Value::Deferred(Box::new(value))
+}
+
+/// `ms` in the largest of `h`, `m`, `s` and `ms` that divides it: `90m`, `1500ms`,
+/// `0s`, `-5m`.
+fn duration_text(ms: i64) -> String {
+    if ms == 0 {
+        return "0s".into();
+    }
+    let (per, unit) = [(3_600_000, "h"), (60_000, "m"), (1_000, "s")]
+        .into_iter()
+        .find(|(per, _)| ms % per == 0)
+        .unwrap_or((1, "ms"));
+    format!("{}{unit}", ms / per)
+}
+
+/// `text` as the inside of a `"…"` string: `"`, `\`, newline and tab escaped, `#{`
+/// written `##{`.
+fn escape(text: &str, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => out.write_str("\\\"")?,
+            '\\' => out.write_str("\\\\")?,
+            '\n' => out.write_str("\\n")?,
+            '\t' => out.write_str("\\t")?,
+            '#' if chars.peek() == Some(&'{') => out.write_str("##")?,
+            c => write!(out, "{c}")?,
+        }
+    }
+    Ok(())
+}
+
+fn is_ident(key: &str) -> bool {
+    let mut chars = key.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// The v2 source form: `"a\"b"`, `90m`, `[ 1, 2 ]`, `{ blog: 1, "web-ui": 2 }`,
+/// `"#{run.scratch_dir}/x"`.
+impl fmt::Display for Value {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Value::Int(value) => write!(f, "{value}"),
+            Value::Bool(value) => write!(f, "{value}"),
+            Value::Str(text) => {
+                f.write_str("\"")?;
+                escape(text, f)?;
+                f.write_str("\"")
+            }
+            Value::Duration(ms) => f.write_str(&duration_text(*ms)),
+            Value::List(items) if items.is_empty() => f.write_str("[ ]"),
+            Value::List(items) => {
+                f.write_str("[ ")?;
+                for (i, item) in items.iter().enumerate() {
+                    if i > 0 {
+                        f.write_str(", ")?;
+                    }
+                    write!(f, "{item}")?;
+                }
+                f.write_str(" ]")
+            }
+            Value::Map(entries) if entries.is_empty() => f.write_str("{ }"),
+            Value::Map(entries) => {
+                f.write_str("{ ")?;
+                for (i, (key, value)) in entries.iter().enumerate() {
+                    if i > 0 {
+                        f.write_str(", ")?;
+                    }
+                    if is_ident(key) {
+                        f.write_str(key)?;
+                    } else {
+                        f.write_str("\"")?;
+                        escape(key, f)?;
+                        f.write_str("\"")?;
+                    }
+                    write!(f, ": {value}")?;
+                }
+                f.write_str(" }")
+            }
+            Value::Deferred(value) => write!(f, "{value}"),
+        }
+    }
+}
+
+impl fmt::Display for Deferred {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        /// An operand, in parentheses when it is itself an operator.
+        fn operand(value: &Value, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            match value {
+                Value::Deferred(d) if matches!(**d, Deferred::Binary(..)) => write!(f, "({d})"),
+                value => write!(f, "{value}"),
+            }
+        }
+        match self {
+            Deferred::Run(field) => write!(f, "run.{field}"),
+            Deferred::Interp(pieces) => {
+                f.write_str("\"")?;
+                for piece in pieces {
+                    match piece {
+                        Piece::Text(text) => escape(text, f)?,
+                        Piece::Value(value) => write!(f, "#{{{value}}}")?,
+                    }
+                }
+                f.write_str("\"")
+            }
+            Deferred::Unary(op, value) => {
+                f.write_str(op.as_str())?;
+                operand(value, f)
+            }
+            Deferred::Binary(op, lhs, rhs) => {
+                operand(lhs, f)?;
+                write!(f, " {} ", op.as_str())?;
+                operand(rhs, f)
+            }
+        }
+    }
+}
+
+// --- The evaluator's state ----------------------------------------------------------
+
+/// A loop variable of a template expansion.
+#[derive(Debug, Clone)]
+pub(crate) struct Bind<'p> {
+    pub(crate) name: &'p str,
+    pub(crate) span: Span,
+    pub(crate) value: Value,
+}
+
+/// One expansion of an indexed declaration.
+struct Expansion<'p> {
+    pkg: &'p str,
+    base: &'p str,
+    key: String,
+    file: FileId,
+    decl: &'p ast::Decl,
+    binds: Vec<Bind<'p>>,
+}
+
+/// The most items a top-level template `for` iterates, its nested `for`s' included,
+/// so that `0..<9223372036854775807` is an error rather than an allocation.
+pub(crate) const MAX_ITEMS: usize = 10_000;
+
+/// A top-level `for` being expanded.
+struct Expanding<'p> {
+    out: Vec<Expansion<'p>>,
+    /// An expansion failed, so a key missing may not be truly missing.
+    failed: bool,
+    /// How many more items the `for` may iterate, [`MAX_ITEMS`] at first.
+    left: usize,
+}
+
+/// A top-level `for`, expanded: its expansions, and whether any failed.
+struct Expanded {
+    range: Range<usize>,
+    failed: bool,
+}
+
+/// A templated name's expansions, merged across the `for`s that feed it.
+struct Group {
+    /// Each key's expansion, an index into [`Memo::expansions`].
+    keys: BTreeMap<String, usize>,
+    /// Every feeding `for` expanded without error, so a key missing is truly missing.
+    complete: bool,
+}
+
+/// What a memoized evaluation is of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Node<'p> {
+    /// A plain constant, by package and name.
+    Const(&'p str, &'p str),
+    /// A top-level `for`, by index into [`Resolver::fors`].
+    For(usize),
+    /// A templated constant's value, by index into [`Memo::expansions`].
+    Tpl(usize),
+}
+
+/// The evaluator's memo, and the stack cycles are found on.
+#[derive(Default)]
+pub(crate) struct Memo<'p> {
+    values: HashMap<Node<'p>, Option<Value>>,
+    stack: Vec<Node<'p>>,
+    /// Nodes on a cycle: they end with no value, whatever they computed.
+    poisoned: HashSet<Node<'p>>,
+    fors: HashMap<usize, Expanded>,
+    expansions: Vec<Expansion<'p>>,
+    groups: HashMap<(&'p str, &'p str), Group>,
+}
+
+impl<'p> Memo<'p> {
+    /// The value of constant `name` of `pkg`, if it evaluated.
+    pub(crate) fn const_value(&self, pkg: &'p str, name: &'p str) -> Option<Value> {
+        self.values.get(&Node::Const(pkg, name)).cloned().flatten()
+    }
+
+    /// The expansions of templated name `base` of `pkg`, by key.
+    pub(crate) fn expansions_of(
+        &self,
+        pkg: &'p str,
+        base: &'p str,
+    ) -> BTreeMap<String, Declared<'p>> {
+        let Some(group) = self.groups.get(&(pkg, base)) else {
+            return BTreeMap::new();
+        };
+        group
+            .keys
+            .iter()
+            .map(|(key, &index)| {
+                let expansion = &self.expansions[index];
+                let declared = Declared {
+                    identity: identity(pkg, &format!("{base}.{key}")),
+                    file: expansion.file,
+                    decl: expansion.decl,
+                    bindings: expansion
+                        .binds
+                        .iter()
+                        .map(|b| (b.name.to_string(), b.value.clone()))
+                        .collect(),
+                    value: self.values.get(&Node::Tpl(index)).cloned().flatten(),
+                };
+                (key.clone(), declared)
+            })
+            .collect()
+    }
+}
+
+/// What iterating a template `for`'s value gives.
+enum Iterated<'p> {
+    /// The bindings of each iteration.
+    Rows(Vec<Vec<Bind<'p>>>),
+    /// The value cannot be iterated at load, reported or the checker's.
+    Failed,
+    /// It has more items than the bound leaves, reported.
+    TooMany,
+}
+
+/// An expansion looked up by key.
+enum KeyLookup {
+    /// The expansion, an index into [`Memo::expansions`].
+    Found(usize),
+    /// No such key; these are the keys there are.
+    Missing(Vec<String>),
+    /// Not known: an expansion failed, or is in progress on a cycle.
+    Unknown,
+}
+
+/// What an evaluation is for, which decides how a value not known at load reads.
+#[derive(Clone, Copy)]
+enum Site<'b> {
+    /// A constant.
+    Const,
+    /// A template `for`'s iterated value.
+    Iter,
+    /// The index of a templated name, `base[…]`.
+    Key(&'b str),
+}
+
+/// Where an expression is evaluated: its file, the template bindings in scope, and
+/// what for.
+#[derive(Clone, Copy)]
+struct Cx<'b, 'p> {
+    file: FileId,
+    binds: &'b [Bind<'p>],
+    site: Site<'b>,
+}
+
+/// An evaluation's outcome.
+enum Ev {
+    Value(Value),
+    /// An unset or empty `env.NAME`, or a missing key, where `??` allows one.
+    Absent,
+    /// An error, reported already, or one that is the checker's.
+    Failed,
+}
+
+impl Ev {
+    fn value(self) -> Option<Value> {
+        match self {
+            Ev::Value(value) => Some(value),
+            Ev::Absent | Ev::Failed => None,
+        }
+    }
+}
+
+impl From<Option<Value>> for Ev {
+    fn from(value: Option<Value>) -> Self {
+        value.map_or(Ev::Failed, Ev::Value)
+    }
+}
+
+const CONST_HINT: &str = "a constant holds literals, other constants, env.* and run.*, operators, interpolation, lists and maps";
+
+// --- Forcing ------------------------------------------------------------------------
+
+impl<'p> Resolver<'p, '_> {
+    /// Evaluates every constant and expands every template `for`, in package, file and
+    /// source order.
+    pub(crate) fn evaluate_all(&mut self) {
+        let program = self.program;
+        for (pkg, package) in &program.packages {
+            for file in &package.files {
+                for item in &file.ast.items {
+                    let Item::Decl(decl) = item else {
+                        continue;
+                    };
+                    let name = decl.name.ident.name.as_str();
+                    let registered = matches!(
+                        self.tables[pkg.as_str()].get(name),
+                        Some(Top { kind: TopKind::Decl(d), .. }) if std::ptr::eq(*d, decl)
+                    );
+                    if registered && matches!(decl.value, DeclValue::Const(_)) {
+                        self.force_const(pkg, name);
+                    }
+                }
+            }
+        }
+        for id in 0..self.fors.len() {
+            self.force_for(id);
+        }
+        let mut groups: Vec<(&'p str, &'p str)> = self
+            .tables
+            .iter()
+            .flat_map(|(&pkg, table)| {
+                table
+                    .iter()
+                    .filter(|(_, top)| matches!(top.kind, TopKind::Group(_)))
+                    .map(move |(&base, _)| (pkg, base))
+            })
+            .collect();
+        groups.sort_unstable();
+        for (pkg, base) in groups {
+            self.merge(pkg, base);
+            let Some(group) = self.memo.groups.get(&(pkg, base)) else {
+                continue;
+            };
+            let indexes: Vec<usize> = group.keys.values().copied().collect();
+            for index in indexes {
+                self.force_tpl(index);
+            }
+        }
+    }
+
+    /// The value of plain constant `name` of `pkg`.
+    fn force_const(&mut self, pkg: &'p str, name: &'p str) -> Option<Value> {
+        let node = Node::Const(pkg, name);
+        if let Some(value) = self.memo.values.get(&node) {
+            return value.clone();
+        }
+        if self.cycle(node) {
+            return None;
+        }
+        let top = &self.tables[pkg][name];
+        let (TopKind::Decl(decl), file) = (&top.kind, top.file) else {
+            return None;
+        };
+        let DeclValue::Const(expr) = &decl.value else {
+            return None;
+        };
+        self.memo.stack.push(node);
+        let cx = Cx {
+            file,
+            binds: &[],
+            site: Site::Const,
+        };
+        let value = self.eval(cx, expr);
+        self.done(node, value)
+    }
+
+    /// The value of templated constant expansion `index`.
+    fn force_tpl(&mut self, index: usize) -> Option<Value> {
+        let node = Node::Tpl(index);
+        if let Some(value) = self.memo.values.get(&node) {
+            return value.clone();
+        }
+        if self.cycle(node) {
+            return None;
+        }
+        let expansion = &self.memo.expansions[index];
+        let DeclValue::Const(expr) = &expansion.decl.value else {
+            return None;
+        };
+        let (file, binds) = (expansion.file, expansion.binds.clone());
+        self.memo.stack.push(node);
+        let cx = Cx {
+            file,
+            binds: &binds,
+            site: Site::Const,
+        };
+        let value = self.eval(cx, expr);
+        self.done(node, value)
+    }
+
+    /// Ends `node`'s evaluation with `value`, or with none when it is on a cycle.
+    fn done(&mut self, node: Node<'p>, value: Option<Value>) -> Option<Value> {
+        self.memo.stack.pop();
+        let value = value.filter(|_| !self.memo.poisoned.contains(&node));
+        self.memo.values.insert(node, value.clone());
+        value
+    }
+
+    /// Whether `node` is being evaluated already: a cycle, reported once at `node` and
+    /// ended with no value for every node on it.
+    fn cycle(&mut self, node: Node<'p>) -> bool {
+        let Some(start) = self.memo.stack.iter().position(|n| *n == node) else {
+            return false;
+        };
+        let chain: Vec<Node<'p>> = self.memo.stack[start..].to_vec();
+        let names: Vec<String> = chain
+            .iter()
+            .chain([&node])
+            .map(|n| self.node_name(*n))
+            .collect();
+        self.memo.poisoned.extend(chain);
+        let (file, span) = self.node_site(node);
+        self.push(
+            file,
+            Diagnostic::error(span, format!("constant cycle: {}", names.join(" -> ")))
+                .hint("a constant cannot depend on itself"),
+        );
+        true
+    }
+
+    /// How a cycle's chain names `node`: an identity, or a `for` with its location.
+    fn node_name(&self, node: Node<'p>) -> String {
+        match node {
+            Node::Const(pkg, name) => identity(pkg, name),
+            Node::For(id) => {
+                let TopFor { file, tfor, .. } = self.fors[id];
+                let binds: Vec<&str> = tfor.head.binds.iter().map(|b| b.name.as_str()).collect();
+                format!("for {} {}", binds.join(", "), self.at(file, tfor.head.span))
+            }
+            Node::Tpl(index) => {
+                let expansion = &self.memo.expansions[index];
+                let name = format!("{}.{}", expansion.base, expansion.key);
+                identity(expansion.pkg, &name)
+            }
+        }
+    }
+
+    /// Where `node` is declared: its name, or a `for`'s head.
+    fn node_site(&self, node: Node<'p>) -> (FileId, Span) {
+        match node {
+            Node::Const(pkg, name) => {
+                let top = &self.tables[pkg][name];
+                (top.file, top.span)
+            }
+            Node::For(id) => (self.fors[id].file, self.fors[id].tfor.head.span),
+            Node::Tpl(index) => {
+                let expansion = &self.memo.expansions[index];
+                (expansion.file, expansion.decl.name.span)
+            }
+        }
+    }
+
+    // --- Template expansion (§4.4) ------------------------------------------------------
+
+    /// Expands top-level `for` `id`, once.
+    fn force_for(&mut self, id: usize) {
+        let node = Node::For(id);
+        if self.memo.fors.contains_key(&id) || self.cycle(node) {
+            return;
+        }
+        self.memo.stack.push(node);
+        let TopFor { file, pkg, tfor } = self.fors[id];
+        let mut acc = Expanding {
+            out: Vec::new(),
+            failed: false,
+            left: MAX_ITEMS,
+        };
+        let bounded = self.expand(file, pkg, tfor, &[], &mut acc);
+        self.memo.stack.pop();
+        // Past the bound, or on a cycle, the `for` expands nothing.
+        if bounded.is_break() || self.memo.poisoned.contains(&node) {
+            acc.out.clear();
+            acc.failed = true;
+        }
+        let start = self.memo.expansions.len();
+        self.memo.expansions.extend(acc.out);
+        let range = start..self.memo.expansions.len();
+        let failed = acc.failed;
+        self.memo.fors.insert(id, Expanded { range, failed });
+    }
+
+    /// Expands `tfor` under the bindings `outer` into `acc`, nested `for`s included.
+    /// Breaks when the `for` would iterate more than [`MAX_ITEMS`], reported.
+    fn expand(
+        &mut self,
+        file: FileId,
+        pkg: &'p str,
+        tfor: &'p TemplateFor,
+        outer: &[Bind<'p>],
+        acc: &mut Expanding<'p>,
+    ) -> ControlFlow<()> {
+        let rows = match self.iterate(file, &tfor.head, outer, acc.left) {
+            Iterated::Rows(rows) => rows,
+            Iterated::Failed => {
+                acc.failed = true;
+                return ControlFlow::Continue(());
+            }
+            Iterated::TooMany => return ControlFlow::Break(()),
+        };
+        acc.left -= rows.len();
+        for row in rows {
+            let mut binds = outer.to_vec();
+            binds.extend(row);
+            for item in &tfor.items {
+                match item {
+                    Item::For(inner) => self.expand(file, pkg, inner, &binds, acc)?,
+                    Item::Decl(decl) => {
+                        let Some(index) = &decl.name.index else {
+                            continue;
+                        };
+                        let base = decl.name.ident.name.as_str();
+                        let cx = Cx {
+                            file,
+                            binds: &binds,
+                            site: Site::Key(base),
+                        };
+                        let key = match self.eval(cx, index) {
+                            Some(Value::Str(key)) => key,
+                            Some(Value::Int(key)) => key.to_string(),
+                            Some(other) => {
+                                self.push(
+                                    file,
+                                    Diagnostic::error(
+                                        index.span,
+                                        format!(
+                                            "the index of {base}[…] must be a string or an int"
+                                        ),
+                                    )
+                                    .note(format!("it is {other}")),
+                                );
+                                acc.failed = true;
+                                continue;
+                            }
+                            None => {
+                                acc.failed = true;
+                                continue;
+                            }
+                        };
+                        acc.out.push(Expansion {
+                            pkg,
+                            base,
+                            key,
+                            file,
+                            decl,
+                            binds: binds.clone(),
+                        });
+                    }
+                    Item::Daemon(_) => {}
+                }
+            }
+        }
+        ControlFlow::Continue(())
+    }
+
+    /// The bindings of each iteration of a template `for` with `head`, which may
+    /// iterate at most `left` items.
+    fn iterate(
+        &mut self,
+        file: FileId,
+        head: &'p ForHead,
+        outer: &[Bind<'p>],
+        left: usize,
+    ) -> Iterated<'p> {
+        let cx = Cx {
+            file,
+            binds: outer,
+            site: Site::Iter,
+        };
+        let span = head.iter.span();
+        let pairs: Vec<(Value, Value)> = match &head.iter {
+            ForIter::Range { lo, hi } => {
+                if let Some(second) = head.binds.get(1) {
+                    self.push(
+                        file,
+                        Diagnostic::error(second.span, "a range binds one name"),
+                    );
+                    return Iterated::Failed;
+                }
+                let (lo, hi) = (self.eval(cx, lo), self.eval(cx, hi));
+                let (Some(lo), Some(hi)) = (lo, hi) else {
+                    return Iterated::Failed;
+                };
+                if lo.is_deferred() || hi.is_deferred() {
+                    self.not_iterable(file, span, "run.* (deferred)");
+                    return Iterated::Failed;
+                }
+                // Bounds of another type are the checker's.
+                let (Value::Int(lo), Value::Int(hi)) = (lo, hi) else {
+                    return Iterated::Failed;
+                };
+                // Counted before it is collected: a range may be far past the bound.
+                let count = (i128::from(hi) - i128::from(lo)).max(0);
+                if count > left as i128 {
+                    self.too_many(file, span, "range", count, left);
+                    return Iterated::TooMany;
+                }
+                (lo..hi).map(|i| (Value::Int(i), Value::Int(i))).collect()
+            }
+            ForIter::Expr(expr) => {
+                let Some(value) = self.eval(cx, expr) else {
+                    return Iterated::Failed;
+                };
+                let (what, pairs): (_, Vec<_>) = match value {
+                    Value::List(items) => (
+                        "list",
+                        items
+                            .into_iter()
+                            .zip(0..)
+                            .map(|(item, i)| (Value::Int(i), item))
+                            .collect(),
+                    ),
+                    Value::Map(entries) => (
+                        "map",
+                        entries
+                            .into_iter()
+                            .map(|(key, value)| (Value::Str(key), value))
+                            .collect(),
+                    ),
+                    other => {
+                        self.not_iterable(file, expr.span, other.describe());
+                        return Iterated::Failed;
+                    }
+                };
+                if pairs.len() > left {
+                    self.too_many(file, span, what, pairs.len() as i128, left);
+                    return Iterated::TooMany;
+                }
+                pairs
+            }
+        };
+        let rows = pairs
+            .into_iter()
+            .map(|(key, value)| {
+                let values = match head.binds.len() {
+                    1 => vec![value],
+                    _ => vec![key, value],
+                };
+                head.binds
+                    .iter()
+                    .zip(values)
+                    .filter(|(ident, _)| ident.name != "_")
+                    .map(|(ident, value)| Bind {
+                        name: &ident.name,
+                        span: ident.span,
+                        value,
+                    })
+                    .collect()
+            })
+            .collect();
+        Iterated::Rows(rows)
+    }
+
+    /// Reports a template `for` over the `what` at `span`, of `count` items, iterating
+    /// more than the `left` its top-level `for` has.
+    fn too_many(&mut self, file: FileId, span: Span, what: &str, count: i128, left: usize) {
+        let noun = if count == 1 { "item" } else { "items" };
+        let mut diag = Diagnostic::error(
+            span,
+            format!("a template for iterates at most {MAX_ITEMS} items"),
+        )
+        .note(format!("this {what} has {count} {noun}"));
+        if left < MAX_ITEMS {
+            diag = diag.note(format!(
+                "the for around it has iterated {} items already",
+                MAX_ITEMS - left
+            ));
+        }
+        self.push(file, diag);
+    }
+
+    fn not_iterable(&mut self, file: FileId, span: Span, what: &str) {
+        self.push(
+            file,
+            Diagnostic::error(span, "a template for iterates a value known at load")
+                .note(format!("this is {what}"))
+                .hint("iterate a constant list, map or range"),
+        );
+    }
+
+    /// Merges the expansions of templated name `base` of `pkg`, once every `for` that
+    /// feeds it is expanded, reporting colliding keys.
+    fn merge(&mut self, pkg: &'p str, base: &'p str) {
+        if self.memo.groups.contains_key(&(pkg, base)) {
+            return;
+        }
+        let Some(Top {
+            kind: TopKind::Group(fors),
+            ..
+        }) = self.tables[pkg].get(base)
+        else {
+            return;
+        };
+        let fors = fors.clone();
+        for &id in &fors {
+            self.force_for(id);
+        }
+        // A `for` still expanding is on a cycle, reported already.
+        let Some(expanded): Option<Vec<(Range<usize>, bool)>> = fors
+            .iter()
+            .map(|id| self.memo.fors.get(id).map(|e| (e.range.clone(), e.failed)))
+            .collect()
+        else {
+            return;
+        };
+        let mut group = Group {
+            keys: BTreeMap::new(),
+            complete: true,
+        };
+        let mut folded: HashMap<String, usize> = HashMap::new();
+        let mut clashes = Vec::new();
+        for (range, failed) in expanded {
+            group.complete &= !failed;
+            for index in range {
+                let expansion = &self.memo.expansions[index];
+                if expansion.base != base {
+                    continue;
+                }
+                let key = &expansion.key;
+                if let Some(&first) = group.keys.get(key) {
+                    clashes.push((first, index, false));
+                } else if let Some(&first) = folded.get(&key.to_ascii_lowercase()) {
+                    clashes.push((first, index, true));
+                } else {
+                    folded.insert(key.to_ascii_lowercase(), index);
+                    group.keys.insert(key.clone(), index);
+                }
+            }
+        }
+        self.memo.groups.insert((pkg, base), group);
+        for (first, again, case_only) in clashes {
+            self.collision(first, again, case_only);
+        }
+    }
+
+    /// Reports expansion `again` colliding with expansion `first` (§4.4).
+    fn collision(&mut self, first: usize, again: usize, case_only: bool) {
+        let (first_id, again_id) = (
+            self.node_name(Node::Tpl(first)),
+            self.node_name(Node::Tpl(again)),
+        );
+        let (first, again) = (&self.memo.expansions[first], &self.memo.expansions[again]);
+        let message = if case_only {
+            format!("{again_id} and {first_id} differ only in case")
+        } else {
+            format!("{again_id} is declared twice")
+        };
+        let at = self.at(first.file, first.decl.name.span);
+        let note = match binds_text(&first.binds) {
+            Some(binds) => format!("first when {binds} {at}"),
+            None => format!("first declared here {at}"),
+        };
+        let mut diag = Diagnostic::error(again.decl.name.span, message).note(note);
+        if let Some(binds) = binds_text(&again.binds) {
+            diag = diag.note(format!("again when {binds}"));
+        }
+        let file = again.file;
+        self.push(file, diag);
+    }
+
+    /// Expansion `key` of templated name `base` of `pkg`.
+    fn expansion(&mut self, pkg: &'p str, base: &'p str, key: &str) -> KeyLookup {
+        self.merge(pkg, base);
+        let Some(group) = self.memo.groups.get(&(pkg, base)) else {
+            return KeyLookup::Unknown;
+        };
+        match group.keys.get(key) {
+            Some(&index) => KeyLookup::Found(index),
+            None if group.complete => KeyLookup::Missing(group.keys.keys().cloned().collect()),
+            None => KeyLookup::Unknown,
+        }
+    }
+
+    /// For the code walk: the keys of templated name `base` of `pkg` when `key` is
+    /// surely not one of them.
+    pub(crate) fn missing_expansion(
+        &mut self,
+        pkg: &'p str,
+        base: &'p str,
+        key: &str,
+    ) -> Option<Vec<String>> {
+        match self.expansion(pkg, base, key) {
+            KeyLookup::Missing(keys) => Some(keys),
+            KeyLookup::Found(_) | KeyLookup::Unknown => None,
+        }
+    }
+
+    // --- Evaluation (§4.1, §6) ----------------------------------------------------------
+
+    fn eval(&mut self, cx: Cx<'_, 'p>, expr: &'p Expr) -> Option<Value> {
+        self.eval_absent(cx, expr, false).value()
+    }
+
+    /// Evaluates `expr`, which may be absent when `absent_ok`: the direct left side of
+    /// `??` (§6.4).
+    fn eval_absent(&mut self, cx: Cx<'_, 'p>, expr: &'p Expr, absent_ok: bool) -> Ev {
+        match &expr.kind {
+            ExprKind::Paren(inner) => self.eval_absent(cx, inner, absent_ok),
+            ExprKind::Field { .. } => self.eval_chain(cx, expr, absent_ok),
+            ExprKind::Index { base, index } => {
+                self.eval_index(cx, expr.span, base, index, absent_ok)
+            }
+            ExprKind::Binary {
+                op: BinaryOp::Coalesce,
+                lhs,
+                rhs,
+                ..
+            } => {
+                // Both sides are evaluated, so every name in them resolves.
+                let left = self.eval_absent(cx, lhs, true);
+                let right = self.eval_absent(cx, rhs, absent_ok);
+                match (left, right) {
+                    (Ev::Failed, _) | (_, Ev::Failed) => Ev::Failed,
+                    (Ev::Absent, right) => right,
+                    (Ev::Value(left), Ev::Value(right)) if left.is_deferred() => {
+                        Ev::Value(deferred(Deferred::Binary(BinaryOp::Coalesce, left, right)))
+                    }
+                    (Ev::Value(left), _) => Ev::Value(left),
+                }
+            }
+            _ => self.eval_value(cx, expr).into(),
+        }
+    }
+
+    fn eval_value(&mut self, cx: Cx<'_, 'p>, expr: &'p Expr) -> Option<Value> {
+        let span = expr.span;
+        match &expr.kind {
+            ExprKind::Int(value) => Some(Value::Int(*value)),
+            ExprKind::Duration { value, unit } => {
+                let ms = value
+                    .checked_mul(unit.millis())
+                    .and_then(|ms| i64::try_from(ms).ok());
+                if ms.is_none() {
+                    self.push(cx.file, Diagnostic::error(span, "duration overflow"));
+                }
+                ms.map(Value::Duration)
+            }
+            ExprKind::Str(lit) => self.interpolate(cx, lit),
+            ExprKind::Bool(value) => Some(Value::Bool(*value)),
+            ExprKind::SelfRef => self.not_load_time(cx, span, "self"),
+            ExprKind::Name(name) => self.eval_name(cx, name, span),
+            ExprKind::List(items) => {
+                let items: Vec<Option<Value>> =
+                    items.iter().map(|item| self.eval(cx, item)).collect();
+                items
+                    .into_iter()
+                    .collect::<Option<Vec<_>>>()
+                    .map(Value::List)
+            }
+            ExprKind::Map(entries) => {
+                let mut map = BTreeMap::new();
+                let mut ok = true;
+                for entry in entries {
+                    match self.eval(cx, &entry.value) {
+                        Some(value) => {
+                            map.entry(entry.key.name.clone()).or_insert(value);
+                        }
+                        None => ok = false,
+                    }
+                }
+                ok.then_some(Value::Map(map))
+            }
+            ExprKind::Unary { op, operand } => {
+                let value = self.eval(cx, operand)?;
+                self.unary(cx, span, *op, value)
+            }
+            ExprKind::Binary { op, lhs, rhs, .. } => {
+                let (lhs, rhs) = (self.eval(cx, lhs), self.eval(cx, rhs));
+                self.binary(cx, span, *op, lhs?, rhs?)
+            }
+            ExprKind::Paren(_) | ExprKind::Field { .. } | ExprKind::Index { .. } => {
+                self.eval_absent(cx, expr, false).value()
+            }
+            ExprKind::Call { .. } => self.not_load_time(cx, span, "a call"),
+            ExprKind::Send { .. } => self.not_load_time(cx, span, "an agent send"),
+            ExprKind::Error => None,
+        }
+    }
+
+    /// Reports `what`, at `span`, as not known at load, in the words of `cx`'s site.
+    fn not_load_time(&mut self, cx: Cx<'_, 'p>, span: Span, what: &str) -> Option<Value> {
+        let diag = match cx.site {
+            Site::Const => Diagnostic::error(
+                span,
+                format!("a constant must be known at load: {what} is not"),
+            )
+            .hint(CONST_HINT),
+            Site::Iter => {
+                self.not_iterable(cx.file, span, what);
+                return None;
+            }
+            Site::Key(base) => Diagnostic::error(
+                span,
+                format!("the index of {base}[…] must be known at load"),
+            )
+            .note(format!("this is {what}")),
+        };
+        self.push(cx.file, diag);
+        None
+    }
+
+    fn eval_name(&mut self, cx: Cx<'_, 'p>, name: &str, span: Span) -> Option<Value> {
+        if name == "_" {
+            self.discard_read(cx.file, span);
+            return None;
+        }
+        if let Some(bind) = cx.binds.iter().rev().find(|b| b.name == name) {
+            return Some(bind.value.clone());
+        }
+        match self.lookup(cx.file, name) {
+            None => {
+                let locals = bind_spans(cx.binds);
+                self.undefined(cx.file, span, name, &locals);
+                None
+            }
+            Some(Target::Decl { pkg, decl }) => self.decl_value(cx, span, pkg, decl),
+            Some(Target::Group { .. }) => self.not_load_time(cx, span, &format!("template {name}")),
+            Some(Target::Prelude(p)) => {
+                self.not_load_time(cx, span, &format!("prelude function \"{p}\""))
+            }
+            Some(target @ (Target::Package(_) | Target::Plugin | Target::Std(_))) => {
+                self.not_a_value(cx.file, span, target, name);
+                None
+            }
+            Some(Target::Unknown) => None,
+        }
+    }
+
+    /// The value of `decl` of `pkg`, read as the text at `span`: a constant's value;
+    /// anything else is not known at load.
+    fn decl_value(
+        &mut self,
+        cx: Cx<'_, 'p>,
+        span: Span,
+        pkg: &'p str,
+        decl: &'p ast::Decl,
+    ) -> Option<Value> {
+        let written = self.text(cx.file, span);
+        match &decl.value {
+            DeclValue::Const(_) => self.force_const(pkg, &decl.name.ident.name),
+            DeclValue::Def(def) => {
+                self.not_load_time(cx, span, &format!("{} \"{written}\"", def.kind.as_str()))
+            }
+            DeclValue::Proc(_) => self.not_load_time(cx, span, &format!("proc \"{written}\"")),
+        }
+    }
+
+    /// The value of expansion `index`, read as the text at `span`.
+    fn expansion_value(&mut self, cx: Cx<'_, 'p>, span: Span, index: usize) -> Option<Value> {
+        let written = self.text(cx.file, span);
+        match &self.memo.expansions[index].decl.value {
+            DeclValue::Const(_) => self.force_tpl(index),
+            DeclValue::Def(def) => {
+                self.not_load_time(cx, span, &format!("{} \"{written}\"", def.kind.as_str()))
+            }
+            DeclValue::Proc(_) => self.not_load_time(cx, span, &format!("proc \"{written}\"")),
+        }
+    }
+
+    /// `base.key` of templated name `base` of `pkg`, `member` read at `span`, off
+    /// `base_span`.
+    fn member_expansion(
+        &mut self,
+        cx: Cx<'_, 'p>,
+        pkg: &'p str,
+        base: &'p str,
+        member: &'p Member,
+        base_span: Span,
+    ) -> Option<Value> {
+        let key = member_key(member);
+        let span = Span::new(base_span.start, member_span(member).end);
+        match self.expansion(pkg, base, &key) {
+            KeyLookup::Found(index) => self.expansion_value(cx, span, index),
+            KeyLookup::Missing(keys) => {
+                let shown = self.text(cx.file, base_span);
+                self.unknown_expansion(cx.file, member_span(member), shown, &key, &keys);
+                None
+            }
+            KeyLookup::Unknown => None,
+        }
+    }
+
+    /// A field chain, `a.b.c` (§6.5): a package's or template's member, `env.NAME`,
+    /// `run.<field>`, or a constant map's key.
+    fn eval_chain(&mut self, cx: Cx<'_, 'p>, expr: &'p Expr, absent_ok: bool) -> Ev {
+        let (root, members) = flatten(expr);
+        let (member, base_span) = members[0];
+        let through = |m: &Member| Span::new(root.span.start, member_span(m).end);
+        let (value, used) = match &root.kind {
+            ExprKind::Name(name) if name != "_" && !cx.binds.iter().any(|b| b.name == name) => {
+                match self.lookup(cx.file, name) {
+                    Some(Target::Package(pkg)) => {
+                        let key = member_key(member);
+                        let Some((&base, top)) = self.tables[pkg].get_key_value(key.as_str())
+                        else {
+                            self.unknown_member(cx.file, member_span(member), pkg, &key);
+                            return Ev::Failed;
+                        };
+                        match top.kind {
+                            TopKind::Decl(decl) => {
+                                let Some(value) = self.decl_value(cx, through(member), pkg, decl)
+                                else {
+                                    return Ev::Failed;
+                                };
+                                (value, 1)
+                            }
+                            TopKind::Group(_) => {
+                                let Some(&(next, next_base)) = members.get(1) else {
+                                    let what =
+                                        format!("template {}", self.text(cx.file, through(member)));
+                                    return self.not_load_time(cx, through(member), &what).into();
+                                };
+                                let value = self.member_expansion(cx, pkg, base, next, next_base);
+                                let Some(value) = value else {
+                                    return Ev::Failed;
+                                };
+                                (value, 2)
+                            }
+                        }
+                    }
+                    Some(Target::Group { pkg, base }) => {
+                        let Some(value) = self.member_expansion(cx, pkg, base, member, base_span)
+                        else {
+                            return Ev::Failed;
+                        };
+                        (value, 1)
+                    }
+                    Some(Target::Std("env")) => {
+                        let Member::Name(var) = member else {
+                            return Ev::Failed;
+                        };
+                        let absent_ok = absent_ok && members.len() == 1;
+                        match self.read_env(cx.file, through(member), &var.name, absent_ok) {
+                            Some(Some(value)) => (Value::Str(value), 1),
+                            Some(None) => return Ev::Absent,
+                            None => return Ev::Failed,
+                        }
+                    }
+                    Some(Target::Std("run")) => {
+                        // A run field has no fields: that is the checker's.
+                        if members.len() > 1 {
+                            return Ev::Failed;
+                        }
+                        (deferred(Deferred::Run(member_key(member))), 1)
+                    }
+                    Some(Target::Std(ns)) => {
+                        let what = format!("{ns}.{}", member_key(member));
+                        return self.not_load_time(cx, through(member), &what).into();
+                    }
+                    Some(Target::Plugin) => {
+                        let what = format!("plugin value {name}.{}", member_key(member));
+                        return self.not_load_time(cx, through(member), &what).into();
+                    }
+                    Some(Target::Unknown) => return Ev::Failed,
+                    Some(Target::Decl { .. } | Target::Prelude(_)) | None => {
+                        let Some(value) = self.eval(cx, root) else {
+                            return Ev::Failed;
+                        };
+                        (value, 0)
+                    }
+                }
+            }
+            _ => {
+                let Some(value) = self.eval(cx, root) else {
+                    return Ev::Failed;
+                };
+                (value, 0)
+            }
+        };
+        let mut value = value;
+        for (i, &(member, base_span)) in members.iter().enumerate().skip(used) {
+            let last = i + 1 == members.len();
+            // A field of anything but a map is the checker's.
+            let Value::Map(mut entries) = value else {
+                return Ev::Failed;
+            };
+            let key = member_key(member);
+            value = match entries.remove(&key) {
+                Some(value) => value,
+                None => {
+                    let keys: Vec<&str> = entries.keys().map(String::as_str).collect();
+                    let span = member_span(member);
+                    return self.missing_key(cx, base_span, span, &key, &keys, absent_ok && last);
+                }
+            };
+        }
+        Ev::Value(value)
+    }
+
+    /// `base[index]` (§6.5, §14.6): an `env` variable by computed name, a templated
+    /// name's expansion, a list item or a map entry.
+    fn eval_index(
+        &mut self,
+        cx: Cx<'_, 'p>,
+        span: Span,
+        base: &'p Expr,
+        index: &'p Expr,
+        absent_ok: bool,
+    ) -> Ev {
+        if let ExprKind::Name(name) = &base.kind {
+            let local = name == "_" || cx.binds.iter().any(|b| b.name == *name);
+            match self.lookup(cx.file, name).filter(|_| !local) {
+                Some(Target::Std("env")) => {
+                    // A computed name that is not a string is the checker's.
+                    let Some(Value::Str(var)) = self.eval(cx, index) else {
+                        return Ev::Failed;
+                    };
+                    return match self.read_env(cx.file, span, &var, absent_ok) {
+                        Some(Some(value)) => Ev::Value(Value::Str(value)),
+                        Some(None) => Ev::Absent,
+                        None => Ev::Failed,
+                    };
+                }
+                Some(Target::Group { pkg, base: group }) => {
+                    let key = match self.eval(cx, index) {
+                        Some(Value::Str(key)) => key,
+                        Some(Value::Int(key)) => key.to_string(),
+                        _ => return Ev::Failed,
+                    };
+                    return match self.expansion(pkg, group, &key) {
+                        KeyLookup::Found(found) => self.expansion_value(cx, span, found).into(),
+                        KeyLookup::Missing(keys) => {
+                            let shown = self.text(cx.file, base.span);
+                            self.unknown_expansion(cx.file, index.span, shown, &key, &keys);
+                            Ev::Failed
+                        }
+                        KeyLookup::Unknown => Ev::Failed,
+                    };
+                }
+                Some(target @ (Target::Package(_) | Target::Plugin)) => {
+                    self.not_a_value(cx.file, base.span, target, name);
+                    return Ev::Failed;
+                }
+                _ => {}
+            }
+        }
+        let (list, at) = (self.eval(cx, base), self.eval(cx, index));
+        match (list, at) {
+            (Some(Value::List(items)), Some(Value::Int(at))) => {
+                match usize::try_from(at).ok().and_then(|i| items.get(i)) {
+                    Some(item) => Ev::Value(item.clone()),
+                    None => {
+                        let noun = if items.len() == 1 { "item" } else { "items" };
+                        self.push(
+                            cx.file,
+                            Diagnostic::error(
+                                span,
+                                format!(
+                                    "index {at} is out of range for a list of {} {noun}",
+                                    items.len()
+                                ),
+                            ),
+                        );
+                        Ev::Failed
+                    }
+                }
+            }
+            (Some(Value::Map(mut entries)), Some(Value::Str(key))) => match entries.remove(&key) {
+                Some(value) => Ev::Value(value),
+                None => {
+                    let keys: Vec<&str> = entries.keys().map(String::as_str).collect();
+                    self.missing_key(cx, base.span, index.span, &key, &keys, absent_ok)
+                }
+            },
+            // Another pairing is the checker's.
+            _ => Ev::Failed,
+        }
+    }
+
+    /// `key` is not in the constant map at `base_span`, whose keys are `keys`: absent
+    /// where `??` allows it, else an error (§6.5).
+    fn missing_key(
+        &mut self,
+        cx: Cx<'_, 'p>,
+        base_span: Span,
+        span: Span,
+        key: &str,
+        keys: &[&str],
+        absent_ok: bool,
+    ) -> Ev {
+        if absent_ok {
+            return Ev::Absent;
+        }
+        let shown = self.text(cx.file, base_span);
+        let mut diag =
+            Diagnostic::error(span, format!("constant map {shown} has no key \"{key}\""));
+        if let Some(near) = nearest(key, keys) {
+            diag = diag.hint(format!("did you mean \"{near}\"?"));
+        }
+        let diag = diag.hint("give a default with ?? where the key may be missing");
+        self.push(cx.file, diag);
+        Ev::Failed
+    }
+
+    /// A string's interpolations, folded into its text when known at load (§2.6).
+    fn interpolate(&mut self, cx: Cx<'_, 'p>, lit: &'p StrLit) -> Option<Value> {
+        let mut pieces = Vec::new();
+        let mut ok = true;
+        for part in &lit.parts {
+            match part {
+                StrPart::Text(text) => push_text(&mut pieces, text),
+                StrPart::Interp(expr) => match self.eval(cx, expr) {
+                    Some(Value::Deferred(value)) => match *value {
+                        Deferred::Interp(inner) => {
+                            for piece in inner {
+                                match piece {
+                                    Piece::Text(text) => push_text(&mut pieces, &text),
+                                    piece => pieces.push(piece),
+                                }
+                            }
+                        }
+                        value => pieces.push(Piece::Value(deferred(value))),
+                    },
+                    // A value that does not interpolate is the checker's.
+                    Some(value) => match value.interp_text() {
+                        Some(text) => push_text(&mut pieces, &text),
+                        None => ok = false,
+                    },
+                    None => ok = false,
+                },
+            }
+        }
+        if !ok {
+            return None;
+        }
+        if pieces.iter().all(|p| matches!(p, Piece::Text(_))) {
+            let text = pieces
+                .into_iter()
+                .map(|p| match p {
+                    Piece::Text(text) => text,
+                    Piece::Value(_) => unreachable!("every piece is text"),
+                })
+                .collect();
+            Some(Value::Str(text))
+        } else {
+            Some(deferred(Deferred::Interp(pieces)))
+        }
+    }
+
+    fn unary(&mut self, cx: Cx<'_, 'p>, span: Span, op: UnaryOp, value: Value) -> Option<Value> {
+        if value.is_deferred() {
+            return Some(deferred(Deferred::Unary(op, value)));
+        }
+        match (op, value) {
+            (UnaryOp::Neg, Value::Int(v)) => self.checked(cx, span, v.checked_neg(), Value::Int),
+            (UnaryOp::Neg, Value::Duration(v)) => {
+                self.checked(cx, span, v.checked_neg(), Value::Duration)
+            }
+            (UnaryOp::Not, Value::Bool(v)) => Some(Value::Bool(!v)),
+            // Another operand is the checker's.
+            _ => None,
+        }
+    }
+
+    fn binary(
+        &mut self,
+        cx: Cx<'_, 'p>,
+        span: Span,
+        op: BinaryOp,
+        lhs: Value,
+        rhs: Value,
+    ) -> Option<Value> {
+        use Value::{Bool, Duration, Int, List, Map, Str};
+        if lhs.is_deferred() || rhs.is_deferred() {
+            return Some(deferred(Deferred::Binary(op, lhs, rhs)));
+        }
+        match (op, lhs, rhs) {
+            (BinaryOp::Add, Int(a), Int(b)) => self.checked(cx, span, a.checked_add(b), Int),
+            (BinaryOp::Sub, Int(a), Int(b)) => self.checked(cx, span, a.checked_sub(b), Int),
+            (BinaryOp::Mul, Int(a), Int(b)) => self.checked(cx, span, a.checked_mul(b), Int),
+            (BinaryOp::Div, Int(_), Int(0)) => {
+                self.push(cx.file, Diagnostic::error(span, "division by zero"));
+                None
+            }
+            (BinaryOp::Div, Int(a), Int(b)) => self.checked(cx, span, a.checked_div(b), Int),
+            (BinaryOp::Add, Duration(a), Duration(b)) => {
+                self.checked(cx, span, a.checked_add(b), Duration)
+            }
+            (BinaryOp::Sub, Duration(a), Duration(b)) => {
+                self.checked(cx, span, a.checked_sub(b), Duration)
+            }
+            (BinaryOp::Add, List(mut a), List(b)) => {
+                a.extend(b);
+                Some(List(a))
+            }
+            (BinaryOp::Eq | BinaryOp::Ne, a, b)
+                if std::mem::discriminant(&a) == std::mem::discriminant(&b) =>
+            {
+                Some(Bool((a == b) == (op == BinaryOp::Eq)))
+            }
+            (BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge, a, b) => {
+                let ordering = match (a, b) {
+                    (Int(a), Int(b)) | (Duration(a), Duration(b)) => a.cmp(&b),
+                    (Str(a), Str(b)) => a.cmp(&b),
+                    _ => return None,
+                };
+                Some(Bool(match op {
+                    BinaryOp::Lt => ordering.is_lt(),
+                    BinaryOp::Le => ordering.is_le(),
+                    BinaryOp::Gt => ordering.is_gt(),
+                    _ => ordering.is_ge(),
+                }))
+            }
+            (BinaryOp::In, item, List(items)) => Some(Bool(items.contains(&item))),
+            (BinaryOp::In, Str(key), Map(entries)) => Some(Bool(entries.contains_key(&key))),
+            (BinaryOp::And, Bool(a), Bool(b)) => Some(Bool(a && b)),
+            (BinaryOp::Or, Bool(a), Bool(b)) => Some(Bool(a || b)),
+            // Another pairing is the checker's.
+            _ => None,
+        }
+    }
+
+    /// `result` wrapped by `wrap`, or an overflow reported at `span`.
+    fn checked(
+        &mut self,
+        cx: Cx<'_, 'p>,
+        span: Span,
+        result: Option<i64>,
+        wrap: fn(i64) -> Value,
+    ) -> Option<Value> {
+        let value = result.map(wrap);
+        if value.is_none() {
+            let what = if matches!(wrap(0), Value::Duration(_)) {
+                "duration overflow"
+            } else {
+                "integer overflow"
+            };
+            self.push(cx.file, Diagnostic::error(span, what));
+        }
+        value
+    }
+}
+
+/// Appends `text` to `pieces`, joining it to text before it.
+fn push_text(pieces: &mut Vec<Piece>, text: &str) {
+    match pieces.last_mut() {
+        Some(Piece::Text(last)) => last.push_str(text),
+        _ => pieces.push(Piece::Text(text.to_string())),
+    }
+}
+
+/// `repo = "blog", hook = "h1"`, or `None` for no bindings.
+fn binds_text(binds: &[Bind<'_>]) -> Option<String> {
+    (!binds.is_empty()).then(|| {
+        binds
+            .iter()
+            .map(|b| format!("{} = {}", b.name, b.value))
+            .collect::<Vec<_>>()
+            .join(", ")
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn text(value: &str) -> Value {
+        Value::Str(value.into())
+    }
+
+    #[test]
+    fn durations_print_in_their_largest_whole_unit() {
+        assert_eq!(duration_text(90 * 60_000), "90m");
+        assert_eq!(duration_text(4 * 3_600_000), "4h");
+        assert_eq!(duration_text(1_500), "1500ms");
+        assert_eq!(duration_text(30_000), "30s");
+        assert_eq!(duration_text(0), "0s");
+        assert_eq!(duration_text(-5 * 60_000), "-5m");
+    }
+
+    #[test]
+    fn values_print_as_source() {
+        let map = Value::Map(BTreeMap::from([
+            ("blog".into(), Value::Int(1)),
+            ("web-ui".into(), Value::List(vec![])),
+            ("x".into(), Value::Map(BTreeMap::new())),
+        ]));
+        assert_eq!(map.to_string(), r#"{ blog: 1, "web-ui": [ ], x: { } }"#);
+        assert_eq!(
+            text("say \"hi\"\\\n\tliteral #{x} # {").to_string(),
+            r#""say \"hi\"\\\n\tliteral ##{x} # {""#
+        );
+        let list = Value::List(vec![text("日本"), Value::Bool(true), Value::Duration(500)]);
+        assert_eq!(list.to_string(), r#"[ "日本", true, 500ms ]"#);
+    }
+
+    #[test]
+    fn deferred_values_print_as_source() {
+        let scratch = deferred(Deferred::Run("scratch_dir".into()));
+        let path = deferred(Deferred::Interp(vec![
+            Piece::Value(scratch.clone()),
+            Piece::Text("/\"x\"".into()),
+        ]));
+        assert_eq!(path.to_string(), r##""#{run.scratch_dir}/\"x\"""##);
+        let turns = deferred(Deferred::Run("turns".into()));
+        let sum = deferred(Deferred::Binary(BinaryOp::Add, turns, Value::Int(1)));
+        let product = deferred(Deferred::Binary(BinaryOp::Mul, sum.clone(), Value::Int(2)));
+        assert_eq!(product.to_string(), "(run.turns + 1) * 2");
+        assert_eq!(
+            deferred(Deferred::Unary(UnaryOp::Neg, sum)).to_string(),
+            "-(run.turns + 1)"
+        );
+        assert!(Value::List(vec![Value::Int(1), scratch]).is_deferred());
+        assert!(!Value::List(vec![Value::Int(1)]).is_deferred());
+    }
+
+    #[test]
+    fn interpolation_text() {
+        assert_eq!(
+            Value::Duration(90 * 60_000).interp_text().as_deref(),
+            Some("90m")
+        );
+        assert_eq!(Value::Int(-3).interp_text().as_deref(), Some("-3"));
+        assert_eq!(Value::Bool(false).interp_text().as_deref(), Some("false"));
+        assert_eq!(text("a\"b").interp_text().as_deref(), Some("a\"b"));
+        assert_eq!(Value::List(vec![]).interp_text(), None);
+    }
+}

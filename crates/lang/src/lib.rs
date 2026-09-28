@@ -10,6 +10,9 @@
 //! - [`package`] loads a package tree from its entry file (lang-v2 §3, §16.6, §17):
 //!   the scan, the one-package-per-directory rules, every file's imports followed from
 //!   `package main`, and the settings-only `top.conf` and plugin config files;
+//! - [`resolve`](mod@resolve) resolves every name of the loaded packages (lang-v2 §3.5,
+//!   §7.2, §7.3, §16.1, §16.2), and drives [`consts`], which evaluates the constants
+//!   and expands the top-level template `for`s at load (lang-v2 §4.1, §4.4, §19.2);
 //! - [`diag`] carries those errors and renders them in the §18.1 shape, as text or
 //!   as one JSON object per diagnostic.
 //!
@@ -42,14 +45,18 @@
 //! ```
 
 pub mod ast;
+pub mod consts;
 pub mod diag;
 pub mod lexer;
 pub mod package;
 pub mod parser;
+pub mod resolve;
+mod suggest;
 
 pub use ast::{
     Block, Body, Decl, DeclValue, Expr, ExprKind, File, Item, Setting, SettingValue, Stmt, StmtKind,
 };
+pub use consts::{Deferred, Piece, Value};
 pub use diag::{Diagnostic, Label, LabelKind, Position, Severity, SourceFile, Span};
 pub use lexer::{lex, DurationUnit, Interp, Keyword, Lexed, Segment, Token, TokenKind};
 pub use package::{
@@ -58,3 +65,6 @@ pub use package::{
     SettingsFile,
 };
 pub use parser::{parse, parse_settings, Parsed, ParsedSettings};
+pub use resolve::{
+    resolve, Declared, FileScope, ImportedPlugin, PackageNames, ResolveOptions, Resolved, TopName,
+};
