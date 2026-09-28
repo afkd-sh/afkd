@@ -27,6 +27,10 @@ use afkd_system::ChildProcessGroups;
 /// crate's unit tests classify `Finished`.
 const TURN_COMPLETED: &str = r#"{"type":"turn.completed","usage":{"input_tokens":24763,"cached_input_tokens":24448,"output_tokens":122,"reasoning_output_tokens":0}}"#;
 
+/// The agent's final message, a completed `agent_message` item: multi-line and unicode,
+/// in the documented item shape.
+const AGENT_MESSAGE: &str = r#"{"type":"item.completed","item":{"id":"item_3","type":"agent_message","text":"yes\n\nsafe to ship — renames `ünï` ✓"}}"#;
+
 /// The conversation id a cold run reports, in the vendor's uuid v7 shape.
 const COLD_ID: &str = "0199a213-81c0-7800-8aa1-bbab2a035a53";
 
@@ -122,18 +126,31 @@ fn a_second_run_resumes_the_first_runs_conversation() {
     let log = dir.path().join("argv.log");
     let store = dir.path().join("codex-sessions.json");
     let (_stub_dir, stub) = shell_stub(&format!(
-        "echo \"$@\" >> '{}'\nprintf '%s\\n' '{{\"type\":\"thread.started\",\"thread_id\":\"{COLD_ID}\"}}' '{TURN_COMPLETED}'",
+        "echo \"$@\" >> '{}'\nprintf '%s\\n' '{{\"type\":\"thread.started\",\"thread_id\":\"{COLD_ID}\"}}' '{AGENT_MESSAGE}' '{TURN_COMPLETED}'",
         log.display()
     ));
     let task = session_task(dir.path());
 
+    // Each run reports the conversation it ran in and the agent's last message: what
+    // a v2 `reply` reads as `session` and `text`.
+    let finished_in = |outcome: RunOutcome| match outcome {
+        RunOutcome::Finished {
+            text,
+            session,
+            turns,
+            ..
+        } => {
+            assert_eq!(text, "yes\n\nsafe to ship — renames `ünï` ✓");
+            assert_eq!(turns, Some(1), "one exec is one turn");
+            session
+        }
+        other => panic!("expected Finished, got {other:?}"),
+    };
     let cold = worker_with(&stub, Some("@{run:thread}"), &store);
-    assert!(
-        matches!(
-            run_until_finished(&cold, &task),
-            RunOutcome::Finished { .. }
-        ),
-        "the cold run finished"
+    assert_eq!(
+        finished_in(run_until_finished(&cold, &task)).as_deref(),
+        Some(COLD_ID),
+        "the cold run finished in the conversation it started"
     );
     assert_eq!(
         recorded(&store, "svc/bot/card-42").as_deref(),
@@ -150,12 +167,10 @@ fn a_second_run_resumes_the_first_runs_conversation() {
     );
 
     let reloaded = worker_with(&stub, Some("@{run:thread}"), &store);
-    assert!(
-        matches!(
-            run_until_finished(&reloaded, &task),
-            RunOutcome::Finished { .. }
-        ),
-        "the resuming run finished"
+    assert_eq!(
+        finished_in(run_until_finished(&reloaded, &task)).as_deref(),
+        Some(COLD_ID),
+        "the resuming run finished in the conversation it continued"
     );
     let last = argv_lines(&log)
         .last()
@@ -194,9 +209,9 @@ printf '%s\n' '{{"type":"thread.started","thread_id":"{FRESH_ID}"}}' '{TURN_COMP
     assert!(
         matches!(
             run_until_finished(&worker, &session_task(dir.path())),
-            RunOutcome::Finished { .. }
+            RunOutcome::Finished { session: Some(id), .. } if id == FRESH_ID
         ),
-        "the cold respawn finished"
+        "the cold respawn finished in the conversation it minted"
     );
 
     let lines = argv_lines(&log);
@@ -232,9 +247,10 @@ fn an_agent_with_no_session_key_never_resumes_and_writes_nothing() {
     ));
     let worker = worker_with(&stub, None, &store);
 
+    // codex started a conversation, but nothing will continue it: no session.
     assert!(matches!(
         run_until_finished(&worker, &session_task(dir.path())),
-        RunOutcome::Finished { .. }
+        RunOutcome::Finished { session: None, .. }
     ));
     assert!(
         !argv_lines(&log).iter().any(|l| l.contains("resume")),

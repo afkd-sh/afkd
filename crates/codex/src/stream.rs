@@ -16,13 +16,14 @@
 //!   Housekeeping frames render **nothing**; a genuinely unparseable line survives as
 //!   raw text.
 //! - [`terminal_event`] locates the terminal `turn.completed`/`turn.failed`/`error`
-//!   line so [`crate::worker::classify`] reads exactly one envelope, and
-//!   [`thread_id`] reads the conversation id the session store remembers.
+//!   line so [`crate::worker::classify`] reads exactly one envelope,
+//!   [`thread_id`] reads the conversation id the session store remembers, and
+//!   [`final_message`] reads the agent's last message.
 //! - [`StreamState`] pairs each `item.started` with its `item.completed` **by
 //!   `item.id`** — the same join key claude's correlator uses for
 //!   `tool_use`/`tool_result` — and emits the resulting [`TraceEvent`]s.
 //!
-//! All three are total over `&str` and unit-tested with no sink and no process; the
+//! All of them are total over `&str` and unit-tested with no sink and no process; the
 //! effectful drain that calls them lives in [`crate::worker`].
 //!
 //! **Defensive reads.** Only the four documented lines above are confirmed. Every
@@ -370,6 +371,18 @@ pub(crate) fn thread_id(stdout: &str) -> Option<String> {
         })
 }
 
+/// The agent's final message in a `--json` `stdout`: the text of the **last**
+/// completed `agent_message` item, verbatim. `None` when the run sent no message.
+pub(crate) fn final_message(stdout: &str) -> Option<String> {
+    stdout
+        .lines()
+        .rev()
+        .find_map(|line| match serde_json::from_str::<Frame>(line.trim()) {
+            Ok(Frame::ItemCompleted { item }) if item.kind == AGENT_MESSAGE => item.text,
+            _ => None,
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -383,6 +396,36 @@ mod tests {
     const ITEM_COMPLETED: &str =
         r#"{"type":"item.completed","item":{"id":"item_3","type":"agent_message","text":"…"}}"#;
     const TURN_COMPLETED: &str = r#"{"type":"turn.completed","usage":{"input_tokens":24763,"cached_input_tokens":24448,"output_tokens":122,"reasoning_output_tokens":0}}"#;
+
+    #[test]
+    fn final_message_is_the_last_agent_message_verbatim() {
+        // Two messages in one turn: the reply is the last one, its text exactly as the
+        // agent wrote it (multi-line, unicode, quotes). Every other item and frame is
+        // passed over, a completed command included.
+        let first = r#"{"type":"item.completed","item":{"id":"item_2","type":"agent_message","text":"looking…"}}"#;
+        let command = r#"{"type":"item.completed","item":{"id":"item_4","type":"command_execution","command":"bash -lc ls","aggregated_output":"a.rs\n","exit_code":0,"status":"completed"}}"#;
+        let last = r#"{"type":"item.completed","item":{"id":"item_5","type":"agent_message","text":"yes\n\nThe diff renames `ünï` — \"safe\" ✓"}}"#;
+        let stdout = [
+            THREAD_STARTED,
+            ITEM_STARTED,
+            first,
+            last,
+            command,
+            TURN_COMPLETED,
+        ]
+        .join("\n");
+        assert_eq!(
+            final_message(&stdout).as_deref(),
+            Some("yes\n\nThe diff renames `ünï` — \"safe\" ✓")
+        );
+        // The documented stream's own message, verbatim.
+        let documented = [THREAD_STARTED, ITEM_STARTED, ITEM_COMPLETED, TURN_COMPLETED].join("\n");
+        assert_eq!(final_message(&documented).as_deref(), Some("…"));
+        // A run that sent no message, and an empty stream, have none.
+        let silent = [THREAD_STARTED, ITEM_STARTED, TURN_COMPLETED].join("\n");
+        assert_eq!(final_message(&silent), None);
+        assert_eq!(final_message(""), None);
+    }
 
     #[test]
     fn the_documented_stream_renders_only_the_work() {

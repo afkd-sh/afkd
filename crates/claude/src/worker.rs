@@ -93,7 +93,8 @@ pub fn classify(stdout: &str) -> RunOutcome {
             // present (the envelope-verification rule): `num_turns` is confirmed
             // present in the known envelope, while `total_cost_usd` and the token
             // `usage` block are read only when they appear. No duration field is
-            // read — duration is measured at the narration site.
+            // read — duration is measured at the narration site. The `result` string
+            // is the agent's final message, a v2 `reply`'s text.
             let turns = value
                 .get("num_turns")
                 .and_then(serde_json::Value::as_u64)
@@ -102,10 +103,17 @@ pub fn classify(stdout: &str) -> RunOutcome {
                 .get("total_cost_usd")
                 .and_then(serde_json::Value::as_f64);
             let tokens = total_tokens(value.get("usage"));
+            let text = value
+                .get("result")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_string();
             RunOutcome::Finished {
                 turns,
                 cost,
                 tokens,
+                text,
+                session: None,
             }
         }
         (Some(true), Some(sub)) if is_turn_limit(sub) => RunOutcome::Unfinished,
@@ -388,7 +396,31 @@ impl Worker for ClaudeWorker {
         if !matches!(collected.outcome, RunOutcome::Finished { .. }) && task.log_capture.is_none() {
             log_stderr(&task.agent_name, &collected.stderr);
         }
-        Ok(collected.outcome)
+        Ok(match session {
+            Some(plan) => with_session(collected.outcome, plan.id),
+            None => collected.outcome,
+        })
+    }
+}
+
+/// A [`RunOutcome::Finished`] that ran in the conversation `id`, which the resume and
+/// its create respawn share. Every other outcome passes through untouched.
+fn with_session(outcome: RunOutcome, id: String) -> RunOutcome {
+    match outcome {
+        RunOutcome::Finished {
+            turns,
+            cost,
+            tokens,
+            text,
+            session: _,
+        } => RunOutcome::Finished {
+            turns,
+            cost,
+            tokens,
+            text,
+            session: Some(id),
+        },
+        other => other,
     }
 }
 
@@ -893,11 +925,37 @@ mod tests {
                 turns,
                 cost,
                 tokens,
+                text,
+                session,
             } => {
                 assert_eq!(turns, Some(3));
                 assert_eq!(cost, None);
                 assert_eq!(tokens, None);
+                assert_eq!(text, "done");
+                // The session is the worker's, which planned it, not the envelope's.
+                assert_eq!(session, None);
             }
+            other => panic!("expected Finished, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn classify_success_envelope_carries_the_final_message_verbatim() {
+        // The `result` string is the agent's final message, a v2 `reply`'s text:
+        // multi-line, unicode, quotes and escapes kept as the agent wrote them.
+        let envelope = r#"{"type":"result","subtype":"success","is_error":false,
+            "result":"yes\n\nThe diff only renames `ünï` — safe to ship ✓\n\"quoted\"","num_turns":7}"#;
+        match classify(envelope) {
+            RunOutcome::Finished { text, .. } => assert_eq!(
+                text,
+                "yes\n\nThe diff only renames `ünï` — safe to ship ✓\n\"quoted\""
+            ),
+            other => panic!("expected Finished, got {other:?}"),
+        }
+        // An envelope with no `result` string finishes with empty text.
+        let bare = r#"{"type":"result","subtype":"success","is_error":false,"num_turns":1}"#;
+        match classify(bare) {
+            RunOutcome::Finished { text, .. } => assert_eq!(text, ""),
             other => panic!("expected Finished, got {other:?}"),
         }
     }

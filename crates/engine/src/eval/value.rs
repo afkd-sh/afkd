@@ -22,24 +22,43 @@ pub(crate) enum Val {
     List(Vec<Val>),
     /// In byte-wise key order.
     Map(BTreeMap<String, Val>),
-    /// What `sh(...)` returned (§5.4).
-    Result(Box<ShResult>),
+    /// What `sh(...)` or another fallible std function returned (§5.4).
+    Result(Box<CallResult>),
+    /// What an agent send returned (§9.3).
+    Reply(Box<Reply>),
     /// A definition, by identity: `self`, a service, an agent.
     Def(DefRef),
     /// What a proc with no `-> T` and `delete_key` return.
     Unit,
 }
 
-/// A `result` (§5.4), plus the command it ran, which a failure left unused names.
+/// A `result` (§5.4), plus the message its failure fails the run with when nothing
+/// uses it (§7.9).
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct ShResult {
-    pub(crate) cmd: String,
+pub(crate) struct CallResult {
+    pub(crate) failure: String,
     pub(crate) ok: bool,
     pub(crate) code: i64,
     pub(crate) stdout: String,
     pub(crate) stderr: String,
     pub(crate) error: String,
     pub(crate) duration_ms: i64,
+}
+
+/// A `reply` (§9.3), plus the message its failure fails the run with when nothing uses
+/// it (§7.9).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Reply {
+    pub(crate) failure: String,
+    pub(crate) ok: bool,
+    pub(crate) text: String,
+    pub(crate) duration_ms: i64,
+    pub(crate) error: String,
+    /// Formatted as v1's `@{run:cost}`: `$0.42`.
+    pub(crate) cost: String,
+    pub(crate) turns: i64,
+    /// The conversation id; empty on a cold start.
+    pub(crate) session: String,
 }
 
 impl Val {
@@ -67,7 +86,7 @@ impl Val {
     }
 
     /// The load-time form of a value that holds only data, for the operators lang
-    /// shares; `None` for a result, a definition or nothing.
+    /// shares; `None` for a result, a reply, a definition or nothing.
     pub(crate) fn to_data(&self) -> Option<Value> {
         Some(match self {
             Val::Int(v) => Value::Int(*v),
@@ -81,7 +100,7 @@ impl Val {
                     .map(|(k, v)| Some((k.clone(), v.to_data()?)))
                     .collect::<Option<_>>()?,
             ),
-            Val::Result(_) | Val::Def(_) | Val::Unit => return None,
+            Val::Result(_) | Val::Reply(_) | Val::Def(_) | Val::Unit => return None,
         })
     }
 
@@ -107,6 +126,7 @@ impl Val {
             Val::List(_) => "a list",
             Val::Map(_) => "a map",
             Val::Result(_) => "a result",
+            Val::Reply(_) => "a reply",
             Val::Def(_) => "a definition",
             Val::Unit => "nothing",
         }

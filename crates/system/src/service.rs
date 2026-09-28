@@ -1880,11 +1880,15 @@ mod tests {
             turns: Some(2),
             cost: Some(0.05),
             tokens: Some(100),
+            text: String::new(),
+            session: None,
         });
         mock.push(RunOutcome::Finished {
             turns: Some(3),
             cost: Some(0.10),
             tokens: Some(250),
+            text: String::new(),
+            session: None,
         });
         let agent_step = |prompt: &str| Step::RunAgent {
             name: "planner".into(),

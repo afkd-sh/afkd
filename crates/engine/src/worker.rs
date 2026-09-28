@@ -297,15 +297,16 @@ impl WorkerTask {
 /// `Eq` is **not** derived: `Finished` carries a `cost: Option<f64>` parsed from the
 /// provider's result envelope for the `[OK]` narration line, and `f64` is not
 /// `Eq`. No `Eq`/`Hash` use of `RunOutcome` exists (only `assert_eq!`/`matches!`),
-/// so `PartialEq` suffices.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// so `PartialEq` suffices. Nor is it `Copy`: `Finished` owns the agent's final text.
+#[derive(Debug, Clone, PartialEq)]
 pub enum RunOutcome {
     /// The run completed under its own power (provider-signalled success). Carries
     /// the metadata the `[OK]` narration line and the dashboard's usage counter
     /// show — the turn count, the run cost, and the total tokens consumed — each
     /// `Some` only when the provider's envelope confirmed the field (the
     /// envelope-verification rule); duration is measured at the narration site, not
-    /// carried here.
+    /// carried here. It also carries what a v2 `reply` reads (lang-v2 §9.3): the
+    /// agent's final message and the conversation it ran in.
     Finished {
         /// The number of agent turns, when the envelope reported it.
         turns: Option<u32>,
@@ -314,6 +315,11 @@ pub enum RunOutcome {
         /// The total tokens consumed (input + output + cache), when the envelope's
         /// `usage` block reported it.
         tokens: Option<u64>,
+        /// The agent's final message, verbatim; empty when the provider reported none.
+        text: String,
+        /// The id of the conversation the run resumed or created under the agent's
+        /// `session` key; `None` on a cold start.
+        session: Option<String>,
     },
     /// The run stopped short of completion under a provider-specific bound
     /// (e.g. a turn or budget limit) without faulting.
@@ -333,15 +339,17 @@ pub enum RunOutcome {
 }
 
 impl RunOutcome {
-    /// A metadata-agnostic [`RunOutcome::Finished`] (no turns, no cost, no tokens) —
-    /// the value the many call sites that only care *that* a run finished (mocks,
-    /// tests, the classify-success arm before it reads the envelope) construct, so
-    /// they need not spell the three `None` fields.
+    /// A metadata-agnostic [`RunOutcome::Finished`] (no turns, no cost, no tokens, no
+    /// text, no session) — the value the many call sites that only care *that* a run
+    /// finished (mocks, tests, the classify-success arm before it reads the envelope)
+    /// construct, so they need not spell the empty fields.
     pub fn finished() -> Self {
         RunOutcome::Finished {
             turns: None,
             cost: None,
             tokens: None,
+            text: String::new(),
+            session: None,
         }
     }
 }

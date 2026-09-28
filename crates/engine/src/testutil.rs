@@ -58,6 +58,7 @@ use crate::step::{RunFacts, StepsRunner};
 use crate::sync::{lock, StopToken};
 use crate::wallclock::{CivilTime, WallClock, Weekday};
 use crate::webhooksource::{DeliveryOutcome, WebhookSource};
+use crate::worker::{RunOutcome, Worker, WorkerError, WorkerTask};
 use crate::worktree::{Worktree, WorktreeError, Worktrees};
 use afkd_config::{Agent, SettingsTree, Step};
 use std::time::Duration as Dur;
@@ -340,6 +341,48 @@ impl FileSystem for MockFs {
             lock(&self.present).insert(dst.to_path_buf());
         }
         Ok(())
+    }
+}
+
+/// A [`Worker`] that replays scripted outcomes, as
+/// [`MockWorker`](crate::worker::MockWorker) does, and records every task it was handed,
+/// so a test can read back the prompt, working dir and run facts a send built.
+/// `Mutex`-backed so it is `Sync`, as every seam must be.
+#[derive(Default)]
+pub struct RecordingWorker {
+    scripted: Mutex<VecDeque<Result<RunOutcome, WorkerError>>>,
+    tasks: Mutex<Vec<WorkerTask>>,
+}
+
+impl RecordingWorker {
+    /// A worker with no scripted outcomes (every `run` is
+    /// [`WorkerError::MockExhausted`]).
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Queue an outcome for a later [`Worker::run`].
+    pub fn push(&self, outcome: RunOutcome) {
+        lock(&self.scripted).push_back(Ok(outcome));
+    }
+
+    /// Queue an error for a later [`Worker::run`].
+    pub fn push_error(&self, error: WorkerError) {
+        lock(&self.scripted).push_back(Err(error));
+    }
+
+    /// Every task handed to [`Worker::run`], in order.
+    pub fn tasks(&self) -> Vec<WorkerTask> {
+        lock(&self.tasks).clone()
+    }
+}
+
+impl Worker for RecordingWorker {
+    fn run(&self, task: &WorkerTask) -> Result<RunOutcome, WorkerError> {
+        lock(&self.tasks).push(task.clone());
+        lock(&self.scripted)
+            .pop_front()
+            .unwrap_or(Err(WorkerError::MockExhausted))
     }
 }
 

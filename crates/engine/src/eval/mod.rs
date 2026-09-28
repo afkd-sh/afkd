@@ -1,11 +1,13 @@
-//! The v2 evaluator (lang-v2 §5-§8, §14.1, §19): runs the code a checked program
+//! The v2 evaluator (lang-v2 §5-§9, §14, §19): runs the code a checked program
 //! lowers to [`Step::Code`], a proc body or a service slot, against a run's
 //! [`RunContext`].
 //!
 //! It holds locals with value semantics ([`frame`], [`value`]), evaluates §6's
 //! expressions ([`expr`]), runs §7's statements, calls procs as `Workflow` trace
-//! nodes, runs `$` lines and `sh(...)` through the [`CommandRunner`] seam, and applies
-//! §7.9's rule: an unused failed call fails the run, a used one does not.
+//! nodes, runs `$` lines and `sh(...)` through the [`CommandRunner`] seam, sends to
+//! agents ([`agent`]) and runs the std namespaces ([`stdlib`]) through the
+//! interpreter's own step arms, and applies §7.9's rule: an unused failed call or
+//! send fails the run, a used one does not.
 //!
 //! Decisions the spec leaves to the evaluator:
 //! - **A fault names where it happened**: `<file>:<line>: <message>`, the line of the
@@ -30,21 +32,51 @@
 //!   of used `sh` results does not keep spawning after its service is stopped.
 //! - **The current directory is the context's working dir** (§19.3), which the
 //!   service runner sets to its `work_dir`; a per-call `cwd` resolves against it.
+//! - **A send is a v1 `run_agent`** of the agent with the prompt inline: the same
+//!   `Agent` trace node, narration, deadline, skills and task facts, so `session
+//!   run.claim` keys a conversation by claim, service and agent as `@{run:thread}` did
+//!   (§9.4). Its usage folds into the slot's, as a `run_agent`'s folds into its run.
+//! - **`reply`'s fields**: `session` is the conversation id the provider resumed or
+//!   created, `""` on a cold start; `cost` is `$0.42`, v1's `@{run:cost}`, `$0.00` when
+//!   unreported; `turns` is 0 when unreported. A failed send has empty `text` and
+//!   `session`, and an `error` in v1's words: `stopped at its turn limit`, `no reply`,
+//!   `timed out after 20m`, `ended with 2 background tasks running`, `unknown agent`, or
+//!   the worker's own text.
+//! - **A failure left unused names its call**: `command failed: <cmd> (<error>)` for
+//!   `sh` and `git.fetch`, `agent <identity> did not finish: <error>` for a send, v1's
+//!   own fault text for `fs.*` (`file not found: x`), and `<function>: <error>` for
+//!   the rest (`svc.stop web: timed out after 30s`).
+//! - **The std namespaces reuse v1's steps** (`create_dir`, `afkd_queue`, `sleep`, …):
+//!   their nodes and narration keep v1's spellings, and their values are not
+//!   late-bound again, so text holding `@{run:` stays literal. `svc.*` opens a
+//!   `Lifecycle` node `svc.<verb> <name>`, and `git.*` a `Cmd` node of its git line.
+//! - **An action on the running service is deferred** (§8.4, §19.6): `self`, its own
+//!   identity, or the family base its copy belongs to. It is queued, reads ok, and is
+//!   sent when the slot's code ends, ok or failed, to the one copy, or the whole family
+//!   for a family base; a proc has no service of its own, so it is never sent at proc
+//!   return. `wait=true` on one fails the run.
+//! - **`git.is_merged`** is exit 0 `true`, exit 1 `false`, and any other end a failure
+//!   naming git's stderr.
+//! - **`env[name]`** reads the daemon's environment when evaluated; unset or empty is
+//!   absent, and a value that is not unicode fails the run.
 //! - **What a later change builds fails the run** with a located message naming the
-//!   construct and its section: `parallel`, `with`, agent sends, plugin actions and
-//!   values, `env[…]` and every std function but `sh`, `len` and `delete_key`.
+//!   construct and its section: `parallel`, `with`, the withables `sandbox(…)`,
+//!   `git.worktree(…)` and `env.vars(…)`, and plugin actions and values.
 
+mod agent;
 mod expr;
 mod frame;
+mod stdlib;
 mod value;
 
 #[cfg(test)]
 mod tests;
 
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use afkd_config::{Step, Workflow};
+use afkd_config::{Queue, Step, Workflow};
 use afkd_lang::ast::DefKind;
 use afkd_lang::ir::{self, Arg, Iter, Part, StmtKind};
 use afkd_lang::Value;
@@ -52,22 +84,54 @@ use afkd_lang::Value;
 use crate::clock::Clock;
 use crate::command::{CommandRunner, ShellEnd, ShellRequest};
 use crate::context::RunContext;
+use crate::control::ServiceControl;
+use crate::filesystem::FileSystem;
+use crate::interp::{add_opt, Interpreter};
 use crate::narrate::signal_name;
 use crate::signal::Signal;
 use crate::trace::{NodeKind, NodeStatus};
 
 use frame::{located, Frame, PathStep};
-use value::{shell_quote, ShResult, Val};
+use value::{shell_quote, CallResult, Val};
 
 /// The seams and registries the evaluator borrows from its interpreter.
 pub(crate) struct Seams<'a> {
-    /// Runs `$` lines and `sh(...)`.
+    /// Runs sends and the std functions v1 has a step for, through that step's arm.
+    pub(crate) interp: &'a Interpreter<'a>,
+    /// Runs `$` lines, `sh(...)` and `git.*`.
     pub(crate) commands: &'a (dyn CommandRunner + Sync),
     /// Times proc calls.
     pub(crate) clock: &'a (dyn Clock + Sync),
+    /// Reads files and answers the `fs.*` predicates.
+    pub(crate) fs: &'a (dyn FileSystem + Sync),
     /// Every proc, as the workflow it lowered to: named by identity, its one step
     /// its [`Step::Code`].
     pub(crate) procs: &'a [Workflow],
+    /// The declared queue lanes, whose slots `queue.reset_slots` restores.
+    pub(crate) queues: &'a [Queue],
+}
+
+/// How a code slot ended, and the usage of the sends it made.
+pub(crate) struct Ran {
+    pub(crate) signal: Signal,
+    pub(crate) cost: f64,
+    pub(crate) turns: Option<u32>,
+    pub(crate) tokens: Option<u64>,
+}
+
+/// The summed usage of a run's sends, folded as the interpreter folds `run_agent`'s.
+#[derive(Debug, Clone, Copy, Default)]
+struct Usage {
+    cost: f64,
+    turns: Option<u32>,
+    tokens: Option<u64>,
+}
+
+/// A `svc.*` action on the running service, sent when its code ends (§19.6).
+struct SelfAction {
+    command: ServiceControl,
+    /// Addressed to the family base the running copy belongs to, so every copy.
+    family: bool,
 }
 
 /// Why the code failed, already located.
@@ -85,26 +149,51 @@ enum Ctl {
 }
 
 /// Runs a code slot's body in `ctx`: [`Signal::Proceed`] when it ends or returns,
-/// [`Signal::Fault`] with a located reason when it fails.
-pub(crate) fn run(seams: &Seams<'_>, code: &ir::Code, ctx: &RunContext) -> Signal {
-    if !code.params.is_empty() {
+/// [`Signal::Fault`] with a located reason when it fails. The actions it deferred on
+/// its own service are sent once it has ended, either way.
+pub(crate) fn run(seams: &Seams<'_>, code: &ir::Code, ctx: &RunContext) -> Ran {
+    let evaluator = Evaluator {
+        seams,
+        usage: Cell::default(),
+        deferred: RefCell::default(),
+    };
+    let signal = if code.params.is_empty() {
+        let mut frame = Frame::new(code.file.clone(), code.line);
+        match evaluator.block(&mut frame, &code.body, ctx) {
+            Ok(_) => Signal::Proceed,
+            Err(Fault(reason)) => Signal::Fault(reason),
+        }
+    } else {
         let Fault(reason) = located(
             &code.file,
             code.line,
             "a proc takes parameters: call it from code",
         );
-        return Signal::Fault(reason);
+        Signal::Fault(reason)
+    };
+    for action in evaluator.deferred.take() {
+        if action.family {
+            ctx.control.send_family(action.command);
+        } else {
+            ctx.control.send(action.command);
+        }
     }
-    let mut frame = Frame::new(code.file.clone(), code.line);
-    match (Evaluator { seams }).block(&mut frame, &code.body, ctx) {
-        Ok(_) => Signal::Proceed,
-        Err(Fault(reason)) => Signal::Fault(reason),
+    let usage = evaluator.usage.get();
+    Ran {
+        signal,
+        cost: usage.cost,
+        turns: usage.turns,
+        tokens: usage.tokens,
     }
 }
 
 /// Runs statements and evaluates expressions over the borrowed seams.
 struct Evaluator<'s, 'a> {
     seams: &'s Seams<'a>,
+    /// The usage of every send so far, the procs' included.
+    usage: Cell<Usage>,
+    /// The actions on the running service, in the order they were called.
+    deferred: RefCell<Vec<SelfAction>>,
 }
 
 impl Evaluator<'_, '_> {
@@ -160,15 +249,12 @@ impl Evaluator<'_, '_> {
                 return Err(frame.fault(reason));
             }
             StmtKind::Block(block) => return self.block(frame, block, ctx),
-            // §7.9: a failed result nothing uses fails the run.
-            StmtKind::Expr(value) => {
-                if let Val::Result(result) = self.eval(frame, value, ctx)? {
-                    if !result.ok {
-                        return Err(frame
-                            .fault(format!("command failed: {} ({})", result.cmd, result.error)));
-                    }
-                }
-            }
+            // §7.9: a failed result or reply nothing uses fails the run.
+            StmtKind::Expr(value) => match self.eval(frame, value, ctx)? {
+                Val::Result(result) if !result.ok => return Err(frame.fault(result.failure)),
+                Val::Reply(reply) if !reply.ok => return Err(frame.fault(reply.failure)),
+                _ => {}
+            },
             StmtKind::Shell(parts) => self.dollar(frame, parts, ctx)?,
             StmtKind::Parallel { .. } => {
                 return Err(frame.fault("`parallel` cannot run yet (lang-v2 §7.7)"))
@@ -427,16 +513,30 @@ impl Evaluator<'_, '_> {
             Some(other) => return Err(frame.fault(expected("env", "a map", &other))),
         }
         let req = ShellRequest {
-            cmd: cmd.clone(),
+            cmd,
             cwd,
             timeout,
             capture,
             detached,
         };
-        let ctx = ctx.with_env(&vars);
-        let id = ctx
-            .trace
-            .opened(ctx.trace_node, NodeKind::Cmd, cmd.clone(), String::new());
+        Ok(Val::Result(Box::new(self.shell(req, &vars, ctx))))
+    }
+
+    /// Runs `req` with `vars` overlaid as a `Cmd` node labelled with its command, and
+    /// its outcome as a `result` whose unused failure names the command.
+    fn shell(
+        &self,
+        req: ShellRequest,
+        vars: &BTreeMap<String, String>,
+        ctx: &RunContext,
+    ) -> CallResult {
+        let ctx = ctx.with_env(vars);
+        let id = ctx.trace.opened(
+            ctx.trace_node,
+            NodeKind::Cmd,
+            req.cmd.clone(),
+            String::new(),
+        );
         let outcome = self.seams.commands.run_shell(&req, &ctx.with_node(id));
         let (status, code, error) = match &outcome.end {
             ShellEnd::Exited(0) | ShellEnd::Launched => (NodeStatus::Ok, 0, String::new()),
@@ -450,25 +550,38 @@ impl Evaluator<'_, '_> {
                 -1,
                 format!("killed by {}", signal_name(*sig)),
             ),
-            ShellEnd::TimedOut => {
-                let after = timeout.map_or(0, |t| i64::try_from(t.as_millis()).unwrap_or(i64::MAX));
-                let after = Value::Duration(after).interp_text().unwrap_or_default();
-                (NodeStatus::Killed, -1, format!("timed out after {after}"))
-            }
+            ShellEnd::TimedOut => (
+                NodeStatus::Killed,
+                -1,
+                format!(
+                    "timed out after {}",
+                    spelled(req.timeout.unwrap_or_default())
+                ),
+            ),
             ShellEnd::HostFailure(text) => (NodeStatus::Failed, -1, text.clone()),
         };
-        let out = (!detached).then_some(outcome.out);
+        let out = (!req.detached).then_some(outcome.out);
         ctx.trace
             .closed(id, status, millis(outcome.elapsed), out, None, None, None);
-        Ok(Val::Result(Box::new(ShResult {
-            cmd,
+        CallResult {
+            failure: format!("command failed: {} ({error})", req.cmd),
             ok: status == NodeStatus::Ok,
             code,
             stdout: outcome.stdout,
             stderr: outcome.stderr,
             error,
-            duration_ms: i64::try_from(outcome.elapsed.as_millis()).unwrap_or(i64::MAX),
-        })))
+            duration_ms: ms(outcome.elapsed),
+        }
+    }
+
+    /// Folds a send's usage into the run's.
+    fn fold_usage(&self, cost: f64, turns: Option<u32>, tokens: Option<u64>) {
+        let usage = self.usage.get();
+        self.usage.set(Usage {
+            cost: usage.cost + cost,
+            turns: add_opt(usage.turns, turns),
+            tokens: add_opt(usage.tokens, tokens),
+        });
     }
 
     /// `delete_key(m, key)` (§6.7): `m` is a local, or a field or item of one.
@@ -580,6 +693,16 @@ fn expected(what: &str, kind: &str, got: &Val) -> String {
 /// A span as a trace node's milliseconds.
 fn millis(span: Duration) -> u64 {
     u64::try_from(span.as_millis()).unwrap_or(u64::MAX)
+}
+
+/// A span as a `duration` value's milliseconds.
+fn ms(span: Duration) -> i64 {
+    i64::try_from(span.as_millis()).unwrap_or(i64::MAX)
+}
+
+/// A span in the language's own duration spelling (§2.6): `10m`, `1500ms`.
+fn spelled(span: Duration) -> String {
+    Value::Duration(ms(span)).interp_text().unwrap_or_default()
 }
 
 /// The service `self` names (§8.4), which the run's context carries.

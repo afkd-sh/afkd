@@ -2,6 +2,7 @@
 //! failure (§6.2, §6.5) a located [`Fault`].
 
 use std::collections::BTreeMap;
+use std::env::VarError;
 
 use afkd_lang::ast::BinaryOp;
 use afkd_lang::ir::{Callee, Expr, Part};
@@ -126,6 +127,16 @@ impl Evaluator<'_, '_> {
                     "duration" => Val::Duration(result.duration_ms),
                     _ => return Err(frame.fault(format!("a result has no field {name}"))),
                 },
+                Val::Reply(reply) => match name.as_str() {
+                    "ok" => Val::Bool(reply.ok),
+                    "text" => Val::Str(reply.text),
+                    "duration" => Val::Duration(reply.duration_ms),
+                    "error" => Val::Str(reply.error),
+                    "cost" => Val::Str(reply.cost),
+                    "turns" => Val::Int(reply.turns),
+                    "session" => Val::Str(reply.session),
+                    _ => return Err(frame.fault(format!("a reply has no field {name}"))),
+                },
                 Val::Def(def) if name == "name" => Val::Str(def.identity),
                 other => {
                     return Err(frame.fault(format!("{} has no field {name}", other.describe())))
@@ -182,15 +193,7 @@ impl Evaluator<'_, '_> {
                     ns: None,
                     name: "delete_key",
                 } => self.delete_key(frame, args, ctx)?,
-                Callee::Std { ns, name } => {
-                    let (qualified, section) = match ns {
-                        None => (name.to_string(), "14.1"),
-                        Some(ns) => (format!("{ns}.{name}"), std_section(ns)),
-                    };
-                    return Err(
-                        frame.fault(format!("`{qualified}` cannot run yet (lang-v2 §{section})"))
-                    );
-                }
+                Callee::Std { ns, name } => self.std(frame, *ns, name, args, ctx)?,
                 Callee::Plugin { action, .. } => {
                     return Err(frame.fault(format!(
                         "plugin action `{action}` cannot run yet (lang-v2 §16.3)"
@@ -210,10 +213,25 @@ impl Evaluator<'_, '_> {
                     "plugin value `{name}` cannot run yet (lang-v2 §16.3)"
                 )))
             }
-            Expr::EnvIndex(_) => return Err(frame.fault("`env[…]` cannot run yet (lang-v2 §14.6)")),
-            Expr::Send { .. } => {
-                return Err(frame.fault("an agent send cannot run yet (lang-v2 §9.3)"))
+            // §14.6: the daemon's own environment, read now; unset or empty is absent.
+            Expr::EnvIndex(name) => {
+                let name = self.text(frame, name, ctx)?;
+                match std::env::var(&name) {
+                    Ok(value) if !value.is_empty() => Val::Str(value),
+                    Err(VarError::NotUnicode(_)) => {
+                        return Err(frame.fault(format!(
+                            "the environment variable {name} is not valid unicode"
+                        )))
+                    }
+                    Ok(_) | Err(VarError::NotPresent) if absent_ok => return Ok(None),
+                    Ok(_) | Err(VarError::NotPresent) => {
+                        return Err(
+                            frame.fault(format!("the environment variable {name} is not set"))
+                        )
+                    }
+                }
             }
+            Expr::Send { agent, prompt } => self.send(frame, agent, prompt, ctx)?,
         };
         Ok(Some(value))
     }
@@ -257,17 +275,5 @@ fn constant(expr: &Expr) -> Option<&Value> {
             _ => None,
         },
         _ => None,
-    }
-}
-
-/// The section of lang-v2 a std namespace's functions are specified in.
-fn std_section(ns: &str) -> &'static str {
-    match ns {
-        "fs" => "14.2",
-        "svc" => "14.3",
-        "daemon" | "queue" => "14.4",
-        "git" => "14.5",
-        "env" => "14.6",
-        _ => "14",
     }
 }

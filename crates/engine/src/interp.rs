@@ -20,8 +20,8 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;
 
 use afkd_config::{
-    instance_base, Agent, EnvBinding, Guard, LifecycleAction, LifecycleTarget, Prompt,
-    SettingsEntry, SettingsTree, SettingsValue, Step, Workflow,
+    instance_base, Agent, AgentOverride, EnvBinding, Guard, LifecycleAction, LifecycleTarget,
+    Prompt, Queue, SettingsEntry, SettingsTree, SettingsValue, Step, Workflow,
 };
 
 use crate::clock::Clock;
@@ -122,6 +122,10 @@ pub struct Interpreter<'a> {
     /// skills (read-only carve-outs). Defaults to empty (no roots, no kinds) ⇒ skill
     /// staging is a no-op, so a run with no skills configured behaves exactly as before.
     skill_prep: &'a SkillPrep,
+    /// The declared queue lanes, for v2's `queue.reset_slots` (lang-v2 §11.3), which
+    /// restores a lane's declared slots. Empty unless the wiring passed them through
+    /// [`Self::with_queues`].
+    queues: &'a [Queue],
 }
 
 /// The result of running a step or a sequence: the control-flow [`Signal`] plus the
@@ -546,7 +550,7 @@ fn trace_descriptor(step: &Step) -> Option<(NodeKind, String, String)> {
 /// A saturating add, so folding turns/tokens can never overflow on a runaway
 /// count. Implemented for just the two envelope integer widths — a tiny local
 /// trait keeps [`add_opt`] generic without pulling in `num-traits`.
-trait SatAdd: Copy {
+pub(crate) trait SatAdd: Copy {
     fn sat_add(self, other: Self) -> Self;
 }
 
@@ -567,7 +571,7 @@ impl SatAdd for u64 {
 /// one; two absent stay absent. This mirrors the dashboard's "add only the
 /// confirmed values" rule (the envelope-verification contract) exactly — so a run's
 /// aggregate is `Some` only when at least one contributing agent confirmed the field.
-fn add_opt<T: SatAdd>(a: Option<T>, b: Option<T>) -> Option<T> {
+pub(crate) fn add_opt<T: SatAdd>(a: Option<T>, b: Option<T>) -> Option<T> {
     match (a, b) {
         (Some(a), Some(b)) => Some(a.sat_add(b)),
         (a, b) => a.or(b),
@@ -711,6 +715,53 @@ fn prompt_token(prompt: &Prompt) -> String {
     }
 }
 
+/// How a step [`Interpreter::call`] ran for v2 code ended, and its span.
+pub(crate) struct Called {
+    pub(crate) signal: Signal,
+    pub(crate) elapsed: Duration,
+}
+
+/// How an agent a `run_agent` step named ended, for a v2 `reply` (lang-v2 §9.3).
+pub(crate) enum AgentEnd {
+    /// The worker was never handed the task, and why: an unknown agent, or a prompt
+    /// file that could not be read.
+    NotRun(String),
+    /// The worker ran it: its outcome, or its error's text, and the deadline the run
+    /// was bounded by.
+    Ran {
+        outcome: Result<RunOutcome, String>,
+        timeout: Duration,
+    },
+}
+
+/// A v2 send ([`Interpreter::send`]): how its agent ended, the send's span, and the
+/// usage its envelope reported.
+pub(crate) struct Sent {
+    pub(crate) end: AgentEnd,
+    pub(crate) elapsed: Duration,
+    pub(crate) cost: f64,
+    pub(crate) turns: Option<u32>,
+    pub(crate) tokens: Option<u64>,
+}
+
+/// Whether the service `name` a lifecycle action addresses — as a family base when
+/// `family` — includes the service the run is executing under (ADR-0047 decision #8).
+pub(crate) fn targets_self(ctx: &RunContext, name: &str, family: bool) -> bool {
+    ctx.service
+        .as_deref()
+        .is_some_and(|me| me == name || (family && instance_base(me) == Some(name)))
+}
+
+/// The [`ServiceControl`] a lifecycle `action` on the service `name` sends.
+pub(crate) fn control_of(action: LifecycleAction, name: String) -> ServiceControl {
+    match action {
+        LifecycleAction::Start => ServiceControl::Start { name, recipe: None },
+        LifecycleAction::Stop => ServiceControl::Stop(name),
+        LifecycleAction::Restart => ServiceControl::Restart { name },
+        LifecycleAction::Trigger => ServiceControl::Run { name },
+    }
+}
+
 impl<'a> Interpreter<'a> {
     /// Build an interpreter over the given seams and registries.
     ///
@@ -751,7 +802,15 @@ impl<'a> Interpreter<'a> {
             agents,
             sandboxes,
             skill_prep,
+            queues: &[],
         }
+    }
+
+    /// This interpreter over the declared queue lanes `queues`, which v2's
+    /// `queue.reset_slots` reads a lane's declared slots from (lang-v2 §11.3).
+    pub fn with_queues(mut self, queues: &'a [Queue]) -> Self {
+        self.queues = queues;
+        self
     }
 
     /// The interpreter's injected clock seam (ADR-0009 §8) — the one a `sleep` step
@@ -892,15 +951,32 @@ impl<'a> Interpreter<'a> {
             Err(msg) => return Flow::of(Signal::Fault(msg)),
         };
         let step = step.as_ref();
+        self.traced(step, ctx, |ctx| self.step_flow_inner(step, ctx))
+            .0
+    }
+
+    /// The open/close bracket of [`Self::step_flow`] around `body`, which runs `step`
+    /// under the child context: the step's trace node when it has one, and its span,
+    /// which is `body`'s own measurement when it carried one, else the bracket's.
+    fn traced(
+        &self,
+        step: &Step,
+        ctx: &RunContext,
+        body: impl FnOnce(&RunContext) -> Flow,
+    ) -> (Flow, Duration) {
+        let started = self.clock.now();
+        let span = |flow: &Flow| {
+            flow.node_elapsed
+                .unwrap_or_else(|| self.clock.now().saturating_duration_since(started))
+        };
         let Some((kind, label, detail)) = trace_descriptor(step) else {
-            return self.step_flow_inner(step, ctx);
+            let flow = body(ctx);
+            let elapsed = span(&flow);
+            return (flow, elapsed);
         };
         let id = ctx.trace.opened(ctx.trace_node, kind, label, detail);
-        let started = self.clock.now();
-        let flow = self.step_flow_inner(step, &ctx.with_node(id));
-        let elapsed = flow
-            .node_elapsed
-            .unwrap_or_else(|| self.clock.now().saturating_duration_since(started));
+        let flow = body(&ctx.with_node(id));
+        let elapsed = span(&flow);
         let status = flow.node_status.unwrap_or_else(|| status_of(&flow.signal));
         // `out` rides `flow.node_out`: the awaited `run_cmd` arm sets it to the
         // stdout+stderr line count (ADR-0068), and every container / other leaf leaves
@@ -915,7 +991,47 @@ impl<'a> Interpreter<'a> {
             flow.turns,
             flow.tokens,
         );
-        flow
+        (flow, elapsed)
+    }
+
+    /// Runs one step for v2 code, bracketed as [`Self::step_flow`] brackets it but not
+    /// late-bound: the evaluator hands over values it already resolved, and text that
+    /// holds `@{run:` literally stays literal.
+    pub(crate) fn call(&self, step: &Step, ctx: &RunContext) -> Called {
+        let (flow, elapsed) = self.traced(step, ctx, |ctx| self.step_flow_inner(step, ctx));
+        Called {
+            signal: flow.signal,
+            elapsed,
+        }
+    }
+
+    /// Sends `prompt` to the agent named `agent` for v2 code (lang-v2 §9.3): a
+    /// `run_agent` step with an inline prompt and no override, run as
+    /// [`Self::call`] runs a step, so the task carries exactly the facts, skills and
+    /// deadline a v1 `run_agent` gives it.
+    pub(crate) fn send(&self, agent: &str, prompt: String, ctx: &RunContext) -> Sent {
+        let over = AgentOverride {
+            prompt: Prompt::Inline(prompt),
+            ..AgentOverride::default()
+        };
+        // The step only names the node; the arm runs off `agent` and `over`.
+        let step = Step::RunAgent {
+            name: agent.to_string(),
+            over: over.clone(),
+        };
+        let mut end = AgentEnd::NotRun(String::new());
+        let (flow, elapsed) = self.traced(&step, ctx, |ctx| {
+            let (flow, ended) = self.agent_flow(agent, &over, ctx);
+            end = ended;
+            flow
+        });
+        Sent {
+            end,
+            elapsed,
+            cost: flow.cost,
+            turns: flow.turns,
+            tokens: flow.tokens,
+        }
     }
 
     /// The raw step dispatch: run one step and return its [`Flow`], with no trace node of
@@ -927,251 +1043,7 @@ impl<'a> Interpreter<'a> {
     /// `@{run:…}` literal.
     fn step_flow_inner(&self, step: &Step, ctx: &RunContext) -> Flow {
         match step {
-            Step::RunAgent { name, over } => {
-                // Breadcrumb for an attached observer (ADR-0024); a no-op handle
-                // (the default) makes this zero-cost, so behavior is unchanged.
-                ctx.report.step_entered(&format!("▶ {name}"));
-                let resolved = match resolve_prompt(&over.prompt, ctx, self.fs) {
-                    Ok(text) => text,
-                    Err(msg) => {
-                        return Flow::of(Signal::Fault(format!(
-                            "agent '{name}' did not finish its run: {msg}"
-                        )));
-                    }
-                };
-                let Some(agent) = self.agents.iter().find(|a| &a.name == name) else {
-                    return Flow::of(Signal::Fault(format!(
-                        "agent '{name}' did not finish its run: unknown agent"
-                    )));
-                };
-                // Resolve the call to its effective agent variant: the definition
-                // merged with this call's override (ADR-0007 §5). A retuning
-                // override yields a variant the provider registered and validated
-                // up front, named by `variant_name`; the task selects it by that
-                // name — so the seam stays settings-free (ADR-0006 §5/§5.1). A
-                // prompt-only call reuses the base agent unchanged.
-                let variant = agent.effective_variant(over);
-                // Prepare the agent's skills (ADR-0017 §6, Revision §1/§2/§3):
-                // resolve each typed `skills` name against the search roots, STAGE
-                // the resolved dir flat under the run's **scratch** plugin area
-                // (never the working dir, never `.claude/` — ADR-0019 §2/§5), and
-                // collect the dirs to grant reachable READ-ONLY plus the staged
-                // plugin dir to hand the provider. A kind with no staging subdir, or
-                // no skills, yields empty grants and no staging dir (a no-op). The
-                // scratch dir is outside any worktree copy, so even inside a worktree
-                // body the plugin stages in the run's scratch — not the copy's tree.
-                let skill_staging_dir = prepare_skills(
-                    self.skill_prep,
-                    &variant.worker_kind,
-                    &variant.skills,
-                    ctx,
-                    self.fs,
-                );
-                // The structural grant is, inside a worktree body, the copy's backing
-                // store (ADR-0015 §5): binding it read-write lets the agent persist its
-                // work (commit) past teardown. The store's own read-only carve-outs
-                // (ADR-0015 §6) ride alongside so a confined agent cannot plant a hook /
-                // inject config to escape the sandbox. Outside a worktree body the store
-                // is empty and nothing but `working_dir` is bound structurally.
-                //
-                // The scratch dir is NOT granted (ADR-0011 §4.3): a sandbox reaches it
-                // only by naming it `read_write "@{run:scratch_dir}"`, resolved at
-                // spawn. It travels on the task as the agent-reachability fact instead
-                // (`with_scratch_dir`), which is what the provider's reachability flag
-                // is built from. Skills inherit that (ADR-0062 amendment): they are
-                // copied into scratch rather than granted separately, so under a policy
-                // that names scratch they are reachable and under one that does not,
-                // they are not. The task carries only generic facts — the provider
-                // already holds the variant's validated vendor settings (ADR-0006 §5).
-                let granted = ctx.backing_store.read_write.to_vec();
-                let carveouts = ctx.backing_store.read_only.clone();
-                let task = WorkerTask::new(
-                    &variant.name,
-                    &variant.worker_kind,
-                    resolved,
-                    ctx.working_dir.clone(),
-                )
-                .with_run_token(ctx.run_token.as_str())
-                .with_extra_env(ctx.extra_env.clone())
-                .with_granted_dirs(granted)
-                .with_scratch_dir(Some(ctx.scratch_dir.clone()))
-                .with_read_only_carveouts(carveouts)
-                // Hand the provider the staged skill plugin dir under scratch
-                // (vendor-blind: the engine names no plugin/--plugin-dir literal,
-                // ADR-0017 Revision §2). `None` when no skill resolved.
-                .with_skill_staging_dir(skill_staging_dir)
-                // Carry the run's confinement stack onto the task, beside the
-                // other structural facts, so the worker spawn reaches the same
-                // chokepoint the `run_cmd` path does (ADR-0011 §7).
-                .with_sandbox(ctx.sandbox.clone())
-                // …and the run-context map beside it, so a policy naming
-                // `read_write "@{run:scratch_dir}"` late-binds to this run's scratch dir
-                // at the agent spawn exactly as it does at the shell spawn (ADR-0011 §4.3).
-                .with_sandbox_context(ctx.run_context_map())
-                // Carry the per-run captured-output payload (ADR-0027): in
-                // interactive mode the wiring stamped a capturing sink + prefix
-                // onto the context, so the worker streams its child pipes into the
-                // service's scrollback. `None` headless/in unit tests ⇒ unchanged.
-                // Tag the capture with this `run_agent`'s own node (ADR-0068), so the
-                // streamed agent output scopes under it on an attached observer's tree.
-                .with_log_capture(
-                    ctx.captured_output
-                        .clone()
-                        .map(|c| c.with_node(ctx.trace_node)),
-                )
-                // Hand the provider the run's trace handle and this step's own node
-                // as the parent for any tool call it projects (ADR-0068). `step_flow`
-                // opened this `run_agent`'s `Agent` node and ran us under
-                // `with_node`, so `ctx.trace_node` IS that node — the correct parent
-                // for the agent's tool nodes. Drawing ids from this handle keeps them
-                // in the same per-service sequence the interpreter uses.
-                .with_trace(Some(ctx.trace.clone()), ctx.trace_node)
-                // Carry the run's inbox onto the task (`crate::inbox`), beside the
-                // other per-run seams: a trigger watching its claimed unit stamped a
-                // producing handle on the context, and a provider whose CLI accepts
-                // mid-run input delivers what arrives into the live conversation.
-                // Detached ⇒ nothing to collect, the pre-inbox behaviour.
-                .with_inbox(ctx.inbox.clone())
-                // Carry the pre-run claim onto the task (ADR-0067), exactly as
-                // `with_log_capture` mirrors its context field: `None` outside a
-                // claim-bearing run; the claude `session` derivation resolves an
-                // `@{run:thread}` key against it.
-                .with_claim(ctx.claim.clone())
-                // Carry the service name onto the task (ADR-0067), beside the claim:
-                // the claude `session` id folds `<service>/<agent>/<key>`, so two
-                // services grooming one unit never share a conversation. `None` outside
-                // a supervised service.
-                .with_service_name(ctx.service.clone());
-                // The start line and the result lines share one label — `run_agent:
-                // <name>` plus the prompt token — so the reader pairs them. Emit the
-                // start before the deadline race; measure the span across it through
-                // the `Clock` seam so a fake clock drives a deterministic duration.
-                let label = format!("run_agent: {name}{}", prompt_token(&over.prompt));
-                self.narrate(ctx, "RUN", &label);
-                let start = self.clock.now();
-                let outcome =
-                    self.run_within_deadline(&task, variant.timeout, ctx.run_token.as_str());
-                let dur = self.clock.now().saturating_duration_since(start);
-                match outcome {
-                    Ok(RunOutcome::Finished {
-                        turns,
-                        cost,
-                        tokens,
-                    }) => {
-                        // `(<turns>, <dur>, <tokens>, <cost>)`, omitting whichever of
-                        // turns/tokens/cost the envelope did not confirm; duration always
-                        // shows.
-                        let mut parts = Vec::new();
-                        if let Some(t) = turns {
-                            parts.push(format!("{t} turns"));
-                        }
-                        parts.push(narrate::format_duration(dur));
-                        if let Some(tk) = tokens {
-                            parts.push(format!("{tk} tok"));
-                        }
-                        if let Some(c) = cost {
-                            parts.push(format!("${c:.2}"));
-                        }
-                        self.narrate(ctx, "OK", &format!("{label} ({})", parts.join(", ")));
-                        // Report the per-run usage to any attached observer (the dashboard
-                        // folds it into per-service + session token/cost totals). Emitted
-                        // here, where the envelope metadata is already in hand; one event
-                        // per `run_agent` step, so a multi-agent run accumulates naturally.
-                        ctx.report.agent_finished(turns, tokens, cost);
-                        Flow {
-                            signal: Signal::Proceed,
-                            cost: cost.unwrap_or(0.0),
-                            // Carry the same envelope-confirmed turns/tokens the
-                            // observer just received; they fold up the tree beside
-                            // cost — no second read, no new measurement.
-                            turns,
-                            tokens,
-                            node_status: None,
-                            // The agent node closes with the same span the narration
-                            // reported — the measured `dur`, not a bracket re-read.
-                            node_elapsed: Some(dur),
-                            // Agent output rides cost/turns/tokens, not a line count.
-                            node_out: None,
-                        }
-                    }
-                    Ok(RunOutcome::Unfinished) => {
-                        self.narrate(
-                            ctx,
-                            "ERR",
-                            &format!("{label} (turn limit, {})", narrate::format_duration(dur)),
-                        );
-                        Flow::of(Signal::Fault(format!(
-                            "agent '{name}' did not finish its run (Unfinished)"
-                        )))
-                        .timed(dur)
-                    }
-                    Ok(RunOutcome::Abandoned { pending }) => {
-                        let noun = if pending == 1 { "task" } else { "tasks" };
-                        self.narrate(
-                            ctx,
-                            "ERR",
-                            &format!(
-                                "{label} (ended with {pending} background {noun} running, {})",
-                                narrate::format_duration(dur)
-                            ),
-                        );
-                        Flow::of(Signal::Fault(format!(
-                            "agent '{name}' did not finish its run (Abandoned)"
-                        )))
-                        .timed(dur)
-                    }
-                    Ok(RunOutcome::NoReply) => {
-                        self.narrate(
-                            ctx,
-                            "ERR",
-                            &format!("{label} (no reply, {})", narrate::format_duration(dur)),
-                        );
-                        Flow::of(Signal::Fault(format!(
-                            "agent '{name}' did not finish its run (NoReply)"
-                        )))
-                        .timed(dur)
-                    }
-                    Ok(RunOutcome::CutShort) => {
-                        // The deadline-reason rides a SEPARATE prior `[wf]` line at
-                        // the point afkd initiated the kill (where it knows the reason);
-                        // the SIG line itself names only what afkd drove the group toward
-                        // (no fabricated reason). afkd's deadline path escalates and is
-                        // **guaranteed** to culminate in SIGKILL (the terminal signal of
-                        // the adapter's kill sequence), so the line names SIGKILL —
-                        // matching the card reference. The engine cannot read which
-                        // escalation signal actually reaped the child (the worker reaps it
-                        // and reports only `CutShort`), so it names the guaranteed final
-                        // signal rather than a per-run wait-status it does not have.
-                        self.narrate(
-                            ctx,
-                            "wf",
-                            &format!(
-                                "run_agent: {name} timed out after {} - sending SIGKILL",
-                                narrate::format_duration(variant.timeout)
-                            ),
-                        );
-                        self.narrate(ctx, "SIG", &format!("{label} (killed by SIGKILL)"));
-                        Flow::of(Signal::Fault(format!(
-                            "agent '{name}' did not finish its run (CutShort)"
-                        )))
-                        // afkd killed the child on its deadline — a `Killed` node, not a
-                        // plain `Failed` (AC#5).
-                        .timed(dur)
-                        .status(NodeStatus::Killed)
-                    }
-                    Err(err) => {
-                        self.narrate(
-                            ctx,
-                            "ERR",
-                            &format!("{label} (no reply, {})", narrate::format_duration(dur)),
-                        );
-                        Flow::of(Signal::Fault(format!(
-                            "agent '{name}' did not finish its run: {err}"
-                        )))
-                        .timed(dur)
-                    }
-                }
-            }
+            Step::RunAgent { name, over } => self.agent_flow(name, over, ctx).0,
             Step::RunWorkflow { name } => {
                 ctx.report.step_entered(&format!("run_workflow {name}"));
                 let Some(workflow) = self.workflows.iter().find(|w| &w.name == name) else {
@@ -1504,19 +1376,6 @@ impl<'a> Interpreter<'a> {
                 timeout,
                 ..
             } => {
-                // ADR-0052 §5/§5a: enqueue the verb's `ServiceControl` onto the channel
-                // the supervisor's select loop drains. `wait false` returns at once;
-                // `wait true` blocks on the completion handle the supervisor resolves from
-                // the beats it already runs.
-                //
-                // §6's "self actions must defer" is free, and for a stronger reason
-                // than the ADR states: the supervisor is free to dispatch a queued
-                // `Stop(self)`/`Restart(self)` *while* this run is still in flight —
-                // the select loop and the service thread are concurrent. It is safe
-                // anyway because `dispatch_control` only flips the service's
-                // `StopToken` and off-loads the join to a joiner thread, and that token
-                // is read at the trigger's drive-loop boundary, so the in-flight run
-                // always finishes through `cleanup`. Nothing re-enters this body.
                 // A `Named` operand addresses the whole **instance family** it is the base
                 // of (ADR-0047 decision #8): `afkd_stop bosse` reaches every live
                 // `bosse.<n>`, which is the honest reading of "stop this service" when the
@@ -1533,82 +1392,19 @@ impl<'a> Interpreter<'a> {
                 }) else {
                     return Flow::proceed();
                 };
-                let keyword = action.keyword();
-                let command = match action {
-                    LifecycleAction::Start => ServiceControl::Start {
-                        name: name.clone(),
-                        recipe: None,
-                    },
-                    LifecycleAction::Stop => ServiceControl::Stop(name.clone()),
-                    LifecycleAction::Restart => ServiceControl::Restart { name: name.clone() },
-                    LifecycleAction::Trigger => ServiceControl::Run { name: name.clone() },
-                };
-                // The default turns on the **target**, not the verb (§4): a `Named` other
-                // service waits, and a step naming its own service does not. `self` needs
-                // no arm of its own — its `name` *is* `ctx.service`, resolved above — which
-                // is exactly §8's "`afkd_stop foo` written inside `foo` is `afkd_stop self`".
-                //
-                // Validate rejects an *explicit* `wait true` on the executing service, so
-                // this only ever silences a default that could not be honoured: the
-                // terminal edge such a wait would observe is the join of the very thread
-                // that is waiting, so it could only ever report `Interrupted`.
-                //
-                // The test is the **family**, not the name (ADR-0047 decision #8): running
-                // as `bosse.2`, an `afkd_stop bosse` fans out over a family that contains
-                // `bosse.2`, so a default `wait true` would park this thread on its own
-                // join. The vacuity is the same one, reached through the base name.
-                let targets_self = ctx.service.as_deref().is_some_and(|me| {
-                    me == name || (family && instance_base(me) == Some(name.as_str()))
-                });
-                if !wait.unwrap_or(!targets_self) {
-                    // One `OK` line, not a `RUN`/`OK` pair: the step has no duration to
-                    // bracket — it hands the command off and returns.
-                    self.narrate(ctx, "OK", &format!("{keyword} {name} (queued)"));
-                    if family {
-                        ctx.control.send_family(command);
-                    } else {
-                        ctx.control.send(command);
-                    }
-                    return Flow::proceed();
-                }
-                // A waiting step narrates once, when it resolves — there is nothing to
-                // report until then. A detached handle has no supervisor to answer, so the
-                // command is `Undelivered` and the step proceeds (`ControlHandle`'s
-                // "inert, never fatal" contract).
-                let sent = if family {
-                    ctx.control.send_family_awaiting(command, &ctx.stop)
-                } else {
-                    ctx.control.send_awaiting(command, &ctx.stop)
-                };
-                let outcome = match sent {
-                    Some(waiter) => waiter.wait(self.clock, &ctx.stop, *timeout),
-                    None => LifecycleOutcome::Undelivered,
-                };
-                let verdict = match outcome {
-                    LifecycleOutcome::Completed => "completed",
-                    LifecycleOutcome::NoOp => "no-op",
-                    LifecycleOutcome::Superseded => "superseded",
-                    LifecycleOutcome::Interrupted => "stopping",
-                    LifecycleOutcome::Undelivered => "not delivered",
+                match self.lifecycle(*action, name.clone(), family, *wait, *timeout, ctx) {
                     // The one outcome that fails the step (§4's bounded-wait rule, on
-                    // ADR-0033's fallible-step contract). Every other outcome proceeds:
-                    // shutdown is not a run failure, a control reaching no supervisor is
-                    // inert, and a supersede is another actor's decision.
-                    LifecycleOutcome::TimedOut => {
-                        // Only a bounded wait can time out, so `timeout` is `Some` here.
+                    // ADR-0033's fallible-step contract). Only a bounded wait can time
+                    // out, so `timeout` is `Some` here.
+                    Some(LifecycleOutcome::TimedOut) => {
                         let bound = timeout.map_or_else(String::new, narrate::format_duration);
-                        self.narrate(
-                            ctx,
-                            "ERR",
-                            &format!("{keyword} {name} (timed out after {bound})"),
-                        );
-                        return Flow::of(Signal::Fault(format!(
-                            "{keyword} {name}: timed out after {bound}"
-                        )));
+                        Flow::of(Signal::Fault(format!(
+                            "{} {name}: timed out after {bound}",
+                            action.keyword()
+                        )))
                     }
-                };
-                self.narrate(ctx, "OK", &format!("{keyword} {name} ({verdict})"));
-                Flow::proceed()
+                    _ => Flow::proceed(),
+                }
             }
             Step::InWorktree { rev, body } => {
                 ctx.report.step_entered("in_worktree");
@@ -1815,16 +1611,377 @@ impl<'a> Interpreter<'a> {
             }
             // v2 code runs in the evaluator, over this interpreter's seams; its procs are
             // the workflows a lowered program carries.
-            Step::Code { code } => Flow::of(eval::run(
-                &eval::Seams {
-                    commands: self.commands,
-                    clock: self.clock,
-                    procs: self.workflows,
-                },
-                code,
-                ctx,
-            )),
+            Step::Code { code } => {
+                let ran = eval::run(
+                    &eval::Seams {
+                        interp: self,
+                        commands: self.commands,
+                        clock: self.clock,
+                        fs: self.fs,
+                        procs: self.workflows,
+                        queues: self.queues,
+                    },
+                    code,
+                    ctx,
+                );
+                // A send's usage folds up the tree as a `run_agent`'s does.
+                Flow {
+                    cost: ran.cost,
+                    turns: ran.turns,
+                    tokens: ran.tokens,
+                    ..Flow::of(ran.signal)
+                }
+            }
         }
+    }
+
+    /// A `run_agent` of the agent named `name` with the call-site `over`: the step's
+    /// [`Flow`], and how the agent ended, for a v2 send to read its `reply` from.
+    fn agent_flow(&self, name: &str, over: &AgentOverride, ctx: &RunContext) -> (Flow, AgentEnd) {
+        // Breadcrumb for an attached observer (ADR-0024); a no-op handle
+        // (the default) makes this zero-cost, so behavior is unchanged.
+        ctx.report.step_entered(&format!("▶ {name}"));
+        let resolved = match resolve_prompt(&over.prompt, ctx, self.fs) {
+            Ok(text) => text,
+            Err(msg) => {
+                let flow = Flow::of(Signal::Fault(format!(
+                    "agent '{name}' did not finish its run: {msg}"
+                )));
+                return (flow, AgentEnd::NotRun(msg));
+            }
+        };
+        let Some(agent) = self.agents.iter().find(|a| a.name == name) else {
+            let flow = Flow::of(Signal::Fault(format!(
+                "agent '{name}' did not finish its run: unknown agent"
+            )));
+            return (flow, AgentEnd::NotRun("unknown agent".to_string()));
+        };
+        // Resolve the call to its effective agent variant: the definition
+        // merged with this call's override (ADR-0007 §5). A retuning
+        // override yields a variant the provider registered and validated
+        // up front, named by `variant_name`; the task selects it by that
+        // name — so the seam stays settings-free (ADR-0006 §5/§5.1). A
+        // prompt-only call reuses the base agent unchanged.
+        let variant = agent.effective_variant(over);
+        // Prepare the agent's skills (ADR-0017 §6, Revision §1/§2/§3):
+        // resolve each typed `skills` name against the search roots, STAGE
+        // the resolved dir flat under the run's **scratch** plugin area
+        // (never the working dir, never `.claude/` — ADR-0019 §2/§5), and
+        // collect the dirs to grant reachable READ-ONLY plus the staged
+        // plugin dir to hand the provider. A kind with no staging subdir, or
+        // no skills, yields empty grants and no staging dir (a no-op). The
+        // scratch dir is outside any worktree copy, so even inside a worktree
+        // body the plugin stages in the run's scratch — not the copy's tree.
+        let skill_staging_dir = prepare_skills(
+            self.skill_prep,
+            &variant.worker_kind,
+            &variant.skills,
+            ctx,
+            self.fs,
+        );
+        // The structural grant is, inside a worktree body, the copy's backing
+        // store (ADR-0015 §5): binding it read-write lets the agent persist its
+        // work (commit) past teardown. The store's own read-only carve-outs
+        // (ADR-0015 §6) ride alongside so a confined agent cannot plant a hook /
+        // inject config to escape the sandbox. Outside a worktree body the store
+        // is empty and nothing but `working_dir` is bound structurally.
+        //
+        // The scratch dir is NOT granted (ADR-0011 §4.3): a sandbox reaches it
+        // only by naming it `read_write "@{run:scratch_dir}"`, resolved at
+        // spawn. It travels on the task as the agent-reachability fact instead
+        // (`with_scratch_dir`), which is what the provider's reachability flag
+        // is built from. Skills inherit that (ADR-0062 amendment): they are
+        // copied into scratch rather than granted separately, so under a policy
+        // that names scratch they are reachable and under one that does not,
+        // they are not. The task carries only generic facts — the provider
+        // already holds the variant's validated vendor settings (ADR-0006 §5).
+        let granted = ctx.backing_store.read_write.to_vec();
+        let carveouts = ctx.backing_store.read_only.clone();
+        let task = WorkerTask::new(
+            &variant.name,
+            &variant.worker_kind,
+            resolved,
+            ctx.working_dir.clone(),
+        )
+        .with_run_token(ctx.run_token.as_str())
+        .with_extra_env(ctx.extra_env.clone())
+        .with_granted_dirs(granted)
+        .with_scratch_dir(Some(ctx.scratch_dir.clone()))
+        .with_read_only_carveouts(carveouts)
+        // Hand the provider the staged skill plugin dir under scratch
+        // (vendor-blind: the engine names no plugin/--plugin-dir literal,
+        // ADR-0017 Revision §2). `None` when no skill resolved.
+        .with_skill_staging_dir(skill_staging_dir)
+        // Carry the run's confinement stack onto the task, beside the
+        // other structural facts, so the worker spawn reaches the same
+        // chokepoint the `run_cmd` path does (ADR-0011 §7).
+        .with_sandbox(ctx.sandbox.clone())
+        // …and the run-context map beside it, so a policy naming
+        // `read_write "@{run:scratch_dir}"` late-binds to this run's scratch dir
+        // at the agent spawn exactly as it does at the shell spawn (ADR-0011 §4.3).
+        .with_sandbox_context(ctx.run_context_map())
+        // Carry the per-run captured-output payload (ADR-0027): in
+        // interactive mode the wiring stamped a capturing sink + prefix
+        // onto the context, so the worker streams its child pipes into the
+        // service's scrollback. `None` headless/in unit tests ⇒ unchanged.
+        // Tag the capture with this `run_agent`'s own node (ADR-0068), so the
+        // streamed agent output scopes under it on an attached observer's tree.
+        .with_log_capture(
+            ctx.captured_output
+                .clone()
+                .map(|c| c.with_node(ctx.trace_node)),
+        )
+        // Hand the provider the run's trace handle and this step's own node
+        // as the parent for any tool call it projects (ADR-0068). `step_flow`
+        // opened this `run_agent`'s `Agent` node and ran us under
+        // `with_node`, so `ctx.trace_node` IS that node — the correct parent
+        // for the agent's tool nodes. Drawing ids from this handle keeps them
+        // in the same per-service sequence the interpreter uses.
+        .with_trace(Some(ctx.trace.clone()), ctx.trace_node)
+        // Carry the run's inbox onto the task (`crate::inbox`), beside the
+        // other per-run seams: a trigger watching its claimed unit stamped a
+        // producing handle on the context, and a provider whose CLI accepts
+        // mid-run input delivers what arrives into the live conversation.
+        // Detached ⇒ nothing to collect, the pre-inbox behaviour.
+        .with_inbox(ctx.inbox.clone())
+        // Carry the pre-run claim onto the task (ADR-0067), exactly as
+        // `with_log_capture` mirrors its context field: `None` outside a
+        // claim-bearing run; the claude `session` derivation resolves an
+        // `@{run:thread}` key against it.
+        .with_claim(ctx.claim.clone())
+        // Carry the service name onto the task (ADR-0067), beside the claim:
+        // the claude `session` id folds `<service>/<agent>/<key>`, so two
+        // services grooming one unit never share a conversation. `None` outside
+        // a supervised service.
+        .with_service_name(ctx.service.clone());
+        // The start line and the result lines share one label — `run_agent:
+        // <name>` plus the prompt token — so the reader pairs them. Emit the
+        // start before the deadline race; measure the span across it through
+        // the `Clock` seam so a fake clock drives a deterministic duration.
+        let label = format!("run_agent: {name}{}", prompt_token(&over.prompt));
+        self.narrate(ctx, "RUN", &label);
+        let start = self.clock.now();
+        let outcome = self
+            .run_within_deadline(&task, variant.timeout, ctx.run_token.as_str())
+            .map_err(|err| err.to_string());
+        let dur = self.clock.now().saturating_duration_since(start);
+        let flow = match &outcome {
+            &Ok(RunOutcome::Finished {
+                turns,
+                cost,
+                tokens,
+                ..
+            }) => {
+                // `(<turns>, <dur>, <tokens>, <cost>)`, omitting whichever of
+                // turns/tokens/cost the envelope did not confirm; duration always
+                // shows.
+                let mut parts = Vec::new();
+                if let Some(t) = turns {
+                    parts.push(format!("{t} turns"));
+                }
+                parts.push(narrate::format_duration(dur));
+                if let Some(tk) = tokens {
+                    parts.push(format!("{tk} tok"));
+                }
+                if let Some(c) = cost {
+                    parts.push(format!("${c:.2}"));
+                }
+                self.narrate(ctx, "OK", &format!("{label} ({})", parts.join(", ")));
+                // Report the per-run usage to any attached observer (the dashboard
+                // folds it into per-service + session token/cost totals). Emitted
+                // here, where the envelope metadata is already in hand; one event
+                // per `run_agent` step, so a multi-agent run accumulates naturally.
+                ctx.report.agent_finished(turns, tokens, cost);
+                Flow {
+                    signal: Signal::Proceed,
+                    cost: cost.unwrap_or(0.0),
+                    // Carry the same envelope-confirmed turns/tokens the
+                    // observer just received; they fold up the tree beside
+                    // cost — no second read, no new measurement.
+                    turns,
+                    tokens,
+                    node_status: None,
+                    // The agent node closes with the same span the narration
+                    // reported — the measured `dur`, not a bracket re-read.
+                    node_elapsed: Some(dur),
+                    // Agent output rides cost/turns/tokens, not a line count.
+                    node_out: None,
+                }
+            }
+            Ok(RunOutcome::Unfinished) => {
+                self.narrate(
+                    ctx,
+                    "ERR",
+                    &format!("{label} (turn limit, {})", narrate::format_duration(dur)),
+                );
+                Flow::of(Signal::Fault(format!(
+                    "agent '{name}' did not finish its run (Unfinished)"
+                )))
+                .timed(dur)
+            }
+            Ok(RunOutcome::Abandoned { pending }) => {
+                let noun = if *pending == 1 { "task" } else { "tasks" };
+                self.narrate(
+                    ctx,
+                    "ERR",
+                    &format!(
+                        "{label} (ended with {pending} background {noun} running, {})",
+                        narrate::format_duration(dur)
+                    ),
+                );
+                Flow::of(Signal::Fault(format!(
+                    "agent '{name}' did not finish its run (Abandoned)"
+                )))
+                .timed(dur)
+            }
+            Ok(RunOutcome::NoReply) => {
+                self.narrate(
+                    ctx,
+                    "ERR",
+                    &format!("{label} (no reply, {})", narrate::format_duration(dur)),
+                );
+                Flow::of(Signal::Fault(format!(
+                    "agent '{name}' did not finish its run (NoReply)"
+                )))
+                .timed(dur)
+            }
+            Ok(RunOutcome::CutShort) => {
+                // The deadline-reason rides a SEPARATE prior `[wf]` line at
+                // the point afkd initiated the kill (where it knows the reason);
+                // the SIG line itself names only what afkd drove the group toward
+                // (no fabricated reason). afkd's deadline path escalates and is
+                // **guaranteed** to culminate in SIGKILL (the terminal signal of
+                // the adapter's kill sequence), so the line names SIGKILL —
+                // matching the card reference. The engine cannot read which
+                // escalation signal actually reaped the child (the worker reaps it
+                // and reports only `CutShort`), so it names the guaranteed final
+                // signal rather than a per-run wait-status it does not have.
+                self.narrate(
+                    ctx,
+                    "wf",
+                    &format!(
+                        "run_agent: {name} timed out after {} - sending SIGKILL",
+                        narrate::format_duration(variant.timeout)
+                    ),
+                );
+                self.narrate(ctx, "SIG", &format!("{label} (killed by SIGKILL)"));
+                Flow::of(Signal::Fault(format!(
+                    "agent '{name}' did not finish its run (CutShort)"
+                )))
+                // afkd killed the child on its deadline — a `Killed` node, not a
+                // plain `Failed` (AC#5).
+                .timed(dur)
+                .status(NodeStatus::Killed)
+            }
+            Err(err) => {
+                self.narrate(
+                    ctx,
+                    "ERR",
+                    &format!("{label} (no reply, {})", narrate::format_duration(dur)),
+                );
+                Flow::of(Signal::Fault(format!(
+                    "agent '{name}' did not finish its run: {err}"
+                )))
+                .timed(dur)
+            }
+        };
+        (
+            flow,
+            AgentEnd::Ran {
+                outcome,
+                timeout: variant.timeout,
+            },
+        )
+    }
+
+    /// Sends the lifecycle `action` on the service `name` — every live copy of it when
+    /// `family` — and waits for it per `wait`, bounded by `timeout` (ADR-0052 §4/§5a):
+    /// `None` when it was queued without waiting, else how the wait ended.
+    pub(crate) fn lifecycle(
+        &self,
+        action: LifecycleAction,
+        name: String,
+        family: bool,
+        wait: Option<bool>,
+        timeout: Option<Duration>,
+        ctx: &RunContext,
+    ) -> Option<LifecycleOutcome> {
+        // ADR-0052 §5/§5a: enqueue the verb's `ServiceControl` onto the channel
+        // the supervisor's select loop drains. `wait false` returns at once;
+        // `wait true` blocks on the completion handle the supervisor resolves from
+        // the beats it already runs.
+        //
+        // §6's "self actions must defer" is free, and for a stronger reason
+        // than the ADR states: the supervisor is free to dispatch a queued
+        // `Stop(self)`/`Restart(self)` *while* this run is still in flight —
+        // the select loop and the service thread are concurrent. It is safe
+        // anyway because `dispatch_control` only flips the service's
+        // `StopToken` and off-loads the join to a joiner thread, and that token
+        // is read at the trigger's drive-loop boundary, so the in-flight run
+        // always finishes through `cleanup`. Nothing re-enters this body.
+        let keyword = action.keyword();
+        // The default turns on the **target**, not the verb (§4): a `Named` other
+        // service waits, and a step naming its own service does not. `self` needs
+        // no arm of its own — its `name` *is* `ctx.service`, resolved by the caller —
+        // which is exactly §8's "`afkd_stop foo` written inside `foo` is `afkd_stop self`".
+        //
+        // Validate rejects an *explicit* `wait true` on the executing service, so
+        // this only ever silences a default that could not be honoured: the
+        // terminal edge such a wait would observe is the join of the very thread
+        // that is waiting, so it could only ever report `Interrupted`.
+        //
+        // The test is the **family**, not the name (ADR-0047 decision #8): running
+        // as `bosse.2`, an `afkd_stop bosse` fans out over a family that contains
+        // `bosse.2`, so a default `wait true` would park this thread on its own
+        // join. The vacuity is the same one, reached through the base name.
+        let targets_self = targets_self(ctx, &name, family);
+        let command = control_of(action, name.clone());
+        if !wait.unwrap_or(!targets_self) {
+            // One `OK` line, not a `RUN`/`OK` pair: the step has no duration to
+            // bracket — it hands the command off and returns.
+            self.narrate(ctx, "OK", &format!("{keyword} {name} (queued)"));
+            if family {
+                ctx.control.send_family(command);
+            } else {
+                ctx.control.send(command);
+            }
+            return None;
+        }
+        // A waiting step narrates once, when it resolves — there is nothing to
+        // report until then. A detached handle has no supervisor to answer, so the
+        // command is `Undelivered` and the step proceeds (`ControlHandle`'s
+        // "inert, never fatal" contract).
+        let sent = if family {
+            ctx.control.send_family_awaiting(command, &ctx.stop)
+        } else {
+            ctx.control.send_awaiting(command, &ctx.stop)
+        };
+        let outcome = match sent {
+            Some(waiter) => waiter.wait(self.clock, &ctx.stop, timeout),
+            None => LifecycleOutcome::Undelivered,
+        };
+        let verdict = match outcome {
+            LifecycleOutcome::Completed => "completed",
+            LifecycleOutcome::NoOp => "no-op",
+            LifecycleOutcome::Superseded => "superseded",
+            LifecycleOutcome::Interrupted => "stopping",
+            LifecycleOutcome::Undelivered => "not delivered",
+            // The one outcome that fails the step. Every other outcome proceeds:
+            // shutdown is not a run failure, a control reaching no supervisor is
+            // inert, and a supersede is another actor's decision.
+            LifecycleOutcome::TimedOut => {
+                // Only a bounded wait can time out, so `timeout` is `Some` here.
+                let bound = timeout.map_or_else(String::new, narrate::format_duration);
+                self.narrate(
+                    ctx,
+                    "ERR",
+                    &format!("{keyword} {name} (timed out after {bound})"),
+                );
+                return Some(outcome);
+            }
+        };
+        self.narrate(ctx, "OK", &format!("{keyword} {name} ({verdict})"));
+        Some(outcome)
     }
 
     /// Run an `in_parallel` block: each direct child step is one concurrent
@@ -2357,7 +2514,7 @@ mod tests {
         ] {
             let mut p = Parts::new();
             p.agents.push(agent("planner"));
-            p.worker.push(outcome);
+            p.worker.push(outcome.clone());
             let step = run_agent("planner", Prompt::Empty);
             assert!(matches!(p.run(&[step]), Signal::Fault(_)), "{outcome:?}");
         }
@@ -5685,11 +5842,15 @@ mod tests {
             turns: Some(1),
             cost: Some(0.05),
             tokens: None,
+            text: String::new(),
+            session: None,
         });
         p.worker.push(RunOutcome::Finished {
             turns: Some(1),
             cost: Some(0.10),
             tokens: None,
+            text: String::new(),
+            session: None,
         });
         p.workflows.push(Workflow {
             name: "build".into(),
@@ -5729,11 +5890,15 @@ mod tests {
             turns: Some(2),
             cost: Some(0.05),
             tokens: Some(100),
+            text: String::new(),
+            session: None,
         });
         p.worker.push(RunOutcome::Finished {
             turns: Some(3),
             cost: Some(0.10),
             tokens: Some(250),
+            text: String::new(),
+            session: None,
         });
         let facts = p.interp().run_collecting(
             &[
@@ -5760,11 +5925,15 @@ mod tests {
             turns: Some(4),
             cost: Some(0.20),
             tokens: Some(500),
+            text: String::new(),
+            session: None,
         });
         p.worker.push(RunOutcome::Finished {
             turns: None,
             cost: None,
             tokens: None,
+            text: String::new(),
+            session: None,
         });
         let facts = p.interp().run_collecting(
             &[
@@ -5790,6 +5959,8 @@ mod tests {
             turns: Some(1),
             cost: Some(0.07),
             tokens: Some(42),
+            text: String::new(),
+            session: None,
         });
         // The second agent does not finish ⇒ the body faults before a third runs.
         p.worker.push(RunOutcome::Unfinished);
@@ -5912,6 +6083,8 @@ mod tests {
             turns: Some(3),
             cost: None,
             tokens: None,
+            text: String::new(),
+            session: None,
         });
         let joined = p.narrated(&[run_agent("coder", Prompt::Empty)]).join("\n");
         assert!(joined.contains("[RUN] run_agent: coder"), "{joined}");
@@ -5932,6 +6105,8 @@ mod tests {
                     turns: Some(3),
                     cost: Some(0.05),
                     tokens: Some(1234),
+                    text: String::new(),
+                    session: None,
                 },
                 "(3 turns, 0ms, 1234 tok, $0.05)",
             ),
@@ -5940,6 +6115,8 @@ mod tests {
                     turns: Some(3),
                     cost: Some(0.05),
                     tokens: None,
+                    text: String::new(),
+                    session: None,
                 },
                 "(3 turns, 0ms, $0.05)",
             ),
@@ -5948,6 +6125,8 @@ mod tests {
                     turns: Some(3),
                     cost: None,
                     tokens: None,
+                    text: String::new(),
+                    session: None,
                 },
                 "(3 turns, 0ms)",
             ),
@@ -5956,6 +6135,8 @@ mod tests {
                     turns: None,
                     cost: None,
                     tokens: None,
+                    text: String::new(),
+                    session: None,
                 },
                 "(0ms)",
             ),

@@ -8517,6 +8517,8 @@ probe_args = ["--version"]
                 turns: Some(3),
                 cost: Some(0.125),
                 tokens: Some(45012),
+                text: String::new(),
+                session: None,
             }
         );
         // The agent's block was validated against the manifest AND delivered, rather than

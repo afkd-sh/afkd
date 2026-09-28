@@ -124,6 +124,15 @@ fn resume_flag_carries_the_deterministic_session_id() {
     );
 
     let expected = session_id(Some("svc"), "bot", "digest");
+    // The outcome names the conversation it ran in, a v2 `reply`'s `session`, beside
+    // the envelope's final message.
+    match &outcome {
+        RunOutcome::Finished { text, session, .. } => {
+            assert_eq!(text, "done");
+            assert_eq!(session.as_deref(), Some(expected.as_str()));
+        }
+        other => panic!("expected Finished, got {other:?}"),
+    }
     let lines = argv_lines(&log);
     let resume = lines
         .iter()
@@ -168,6 +177,11 @@ exit 0"#,
     );
 
     let expected = session_id(Some("svc"), "bot", "card-42");
+    // The respawn created the conversation under the id the resume tried.
+    assert!(
+        matches!(&outcome, RunOutcome::Finished { session: Some(id), .. } if *id == expected),
+        "{outcome:?}"
+    );
     let lines = argv_lines(&log);
     // A resume invocation THEN a create invocation, both carrying the same stable id.
     let resume_at = lines
@@ -188,4 +202,25 @@ exit 0"#,
         Some("card-42"),
         "the mint labels the session with the resolved key: {lines:?}"
     );
+}
+
+#[test]
+fn a_cold_run_reports_no_session() {
+    // No `session` setting, and a `@{run:thread}` key on a claimless run: both are cold
+    // starts, so neither outcome names a conversation, though both carry the message.
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let (_stub_dir, stub) = shell_stub(&format!("printf '%s\\n' '{SUCCESS_ENVELOPE}'\nexit 0"));
+    let bare = ClaudeWorker::with_program(
+        stub.to_string_lossy().into_owned(),
+        ChildProcessGroups::new(),
+        BTreeMap::new(),
+    );
+    let claimless = worker_with(&stub, "@{run:thread}");
+    for worker in [&bare, &claimless] {
+        let outcome = run_until_finished(worker, &session_task(dir.path()));
+        assert!(
+            matches!(&outcome, RunOutcome::Finished { session: None, text, .. } if text == "done"),
+            "{outcome:?}"
+        );
+    }
 }

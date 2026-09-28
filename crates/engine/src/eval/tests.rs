@@ -1,30 +1,42 @@
 //! Small v2 programs, loaded, checked, built and lowered for real, then run through
 //! the interpreter's `Step::Code` arm over the test doubles: one test per §7
-//! statement and per §7.9 row, plus results, trace nodes and §6's runtime values.
+//! statement and per §7.9 row, plus results, trace nodes and §6's runtime values, one
+//! per `reply` field (§9.3) and one per std function (§14).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use afkd_config::{Agent, Config, Step};
+use afkd_config::{Config, Queue, Step};
 use afkd_lang::schema::{KindSchema, PluginSchema, Schema, Schemas};
 use afkd_lang::{CheckOptions, InstalledPlugin, LoadOptions, PluginShape, ResolveOptions};
 
+use crate::clock::{Clock, WaitOutcome};
 use crate::command::{
     CommandOutcome, CommandRunner, CommandStatus, NoopPluginCommands, ShellEnd, ShellOutcome,
     ShellRequest,
 };
 use crate::context::{RunContext, RunToken};
+use crate::control::{
+    control_channel, ControlHandle, ControlRequest, ControlScope, LifecycleOutcome, ServiceControl,
+};
+use crate::filesystem::FileSystem;
 use crate::interp::Interpreter;
 use crate::logclock::EpochLogClock;
+use crate::run_ref;
 use crate::sandbox::SandboxPolicy;
 use crate::signal::Signal;
 use crate::skills::SkillPrep;
+use crate::step::RunFacts;
 use crate::sync::StopToken;
-use crate::testutil::{FakeClock, MockCommands, MockFs, MockProcessGroups, MockWorktrees};
+use crate::testutil::{
+    FakeClock, MockCommands, MockFs, MockProcessGroups, MockWorktrees, RecordingReporter,
+    RecordingWorker, Tick,
+};
 use crate::trace::{NodeKind, NodeStatus, OutSize, TraceEvent, TraceHandle, TraceSink};
-use crate::worker::MockWorker;
+use crate::worker::RunOutcome;
 
 /// The one plugin installed: `@test/kanban`, whose main trigger kind `card` claims
 /// work, so a service of it may read `run.claim`.
@@ -118,12 +130,57 @@ impl TraceSink for RecordingTrace {
     }
 }
 
+/// A [`Clock`] whose `now` moves on by `step` at each read, so a span measured across
+/// one call is `step`, and whose waits are a [`FakeClock`]'s.
+struct SteppingClock {
+    inner: FakeClock,
+    step: Duration,
+    reads: Mutex<u32>,
+}
+
+impl SteppingClock {
+    fn new(ticks: impl IntoIterator<Item = Tick>, step: Duration) -> Self {
+        Self {
+            inner: FakeClock::new(ticks),
+            step,
+            reads: Mutex::new(0),
+        }
+    }
+}
+
+impl Clock for SteppingClock {
+    fn now(&self) -> Instant {
+        let mut reads = self.reads.lock().unwrap_or_else(|p| p.into_inner());
+        *reads += 1;
+        self.inner.now() + self.step * *reads
+    }
+
+    fn wait(&self, dur: Duration, stop: &StopToken) -> WaitOutcome {
+        self.inner.wait(dur, stop)
+    }
+}
+
 /// A lowered program and the doubles its `site` runs over.
 struct Harness {
     dir: tempfile::TempDir,
     config: Config,
     commands: MockCommands,
     trace: Arc<RecordingTrace>,
+    /// The agents' worker, recording each task it is handed.
+    worker: RecordingWorker,
+    /// What `fs.*` sees.
+    fs: MockFs,
+    /// Stands still unless a test gives it a step.
+    clock: SteppingClock,
+    /// What the run reported, `daemon.*` and `queue.*` among it.
+    reporter: Arc<RecordingReporter>,
+    /// The declared queues the interpreter is given: the program's, unless a test
+    /// takes them away.
+    queues: Vec<Queue>,
+    worktrees: MockWorktrees,
+    process: MockProcessGroups,
+    sandboxes: Vec<(String, SandboxPolicy)>,
+    skill_prep: SkillPrep,
 }
 
 impl Harness {
@@ -138,15 +195,26 @@ impl Harness {
         let dir = tempfile::tempdir().unwrap();
         let config = lowered(dir.path(), files)
             .unwrap_or_else(|errors| panic!("the program did not lower:\n{errors}"));
+        let queues = config.queues.clone();
         Self {
             dir,
             config,
             commands: MockCommands::new(),
             trace: Arc::default(),
+            worker: RecordingWorker::new(),
+            fs: MockFs::new(),
+            clock: SteppingClock::new([], Duration::ZERO),
+            reporter: RecordingReporter::shared(),
+            queues,
+            worktrees: MockWorktrees::new(),
+            process: MockProcessGroups::new(),
+            sandboxes: Vec::new(),
+            skill_prep: SkillPrep::default(),
         }
     }
 
-    /// The run's context: `/work`, `/scratch/run1`, service `site`, traced.
+    /// The run's context: `/work`, `/scratch/run1`, service `site`, traced and
+    /// reported.
     fn ctx(&self) -> RunContext {
         RunContext::new("/work", "/scratch/run1", RunToken::new("run1"))
             .with_service("site")
@@ -155,6 +223,14 @@ impl Harness {
                 "svc",
                 Arc::new(EpochLogClock),
             ))
+            .with_report(self.reporter.handle("site"))
+    }
+
+    /// [`Self::ctx`] with a control handle on a fresh channel, and the channel's
+    /// receiving end, where the supervisor would be.
+    fn controlled(&self) -> (RunContext, Receiver<ControlRequest>) {
+        let (sender, rx) = control_channel();
+        (self.ctx().with_control(ControlHandle::new(sender)), rx)
     }
 
     fn run(&self) -> Signal {
@@ -163,13 +239,7 @@ impl Harness {
 
     /// Runs `site`'s `on_run` through the interpreter, over `commands`, in `ctx`.
     fn run_over(&self, commands: &(dyn CommandRunner + Sync), ctx: &RunContext) -> Signal {
-        let svc = self
-            .config
-            .services
-            .iter()
-            .find(|s| s.name == "site")
-            .unwrap();
-        self.run_steps(commands, &svc.on_trigger, ctx)
+        self.run_steps(commands, &self.service("site").on_trigger, ctx)
     }
 
     fn run_steps(
@@ -178,25 +248,40 @@ impl Harness {
         steps: &[Step],
         ctx: &RunContext,
     ) -> Signal {
-        let (worker, fs, worktrees) = (MockWorker::new(), MockFs::new(), MockWorktrees::new());
-        let (process, clock) = (MockProcessGroups::new(), FakeClock::new([]));
-        let agents: Vec<Agent> = Vec::new();
-        let sandboxes: Vec<(String, SandboxPolicy)> = Vec::new();
-        let skill_prep = SkillPrep::default();
-        let interp = Interpreter::new(
-            &worker,
+        self.interp(commands).run(steps, ctx)
+    }
+
+    /// Runs `site`'s `on_run` in `ctx`, collecting the run's facts.
+    fn facts(&self, ctx: &RunContext) -> RunFacts {
+        self.interp(&self.commands)
+            .run_collecting(&self.service("site").on_trigger, ctx)
+    }
+
+    /// The interpreter over this harness's doubles and the program's registries.
+    fn interp<'a>(&'a self, commands: &'a (dyn CommandRunner + Sync)) -> Interpreter<'a> {
+        Interpreter::new(
+            &self.worker,
             commands,
             &NoopPluginCommands,
-            &fs,
-            &worktrees,
+            &self.fs,
+            &self.worktrees,
             &self.config.workflows,
-            &agents,
-            &process,
-            &clock,
-            &sandboxes,
-            &skill_prep,
-        );
-        interp.run(steps, ctx)
+            &self.config.agents,
+            &self.process,
+            &self.clock,
+            &self.sandboxes,
+            &self.skill_prep,
+        )
+        .with_queues(&self.queues)
+    }
+
+    #[track_caller]
+    fn service(&self, name: &str) -> &afkd_config::Service {
+        self.config
+            .services
+            .iter()
+            .find(|s| s.name == name)
+            .unwrap_or_else(|| panic!("no service {name}"))
     }
 
     /// `<path>:<line>` of the first line of `afkd.conf` holding `needle`, as a fault
@@ -977,4 +1062,822 @@ fn a_proc_with_parameters_is_called_from_code_only() {
         h.fault("tidy ::", "a proc takes parameters: call it from code")
     );
     assert!(h.commands.seen().is_empty());
+}
+
+// --- §9.3 agent sends and their `reply` ------------------------------------------------
+
+/// A claude agent and a codex one, beside `site`.
+const AGENTS: &str = "\nbuilder :: agent(claude) {\n  timeout 20m\n}\n\nreviewer :: agent(codex) {\n  timeout 5m\n}\n";
+
+/// A finished run reporting `turns`, `cost`, its final `text` and `session`.
+fn finished(
+    turns: Option<u32>,
+    cost: Option<f64>,
+    text: &str,
+    session: Option<&str>,
+) -> RunOutcome {
+    RunOutcome::Finished {
+        turns,
+        cost,
+        tokens: None,
+        text: text.to_string(),
+        session: session.map(str::to_string),
+    }
+}
+
+#[test]
+fn a_send_hands_the_agent_its_prompt_in_the_current_directory() {
+    let h = Harness::new(
+        "attempt := 2\nr := builder <- \"implement task.md\\ntry #{attempt} — it's ünï 日本\"\n$ echo #{r.ok}",
+        AGENTS,
+    );
+    h.worker.push(RunOutcome::finished());
+    assert_eq!(h.run(), Signal::Proceed);
+    let tasks = h.worker.tasks();
+    assert_eq!(tasks.len(), 1);
+    let task = &tasks[0];
+    assert_eq!(task.prompt, "implement task.md\ntry 2 — it's ünï 日本");
+    assert_eq!(
+        (task.agent_name.as_str(), task.worker_kind.as_str()),
+        ("builder", "claude")
+    );
+    assert_eq!(task.working_dir, PathBuf::from("/work"));
+    assert_eq!(task.scratch_dir, Some(PathBuf::from("/scratch/run1")));
+    assert_eq!(task.service_name.as_deref(), Some("site"));
+    assert_eq!(h.commands.seen(), ["echo 'true'"]);
+}
+
+#[test]
+fn reply_ok_is_whether_the_agent_finished() {
+    let h = Harness::new(
+        "a := builder <- \"one\"\nb := builder <- \"two\"\n$ echo #{a.ok} #{b.ok}",
+        AGENTS,
+    );
+    h.worker.push(RunOutcome::finished());
+    h.worker.push(RunOutcome::Unfinished);
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(h.commands.seen(), ["echo 'true' 'false'"]);
+}
+
+#[test]
+fn reply_text_is_the_final_message_verbatim() {
+    let h = Harness::new(
+        "r := builder <- \"is it safe?\"\n$ printf %s #{r.text}\nf := builder <- \"again\"\n$ printf %s #{f.text}",
+        AGENTS,
+    );
+    let text = "yes\n\nThe diff renames `ünï` — it's safe ✓ 日本";
+    h.worker.push(finished(Some(3), None, text, None));
+    h.worker.push(RunOutcome::NoReply);
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(
+        h.commands.seen(),
+        [
+            "printf %s 'yes\n\nThe diff renames `ünï` — it'\\''s safe ✓ 日本'",
+            // A failed send has no text.
+            "printf %s ''",
+        ]
+    );
+}
+
+#[test]
+fn reply_duration_is_the_sends_span() {
+    let mut h = Harness::new("r := builder <- \"go\"\n$ echo #{r.duration}", AGENTS);
+    h.clock = SteppingClock::new([], Duration::from_secs(2));
+    h.worker.push(RunOutcome::finished());
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(h.commands.seen(), ["echo '2s'"]);
+    assert_eq!(h.closed("builder").1, 2000);
+}
+
+#[test]
+fn reply_error_says_why_the_agent_did_not_finish() {
+    let h = Harness::new(
+        "for _ in 0..<6 {\n  r := builder <- \"go\"\n  $ echo #{r.ok} #{r.error}\n}",
+        AGENTS,
+    );
+    h.worker.push(RunOutcome::finished());
+    h.worker.push(RunOutcome::CutShort);
+    h.worker.push(RunOutcome::NoReply);
+    h.worker.push(RunOutcome::Unfinished);
+    h.worker.push(RunOutcome::Abandoned { pending: 2 });
+    // The sixth finds the script empty: the worker's own error.
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(
+        h.commands.seen(),
+        [
+            "echo 'true' ''",
+            // The agent's own `timeout`, in the language's spelling.
+            "echo 'false' 'timed out after 20m'",
+            "echo 'false' 'no reply'",
+            "echo 'false' 'stopped at its turn limit'",
+            "echo 'false' 'ended with 2 background tasks running'",
+            "echo 'false' 'mock worker has no scripted outcome left for this task'",
+        ]
+    );
+    assert_eq!(h.worker.tasks().len(), 6);
+}
+
+#[test]
+fn reply_cost_reads_as_v1s_run_cost() {
+    let h = Harness::new(
+        "a := builder <- \"one\"\nb := builder <- \"two\"\nc := builder <- \"three\"\n$ echo #{a.cost} #{b.cost} #{c.cost}",
+        AGENTS,
+    );
+    h.worker.push(finished(Some(1), Some(0.4219), "", None));
+    h.worker.push(finished(Some(1), None, "", None));
+    h.worker.push(RunOutcome::NoReply);
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(h.commands.seen(), ["echo '$0.42' '$0.00' '$0.00'"]);
+}
+
+#[test]
+fn reply_turns_counts_the_agents_turns() {
+    let h = Harness::new(
+        "a := builder <- \"plan\"\nb := reviewer <- \"review\"\nc := builder <- \"again\"\n$ echo #{a.turns} #{b.turns} #{c.turns}",
+        AGENTS,
+    );
+    h.worker.push(finished(Some(7), None, "", None));
+    // What the codex worker reports for its one `exec`.
+    h.worker.push(finished(Some(1), None, "", None));
+    h.worker.push(finished(None, None, "", None));
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(h.commands.seen(), ["echo '7' '1' '0'"]);
+    let kinds: Vec<String> = h
+        .worker
+        .tasks()
+        .into_iter()
+        .map(|t| t.worker_kind)
+        .collect();
+    assert_eq!(kinds, ["claude", "codex", "claude"]);
+}
+
+#[test]
+fn reply_session_is_the_conversation_or_empty() {
+    let h = Harness::new(
+        "a := builder <- \"one\"\nb := reviewer <- \"two\"\nc := builder <- \"three\"\n$ echo #{a.session} #{b.session} #{c.session}",
+        AGENTS,
+    );
+    h.worker.push(finished(
+        Some(1),
+        None,
+        "",
+        Some("5c3e0bd6-1f47-5a8e-9b2d-7e61f0a4c9d2"),
+    ));
+    h.worker.push(finished(
+        Some(1),
+        None,
+        "",
+        Some("0199a213-81c0-7800-8aa1-bbab2a035a53"),
+    ));
+    h.worker.push(finished(Some(1), None, "", None));
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(
+        h.commands.seen(),
+        ["echo '5c3e0bd6-1f47-5a8e-9b2d-7e61f0a4c9d2' '0199a213-81c0-7800-8aa1-bbab2a035a53' ''"]
+    );
+}
+
+#[test]
+fn a_failed_send_as_a_statement_fails_the_run() {
+    let h = Harness::new("builder <- \"fix the build ✓\"\n$ echo next", AGENTS);
+    h.worker.push(RunOutcome::NoReply);
+    assert_eq!(
+        h.run(),
+        h.fault("builder <-", "agent builder did not finish: no reply")
+    );
+    assert!(h.commands.seen().is_empty(), "the next line must not run");
+    assert_eq!(h.closed("builder").0, NodeStatus::Failed);
+
+    // A finished one does not.
+    let ok = Harness::new("builder <- \"fix the build\"\n$ echo next", AGENTS);
+    ok.worker.push(RunOutcome::finished());
+    assert_eq!(ok.run(), Signal::Proceed);
+    assert_eq!(ok.commands.seen(), ["echo next"]);
+}
+
+#[test]
+fn an_assigned_failed_send_does_not() {
+    let h = Harness::new(
+        "r := builder <- \"fix it\"\nif !r.ok {\n  $ echo #{r.error}\n}",
+        AGENTS,
+    );
+    h.worker.push(RunOutcome::CutShort);
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(h.commands.seen(), ["echo 'timed out after 20m'"]);
+}
+
+#[test]
+fn a_send_read_through_ok_does_not() {
+    let h = Harness::new(
+        "if (builder <- \"fix it\").ok {\n  $ echo yes\n} else {\n  $ echo no\n}",
+        AGENTS,
+    );
+    h.worker.push(RunOutcome::Unfinished);
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(h.commands.seen(), ["echo no"]);
+}
+
+#[test]
+fn session_run_claim_keys_by_claim_and_service() {
+    let src = service("r := builder <- \"groom the card\"\n$ echo #{r.ok}", "")
+        .replacen(
+            "package main\n",
+            "package main\n\nimport \"@test/kanban\"\n",
+            1,
+        )
+        .replacen("service(manual)", "service(kanban)", 1)
+        + "\nbuilder :: agent(claude) {\n  session run.claim\n}\n";
+    let h = Harness::files(&[("afkd.conf", &src)]);
+    // The key the claude and codex workers resolve against the task's claim.
+    let builder = h
+        .config
+        .agents
+        .iter()
+        .find(|a| a.name == "builder")
+        .unwrap();
+    assert_eq!(builder.settings.scalar("session"), Ok("@{run:thread}"));
+    let mut ctx = h.ctx();
+    ctx.claim = Some("card 42: fix ünï".into());
+    h.worker.push(RunOutcome::finished());
+    assert_eq!(h.run_over(&h.commands, &ctx), Signal::Proceed);
+    let task = &h.worker.tasks()[0];
+    assert_eq!(task.claim.as_deref(), Some("card 42: fix ünï"));
+    assert_eq!(task.service_name.as_deref(), Some("site"));
+    assert_eq!(task.agent_name, "builder");
+}
+
+#[test]
+fn a_send_is_an_agent_node_whose_usage_folds_into_the_run() {
+    let h = Harness::new(
+        "builder <- \"top\"\nask()",
+        &format!("{AGENTS}\nask :: proc() {{\n  r := reviewer <- \"from a proc\"\n  $ echo #{{r.turns}}\n}}\n"),
+    );
+    h.worker.push(RunOutcome::Finished {
+        turns: Some(3),
+        cost: Some(0.25),
+        tokens: Some(1000),
+        text: String::new(),
+        session: None,
+    });
+    h.worker.push(RunOutcome::Finished {
+        turns: Some(1),
+        cost: None,
+        tokens: Some(24_885),
+        text: String::new(),
+        session: None,
+    });
+    let facts = h.facts(&h.ctx());
+    assert_eq!(facts.outcome, Signal::Proceed);
+    assert_eq!(
+        (facts.cost, facts.turns, facts.tokens),
+        (0.25, Some(4), Some(25_885))
+    );
+    let opened = h.opened();
+    let labels: Vec<(NodeKind, &str)> = opened
+        .iter()
+        .map(|(_, _, kind, label)| (*kind, label.as_str()))
+        .collect();
+    assert_eq!(
+        labels,
+        [
+            (NodeKind::Agent, "builder"),
+            (NodeKind::Workflow, "ask"),
+            (NodeKind::Agent, "reviewer"),
+            (NodeKind::Cmd, "echo '1'"),
+        ]
+    );
+    // The top send is a root of the slot; the proc's send is the proc's child.
+    assert_eq!(opened[0].1, None);
+    assert_eq!(opened[2].1, Some(opened[1].0));
+    // Each agent node closes with its envelope's usage.
+    let usage = |label: &str| {
+        let (id, ..) = opened.iter().find(|(_, _, _, l)| l == label).unwrap();
+        h.events()
+            .into_iter()
+            .find_map(|ev| match ev {
+                TraceEvent::Closed {
+                    id: closed,
+                    cost,
+                    turns,
+                    tokens,
+                    ..
+                } if closed == *id => Some((cost, turns, tokens)),
+                _ => None,
+            })
+            .unwrap()
+    };
+    assert_eq!(usage("builder"), (Some(0.25), Some(3), Some(1000)));
+    assert_eq!(usage("reviewer"), (None, Some(1), Some(24_885)));
+}
+
+/// Parity: a `reply`'s `cost` and `turns` read exactly as v1's `@{run:cost}` and
+/// `@{run:turns}` render the same run's facts, over one fixture of adversarial
+/// envelopes: rounding edges, absent fields, a huge count.
+#[test]
+fn reply_cost_and_turns_read_as_the_runs_cost_and_turns() {
+    let envelopes = [
+        (Some(0.4219), Some(7)),
+        (None, None),
+        (Some(0.005), Some(1)),
+        (Some(0.0), Some(0)),
+        (Some(12_345.678_9), Some(u32::MAX)),
+        (Some(1e-9), None),
+    ];
+    for (cost, turns) in envelopes {
+        let h = Harness::new(
+            "r := builder <- \"go\"\n$ echo #{r.cost} #{r.turns}",
+            AGENTS,
+        );
+        h.worker.push(finished(turns, cost, "", None));
+        let facts = h.facts(&h.ctx());
+        let v1 = run_ref::substitute("echo '@{run:cost}' '@{run:turns}'", &facts);
+        assert_eq!(h.commands.seen(), [v1], "{cost:?} {turns:?}");
+    }
+}
+
+// --- §14 std functions -----------------------------------------------------------------
+
+#[test]
+fn fs_read_reads_a_file_against_the_current_directory() {
+    let h = Harness::new(
+        "p := fs.read(\"prompts/40 commit ✓.md\")\n$ printf %s #{p}\nbuilder <- fs.read(\"/etc/afkd/prompt.md\")\n$ echo #{fs.read(\"gone.md\")}",
+        AGENTS,
+    );
+    h.fs.put("/work/prompts/40 commit ✓.md", "line one\nünï 日本 it's\n");
+    h.fs.put("/etc/afkd/prompt.md", "commit the work\n\nthen stop");
+    h.worker.push(RunOutcome::finished());
+    assert_eq!(
+        h.run(),
+        h.fault(
+            "gone.md",
+            "fs.read: cannot read /work/gone.md: no such file"
+        )
+    );
+    assert_eq!(
+        h.commands.seen(),
+        ["printf %s 'line one\nünï 日本 it'\\''s\n'"]
+    );
+    assert_eq!(h.worker.tasks()[0].prompt, "commit the work\n\nthen stop");
+}
+
+/// A tree under `/work`: `web/` holding `index.html`, and `notes ünï.txt`.
+fn tree(h: &Harness) {
+    h.fs.mkdir("/work/web");
+    h.fs.put("/work/web/index.html", "<p>日本</p>");
+    h.fs.put("/work/notes ünï.txt", "");
+}
+
+#[test]
+fn fs_is_file_answers_for_a_regular_file() {
+    let h = Harness::new(
+        "$ echo #{fs.is_file(\"web/index.html\")} #{fs.is_file(\"notes ünï.txt\")} #{fs.is_file(\"web\")} #{fs.is_file(\"gone\")}",
+        "",
+    );
+    tree(&h);
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(h.commands.seen(), ["echo 'true' 'true' 'false' 'false'"]);
+    // A predicate is no node of its own.
+    assert_eq!(h.opened().len(), 1);
+}
+
+#[test]
+fn fs_is_dir_answers_for_a_directory() {
+    let h = Harness::new(
+        "$ echo #{fs.is_dir(\"web\")} #{fs.is_dir(\"/work/web\")} #{fs.is_dir(\"web/index.html\")} #{fs.is_dir(\"gone\")}",
+        "",
+    );
+    tree(&h);
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(h.commands.seen(), ["echo 'true' 'true' 'false' 'false'"]);
+}
+
+#[test]
+fn fs_exists_answers_for_anything() {
+    let h = Harness::new(
+        "$ echo #{fs.exists(\"web\")} #{fs.exists(\"notes ünï.txt\")} #{fs.exists(\"\")} #{fs.exists(\"gone ünï\")}",
+        "",
+    );
+    tree(&h);
+    h.fs.mkdir("/work");
+    assert_eq!(h.run(), Signal::Proceed);
+    // `""` is the current directory itself.
+    assert_eq!(h.commands.seen(), ["echo 'true' 'true' 'true' 'false'"]);
+}
+
+#[test]
+fn fs_make_dir_makes_a_directory() {
+    let h = Harness::new(
+        "a := fs.make_dir(\"out/ünï 日本\", parents=true)\nb := fs.make_dir(\"logs/today\")\n$ echo #{a.ok} #{a.code} #{b.ok} #{b.code} #{b.error}\nfs.make_dir(\"logs/today\")\n$ echo never",
+        "",
+    );
+    assert_eq!(
+        h.run(),
+        h.fault(
+            "    fs.make_dir(\"logs",
+            "could not create logs/today: parent missing"
+        )
+    );
+    assert_eq!(
+        h.commands.seen(),
+        ["echo 'true' '0' 'false' '-1' 'could not create logs/today: parent missing'"]
+    );
+    assert!(h.fs.is_dir(Path::new("/work/out/ünï 日本")));
+    assert_eq!(h.opened()[0].2, NodeKind::Fs);
+    assert_eq!(h.closed("create_dir out/ünï 日本").0, NodeStatus::Ok);
+    assert_eq!(h.closed("create_dir logs/today").0, NodeStatus::Failed);
+}
+
+#[test]
+fn fs_remove_file_removes_a_file() {
+    let h = Harness::new(
+        "a := fs.remove_file(\"gone.txt\")\nb := fs.remove_file(\"gone.txt\", force=true)\nc := fs.remove_file(\"notes ünï.txt\")\nd := fs.remove_file(\"web\", force=true)\n$ echo #{a.ok} #{a.error} #{b.ok} #{c.ok} #{d.ok} #{d.error}",
+        "",
+    );
+    tree(&h);
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(
+        h.commands.seen(),
+        ["echo 'false' 'file not found: gone.txt' 'true' 'true' 'false' 'not a file: web'"]
+    );
+    assert_eq!(
+        h.fs.deleted(),
+        [
+            PathBuf::from("/work/gone.txt"),
+            PathBuf::from("/work/gone.txt"),
+            PathBuf::from("/work/notes ünï.txt"),
+        ]
+    );
+}
+
+#[test]
+fn fs_remove_dir_removes_a_directory() {
+    let h = Harness::new(
+        "a := fs.remove_dir(\"web\")\nb := fs.remove_dir(\"web\", recursive=true)\nc := fs.remove_dir(\"web\")\nd := fs.remove_dir(\"web\", force=true)\n$ echo #{a.ok} #{a.error} #{b.ok} #{c.error} #{d.ok} #{fs.exists(\"web/index.html\")}",
+        "",
+    );
+    tree(&h);
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(
+        h.commands.seen(),
+        ["echo 'false' 'could not delete web: directory not empty' 'true' 'directory not found: web' 'true' 'false'"]
+    );
+}
+
+#[test]
+fn git_fetch_runs_git_fetch() {
+    let h = Harness::new(
+        "r := git.fetch(\"origin\", \"feat/ünï it's\")\n$ echo #{r.ok} #{r.code}\ngit.fetch(\"origin\", \"feat/ünï it's\")\n$ echo never",
+        "",
+    );
+    h.commands.push_shell(ShellOutcome::ok());
+    h.commands.push_shell(ShellOutcome {
+        end: ShellEnd::Exited(128),
+        stderr: "fatal: couldn't find remote ref feat/ünï it's\n".into(),
+        ..ShellOutcome::ok()
+    });
+    let line = "git fetch 'origin' 'feat/ünï it'\\''s'";
+    assert_eq!(
+        h.run(),
+        h.fault(
+            "    git.fetch",
+            &format!("command failed: {line} (exit status 128)")
+        )
+    );
+    assert_eq!(h.commands.seen(), ["echo 'true' '0'"]);
+    let shells = h.commands.shells();
+    assert_eq!(
+        shells[0].req,
+        ShellRequest {
+            cmd: line.into(),
+            cwd: None,
+            timeout: None,
+            capture: true,
+            detached: false,
+        }
+    );
+    assert_eq!(shells[0].working_dir, PathBuf::from("/work"));
+    assert_eq!(h.opened()[0].2, NodeKind::Cmd);
+    assert_eq!(h.opened()[0].3, line);
+}
+
+#[test]
+fn git_is_merged_asks_merge_base() {
+    let h = Harness::new(
+        "$ echo #{git.is_merged(\"feat/ünï\", into=\"master\")} #{git.is_merged(\"abc123\", into=\"master\")}\n$ echo #{git.is_merged(\"nope\", into=\"master\")}",
+        "",
+    );
+    h.commands.push_shell(ShellOutcome::ok());
+    h.commands.push_shell(exited(1));
+    h.commands.push_shell(ShellOutcome {
+        end: ShellEnd::Exited(128),
+        stderr: "fatal: Not a valid object name nope\n".into(),
+        ..ShellOutcome::ok()
+    });
+    assert_eq!(
+        h.run(),
+        h.fault(
+            "\"nope\"",
+            "git.is_merged: exit status 128: fatal: Not a valid object name nope"
+        )
+    );
+    assert_eq!(h.commands.seen(), ["echo 'true' 'false'"]);
+    let cmds: Vec<String> = h.commands.shells().into_iter().map(|c| c.req.cmd).collect();
+    assert_eq!(
+        cmds,
+        [
+            "git merge-base --is-ancestor 'feat/ünï' 'master'",
+            "git merge-base --is-ancestor 'abc123' 'master'",
+            "git merge-base --is-ancestor 'nope' 'master'",
+        ]
+    );
+}
+
+/// `web`, another manual service beside `site`.
+const WEB: &str = "\nweb :: service(manual) {\n  on_run {\n    $ true\n  }\n}\n";
+
+/// Runs `h`'s `site` with a control handle, answering the one request it sends with
+/// `outcome` as the supervisor would: the run's signal, and the request's command
+/// and scope.
+fn answered(h: &Harness, outcome: LifecycleOutcome) -> (Signal, ServiceControl, ControlScope) {
+    let (ctx, rx) = h.controlled();
+    std::thread::scope(|scope| {
+        let run = scope.spawn(|| h.run_over(&h.commands, &ctx));
+        let request = rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the run sent a request");
+        request
+            .ack
+            .expect("a waiting send carries an ack")
+            .resolve(outcome);
+        (run.join().unwrap(), request.command, request.scope)
+    })
+}
+
+#[test]
+fn svc_start_starts_another_service_and_waits() {
+    let h = Harness::new("r := svc.start(web)\n$ echo #{r.ok} #{r.error}", WEB);
+    let (signal, command, scope) = answered(&h, LifecycleOutcome::Completed);
+    assert_eq!(signal, Signal::Proceed);
+    assert!(matches!(command, ServiceControl::Start { name, recipe: None } if name == "web"));
+    // A named service is its whole family.
+    assert_eq!(scope, ControlScope::Family);
+    assert_eq!(h.commands.seen(), ["echo 'true' ''"]);
+    assert_eq!(h.closed("svc.start web").0, NodeStatus::Ok);
+    assert_eq!(h.opened()[0].2, NodeKind::Lifecycle);
+}
+
+#[test]
+fn svc_restart_restarts_another_service_and_waits() {
+    let h = Harness::new("r := svc.restart(web)\n$ echo #{r.ok}", WEB);
+    let (signal, command, _) = answered(&h, LifecycleOutcome::NoOp);
+    assert_eq!(signal, Signal::Proceed);
+    assert!(matches!(command, ServiceControl::Restart { name } if name == "web"));
+    // Only a timeout is a failure.
+    assert_eq!(h.commands.seen(), ["echo 'true'"]);
+}
+
+#[test]
+fn svc_stop_that_times_out_is_a_failed_result() {
+    let mut h = Harness::new(
+        "r := svc.stop(web, wait=true, timeout=30s)\n$ echo #{r.ok} #{r.code} #{r.error}\nsvc.stop(web, wait=true, timeout=30s)\n$ echo never",
+        WEB,
+    );
+    h.clock = SteppingClock::new([Tick::Elapsed, Tick::Elapsed], Duration::ZERO);
+    let (ctx, rx) = h.controlled();
+    assert_eq!(
+        h.run_over(&h.commands, &ctx),
+        h.fault("    svc.stop", "svc.stop web: timed out after 30s")
+    );
+    assert_eq!(
+        h.commands.seen(),
+        ["echo 'false' '-1' 'timed out after 30s'"]
+    );
+    assert_eq!(
+        h.clock.inner.waits(),
+        [Duration::from_secs(30), Duration::from_secs(30)]
+    );
+    let requests: Vec<ControlRequest> = rx.try_iter().collect();
+    assert_eq!(requests.len(), 2);
+    assert!(matches!(&requests[0].command, ServiceControl::Stop(name) if name == "web"));
+    assert!(requests[0].ack.is_some());
+    assert_eq!(h.closed("svc.stop web").0, NodeStatus::Failed);
+}
+
+#[test]
+fn svc_run_without_waiting_sends_and_returns() {
+    let h = Harness::new("r := svc.run(web, wait=false)\n$ echo #{r.ok}", WEB);
+    let (ctx, rx) = h.controlled();
+    assert_eq!(h.run_over(&h.commands, &ctx), Signal::Proceed);
+    assert_eq!(h.commands.seen(), ["echo 'true'"]);
+    let request = rx.try_recv().expect("the run was sent");
+    assert!(matches!(&request.command, ServiceControl::Run { name } if name == "web"));
+    assert!(request.ack.is_none());
+    assert_eq!(request.scope, ControlScope::Family);
+}
+
+/// A runner that takes every control request already sent as each command runs.
+struct WatchesControl {
+    rx: Mutex<Receiver<ControlRequest>>,
+    early: Mutex<Vec<ControlRequest>>,
+    inner: MockCommands,
+}
+
+impl CommandRunner for WatchesControl {
+    fn run(&self, cmd: &str, ctx: &RunContext) -> CommandOutcome {
+        let rx = self.rx.lock().unwrap();
+        self.early.lock().unwrap().extend(rx.try_iter());
+        self.inner.run(cmd, ctx)
+    }
+
+    fn spawn_detached(&self, cmd: &str, ctx: &RunContext) -> bool {
+        self.inner.spawn_detached(cmd, ctx)
+    }
+
+    fn run_shell(&self, req: &ShellRequest, ctx: &RunContext) -> ShellOutcome {
+        self.inner.run_shell(req, ctx)
+    }
+}
+
+#[test]
+fn svc_on_self_is_deferred_until_the_slot_ends() {
+    let h = Harness::new("r := svc.stop(self)\n$ echo after #{r.ok}", "");
+    let (ctx, rx) = h.controlled();
+    let commands = WatchesControl {
+        rx: Mutex::new(rx),
+        early: Mutex::default(),
+        inner: MockCommands::new(),
+    };
+    // The next line runs, not stopped, and nothing was sent while it did.
+    assert_eq!(h.run_over(&commands, &ctx), Signal::Proceed);
+    assert_eq!(commands.inner.seen(), ["echo after 'true'"]);
+    assert!(commands.early.lock().unwrap().is_empty());
+    let sent: Vec<ControlRequest> = commands.rx.lock().unwrap().try_iter().collect();
+    assert_eq!(sent.len(), 1);
+    assert!(matches!(&sent[0].command, ServiceControl::Stop(name) if name == "site"));
+    assert!(sent[0].ack.is_none());
+    assert_eq!(sent[0].scope, ControlScope::One);
+    assert_eq!(h.closed("svc.stop site").0, NodeStatus::Ok);
+
+    // A copy naming its family base defers too, and reaches every copy; a failed slot
+    // still sends what it deferred.
+    let h = Harness::new("svc.restart(site)\nfail \"boom\"", "");
+    let (ctx, rx) = h.controlled();
+    assert_eq!(
+        h.run_over(&h.commands, &ctx.with_service("site.1")),
+        h.fault("fail", "boom")
+    );
+    let sent: Vec<ControlRequest> = rx.try_iter().collect();
+    assert_eq!(sent.len(), 1);
+    assert!(matches!(&sent[0].command, ServiceControl::Restart { name } if name == "site"));
+    assert_eq!(sent[0].scope, ControlScope::Family);
+
+    // Waiting on it, through a parameter the checker cannot see through, fails.
+    let h = Harness::new(
+        "bounce(self)",
+        "bounce :: proc(s: service) {\n  svc.restart(s, wait=true)\n}\n",
+    );
+    let (ctx, rx) = h.controlled();
+    assert_eq!(
+        h.run_over(&h.commands, &ctx),
+        h.fault(
+            "svc.restart(s",
+            "svc.restart cannot wait on the running service"
+        )
+    );
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn daemon_reload_asks_for_a_reload() {
+    let h = Harness::new("r := daemon.reload()\n$ echo #{r.ok}", "");
+    assert_eq!(h.run(), Signal::Proceed);
+    assert!(h.reporter.saw("reload_requested:site"));
+    assert_eq!(h.commands.seen(), ["echo 'true'"]);
+    // Neither daemon call is a node.
+    assert_eq!(h.opened().len(), 1);
+}
+
+#[test]
+fn daemon_quit_asks_to_quit() {
+    let h = Harness::new("r := daemon.quit()\n$ echo #{r.ok}", "");
+    assert_eq!(h.run(), Signal::Proceed);
+    assert!(h.reporter.saw("quit_requested:site"));
+    assert_eq!(h.commands.seen(), ["echo 'true'"]);
+}
+
+/// A lane declared with 3 slots.
+const HEAVY: &str = "\nheavy :: queue {\n  slots 3\n}\n";
+
+#[test]
+fn queue_set_slots_sets_a_lanes_slots() {
+    let h = Harness::new(
+        "queue.set_slots(heavy, 1)\nqueue.set_slots(heavy, 0)\nn := 40\nr := queue.set_slots(heavy, n)\nm := -1\nq := queue.set_slots(heavy, m)\n$ echo #{r.ok} #{r.error} #{q.error}\nqueue.set_slots(heavy, n)\n$ echo never",
+        HEAVY,
+    );
+    assert_eq!(
+        h.run(),
+        h.fault(
+            "    queue.set_slots(heavy, n)",
+            "queue.set_slots: slots must be 0 to 32, not 40"
+        )
+    );
+    assert_eq!(
+        h.commands.seen(),
+        ["echo 'false' 'slots must be 0 to 32, not 40' 'slots must be 0 to 32, not -1'"]
+    );
+    let requested: Vec<String> = h
+        .reporter
+        .snapshot()
+        .into_iter()
+        .filter(|e| e.starts_with("queue_parallelism_requested"))
+        .collect();
+    assert_eq!(
+        requested,
+        [
+            "queue_parallelism_requested:site:heavy:1",
+            "queue_parallelism_requested:site:heavy:0",
+        ]
+    );
+    assert_eq!(h.closed("afkd_queue heavy").0, NodeStatus::Ok);
+}
+
+#[test]
+fn queue_reset_slots_restores_the_declared_slots() {
+    let h = Harness::new(
+        "queue.set_slots(heavy, 1)\nr := queue.reset_slots(heavy)\n$ echo #{r.ok}",
+        HEAVY,
+    );
+    assert_eq!(h.run(), Signal::Proceed);
+    assert!(h.reporter.saw("queue_parallelism_requested:site:heavy:3"));
+    assert_eq!(h.commands.seen(), ["echo 'true'"]);
+
+    // An interpreter given no lanes cannot restore one.
+    let mut h = Harness::new(
+        "r := queue.reset_slots(heavy)\n$ echo #{r.ok} #{r.error}\nqueue.reset_slots(heavy)",
+        HEAVY,
+    );
+    h.queues.clear();
+    assert_eq!(
+        h.run(),
+        h.fault(
+            "    queue.reset_slots",
+            "queue.reset_slots: no queue heavy is declared"
+        )
+    );
+    assert_eq!(
+        h.commands.seen(),
+        ["echo 'false' 'no queue heavy is declared'"]
+    );
+    assert!(!h.reporter.saw("queue_parallelism_requested"));
+}
+
+#[test]
+fn env_index_reads_the_daemons_environment_when_evaluated() {
+    let h = Harness::new(
+        "a := \"PA\"\nname := \"#{a}TH\"\n$ echo #{env[name]}\nmissing := \"AFKD_EVAL_UNSET_7F3A_ÜNÏ\"\n$ echo #{env[missing] ?? \"fallback ünï\"}\n$ echo #{env[missing]}",
+        "",
+    );
+    let path = std::env::var("PATH").expect("the test runs with a PATH");
+    assert_eq!(
+        h.run(),
+        h.fault(
+            "$ echo #{env[missing]}",
+            "the environment variable AFKD_EVAL_UNSET_7F3A_ÜNÏ is not set"
+        )
+    );
+    assert_eq!(
+        h.commands.seen(),
+        [
+            format!("echo {}", super::value::shell_quote(&path)),
+            "echo 'fallback ünï'".to_string(),
+        ]
+    );
+}
+
+#[test]
+fn sleep_waits_on_the_clock() {
+    let mut h = Harness::new("sleep(90s)\n$ echo woke", "");
+    h.clock = SteppingClock::new([Tick::Elapsed], Duration::ZERO);
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(h.clock.inner.waits(), [Duration::from_secs(90)]);
+    assert_eq!(h.commands.seen(), ["echo woke"]);
+    assert_eq!(h.opened()[0].2, NodeKind::Sleep);
+}
+
+#[test]
+fn self_in_a_proc_is_the_calling_service() {
+    let h = Harness::new(
+        "notify_done()",
+        "notify_done :: proc() {\n  $ notify #{self.name}\n}\n",
+    );
+    assert_eq!(h.run(), Signal::Proceed);
+    // A proc called from another service sees that one.
+    assert_eq!(
+        h.run_over(&h.commands, &h.ctx().with_service("afkd.develop")),
+        Signal::Proceed
+    );
+    assert_eq!(
+        h.commands.seen(),
+        ["notify 'site'", "notify 'afkd.develop'"]
+    );
 }

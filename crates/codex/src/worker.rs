@@ -81,9 +81,10 @@ impl CodexWorker {
 /// contract (ADR-0035). A completed turn is the only success:
 ///
 /// - `turn.completed` ⇒ [`RunOutcome::Finished`], with the token total off its
-///   `usage` block (see [`total_tokens`]). Codex reports **no** USD figure and **no**
-///   turn count, so both ride as `None` and the `[OK]` narration reads
-///   `(<dur>, <n> tok)`.
+///   `usage` block (see [`total_tokens`]). One `codex exec` runs exactly one turn, so
+///   `turns` is `1`; codex reports **no** USD figure, so the cost rides as `None` and
+///   the `[OK]` narration reads `(1 turns, <dur>, <n> tok)`. The final text and the
+///   conversation id are not in this frame: the spawn fills them from the stream.
 /// - `turn.failed`, `error`, a stream with no terminal frame at all (an empty input
 ///   here), or garbage ⇒ [`RunOutcome::NoReply`].
 ///
@@ -100,9 +101,11 @@ pub fn classify(terminal: &str) -> RunOutcome {
     };
     match value.get("type").and_then(serde_json::Value::as_str) {
         Some("turn.completed") => RunOutcome::Finished {
-            turns: None,
+            turns: Some(1),
             cost: None,
             tokens: total_tokens(value.get("usage")),
+            text: String::new(),
+            session: None,
         },
         // A failed turn, a run-level error, or a frame the locator should never have
         // handed over: the run produced no usable reply.
@@ -326,7 +329,27 @@ impl Worker for CodexWorker {
         if !matches!(collected.outcome, RunOutcome::Finished { .. }) && task.log_capture.is_none() {
             log_stderr(&task.agent_name, &collected.stderr);
         }
-        Ok(collected.outcome)
+        // A session run reports the conversation it ran in; a cold one reports none,
+        // even though codex started one, since nothing will continue it.
+        Ok(match (collected.outcome, store_key) {
+            (
+                RunOutcome::Finished {
+                    session: _,
+                    turns,
+                    cost,
+                    tokens,
+                    text,
+                },
+                Some(_),
+            ) => RunOutcome::Finished {
+                turns,
+                cost,
+                tokens,
+                text,
+                session: collected.thread_id,
+            },
+            (outcome, _) => outcome,
+        })
     }
 }
 
@@ -521,8 +544,25 @@ impl CodexWorker {
                 // `classify("")` → `NoReply`), and read the conversation id this run
                 // reported — the session store's half, and the resume-miss signal.
                 let stdout_str = String::from_utf8_lossy(&stdout);
+                let outcome =
+                    match classify(crate::stream::terminal_event(&stdout_str).unwrap_or("")) {
+                        RunOutcome::Finished {
+                            turns,
+                            cost,
+                            tokens,
+                            session,
+                            text: _,
+                        } => RunOutcome::Finished {
+                            turns,
+                            cost,
+                            tokens,
+                            text: crate::stream::final_message(&stdout_str).unwrap_or_default(),
+                            session,
+                        },
+                        other => other,
+                    };
                 Collected {
-                    outcome: classify(crate::stream::terminal_event(&stdout_str).unwrap_or("")),
+                    outcome,
                     thread_id: crate::stream::thread_id(&stdout_str),
                     stderr: String::from_utf8_lossy(&stderr).into_owned(),
                 }
@@ -653,17 +693,21 @@ mod tests {
         // figure is `input_tokens + output_tokens` = 24763 + 122 = 24885. It is NOT
         // the four-way sum (49 333): `cached_input_tokens` is a subset of the input
         // count and `reasoning_output_tokens` of the output count, so adding all four
-        // double-counts. Codex reports no USD figure and no turn count, so both are
-        // `None` and the `[OK]` line renders `(<dur>, 24885 tok)`.
+        // double-counts. One `codex exec` is one turn, and codex reports no USD
+        // figure, so the `[OK]` line renders `(1 turns, <dur>, 24885 tok)`. The text
+        // and the session are the stream's, not this frame's.
         match classify(TURN_COMPLETED) {
             RunOutcome::Finished {
                 turns,
                 cost,
                 tokens,
+                text,
+                session,
             } => {
-                assert_eq!(turns, None, "codex reports no turn count");
+                assert_eq!(turns, Some(1), "one exec is one turn");
                 assert_eq!(cost, None, "codex reports no USD figure");
                 assert_eq!(tokens, Some(24_885));
+                assert_eq!((text.as_str(), session), ("", None));
             }
             other => panic!("expected Finished, got {other:?}"),
         }

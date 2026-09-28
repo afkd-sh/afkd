@@ -315,9 +315,14 @@ fn a_codex_agent_reaches_a_staged_skill_and_narrates_its_run() {
         ok_line.contains("24885 tok"),
         "the [OK] line carries the token total: {ok_line}"
     );
+    // One `codex exec` is one turn; codex reports no cost, so none is narrated.
     assert!(
-        !ok_line.contains('$') && !ok_line.contains("turns"),
-        "codex reports no cost and no turn count, so neither is narrated: {ok_line}"
+        ok_line.contains("(1 turns, "),
+        "the [OK] line counts the exec's one turn: {ok_line}"
+    );
+    assert!(
+        !ok_line.contains('$'),
+        "codex reports no cost, so none is narrated: {ok_line}"
     );
 
     // The tree surface: the started/completed item pair became a `Tool` node in the

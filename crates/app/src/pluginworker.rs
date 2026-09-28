@@ -229,11 +229,15 @@ impl Worker for PluginWorker {
         match envelope.outcome.as_str() {
             // The three metadata fields are `Some` only when the envelope confirmed them
             // — the envelope-verification rule `RunOutcome::Finished`'s own doc states, so
-            // a plugin that reports no cost shows no cost rather than zero.
+            // a plugin that reports no cost shows no cost rather than zero. The
+            // protocol carries no final text and no conversation id, so a plugin kind's
+            // v2 `reply` reads both empty.
             "finished" => Ok(RunOutcome::Finished {
                 turns: envelope.turns,
                 cost: envelope.cost,
                 tokens: envelope.tokens,
+                text: String::new(),
+                session: None,
             }),
             "unfinished" => Ok(RunOutcome::Unfinished),
             "no_reply" => Ok(RunOutcome::NoReply),
@@ -591,6 +595,8 @@ repeatable = ["attempt"]
                 turns: Some(3),
                 cost: Some(0.125),
                 tokens: Some(45012),
+                text: String::new(),
+                session: None,
             }
         );
     }
@@ -626,6 +632,8 @@ repeatable = ["attempt"]
                 turns: None,
                 cost: None,
                 tokens: Some(45012),
+                text: String::new(),
+                session: None,
             },
             "the one reported field is kept and the two absent ones stay absent"
         );
@@ -1067,6 +1075,8 @@ repeatable = ["attempt"]
                 turns: Some(3),
                 cost: None,
                 tokens: None,
+                text: String::new(),
+                session: None,
             }
         );
     }
