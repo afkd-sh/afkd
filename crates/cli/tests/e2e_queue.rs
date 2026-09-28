@@ -5,7 +5,7 @@
 //! stdout/stderr, its exit code, the daemon's transcript (`<state dir>/daemon.log`, ADR-0065 —
 //! which records every control it is handed *before* it acts, so the log is also how "no
 //! command was sent at all" is proved), and — the one this verb adds — **markers on disk**,
-//! since a lane's width is only meaningful through the fires it admits.
+//! since a lane's width is only meaningful through the runs it admits.
 //!
 //! ## What is not driven here
 //!
@@ -40,7 +40,7 @@ fn daemon_with(config: &str) -> (tempfile::TempDir, Daemon) {
 }
 
 /// A daemon whose stderr is **streamed**, for the case whose fixture is wedged by construction
-/// (a fire that cannot finish): its teardown has to force the quit, and the second interrupt is
+/// (a run that cannot finish): its teardown has to force the quit, and the second interrupt is
 /// gated on the daemon's own drain notice so the two arrive as distinct events.
 fn wedged_daemon_with(config: &str) -> (tempfile::TempDir, StreamingDaemon) {
     let dir = dir_with_config(config);
@@ -104,20 +104,20 @@ fn free_loopback_port() -> u16 {
     port
 }
 
-// --- A widen admits the waiting fire, and the audit records it ---------------
+// --- A widen admits the waiting run, and the audit records it ---------------
 
-/// The round trip an operator actually types. A lane of one with a fire holding it and a
-/// second fire parked at its door; one `afkd queue ops::heavy 2` and the waiter runs.
+/// The round trip an operator actually types. A lane of one with a run holding it and a
+/// second run parked at its door; one `afkd queue ops::heavy 2` and the waiter runs.
 ///
 /// Three properties, which only mean anything together: the verb prints the width the lane
-/// **ended up at** and exits 0, the waiting fire is admitted (a marker it could not otherwise
+/// **ended up at** and exits 0, the waiting run is admitted (a marker it could not otherwise
 /// have written appears), and the daemon recorded the change with the lane and the number
 /// (ADR-0065's `queue <lane> parallelism <n>`), so a width set from a script is explicable the
 /// next morning.
 ///
 /// Across a process boundary it is unmeasurable, so this proves the operator-visible half.
 #[test]
-fn queue_widen_admits_the_waiting_fire_and_records_the_change() {
+fn queue_widen_admits_the_waiting_run_and_records_the_change() {
     let (dir, daemon) = daemon_with(
         r#"
         queue ops::heavy { parallelism 1 }
@@ -145,13 +145,13 @@ fn queue_widen_admits_the_waiting_fire_and_records_the_change() {
     assert_eq!(
         code,
         Some(0),
-        "the holder's fire was accepted; stderr=\n{err}"
+        "the holder's run was accepted; stderr=\n{err}"
     );
     let (code, _, err) = afkd(dir.path(), &["run", "waiter"]);
     assert_eq!(
         code,
         Some(0),
-        "the waiter's fire was accepted; stderr=\n{err}"
+        "the waiter's run was accepted; stderr=\n{err}"
     );
     // The waiter really is parked at the lane's door — the daemon says so itself, and until it
     // does, a marker appearing below would prove nothing about the widen.
@@ -162,7 +162,7 @@ fn queue_widen_admits_the_waiting_fire_and_records_the_change() {
     );
     assert!(
         !dir.path().join("admitted.marker").exists(),
-        "the lane of one admitted the second fire before it was widened"
+        "the lane of one admitted the second run before it was widened"
     );
 
     let (code, out, err) = afkd(dir.path(), &["queue", LANE, "2"]);
@@ -175,7 +175,7 @@ fn queue_widen_admits_the_waiting_fire_and_records_the_change() {
     assert_eq!(err, "", "a successful set says nothing on stderr");
     assert!(
         wait_for(&dir.path().join("admitted.marker"), BUDGET),
-        "the widened lane never admitted the waiting fire; log=\n{}",
+        "the widened lane never admitted the waiting run; log=\n{}",
         log(dir.path())
     );
 
@@ -193,11 +193,11 @@ fn queue_widen_admits_the_waiting_fire_and_records_the_change() {
 
 // --- A narrow interrupts nothing, and admits nobody new ----------------------------
 
-/// The other direction, and the one with a promise to keep: narrowing a lane three fires are
+/// The other direction, and the one with a promise to keep: narrowing a lane three runs are
 /// holding must not cut any of them.
 ///
 /// The assertions are facts on disk and in the transcript rather than durations: all three
-/// holders write their end marker (so none was interrupted, and none crashed), a fourth fire
+/// holders write their end marker (so none was interrupted, and none crashed), a fourth run
 /// sent *after* the narrow queues rather than starting, and only once the lane has drained
 /// does it start.
 ///
@@ -258,11 +258,11 @@ fn queue_narrow_lets_the_holders_finish_and_admits_nobody_new() {
         assert_eq!(
             code,
             Some(0),
-            "`{service}`'s fire was accepted; stderr=\n{err}"
+            "`{service}`'s run was accepted; stderr=\n{err}"
         );
     }
     // The guard for the negative assertion below: at the declared width this lane really does
-    // hold three fires at once, so `delta`'s wait afterwards is the narrow's doing.
+    // hold three runs at once, so `delta`'s wait afterwards is the narrow's doing.
     for service in ["alpha", "beta", "gamma"] {
         assert!(
             wait_for(&dir.path().join(format!("{service}.start")), BUDGET),
@@ -276,15 +276,15 @@ fn queue_narrow_lets_the_holders_finish_and_admits_nobody_new() {
     assert_eq!(out, format!("{LANE}: parallelism 1"));
 
     let (code, _, err) = afkd(dir.path(), &["run", "delta"]);
-    assert_eq!(code, Some(0), "delta's fire was accepted; stderr=\n{err}");
+    assert_eq!(code, Some(0), "delta's run was accepted; stderr=\n{err}");
     assert!(
         wait_for_log(dir.path(), &format!("service delta: queued ({LANE})")),
-        "the narrowed lane admitted a fourth fire while three still held it; log=\n{}",
+        "the narrowed lane admitted a fourth run while three still held it; log=\n{}",
         log(dir.path())
     );
     assert!(
         !dir.path().join("delta.start").exists(),
-        "the narrowed lane started a new fire before draining"
+        "the narrowed lane started a new run before draining"
     );
 
     // Not one of the three was cut: each ran to its own end.
@@ -298,7 +298,7 @@ fn queue_narrow_lets_the_holders_finish_and_admits_nobody_new() {
     // …and only then is the fourth admitted.
     assert!(
         wait_for(&dir.path().join("delta.start"), BUDGET),
-        "the drained lane never admitted the waiting fire; log=\n{}",
+        "the drained lane never admitted the waiting run; log=\n{}",
         log(dir.path())
     );
     assert!(
@@ -895,9 +895,9 @@ fn queue_at_a_draining_daemon_is_refused_and_moves_no_lane() {
         "the daemon never finished loading; log=\n{}",
         log(dir.path())
     );
-    // Wedge it: a fire that cannot finish, so the first interrupt starts a drain that parks.
+    // Wedge it: a run that cannot finish, so the first interrupt starts a drain that parks.
     let (code, _, err) = afkd(dir.path(), &["run", "lun::holder"]);
-    assert_eq!(code, Some(0), "the fire was accepted; stderr=\n{err}");
+    assert_eq!(code, Some(0), "the run was accepted; stderr=\n{err}");
     let (code, out, err) = afkd(dir.path(), &["queue", LANE]);
     assert_eq!(code, Some(0), "stderr=\n{err}");
     assert_eq!(out, "1", "the lane starts at its declared width");
@@ -1055,7 +1055,7 @@ fn queue_refuses_the_run_only_flags_and_keeps_the_escape_hatch() {
 
 // --- The pause: `parallelism 0` holds a lane ---------------------------------------------
 
-/// A daemon **booted** on a lane declared `parallelism 0` never grants the first fire.
+/// A daemon **booted** on a lane declared `parallelism 0` never grants the first run.
 ///
 /// The ordering it pins is `QueueRegistry::slot`'s mint-at-1 versus `apply_parallelism`'s
 /// write of the declared width — both inside `build_first`, which returns `Ready` only after
@@ -1069,9 +1069,9 @@ fn queue_refuses_the_run_only_flags_and_keeps_the_escape_hatch() {
 ///
 /// It also shows the pause's honest depth: the member's trigger came due many times over the
 /// window, but a service is one thread with a single coalescing pending slot, so the release
-/// admits **one** fire per member rather than one per missed beat.
+/// admits **one** run per member rather than one per missed beat.
 #[test]
-fn a_daemon_booted_on_a_paused_lane_never_grants_the_first_fire() {
+fn a_daemon_booted_on_a_paused_lane_never_grants_the_first_run() {
     let (dir, daemon) = daemon_with(
         r#"
         queue ops::heavy { parallelism 0 }
@@ -1079,7 +1079,7 @@ fn a_daemon_booted_on_a_paused_lane_never_grants_the_first_fire() {
         service 媒体::ingest {
           queue ops::heavy
           trigger interval { every "1s" }
-          run { run_cmd "touch fired.marker" }
+          run { run_cmd "touch ran.marker" }
         }
         "#,
     );
@@ -1094,7 +1094,7 @@ fn a_daemon_booted_on_a_paused_lane_never_grants_the_first_fire() {
     assert_eq!(code, Some(0), "the read exits 0; stderr=\n{err}");
     assert_eq!(out, "0", "the booted lane reports the declared pause");
 
-    // The first fire comes due within a second and parks. Its wait is the daemon's own word,
+    // The first run comes due within a second and parks. Its wait is the daemon's own word,
     // and until it is on the transcript an absent marker would prove nothing.
     assert!(
         wait_for_log(
@@ -1107,18 +1107,18 @@ fn a_daemon_booted_on_a_paused_lane_never_grants_the_first_fire() {
     // Several more trigger periods pass with the lane paused.
     std::thread::sleep(Duration::from_secs(3));
     assert!(
-        !dir.path().join("fired.marker").exists(),
-        "the paused lane granted a fire; log=\n{}",
+        !dir.path().join("ran.marker").exists(),
+        "the paused lane granted a run; log=\n{}",
         log(dir.path())
     );
 
-    // The guard: unpause the SAME daemon and the fire lands.
+    // The guard: unpause the SAME daemon and the run lands.
     let (code, out, err) = afkd(dir.path(), &["queue", LANE, "1"]);
     assert_eq!(code, Some(0), "the release exits 0; stderr=\n{err}");
     assert_eq!(out, format!("{LANE}: parallelism 1"));
     assert!(
-        wait_for(&dir.path().join("fired.marker"), BUDGET),
-        "the released lane never granted the fire it was holding; log=\n{}",
+        wait_for(&dir.path().join("ran.marker"), BUDGET),
+        "the released lane never granted the run it was holding; log=\n{}",
         log(dir.path())
     );
 
@@ -1126,17 +1126,17 @@ fn a_daemon_booted_on_a_paused_lane_never_grants_the_first_fire() {
 }
 
 /// Quitting while a lane is paused **drains** — every waiter abandons on the stop token,
-/// and no fire is logged for a wait that never ran.
+/// and no run is logged for a wait that never ran.
 ///
 /// The shape that would hang if a paused lane's waiters could not be cut: two members parked
 /// at the door of a lane that can never open, and a `SIGINT` that has to get past both. The
 /// daemon's own clean exit is the "drains" claim (`drain` asserts it), and the absent markers
-/// plus the absent `run_cmd` lines are the "no fire ran" claim.
+/// plus the absent `run_cmd` lines are the "no run ran" claim.
 ///
 /// Guarded like its sibling: both members are proved to be **in the line** first, so a fixture
-/// whose fires never came due could not pass as a working pause.
+/// whose runs never came due could not pass as a working pause.
 #[test]
-fn a_paused_lane_drains_on_quit_and_logs_no_fire_for_the_wait() {
+fn a_paused_lane_drains_on_quit_and_logs_no_run_for_the_wait() {
     let (dir, daemon) = daemon_with(
         r#"
         queue ops::heavy { parallelism 0 }
@@ -1165,7 +1165,7 @@ fn a_paused_lane_drains_on_quit_and_logs_no_fire_for_the_wait() {
         assert_eq!(
             code,
             Some(0),
-            "`{service}`'s fire was accepted; stderr=\n{err}"
+            "`{service}`'s run was accepted; stderr=\n{err}"
         );
         assert!(
             wait_for_log(dir.path(), &format!("service {service}: queued ({LANE})")),
@@ -1187,7 +1187,7 @@ fn a_paused_lane_drains_on_quit_and_logs_no_fire_for_the_wait() {
     let transcript = log(dir.path());
     assert!(
         !transcript.contains("run_cmd: touch"),
-        "a fire body ran for a wait the pause never granted; log=\n{transcript}"
+        "a run body ran for a wait the pause never granted; log=\n{transcript}"
     );
     assert!(
         !transcript.contains("crashed"),

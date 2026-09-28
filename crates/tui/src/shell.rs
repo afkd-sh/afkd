@@ -61,7 +61,7 @@ use crate::treeview::{
 ///
 /// `Quit` is returned to the app (ADR-0024 §0.2). `Intent` carries a pure
 /// [`UiIntent`] (selection/filter) the caller applies to the model.
-/// `StartSelected`/`StopSelected`/`FireSelected` are the per-service control requests
+/// `StartSelected`/`StopSelected`/`RunSelected` are the per-service control requests
 /// (`s`/`x`/`t`,
 /// ADR-0026): the shell emits them **neutrally** (it knows no engine control type);
 /// the app resolves the selected service name from the model and translates them to
@@ -81,11 +81,11 @@ pub enum Control {
     /// `x`: stop the **selected** service (the app resolves the name + sends the
     /// engine `ServiceControl::Stop`). Neutral — no engine type reaches the shell.
     StopSelected,
-    /// `t`: fire the **selected** service — forces one run of any idle service, whatever
+    /// `t`: run the **selected** service — forces one run of any idle service, whatever
     /// its trigger kind. The app resolves the name + gates it (idle only) and sends the
-    /// engine `ServiceControl::Fire`. Neutral — no engine type reaches the shell; a `t`
+    /// engine `ServiceControl::Run`. Neutral — no engine type reaches the shell; a `t`
     /// on a non-idle service is a gated no-op app-side.
-    FireSelected,
+    RunSelected,
     /// `Ctrl-R`: reload the config (ADR-0028 cold reload). The app rebuilds against the
     /// retained chokepoint, reconciles against the running set, and applies — neutral
     /// here (no config/engine type reaches the shell).
@@ -101,7 +101,7 @@ pub enum Control {
     ForceConfirmed,
     /// The confirm modal's `y`: the user accepted the pending action. The app reads the
     /// captured verb (`take_confirm`), synthesizes the matching emit control ([`ForceConfirmed`]
-    /// for a force, [`FireSelected`] for a fire), and writes it. Only reachable while up.
+    /// for a force, [`RunSelected`] for a run), and writes it. Only reachable while up.
     ConfirmAccepted,
     /// The confirm modal's `n`/`Esc`: the user declined. The app dismisses the modal
     /// (`cancel_confirm`); nothing reaches the wire.
@@ -112,7 +112,7 @@ pub enum Control {
     /// names no lane (a lane-less service, a group header) is a gated no-op app-side.
     QueueWiden,
     /// `-`: narrow the **selected** service's queue lane by one — [`QueueWiden`]'s twin, on
-    /// the same terms. Narrowing never stops a running fire; the lane simply admits nobody
+    /// the same terms. Narrowing never stops an in-flight run; the lane simply admits nobody
     /// new until it is back under the new parallelism.
     ///
     /// [`QueueWiden`]: Control::QueueWiden
@@ -144,7 +144,7 @@ fn control_action(control: &Control) -> Option<keys::Action> {
     match control {
         Control::StartSelected => Some(act::LIST_START),
         Control::StopSelected | Control::ForceConfirmed => Some(act::LIST_STOP),
-        Control::FireSelected => Some(act::LIST_RUN),
+        Control::RunSelected => Some(act::LIST_RUN),
         Control::RestartSelected => Some(act::LIST_RESTART),
         Control::QueueWiden => Some(act::LIST_QUEUE_WIDEN),
         Control::QueueNarrow => Some(act::LIST_QUEUE_NARROW),
@@ -382,8 +382,8 @@ const RECONNECTING_LINE: &str = "Reconnecting…";
 ///
 /// The `State` column width: the glyph + space + widest label — but the widest cell is no
 /// longer a bare label. Five badges append an elapsed as `{label} {elapsed}` (ADR-0030): a
-/// live `▶ Busy` fire (its run age), a transitional `Starting`/`Stopping` and a poller's
-/// pre-fire `Queued`/`Checking` (each its dwell time). The widest composite at the
+/// live `▶ Busy` run (its run age), a transitional `Starting`/`Stopping` and a poller's
+/// pre-run `Queued`/`Checking` (each its dwell time). The widest composite at the
 /// 3-digit-day ceiling is `■ Stopping 365d 23h` —
 /// `■`(1), ` `(1), `Stopping`(8), ` `(1), `365d 23h`(8) = 19 (`Starting` is identical width,
 /// and `◎ Checking 365d 23h` ties it, so the reserve is unchanged rather than merely still
@@ -403,7 +403,7 @@ const STATE_COL_WIDTH: u16 = 19;
 /// test rather than eliding in silence.
 pub const TRIGGER_COL_WIDTH: u16 = 16;
 /// The `Last Activity` column width (ADR-0030): the age since the service last emitted output.
-/// The running fire's elapsed moved onto the `▶ Busy` badge (see [`STATE_COL_WIDTH`]), so this
+/// The in-flight run's elapsed moved onto the `▶ Busy` badge (see [`STATE_COL_WIDTH`]), so this
 /// cell is now a bare `{age}`, not the old folded composite. The widest content
 /// (`365d 23h` = 8) fits well under the `"Last Activity"` header (13), which sets the floor.
 /// A `Constraint::Length` cell truncates without an ellipsis, so
@@ -475,7 +475,7 @@ const SERVICE_COL_WANT: u16 = 22;
 /// does not change while afkd runs, and it is also the widest reserve of the three
 /// ([`TRIGGER_COL_WIDTH`] 16 against [`LIVENESS_COL_WIDTH`] 13 and [`NEXT_COL_WIDTH`] 8), so
 /// dropping it buys the most width per column shed. The two that outlive it are what the
-/// dashboard is *open* for: `Next Run` is the countdown to the next fire or check (ADR-0070 §3)
+/// dashboard is *open* for: `Next Run` is the countdown to the next run or check (ADR-0070 §3)
 /// and `Last Activity` the age since the service last emitted (ADR-0030), which goes last as
 /// the longest-lived live signal. Shedding any of them stays non-lossy — all three are shown in
 /// full on the info view (`i`, ADR-0034). `Service` and `State` are absent by construction, the
@@ -1065,7 +1065,7 @@ fn session_depth(requested: Palette) -> Palette {
 /// unconditionally (`crashed` and `busy` bold; `stopped` and `queued` dim) so the no-color render
 /// still carries the signal. When `color`, the palette fg is layered on **additively**
 /// (the modifier stays): `starting`/`stopping` are yellow (transitional/caution), `busy` is
-/// the one accent, `queued`/`checking` are the accent's **pre-fire step** — the work exists,
+/// the one accent, `queued`/`checking` are the accent's **pre-run step** — the work exists,
 /// nothing is running — which the palette spells per depth: at `ansi` that is `busy`'s own cyan
 /// (sixteen colours hold no darker one), so the **dim** alone tells the tier apart, and at
 /// `truecolor` it is a darker blue of its own with the same dim kept over it. Either way `busy`
@@ -1090,7 +1090,7 @@ fn badge_style(badge: Badge, selected: bool, palette: Palette) -> Style {
         // `crashed` is the alarm, `busy` the one transient worth catching — bold so both
         // read even with color off.
         Badge::Crashed | Badge::Busy => Style::default().add_modifier(Modifier::BOLD),
-        // A voluntarily `stopped` service reads dimmed — and so do the two pre-fire states,
+        // A voluntarily `stopped` service reads dimmed — and so do the two pre-run states,
         // which is what keeps their cyan from competing with the `busy` they sit beside.
         Badge::Stopped | Badge::Queued | Badge::Checking => {
             Style::default().add_modifier(Modifier::DIM)
@@ -1106,7 +1106,7 @@ fn badge_style(badge: Badge, selected: bool, palette: Palette) -> Style {
         Badge::Starting | Badge::Stopping => Hue::Caution,
         // `busy` is the lone accent — it reads "in progress", not a health verdict.
         Badge::Busy => Hue::Accent,
-        // A `queued` fire and a `checking` beat are the same family (each is about to be
+        // A `queued` run and a `checking` beat are the same family (each is about to be
         // that work, or looking for it), one step back from it: their own role, which the
         // palette spells as the accent itself at `ansi` — nothing darker exists there, so
         // the DIM the baseline above applied is the whole separation — and as a darker step
@@ -1133,7 +1133,7 @@ fn badge_style(badge: Badge, selected: bool, palette: Palette) -> Style {
 /// signal reads next to its badge instead of at the far-right `Last Activity` cell. The whole
 /// label inherits the badge's own accent ([`badge_style`], unchanged), so the elapsed carries
 /// the same tint; `selected` is passed straight through, read there for the stopped row's
-/// selection lift alone. The caller passes a `Some` for a live `▶ Busy` fire (its run age) and a
+/// selection lift alone. The caller passes a `Some` for a live `▶ Busy` run (its run age) and a
 /// transitional `Starting`/`Stopping` (its dwell time); every other state is passed `None` and
 /// grows no composite label.
 fn badge_cell(
@@ -1516,7 +1516,7 @@ fn render_peek_rails(
 /// A lane's line carries two style axes besides the selection bar, both built by
 /// [`queue_lane_spans`]: the name's `::` recede, and the `Slots` field's three runs hued from
 /// the badge roles the two rows above already state — held is `▶ Busy`'s accent, a waiting pip
-/// `▷ Queued`'s pre-fire step, a free cell the muted recede. The header's line carries
+/// `▷ Queued`'s pre-run step, a free cell the muted recede. The header's line carries
 /// [`Modifier::BOLD`] instead, the same weight [`render_list`] gives the list's own
 /// column-header row. Both ride **here** rather than in a cell because the whole line escapes
 /// the grid: the spans are built from the composed string and only then clipped span-wise
@@ -2376,14 +2376,14 @@ fn render_overlays(
             // The four operator fan-out gates (`t`/`s`/`x`/`r` over >1 member) share one body —
             // same title shape, same capped list, same skipped line — so the verb only picks
             // its two words and the four modals cannot drift apart.
-            ConfirmVerb::Fire { skipped } => fanout_confirm_modal(
+            ConfirmVerb::Run { skipped } => fanout_confirm_modal(
                 model,
                 keys,
                 palette,
                 &pending.targets,
                 *skipped,
-                "Fire",
-                "fire",
+                "Run",
+                "run",
             ),
             ConfirmVerb::Start { skipped } => fanout_confirm_modal(
                 model,
@@ -2429,7 +2429,7 @@ fn render_overlays(
 }
 
 /// The confirm modal's accept/cancel key hints, `accept_label` naming what `y` does in
-/// this modal. The label is the **bare verb** (`force` / `fire` / `start` / `stop` /
+/// this modal. The label is the **bare verb** (`force` / `run` / `start` / `stop` /
 /// `restart`, `docs/tui-style.md` §8) — the scope is already stated by the title one row up
 /// and enumerated by the list below, and the bare verb is the same vocabulary the list
 /// footer uses. Both glyphs come from the effective keymap's
@@ -3539,7 +3539,7 @@ fn translate_key(
 ) -> Control {
     if is_confirm {
         // The confirm modal captures the whole surface: only y/n/Esc act; every other key is
-        // inert (a stray key must never confirm a fire or force — a hard gate).
+        // inert (a stray key must never confirm a run or force — a hard gate).
         translate_confirm_key(keymap, key)
     } else if is_help {
         // The `?` help overlay captures the surface: only `?`/Esc dismiss it.
@@ -3608,7 +3608,7 @@ fn overview_control(action: &str) -> Control {
     match action {
         "service_start" => Control::StartSelected,
         "service_stop" => Control::StopSelected,
-        "service_run" => Control::FireSelected,
+        "service_run" => Control::RunSelected,
         "service_restart" => Control::RestartSelected,
         // A **service** row's Enter/Space toggles its activity peek; a **group** header
         // toggles its collapse — the model dispatches on the selected row kind.
@@ -3708,7 +3708,7 @@ fn output_log_control(action: &str) -> Control {
 
 /// Confirm modal keys (ADR-0026): `accept` accepts the pending action, `cancel` cancels
 /// (both drawn from the `confirm` scope). **Every other key is inert** — a stray key must
-/// never confirm a fire or force, so the modal is a hard gate. Capturing: `global` is *not*
+/// never confirm a run or force, so the modal is a hard gate. Capturing: `global` is *not*
 /// consulted (quit/reload/help must not leak through the overlay), and nothing passes to
 /// another surface.
 fn translate_confirm_key(keymap: &Keymap, key: KeyEvent) -> Control {
@@ -3788,7 +3788,7 @@ fn translate_split_key(keymap: &Keymap, tree_focused: bool, key: KeyEvent) -> Co
 
 /// List-mode keys (not typing): the `global` keys (quit/reload/help) live in every base
 /// view, then — while the cursor sits on a **queue-lane** row (`on_queue_row`) — the `queues`
-/// scope, then the `overview` scope (start/stop/fire/restart, movement, first/last, group
+/// scope, then the `overview` scope (start/stop/run/restart, movement, first/last, group
 /// fold, filter, info/output drill). Emits neutral controls (`s`/`x`/`r`/`t`, resolved
 /// app-side) and pure [`UiIntent`]s the caller applies to the model.
 ///
@@ -4144,7 +4144,7 @@ mod tests {
     #[test]
     fn confirm_modal_only_y_accepts_n_esc_cancel_else_inert() {
         // The confirm modal is a hard gate (ADR-0026, Decision 2): `y` accepts, `n`/`Esc`
-        // cancel, and EVERY other key is inert — a stray key must never confirm a fire or a
+        // cancel, and EVERY other key is inert — a stray key must never confirm a run or a
         // force (mashing `x`/`t` cannot skip the confirmation).
         assert_eq!(confirm(key('y')), Control::ConfirmAccepted);
         assert_eq!(confirm(key('n')), Control::ConfirmCancelled);
@@ -4314,7 +4314,7 @@ mod tests {
         // gone (and `x` is the deliberate stop key, not a destructive accident).
         assert_eq!(list(key('s')), Control::StartSelected);
         assert_eq!(list(key('x')), Control::StopSelected);
-        assert_eq!(list(key('t')), Control::FireSelected);
+        assert_eq!(list(key('t')), Control::RunSelected);
         assert_eq!(list(key('S')), Control::Continue);
     }
 
@@ -4359,7 +4359,7 @@ mod tests {
         assert_eq!(list(ctrl('c')), Control::Quit);
         assert_eq!(list(key('s')), Control::StartSelected);
         assert_eq!(list(key('x')), Control::StopSelected);
-        assert_eq!(list(key('t')), Control::FireSelected);
+        assert_eq!(list(key('t')), Control::RunSelected);
         assert_eq!(list(key('r')), Control::RestartSelected);
         assert_eq!(list(ctrl('r')), Control::Reload);
         // `o` drills into the run tree now — the default run view (ADR-0068 amendment);
@@ -4571,7 +4571,7 @@ mod tests {
         // `A` retired keys above, not re-bound to anything.
         assert_eq!(treeview(key('z')), Control::Continue);
         // `s` scopes the log to the tree cursor's node (ADR-0071 slice C) — a shared frame key,
-        // so it fires under the tree focus too (and from there also shows the log).
+        // so it runs under the tree focus too (and from there also shows the log).
         assert_eq!(
             treeview(key('s')),
             Control::Intent(UiIntent::RunScopeToggle)
@@ -4741,9 +4741,9 @@ mod tests {
         // Overview: the new `d` stops; the old `x` is now inert (unbound in the overview).
         assert_eq!(list_with(&km, key('d')), Control::StopSelected);
         assert_eq!(list_with(&km, key('x')), Control::Continue);
-        // The rest of the overview keymap is untouched — `s` still starts, `t` still fires.
+        // The rest of the overview keymap is untouched — `s` still starts, `t` still runs.
         assert_eq!(list_with(&km, key('s')), Control::StartSelected);
-        assert_eq!(list_with(&km, key('t')), Control::FireSelected);
+        assert_eq!(list_with(&km, key('t')), Control::RunSelected);
 
         // Log pane: the new `u` half-pages up; the old `ctrl-u` is now inert there (it was
         // rebound away, and no other log action claims it).
@@ -5002,11 +5002,11 @@ mod tests {
     }
 
     #[test]
-    fn the_pre_fire_tier_earns_its_own_hue_at_24_bit_and_keeps_the_accent_at_sixteen() {
+    fn the_pre_run_tier_earns_its_own_hue_at_24_bit_and_keeps_the_accent_at_sixteen() {
         // The AC, observed through the real list render rather than through `badge_style`: a
-        // `▶ Busy` row and the two pre-fire rows beside it, over the names that move a badge's
+        // `▶ Busy` row and the two pre-run rows beside it, over the names that move a badge's
         // column — wide CJK, a long one, and a **decomposed** one whose `o` + U+0308 is one
-        // grapheme in two chars. At 24-bit the pre-fire cells must differ from `Busy` in
+        // grapheme in two chars. At 24-bit the pre-run cells must differ from `Busy` in
         // **foreground colour**, not merely in a modifier a terminal is free to drop; at
         // sixteen colours and under `NO_COLOR` the render is exactly what it painted before
         // this role existed.
@@ -5069,12 +5069,12 @@ mod tests {
         assert_eq!(
             queued.0,
             Some(Color::Rgb(0x29, 0x8a, 0xb9)),
-            "queued takes the accent's darker pre-fire step"
+            "queued takes the accent's darker pre-run step"
         );
-        assert_eq!(checking.0, queued.0, "checking is the same pre-fire tier");
+        assert_eq!(checking.0, queued.0, "checking is the same pre-run tier");
         assert_ne!(
             busy.0, queued.0,
-            "the pre-fire tier carries a different foreground colour from busy, not merely a \
+            "the pre-run tier carries a different foreground colour from busy, not merely a \
              different modifier"
         );
         // …and the weight cue is still there, so the hue was added rather than traded for it.
@@ -5163,7 +5163,7 @@ mod tests {
     }
 
     /// A realistic quitting board for the header drain-look tests: a unicode-named service is
-    /// mid-fire and already `Stopping` — so the header carries a full ` (1 busy)` drain suffix
+    /// mid-run and already `Stopping` — so the header carries a full ` (1 busy)` drain suffix
     /// **and** the list carries a `■ Stopping` badge to read that header against — beside a
     /// long hyphenated armed one and a paused one. The drain is stamped at `m.started` and
     /// returned with a `now` 3h10m later, so `Quitting 3h 10m (1 busy)` is the drain's real
@@ -5187,7 +5187,7 @@ mod tests {
             ServiceEvent::Armed {
                 service: "stäubchen-north".into(),
             },
-            ServiceEvent::FireStarted {
+            ServiceEvent::RunStarted {
                 service: "stäubchen-north".into(),
             },
             ServiceEvent::Stopping {
@@ -5482,7 +5482,7 @@ mod tests {
         );
         // Make the one service busy (so `x stop` is live) and confirm a filter matching it.
         m.apply(
-            ServiceEvent::FireStarted {
+            ServiceEvent::RunStarted {
                 service: "lunchbox::stäubchen-north".into(),
             },
             m.started,
@@ -8313,12 +8313,12 @@ mod tests {
         // The `State` cell composition (ADR-0030): given a `Some` elapsed, `badge_state_text`
         // renders `{glyph} {label} {elapsed}` for *any* badge — the gating of *which* badges
         // carry one lives in the layout, not here. The caller feeds a `Some` for a live `▶ Busy`
-        // fire (run age) and a transitional `Starting`/`Stopping` (dwell time), so the elapsed
+        // run (run age) and a transitional `Starting`/`Stopping` (dwell time), so the elapsed
         // reads next to the state word, not in the far-right cell.
         assert_eq!(
             badge_state_text(Badge::Busy, Some("3m 45s")),
             "▶ Busy 3m 45s",
-            "a live Busy fire carries its run elapsed on the badge"
+            "a live Busy run carries its run elapsed on the badge"
         );
         assert_eq!(
             badge_state_text(Badge::Stopping, Some("8m")),
@@ -8349,7 +8349,7 @@ mod tests {
         let (w, h) = (100u16, 24u16);
         let mut m = one_service_model();
         m.cards[0].badge = Badge::Busy;
-        m.cards[0].in_flight_since = Some(m.started); // fire started at t0
+        m.cards[0].in_flight_since = Some(m.started); // run started at t0
         m.cards[0].last_activity_at = Some(m.started + Duration::from_secs(100)); // last output 100s in
         let now = m.started + Duration::from_secs(325); // 5m 25s elapsed, 3m 45s since output
         let terminal = render_list_buf_at(&m, now, w, h, Palette::Plain);
@@ -8484,7 +8484,7 @@ mod tests {
     #[test]
     fn a_far_next_cell_recedes_while_a_soon_one_keeps_full_weight() {
         // Two Idle services in one frame — `soon`
-        // firing in 45s and `nightly` firing in 59m. The far row's `Next` cell renders muted
+        // due in 45s and `nightly` due in 59m. The far row's `Next` cell renders muted
         // (DarkGray fg + DIM, recedes); the soon one renders plain (full weight, default fg), in
         // the *same* frame. Color on, so the DarkGray mute is the emphasis. A realistic mixed
         // frame (both countdown bands), not a single placeholder.
@@ -8502,8 +8502,8 @@ mod tests {
         }
         let (w, h) = (120u16, 12u16);
         let now = m.started;
-        m.cards[0].next_fire_at = Some(now + Duration::from_secs(45)); // 45s out — soon
-        m.cards[1].next_fire_at = Some(now + Duration::from_secs(59 * 60)); // 59m out — far
+        m.cards[0].next_run_at = Some(now + Duration::from_secs(45)); // 45s out — soon
+        m.cards[1].next_run_at = Some(now + Duration::from_secs(59 * 60)); // 59m out — far
         let terminal = render_list_buf_at(&m, now, w, h, Palette::Ansi);
         let buf = terminal.backend().buffer();
 
@@ -8560,7 +8560,7 @@ mod tests {
         let (w, h) = (120u16, 12u16);
         let now = m.started + Duration::from_secs(37 * 60);
         m.cards[1].last_activity_at = Some(m.started); // 37m ago — stale Last Activity
-        m.cards[1].next_fire_at = Some(now + Duration::from_secs(59 * 60)); // 59m out — far Next
+        m.cards[1].next_run_at = Some(now + Duration::from_secs(59 * 60)); // 59m out — far Next
         let terminal = render_list_buf_at(&m, now, w, h, Palette::Ansi);
         let buf = terminal.backend().buffer();
 
@@ -8616,9 +8616,9 @@ mod tests {
         let mut m = model();
         let now = m.started + Duration::from_secs(2 * 3600);
         m.cards[0].last_activity_at = Some(now - Duration::from_secs(20 * 60 + 43)); // 20m 43s ago
-        m.cards[0].next_fire_at = Some(now + Duration::from_secs(59 * 60)); // 59m out — far
+        m.cards[0].next_run_at = Some(now + Duration::from_secs(59 * 60)); // 59m out — far
         m.cards[1].last_activity_at = Some(now - Duration::from_secs(65 * 60)); // 1h 5m ago
-        m.cards[1].next_fire_at = Some(now + Duration::from_secs(2 * 3600)); // 2h out — far
+        m.cards[1].next_run_at = Some(now + Duration::from_secs(2 * 3600)); // 2h out — far
 
         let terminal = render_list_buf_at(&m, now, w, h, Palette::Ansi);
         let buf = terminal.backend().buffer();
@@ -9206,14 +9206,14 @@ mod tests {
         ] {
             m.cards[card].badge = Badge::Idle;
             m.cards[card].last_activity_at = age;
-            m.cards[card].next_fire_at = next;
+            m.cards[card].next_run_at = next;
         }
         // In flight with no output yet: no age to show, and a running card is not parked, so it
         // carries no countdown either — the `Next` cell is the complement of the `▶ Busy` badge.
         m.cards[4].badge = Badge::Busy;
         m.cards[4].in_flight_since = Some(now - Duration::from_secs(90));
         m.cards[4].last_activity_at = None;
-        m.cards[4].next_fire_at = None;
+        m.cards[4].next_run_at = None;
         (m, now)
     }
 
@@ -9384,7 +9384,7 @@ mod tests {
         let now = m.started + Duration::from_secs(3600);
         m.cards[0].badge = Badge::Idle;
         m.cards[0].last_activity_at = Some(now - Duration::from_secs(2 * 60 + 5)); // `2m 5s`
-        m.cards[0].next_fire_at = Some(now + Duration::from_secs(45 * 60 + 30)); // `45m 30s`
+        m.cards[0].next_run_at = Some(now + Duration::from_secs(45 * 60 + 30)); // `45m 30s`
 
         // The row the run view pins: the shared `service_row` seam with an **empty** connector
         // (a header sits at column 0, not under a group).
@@ -9498,7 +9498,7 @@ mod tests {
         );
         m.cards[0].badge = Badge::Busy;
         m.cards[0].in_flight_since = Some(m.started);
-        let now = m.started + Duration::from_secs(95); // a 1m 35s fire
+        let now = m.started + Duration::from_secs(95); // a 1m 35s run
 
         let body = body_rows(&m, now, w, h).join("\n");
         assert!(
@@ -9573,7 +9573,7 @@ mod tests {
         // Arm the row at the widest two-unit countdown the formatter can emit (`365d 23h`, 8
         // cells — the value that exactly saturates NEXT_COL_WIDTH), so the layout is proven
         // against the worst `Next` cell and not just a short one.
-        m.cards[0].next_fire_at = Some(now + Duration::from_secs(365 * 86_400 + 23 * 3600));
+        m.cards[0].next_run_at = Some(now + Duration::from_secs(365 * 86_400 + 23 * 3600));
 
         let h = 24u16;
         for w in 30..=200u16 {
@@ -9648,7 +9648,7 @@ mod tests {
         );
         m.cards[0].badge = Badge::Idle;
         m.cards[0].last_activity_at = Some(m.started - Duration::from_secs(125)); // `2m 5s`
-        m.cards[0].next_fire_at = Some(m.started + Duration::from_secs(45 * 60)); // `45m …`
+        m.cards[0].next_run_at = Some(m.started + Duration::from_secs(45 * 60)); // `45m …`
         let now = m.started;
         // The header the run view pins is the same row through the shared `service_row` seam
         // (empty connector — a header sits at column 0, not under a group).
@@ -10620,7 +10620,7 @@ mod tests {
         let (w, h) = (100u16, 30u16);
         let mut m = one_service_model();
         let svc = m.cards[0].name.clone();
-        m.apply(ServiceEvent::FireStarted { service: svc }, m.started);
+        m.apply(ServiceEvent::RunStarted { service: svc }, m.started);
         m.apply_intent(UiIntent::InfoToggle);
         let view = info_view(&m, m.started + std::time::Duration::from_secs(8), stock())
             .expect("the info view is open");
@@ -10684,16 +10684,16 @@ mod tests {
     }
 
     /// [`structured_trigger_info_lines`] over an explicit run sample: `(ok, secs)` per completed
-    /// fire, driven through the real `FireOk`/`FireFailed` fold, so a caller can paint the page
+    /// run, driven through the real `RunOk`/`RunFailed` fold, so a caller can paint the page
     /// with the run history it needs (a multi-minute mixed sample for the `Avg run time` row)
-    /// rather than the one short ok fire the shared fixture drives.
-    fn structured_trigger_info_lines_for(w: u16, h: u16, fires: &[(bool, u64)]) -> Vec<String> {
+    /// rather than the one short ok run the shared fixture drives.
+    fn structured_trigger_info_lines_for(w: u16, h: u16, runs: &[(bool, u64)]) -> Vec<String> {
         use crate::event::ServiceEvent;
         use crate::model::UiIntent;
         use ratatui::backend::TestBackend;
         let mut m = one_service_model();
         // A realistic kanban trigger block: a URL board and a space-containing pick list, plus
-        // a couple of fires so the Usage two-up carries real counters.
+        // a couple of runs so the Usage two-up carries real counters.
         m.cards[0].trigger_detail = "kanban · board https://kanban.test/b/abc · \
              pick_from Up for Grabs · poll_interval 30s"
             .to_string();
@@ -10704,9 +10704,9 @@ mod tests {
         ];
         let svc = m.cards[0].name.clone();
         let mut at = m.started;
-        for &(ok, secs) in fires {
+        for &(ok, secs) in runs {
             m.apply(
-                ServiceEvent::FireStarted {
+                ServiceEvent::RunStarted {
                     service: svc.clone(),
                 },
                 at,
@@ -10714,12 +10714,12 @@ mod tests {
             let elapsed = std::time::Duration::from_secs(secs);
             m.apply(
                 if ok {
-                    ServiceEvent::FireOk {
+                    ServiceEvent::RunOk {
                         service: svc.clone(),
                         elapsed,
                     }
                 } else {
-                    ServiceEvent::FireFailed {
+                    ServiceEvent::RunFailed {
                         service: svc.clone(),
                         reason: "boom".into(),
                         elapsed,
@@ -11042,7 +11042,7 @@ mod tests {
         let (w, h) = (100u16, 30u16);
         let mut m = one_service_model();
         let svc = m.cards[0].name.clone();
-        m.apply(ServiceEvent::FireStarted { service: svc }, m.started);
+        m.apply(ServiceEvent::RunStarted { service: svc }, m.started);
         m.apply_intent(UiIntent::InfoToggle);
         let view = info_view(&m, m.started + std::time::Duration::from_secs(8), stock())
             .expect("the info view is open");
@@ -11586,7 +11586,7 @@ mod tests {
         // The confirm modal's accept/cancel glyphs come from the same
         // `confirm` scope `translate_confirm_key` dispatches on (slice 2 already proves the
         // dispatch half), so a rebind is advertised, not just obeyed. Driven through the real
-        // render, and asserted for both verbs — force (`y force`) and fire (`y fire`).
+        // render, and asserted for both verbs — force (`y force`) and run (`y run`).
         use crate::model::{CardModel, DashboardModel};
         use ratatui::backend::TestBackend;
         let keymap = keymap_of("keys { confirm { accept a\ncancel v } }");
@@ -11613,16 +11613,16 @@ mod tests {
             !force.contains("y force") && !force.contains("n cancel"),
             "no stale glyph survives: {force}"
         );
-        let fire = modal(ConfirmVerb::Fire { skipped: 0 });
+        let run = modal(ConfirmVerb::Run { skipped: 0 });
         assert!(
-            fire.contains("a fire") && fire.contains("v cancel"),
-            "the fire modal advertises the bound keys: {fire}"
+            run.contains("a run") && run.contains("v cancel"),
+            "the run modal advertises the bound keys: {run}"
         );
         // Under a total rebind neither hint set keeps a default glyph.
         let total = total_rebind();
         let keys = Keys::from(&total);
         assert_no_literal_key_survives(&confirm_hints(keys, "force"));
-        assert_no_literal_key_survives(&confirm_hints(keys, "fire"));
+        assert_no_literal_key_survives(&confirm_hints(keys, "run"));
     }
 
     #[test]
@@ -11694,10 +11694,10 @@ mod tests {
     }
 
     #[test]
-    fn fire_confirm_modal_states_the_count_lists_names_and_skipped() {
-        // The group-`t` fire gate: the count in the title is authoritative, every eligible
+    fn run_confirm_modal_states_the_count_lists_names_and_skipped() {
+        // The group-`t` run gate: the count in the title is authoritative, every eligible
         // name is listed, a bare `N skipped` line explains the shorter list, and the legend
-        // reads `y fire   n cancel` (bracket-free). Asserted on the real render.
+        // reads `y run   n cancel` (bracket-free). Asserted on the real render.
         use crate::model::{CardModel, DashboardModel};
         use ratatui::backend::TestBackend;
         let (w, h) = (78u16, 24u16);
@@ -11707,7 +11707,7 @@ mod tests {
             vec![CardModel::seed("groom_backlog", "kanban", false)],
         );
         m.request_confirm(
-            ConfirmVerb::Fire { skipped: 2 },
+            ConfirmVerb::Run { skipped: 2 },
             vec!["groom_backlog".into(), "reindex".into()],
         );
         assert!(m.is_confirming());
@@ -11718,7 +11718,7 @@ mod tests {
         let buf = terminal.backend().buffer();
         let screen = whole_buf(buf, w, h);
         assert!(
-            screen.contains("Fire 2 services?"),
+            screen.contains("Run 2 services?"),
             "the title states the authoritative count, plural for two: {screen}"
         );
         assert!(
@@ -11753,8 +11753,8 @@ mod tests {
             "a target absent from model.cards renders bare, no status glyph: {reindex_row:?}"
         );
         assert!(
-            screen.contains("y fire") && screen.contains("n cancel"),
-            "the modal carries the fire y/n legend: {screen}"
+            screen.contains("y run") && screen.contains("n cancel"),
+            "the modal carries the run y/n legend: {screen}"
         );
     }
 
@@ -11793,11 +11793,7 @@ mod tests {
             .map(|n| CardModel::seed(n, "kanban", false))
             .collect();
         for (verb, title, accept) in [
-            (
-                ConfirmVerb::Fire { skipped: 2 },
-                "Fire 4 services?",
-                "y fire",
-            ),
+            (ConfirmVerb::Run { skipped: 2 }, "Run 4 services?", "y run"),
             (
                 ConfirmVerb::Start { skipped: 2 },
                 "Start 4 services?",
@@ -11868,7 +11864,7 @@ mod tests {
     }
 
     #[test]
-    fn fire_confirm_modal_caps_the_list_at_ten_names() {
+    fn run_confirm_modal_caps_the_list_at_ten_names() {
         // A long group cannot list every name in a centered popup: the list caps at 10 names
         // plus a `… and N more` tail (the cap is in the content, not left to `Paragraph`
         // clipping), while the title's count stays authoritative over the whole eligible set.
@@ -11881,14 +11877,14 @@ mod tests {
             Instant::now(),
             vec![CardModel::seed("svc_00", "kanban", false)],
         );
-        m.request_confirm(ConfirmVerb::Fire { skipped: 0 }, names);
+        m.request_confirm(ConfirmVerb::Run { skipped: 0 }, names);
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
         terminal
             .draw(|frame| render_overlays(frame, &m, Palette::Plain, stock()))
             .unwrap();
         let screen = whole_buf(terminal.backend().buffer(), w, h);
         assert!(
-            screen.contains("Fire 12 services?"),
+            screen.contains("Run 12 services?"),
             "the title counts the whole eligible set: {screen}"
         );
         // The first ten render; the eleventh/twelfth are folded into the tail.
@@ -12046,7 +12042,7 @@ mod tests {
         out.push(("force", probe(&force)));
 
         for (what, verb) in [
-            ("fire", ConfirmVerb::Fire { skipped: 2 }),
+            ("run", ConfirmVerb::Run { skipped: 2 }),
             ("start", ConfirmVerb::Start { skipped: 2 }),
             ("stop", ConfirmVerb::Stop { skipped: 2 }),
             ("restart", ConfirmVerb::Restart { skipped: 2 }),
@@ -12157,7 +12153,7 @@ mod tests {
             .map(|n| CardModel::seed(n, "kanban", false))
             .collect();
         let mut m = DashboardModel::seed("afkd.conf", Instant::now(), cards);
-        m.request_confirm(ConfirmVerb::Fire { skipped: 3 }, names.clone());
+        m.request_confirm(ConfirmVerb::Run { skipped: 3 }, names.clone());
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
         terminal
             .draw(|frame| render_overlays(frame, &m, Palette::Plain, stock()))
@@ -12251,7 +12247,7 @@ mod tests {
             .collect();
         for verb in [
             ConfirmVerb::Force,
-            ConfirmVerb::Fire { skipped: 2 },
+            ConfirmVerb::Run { skipped: 2 },
             ConfirmVerb::Start { skipped: 2 },
             ConfirmVerb::Stop { skipped: 2 },
             ConfirmVerb::Restart { skipped: 2 },
@@ -12318,7 +12314,7 @@ mod tests {
         );
 
         for (verb, word) in [
-            (ConfirmVerb::Fire { skipped: 0 }, "Fire"),
+            (ConfirmVerb::Run { skipped: 0 }, "Run"),
             (ConfirmVerb::Start { skipped: 0 }, "Start"),
             (ConfirmVerb::Stop { skipped: 0 }, "Stop"),
             (ConfirmVerb::Restart { skipped: 0 }, "Restart"),
@@ -12555,7 +12551,7 @@ mod tests {
     /// the wide-CJK `監視サービス` (`▶ Busy` — the accent), the long
     /// `groom_backlog_and_reconcile_kanban` (`□ Stopped` — the mute, plus the `::`
     /// separators' own dim), the combining-mark `café_wörker` (`✕ Crashed` — the alarm), a
-    /// mid-transition `◌ Starting` sibling (the caution) and a `▷ Queued` one (the pre-fire
+    /// mid-transition `◌ Starting` sibling (the caution) and a `▷ Queued` one (the pre-run
     /// step, which is the accent's own hue at `ansi` and its own triple at 24-bit — so the
     /// differential covers the one role the two arms spell a different *number* of ways),
     /// over a plain top-level `● Idle` service. Between them every hue role but `Inherit`
@@ -16427,7 +16423,7 @@ mod tests {
         let mut m = one_service_model();
         // A busy (in-flight) card gives the `▶ Busy` badge a ticking elapsed to freeze.
         m.apply(
-            ServiceEvent::FireStarted {
+            ServiceEvent::RunStarted {
                 service: "svc".into(),
             },
             m.started,
@@ -16508,7 +16504,7 @@ mod tests {
         use crate::model::{Badge, CardModel, DashboardModel};
         let (w, h) = (100u16, 24u16);
         // A busy service (ticking `▶ Busy {elapsed}` + a bare `{age}`) plus an idle card carrying a
-        // `next_fire_at` deadline (ticking `Next`), so the whole-frame assertions also cover the
+        // `next_run_at` deadline (ticking `Next`), so the whole-frame assertions also cover the
         // Next countdown and the header uptime line — every time-derived surface at once.
         let mut m = DashboardModel::seed(
             "afkd.conf",
@@ -16519,17 +16515,17 @@ mod tests {
             ],
         );
         let skew = Duration::from_millis(400);
-        // Start the fire 400 ms into the session and anchor its silence age to the same instant,
+        // Start the run 400 ms into the session and anchor its silence age to the same instant,
         // so both the badge elapsed and the silence age cross their display-second mid-bucket.
         m.apply(
-            ServiceEvent::FireStarted {
+            ServiceEvent::RunStarted {
                 service: "worker".into(),
             },
             m.started + skew,
         );
         m.cards[0].badge = Badge::Busy;
         m.cards[0].last_activity_at = Some(m.started + skew);
-        m.cards[1].next_fire_at = Some(m.started + Duration::from_secs(10));
+        m.cards[1].next_run_at = Some(m.started + Duration::from_secs(10));
 
         let anchor = m.started; // the render clock's session anchor
         let cad = Duration::from_secs(1);
@@ -16683,7 +16679,7 @@ mod tests {
                                                   // 400 ms off the bucket phase, so its display-second also falls mid-bucket.
         let skew = Duration::from_millis(400);
         m.apply(
-            ServiceEvent::FireStarted {
+            ServiceEvent::RunStarted {
                 service: "worker".into(),
             },
             m.started + skew,
@@ -16980,7 +16976,7 @@ mod tests {
             (Cmd, 2, Some(1), "tools/bcx build --workspace"),
             (Cmd, 3, Some(1), "cargo test --workspace --locked"),
         ]);
-        // The service is mid-fire: a running `▶ Busy` badge with a live elapsed for the header.
+        // The service is mid-run: a running `▶ Busy` badge with a live elapsed for the header.
         m.cards[0].badge = Badge::Busy;
         m.cards[0].in_flight_since = Some(Instant::now() - Duration::from_secs(712));
         // A streaming multi-line log — the log pane's content (long + wide + unicode lines,
@@ -17838,7 +17834,7 @@ mod tests {
             let slots = lane_slots(row);
             // The ranges slice the glyph runs they claim — built from the constants, not typed
             // — so the render half below cannot be reading the wrong cells, and the counts are
-            // the fixture's own (`▮▮▯ ╎ ∙`: two of three slots held, one fire waiting).
+            // the fixture's own (`▮▮▯ ╎ ∙`: two of three slots held, one run waiting).
             assert_eq!(
                 (
                     &row.service[slots.held.clone()],

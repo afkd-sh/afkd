@@ -52,7 +52,7 @@ pub enum ServiceEvent {
     },
     /// [`Reporter::queue_waiting`].
     Queued {
-        /// The service whose fire is parked at a lane's door.
+        /// The service whose run is parked at a lane's door.
         service: String,
         /// The resolved lane it is waiting on.
         queue: String,
@@ -65,15 +65,15 @@ pub enum ServiceEvent {
         service: String,
     },
     /// [`Reporter::check_finished`] — the beat is done touching its vendor. It may land
-    /// after the fire the check started already finished, so the fold is a compare-and-set
+    /// after the run the check started already finished, so the fold is a compare-and-set
     /// on the card still reading [`Checking`](crate::model::Badge::Checking).
     CheckDone {
         /// The service whose check is over.
         service: String,
     },
-    /// [`Reporter::fire_started`].
-    FireStarted {
-        /// The service whose fire began.
+    /// [`Reporter::run_started`].
+    RunStarted {
+        /// The service whose run began.
         service: String,
     },
     /// [`Reporter::step_entered`].
@@ -83,21 +83,21 @@ pub enum ServiceEvent {
         /// The render-agnostic breadcrumb label.
         breadcrumb: String,
     },
-    /// [`Reporter::fire_ok`].
-    FireOk {
-        /// The service whose fire finished cleanly.
+    /// [`Reporter::run_ok`].
+    RunOk {
+        /// The service whose run finished cleanly.
         service: String,
-        /// The engine-measured fire duration (authoritative; the model folds it
+        /// The engine-measured run duration (authoritative; the model folds it
         /// rather than subtracting arrival instants).
         elapsed: Duration,
     },
-    /// [`Reporter::fire_failed`].
-    FireFailed {
-        /// The service whose fire faulted.
+    /// [`Reporter::run_failed`].
+    RunFailed {
+        /// The service whose run faulted.
         service: String,
         /// The fault's message.
         reason: String,
-        /// The engine-measured fire duration (authoritative; the model folds it
+        /// The engine-measured run duration (authoritative; the model folds it
         /// rather than subtracting arrival instants).
         elapsed: Duration,
     },
@@ -115,7 +115,7 @@ pub enum ServiceEvent {
         cost: Option<f64>,
     },
     /// [`Reporter::service_error`]: afkd's own trigger/service diagnostic — surfaced as a
-    /// visible error indicator without counting it as a failed fire.
+    /// visible error indicator without counting it as a failed run.
     Errored {
         /// The service whose trigger/service diagnostic fired.
         service: String,
@@ -218,7 +218,7 @@ pub enum ServiceEvent {
         /// (`low`/`normal`/`high`) — the parenthetical the `Queue` row suffixes the lane
         /// with. Empty ⇒ the row shows the bare lane.
         queue_priority: String,
-        /// How many fires that lane admits at once — the daemon's **live** width, which the
+        /// How many runs that lane admits at once — the daemon's **live** width, which the
         /// `Queue` row suffixes with ` · parallelism N`. `None` ⇒ the daemon sent none (wire
         /// skew, or a lane with no live slot), and the row shows the bare lane.
         queue_parallelism: Option<u32>,
@@ -306,7 +306,7 @@ pub enum ServiceEvent {
     QueueParallelism {
         /// The lane, spelled with the resolved canonical name the cards carry.
         queue: String,
-        /// How many fires it now admits at once.
+        /// How many runs it now admits at once.
         parallelism: u32,
     },
 }
@@ -373,8 +373,8 @@ impl Reporter for ChannelReporter {
         });
     }
 
-    fn fire_started(&self, service: &str) {
-        self.emit(ServiceEvent::FireStarted {
+    fn run_started(&self, service: &str) {
+        self.emit(ServiceEvent::RunStarted {
             service: service.to_string(),
         });
     }
@@ -386,15 +386,15 @@ impl Reporter for ChannelReporter {
         });
     }
 
-    fn fire_ok(&self, service: &str, elapsed: Duration) {
-        self.emit(ServiceEvent::FireOk {
+    fn run_ok(&self, service: &str, elapsed: Duration) {
+        self.emit(ServiceEvent::RunOk {
             service: service.to_string(),
             elapsed,
         });
     }
 
-    fn fire_failed(&self, service: &str, reason: &str, elapsed: Duration) {
-        self.emit(ServiceEvent::FireFailed {
+    fn run_failed(&self, service: &str, reason: &str, elapsed: Duration) {
+        self.emit(ServiceEvent::RunFailed {
             service: service.to_string(),
             reason: reason.to_string(),
             elapsed,
@@ -458,10 +458,10 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         let reporter = ChannelReporter::new(tx);
         reporter.service_armed("svc");
-        reporter.fire_started("svc");
+        reporter.run_started("svc");
         reporter.step_entered("svc", "in_worktree");
-        reporter.fire_ok("svc", Duration::from_millis(29));
-        reporter.fire_failed("svc", "boom", Duration::from_millis(7));
+        reporter.run_ok("svc", Duration::from_millis(29));
+        reporter.run_failed("svc", "boom", Duration::from_millis(7));
         reporter.agent_finished("svc", Some(3), Some(20_078), Some(0.05));
         reporter.service_paused("svc", true);
         reporter.service_stopping("svc");
@@ -478,7 +478,7 @@ mod tests {
                 ServiceEvent::Armed {
                     service: "svc".into()
                 },
-                ServiceEvent::FireStarted {
+                ServiceEvent::RunStarted {
                     service: "svc".into()
                 },
                 ServiceEvent::StepEntered {
@@ -486,11 +486,11 @@ mod tests {
                     breadcrumb: "in_worktree".into()
                 },
                 // The engine-measured `elapsed` lands on the event verbatim.
-                ServiceEvent::FireOk {
+                ServiceEvent::RunOk {
                     service: "svc".into(),
                     elapsed: Duration::from_millis(29)
                 },
-                ServiceEvent::FireFailed {
+                ServiceEvent::RunFailed {
                     service: "svc".into(),
                     reason: "boom".into(),
                     elapsed: Duration::from_millis(7)
@@ -545,6 +545,6 @@ mod tests {
         let reporter = ChannelReporter::new(tx);
         drop(rx);
         // No panic, no fault — the dashboard never back-pressures the run.
-        reporter.fire_ok("svc", Duration::ZERO);
+        reporter.run_ok("svc", Duration::ZERO);
     }
 }

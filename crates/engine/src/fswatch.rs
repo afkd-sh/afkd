@@ -94,7 +94,7 @@ pub trait FsWatch {
     /// [`WatchOutcome::Interrupted`] when `stop` is signalled, or
     /// [`WatchOutcome::Failed`] when the source cannot start at all. Roots/recursion
     /// are fixed at construction. Events that arrive while the engine is busy running
-    /// a fire are **buffered by the adapter** and delivered on the next call, so the
+    /// a run are **buffered by the adapter** and delivered on the next call, so the
     /// synchronous drive loop never loses an event it did not get to read.
     fn next_events(&self, stop: &StopToken) -> WatchOutcome;
 }

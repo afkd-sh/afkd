@@ -93,18 +93,18 @@ pub(crate) struct BuiltTrigger {
     pub(crate) prepares_scratch: bool,
     /// Whether this is the `none` (operator-`t`-only) trigger (ADR-0050 §6a): the pure
     /// naming-layer signal the wiring hands the keyless [`ScratchPolicy::PerRunSubdir`] so
-    /// an on-demand fire's run name carries `-m` in the attempt slot. Only
+    /// an on-demand run's run id carries `-m` in the attempt slot. Only
     /// [`none_trigger_factory`] sets `true`; every scheduled/vendor trigger leaves it
     /// `false`. The claim/dedup path is untouched.
     pub(crate) manual: bool,
     /// Whether this trigger **claims a unit** and so exports a `@{run:thread}` onto the
-    /// per-fire context (ADR-0067): `true` for a plugin trigger, which claims a unit through
+    /// per-run context (ADR-0067): `true` for a plugin trigger, which claims a unit through
     /// the spine, `false` for the seven compiled-in keyless ones
     /// (interval/daily/hourly/monthly/fswatch/webhook/none). Set explicitly at each site
     /// — semantically distinct from `prepares_scratch`, not aliased to it. Consumed by the
     /// load-time keyless-gate check in `collect_wiring_errors`: a `@{run:thread}` in an
-    /// agent reachable from a `provides_thread == false` service is a hard config fault.
-    pub(crate) provides_thread: bool,
+    /// agent reachable from a `provides_claim == false` service is a hard config fault.
+    pub(crate) provides_claim: bool,
     /// The non-fatal [`ConfigWarning`]s this trigger's settings raised (today a
     /// `monthly` day-of-month overshoot, ADR-0048, or its ordinal-weekday sibling,
     /// ADR-0054), with an **empty** `file` — stamped with the root config path at the
@@ -116,7 +116,7 @@ pub(crate) struct BuiltTrigger {
 /// The per-service context a trigger factory needs (the working location and the
 /// scratch root the per-run/per-attempt subdir is created beneath), plus the
 /// service's log sink (ADR-0027) so a trigger's own drive-path diagnostics route
-/// through the same capturing sink the runner and supervisor use — teed into the fire's
+/// through the same capturing sink the runner and supervisor use — teed into the run's
 /// `run.log` and broadcast to attached `afkd top` clients (ADR-0063) like every other
 /// line, never dropped on raw stderr. Under the default
 /// [`StdioSink`](afkd_engine::log::StdioSink) (headless `run`) those diagnostics still
@@ -136,7 +136,7 @@ pub(crate) struct ServiceCtx {
     /// The service's log sink, shared with the runner + supervisor fault path.
     pub(crate) sink: Arc<dyn afkd_engine::log::LogSink>,
     /// The service's report handle (ADR-0024): the observer-bound handle on a supervised
-    /// (headless) run, so a trigger's own non-fire diagnostics reach the status file and
+    /// (headless) run, so a trigger's own non-run diagnostics reach the status file and
     /// every attached `afkd top` client; the no-op handle on the hermetic
     /// `validate`/`doctor` build, which binds no reporter.
     pub(crate) report: afkd_engine::report::ReportHandle,
@@ -147,13 +147,13 @@ pub(crate) struct ServiceCtx {
     /// tz library).
     pub(crate) naming_clock: Arc<dyn afkd_engine::logclock::LogClock>,
     /// The per-run file-log tee (ADR-0050 §4) a vendor `CallerPrepared` trigger installs
-    /// each fire's `run.log` into. `Some` on the run path, `None` on the
-    /// `validate`/`doctor` build (which never fires).
+    /// each run's `run.log` into. `Some` on the run path, `None` on the
+    /// `validate`/`doctor` build (which never runs).
     pub(crate) run_log: Option<Arc<afkd_engine::log::RunFileTee>>,
-    /// The per-run trace sink (ADR-0068) a vendor `CallerPrepared` trigger arms each fire's
+    /// The per-run trace sink (ADR-0068) a vendor `CallerPrepared` trigger arms each run's
     /// `trace.jsonl` on, beside its `run.log`. The **same** `Arc<JsonlTraceSink>` the
-    /// service's `TraceHandle` fans events to, so whichever seam fires arms/clears one sink.
-    /// `Some` on the run path, `None` on the `validate`/`doctor` build (which never fires).
+    /// service's `TraceHandle` fans events to, so whichever seam runs arms/clears one sink.
+    /// `Some` on the run path, `None` on the `validate`/`doctor` build (which never runs).
     pub(crate) trace_sink: Option<Arc<afkd_engine::log::JsonlTraceSink>>,
     /// Whether a `webhook` trigger (ADR-0055) should register against the shared inbound
     /// server and thus arm a real bound socket. `true` on the run path; `false` on the
@@ -871,7 +871,7 @@ pub(crate) fn companion_specs(providers: &ProviderRegistry, config: &Config) -> 
 /// Build the trigger for a plugin-provided kind (ADR-0082 §6): validate its block against
 /// the manifest, then assemble the unit-drive spine over the plugin's own executable.
 ///
-/// It **claims a unit** (`provides_thread: true`) and **prepares scratch**: the plugin
+/// It **claims a unit** (`provides_claim: true`) and **prepares scratch**: the plugin
 /// hands work items over as data and the spine writes their files — the `task.md` entry
 /// under the untrusted-text frame — as every claim-bearing trigger's spine does.
 ///
@@ -897,7 +897,7 @@ pub(crate) fn plugin_trigger_factory(
     )
     .map_err(|e| invalid_setting(&decl.kind, e))?;
     let trigger = UnitTrigger::<PluginUnits>::new((), &spine, &ctx.root, ctx.scratch_root.clone())
-        // The trigger's own diagnostics to the service scrollback and a non-fire status
+        // The trigger's own diagnostics to the service scrollback and a non-run status
         // signal, the shared dir-naming clock, the per-attempt `run.log`/`trace.jsonl`,
         // the claim journal, the lane, the `persist_runs false` temp scratch and its
         // disposal, and the free-space floor — which gates this claim-bearing trigger
@@ -915,7 +915,7 @@ pub(crate) fn plugin_trigger_factory(
         trigger: Arc::new(PluginTrigger::new(trigger)),
         prepares_scratch: true,
         manual: false,
-        provides_thread: true,
+        provides_claim: true,
         warnings: Vec::new(),
     })
 }
@@ -966,7 +966,7 @@ fn claude_worker_factory(
 /// uses, because the [`WorkerFactory`] fn-pointer signature takes no extra argument.
 /// The call is unconditional: a home that will not resolve degrades to "every
 /// conversation cold-starts", and the `validate`/`doctor` build is write-free for a
-/// simpler reason than a flag — it never fires an agent, so the map is never read or
+/// simpler reason than a flag — it never runs an agent, so the map is never read or
 /// written. Codex raises no [`ConfigWarning`]s (it keeps no model catalog), so the
 /// warning vector is always empty.
 fn codex_worker_factory(
@@ -1016,7 +1016,7 @@ fn interval_trigger_factory(
         trigger: Arc::new(trigger),
         prepares_scratch: false,
         manual: false,
-        provides_thread: false,
+        provides_claim: false,
         warnings: Vec::new(),
     })
 }
@@ -1043,7 +1043,7 @@ fn daily_trigger_factory(
         trigger: Arc::new(trigger),
         prepares_scratch: false,
         manual: false,
-        provides_thread: false,
+        provides_claim: false,
         warnings: Vec::new(),
     })
 }
@@ -1073,7 +1073,7 @@ fn hourly_trigger_factory(
         trigger: Arc::new(trigger),
         prepares_scratch: false,
         manual: false,
-        provides_thread: false,
+        provides_claim: false,
         warnings: Vec::new(),
     })
 }
@@ -1125,7 +1125,7 @@ fn monthly_trigger_factory(
         trigger: Arc::new(trigger),
         prepares_scratch: false,
         manual: false,
-        provides_thread: false,
+        provides_claim: false,
         warnings,
     })
 }
@@ -1180,16 +1180,16 @@ fn fswatch_trigger_factory(
         trigger: Arc::new(trigger),
         prepares_scratch: false,
         manual: false,
-        provides_thread: false,
+        provides_claim: false,
         warnings: Vec::new(),
     })
 }
 
 /// The built-in `none` trigger's factory: a service with **no native trigger source** —
-/// it fires **only** on the operator's `t` key (no schedule, no poll). It takes no
+/// it runs **only** on the operator's `t` key (no schedule, no poll). It takes no
 /// settings, so validation is the trivial reject-unknown seam ([`none_config`], an unknown
-/// key ⇒ `InvalidSetting`); the [`NoneTrigger`] rides its own [`FireGate`] the supervisor's
-/// `Fire` routes into. Like the interval trigger it prepares no scratch and raises no
+/// key ⇒ `InvalidSetting`); the [`NoneTrigger`] rides its own [`RunGate`] the supervisor's
+/// `Run` routes into. Like the interval trigger it prepares no scratch and raises no
 /// warnings.
 fn none_trigger_factory(
     settings: &SettingsTree,
@@ -1203,7 +1203,7 @@ fn none_trigger_factory(
         prepares_scratch: false,
         // The one `true`: the on-demand `t` naming signal (ADR-0050 §6a).
         manual: true,
-        provides_thread: false,
+        provides_claim: false,
         warnings: Vec::new(),
     })
 }
@@ -1243,7 +1243,7 @@ fn shared_webhook_registry(addr: SocketAddr) -> Arc<WebhookRegistry> {
     )
 }
 
-/// A [`WebhookSource`] that never fires — it blocks until `stop`, then drains. Used on
+/// A [`WebhookSource`] that never runs — it blocks until `stop`, then drains. Used on
 /// the hermetic `validate`/`doctor` build (where `ctx.webhook_bind` is `false`), so the
 /// webhook trigger constructs to read its warnings without ever binding a socket
 /// (ADR-0010 hermeticity), mirroring the `run_log: None` no-op split.
@@ -1306,7 +1306,7 @@ fn webhook_trigger_factory(
         trigger: Arc::new(WebhookTrigger::new(source, base)),
         prepares_scratch: false,
         manual: false,
-        provides_thread: false,
+        provides_claim: false,
         warnings,
     })
 }
@@ -2758,26 +2758,26 @@ mod tests {
         assert_eq!(days_to_weekdays(&[99]), vec![Weekday::Mon]);
     }
 
-    /// A test-local counting [`StepsRunner`] that also **announces** each fire on an
-    /// `mpsc::Sender`, so a watch regression blocks on the fire itself instead of polling
+    /// A test-local counting [`StepsRunner`] that also **announces** each run on an
+    /// `mpsc::Sender`, so a watch regression blocks on the run itself instead of polling
     /// a counter behind a sleep. That rendezvous is why it is not
     /// `engine::testutil::ScriptRunner`: the shared runner is deliberately passive (it
     /// records and returns, and signals nothing), and bending it to carry one site's
     /// channel would put a timing seam into every consumer.
     struct CountingSteps {
         runs: std::sync::atomic::AtomicUsize,
-        fired: std::sync::mpsc::Sender<()>,
+        ran: std::sync::mpsc::Sender<()>,
     }
 
     impl CountingSteps {
         /// Count runs and announce each one on the returned receiver, so a watch test can
-        /// block on the fire itself instead of polling a counter behind a sleep.
+        /// block on the run itself instead of polling a counter behind a sleep.
         fn new() -> (Self, std::sync::mpsc::Receiver<()>) {
-            let (fired, rx) = std::sync::mpsc::channel();
+            let (ran, rx) = std::sync::mpsc::channel();
             (
                 Self {
                     runs: std::sync::atomic::AtomicUsize::new(0),
-                    fired,
+                    ran,
                 },
                 rx,
             )
@@ -2791,7 +2791,7 @@ mod tests {
     impl afkd_engine::step::StepsRunner for CountingSteps {
         fn run_once(&self, _base: &RunContext) -> afkd_engine::signal::Signal {
             self.runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            let _ = self.fired.send(());
+            let _ = self.ran.send(());
             afkd_engine::signal::Signal::Proceed
         }
 
@@ -2913,14 +2913,14 @@ mod tests {
     }
 
     #[test]
-    fn watch_glob_fires_on_a_direct_child_of_an_absolute_paths_root() {
+    fn watch_glob_runs_on_a_direct_child_of_an_absolute_paths_root() {
         use afkd_config::{SettingsEntry, SettingsValue};
         use afkd_engine::sync::StopToken;
         use std::os::unix::fs::PermissionsExt;
 
         // The self-update bug, end to end: a service with the DEFAULT root `.` (what
         // omitting `work_dir` yields) watches an ABSOLUTE `paths` dir with `glob
-        // "afkd"`; reinstalling the binary (a direct child) must fire the trigger.
+        // "afkd"`; reinstalling the binary (a direct child) must run the trigger.
         // Before the fix the filter anchored at `.`, so the absolute event path never
         // stripped and `afkd` matched the full absolute string = never (Idle, 0 runs).
         // Drives the real `LazyFsWatch` + real `WatchTrigger`, not a scripted fake.
@@ -2967,7 +2967,7 @@ mod tests {
         let built =
             fswatch_trigger_factory(&settings, &ctx, &groups).expect("the watch trigger builds");
 
-        let (counting, fired) = CountingSteps::new();
+        let (counting, ran) = CountingSteps::new();
         let runner = Arc::new(counting);
         let stop = StopToken::new();
         let driver = {
@@ -2980,9 +2980,9 @@ mod tests {
         };
 
         // Replay the install — stage `.afkd.new`, mark it executable, atomically rename it
-        // over `afkd` — and block on the runner's own fire signal. The watcher arms lazily,
+        // over `afkd` — and block on the runner's own run signal. The watcher arms lazily,
         // so instead of sleeping a guessed arming window we simply **re-issue** the install
-        // whenever a window passes with no fire: an event lost to a not-yet-armed watcher is
+        // whenever a window passes with no run: an event lost to a not-yet-armed watcher is
         // replaced rather than waited out. Real inotify, real clock, the real 50ms debounce.
         let staged = watched.join(".afkd.new");
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
@@ -2990,7 +2990,7 @@ mod tests {
             std::fs::write(&staged, b"#!/bin/sh\n").unwrap();
             std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755)).unwrap();
             std::fs::rename(&staged, watched.join("afkd")).unwrap();
-            if fired.recv_timeout(Duration::from_millis(200)).is_ok() {
+            if ran.recv_timeout(Duration::from_millis(200)).is_ok() {
                 break;
             }
         }
@@ -2998,7 +2998,7 @@ mod tests {
         driver.join().unwrap();
         assert!(
             runner.runs() >= 1,
-            "an absolute-paths `glob \"afkd\"` must fire on a direct-child install"
+            "an absolute-paths `glob \"afkd\"` must run on a direct-child install"
         );
     }
 
@@ -3059,7 +3059,7 @@ mod tests {
     }
 
     /// Drive `trigger` on its own thread against a fresh counting runner, and return the
-    /// runner, the per-fire signal, the driver handle and its stop — the shape every
+    /// runner, the per-run signal, the driver handle and its stop — the shape every
     /// watch factory test below shares.
     #[allow(clippy::type_complexity)]
     fn drive_watch(
@@ -3070,7 +3070,7 @@ mod tests {
         std::thread::JoinHandle<()>,
         afkd_engine::sync::StopToken,
     ) {
-        let (counting, fired) = CountingSteps::new();
+        let (counting, ran) = CountingSteps::new();
         let runner = Arc::new(counting);
         let stop = afkd_engine::sync::StopToken::new();
         let driver = {
@@ -3081,13 +3081,13 @@ mod tests {
                 trigger.drive(runner.as_ref(), &SystemClock::new(), &stop);
             })
         };
-        (runner, fired, driver, stop)
+        (runner, ran, driver, stop)
     }
 
     #[test]
-    fn watch_fires_on_a_paths_entry_that_names_a_file() {
+    fn watch_runs_on_a_paths_entry_that_names_a_file() {
         // The flagship example config's own pair, end to end: `paths "docs" "README.md"`
-        // with `glob "**/*.md"`. The README half fired ZERO times before — an event on
+        // with `glob "**/*.md"`. The README half ran ZERO times before — an event on
         // the file root stripped to the empty string, which matches no glob — while the
         // `docs` half worked, so the config looked fine. Real `LazyFsWatch`, real
         // `WatchTrigger`, real inotify.
@@ -3104,14 +3104,14 @@ mod tests {
             &ChildProcessGroups::new(),
         )
         .expect("the watch trigger builds");
-        let (runner, fired, driver, stop) = drive_watch(&built.trigger);
+        let (runner, ran, driver, stop) = drive_watch(&built.trigger);
 
         // Re-issue the edit until it lands: the watcher arms lazily, so an edit lost to
         // a not-yet-armed watcher is replaced rather than waited out.
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
         while std::time::Instant::now() < deadline {
             std::fs::write(&readme, "# Läs mig 😀 — ändrad\n").unwrap();
-            if fired.recv_timeout(Duration::from_millis(200)).is_ok() {
+            if ran.recv_timeout(Duration::from_millis(200)).is_ok() {
                 break;
             }
         }
@@ -3124,11 +3124,11 @@ mod tests {
     }
 
     #[test]
-    fn a_file_root_keeps_firing_after_an_atomic_save() {
+    fn a_file_root_keeps_running_after_an_atomic_save() {
         // A watch on a file used to be a watch on that INODE: the first editor save —
         // write a temp beside it, rename it over the target — unlinked it and the OS
         // dropped the watch for good, silently. So the test does the real thing TWICE:
-        // a second save after the first must fire again. No `glob`, deliberately —
+        // a second save after the first must run again. No `glob`, deliberately —
         // that isolates the atomic-save bug from the empty-anchor one.
         let dir = tempfile::tempdir().unwrap();
         let conf = dir.path().join("afkd.conf");
@@ -3140,7 +3140,7 @@ mod tests {
             &ChildProcessGroups::new(),
         )
         .expect("the watch trigger builds");
-        let (runner, fired, driver, stop) = drive_watch(&built.trigger);
+        let (runner, ran, driver, stop) = drive_watch(&built.trigger);
 
         /// One editor save: stage a temp beside the target, then `rename` over it.
         fn save(dir: &std::path::Path, conf: &std::path::Path, body: &str) {
@@ -3158,23 +3158,23 @@ mod tests {
                 &conf,
                 "service a { trigger none {} } # sparad\n",
             );
-            if fired.recv_timeout(Duration::from_millis(200)).is_ok() {
+            if ran.recv_timeout(Duration::from_millis(200)).is_ok() {
                 first = true;
                 break;
             }
         }
-        assert!(first, "the first atomic save must fire");
+        assert!(first, "the first atomic save must run");
 
         // Save #2 — a single one, no re-issue: the watcher is provably armed now, so a
         // miss here is the dropped inode watch, not a race. This is the assertion that
         // is red on `master`.
         save(dir.path(), &conf, "service a { trigger none {} } # igen\n");
-        let second = fired.recv_timeout(Duration::from_secs(10)).is_ok();
+        let second = ran.recv_timeout(Duration::from_secs(10)).is_ok();
         stop.stop();
         driver.join().unwrap();
         assert!(
             second,
-            "a file root must keep firing after an atomic save; only {} fire(s) arrived",
+            "a file root must keep running after an atomic save; only {} run(s) arrived",
             runner.runs()
         );
     }
@@ -3193,7 +3193,7 @@ mod tests {
         )
         .expect("the watch trigger builds (validate stays FS-free)");
 
-        let (counting, _fired) = CountingSteps::new();
+        let (counting, _ran) = CountingSteps::new();
         let stop = afkd_engine::sync::StopToken::new();
         let outcome = built.trigger.drive(&counting, &SystemClock::new(), &stop);
         let afkd_engine::trigger::DriveOutcome::Faulted(reason) = outcome else {

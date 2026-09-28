@@ -1,11 +1,11 @@
-//! The **per-fire codex home** — the one seam deciding where a staged skill goes.
+//! The **per-run codex home** — the one seam deciding where a staged skill goes.
 //!
 //! Codex discovers skills from a fixed set of roots computed at start-up
 //! (`codex-rs/ext/skills/src/host_roots.rs`), and one of them is exactly what afkd
 //! needs: the User config layer contributes `<config folder>/skills`, i.e.
 //! **`$CODEX_HOME/skills`**. There is no flag or config key that *adds* a discovery
 //! root (`skills.config` only enables/disables already-discovered skills), so afkd
-//! points codex at a home of its own instead: each fire gets
+//! points codex at a home of its own instead: each run gets
 //! `<scratch>/codex-home`, which is precisely where the engine already stages
 //! resolved skills (`<scratch>/<staging-subdir>/skills/<flat>`, ADR-0017 Revision §2)
 //! — no engine change.
@@ -47,7 +47,7 @@ const AUTH_FILE: &str = "auth.json";
 /// The inert marker config codex reads from its home.
 const CONFIG_FILE: &str = "config.toml";
 
-/// The body of the per-fire [`CONFIG_FILE`]: a comment, nothing else.
+/// The body of the per-run [`CONFIG_FILE`]: a comment, nothing else.
 ///
 /// It carries **no** setting the argv already states (one fact, one place) — its jobs
 /// are to materialize the home before the spawn and to tell an operator reading a
@@ -55,12 +55,12 @@ const CONFIG_FILE: &str = "config.toml";
 /// config-file-only setting would land in.
 const CONFIG_MARKER: &str = "\
 # Written by afkd for this run only (ADR-0019 §2).
-# This is the fire's throwaway CODEX_HOME: `skills/` beneath it holds the skills the
+# This is the run's throwaway CODEX_HOME: `skills/` beneath it holds the skills the
 # agent resolved, and the operator's own ~/.codex/config.toml deliberately does not
 # apply. Every launch setting afkd owns is passed on the command line instead.
 ";
 
-/// This fire's codex home: the directory `CODEX_HOME` is set to for the spawn.
+/// This run's codex home: the directory `CODEX_HOME` is set to for the spawn.
 ///
 /// It is `<scratch>/codex-home` either way — read from `task.skill_staging_dir` when
 /// the engine staged skills there (the engine already joined the provider's declared
@@ -92,12 +92,12 @@ pub(crate) fn prepare(home: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Symlink the host's saved codex login into `home`, when it has one and the fire's
+/// Symlink the host's saved codex login into `home`, when it has one and the run's
 /// home does not already carry it.
 ///
 /// A **symlink, never a copy**: codex rewrites `auth.json` in place when it refreshes
 /// a ChatGPT-plan token, and a copy would strand that refresh in a scratch dir the
-/// next fire throws away. Silent on every failure — an API key in the environment is
+/// next run throws away. Silent on every failure — an API key in the environment is
 /// the other supported route, and codex reports a missing login itself.
 fn link_auth(home: &Path) {
     let Some(source) = host_auth_file() else {
@@ -148,7 +148,7 @@ mod tests {
             .with_skill_staging_dir(Some(staged.clone()));
         assert_eq!(codex_home(&with_skills), Some(staged.clone()));
 
-        // No skill resolved ⇒ no staging dir, but the fire still gets its own home.
+        // No skill resolved ⇒ no staging dir, but the run still gets its own home.
         let no_skills = task_at(Path::new("/repo")).with_scratch_dir(Some(scratch));
         assert_eq!(codex_home(&no_skills), Some(staged));
 

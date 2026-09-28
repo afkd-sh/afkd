@@ -55,7 +55,7 @@ pub struct WorkerTask {
     /// (ADR-0011 §4.3), so the bind set and the agent-reachable set are separate
     /// seams ([`Self::scratch_dir`], [`Self::add_dir_paths`]).
     pub granted_dirs: Vec<PathBuf>,
-    /// The per-run scratch directory this fire's `run.log`, task artifacts and staged
+    /// The per-run scratch directory this run's `run.log`, task artifacts and staged
     /// skills live under (ADR-0050). Carried apart from `granted_dirs` because it is
     /// an **agent-reachability** fact, not a structural bind: a provider adds it to
     /// the set of dirs it permits its CLI to touch (which must work on the common
@@ -88,24 +88,24 @@ pub struct WorkerTask {
     pub sandbox: SandboxStack,
     /// The **run context** map (`scratch_dir`/`name` → value) the sandbox composer
     /// late-binds a deferred `@{run:KEY}` policy path against (ADR-0011 §4.3) — carried
-    /// from the fire's
+    /// from the run's
     /// [`RunContext::run_context_map`](crate::context::RunContext::run_context_map). It
     /// rides beside `sandbox` and apart from `extra_env`: a policy that names
-    /// `read_write "@{run:scratch_dir}"` resolves to this fire's scratch dir from the
+    /// `read_write "@{run:scratch_dir}"` resolves to this run's scratch dir from the
     /// context, never from a child-env override. Empty ⇒ no deferral.
     pub sandbox_context: BTreeMap<String, String>,
-    /// Where this fire's captured stdout/stderr is streamed, plus the rendered
+    /// Where this run's captured stdout/stderr is streamed, plus the rendered
     /// `[name]` prefix to stamp on each line (ADR-0027). `Some` only in the
     /// interactive front-end (the wiring mints the capturing sink); `None` headless,
     /// where the worker drains both pipes exactly as before — no sink writes, no
-    /// console stdout dump. Carried per-fire because the worker is a single shared
+    /// console stdout dump. Carried per-run because the worker is a single shared
     /// `Arc<dyn Worker>` and so cannot hold a per-service sink as a field.
     pub log_capture: Option<CapturedOutput>,
     /// The run's trace observer handle (ADR-0068), beside `log_capture` as the other
-    /// per-fire seam a provider drives. A provider that decodes its child's events
+    /// per-run seam a provider drives. A provider that decodes its child's events
     /// (Claude's `stream-json`) uses this to project each tool call into a trace node —
     /// drawing ids from the handle's shared allocator so they never collide with the
-    /// interpreter's own. `None` outside an instrumented run; carried per-fire for the
+    /// interpreter's own. `None` outside an instrumented run; carried per-run for the
     /// same reason `log_capture` is (a single shared worker cannot hold a per-service
     /// handle as a field).
     pub trace: Option<TraceHandle>,
@@ -113,22 +113,22 @@ pub struct WorkerTask {
     /// that any tool node a provider projects should parent onto. `None` when `trace`
     /// is `None`, or when the run has no current node.
     pub trace_parent: Option<u64>,
-    /// The fire's **inbox** (`crate::inbox`): a source of messages that arrive while
+    /// The run's **inbox** (`crate::inbox`): a source of messages that arrive while
     /// this agent is already running, for the provider to deliver into the live
-    /// conversation. Carried per-fire beside `log_capture` and `trace` for the same
+    /// conversation. Carried per-run beside `log_capture` and `trace` for the same
     /// reason (one shared `Arc<dyn Worker>` cannot hold a per-service producer as a
     /// field), and **vendor-blind**: the engine knows only that text may arrive: how a
     /// provider hands it to its CLI mid-run, and whether it can at all, is the
-    /// provider's business. [Detached](crate::inbox::Inbox::detached) on every fire
+    /// provider's business. [Detached](crate::inbox::Inbox::detached) on every run
     /// with no watching trigger, which is the pre-inbox behaviour.
     pub inbox: Inbox,
-    /// The run's **stable claimed-unit thread id** (ADR-0067), carried per-fire from
-    /// [`RunContext::thread`](crate::context::RunContext::thread). `None` outside a
-    /// claim-bearing fire. Carried on the task for the same reason `log_capture` is —
+    /// The run's **stable claim** (ADR-0067), carried per-run from
+    /// [`RunContext::claim`](crate::context::RunContext::claim). `None` outside a
+    /// claim-bearing run. Carried on the task for the same reason `log_capture` is —
     /// the worker is a single shared `Arc<dyn Worker>` with no per-service field — read
     /// by the claude `session` derivation to resolve an `@{run:thread}` key.
-    pub thread: Option<String>,
-    /// The name of the **service** this fire runs under (ADR-0067), carried per-fire
+    pub claim: Option<String>,
+    /// The name of the **service** this run executes under (ADR-0067), carried per-run
     /// from [`RunContext::service`](crate::context::RunContext::service). `None` outside
     /// a supervised service (a bare `run_workflow`/`load`/`doctor`). A vendor-blind run
     /// fact — the engine names no session id — read by the claude `session` derivation
@@ -164,7 +164,7 @@ impl WorkerTask {
             trace: None,
             trace_parent: None,
             inbox: Inbox::detached(),
-            thread: None,
+            claim: None,
             service_name: None,
         }
     }
@@ -243,7 +243,7 @@ impl WorkerTask {
         self
     }
 
-    /// Set the captured-output payload streaming this fire's child stdout/stderr to
+    /// Set the captured-output payload streaming this run's child stdout/stderr to
     /// the service's sink (ADR-0027). Left `None` (no streaming, console unchanged)
     /// unless the interactive wiring stamped a capturing sink onto the context.
     pub fn with_log_capture(mut self, capture: Option<CapturedOutput>) -> Self {
@@ -260,7 +260,7 @@ impl WorkerTask {
         self
     }
 
-    /// Set the fire's inbox (`crate::inbox`), carried from the context. Left
+    /// Set the run's inbox (`crate::inbox`), carried from the context. Left
     /// [detached](Inbox::detached) unless the interpreter's `run_agent` arm stamped
     /// `ctx.inbox` onto the task.
     pub fn with_inbox(mut self, inbox: Inbox) -> Self {
@@ -268,11 +268,11 @@ impl WorkerTask {
         self
     }
 
-    /// Set the run's stable claimed-unit thread id (ADR-0067), carried from the
+    /// Set the run's stable claim (ADR-0067), carried from the
     /// context. Left `None` (no claimed unit) unless the interpreter's `run_agent`
-    /// arm stamped `ctx.thread` onto the task.
-    pub fn with_thread(mut self, thread: Option<String>) -> Self {
-        self.thread = thread;
+    /// arm stamped `ctx.claim` onto the task.
+    pub fn with_claim(mut self, claim: Option<String>) -> Self {
+        self.claim = claim;
         self
     }
 

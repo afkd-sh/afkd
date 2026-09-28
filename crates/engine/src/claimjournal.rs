@@ -1,12 +1,12 @@
 //! The claim-journal seam (ADR-0059): the port a forge trigger records its
-//! **in-flight** claimed work through, so a crash mid-fire is recoverable.
+//! **in-flight** claimed work through, so a crash mid-run is recoverable.
 //!
 //! A forge trigger claims a unit (an issue/PR) on the remote — a label + assignee —
 //! then runs its `on_trigger` body. If the process dies **between** the claim and the
 //! run's completion, the remote claim is leaked: the unit stays labelled and is never
 //! re-picked (ADR-0058 recorded this gap). This seam closes it. The trigger
 //! [`claim`](ClaimJournal::claim)s a unit when it wins it and
-//! [`release`](ClaimJournal::release)s it when the fire finishes; on the next start
+//! [`release`](ClaimJournal::release)s it when the run finishes; on the next start
 //! the trigger reads [`in_flight`](ClaimJournal::in_flight) — the units a **previous**
 //! run left claimed but never completed — and releases those on the remote so they are
 //! retried from the top (release-and-retry, not resume).
@@ -48,7 +48,7 @@ impl ClaimTracker {
         self.journal.release(&self.owner, key);
     }
 
-    /// Record `key` as in-flight *and* reapable for this trigger's owner: the fire
+    /// Record `key` as in-flight *and* reapable for this trigger's owner: the run
     /// is over but the unit's terminal state never reached the remote.
     pub fn abandon(&self, key: &str) {
         self.journal.abandon(&self.owner, key);
@@ -77,24 +77,24 @@ pub fn split_unit_key(key: &str) -> Option<(&str, u64)> {
 ///
 /// `owner` is the service name (unique per trigger); `key` is the trigger's
 /// `unit_key` (e.g. `owner/repo#42`). Every method is best-effort and infallible from
-/// the caller's view — a journal I/O fault must never disturb a fire, so failures are
+/// the caller's view — a journal I/O fault must never disturb a run, so failures are
 /// swallowed by the implementation.
 pub trait ClaimJournal: Send + Sync {
     /// Record that `key` is now in-flight for `owner` (the trigger just won the claim).
     fn claim(&self, owner: &str, key: &str);
 
-    /// Record that `key` finished for `owner` (the fire completed — success, failure,
+    /// Record that `key` finished for `owner` (the run completed — success, failure,
     /// or panic — **and** its terminal state reached the remote, so the process is no
     /// longer in-flight on it).
     fn release(&self, owner: &str, key: &str);
 
-    /// The fire finished but the unit's terminal state never reached the remote:
+    /// The run finished but the unit's terminal state never reached the remote:
     /// keep `key` in-flight AND expose it to *this* process's reaper, so the
     /// recovery is retried on the next poll rather than waiting for a restart.
     ///
     /// The one deliberate exception to [`in_flight`](Self::in_flight)'s frozen
     /// snapshot: the guarantee it protects is that a live claim is never reaped, and
-    /// an abandoned key's fire is already over — it is a crash victim in every
+    /// an abandoned key's run is already over — it is a crash victim in every
     /// respect but the crash. Idempotent, like the other two.
     fn abandon(&self, owner: &str, key: &str);
 

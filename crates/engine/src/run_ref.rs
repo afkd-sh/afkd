@@ -36,20 +36,20 @@ pub use afkd_config::CONTEXT_KEYS;
 
 /// The run facts a `@{run:KEY}` reference may name — the single source of truth the
 /// legality check, the substitution, and each vendor's "valid: …" fault message all
-/// read. The three ADR-0064 keys describe *how* the fire went; `name` (ADR-0064 as
-/// amended) names *which* fire it was, so a lifecycle comment can point at the run's
+/// read. The three ADR-0064 keys describe *how* the run went; `name` (ADR-0064 as
+/// amended) names *which* run it was, so a lifecycle comment can point at the run's
 /// own `.afkd/runs/<service>/<name>/` artefacts. A later change extends run-fact
 /// interpolation by adding a key here (and its rendering in [`render`]).
 /// `tokens`/`outcome` are deliberately absent.
 pub const KEYS: [&str; 4] = ["duration", "cost", "turns", "name"];
 
-/// What `@{run:name}` renders when the facts carry no stamped run name. Reachable
-/// only off a real fire — [`RunFacts::none()`] at a claim-time dispatch (where the
+/// What `@{run:name}` renders when the facts carry no stamped run id. Reachable
+/// only off a real run — [`RunFacts::none()`] at a claim-time dispatch (where the
 /// key is already a load-time fault) and a vendor loop that took zero attempts — so
 /// it never stands in for a run that happened. Deliberately not the empty string,
 /// which would silently collapse the documented
 /// `.afkd/runs/@{service}/@{run:name}/run.log` idiom into a `//` path.
-const UNSTAMPED_RUN_NAME: &str = "unknown";
+const UNKNOWN_RUN_ID: &str = "unknown";
 
 /// The **pre-run** run facts a `@{run:KEY}` reference may name in a session `key` — the
 /// one-key set legal *before* a run, in a claim-bearing context. Consumed by the app's
@@ -81,7 +81,7 @@ const OPENER: &str = "@{run:";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RunRefFault {
     /// A `@{run:…}` reference appears in a comment dispatched with no run behind it
-    /// (a claim-time `on_claim` comment, where no fire has happened). Carries the
+    /// (a claim-time `on_claim` comment, where no run has happened). Carries the
     /// key so the fault can name it.
     ReservedContext {
         /// The referenced key, so the fault names the offending reference.
@@ -156,8 +156,8 @@ pub fn substitute(text: &str, facts: &RunFacts) -> String {
 /// Render one run-fact key against `facts`, matching the interpreter's finished
 /// line (`interp.rs`): `duration` via [`narrate::format_duration`], `cost` as
 /// `$<2dp>`, `turns` as a bare integer (`0` when no agent confirmed a count — the
-/// user writes the literal `" turns"` after it), `name` as the fire's run directory
-/// name ([`UNSTAMPED_RUN_NAME`] when unstamped). An unknown key is `None`.
+/// user writes the literal `" turns"` after it), `name` as the run's run directory
+/// name ([`UNKNOWN_RUN_ID`] when unset). An unknown key is `None`.
 fn render(key: &str, facts: &RunFacts) -> Option<String> {
     match key {
         "duration" => Some(narrate::format_duration(facts.duration)),
@@ -165,9 +165,9 @@ fn render(key: &str, facts: &RunFacts) -> Option<String> {
         "turns" => Some(facts.turns.unwrap_or(0).to_string()),
         "name" => Some(
             facts
-                .run_name
+                .run_id
                 .clone()
-                .unwrap_or_else(|| UNSTAMPED_RUN_NAME.to_string()),
+                .unwrap_or_else(|| UNKNOWN_RUN_ID.to_string()),
         ),
         _ => None,
     }
@@ -176,7 +176,7 @@ fn render(key: &str, facts: &RunFacts) -> Option<String> {
 /// Render one **context** key ([`CONTEXT_KEYS`]) from a run's `scratch_dir`, for the
 /// late bind that runs throughout `init`/`run`/`cleanup`: `scratch_dir` → the per-run
 /// scratch directory at full resolution, `name` → its last path component (the run's
-/// name, the SAME leaf `RunFacts::run_name` reads back off the run dir — so
+/// name, the SAME leaf `RunFacts::run_id` reads back off the run dir — so
 /// `@{run:name}` renders identically here and in a post-run comment). An unknown key,
 /// or a scratch dir with no final component (`/`, `..`), is `None`.
 ///
@@ -197,7 +197,7 @@ pub fn render_context(key: &str, scratch_dir: &Path) -> Option<String> {
 
 /// Build the `key → value` bind map for every [`CONTEXT_KEYS`] key from one
 /// `scratch_dir` — the **one** place a context bind map is built, whether it is a live
-/// fire's (via
+/// run's (via
 /// [`RunContext::run_context_map`](crate::context::RunContext::run_context_map)) or the
 /// dry-run stand-in ([`probe_context`]). Iterating the key set through the single
 /// per-key renderer [`render_context`] is what makes the map **total**: a key added to
@@ -269,10 +269,10 @@ mod tests {
     use std::time::Duration;
 
     /// A realistic run directory name — the §5 grammar's board form, kind/id/attempt
-    /// suffix and all — so the render assertions read the string a real fire writes.
-    const RUN_NAME: &str = "260722-141802-card-IZBI0GeQ-1";
+    /// suffix and all — so the render assertions read the string a real run writes.
+    const RUN_ID: &str = "260722-141802-card-IZBI0GeQ-1";
 
-    /// Facts with crafted duration/cost/turns/run name for the render assertions.
+    /// Facts with crafted duration/cost/turns/run id for the render assertions.
     fn facts() -> RunFacts {
         RunFacts {
             outcome: Signal::Proceed,
@@ -280,7 +280,7 @@ mod tests {
             cost: 1.5,
             turns: Some(3),
             tokens: None,
-            run_name: Some(RUN_NAME.to_string()),
+            run_id: Some(RUN_ID.to_string()),
         }
     }
 
@@ -334,9 +334,9 @@ mod tests {
     }
 
     #[test]
-    fn substitute_renders_the_run_name_beside_the_other_keys() {
+    fn substitute_renders_the_run_id_beside_the_other_keys() {
         // The documented idiom: a lifecycle comment that points a reader at the
-        // finishing fire's own artefacts, under a namespaced service directory.
+        // finishing run's own artefacts, under a namespaced service directory.
         assert_eq!(
             substitute(
                 "landed in @{run:duration} — log: .afkd/runs/afkd::selfdev/@{run:name}/run.log",
@@ -347,8 +347,8 @@ mod tests {
     }
 
     #[test]
-    fn substitute_renders_an_unstamped_run_name_as_unknown() {
-        // Off a real fire (a claim-time dispatch, a zero-attempt vendor loop) the name
+    fn substitute_renders_a_missing_run_id_as_unknown() {
+        // Off a real run (a claim-time dispatch, a zero-attempt vendor loop) the name
         // is honestly `unknown` rather than an empty string that would collapse the
         // documented path into `.../runs/afkd::selfdev//run.log`.
         assert_eq!(
@@ -361,7 +361,7 @@ mod tests {
     }
 
     #[test]
-    fn check_accepts_the_run_name_only_when_a_run_has_happened() {
+    fn check_accepts_the_run_id_only_when_a_run_has_happened() {
         // The two-set split (ADR-0067): `name` is post-run, so a claim-time reference
         // is still a hard fault naming the key.
         assert_eq!(check("@{run:name}", true), Ok(()));
@@ -413,10 +413,10 @@ mod tests {
     }
 
     #[test]
-    fn run_name_renders_identically_from_facts_and_from_the_context() {
+    fn run_id_renders_identically_from_facts_and_from_the_context() {
         // `name` sits in BOTH the post-run facts set and the live context
-        // set, and must render the same string over one fire — the run dir's leaf. The
-        // fixture pins the invariant `RunFacts::run_name` and `ctx.scratch_dir`'s leaf are
+        // set, and must render the same string over one run — the run dir's leaf. The
+        // fixture pins the invariant `RunFacts::run_id` and `ctx.scratch_dir`'s leaf are
         // the same by construction: the runner stamps the fact FROM the dir the context
         // carries. Over one realistic namespaced, stamped run dir, the two renderers agree.
         use crate::context::{RunContext, RunToken};
@@ -424,7 +424,7 @@ mod tests {
         let leaf = "260722-141802-card-IZBI0GeQ-1";
         let ctx = RunContext::new("/work", run_dir, RunToken::new(leaf));
         let facts = RunFacts {
-            run_name: Some(leaf.to_string()),
+            run_id: Some(leaf.to_string()),
             ..RunFacts::none()
         };
         assert_eq!(
@@ -447,7 +447,7 @@ mod tests {
     #[test]
     fn probe_context_binds_every_context_key() {
         // Totality: the dry-run stand-in renders through the SAME per-key renderer as a
-        // live fire, so a key added to CONTEXT_KEYS tomorrow gets a stand-in for free —
+        // live run, so a key added to CONTEXT_KEYS tomorrow gets a stand-in for free —
         // and fails HERE if it ever renders nothing, rather than resurfacing as a
         // `doctor` failure on every config that names it.
         let map = probe_context();

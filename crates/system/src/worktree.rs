@@ -67,7 +67,7 @@ pub struct GitWorktrees {
     narration: Option<CapturedOutput>,
     /// The owning service's name, prepended as a path segment to the two repo-global
     /// worktree namespaces (branch `afkd/run/<ns>/<token>`, dir
-    /// `.afkd/worktrees/<ns>/<token>`) so two services sharing a `work_dir` and firing
+    /// `.afkd/worktrees/<ns>/<token>`) so two services sharing a `work_dir` and running
     /// on the same second — thus minting the SAME run token (`RunKind::Interval`/
     /// `Manual` are not service-qualified) — can never mint the same branch/dir and
     /// reset or remove each other's live checkout. `None` (the default, and unit-test
@@ -526,7 +526,7 @@ mod tests {
 
     #[test]
     fn two_services_sharing_a_repo_get_independent_worktrees() {
-        // The bug: two services over one `work_dir`, firing the same second, mint the
+        // The bug: two services over one `work_dir`, running the same second, mint the
         // SAME run token (`RunKind::Interval`/`Manual` are not service-qualified). Under
         // the pre-fix code both collapse to `afkd/run/<token>` at `.afkd/worktrees/<token>`,
         // so the second `create` resets the first's branch and removes its checkout
@@ -537,7 +537,7 @@ mod tests {
         // disambiguates, not the token.
         for raw in [
             "260709-141530",            // Interval — no suffix
-            "260709-141530-m",          // Manual — the `t` force-fire path
+            "260709-141530-m",          // Manual — the `t` forced-run path
             "260709-141530-issue-42-1", // Unit — a provider service over one repo
         ] {
             let repo = init_repo();
@@ -549,7 +549,7 @@ mod tests {
             let token = RunToken::new(raw);
 
             let wt_a = a.create("main", &token).expect("svcA create");
-            // The second service fires with the identical token. Pre-fix this would
+            // The second service runs with the identical token. Pre-fix this would
             // reset svcA's branch and remove its checkout.
             let wt_b = b.create("main", &token).expect("svcB create");
 
@@ -609,7 +609,7 @@ mod tests {
         // `git check-ref-format` forbids `:` in a ref — so the raw name made `create`
         // fail outright ("is not a valid branch name") for every namespaced service.
         // Real repo, real git: a mock would happily accept the invalid string. Both
-        // services share one repo and fire on the SAME token (the reason the namespace
+        // services share one repo and run on the SAME token (the reason the namespace
         // is in the branch at all), and the pair is n-level as well as two-level.
         for (name_a, name_b, seg_a, seg_b) in [
             (
@@ -697,7 +697,7 @@ mod tests {
         // `name_segment` only removes `::` — so whatever expansion mints reaches git
         // raw. Under the old `bosse (10)` naming git refused the ref outright ("is not
         // a valid branch name") and EVERY multi-instance service using a worktree
-        // failed at its first fire. Real repo, real git: a mock would happily accept
+        // failed at its first run. Real repo, real git: a mock would happily accept
         // the invalid string.
         //
         // The name comes from the config crate's own expansion rather than a hardcoded

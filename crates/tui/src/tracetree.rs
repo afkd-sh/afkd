@@ -15,7 +15,7 @@
 //! 1. a `Closed` for an id we never opened → **ignore**;
 //! 2. an `Opened` whose `parent` we never saw → **attach it to the root as an orphan**;
 //! 3. closing a node **implicitly closes any still-open descendant** as [`Unknown`](NodeStatus::Unknown);
-//! 4. a node still open when the service next fires (a new root opens) → [`Unknown`](NodeStatus::Unknown).
+//! 4. a node still open when the service next runs (a new root opens) → [`Unknown`](NodeStatus::Unknown).
 //!
 //! **It is bounded** like the log ring, but evicts a **whole completed root at a time**
 //! (oldest first) so a run is never shown half-evicted — never a live run, never a
@@ -56,7 +56,7 @@ pub enum NodeStatus {
     /// The node is still open (no close observed yet).
     Running,
     /// The node was abandoned by the fold: a still-open descendant of a closed parent
-    /// (rule 3), or a node left open when the service next fired (rule 4). Never a
+    /// (rule 3), or a node left open when the service next run (rule 4). Never a
     /// status the daemon sends — the engine has no such variant.
     Unknown,
 }
@@ -185,19 +185,19 @@ impl TraceTree {
     /// the growing edge is preserved — one rule covers live and finished.
     ///
     /// **Why the newest run *with content* rather than the newest run.** A tree unions all of a
-    /// service's retained fires, and a fire's root is childless for the whole window between its
+    /// service's retained runs, and a run's root is childless for the whole window between its
     /// `Opened` and its first child's — so anchoring strictly on the newest root blanks the peek
     /// the instant a run starts (and, on a service that keeps opening bare containers, blanks it
     /// for good). Falling back to the newest root that actually contains nesting keeps showing
     /// the last real work; those rows are self-labelling (closed status + final durations), and
-    /// they are superseded the moment the fresh fire nests its first child.
+    /// they are superseded the moment the fresh run nests its first child.
     ///
     /// Sound because a node with children implies **every** ancestor up to its own root has
-    /// children: the newest root with children is therefore the newest fire holding any nesting,
-    /// and every node-with-children whose id is `≥` that root belongs to it (a later fire cannot
+    /// children: the newest root with children is therefore the newest run holding any nesting,
+    /// and every node-with-children whose id is `≥` that root belongs to it (a later run cannot
     /// hold one — its own root would then have children and be newer). So the anchor, its
-    /// ancestors and its children are all inside one fire; the peek can never mix two.
-    /// `O(#roots from the end + trailing childless nodes in that fire)` — the reverse `roots`
+    /// ancestors and its children are all inside one run; the peek can never mix two.
+    /// `O(#roots from the end + trailing childless nodes in that run)` — the reverse `roots`
     /// scan short-circuits an all-childless tree without touching the node map at all.
     pub(crate) fn peek_container(&self) -> Option<u64> {
         let root_id = *self
@@ -214,15 +214,15 @@ impl TraceTree {
 
     /// The latest run's roots — a `≤1`-element tail of [`roots`](Self::roots), empty for an
     /// empty tree. The peek's degrade rolls these instead of the whole retained
-    /// [`roots`](Self::roots), which is a service's *entire* fire history (one bare row per
-    /// fire), not one run's active branch.
+    /// [`roots`](Self::roots), which is a service's *entire* run history (one bare row per
+    /// run), not one run's active branch.
     ///
     /// It is a `≤1`-element tail because the fold has no run boundary to group roots by: rule 4
-    /// (module docs) treats **every** new root as the start of a fire, and an orphan the fold
+    /// (module docs) treats **every** new root as the start of a run, and an orphan the fold
     /// re-rooted (rule 2) is indistinguishable from one, since its declared parent is discarded.
     /// So the newest root is the only root guaranteed to belong to the current run. The cost is
     /// that a *flat* multi-step run — whose top-level steps are each a root of their own —
-    /// degrades to its newest step rather than its last few; the gain is that no fire's rows can
+    /// degrades to its newest step rather than its last few; the gain is that no run's rows can
     /// ever be mistaken for another's. A run with any nesting never reaches here at all
     /// ([`peek_container`](Self::peek_container) answers first), so this only trims the shallowest
     /// runs there are.
@@ -265,8 +265,8 @@ impl TraceTree {
         })
     }
 
-    /// Fold an `Opened`: a new fire's root (rule 4) first abandons every node still open
-    /// from a prior fire; then the node is inserted, linked to its parent (or re-parented
+    /// Fold an `Opened`: a new run's root (rule 4) first abandons every node still open
+    /// from a prior run; then the node is inserted, linked to its parent (or re-parented
     /// as an orphan root when the parent is unknown — rule 2), and the bound enforced.
     fn open(&mut self, node: EngineTraceNode, at: StampTime) {
         // Reopen of an id we already hold splits two ways (ADR-0068), because a busy
@@ -282,7 +282,7 @@ impl TraceTree {
         //   duplicate sibling.
         // - **Genuinely different node → reset.** A same id with a different shape can only
         //   mean the daemon **restarted** and reset its counter to 1, the fresh
-        //   post-restart fire re-using the low id range a completed backfilled run left
+        //   post-restart run re-using the low id range a completed backfilled run left
         //   behind. Clear the stale tree and rebuild from this fresh root so the re-opened
         //   id never double-links. Across a real restart the re-mint has a later
         //   wall-clock `at` (seconds apart), so `at` discriminates it even when the label
@@ -320,7 +320,7 @@ impl TraceTree {
         // high ids masquerade as the newest nodes and the peek anchors on yesterday's run.
         //
         // Scoped to **declared** roots (`node.parent`, not rule 2's resolved parent): a
-        // re-mint always begins with a fresh fire root, while an orphan whose parent was lost
+        // re-mint always begins with a fresh run root, while an orphan whose parent was lost
         // must never wipe the tree, and a lower id arriving *inside* a run could only come
         // from an emit-order race between `in_parallel` branches (`TraceHandle::opened`'s
         // `fetch_add` and `sink.emit` are not one atomic step) — never seen in a real trace,
@@ -331,7 +331,7 @@ impl TraceTree {
             self.nodes.clear();
             self.roots.clear();
         }
-        // Rule 4: a new root means the previous fire is over. Runs are sequential, so any
+        // Rule 4: a new root means the previous run is over. Runs are sequential, so any
         // node still `Running` when a fresh root opens was abandoned mid-flight (its close
         // was lost) — mark it `Unknown`.
         if node.parent.is_none() {
@@ -644,21 +644,21 @@ mod tests {
     }
 
     #[test]
-    fn a_still_open_node_at_the_next_fire_becomes_unknown() {
-        // Rule 4: a node left open when the service next fires (a new root opens) is
-        // abandoned to `Unknown` — its close was lost with the prior fire.
+    fn a_still_open_node_at_the_next_run_becomes_unknown() {
+        // Rule 4: a node left open when the service next runs (a new root opens) is
+        // abandoned to `Unknown` — its close was lost with the prior run.
         let mut tree = TraceTree::default();
-        tree.apply(opened(1, None, "fire-one"));
+        tree.apply(opened(1, None, "run-one"));
         tree.apply(opened(2, Some(1), "still-open"));
-        // A fresh fire opens a new root; the prior fire's open nodes are abandoned.
-        tree.apply(opened(3, None, "fire-two"));
+        // A fresh run opens a new root; the prior run's open nodes are abandoned.
+        tree.apply(opened(3, None, "run-two"));
 
         assert_eq!(tree.get(1).expect("root one").status, NodeStatus::Unknown);
         assert_eq!(tree.get(2).expect("open child").status, NodeStatus::Unknown);
         assert_eq!(
             tree.get(3).expect("root two").status,
             NodeStatus::Running,
-            "the fresh fire's root stays Running"
+            "the fresh run's root stays Running"
         );
     }
 
@@ -761,7 +761,7 @@ mod tests {
         // ("the stale run's agent must not leak in"). That is the codified form of the bug: a
         // root is childless for the whole window between its `Opened` and its first child's, so
         // scoping the anchor to the newest root blanks the peek exactly when a run starts. The
-        // previous fire's tail is self-labelling (closed status, final durations) and is
+        // previous run's tail is self-labelling (closed status, final durations) and is
         // superseded the moment B nests its first child.
         let mut tree = TraceTree::default();
         tree.apply(opened_kind(1, None, NodeKind::Workflow));
@@ -776,20 +776,20 @@ mod tests {
             Some(2),
             "the newest root has no content yet; anchor on the newest run that does"
         );
-        // …and once B nests, it supersedes A immediately — the anchor never mixes two fires.
-        tree.apply(opened(5, Some(4), "tool in the fresh fire"));
+        // …and once B nests, it supersedes A immediately — the anchor never mixes two runs.
+        tree.apply(opened(5, Some(4), "tool in the fresh run"));
         assert_eq!(
             tree.peek_container(),
             Some(4),
-            "the fresh fire wins the instant it has a child"
+            "the fresh run wins the instant it has a child"
         );
     }
 
     #[test]
     fn latest_run_roots_is_the_newest_root_only() {
-        // The peek degrade's scoping unit: the fold reads every new root as a fresh fire (rule
+        // The peek degrade's scoping unit: the fold reads every new root as a fresh run (rule
         // 4), so the newest root is the only one that certainly belongs to the current run —
-        // never the whole retained cross-fire history.
+        // never the whole retained cross-run history.
         let mut tree = TraceTree::default();
         assert_eq!(
             tree.latest_run_roots(),
@@ -797,7 +797,7 @@ mod tests {
             "an empty tree has no latest run"
         );
         for id in 1..=3 {
-            tree.apply(opened(id, None, "fire"));
+            tree.apply(opened(id, None, "run"));
         }
         assert_eq!(tree.roots(), &[1, 2, 3], "three roots are retained");
         assert_eq!(tree.latest_run_roots(), &[3], "only the newest one");
@@ -893,7 +893,7 @@ mod tests {
     fn a_reopened_id_resets_the_tree_to_the_fresh_root() {
         // The cross-restart backfill case (ADR-0068): a client seeds the tree from a
         // completed run's persisted trace (low ids `{1,2,3}`, all closed), then the daemon
-        // restarts and its per-service id counter resets to 1, so the fresh live fire's root
+        // restarts and its per-service id counter resets to 1, so the fresh live run's root
         // re-opens id 1. Reset-on-reopen clears the stale run and rebuilds from the live
         // root: exactly one root, no dangling backfilled nodes, and `newest`/`recent` track
         // the live run.
@@ -905,7 +905,7 @@ mod tests {
         tree.apply(closed(3));
         tree.apply(closed(1));
 
-        // The fresh post-restart fire re-uses id 1 as its root, then opens a child (id 2).
+        // The fresh post-restart run re-uses id 1 as its root, then opens a child (id 2).
         tree.apply(opened(1, None, "live-root"));
         tree.apply(opened(2, Some(1), "live-a"));
 
@@ -958,7 +958,7 @@ mod tests {
         // attach window), so it is proven here.
         let mut tree = TraceTree::default();
         tree.apply(opened(1, None, "wf"));
-        tree.apply(opened(2, Some(1), "cat wedge.fifo")); // still open — a mid-fire leaf
+        tree.apply(opened(2, Some(1), "cat wedge.fifo")); // still open — a mid-run leaf
 
         // The overlap replays both `Opened`s verbatim.
         tree.apply(opened(1, None, "wf"));
@@ -1043,7 +1043,7 @@ mod tests {
     fn a_regressed_root_id_resets_the_tree_to_the_new_generation() {
         // The generation guard, on the case an id *collision* cannot see at all: the retained
         // window holds the tail of an older daemon generation (its low ids aged out of the
-        // reader's window, so it starts at 115), and the fresh generation's first fire opens
+        // reader's window, so it starts at 115), and the fresh generation's first run opens
         // root id 2. Nothing collides — under reset-on-reopen alone the two generations would
         // simply coexist, and `newest`/`peek_container` would keep anchoring on the *older*
         // one's higher ids. A parentless `Opened` at or below the frontier is a re-minted
@@ -1057,7 +1057,7 @@ mod tests {
         tree.apply(closed(115));
         assert_eq!(tree.newest(), Some(117), "gen A holds the frontier");
 
-        // Gen B's first fire: a fresh root at id 2, colliding with nothing gen A holds.
+        // Gen B's first run: a fresh root at id 2, colliding with nothing gen A holds.
         tree.apply(opened(2, None, "genB-wf"));
         tree.apply(opened(3, Some(2), "genB-agent"));
 
@@ -1075,19 +1075,19 @@ mod tests {
     #[test]
     fn a_root_id_above_newest_never_resets() {
         // The guard's other side: within one generation ids strictly increase, so a legitimate
-        // next fire opens a root *above* the frontier and the retained history must survive
+        // next run opens a root *above* the frontier and the retained history must survive
         // untouched. This is the normal-operation path — the guard may never fire on it.
         let mut tree = TraceTree::default();
-        tree.apply(opened(1, None, "fire-1"));
+        tree.apply(opened(1, None, "run-1"));
         tree.apply(opened(2, Some(1), "step"));
         tree.apply(closed(2));
         tree.apply(closed(1));
 
-        tree.apply(opened(3, None, "fire-2"));
+        tree.apply(opened(3, None, "run-2"));
 
-        assert_eq!(tree.roots(), &[1, 3], "both fires are retained");
+        assert_eq!(tree.roots(), &[1, 3], "both runs are retained");
         assert_eq!(tree.len(), 3, "nothing was wiped");
-        assert_eq!(tree.get(1).expect("the first fire").children, vec![2]);
+        assert_eq!(tree.get(1).expect("the first run").children, vec![2]);
     }
 
     #[test]
@@ -1100,7 +1100,7 @@ mod tests {
         let mut tree = TraceTree::default();
         tree.apply(opened(1, None, "init-guard"));
         tree.apply(closed(1));
-        tree.apply(opened(2, None, "fire"));
+        tree.apply(opened(2, None, "run"));
         tree.apply(opened(3, Some(2), "step"));
         tree.apply(opened(4, Some(2), "cat wedge.fifo"));
         assert_eq!(tree.newest(), Some(4));
@@ -1115,7 +1115,7 @@ mod tests {
             NodeStatus::Ok,
             "the replay left the already-folded close in place",
         );
-        assert_eq!(tree.get(2).expect("the fire").children, vec![3, 4]);
+        assert_eq!(tree.get(2).expect("the run").children, vec![3, 4]);
         assert_eq!(
             tree.get(4).expect("the open leaf").status,
             NodeStatus::Running,

@@ -592,7 +592,7 @@ fn is_prefix_of(prefix: &Path, path: &Path) -> bool {
 /// The interpolation itself is [`afkd_config::bind_run_context`] — the **one**
 /// implementation, shared with the interpreter's step operands and the runner's
 /// `work_dir`/`env` binding, so the composer and those surfaces cannot drift on what a
-/// deferred reference resolves to. The map is built from the fire's `RunContext`, not its
+/// deferred reference resolves to. The map is built from the run's `RunContext`, not its
 /// child env, so an `env { AFKD_SCRATCH_DIR "…" }` binding cannot move the boundary.
 ///
 /// # Errors
@@ -749,7 +749,7 @@ mod tests {
 
     /// A `SpawnDirs` carrying only the run **context** (no structural dirs), so a
     /// late-bind test isolates the deferral from the structural-dir forcing. Keyed by
-    /// context key (`scratch_dir`/`name`), built off the fire's `RunContext`.
+    /// context key (`scratch_dir`/`name`), built off the run's `RunContext`.
     fn context_only(pairs: &[(&str, &str)]) -> SpawnDirs {
         SpawnDirs::default().with_context(
             pairs
@@ -762,9 +762,9 @@ mod tests {
     #[test]
     fn deferred_scratch_ref_resolves_to_the_current_run_at_spawn() {
         // A `read_write "@{run:scratch_dir}"` reaches compose as a literal path;
-        // the composer late-binds it against the run context, so it lands as the fire's
-        // real scratch dir bound read-write — and re-firing with a different stamp
-        // resolves to the NEW dir (proves it is per-fire, not frozen at load).
+        // the composer late-binds it against the run context, so it lands as the run's
+        // real scratch dir bound read-write — and re-running with a different run id
+        // resolves to the NEW dir (proves it is per-run, not frozen at load).
         let level = || attach(vec![("read_write", scalar("@{run:scratch_dir}"), 2)]);
 
         let a = compose_with_dirs(
@@ -796,7 +796,7 @@ mod tests {
                 "/home/u/.local/state/afkd/runs/build/260721-030000-B",
                 FsMode::ReadWrite
             )],
-            "a second fire resolves to its own stamp, not the first"
+            "a second run resolves to its own run id, not the first"
         );
     }
 
@@ -810,17 +810,17 @@ mod tests {
                 ("read_only", scalar("@{run:scratch_dir}/cache"), 2),
                 ("read_write", scalar("@{run:scratch_dir}/@{run:name}"), 3),
             ])],
-            context_only(&[("scratch_dir", "/runs/svc/STAMP"), ("name", "STAMP")]),
+            context_only(&[("scratch_dir", "/runs/svc/RUN_ID"), ("name", "RUN_ID")]),
         );
         assert!(
             rp.fs
-                .contains(&fs_entry("/runs/svc/STAMP/cache", FsMode::ReadOnly)),
+                .contains(&fs_entry("/runs/svc/RUN_ID/cache", FsMode::ReadOnly)),
             "{:?}",
             rp.fs
         );
         assert!(
             rp.fs
-                .contains(&fs_entry("/runs/svc/STAMP/STAMP", FsMode::ReadWrite)),
+                .contains(&fs_entry("/runs/svc/RUN_ID/RUN_ID", FsMode::ReadWrite)),
             "{:?}",
             rp.fs
         );
@@ -852,7 +852,7 @@ mod tests {
         // context changes nothing — the resolve pass is a no-op over it.
         let rp = compose_with_dirs(
             vec![attach(vec![("read_write", scalar("/repo"), 2)])],
-            context_only(&[("scratch_dir", "/runs/svc/STAMP")]),
+            context_only(&[("scratch_dir", "/runs/svc/RUN_ID")]),
         );
         assert_eq!(rp.fs, vec![fs_entry("/repo", FsMode::ReadWrite)]);
     }
@@ -865,10 +865,11 @@ mod tests {
         // Order between the lines is immaterial to the resulting map, but the
         // presence of the second line is not: dropping it (config C) composes a
         // strictly smaller grant.
-        let ctx = || context_only(&[("scratch_dir", "/home/u/.local/state/afkd/runs/build/STAMP")]);
+        let ctx =
+            || context_only(&[("scratch_dir", "/home/u/.local/state/afkd/runs/build/RUN_ID")]);
         let literal = "/srv/déploiement/acme repo";
         let scratch_bound = fs_entry(
-            "/home/u/.local/state/afkd/runs/build/STAMP",
+            "/home/u/.local/state/afkd/runs/build/RUN_ID",
             FsMode::ReadWrite,
         );
 
@@ -1040,13 +1041,16 @@ mod tests {
             attach(vec![("read_only", scalar("/srv/repo"), 1)]),
             attach(vec![("read_write", scalar("@{run:scratch_dir}"), 2)]),
         ]);
-        let rp = compose(&stack, &context_only(&[("scratch_dir", "/runs/svc/STAMP")]))
-            .expect("valid policy")
-            .expect("non-empty stack ⇒ Some");
+        let rp = compose(
+            &stack,
+            &context_only(&[("scratch_dir", "/runs/svc/RUN_ID")]),
+        )
+        .expect("valid policy")
+        .expect("non-empty stack ⇒ Some");
         assert!(
             !rp.fs
                 .iter()
-                .any(|(path, _)| path.starts_with("/runs/svc/STAMP")),
+                .any(|(path, _)| path.starts_with("/runs/svc/RUN_ID")),
             "the meet dropped the deferred grant: {:?}",
             rp.fs
         );

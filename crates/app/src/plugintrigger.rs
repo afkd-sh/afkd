@@ -37,7 +37,7 @@
 //! drive the six forge triggers run — so everything ADR-0082 §4 assigns to afkd stays
 //! afkd's by construction and not by discipline: the jittered cadence and the operator
 //! `[t]` gate (`drive_poll_loop`), the **queue-lane acquisition taken before anything
-//! remote**, the claim journal, the run-name mint, the attempt bound, the per-agent
+//! remote**, the claim journal, the run-id mint, the attempt bound, the per-agent
 //! timeout, and — load-bearing — the **scratch write**. The plugin returns a unit's text
 //! as *data* and the spine writes it under [`brief::framed`](afkd_forge::brief::framed),
 //! so the untrusted-text frame (ADR-0081) stays on afkd's side of the boundary: that text
@@ -49,7 +49,7 @@
 //! listed: every other member keeps its trait default, so a plugin that lists nothing is
 //! asked exactly `hello` / `poll` / `finish`, byte for byte. Each listed call is a thin
 //! forward — `release` from [`release_stale`](ForgeUnits::release_stale) and from a stop
-//! between a `poll` and its fire, `renew` from [`renew_claim`](ForgeUnits::renew_claim),
+//! between a `poll` and its run, `renew` from [`renew_claim`](ForgeUnits::renew_claim),
 //! `comments` as the fetch under the spine's own
 //! [`CommentWatcher`](afkd_forge::watch::CommentWatcher), `attempt_failed` and `classify`
 //! from their namesakes — so the cursor, the claim memory, the follow-up rounds and the
@@ -68,7 +68,7 @@
 //!
 //! **A missed reply restarts the child instead** (ADR-0082 §7, amended 2026-09-27). A call
 //! that does not answer inside the deadline is often a slow network rather than a broken
-//! plugin, so its child's group is ended as above, the miss counts as a failed fire, and
+//! plugin, so its child's group is ended as above, the miss counts as a failed run, and
 //! the next beat restarts it — the wait doubling from [`RESPAWN_BASE`] to
 //! [`RESPAWN_CEILING`] while it keeps missing. The service stays armed throughout.
 //!
@@ -154,7 +154,7 @@ const POLL_INTERVAL_KEY: &str = "poll_interval";
 const MAX_ATTEMPTS_KEY: &str = "max_attempts";
 const FOLLOW_COMMENTS_KEY: &str = "follow_comments";
 
-/// The run-name word a trigger kind that declares no `run_kind` stamps (ADR-0050 §5).
+/// The run-id word a trigger kind that declares no `run_kind` stamps (ADR-0050 §5).
 const DEFAULT_RUN_KIND: &str = "unit";
 
 /// How a message the watch delivers names the unit: a plugin's unit may be anything, so
@@ -166,7 +166,7 @@ const WATCH_NOUN: &str = "this work item";
 const MAX_ID: usize = 64;
 
 /// The longest `key` a plugin may hand over. It becomes a claim-journal key and the
-/// ADR-0067 run thread, neither of which is a path, so the bound is looser than [`MAX_ID`].
+/// ADR-0067 claim, neither of which is a path, so the bound is looser than [`MAX_ID`].
 const MAX_KEY: usize = 256;
 
 /// Everything a plugin trigger needs to talk to its child, assembled by the factory and
@@ -189,7 +189,7 @@ pub(crate) struct PluginSpine {
     /// How often a claimed unit's comments are re-read mid-run, from the block's
     /// `follow_comments`; `None` runs no watch.
     watch_interval: Option<DurationSpec>,
-    /// The run-name word, from the manifest's `run_kind` (else [`DEFAULT_RUN_KIND`]).
+    /// The run-id word, from the manifest's `run_kind` (else [`DEFAULT_RUN_KIND`]).
     run_kind: String,
     /// The service root the child runs in — the same working directory its runs use.
     root: PathBuf,
@@ -288,12 +288,12 @@ impl PluginSpine {
 /// environment variable, a journal key, a directory name — so none of it reaches the
 /// spine unchecked.
 pub(crate) struct PluginUnit {
-    /// The id half of the run name (ADR-0050 §5).
+    /// The id half of the run id (ADR-0050 §5).
     id: String,
     /// The claim-journal key, and what every optional call names the unit by.
     key: String,
-    /// The ADR-0067 run thread: the plugin's `thread`, else the `key`.
-    thread: String,
+    /// The ADR-0067 claim: the plugin's `thread`, else the `key`.
+    claim: String,
     /// The comment ids the brief already carries — the watch's starting cursor.
     seen: Vec<String>,
     /// The author id afkd's own comments are posted as, which the watch never delivers
@@ -324,7 +324,7 @@ impl PluginUnit {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
         {
             return Err(format!(
-                "it handed over a unit whose `id` is not a run-name component \
+                "it handed over a unit whose `id` is not a run-id component \
                  (`A-Z a-z 0-9 . _ -`): `{id}`"
             ));
         }
@@ -334,8 +334,8 @@ impl PluginUnit {
         check_key("key", &key)?;
         // An absent `thread` defaults to the `key`: most plugins' key already names the
         // work item rather than one claim of it.
-        let thread = wire.thread.unwrap_or_else(|| key.clone());
-        check_key("thread", &thread)?;
+        let claim = wire.claim.unwrap_or_else(|| key.clone());
+        check_key("thread", &claim)?;
         for (name, value) in &wire.env {
             let mut chars = name.chars();
             let legal = matches!(chars.next(), Some(c) if c.is_ascii_alphabetic() || c == '_')
@@ -371,7 +371,7 @@ impl PluginUnit {
         Ok(Self {
             id,
             key,
-            thread,
+            claim,
             seen: wire.seen,
             me: wire.me.unwrap_or_default(),
             env: wire.env,
@@ -442,7 +442,7 @@ enum ChildState {
         misses: u32,
         /// When the restart may happen.
         due: Instant,
-        /// Whether the beat has reported it as a failed fire yet.
+        /// Whether the beat has reported it as a failed run yet.
         reported: bool,
     },
 }
@@ -890,7 +890,7 @@ impl Wire {
     ///
     /// A miss is reported here exactly once, whichever thread's call missed — the watch
     /// thread's `comments` and the renewal thread's `renew` hold no [`Diagnostics`] — as
-    /// a failed fire, so a plugin that keeps missing is visibly failing rather than
+    /// a failed run, so a plugin that keeps missing is visibly failing rather than
     /// quietly idle, and as one line naming the miss and its wait.
     fn restart(&self, diag: &Diagnostics) -> Option<Restart> {
         let (unreported, due) = {
@@ -912,7 +912,7 @@ impl Wire {
         };
         if let Some((reason, misses)) = unreported {
             let fault = self.fault(reason);
-            diag.report().fire_failed(&fault, self.call_deadline);
+            diag.report().run_failed(&fault, self.call_deadline);
             let when = if misses == 1 {
                 "on the next beat".to_string()
             } else {
@@ -1032,11 +1032,11 @@ fn decode_comments(reply: &str) -> Result<Option<Vec<WatchedComment>>, String> {
 /// listed it at `hello`; a member it did not list keeps its [`ForgeUnits`] default.
 pub(crate) struct PluginUnits {
     wire: Arc<Wire>,
-    /// The run-name word, from the manifest's `run_kind`.
+    /// The run-id word, from the manifest's `run_kind`.
     run_kind: String,
-    /// The counter behind a **bare scheduler**'s synthesised thread. Per fire, not
-    /// constant: `ctx.thread` keys ADR-0067 session reuse, and one thread for every bare
-    /// fire would make them all resume a single conversation.
+    /// The counter behind a **bare scheduler**'s synthesised claim. Per run, not
+    /// constant: `ctx.claim` keys ADR-0067 session reuse, and one claim for every bare
+    /// run would make them all resume a single conversation.
     bare: AtomicU64,
 }
 
@@ -1050,7 +1050,7 @@ impl PluginUnits {
             .exchange_with(POLL, &PollRequest { call: POLL }, |reply| {
                 let poll: PollReply = serde_json::from_str(reply)
                     .map_err(|err| format!("it wrote a malformed `poll` reply: {err}"))?;
-                if !poll.fire {
+                if !poll.run {
                     // `fire:false` carrying a unit is idle and the unit is ignored (§6's
                     // tolerance rule): `fire` is the decision, `unit` only its payload.
                     return Ok(None);
@@ -1061,7 +1061,7 @@ impl PluginUnits {
             None => None,
             Some(Some(unit)) => Some(unit),
             // A bare scheduler: the plugin wants the workflow run now and has no work
-            // item to hand over. Synthesised so the spine still mints a run name, holds
+            // item to hand over. Synthesised so the spine still mints a run id, holds
             // the attempt bound and reports a terminal outcome — with no unit env and no
             // scratch files, which is what "no unit" has to mean downstream.
             Some(None) => {
@@ -1069,7 +1069,7 @@ impl PluginUnits {
                 let key = format!("{}#{n}", self.wire.kind);
                 Some(PluginUnit {
                     id: "poll".to_string(),
-                    thread: key.clone(),
+                    claim: key.clone(),
                     key,
                     seen: Vec::new(),
                     me: String::new(),
@@ -1107,7 +1107,7 @@ impl PluginUnits {
     }
 
     /// Whether the optional call `pick` selects may be asked about `unit`: never for a
-    /// bare fire's synthesised unit, which the plugin holds no record of.
+    /// bare run's synthesised unit, which the plugin holds no record of.
     fn asks(&self, unit: &PluginUnit, pick: fn(&Calls) -> bool) -> bool {
         !unit.bare && self.wire.offers(pick)
     }
@@ -1144,7 +1144,7 @@ impl ForgeUnits for PluginUnits {
     /// The operator-facing problem clause. `Display` is all the spine needs of it.
     type Error = String;
 
-    /// The fallback run-name word. The spine reads [`run_kind`](Self::run_kind) instead,
+    /// The fallback run-id word. The spine reads [`run_kind`](Self::run_kind) instead,
     /// which carries the manifest's per-kind word.
     const RUN_KIND: &'static str = DEFAULT_RUN_KIND;
     const VENDOR: &'static str = "plugin";
@@ -1202,13 +1202,13 @@ impl ForgeUnits for PluginUnits {
     /// passes the sentence out untouched, `drive_poll_loop` turns it into
     /// [`DriveOutcome::Faulted`], and the supervisor parks the service `Crashed` with it.
     ///
-    /// A missed reply is not: it idles the beat, is reported as a failed fire, and a
+    /// A missed reply is not: it idles the beat, is reported as a failed run, and a
     /// later beat restarts the child once its wait is over ([`Wire::restart`]).
     ///
     /// A plugin's own claim race — post a marker, let it settle, re-read — runs inside its
     /// `poll`, well within the call deadline. What it cannot see is afkd's stop: if the
     /// stop tripped while the plugin was claiming, the unit is handed straight back with
-    /// `release` (when the plugin listed it) rather than fired into a shutdown — the
+    /// `release` (when the plugin listed it) rather than run into a shutdown — the
     /// commit-point check an in-process claim makes itself.
     fn try_claim_next(
         &self,
@@ -1232,7 +1232,7 @@ impl ForgeUnits for PluginUnits {
                     call: RELEASE,
                     key: &unit.key,
                 };
-                // The verdict is the plugin's business: the unit is not fired either way.
+                // The verdict is the plugin's business: the unit is not run either way.
                 if let Err(problem) = self.wire.exchange::<ReleaseReply>(RELEASE, &request) {
                     diag.diagnose(&format!("afkd: {}", self.wire.fault(problem)));
                 }
@@ -1305,10 +1305,10 @@ impl ForgeUnits for PluginUnits {
         unit.key.clone()
     }
 
-    /// The unit's `thread` (its `key` unless the plugin named one): it names the *work
-    /// item*, not a claim, so an agent session resumes per item across fires.
-    fn unit_thread(&self, unit: &PluginUnit) -> String {
-        unit.thread.clone()
+    /// The unit's claim — the wire `thread`, else its `key`: it names the *work
+    /// item*, not one claim attempt, so an agent session resumes per item across runs.
+    fn unit_claim(&self, unit: &PluginUnit) -> String {
+        unit.claim.clone()
     }
 
     fn unit_id(&self, unit: &PluginUnit) -> String {
@@ -1467,10 +1467,10 @@ impl Trigger for PluginTrigger {
         outcome
     }
 
-    fn fire(&self) {
-        // `[t]` reaches the spine's own gate, so a forced fire is an immediate poll
+    fn run_now(&self) {
+        // `[t]` reaches the spine's own gate, so a forced run is an immediate poll
         // exactly as it is for the in-tree pollers.
-        self.inner.fire();
+        self.inner.run_now();
     }
 }
 
@@ -1594,7 +1594,7 @@ struct FactsEnvelope<'a> {
     /// A fault's own sentence; `null` on `proceed`/`break`. Split out of the tag so the
     /// tag stays a plain string match.
     reason: Option<&'a str>,
-    /// The fire's wall-clock span in milliseconds — always present, `0` until stamped,
+    /// The run's wall-clock span in milliseconds — always present, `0` until stamped,
     /// which is what the field's own doc says it means. Milliseconds because the run
     /// report reads in ms/s, and float seconds would invite a rounding question with no
     /// answer.
@@ -1604,9 +1604,11 @@ struct FactsEnvelope<'a> {
     cost: f64,
     turns: Option<u32>,
     tokens: Option<u64>,
-    /// The minted run-dir name, or `null` until stamped — the fire's identity, and the one
-    /// key that lets a plugin link its remote record back to a run dir.
-    run_name: Option<&'a str>,
+    /// The minted run-dir name, or `null` until stamped — the run's identity, and the one
+    /// key that lets a plugin link its remote record back to a run dir. Wire spelling kept
+    /// for the published plugins; manifest v2 (ADR-0083 steps 16–19) renames it.
+    #[serde(rename = "run_name")]
+    run_id: Option<&'a str>,
 }
 
 impl<'a> FactsEnvelope<'a> {
@@ -1626,7 +1628,7 @@ impl<'a> FactsEnvelope<'a> {
             cost: facts.cost,
             turns: facts.turns,
             tokens: facts.tokens,
-            run_name: facts.run_name.as_deref(),
+            run_id: facts.run_id.as_deref(),
         }
     }
 }
@@ -1646,10 +1648,13 @@ struct HelloReply {
     calls: Vec<String>,
 }
 
-/// The `poll` reply: whether to fire, and the unit to fire on if there is one.
+/// The `poll` reply: whether to run, and the unit to run on if there is one.
 #[derive(Debug, Deserialize)]
 struct PollReply {
-    fire: bool,
+    /// Wire spelling kept for the published plugins; manifest v2 (ADR-0083 steps 16–19)
+    /// renames it.
+    #[serde(rename = "fire")]
+    run: bool,
     #[serde(default)]
     unit: Option<WireUnit>,
 }
@@ -1662,9 +1667,10 @@ struct WireUnit {
     /// Defaults to the `id` when absent.
     #[serde(default)]
     key: Option<String>,
-    /// The ADR-0067 session key. Defaults to the `key` when absent.
-    #[serde(default)]
-    thread: Option<String>,
+    /// The ADR-0067 session key. Defaults to the `key` when absent. Wire spelling kept for
+    /// the published plugins; manifest v2 (ADR-0083 steps 16–19) renames it.
+    #[serde(default, rename = "thread")]
+    claim: Option<String>,
     /// The comment ids already in the brief, so the watch does not re-deliver them.
     #[serde(default)]
     seen: Vec<String>,
@@ -1709,7 +1715,7 @@ struct KeyRequest<'a> {
     key: &'a str,
 }
 
-/// The `renew` request. `renewal` counts from 1 across the whole fire, so a plugin
+/// The `renew` request. `renewal` counts from 1 across the whole run, so a plugin
 /// whose remote stamp only moves on a changed body has something to change.
 #[derive(Debug, Serialize)]
 struct RenewRequest<'a> {
@@ -2322,11 +2328,11 @@ durations = ["poll_interval", "follow_comments"]
                 .poll(&(), &FakeClock::new([]), &StopToken::new())
         }
 
-        /// One beat that must idle — neither fire nor fault.
+        /// One beat that must idle — neither run nor fault.
         fn idle_beat(&self) {
             match self.beat() {
                 Ok(None) => {}
-                Ok(Some(unit)) => panic!("the beat fired `{}`", unit.id),
+                Ok(Some(unit)) => panic!("the beat ran `{}`", unit.id),
                 Err(reason) => panic!("the beat faulted the service: {reason}"),
             }
         }
@@ -2340,12 +2346,12 @@ durations = ["poll_interval", "follow_comments"]
             }
         }
 
-        /// Every `fire_failed` the trigger raised, as its reason.
-        fn fires_failed(&self) -> Vec<String> {
+        /// Every `run_failed` the trigger raised, as its reason.
+        fn runs_failed(&self) -> Vec<String> {
             self.reporter
                 .snapshot()
                 .into_iter()
-                .filter_map(|event| event.strip_prefix("fire_failed:cards:").map(str::to_string))
+                .filter_map(|event| event.strip_prefix("run_failed:cards:").map(str::to_string))
                 .collect()
         }
     }
@@ -2471,7 +2477,7 @@ durations = ["poll_interval", "follow_comments"]
             "the lowered block crosses at `hello`"
         );
 
-        assert_eq!(runner.runs(), 1, "one poll, one unit, one fire");
+        assert_eq!(runner.runs(), 1, "one poll, one unit, one run");
         let finish = plugin.call("finish");
         assert_eq!(finish["id"], "ENG-421");
         assert_eq!(finish["key"], "linear:ENG-421");
@@ -2519,7 +2525,7 @@ durations = ["poll_interval", "follow_comments"]
             cost: 0.0,
             turns: None,
             tokens: None,
-            run_name: None,
+            run_id: None,
         }));
         let clock = Arc::new(FakeClock::interrupting([Tick::Elapsed]));
         let outcome = drive_bounded_with(&armed.trigger, runner.clone(), &clock, &StopToken::new());
@@ -2567,7 +2573,7 @@ durations = ["poll_interval", "follow_comments"]
             cost: 1.25,
             turns: Some(3),
             tokens: Some(45012),
-            run_name: None,
+            run_id: None,
         }));
         let clock = Arc::new(FakeClock::interrupting([Tick::Elapsed]));
         assert_eq!(
@@ -2622,17 +2628,17 @@ durations = ["poll_interval", "follow_comments"]
     }
 
     #[test]
-    fn an_operator_fire_polls_immediately() {
-        // `[t]` reaches the spine's gate, so a forced fire is an immediate poll.
+    fn an_operator_run_polls_immediately() {
+        // `[t]` reaches the spine's gate, so a forced run is an immediate poll.
         // Non-vacuous by construction: the first beat is always immediate, so this parks
-        // the *second* on a wait that never elapses — only the fire can end it.
+        // the *second* on a wait that never elapses — only the run can end it.
         let plugin = Plugin::scripted(&[r#"{"ok":true,"proto":1}"#, r#"{"fire":false}"#]);
         let mut settings = credentials();
         settings.push(scalar("poll_interval", "2m"));
         let armed = Armed::new(&plugin, settings);
         let runner = Arc::new(ScriptRunner::proceeding());
         // `Tick::Elapsed` once, then `UntilStop` forever: beat 2 blocks until the gate's
-        // fire-scoped child is flipped (by `fire`) or the stop is.
+        // run-scoped child is flipped (by `run_now`) or the stop is.
         let clock = Arc::new(FakeClock::new([Tick::Elapsed]));
         let stop = StopToken::new();
 
@@ -2666,7 +2672,7 @@ durations = ["poll_interval", "follow_comments"]
         // parked yet on a loaded box.
         assert!(
             wait_until(|| {
-                armed.trigger.fire();
+                armed.trigger.run_now();
                 plugin.calls().len() >= 3
             }),
             "`[t]` never reached the poll: {:?}",
@@ -2687,9 +2693,9 @@ durations = ["poll_interval", "follow_comments"]
     }
 
     #[test]
-    fn a_bare_fire_runs_once_with_no_unit_env_and_no_files() {
+    fn a_bare_run_runs_once_with_no_unit_env_and_no_files() {
         // `fire:true` with no unit is a bare scheduler — the workflow runs once, the
-        // fire carries no unit environment, its scratch dir holds no plugin file, and
+        // run carries no unit environment, its scratch dir holds no plugin file, and
         // `finish` is still sent so the plugin closes its own loop.
         let plugin = Plugin::scripted(&[
             r#"{"ok":true,"proto":1}"#,
@@ -2704,11 +2710,11 @@ durations = ["poll_interval", "follow_comments"]
             DriveOutcome::Drained
         );
 
-        assert_eq!(runner.runs(), 1, "a bare fire runs the workflow once");
+        assert_eq!(runner.runs(), 1, "a bare run executes the workflow once");
         let ctx = runner.seen().remove(0);
         assert!(
             ctx.extra_env.is_empty(),
-            "a bare fire carries no unit env: {:?}",
+            "a bare run carries no unit env: {:?}",
             ctx.extra_env
         );
         let dir = armed.run_dir();
@@ -2724,7 +2730,7 @@ durations = ["poll_interval", "follow_comments"]
         assert_eq!(finish["id"], "poll");
         assert_eq!(finish["outcome"], "clean");
 
-        // The synthesised thread is per fire, not constant: two bare fires must not
+        // The synthesised claim is per run, not constant: two bare runs must not
         // resume one ADR-0067 conversation.
         let again = Plugin::scripted(&[
             r#"{"ok":true,"proto":1}"#,
@@ -2740,14 +2746,14 @@ durations = ["poll_interval", "follow_comments"]
             drive_bounded(&armed.trigger, &runner, &clock, &StopToken::new()),
             DriveOutcome::Drained
         );
-        let threads: Vec<Option<String>> = runner.seen().into_iter().map(|c| c.thread).collect();
-        assert_eq!(threads.len(), 2, "two beats, two fires");
-        assert_ne!(threads[0], threads[1], "each bare fire gets its own thread");
+        let claims: Vec<Option<String>> = runner.seen().into_iter().map(|c| c.claim).collect();
+        assert_eq!(claims.len(), 2, "two beats, two runs");
+        assert_ne!(claims[0], claims[1], "each bare run gets its own claim");
     }
 
     #[test]
     fn the_units_env_reaches_the_run_and_its_text_is_written_framed() {
-        // The unit's environment reaches the fire, and its
+        // The unit's environment reaches the run, and its
         // brief is written by **afkd** under the untrusted-text frame — asserted against
         // `brief::framed` itself, not a hand-written expected string, so a change to the
         // frame cannot silently unframe a plugin's work item.
@@ -2776,9 +2782,9 @@ durations = ["poll_interval", "follow_comments"]
             "a wide-glyph value crosses verbatim"
         );
         assert_eq!(
-            ctx.thread.as_deref(),
+            ctx.claim.as_deref(),
             Some("linear:ENG-421"),
-            "the plugin's key is the ADR-0067 thread"
+            "the plugin's key is the ADR-0067 claim"
         );
 
         let dir = armed.run_dir();
@@ -2832,7 +2838,7 @@ durations = ["poll_interval", "follow_comments"]
         // The sibling shapes the same gate covers, each with its own sentence.
         for (unit, needle) in [
             (serde_json::json!({"id": ""}), "empty or longer than 64"),
-            (serde_json::json!({"id": "ENG/421"}), "run-name component"),
+            (serde_json::json!({"id": "ENG/421"}), "run-id component"),
             (
                 serde_json::json!({"id": "ENG-421", "key": "a\nb"}),
                 "control character",
@@ -3011,7 +3017,7 @@ durations = ["poll_interval", "follow_comments"]
         // A child that answers `hello` and then never answers `poll`
         // is bounded by the call deadline and its process group is ended — but the
         // service survives it. The next due beat restarts a fresh child, which answers,
-        // and the miss is counted as one failed fire rather than crashing the service.
+        // and the miss is counted as one failed run rather than crashing the service.
         let plugin = Plugin::respawning(&[], &[("poll", &[HANG, IDLE])]);
         let armed = Armed::new(&plugin, credentials());
         let runner = Arc::new(ScriptRunner::proceeding());
@@ -3045,12 +3051,12 @@ durations = ["poll_interval", "follow_comments"]
             "the hung plugin's process group survived the miss (pid {pid})"
         );
 
-        let failed = armed.fires_failed();
-        assert_eq!(failed.len(), 1, "one miss, one failed fire: {failed:?}");
+        let failed = armed.runs_failed();
+        assert_eq!(failed.len(), 1, "one miss, one failed run: {failed:?}");
         assert!(
             failed[0].contains("trigger kind `linear` is provided by plugin `linear`")
                 && failed[0].contains("did not answer `poll` within"),
-            "the failed fire names the plugin and the call it missed: {}",
+            "the failed run names the plugin and the call it missed: {}",
             failed[0]
         );
         assert!(
@@ -3103,9 +3109,9 @@ durations = ["poll_interval", "follow_comments"]
             }
         }
         assert_eq!(
-            armed.fires_failed().len(),
+            armed.runs_failed().len(),
             4,
-            "one failed fire per miss, not per beat: {:?}",
+            "one failed run per miss, not per beat: {:?}",
             armed.reporter.snapshot()
         );
         let logged = armed.logged();
@@ -3205,7 +3211,7 @@ durations = ["poll_interval", "follow_comments"]
         armed.idle_beat();
         assert!(armed.backoff().is_none(), "the third child answered");
         assert_eq!(plugin.calls_named("hello").len(), 3);
-        let failed = armed.fires_failed();
+        let failed = armed.runs_failed();
         assert_eq!(failed.len(), 2, "{failed:?}");
         assert!(
             failed[1].contains("did not answer `hello` within"),
@@ -3335,7 +3341,7 @@ durations = ["poll_interval", "follow_comments"]
             ["hello", "poll", "finish", "hello", "release", "poll"],
             "the restart greets a fresh child, which settles the key before polling"
         );
-        let failed = armed.fires_failed();
+        let failed = armed.runs_failed();
         assert_eq!(failed.len(), 1, "{failed:?}");
         assert!(
             failed[0].contains("did not answer `finish` within"),
@@ -3772,7 +3778,7 @@ durations = ["poll_interval", "follow_comments"]
     }
 
     /// A [`StepsRunner`] that records every context and answers with `facts`, stamping the
-    /// attempt's own run name onto them exactly as the production `ServiceRunner` does.
+    /// attempt's own run id onto them exactly as the production `ServiceRunner` does.
     ///
     /// Local rather than [`ScriptRunner::with_facts`], which returns its facts verbatim
     /// and records no context: the `finish` envelope's `run_name` has to be asserted
@@ -3804,7 +3810,7 @@ durations = ["poll_interval", "follow_comments"]
             self.ran.store(true, Ordering::SeqCst);
             self.facts
                 .clone()
-                .with_run_name(base.run_token.as_str().to_string())
+                .with_run_id(base.run_token.as_str().to_string())
         }
 
         fn run_body(&self, base: &RunContext, body: &[afkd_config::Step]) -> Signal {
@@ -3905,7 +3911,7 @@ durations = ["poll_interval", "follow_comments"]
             cost: 0.0,
             turns: None,
             tokens: None,
-            run_name: None,
+            run_id: None,
         }
     }
 
@@ -3935,7 +3941,7 @@ durations = ["poll_interval", "follow_comments"]
     type Hold = Box<dyn Fn(usize, &RunContext) -> bool + Send + Sync>;
 
     /// A [`StepsRunner`] that records every context, answers the n-th run with the n-th
-    /// `facts` entry (the last past that, run name stamped as the production runner stamps
+    /// `facts` entry (the last past that, run id stamped as the production runner stamps
     /// it), and — when armed with a [`Hold`] — keeps each run in flight until the hold
     /// says so, bounded by [`BUDGET`]. The hold is what lets a test wait on something the
     /// renewal or watch thread does *during* a run rather than sleeping and hoping.
@@ -3999,7 +4005,7 @@ durations = ["poll_interval", "follow_comments"]
                 .or(self.facts.last())
                 .cloned()
                 .unwrap_or_else(proceeded);
-            facts.with_run_name(base.run_token.as_str().to_string())
+            facts.with_run_id(base.run_token.as_str().to_string())
         }
 
         fn run_body(&self, base: &RunContext, body: &[afkd_config::Step]) -> Signal {
@@ -4105,9 +4111,9 @@ durations = ["poll_interval", "follow_comments"]
     }
 
     #[test]
-    fn a_stop_between_poll_and_fire_releases_the_unit() {
+    fn a_stop_between_poll_and_run_releases_the_unit() {
         // The commit-point check: a `poll` that handed over a unit while the stop tripped
-        // gives the unit straight back with `release` instead of firing it into a
+        // gives the unit straight back with `release` instead of running it into a
         // shutdown — nothing runs, nothing is minted, and the journal never records a
         // claim the plugin has already let go of.
         let plugin = Plugin::by_call(&["release"], &[("poll", &[&unit_reply("Ship it.")])], "");
@@ -4239,7 +4245,7 @@ durations = ["poll_interval", "follow_comments"]
     }
 
     #[test]
-    fn a_comment_posted_mid_run_reaches_the_fire_and_earns_a_round() {
+    fn a_comment_posted_mid_run_reaches_the_run_and_earns_a_round() {
         // `comments` is the fetch under the spine's own watcher, so everything past the
         // fetch is afkd's: the human's comment is recorded into the *running* attempt's
         // brief (the hold waits on exactly that), the comment the claim already read and
@@ -4527,7 +4533,7 @@ durations = ["poll_interval", "follow_comments"]
     }
 
     #[test]
-    fn the_run_name_carries_the_manifests_run_kind() {
+    fn the_run_id_carries_the_manifests_run_kind() {
         let body = hostile_body();
         for (extra, word) in [("run_kind = \"ticket\"", "ticket"), ("", "unit")] {
             let plugin = Plugin::by_call(&[], &[("poll", &[&unit_reply(&body), IDLE])], extra);
@@ -4560,10 +4566,10 @@ durations = ["poll_interval", "follow_comments"]
     }
 
     #[test]
-    fn the_units_thread_reaches_the_run_context() {
+    fn the_units_claim_reaches_the_run_context() {
         // A unit's `thread` is its ADR-0067 session key, apart from the claim `key` every
         // call names it by; absent, it is the `key`.
-        for (thread, expected) in [
+        for (claim, expected) in [
             (Some("linear:thread-42"), "linear:thread-42"),
             (None, "linear:ENG-421"),
         ] {
@@ -4575,8 +4581,8 @@ durations = ["poll_interval", "follow_comments"]
                     "files": [{"path": "task.md", "text": "Ship it."}],
                 },
             });
-            if let Some(thread) = thread {
-                unit["unit"]["thread"] = thread.into();
+            if let Some(claim) = claim {
+                unit["unit"]["thread"] = claim.into();
             }
             let plugin = Plugin::by_call(&[], &[("poll", &[&unit.to_string(), IDLE])], "");
             let armed = Armed::new(&plugin, credentials());
@@ -4585,7 +4591,7 @@ durations = ["poll_interval", "follow_comments"]
                 drive_context(&armed.trigger, &runner, &one_beat()),
                 DriveOutcome::Drained
             );
-            assert_eq!(runner.seen()[0].thread.as_deref(), Some(expected));
+            assert_eq!(runner.seen()[0].claim.as_deref(), Some(expected));
             assert_eq!(
                 std::fs::read_to_string(armed.run_dir().join("task.md")).expect("the brief"),
                 afkd_forge::brief::framed("plugin", "unit", expected, "Ship it.")
@@ -4598,7 +4604,7 @@ durations = ["poll_interval", "follow_comments"]
         }
 
         // A `thread` is held to the `key`'s rules.
-        for (thread, needle) in [
+        for (claim, needle) in [
             (
                 "a\u{1b}[31mb".to_string(),
                 "`thread` carries a control character",
@@ -4609,7 +4615,7 @@ durations = ["poll_interval", "follow_comments"]
             ),
         ] {
             let reply =
-                serde_json::json!({"fire": true, "unit": {"id": "ENG-421", "thread": thread}})
+                serde_json::json!({"fire": true, "unit": {"id": "ENG-421", "thread": claim}})
                     .to_string();
             let plugin = Plugin::by_call(&[], &[("poll", &[&reply])], "");
             let armed = Armed::new(&plugin, credentials());
@@ -4689,7 +4695,7 @@ durations = ["poll_interval", "follow_comments"]
     fn a_plugin_listing_no_calls_is_asked_nothing_new() {
         // Every trigger that *could* reach an optional
         // call is armed at once — a leftover journal key, a 20 ms renewal, a mid-run watch,
-        // a faulting attempt and a unit naming its own thread, seen and self — and a plugin
+        // a faulting attempt and a unit naming its own `thread`, seen and self — and a plugin
         // that listed nothing at `hello` is still asked exactly the first cut's three calls.
         let plugin = Plugin::by_call(&[], &[("poll", &[&watched_unit(), IDLE])], "");
         let journal = Arc::new(RecordingJournal::default());

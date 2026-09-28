@@ -16,7 +16,7 @@
 //! the trigger wiring, not this hermetic validate; ADR-0016 §9, see the app layer).
 //!
 //! The engine's schedule arithmetic / `watch` filter and the app's trigger factory
-//! consume these typed values; the config layer never reasons about firing instants.
+//! consume these typed values; the config layer never reasons about run instants.
 
 use std::time::Duration;
 
@@ -76,7 +76,7 @@ pub(crate) const FSWATCH_KEYS: &[&str] = &["paths", "events", "glob", "ignore", 
 pub(crate) const FSWATCH_REPEATABLE_KEYS: &[&str] = &["paths", "events", "glob", "ignore"];
 
 /// The settings keys a `none` trigger recognizes: **none**. A `none` service has no
-/// native trigger source — it fires only on the operator's `t` key, so it carries no
+/// native trigger source — it runs only on the operator's `t` key, so it carries no
 /// schedule and no settings; an empty block is valid and any key inside is rejected.
 pub(crate) const NONE_KEYS: &[&str] = &[];
 
@@ -157,7 +157,7 @@ const ORDINAL_TOKENS: &[&str] = &["first", "second", "third", "fourth", "fifth",
 /// `first-mon`. `last` has no numeric form, so this list is one shorter.
 const ORDINAL_NUMERALS: &[&str] = &["1st", "2nd", "3rd", "4th", "5th"];
 
-/// A validated `daily` trigger configuration (ADR-0016 §3): fire at one or more
+/// A validated `daily` trigger configuration (ADR-0016 §3): run at one or more
 /// times of day, on a set of weekdays, in a named zone.
 ///
 /// All times are minutes since midnight (`0..=1439`); `days` is a Monday-first
@@ -173,7 +173,7 @@ pub struct DailyConfig {
     pub timezone: String,
 }
 
-/// A validated `hourly` trigger configuration (ADR-0016 §3): fire at minute(s) past
+/// A validated `hourly` trigger configuration (ADR-0016 §3): run at minute(s) past
 /// each hour, optionally within an active window, on a set of weekdays.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct HourlyConfig {
@@ -257,7 +257,7 @@ impl OrdinalDayToken {
     }
 }
 
-/// A validated `monthly` trigger configuration (ADR-0048, ADR-0054): fire at one or
+/// A validated `monthly` trigger configuration (ADR-0048, ADR-0054): run at one or
 /// more times of day, on a set of days-of-month, in a named zone. Mirrors
 /// [`DailyConfig`] with the weekday set swapped for a day-of-month list plus a `last`
 /// keyword and ordinal-weekday tokens.
@@ -267,7 +267,7 @@ impl OrdinalDayToken {
 /// `last` keyword (⇒ the actual last day of each month) was present; `ordinals` holds
 /// the `<ordinal>-<weekday>` tokens — over a named weekday (`first-mon`, `last-fri`) or
 /// over the Mon–Fri `weekday` class (`first-weekday`, ADR-0078) — sorted/de-duplicated.
-/// The combined firing set (`days` ∪ `last` ∪ `ordinals`) is always non-empty after
+/// The combined run set (`days` ∪ `last` ∪ `ordinals`) is always non-empty after
 /// validation. `day_line` is the source line of the `day` setting — carried so the app
 /// factory (which knows the service name) can build the overshoot warning at a usable
 /// `path:line`.
@@ -277,7 +277,7 @@ pub struct MonthlyConfig {
     pub at: Vec<u32>,
     /// Numeric days-of-month (`1..=31`), sorted and de-duplicated (empty ⇒ `last`-only).
     pub days: Vec<u8>,
-    /// Whether the `last` keyword was present (⇒ fire on each month's real last day).
+    /// Whether the `last` keyword was present (⇒ run on each month's real last day).
     pub last: bool,
     /// Ordinal-weekday tokens (`first-mon`, `last-fri`), sorted and de-duplicated.
     pub ordinals: Vec<OrdinalDayToken>,
@@ -320,7 +320,7 @@ impl MonthlyConfig {
     }
 }
 
-/// The coarse event kinds a `fswatch` trigger fires on (ADR-0016 §3) — the
+/// The coarse event kinds a `fswatch` trigger runs on (ADR-0016 §3) — the
 /// `create`/`modify`/`delete` taxonomy the engine maps to its own `EventKind`.
 /// Opaque to config beyond the token set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -396,7 +396,7 @@ pub fn fswatch_config(settings: &SettingsTree) -> Result<WatchConfig, SettingsEr
 }
 
 /// Validate a `none` trigger's settings: it takes **no** settings (a `none` service has
-/// no native trigger source and fires only on the operator's `t` key, carrying no
+/// no native trigger source and runs only on the operator's `t` key, carrying no
 /// schedule), so an empty block is valid and any key is rejected with an "unknown
 /// setting" error. There is no typed output — this is purely the reject-unknown seam that
 /// keeps the strictness uniform with the other kinds. With zero valid keys there is no
@@ -414,11 +414,11 @@ pub fn interval_config(settings: &SettingsTree) -> Result<(), SettingsError> {
     settings.reject_unknown(INTERVAL_KEYS, INTERVAL_REPEATABLE_KEYS)
 }
 
-/// A validated `webhook` trigger configuration (ADR-0055): a service fires when an
+/// A validated `webhook` trigger configuration (ADR-0055): a service runs when an
 /// authenticated inbound request for its `id` arrives.
 ///
 /// The `id` is the **secret** (a capability URL): a request to the path carrying it
-/// fires the trigger, and it is compared constant-time by the system adapter. `listen`
+/// runs the trigger, and it is compared constant-time by the system adapter. `listen`
 /// is the opaque `host:port` the shared server binds (config names no socket library —
 /// the default `127.0.0.1:8787` is applied by the adapter, not here). `id_line`/`listen_line`
 /// are carried so the app factory (which knows the service name) can attribute the
@@ -456,7 +456,7 @@ impl WebhookConfig {
 
 /// Validate a `webhook` trigger's settings into a [`WebhookConfig`], or report the first
 /// bad setting (ADR-0055). `id` is a **required** scalar and must be non-empty (an empty
-/// id would be an open door that any request fires); `listen` is an optional opaque
+/// id would be an open door that any request runs); `listen` is an optional opaque
 /// `host:port` scalar the adapter parses. A short-but-non-empty id is **not** a fault —
 /// it still works — it earns the app factory's weak-id warning. **Hermetic**: no socket
 /// is touched (the bind and its default live in the system adapter).
@@ -478,7 +478,7 @@ pub fn webhook_config(settings: &SettingsTree) -> Result<WebhookConfig, Settings
         return Err(bad(
             "id",
             setting_line(settings, "id"),
-            "setting `id` must not be empty (an empty id is an open door any request fires)"
+            "setting `id` must not be empty (an empty id is an open door any request runs)"
                 .to_string(),
         ));
     }
@@ -564,8 +564,8 @@ pub fn hourly_config(settings: &SettingsTree) -> Result<HourlyConfig, SettingsEr
 /// and each entry must be a `"HH:MM"` time of day; `day` is a required list of
 /// days-of-month (`1..=31`, the `last` keyword, or an `<ordinal>-<weekday>` token);
 /// `timezone` is an optional opaque string. Both `at` and the combined day set are
-/// required and non-empty (a `monthly` with no fire time, or no day-of-month, can never
-/// fire — a fault, not a default).
+/// required and non-empty (a `monthly` with no run time, or no day-of-month, can never
+/// run — a fault, not a default).
 pub fn monthly_config(settings: &SettingsTree) -> Result<MonthlyConfig, SettingsError> {
     settings.reject_unknown(MONTHLY_KEYS, MONTHLY_REPEATABLE_KEYS)?;
     let at = parse_times_of_day(settings, "at")?;
@@ -575,8 +575,8 @@ pub fn monthly_config(settings: &SettingsTree) -> Result<MonthlyConfig, Settings
         last,
         ordinals,
     } = parse_days_of_month(settings)?;
-    // The combined firing set (numerics ∪ `last` ∪ ordinals) must be non-empty, like
-    // `at`: a `monthly` with no day-of-month can never fire.
+    // The combined run set (numerics ∪ `last` ∪ ordinals) must be non-empty, like
+    // `at`: a `monthly` with no day-of-month can never run.
     if days.is_empty() && !last && ordinals.is_empty() {
         return Err(bad(
             "day",
@@ -600,7 +600,7 @@ pub fn monthly_config(settings: &SettingsTree) -> Result<MonthlyConfig, Settings
 }
 
 /// The three kinds of token a `monthly` `day` flag-list mixes, as parsed by
-/// [`parse_days_of_month`]. The firing set is their union (ADR-0054).
+/// [`parse_days_of_month`]. The run set is their union (ADR-0054).
 struct DayTokens {
     /// Numeric days-of-month, sorted and de-duplicated.
     days: Vec<u8>,
@@ -908,7 +908,7 @@ fn reject_leading_tilde(paths: &[String], line: usize) -> Result<(), SettingsErr
     ))
 }
 
-/// Reject an empty required list (`at`/`paths`) — a `daily`/`hourly` with no fire
+/// Reject an empty required list (`at`/`paths`) — a `daily`/`hourly` with no run
 /// time, or a `fswatch` over no path, is a fault, not a default. `block_line` locates
 /// the fault at the trigger block's opening brace when the key is absent (never `0`).
 fn require_non_empty<T>(list: &[T], key: &str, block_line: usize) -> Result<(), SettingsError> {
@@ -1067,7 +1067,7 @@ mod tests {
     }
 
     /// `interval` declares **no** repeatable key, so the card's `every 1h; every 5m`
-    /// is a load error rather than a service that silently fires hourly. The fault
+    /// is a load error rather than a service that silently runs hourly. The fault
     /// names the key, the repeat's line, and the line that already set it.
     #[test]
     fn a_repeated_every_is_rejected() {
@@ -1619,7 +1619,7 @@ mod tests {
     }
 
     /// `fifth-weekday` is **exempt** from the ordinal overshoot — every
-    /// month holds 20 business days, so it always fires (ADR-0078 §5.3). Asserted over a
+    /// month holds 20 business days, so it always runs (ADR-0078 §5.3). Asserted over a
     /// **mixed** list, so a filter widened to exempt everything would fail here too.
     #[test]
     fn weekday_class_is_exempt_from_the_ordinal_overshoot() {
@@ -2139,7 +2139,7 @@ mod tests {
 
     #[test]
     fn webhook_requires_id() {
-        // An absent `id` faults at the block line (a webhook with no secret cannot fire).
+        // An absent `id` faults at the block line (a webhook with no secret cannot run).
         let err = webhook_config(&tree(vec![scalar("listen", "127.0.0.1:8787")])).unwrap_err();
         assert_eq!(err.key, "id");
         assert!(err.problem.contains("required"), "{}", err.problem);
@@ -2147,7 +2147,7 @@ mod tests {
 
     #[test]
     fn webhook_rejects_an_empty_id() {
-        // An empty `id` is an open door any request fires: a fault, not a default.
+        // An empty `id` is an open door any request runs: a fault, not a default.
         let err = webhook_config(&tree(vec![scalar("id", "")])).unwrap_err();
         assert_eq!(err.key, "id");
         assert!(err.problem.contains("must not be empty"), "{}", err.problem);

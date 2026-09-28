@@ -525,7 +525,7 @@ fn reject_unknown_properties(
 /// Turn each recorded [`MissingBlock`](crate::grammar::MissingBlock) signal (D1) into
 /// a [`ConfigError::MissingRequiredBlock`]: a `service` without a `run` body, or an
 /// `agent` without a `worker` block. Keyed on the parse-recorded "written"
-/// signal, so an empty-but-written block records nothing and never fires here.
+/// signal, so an empty-but-written block records nothing and never runs here.
 fn reject_missing_required_blocks(
     missing: &[crate::grammar::MissingBlock],
     errors: &mut Vec<Finding>,
@@ -1260,7 +1260,7 @@ impl StepDefs {
 /// (ADR-0072's rule must not leak into that crate), the app's `sandbox_registry` is
 /// keyed on the qualified definition name, and `doctor`'s readiness probe walks the
 /// same registry. Handing all three the canonical name is what makes a bare local
-/// reference reachable at run time instead of a first-fire crash — the same settlement
+/// reference reachable at run time instead of a first-run crash — the same settlement
 /// [`resolve_queue_refs`] made for the `queue` lane.
 ///
 /// A batch per definition, file-stamped by [`extend_located`], in the order every other
@@ -1741,7 +1741,7 @@ fn carries_run_ref(atom: &str) -> bool {
 }
 
 /// Emit one [`ConfigWarning::SandboxOmitsScratch`] per top-level `sandbox` that does
-/// **not** name the per-run scratch dir in a `read_write` path. Every fire exports
+/// **not** name the per-run scratch dir in a `read_write` path. Every run exports
 /// `AFKD_SCRATCH_DIR`, but an unnamed scratch dir is **unreachable** under the sandbox
 /// (ADR-0011 §4.3), so a step writing there fails at run time. The nudge stays
 /// **non-fatal**: a tight sandbox around steps that never touch scratch is legitimate,
@@ -1783,9 +1783,9 @@ fn warn_unnamed_scratch_sandbox(sandboxes: &[Sandbox], warnings: &mut Vec<Config
 }
 
 /// Emit one [`ConfigWarning::PausedQueue`] per top-level `queue` declared at
-/// `parallelism 0`. A paused lane grants nothing — every member's fire that comes due
+/// `parallelism 0`. A paused lane grants nothing — every member's run that comes due
 /// waits until the lane is widened — which is exactly what the operator asked for, so it
-/// is a **nudge**, never a fault: it names the lane and says its fires will wait, and the
+/// is a **nudge**, never a fault: it names the lane and says its runs will wait, and the
 /// exit code is unchanged. Without it a pause is invisible in a config otherwise, a
 /// service simply never running with nothing to read it off.
 ///
@@ -1859,7 +1859,7 @@ fn reject_relative_service_work_dir(services: &[RawService], errors: &mut Vec<Fi
         if let Some(line) = svc.work_dir_line {
             // A `@{run:…}` ref is skipped for the same reason a sandbox path carrying one
             // is (see [`reject_relative_sandbox_paths`]): it survives the const pass as a
-            // literal and the runner late-binds it per fire, so measuring its absoluteness
+            // literal and the runner late-binds it per run, so measuring its absoluteness
             // here would spuriously fault it — and an illegal key gets its own precise
             // `IllegalRunRef`. A non-ref relative `work_dir` still faults.
             if carries_run_ref(&svc.root.to_string_lossy()) {
@@ -4759,7 +4759,7 @@ queue ops::heavy
     fn a_deferred_work_dir_is_not_measured_as_a_relative_path() {
         // The `work_dir` twin of `a_deferred_scratch_ref_is_not_measured_as_a_relative_path`:
         // a `@{run:scratch_dir}`/`@{run:name}` context ref survives the const pass as a
-        // literal and the runner late-binds it per fire, so measuring its absoluteness
+        // literal and the runner late-binds it per run, so measuring its absoluteness
         // here would spuriously fault a config that is legal. The bare and composite
         // forms both load.
         let cfg = load(
@@ -6324,7 +6324,7 @@ queue ops::heavy
     #[test]
     fn instances_ten_yields_ten_single_digit_names_over_one_base() {
         // At the `MAX_INSTANCES` cap every index is a single digit, so the copies sort
-        // lexicographically in fire order — `_1 _10 _2` never happens — and the base
+        // lexicographically in run order — `_1 _10 _2` never happens — and the base
         // sorts ahead of all of them (a prefix sorts before any extension of it).
         let cfg = load(
             r#"service bosse { instances 10; trigger interval { every 1h } run { run_cmd "x" } }"#,
@@ -6340,7 +6340,7 @@ queue ops::heavy
         );
         let mut sorted = names.clone();
         sorted.sort_unstable();
-        assert_eq!(sorted, names, "the copies must sort in fire order");
+        assert_eq!(sorted, names, "the copies must sort in run order");
     }
 
     #[test]

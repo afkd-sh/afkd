@@ -2,11 +2,11 @@
 //! server/daemon surface restored alongside the interactive dashboard.
 //!
 //! Most configs use the sentinel-guard idiom documented in `common`, so assertions are
-//! invariant to how many times a trigger fires before the signal lands. The reload tests
+//! invariant to how many times a trigger runs before the signal lands. The reload tests
 //! additionally use a **counting** service ([`counting_service`]), whose ever-growing file
 //! makes a service's *liveness* observable — what an orphan's "still the one live
-//! instance" needs, and what turns "the parked add never fired" from a sleep into a
-//! barrier ([`wait_for_further_fires`]).
+//! instance" needs, and what turns "the parked add never ran" from a sleep into a barrier
+//! ([`wait_for_further_runs`]).
 
 mod common;
 
@@ -28,7 +28,7 @@ fn guarded_service(name: &str) -> String {
     )
 }
 
-/// A counting interval service: every fire appends a line to `<file>`. Unlike the guarded
+/// A counting interval service: every run appends a line to `<file>`. Unlike the guarded
 /// marker services above it makes the daemon's *liveness* observable — the file keeps
 /// growing — which is what the reload tests need for a clock, and what a renamed service's
 /// orphan needs so "it is still the one live instance" can be seen after the reload. `file`
@@ -37,32 +37,32 @@ fn counting_service(name: &str, file: &str) -> String {
     format!(
         r#"service {name} {{
              trigger interval {{ every 100ms }}
-             run {{ run_cmd "echo fired >> {file}" }}
+             run {{ run_cmd "echo ran >> {file}" }}
            }}"#
     )
 }
 
-/// The number of fires a counting service has recorded in `path` so far.
-fn fire_count(path: &std::path::Path) -> usize {
+/// The number of runs a counting service has recorded in `path` so far.
+fn run_count(path: &std::path::Path) -> usize {
     std::fs::read_to_string(path)
         .unwrap_or_default()
         .lines()
         .count()
 }
 
-/// Wait until the counting service writing `path` has completed `fires` further fires past
+/// Wait until the counting service writing `path` has completed `runs` further runs past
 /// `baseline`, returning whether it did inside the budget.
 ///
-/// This is what makes the "the parked add never fired" assertions below more than a sleep:
+/// This is what makes the "the parked add never ran" assertions below more than a sleep:
 /// the parked-add log line lands at the same instant an unfixed daemon dispatches the
 /// `Start`, so reading a marker right after it is a coin flip. Advancing a *live* 100ms
-/// service by several fires is a positive, daemon-driven measure that the arm-and-fire
+/// service by several runs is a positive, daemon-driven measure that the arm-and-run
 /// window has been and gone — an added service armed at the reload runs on the same
-/// cadence, so it would have fired `fires` times over.
-fn wait_for_further_fires(path: &std::path::Path, baseline: usize, fires: usize) -> bool {
+/// cadence, so it would have run `runs` times over.
+fn wait_for_further_runs(path: &std::path::Path, baseline: usize, runs: usize) -> bool {
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     loop {
-        if fire_count(path) >= baseline + fires {
+        if run_count(path) >= baseline + runs {
             return true;
         }
         if std::time::Instant::now() >= deadline {
@@ -77,10 +77,10 @@ fn wait_for_further_fires(path: &std::path::Path, baseline: usize, fires: usize)
 /// added, returning whether it landed inside the budget.
 ///
 /// It has to be this line and not a marker file: the whole point of these tests is that
-/// the add *never* fires. `headless_reload` writes it on the reload thread at the very
+/// the add *never* runs. `headless_reload` writes it on the reload thread at the very
 /// point an unfixed daemon would have sent the `Start`, so it pins "the reload has fully
-/// applied" — and [`wait_for_further_fires`] then pins "long enough for an armed service to
-/// have fired", which is the half that makes the negative assertions bite.
+/// applied" — and [`wait_for_further_runs`] then pins "long enough for an armed service to
+/// have run", which is the half that makes the negative assertions bite.
 fn wait_for_parked_add(dir: &std::path::Path, name: &str) -> bool {
     wait_for_daemon_log(dir, &format!("added service `{name}` (parked"), 1)
 }
@@ -139,14 +139,14 @@ fn wait_for_daemon_log_until(dir: &std::path::Path, needle: &str, budget: Durati
 
 #[test]
 fn an_instances_auto_pool_grows_a_real_copy_and_stops_at_the_ceiling() {
-    // ADR-0047's `auto` amendment, against the real binary: a service whose every fire is
+    // ADR-0047's `auto` amendment, against the real binary: a service whose every run is
     // occupied for seconds leaves the pool with no idle copy, so afkd mints one — a whole
     // service, armed, running its own `init` under its own `AFKD_INSTANCE`, listed by
     // `afkd status` and narrated in the daemon transcript. The pool then grows only to the
     // `MAX_INSTANCES = 10` ceiling, base included: `bosse+10` is never minted, however
     // long every copy stays busy. A final SIGINT drains the whole pool cleanly (exit 0).
     //
-    // The 3 s fire is what makes "no copy is idle" a fact rather than a race: the trigger
+    // The 3 s run is what makes "no copy is idle" a fact rather than a race: the trigger
     // comes due every 100 ms, so each copy is occupied ~97% of the time and the controller's
     // one-second tick reliably finds the pool full.
     let dir = dir_with_config(
@@ -229,7 +229,7 @@ fn an_auto_pool_of_pollers_ramps_at_init_speed_not_at_the_poll_interval() {
     // `poll_interval`. Now each copy claims within its `init` time, so the pool fills at the
     // controller's own one-second tick and copies 1..3 land in seconds.
     //
-    // The 8 s fire keeps every copy occupied across several controller ticks, so "no copy is
+    // The 8 s run keeps every copy occupied across several controller ticks, so "no copy is
     // idle" is a fact and not a race. The inbox never drains, so every copy claims the same
     // item under a key of its own — what "a backlog that never empties" has to mean here,
     // and the pool's decision only reads busy-vs-idle.
@@ -308,9 +308,9 @@ fn sighup_adds_a_service_parked_not_started() {
     // config to ALSO define `b` (with `autostart` at its default, i.e. on), send SIGHUP,
     // and prove `b` is added but never armed — its marker never appears and `afkd status`
     // lists it `stopped`. `autostart` means "armed when afkd starts", so the same `b` in
-    // the same config **does** fire once the daemon is restarted on it, which the tail of
+    // the same config **does** run once the daemon is restarted on it, which the tail of
     // this test drives on the same dir. A final SIGINT drains cleanly (exit 0) each time.
-    // `a` counts its fires rather than guarding a marker, so it is the clock the negative
+    // `a` counts its runs rather than guarding a marker, so it is the clock the negative
     // assertion hangs off: `b` shares its 100ms cadence.
     let a_count = "a.count";
     let dir = dir_with_config(&counting_service("a", a_count));
@@ -320,7 +320,7 @@ fn sighup_adds_a_service_parked_not_started() {
     let a_path = dir.path().join(a_count);
     assert!(
         wait_for(&a_path, Duration::from_secs(10)),
-        "service `a` must fire before the reload"
+        "service `a` must run before the reload"
     );
 
     // Rewrite the config to add `b`, then SIGHUP to reload it in place.
@@ -336,11 +336,11 @@ fn sighup_adds_a_service_parked_not_started() {
     signal_child(&child, libc::SIGHUP);
 
     // Barriers: the reload has applied the add, and the live `a` has then run five more
-    // fires — so a `b` armed by the reload, on the same 100ms cadence, would have fired
+    // runs — so a `b` armed by the reload, on the same 100ms cadence, would have run
     // several times over by the time the marker is checked.
     let added = wait_for_parked_add(dir.path(), "b");
-    let ticked = wait_for_further_fires(&a_path, fire_count(&a_path), 5);
-    let b_fired = dir.path().join("b.marker").exists();
+    let ticked = wait_for_further_runs(&a_path, run_count(&a_path), 5);
+    let b_ran = dir.path().join("b.marker").exists();
     let stdout = status_output(dir.path());
 
     signal_child(&child, libc::SIGINT);
@@ -352,13 +352,13 @@ fn sighup_adds_a_service_parked_not_started() {
     );
     assert!(
         ticked,
-        "the surviving `a` must keep firing past the reload (the arm window barrier); \
+        "the surviving `a` must keep running past the reload (the arm window barrier); \
          stderr=\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
     assert!(
-        !b_fired,
-        "a reload-added service must not arm: `b` fired; stderr=\n{}",
+        !b_ran,
+        "a reload-added service must not arm: `b` ran; stderr=\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
     let b_line = status_line(&stdout, "b").unwrap_or_else(|| panic!("`b` not listed: {stdout}"));
@@ -389,14 +389,14 @@ fn sighup_adds_a_service_parked_not_started() {
     );
 
     // The other half of the rule, on the same `b`, the same config, the same dir: boot
-    // *does* honour `autostart`. Restart the daemon and `b` fires. Same input, two
+    // *does* honour `autostart`. Restart the daemon and `b` runs. Same input, two
     // outcomes — parked when a reload adds it, armed when afkd starts on it.
     let restarted = spawn_headless(dir.path(), &[]);
-    let b_fired_at_boot = wait_for(&dir.path().join("b.marker"), Duration::from_secs(10));
+    let b_ran_at_boot = wait_for(&dir.path().join("b.marker"), Duration::from_secs(10));
     signal_child(&restarted, libc::SIGINT);
     let out = wait_or_kill(restarted, Duration::from_secs(10));
     assert!(
-        b_fired_at_boot,
+        b_ran_at_boot,
         "restarting the daemon on the same config must arm `b`; stderr=\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
@@ -412,7 +412,7 @@ fn sighup_rename_leaves_exactly_one_live_instance() {
     // The card's motivating regression, end to end: renaming a running service is a remove
     // plus an add as far as reconcile can see, so arming the add left TWO live instances
     // polling the same board — the orphan on its stashed recipe, plus a fresh one under a
-    // name the config no longer mentions. Each side counts its own fires into its own file
+    // name the config no longer mentions. Each side counts its own runs into its own file
     // (a counter, not a guarded marker, so *liveness* stays observable across the reload).
     // After the reload: `refine.count` keeps growing — the orphan is the one live instance
     // — and `discuss.count` never exists at all.
@@ -426,12 +426,12 @@ fn sighup_rename_leaves_exactly_one_live_instance() {
     // `a` (the keep-alive) and the pre-rename `lun::refine` are both live before the edit.
     assert!(
         wait_for(&dir.path().join("a.marker"), Duration::from_secs(10)),
-        "service `a` must fire before the reload"
+        "service `a` must run before the reload"
     );
     let refine_count = dir.path().join("refine.count");
     assert!(
         wait_for(&refine_count, Duration::from_secs(10)),
-        "`lun::refine` must be firing before the rename"
+        "`lun::refine` must be running before the rename"
     );
 
     // Rename `lun::refine` → `lun::discuss`, counting into a different file, and SIGHUP.
@@ -447,11 +447,11 @@ fn sighup_rename_leaves_exactly_one_live_instance() {
     signal_child(&child, libc::SIGHUP);
     let added = wait_for_parked_add(dir.path(), "lun::discuss");
 
-    // The orphan is still the one live instance: its counter runs five more fires past the
+    // The orphan is still the one live instance: its counter runs five more runs past the
     // reload. That is also the arm window — `lun::discuss` carries the same 100ms cadence,
     // so had the reload armed it, its own counter would exist several times over by now.
-    let grew = wait_for_further_fires(&refine_count, fire_count(&refine_count), 5);
-    let discuss_fired = dir.path().join("discuss.count").exists();
+    let grew = wait_for_further_runs(&refine_count, run_count(&refine_count), 5);
+    let discuss_ran = dir.path().join("discuss.count").exists();
 
     signal_child(&child, libc::SIGINT);
     let out = wait_or_kill(child, Duration::from_secs(10));
@@ -462,11 +462,11 @@ fn sighup_rename_leaves_exactly_one_live_instance() {
     );
     assert!(
         grew,
-        "the orphaned `lun::refine` must keep running (it may be mid-fire); stderr=\n{}",
+        "the orphaned `lun::refine` must keep running (it may be mid-run); stderr=\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
     assert!(
-        !discuss_fired,
+        !discuss_ran,
         "the renamed-in `lun::discuss` must be parked, not a second live instance; \
          stderr=\n{}",
         String::from_utf8_lossy(&out.stderr)
@@ -479,12 +479,12 @@ fn sighup_rename_leaves_exactly_one_live_instance() {
 }
 
 #[test]
-fn afkd_reload_step_reloads_the_config_on_the_next_fire() {
+fn afkd_reload_step_reloads_the_config_on_the_next_run() {
     // A service that edits its OWN config then runs `afkd_reload` picks up the
-    // change on the next fire, with no process restart. Service `a` (guarded) runs once:
+    // change on the next run, with no process restart. Service `a` (guarded) runs once:
     // it rewrites `afkd.conf` to ALSO define `b`, then runs `afkd_reload`. The step only
-    // enqueues onto the existing reload channel — the reload applies between fires (the
-    // in-flight `a` fire finishes against its original config) and `b` is inserted, parked
+    // enqueues onto the existing reload channel — the reload applies between runs (the
+    // in-flight `a` run finishes against its original config) and `b` is inserted, parked
     // (a hot reload never arms), which the daemon log and `afkd status` both show. This
     // drives the real binary, so the whole interp → reporter → reload-channel →
     // `headless_reload` path is *observed*, not asserted. A final SIGINT drains cleanly.
@@ -513,9 +513,9 @@ fn afkd_reload_step_reloads_the_config_on_the_next_fire() {
     );
     let child = spawn_headless(dir.path(), &[]);
 
-    // `a` runs first — its marker proves the supervisor is up and the editing fire ran.
-    let a_fired = wait_for(&dir.path().join("a.marker"), Duration::from_secs(10));
-    assert!(a_fired, "service `a` must fire and edit the config");
+    // `a` runs first — its marker proves the supervisor is up and the editing run ran.
+    let a_ran = wait_for(&dir.path().join("a.marker"), Duration::from_secs(10));
+    assert!(a_ran, "service `a` must run and edit the config");
 
     // The `afkd_reload` step inserts `b` parked. That the add landed at all is what proves
     // the edit took effect without a process restart — the step's whole subject.
@@ -562,7 +562,7 @@ fn a_reload_command_over_the_socket_reconciles_config() {
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::UnixStream;
 
-    // `a` counts its fires rather than guarding a marker, so it is the clock the negative
+    // `a` counts its runs rather than guarding a marker, so it is the clock the negative
     // assertion hangs off: `b` shares its 100ms cadence.
     let a_count = "a.count";
     let dir = dir_with_config(&counting_service("a", a_count));
@@ -572,7 +572,7 @@ fn a_reload_command_over_the_socket_reconciles_config() {
     let a_path = dir.path().join(a_count);
     assert!(
         wait_for(&a_path, Duration::from_secs(10)),
-        "service `a` must fire before the reload"
+        "service `a` must run before the reload"
     );
 
     // Rewrite the config to add `b`, then attach and send a `reload` over the socket.
@@ -619,10 +619,10 @@ fn a_reload_command_over_the_socket_reconciles_config() {
     writer.flush().unwrap();
 
     // The reload inserts `b` parked: the daemon log records the add, and — five further
-    // fires of the live `a` later, so the arm window has been and gone — no fire follows.
+    // runs of the live `a` later, so the arm window has been and gone — no run follows.
     let added = wait_for_parked_add(dir.path(), "b");
-    let ticked = wait_for_further_fires(&a_path, fire_count(&a_path), 5);
-    let b_fired = dir.path().join("b.marker").exists();
+    let ticked = wait_for_further_runs(&a_path, run_count(&a_path), 5);
+    let b_ran = dir.path().join("b.marker").exists();
 
     signal_child(&child, libc::SIGINT);
     let out = wait_or_kill(child, Duration::from_secs(10));
@@ -633,13 +633,13 @@ fn a_reload_command_over_the_socket_reconciles_config() {
     );
     assert!(
         ticked,
-        "the surviving `a` must keep firing past the reload (the arm window barrier); \
+        "the surviving `a` must keep running past the reload (the arm window barrier); \
          stderr=\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
     assert!(
-        !b_fired,
-        "a socket reload adds `b` parked, so it must not fire; stderr=\n{}",
+        !b_ran,
+        "a socket reload adds `b` parked, so it must not run; stderr=\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
     assert_eq!(
@@ -663,7 +663,7 @@ fn a_reload_applies_to_a_stopped_and_a_crashed_service() {
     use std::os::unix::net::UnixStream;
 
     // v1: `b` parked with a run that would touch `b.v1`; `c` autostarts into an `init` that
-    // records `c.boot` then faults, so its entry parks Stopped and its `run` never fires.
+    // records `c.boot` then faults, so its entry parks Stopped and its `run` never runs.
     let v1 = format!(
         "{}\n{}",
         guarded_service("a"),
@@ -703,11 +703,11 @@ fn a_reload_applies_to_a_stopped_and_a_crashed_service() {
     let dir = dir_with_config(&v1);
     let child = spawn_headless(dir.path(), &[]);
 
-    // The barrier: `a` fired (the supervisor is up) and `c`'s faulting `init` ran (so `c`
+    // The barrier: `a` run (the supervisor is up) and `c`'s faulting `init` ran (so `c`
     // is parked crashed, not merely slow to arm).
-    let a_fired = wait_for(&dir.path().join("a.marker"), Duration::from_secs(10));
+    let a_ran = wait_for(&dir.path().join("a.marker"), Duration::from_secs(10));
     let c_crashed = wait_for(&dir.path().join("c.boot"), Duration::from_secs(10));
-    assert!(a_fired, "service `a` must fire before the reload");
+    assert!(a_ran, "service `a` must run before the reload");
     assert!(
         c_crashed,
         "service `c`'s init must run (and fault) before the reload"
@@ -773,7 +773,7 @@ fn a_reload_applies_to_a_stopped_and_a_crashed_service() {
     let b_v2 = wait_for(&dir.path().join("b.v2"), Duration::from_secs(10));
 
     // A reload is not a start trigger: `c` is `autostart true` and changed while parked,
-    // and by now `b` has been through a full arm+fire, so a reload-driven start of `c`
+    // and by now `b` has been through a full arm+run, so a reload-driven start of `c`
     // would have left its new `init` marker behind.
     let c_started_by_reload = dir.path().join("c.init2").exists();
 
@@ -838,13 +838,13 @@ fn a_cosmetic_reload_recolours_the_card_without_restarting_the_service() {
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::UnixStream;
 
-    let fires = "a.fires";
+    let runs = "a.runs";
     let service = |icon_line: &str, every: &str| {
         format!(
             r#"service a {{
                  {icon_line}
                  trigger interval {{ every {every} }}
-                 run {{ run_cmd "echo fired >> {fires}" }}
+                 run {{ run_cmd "echo ran >> {runs}" }}
                }}"#
         )
     };
@@ -859,10 +859,10 @@ fn a_cosmetic_reload_recolours_the_card_without_restarting_the_service() {
 
     let dir = dir_with_config(&plain);
     let child = spawn_headless(dir.path(), &[]);
-    let fires_path = dir.path().join(fires);
+    let runs_path = dir.path().join(runs);
     assert!(
-        wait_for(&fires_path, Duration::from_secs(10)),
-        "service `a` must fire before the first reload"
+        wait_for(&runs_path, Duration::from_secs(10)),
+        "service `a` must run before the first reload"
     );
 
     let socket = socket_path(dir.path());
@@ -973,15 +973,15 @@ fn a_cosmetic_reload_recolours_the_card_without_restarting_the_service() {
         "a top-level-only edit is applied, so the summary must not deny it: {top_frame}"
     );
 
-    // The service kept firing across all four reloads, uninterrupted.
-    let kept_firing = wait_for_further_fires(&fires_path, fire_count(&fires_path), 2);
+    // The service kept running across all four reloads, uninterrupted.
+    let kept_running = wait_for_further_runs(&runs_path, run_count(&runs_path), 2);
 
     signal_child(&child, libc::SIGINT);
     let out = wait_or_kill(child, Duration::from_secs(10));
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        kept_firing,
-        "the recoloured service must keep firing past the reloads; stderr=\n{stderr}"
+        kept_running,
+        "the recoloured service must keep running past the reloads; stderr=\n{stderr}"
     );
 
     let log = std::fs::read_to_string(daemon_log(dir.path())).expect("the daemon log exists");
@@ -1004,36 +1004,36 @@ fn a_cosmetic_reload_recolours_the_card_without_restarting_the_service() {
 }
 
 #[test]
-fn a_fire_on_a_staged_running_service_runs_its_live_recipe() {
+fn a_run_on_a_staged_running_service_runs_its_live_recipe() {
     // The live-daemon repro, end to end: after a reload **stages** a changed running
     // service (ADR-0028 — it keeps its old recipe until an `r`/restart adopts the new one),
     // the operator's `[t]` must still force a run. Before the fix the restage swapped the
-    // retained spec, so `Fire` requested the *replacement*'s brand-new gate while the drive
+    // retained spec, so `Run` requested the *replacement*'s brand-new gate while the drive
     // loop stayed parked on the old one — the key looked live, the badge stayed `Idle`, and
     // nothing ran until a restart.
     //
-    // `trigger none` makes the fires countable: the service never runs on its own, so every
-    // line in `discuss.fires` is one `[t]`, tagged with the recipe generation that wrote it.
+    // `trigger none` makes the runs countable: the service never runs on its own, so every
+    // line in `discuss.runs` is one `[t]`, tagged with the recipe generation that wrote it.
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::UnixStream;
 
-    let fires = "discuss.fires";
+    let runs = "discuss.runs";
     let v1 = format!(
         r#"service afkd::discuss {{
              trigger none
-             run {{ run_cmd "echo v1 >> {fires}" }}
+             run {{ run_cmd "echo v1 >> {runs}" }}
            }}"#
     );
     let v2 = format!(
         r#"service afkd::discuss {{
              trigger none
-             run {{ run_cmd "echo v2 >> {fires}" }}
+             run {{ run_cmd "echo v2 >> {runs}" }}
            }}"#
     );
 
     let dir = dir_with_config(&v1);
     let child = spawn_headless(dir.path(), &[]);
-    let fires_path = dir.path().join(fires);
+    let runs_path = dir.path().join(runs);
 
     assert!(
         wait_for_daemon_log(dir.path(), "service afkd::discuss: armed", 1),
@@ -1062,12 +1062,12 @@ fn a_fire_on_a_staged_running_service_runs_its_live_recipe() {
         "welcomed: {welcome}"
     );
 
-    let fire = b"{\"type\":\"command\",\"command\":\"run\",\"service\":\"afkd::discuss\"}\n";
+    let run = b"{\"type\":\"command\",\"command\":\"run\",\"service\":\"afkd::discuss\"}\n";
 
     // Baseline: `[t]` works on an unstaged service (the control of the experiment).
-    writer.write_all(fire).unwrap();
+    writer.write_all(run).unwrap();
     writer.flush().unwrap();
-    let fired_before = wait_for_further_fires(&fires_path, 0, 1);
+    let ran_before = wait_for_further_runs(&runs_path, 0, 1);
 
     // Stage a change onto the RUNNING service and sync on the daemon's own staging line —
     // the reload leaves no marker of its own, and nothing must have been bounced.
@@ -1084,12 +1084,12 @@ fn a_fire_on_a_staged_running_service_runs_its_live_recipe() {
 
     // THE REGRESSION: `[t]` while staged forces one run, no restart in between — and it is
     // the recipe on the thread (v1) that runs, not the staged one.
-    writer.write_all(fire).unwrap();
+    writer.write_all(run).unwrap();
     writer.flush().unwrap();
-    let fired_while_staged = wait_for_further_fires(&fires_path, 1, 1);
-    let after_staged_fire = std::fs::read_to_string(&fires_path).unwrap_or_default();
+    let ran_while_staged = wait_for_further_runs(&runs_path, 1, 1);
+    let after_staged_run = std::fs::read_to_string(&runs_path).unwrap_or_default();
 
-    // Adoption still works after a staged fire: `restart` re-arms onto v2, and the newly
+    // Adoption still works after a staged run: `restart` re-arms onto v2, and the newly
     // adopted generation's gate is then the live one.
     writer
         .write_all(
@@ -1098,40 +1098,40 @@ fn a_fire_on_a_staged_running_service_runs_its_live_recipe() {
         .unwrap();
     writer.flush().unwrap();
     let readopted = wait_for_daemon_log(dir.path(), "service afkd::discuss: armed", 2);
-    writer.write_all(fire).unwrap();
+    writer.write_all(run).unwrap();
     writer.flush().unwrap();
-    let fired_after_adopt = wait_for_further_fires(&fires_path, 2, 1);
-    let final_fires = std::fs::read_to_string(&fires_path).unwrap_or_default();
+    let ran_after_adopt = wait_for_further_runs(&runs_path, 2, 1);
+    let final_runs = std::fs::read_to_string(&runs_path).unwrap_or_default();
 
     signal_child(&child, libc::SIGINT);
     let out = wait_or_kill(child, Duration::from_secs(10));
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(fired_before, "a fire on an unstaged service runs; {stderr}");
+    assert!(ran_before, "a run on an unstaged service runs; {stderr}");
     assert!(
         staged,
         "the reload must stage the changed running service; {stderr}"
     );
     assert!(
-        fired_while_staged,
-        "a fire on a STAGED running service must run once, with no restart; {stderr}"
+        ran_while_staged,
+        "a run on a STAGED running service must run once, with no restart; {stderr}"
     );
     assert_eq!(
-        after_staged_fire.lines().collect::<Vec<_>>(),
+        after_staged_run.lines().collect::<Vec<_>>(),
         vec!["v1", "v1"],
-        "the staged fire drives the recipe on the thread, and the staged one stays inert"
+        "the staged run drives the recipe on the thread, and the staged one stays inert"
     );
     assert!(
         readopted,
         "the restart must re-arm onto the staged recipe; {stderr}"
     );
     assert!(
-        fired_after_adopt,
-        "a fire after adoption must reach the newly armed generation's gate; {stderr}"
+        ran_after_adopt,
+        "a run after adoption must reach the newly armed generation's gate; {stderr}"
     );
     assert_eq!(
-        final_fires.lines().collect::<Vec<_>>(),
+        final_runs.lines().collect::<Vec<_>>(),
         vec!["v1", "v1", "v2"],
-        "only the post-restart fire runs the adopted recipe"
+        "only the post-restart run executes the adopted recipe"
     );
     assert_eq!(
         out.status.code(),
@@ -1210,18 +1210,18 @@ fn wait_for_run_log(service_root: &std::path::Path, budget: Duration) -> bool {
 }
 
 /// The `runs_dir` relocation fixture: the process-global base, a **running** counting
-/// service `a`, and a **parked** one `b` (`autostart false`). Both fire every 100ms, so
-/// each mints a run dir per fire under `<base>/<name>/` and the tree is observable within
+/// service `a`, and a **parked** one `b` (`autostart false`). Both run every 100ms, so
+/// each mints a run dir per run under `<base>/<name>/` and the tree is observable within
 /// a bounded poll.
 fn runs_dir_fixture(base: &std::path::Path) -> String {
-    let running = counting_service("a", "a.fires");
+    let running = counting_service("a", "a.runs");
     format!(
         r#"runs_dir "{}"
            {running}
            service b {{
              autostart false
              trigger interval {{ every 100ms }}
-             run {{ run_cmd "echo fired >> b.fires" }}
+             run {{ run_cmd "echo ran >> b.runs" }}
            }}"#,
         base.display()
     )
@@ -1239,10 +1239,10 @@ fn a_runs_dir_edit_relocates_a_stopped_services_next_run() {
     let dir = dir_with_config(&runs_dir_fixture(&runs_a));
     let child = spawn_headless(dir.path(), &[]);
 
-    // The barrier: `a` has fired, so the supervisor is up and the *old* base is real.
+    // The barrier: `a` has run, so the supervisor is up and the *old* base is real.
     assert!(
-        wait_for(&dir.path().join("a.fires"), Duration::from_secs(10)),
-        "the running service must fire before the reload"
+        wait_for(&dir.path().join("a.runs"), Duration::from_secs(10)),
+        "the running service must run before the reload"
     );
     assert!(
         wait_for_run_log(&runs_a.join("a"), Duration::from_secs(10)),
@@ -1286,17 +1286,17 @@ fn a_runs_dir_edit_marks_a_running_service_stale_until_it_restarts() {
     // A running service is **staged**, never bounced (ADR-0028) — so it
     // keeps writing its run tree under the base it armed with, and adopts the new one on
     // the operator's restart. The counting service's marker lives in its *work dir*, so a
-    // rising fire count alone would prove only that `a` still fires; the claim is about
+    // rising run count alone would prove only that `a` still runs; the claim is about
     // where its run tree lands, so the run dirs under each base are what is counted.
     let central = tempfile::TempDir::new().expect("central runs root");
     let (runs_a, runs_b) = (central.path().join("runs-a"), central.path().join("runs-b"));
     let dir = dir_with_config(&runs_dir_fixture(&runs_a));
     let child = spawn_headless(dir.path(), &[]);
 
-    let fires = dir.path().join("a.fires");
+    let runs = dir.path().join("a.runs");
     assert!(
-        wait_for(&fires, Duration::from_secs(10)),
-        "the running service must fire before the reload"
+        wait_for(&runs, Duration::from_secs(10)),
+        "the running service must run before the reload"
     );
 
     write_sibling(dir.path(), "afkd.conf", &runs_dir_fixture(&runs_b));
@@ -1307,11 +1307,11 @@ fn a_runs_dir_edit_marks_a_running_service_stale_until_it_restarts() {
         1,
     );
 
-    // Let several more fires land — the daemon-driven barrier this file uses instead of a
+    // Let several more runs land — the daemon-driven barrier this file uses instead of a
     // sleep — then read where they went. It sequences the observation; the claim below is
-    // the run-dir count, not the fire count.
+    // the run-dir count, not the run count.
     let at_reload = run_dirs(&runs_a.join("a"));
-    let kept_firing = wait_for_further_fires(&fires, fire_count(&fires), 3);
+    let kept_running = wait_for_further_runs(&runs, run_count(&runs), 3);
     let while_staged = run_dirs(&runs_a.join("a"));
     let jumped_early = runs_b.join("a").exists();
 
@@ -1329,8 +1329,8 @@ fn a_runs_dir_edit_marks_a_running_service_stale_until_it_restarts() {
         "a `runs_dir` edit must mark the running service stale; stderr=\n{stderr}"
     );
     assert!(
-        kept_firing,
-        "the staged service keeps firing; stderr=\n{stderr}"
+        kept_running,
+        "the staged service keeps running; stderr=\n{stderr}"
     );
     assert!(
         while_staged > at_reload,
@@ -1403,7 +1403,7 @@ const BIND_RESTART_NOTICE: &str = "`bind` endpoint changed; the daemon keeps the
 #[test]
 fn a_run_agent_streams_its_output_to_run_log_not_the_daemon_console() {
     // ADR-0059 (firehose split): under a daemon — stdout is a journald pipe, not a
-    // terminal — a `run_agent`'s decoded turn-by-turn output goes to that fire's
+    // terminal — a `run_agent`'s decoded turn-by-turn output goes to that run's
     // `run.log` ONLY and is kept off the journal, while afkd's own `[RUN]`/`[OK]`
     // narration still tees to the console. A PATH stub stands in for `claude`, emitting
     // one assistant line then the terminal result envelope; we assert the agent line
@@ -1412,7 +1412,7 @@ fn a_run_agent_streams_its_output_to_run_log_not_the_daemon_console() {
         r#"agent fixer { worker claude }
            service demo {
              trigger interval { every 150ms }
-             run { run_agent fixer { prompt "fix the bug" }; run_cmd "touch fired.marker" }
+             run { run_agent fixer { prompt "fix the bug" }; run_cmd "touch ran.marker" }
            }"#,
     );
     // The stub `claude`: a `--version` answer for the readiness probe, then one streamed
@@ -1442,14 +1442,14 @@ fn a_run_agent_streams_its_output_to_run_log_not_the_daemon_console() {
     let child = spawn_headless_with_env(dir.path(), &[], &[("PATH", &path)]);
 
     // The `run_agent` streams its output to `run.log` before the trailing `run_cmd` touches
-    // `fired.marker`, so the marker's appearance is the barrier that the agent line has
-    // already been recorded — an on-disk sentinel, not a blind "give the fire a moment" sleep.
-    let fired = wait_for(&dir.path().join("fired.marker"), Duration::from_secs(10));
+    // `ran.marker`, so the marker's appearance is the barrier that the agent line has
+    // already been recorded — an on-disk sentinel, not a blind "give the run a moment" sleep.
+    let ran = wait_for(&dir.path().join("ran.marker"), Duration::from_secs(10));
     signal_child(&child, libc::SIGINT);
     let out = wait_or_kill(child, Duration::from_secs(10));
     assert!(
-        fired,
-        "the agent fire completed and wrote run.log; stderr=\n{}",
+        ran,
+        "the agent run completed and wrote run.log; stderr=\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
     let stdout = String::from_utf8_lossy(&out.stdout);
@@ -1458,7 +1458,7 @@ fn a_run_agent_streams_its_output_to_run_log_not_the_daemon_console() {
         !stdout.contains("STREAMED-AGENT-LINE"),
         "the agent's verbatim output must not reach the daemon console; stdout=\n{stdout}"
     );
-    // ...and lands complete in this fire's `run.log` — the forensic record stays whole,
+    // ...and lands complete in this run's `run.log` — the forensic record stays whole,
     // carrying both afkd's `[RUN]` narration and the agent's verbatim line. (That afkd's
     // narration still tees to the journal is proven by the run_cmd JSON test above and
     // the `interpreter_narration_reaches_the_sink_on_every_trigger` unit test, without
@@ -1479,9 +1479,9 @@ fn afkd_status_reports_liveness_and_per_service_state() {
     // + per-service state; after it stops (lock free) it exits 1 and says "not running".
     let dir = dir_with_config(&guarded_service("a"));
     let child = spawn_headless(dir.path(), &[]);
-    // Wait for a fire so the status snapshot has folded at least one.
-    let fired = wait_for(&dir.path().join("a.marker"), Duration::from_secs(10));
-    assert!(fired, "service `a` must fire before we query status");
+    // Wait for a run so the status snapshot has folded at least one.
+    let ran = wait_for(&dir.path().join("a.marker"), Duration::from_secs(10));
+    assert!(ran, "service `a` must run before we query status");
 
     // `afkd status` against the SAME home reports the running daemon (exit 0).
     let mut running_cmd = std::process::Command::new(bin_path());
@@ -1509,7 +1509,7 @@ fn afkd_status_reports_liveness_and_per_service_state() {
         stdout.lines().next().unwrap_or("").contains("tok"),
         "status header shows aggregate usage: {stdout}"
     );
-    // ...and a fired/in-flight service shows its total run time ("busy" figure).
+    // ...and a run/in-flight service shows its total run time ("busy" figure).
     assert!(
         stdout.contains("run "),
         "status shows per-service run time: {stdout}"
@@ -1536,8 +1536,8 @@ fn afkd_status_reports_liveness_and_per_service_state() {
 /// waiting for it reads **queued** with a `[queue ops::heavy]` breadcrumb rather than
 /// wearing `busy` while it burns nothing.
 ///
-/// The lane is proven by the *bodies*, not by a log line: `holder`'s fire writes
-/// `holder.begin`, sleeps a second, then writes `holder.end`, while `waiter`'s fire
+/// The lane is proven by the *bodies*, not by a log line: `holder`'s run writes
+/// `holder.begin`, sleeps a second, then writes `holder.end`, while `waiter`'s run
 /// records whether `holder.begin` exists without `holder.end` — i.e. whether it got in
 /// while the holder was still inside. On a working lane that file stays empty forever.
 /// The cross-namespace spelling is exercised too: the declaration is `ops::heavy`,
@@ -1560,28 +1560,28 @@ fn two_services_on_one_queue_take_turns_and_the_waiter_reads_queued() {
           queue ops::heavy
           trigger interval { every 100ms }
           run {
-            run_cmd "sh -c 'touch waiter.fired; if [ -f holder.begin ] && [ ! -f holder.end ]; then echo overlap >> overlap.log; fi'"
+            run_cmd "sh -c 'touch waiter.ran; if [ -f holder.begin ] && [ ! -f holder.end ]; then echo overlap >> overlap.log; fi'"
           }
         }
     "#;
     let dir = dir_with_config(config);
     let child = spawn_headless(dir.path(), &[]);
 
-    // Both services must have fired at least once, so the assertions below are about a
+    // Both services must have run at least once, so the assertions below are about a
     // lane that was actually contended rather than about a daemon that never started.
     assert!(
         wait_for(&dir.path().join("holder.end"), Duration::from_secs(15)),
-        "the queued holder never completed a fire"
+        "the queued holder never completed a run"
     );
     assert!(
-        wait_for(&dir.path().join("waiter.fired"), Duration::from_secs(15)),
+        wait_for(&dir.path().join("waiter.ran"), Duration::from_secs(15)),
         "the queued waiter never got the lane"
     );
 
-    // While the holder is inside its second-long body, the waiter's fire is parked on the
+    // While the holder is inside its second-long body, the waiter's run is parked on the
     // lane — and `afkd status` shows that wait as its own state: `queued`, with the lane as
-    // its breadcrumb. Not `busy`: nothing of that fire has run. Polled rather than slept
-    // on: the window is the holder's body, which is always open again within a fire or two.
+    // its breadcrumb. Not `busy`: nothing of that run has run. Polled rather than slept
+    // on: the window is the holder's body, which is always open again within a run or two.
     let mut saw_wait = String::new();
     let deadline = std::time::Instant::now() + Duration::from_secs(15);
     while std::time::Instant::now() < deadline {
@@ -1608,7 +1608,7 @@ fn two_services_on_one_queue_take_turns_and_the_waiter_reads_queued() {
     // …and the wait is not billed as run time. The waiter's own body is a `touch` and a
     // test — milliseconds — while every wait it serves is the holder's second-long body,
     // so its cumulative `run` figure stays in `human_duration`'s sub-second `Nms` form. A
-    // fire bracketed *around* the wait would have added a whole second per contended fire,
+    // run bracketed *around* the wait would have added a whole second per contended run,
     // which is a hundredfold margin, not a tight one.
     let waiting = saw_wait
         .lines()
@@ -1632,7 +1632,7 @@ fn two_services_on_one_queue_take_turns_and_the_waiter_reads_queued() {
         String::from_utf8_lossy(&out.stderr)
     );
 
-    // The lane held for every fire of the whole run: the waiter never once got in while
+    // The lane held for every run of the whole run: the waiter never once got in while
     // the holder was inside its body.
     let overlaps = std::fs::read_to_string(dir.path().join("overlap.log")).unwrap_or_default();
     assert!(
@@ -1642,7 +1642,7 @@ fn two_services_on_one_queue_take_turns_and_the_waiter_reads_queued() {
     );
 }
 
-/// A parked (`autostart false`) guarded interval service. It never fires on its own
+/// A parked (`autostart false`) guarded interval service. It never runs on its own
 /// (autostart off), so it exercises the reload-seed path: it must appear in `afkd
 /// status` without ever touching its marker.
 fn parked_service(name: &str) -> String {
@@ -1664,7 +1664,7 @@ fn reload_seeds_added_and_removes_dropped_in_status() {
     // with the config on a live reload. Boot config: `a` (autostart, keeps the daemon
     // alive) + `b` + `d` (both `autostart false`). Reload adds `c` with `autostart` at its
     // **default** (on), keeps `b`, drops `d`: a hot reload never arms, so `c` must land
-    // exactly where boot-parked `b` does and must never fire.
+    // exactly where boot-parked `b` does and must never run.
     let dir = dir_with_config(&format!(
         "{}\n{}\n{}",
         guarded_service("a"),
@@ -1674,7 +1674,7 @@ fn reload_seeds_added_and_removes_dropped_in_status() {
     let child = spawn_headless(dir.path(), &[]);
     assert!(
         wait_for(&dir.path().join("a.marker"), Duration::from_secs(10)),
-        "service `a` must fire before the reload"
+        "service `a` must run before the reload"
     );
 
     // Rewrite: drop `d`, add `c`, keep `a`+`b`. SIGHUP to reload in place.
@@ -1707,7 +1707,7 @@ fn reload_seeds_added_and_removes_dropped_in_status() {
     signal_child(&child, libc::SIGINT);
     let out = wait_or_kill(child, Duration::from_secs(10));
 
-    // The added service `c` is listed, coarse state `stopped`, without a fire — even
+    // The added service `c` is listed, coarse state `stopped`, without a run — even
     // though its `autostart` defaults on, because a hot reload inserts and parks.
     let c_line = status_line(&stdout, "c").unwrap_or_else(|| panic!("`c` not listed: {stdout}"));
     assert!(
@@ -1726,12 +1726,12 @@ fn reload_seeds_added_and_removes_dropped_in_status() {
         !status_lists(&stdout, "d"),
         "dropped service `d` must be purged from status: {stdout}"
     );
-    // No parked service ever fired — the seed is pure snapshot bookkeeping, and the
+    // No parked service ever ran — the seed is pure snapshot bookkeeping, and the
     // autostart-default `c` is parked by the reload rather than armed by it.
     for parked in ["b", "c", "d"] {
         assert!(
             !dir.path().join(format!("{parked}.marker")).exists(),
-            "parked service `{parked}` must not have fired"
+            "parked service `{parked}` must not have run"
         );
     }
     assert_eq!(out.status.code(), Some(0), "the daemon drained cleanly");
@@ -1758,20 +1758,20 @@ fn log_format_json_emits_one_json_object_per_line() {
     let dir = dir_with_config(
         r#"service demo {
              trigger interval { every 150ms }
-             run { run_cmd "echo hello"; run_cmd "touch fired.marker" }
+             run { run_cmd "echo hello"; run_cmd "touch ran.marker" }
            }"#,
     );
     let child = spawn_headless(dir.path(), &["--log-format=json"]);
-    // Wait for a real fire (`fired.marker`, touched by the step *after* `echo hello`) rather
+    // Wait for a real run (`ran.marker`, touched by the step *after* `echo hello`) rather
     // than a blind sleep. That ordering means the `[RUN] run_cmd: echo hello` narration has
     // already been emitted to the daemon's stdout by the time the marker appears, so no flush
     // sleep is needed before draining — the collected stdout carries the narration line.
-    let fired = wait_for(&dir.path().join("fired.marker"), Duration::from_secs(10));
+    let ran = wait_for(&dir.path().join("ran.marker"), Duration::from_secs(10));
     signal_child(&child, libc::SIGINT);
     let out = wait_or_kill(child, Duration::from_secs(10));
     assert!(
-        fired,
-        "the service must fire in JSON mode; stderr=\n{}",
+        ran,
+        "the service must run in JSON mode; stderr=\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
     let stdout = String::from_utf8_lossy(&out.stdout);
@@ -1795,7 +1795,18 @@ fn log_format_json_emits_one_json_object_per_line() {
     assert!(json_line.contains(r#""service":"demo""#), "{json_line}");
     assert!(json_line.contains(r#""stream":"stderr""#), "{json_line}");
     assert!(json_line.contains(r#""ts":""#), "{json_line}");
-    // The child echo is still complete in this fire's `run.log` (console-stamped, verbatim).
+    // ADR-0083 §1.4: no daemon narration spells the retired verb. Read off each line's
+    // `message` rather than the whole line, so a temp path cannot trip it.
+    for line in stdout.lines().filter(|l| l.starts_with('{')) {
+        let value: serde_json::Value = serde_json::from_str(line)
+            .unwrap_or_else(|e| panic!("a json-mode line is not JSON ({e}): {line}"));
+        let message = value["message"].as_str().unwrap_or_default();
+        assert!(
+            !message.to_lowercase().contains("fire"),
+            "a daemon log line still says `fire`: {line}"
+        );
+    }
+    // The child echo is still complete in this run's `run.log` (console-stamped, verbatim).
     let logs = run_logs(dir.path(), "demo");
     assert!(
         logs.iter().any(|p| std::fs::read_to_string(p)
@@ -1824,7 +1835,7 @@ fn log_format_json_emits_one_json_object_per_line() {
 ///
 /// Then the loop is **closed**: the run the daemon just wrote is read back by a real
 /// `afkd trace <service>/<run>` under the same `$HOME`, so the writer and the resolver are
-/// observed agreeing on the state dir's `runs/` over one genuine fire — not over a planted
+/// observed agreeing on the state dir's `runs/` over one genuine run — not over a planted
 /// fixture.
 ///
 /// The service is deliberately namespaced and non-ASCII (`räumungsort::bänke-café`) so the
@@ -1847,12 +1858,12 @@ fn a_daemon_writes_its_state_and_runs_into_the_xdg_dirs() {
     );
 
     let child = spawn_headless(dir.path(), &[]);
-    // Wait for the socket (the state family's live leaf) and the fire's own marker, so both
+    // Wait for the socket (the state family's live leaf) and the run's own marker, so both
     // families have certainly been written before we look.
     let bound = wait_for(&socket_path(dir.path()), Duration::from_secs(10));
-    let fired = wait_for(&dir.path().join("done.marker"), Duration::from_secs(10));
+    let ran = wait_for(&dir.path().join("done.marker"), Duration::from_secs(10));
     assert!(bound, "the daemon binds its socket under the state dir");
-    assert!(fired, "the service fires at least once");
+    assert!(ran, "the service runs at least once");
     // `claims.json` is written by the journal's flush and `status.json` by the reporter, so
     // read the socket-live set before the drain and the rest after it.
     let live: Vec<String> = std::fs::read_dir(state_dir(dir.path()))
@@ -1920,7 +1931,7 @@ fn a_daemon_writes_its_state_and_runs_into_the_xdg_dirs() {
         logs.iter().any(|p| std::fs::read_to_string(p)
             .map(|body| body.contains("bänke — 全角"))
             .unwrap_or(false)),
-        "the fire's run.log is readable under the state dir; logs={logs:?}"
+        "the run's run.log is readable under the state dir; logs={logs:?}"
     );
 
     // The resolver half: `afkd trace <service>/<run>` — spelled with the `::` the operator
@@ -1939,30 +1950,30 @@ fn a_daemon_writes_its_state_and_runs_into_the_xdg_dirs() {
                 .unwrap_or(false)
         })
         .and_then(|p| p.parent())
-        .expect("the fire that ran the body left a run dir");
+        .expect("the run that ran the body left a run dir");
     assert!(
         run_traces(dir.path(), segment).contains(&did_work.join("trace.jsonl")),
         "that run dir also holds its trace.jsonl under the state dir's runs/"
     );
-    let run_name = did_work
+    let run_id = did_work
         .file_name()
         .expect("the run dir has a name")
         .to_string_lossy()
         .into_owned();
     let traced = run_subcommand_args(
         dir.path(),
-        &["trace", &format!("räumungsort::bänke-café/{run_name}")],
+        &["trace", &format!("räumungsort::bänke-café/{run_id}")],
     );
     let rendered = String::from_utf8_lossy(&traced.stdout);
     assert_eq!(
         traced.status.code(),
         Some(0),
-        "`afkd trace {segment}/{run_name}` resolves under the state dir; stderr=\n{}",
+        "`afkd trace {segment}/{run_id}` resolves under the state dir; stderr=\n{}",
         String::from_utf8_lossy(&traced.stderr)
     );
     assert!(
         rendered.contains("bänke — 全角"),
-        "the rendered tree carries the fire's own wide/unicode command:\n{rendered}"
+        "the rendered tree carries the run's own wide/unicode command:\n{rendered}"
     );
 
     // …and the retired dotfolder is created nowhere at all (ADR-0075: no fallback read,
@@ -2069,7 +2080,7 @@ fn a_headless_daemon_hosts_the_control_socket_for_afkd_top() {
         "the snapshot carries the config-derived service group: {snapshot}"
     );
 
-    // The interval service fires on its own; a live engine event fans out to the client.
+    // The interval service runs on its own; a live engine event fans out to the client.
     let mut saw_event = false;
     for _ in 0..100 {
         let mut line = String::new();
@@ -2201,7 +2212,7 @@ fn a_headless_daemon_fans_narration_and_tagged_child_output_to_afkd_top() {
         "a seed snapshot follows the welcome: {snapshot}"
     );
 
-    // The interval service fires; its `[RUN] run_cmd: echo …` NARRATION crosses the wire as
+    // The interval service runs; its `[RUN] run_cmd: echo …` NARRATION crosses the wire as
     // a `log` frame (the tap on the record branch), and the verbatim child stdout —
     // `[echo] LOG-ON-THE-WIRE` — now ALSO crosses it as a `log` frame carrying a `node` tag
     // (ADR-0068, the tap on the file-only child branch).
@@ -2265,8 +2276,8 @@ fn daemon_log_records_start_and_exit() {
     // daemon-log wiring is *observed*.
     let dir = dir_with_config(&guarded_service("a"));
     let child = spawn_headless(dir.path(), &[]);
-    let fired = wait_for(&dir.path().join("a.marker"), Duration::from_secs(10));
-    assert!(fired, "service `a` must fire before we drain");
+    let ran = wait_for(&dir.path().join("a.marker"), Duration::from_secs(10));
+    assert!(ran, "service `a` must run before we drain");
 
     signal_child(&child, libc::SIGTERM);
     let out = wait_or_kill(child, Duration::from_secs(10));
@@ -2314,7 +2325,7 @@ fn daemon_records_and_operator_diagnostics_stay_on_disjoint_streams() {
     let child = spawn_headless(dir.path(), &[]);
     assert!(
         wait_for(&dir.path().join("a.marker"), Duration::from_secs(10)),
-        "service `a` must fire before we drain"
+        "service `a` must run before we drain"
     );
     signal_child(&child, libc::SIGTERM);
     let out = wait_or_kill(child, Duration::from_secs(10));
@@ -2350,23 +2361,23 @@ fn daemon_log_rotates_on_each_start() {
     // `daemon.log` holds the second.
     let dir = dir_with_config(&guarded_service("a"));
 
-    // First life: run, fire, drain.
+    // First life: run, run, drain.
     let child = spawn_headless(dir.path(), &[]);
     assert!(
         wait_for(&dir.path().join("a.marker"), Duration::from_secs(10)),
-        "the first life must fire"
+        "the first life must run"
     );
     signal_child(&child, libc::SIGINT);
     let out = wait_or_kill(child, Duration::from_secs(10));
     assert_eq!(out.status.code(), Some(0));
-    // Remove the marker so the second life's fire is observable too.
+    // Remove the marker so the second life's run is observable too.
     std::fs::remove_file(dir.path().join("a.marker")).unwrap();
 
     // Second life: its start rotates the first life aside.
     let child = spawn_headless(dir.path(), &[]);
     assert!(
         wait_for(&dir.path().join("a.marker"), Duration::from_secs(10)),
-        "the second life must fire"
+        "the second life must run"
     );
     signal_child(&child, libc::SIGINT);
     let out = wait_or_kill(child, Duration::from_secs(10));
@@ -2392,8 +2403,8 @@ fn daemon_log_honors_json_format() {
     // non-empty line is a JSON object tagged `service:"afkd"`.
     let dir = dir_with_config(&guarded_service("a"));
     let child = spawn_headless(dir.path(), &["--log-format=json"]);
-    let fired = wait_for(&dir.path().join("a.marker"), Duration::from_secs(10));
-    assert!(fired, "service `a` must fire before we drain");
+    let ran = wait_for(&dir.path().join("a.marker"), Duration::from_secs(10));
+    assert!(ran, "service `a` must run before we drain");
     signal_child(&child, libc::SIGINT);
     let out = wait_or_kill(child, Duration::from_secs(10));
     assert_eq!(out.status.code(), Some(0), "SIGINT drains → exit 0");
@@ -2437,8 +2448,8 @@ fn afkd_quit_drains_and_exits_zero() {
         r#"service r {
              trigger interval { every 100ms }
              run {
-               if run_cmd "test ! -f fired.marker" {
-                 run_cmd "touch fired.marker"
+               if run_cmd "test ! -f ran.marker" {
+                 run_cmd "touch ran.marker"
                  afkd_quit
                }
              }
@@ -2465,7 +2476,7 @@ fn a_panicking_test_reaps_its_daemon_no_orphan() {
     // The criterion that matters. A test that spawns a daemon and then PANICS must
     // still leave no orphan, because `Daemon`'s `Drop` runs on unwind — and a *failing*
     // test is precisely the one that leaked before this guard existed. Spawn inside a
-    // `catch_unwind`, record the pid, wait for a fire (the daemon is truly up), then panic
+    // `catch_unwind`, record the pid, wait for a run (the daemon is truly up), then panic
     // so the guard drops mid-unwind, and afterwards assert the pid is gone.
     let dir = dir_with_config(&guarded_service("a"));
     let pid_slot: Mutex<Option<u32>> = Mutex::new(None);
@@ -2475,7 +2486,7 @@ fn a_panicking_test_reaps_its_daemon_no_orphan() {
         *pid_slot.lock().unwrap() = Some(child.id());
         assert!(
             wait_for(&dir.path().join("a.marker"), Duration::from_secs(10)),
-            "the daemon must fire before we panic"
+            "the daemon must run before we panic"
         );
         panic!("deliberate panic — exercises the guard's Drop on unwind");
         // `child` (a `Daemon`) drops here during unwind → kill + reap.
@@ -2497,7 +2508,7 @@ fn a_panicking_test_reaps_its_daemon_no_orphan() {
 
 #[test]
 fn dropping_the_guard_takes_the_daemons_children_with_it() {
-    // A killed daemon takes its own children down too. A guarded fire records the
+    // A killed daemon takes its own children down too. A guarded run records the
     // shell's pid then `exec`s a long `sleep` that ignores the stop token, so it holds the
     // graceful drain open and forces the guard's SECOND interrupt (→ `kill_all` over the
     // child's own process group). We spawn, capture that grandchild pid, then DROP the

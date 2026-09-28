@@ -11,7 +11,7 @@
 //!
 //! This module closes that window. A vendor opens a [`UnitWatcher`] over its claimed
 //! unit; [`run_watch`] drives it on a timer for the extent of one attempt and pushes
-//! what it reports into the fire's [`Inbox`], where the worker provider delivers it
+//! what it reports into the run's [`Inbox`], where the worker provider delivers it
 //! into the live conversation.
 //!
 //! **The tail is swept, not deferred.** The interval leaves a blind tail at the end of
@@ -19,10 +19,10 @@
 //! be polled and still be heard by nobody. So the spine looks once more when the agents
 //! have stopped — [`Watch::end_with_sweep`], whatever the interval was — and counts
 //! what that read turns up together with whatever is still undrained in the inbox as
-//! [`Unheard`]. Unheard text earns the unit another round of the same fire, with the
+//! [`Unheard`]. Unheard text earns the unit another round of the same run, with the
 //! text already restored into the fresh brief. Only what lands after the sweep waits
-//! for the unit's next fire — and on a unit whose terminal lifecycle closes it there is
-//! no next fire, which is the whole reason the sweep exists.
+//! for the unit's next run — and on a unit whose terminal lifecycle closes it there is
+//! no next run, which is the whole reason the sweep exists.
 //!
 //! **What it is not.** It does not decide anything: not whether the unit is eligible,
 //! not whether the run should stop, not what the agent does with what it hears. The
@@ -36,11 +36,11 @@ use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use afkd_config::DurationSpec;
-use afkd_engine::fire::FireGate;
 use afkd_engine::inbox::{Inbox, InboxSource, QueueInbox};
 use afkd_engine::jitter;
+use afkd_engine::run::RunGate;
 use afkd_engine::sync::StopToken;
-use afkd_engine::trigger::{wait_or_poke, FireWait};
+use afkd_engine::trigger::{wait_or_poke, RunWait};
 
 use crate::claim::is_claim;
 use crate::feedback::{render_feedback_section, FeedbackItem};
@@ -75,7 +75,7 @@ pub trait UnitWatcher: Send {
 }
 
 /// What reached afkd but no agent: the run is not finished after all, and the unit has
-/// earned another round of the same fire.
+/// earned another round of the same run.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Unheard {
     /// Comments the run-end sweep turned up — said after the last tick, or between it
@@ -99,7 +99,7 @@ impl Unheard {
     }
 }
 
-/// One attempt's watch, from the fire's side: the [`Inbox`] to hand the run, and the
+/// One attempt's watch, from the run's side: the [`Inbox`] to hand the run, and the
 /// handle that stops the polling thread.
 ///
 /// The stop is **not optional and not deferred to `Drop`**: the thread holds a client
@@ -109,11 +109,11 @@ impl Unheard {
 pub struct Watch {
     inbox: Inbox,
     stop: StopToken,
-    /// The **poke** handle: the same [`FireGate`] an operator `[t]` and an
+    /// The **poke** handle: the same [`RunGate`] an operator `[t]` and an
     /// `afkd_trigger` already ride, here waking the watch's own wait instead of a
     /// drive loop's. It is what makes a webhook useful *during* a run — see
     /// [`Watch::poke`].
-    gate: Arc<FireGate>,
+    gate: Arc<RunGate>,
     thread: Option<std::thread::JoinHandle<()>>,
     /// The watcher itself, **shared** with the polling thread rather than moved into
     /// it, so [`end_with_sweep`](Self::end_with_sweep) still has something to ask once
@@ -133,10 +133,10 @@ impl Watch {
 
     /// Poll **now** rather than at the next tick — the doorbell path.
     ///
-    /// The mechanism: A forge trigger's [`fire`](afkd_engine::trigger::Trigger::fire)
+    /// The mechanism: A forge trigger's [`run_now`](afkd_engine::trigger::Trigger::run_now)
     /// — what an inbound `webhook`, an `afkd_trigger` step, and the operator's `[t]`
     /// key all resolve to — already wakes an *idle* trigger to poll at once. On a
-    /// **busy** one that call could previously do nothing but queue one follow-up fire
+    /// **busy** one that call could previously do nothing but queue one follow-up run
     /// behind the run in flight. Routing it here as well means the same doorbell also
     /// re-reads the unit the run is working on, so a comment posted through a
     /// webhook-backed forge reaches the agent in the time the HTTP request takes
@@ -173,7 +173,7 @@ impl Watch {
     /// cannot be raced by it: what it finds is by construction what arrived too late
     /// for any agent. A sweep that cannot reach the forge reports nothing —
     /// [`CommentWatcher::poll`] swallows a failed fetch by contract — so a flaky
-    /// network ends the fire exactly as it did before the sweep existed, rather than
+    /// network ends the run exactly as it did before the sweep existed, rather than
     /// holding a claim open.
     ///
     /// A stopped run sweeps nothing — the daemon is going down, and a network read
@@ -202,7 +202,7 @@ impl Watch {
 /// The poke-only half of a [`Watch`], handed to whoever routes doorbells. Holds the
 /// gate and nothing else, so ringing cannot end a watch or read what it collected.
 pub struct WatchPoke {
-    gate: Arc<FireGate>,
+    gate: Arc<RunGate>,
 }
 
 impl WatchPoke {
@@ -240,7 +240,7 @@ pub fn run_watch(
     // A child of the run's stop, so a daemon shutdown reaches this thread too and
     // `end` can stop the watch alone without touching the run's token.
     let stop = stop.child();
-    let gate = Arc::new(FireGate::new());
+    let gate = Arc::new(RunGate::new());
     let thread = {
         let (stop, diag, gate) = (stop.clone(), diag.clone(), Arc::clone(&gate));
         let (watcher, queue) = (Arc::clone(&watcher), Arc::clone(&queue));
@@ -249,8 +249,8 @@ pub fn run_watch(
             // early on a `poke` (the doorbell), and drains on a stop. A range is
             // re-sampled per wait so concurrent watches de-correlate.
             match wait_or_poke(&gate, jitter::sample(&interval), &stop) {
-                FireWait::Interrupted => return,
-                FireWait::Elapsed | FireWait::Fired => {
+                RunWait::Interrupted => return,
+                RunWait::Elapsed | RunWait::RunNow => {
                     // The lock is released before the push, so the sweep after a join
                     // never waits on a tick's delivery.
                     let messages = crate::lock(&watcher).poll();
@@ -450,7 +450,7 @@ impl CommentWatcher {
         // A forge that cannot be reached this tick says nothing and holds its cursor:
         // the run continues, and the next tick tries again. Never a fault — a run must
         // not fail because the thing watching it did. The same swallow is what makes a
-        // sweep that cannot reach the forge end the fire as it did before.
+        // sweep that cannot reach the forge end the run as it did before.
         let Some(comments) = (self.fetch)() else {
             return Vec::new();
         };
@@ -943,10 +943,10 @@ mod tests {
         assert_eq!(thread.fetches(), 0, "no board call on the way down");
     }
 
-    /// A sweep that cannot reach the forge ends the fire exactly as it did before
-    /// the sweep existed — no fault, no round. And it holds its cursor: the comment
-    /// it could not read is still news to the claim's next watcher, which is what
-    /// keeps this assertion from passing vacuously.
+    /// A sweep that cannot reach the forge ends the run exactly as it did before the
+    /// sweep existed — no fault, no round. And it holds its cursor: the comment it
+    /// could not read is still news to the claim's next watcher, which is what keeps
+    /// this assertion from passing vacuously.
     #[test]
     fn a_sweep_that_cannot_reach_the_forge_reports_nothing() {
         let thread = Thread::claimed();

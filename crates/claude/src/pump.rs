@@ -6,7 +6,7 @@
 //! inverts who ends the run: the agent falling silent is no longer the end, it is a
 //! turn boundary, and afkd must decide at each one whether anything new has arrived
 //! to say. This module owns that decision and nothing else — it is handed an already
-//! spawned child's stdin, a [`TurnBeat`] the stdout drain ticks, and the fire's
+//! spawned child's stdin, a [`TurnBeat`] the stdout drain ticks, and the run's
 //! [`Inbox`]; it never spawns, parses events, or classifies an outcome.
 //!
 //! The rule, in one sentence: **write what is waiting, and close the pipe at the
@@ -14,11 +14,11 @@
 //!
 //! The race that rule leaves is deliberate. A message arriving in the window between
 //! the final drain and the close is not delivered to this agent: it stays in the
-//! fire's inbox, un-drained. Closing that window would mean holding a finished agent
+//! run's inbox, un-drained. Closing that window would mean holding a finished agent
 //! open against the chance someone is still typing, which costs a live session (and
 //! its tokens) for an event that may never come. Nothing is lost by it — the unit's
 //! run-end sweep counts an un-drained message as **unheard**
-//! (`afkd_forge::watch::Unheard`) and the fire runs another round to answer it.
+//! (`afkd_forge::watch::Unheard`) and the runs another round to answer it.
 
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};

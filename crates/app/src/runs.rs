@@ -1,7 +1,7 @@
 //! The run-corpus listing (`afkd runs`): which runs are on a daemon's disk, and how each
 //! went.
 //!
-//! Every fire persists a `trace.jsonl` and a `run.log` under `<state dir>/runs/<service>/<run>/`
+//! Every run persists a `trace.jsonl` and a `run.log` under `<state dir>/runs/<service>/<run>/`
 //! (ADR-0068) and the daemon keeps no ring, so that directory tree *is* the durable record of
 //! what a daemon has done. Until this command nothing named a run: `afkd trace` has to be told
 //! which one, and `afkd status` carries counters but no run identity — so the only way to learn
@@ -12,7 +12,7 @@
 //!
 //! - **The reader is the existing one.** [`collect`] composes
 //!   [`backfill::run_listing`](crate::backfill::run_listing), which is itself
-//!   `recent_run_dirs` + `is_fire_run_dir` + `run_verdict` — the same three primitives the tree
+//!   `recent_run_dirs` + `records_a_run` + `run_verdict` — the same three primitives the tree
 //!   backfill, the boot activity seed and the info view's run counters run on. There is no
 //!   parallel walk, so `runs`, `trace` and the dashboard cannot disagree about what a run is.
 //! - **The `SERVICE` column is the on-disk segment**, not the `ns::name` an operator types.
@@ -48,7 +48,7 @@ use crate::status::human_duration;
 /// documented bound cannot drift from the code).
 ///
 /// Twenty is a screenful: enough to reach past a morning's failures to the last good run,
-/// short enough that a service firing every five minutes does not bury the other services in
+/// short enough that a service running every five minutes does not bury the other services in
 /// the all-services listing. A corpus is not pruned by afkd (`afkd::prune_runs` is a service,
 /// not a verb), so the bound is the only thing standing between a year-old daemon and a
 /// thousand-line table.
@@ -95,7 +95,7 @@ pub enum RunsError {
     /// `<state dir>/runs` to walk.
     AnchorUnset,
     /// The anchor resolves but its `runs/` directory does not exist — a daemon that has never
-    /// fired, or one whose `runs_dir` directive relocated the corpus (which this reader, like
+    /// ran, or one whose `runs_dir` directive relocated the corpus (which this reader, like
     /// `trace` and the backfill, deliberately does not follow: it loads no config).
     NoRunsBase(PathBuf),
     /// A service was named and has no directory under the corpus.
@@ -105,10 +105,10 @@ pub enum RunsError {
         /// The directory that was looked for.
         path: PathBuf,
     },
-    /// A service was named and has run dirs, but none of them recorded a fire — a bare arming
+    /// A service was named and has run dirs, but none of them recorded a run — a bare arming
     /// dir, or the `init`/`cleanup` lifecycle dir a reload persists. The same
-    /// `is_fire_run_dir` filter the dashboard's `Last Activity` column applies.
-    NoFireRuns {
+    /// `records_a_run` filter the dashboard's `Last Activity` column applies.
+    NoRecordedRuns {
         /// The service as the operator spelled it.
         service: String,
     },
@@ -128,8 +128,8 @@ impl fmt::Display for RunsError {
                 "no runs recorded for {service}: nothing at {}",
                 path.display()
             ),
-            RunsError::NoFireRuns { service } => {
-                write!(f, "{service} has run dirs, but none recorded a fire")
+            RunsError::NoRecordedRuns { service } => {
+                write!(f, "{service} has run dirs, but none recorded a run")
             }
             RunsError::Empty(base) => write!(f, "no runs recorded under {}", base.display()),
         }
@@ -138,7 +138,7 @@ impl fmt::Display for RunsError {
 
 impl std::error::Error for RunsError {}
 
-/// Fold a run corpus into the rows a listing prints: the newest `n` fire-bearing runs of one
+/// Fold a run corpus into the rows a listing prints: the newest `n` run-bearing runs of one
 /// service, or of every service that has any.
 ///
 /// A pure seam — the base is a parameter and the env read (`paths::state_dir`) lives in the
@@ -159,7 +159,7 @@ pub(crate) fn collect(
         return Err(RunsError::NoRunsBase(base.to_path_buf()));
     }
     let Some(service) = service else {
-        // Every service with a corpus. A service whose dirs recorded no fire is **absent**,
+        // Every service with a corpus. A service whose dirs recorded no run is **absent**,
         // not present with zero rows — the same filter the named query turns into a reason.
         let mut groups: Vec<Vec<RunRow>> = backfill::service_segments(base)
             .into_iter()
@@ -187,7 +187,7 @@ pub(crate) fn collect(
     }
     let rows = rows_for(base, &segment, n);
     if rows.is_empty() {
-        return Err(RunsError::NoFireRuns {
+        return Err(RunsError::NoRecordedRuns {
             service: service.to_string(),
         });
     }
@@ -273,7 +273,7 @@ fn cells(row: &RunRow, now_ms: u64) -> [String; 5] {
         match row.ok {
             Some(true) => "ok",
             Some(false) => "failed",
-            // A fire whose root never closed: in flight, or a daemon that went away mid-fire.
+            // A run whose root never closed: in flight, or a daemon that went away mid-run.
             // It lists — it is exactly the run an operator most wants to `trace`.
             None => "unfinished",
         }
@@ -349,7 +349,7 @@ mod tests {
         home.path().join(crate::paths::RUNS_LEAF)
     }
 
-    /// A fire-less **lifecycle** trace: a lone `sandbox` scope wrapper, which every reload of
+    /// A runless **lifecycle** trace: a lone `sandbox` scope wrapper, which every reload of
     /// a sandboxed service persists.
     fn lifecycle() -> Vec<TraceEvent> {
         vec![
@@ -358,7 +358,7 @@ mod tests {
         ]
     }
 
-    /// An **unfinished** fire: a root that opened and never closed.
+    /// An **unfinished** run: a root that opened and never closed.
     fn unfinished() -> Vec<TraceEvent> {
         vec![opened(1, None, NodeKind::Cmd, "claim card", "")]
     }
@@ -384,10 +384,10 @@ mod tests {
                 ("web", "260905-090000-i"),
                 (CORPUS_POOL_COPY, "260904-235959-card-Zz9-1"),
             ],
-            "the grouping, the group order or the fire filter drifted",
+            "the grouping, the group order or the run filter drifted",
         );
         // The verdicts ride along: an ok, a failed, an unfinished, and a `Skipped` root (a
-        // false guard, which the daemon reported as a successful fire).
+        // false guard, which the daemon reported as a successful run).
         assert_eq!(rows[0].ok, None, "the unfinished run carries no verdict");
         assert_eq!(rows[0].took_ms, None);
         assert_eq!(rows[1].ok, Some(false));
@@ -494,20 +494,20 @@ mod tests {
 
         assert_eq!(
             collect(Some(&base), Some("parked"), RUNS_LIMIT),
-            Err(RunsError::NoFireRuns {
+            Err(RunsError::NoRecordedRuns {
                 service: "parked".to_string()
             })
         );
         assert_eq!(
             collect(Some(&base), None, RUNS_LIMIT),
             Err(RunsError::Empty(base.clone())),
-            "a fire-less service must not appear with zero rows",
+            "a runless service must not appear with zero rows",
         );
     }
 
     #[test]
-    fn an_unfinished_fire_still_lists() {
-        // A fire whose root never closed has no verdict, and is exactly the run an operator
+    fn an_unfinished_run_still_lists() {
+        // A run whose root never closed has no verdict, and is exactly the run an operator
         // wants to `trace` — so it lists, reading `-` / `unfinished`. Pinned so a later
         // "filter on run_verdict" refactor reddens here.
         let home = tempfile::tempdir().expect("tempdir");
@@ -523,7 +523,7 @@ mod tests {
             Some("web"),
             RUNS_LIMIT,
         )
-        .expect("an unfinished fire still lists");
+        .expect("an unfinished run still lists");
         assert_eq!(rows.len(), 1);
         assert_eq!((rows[0].took_ms, rows[0].ok), (None, None));
         let line = &render_runs(&rows, NOW, None).lines[1];
@@ -546,7 +546,7 @@ mod tests {
     #[test]
     fn a_missing_runs_base_is_a_reason() {
         // An anchor that resolves onto a home with no `runs/` — a daemon
-        // that has never fired, or one whose `runs_dir` relocated the corpus — names the path
+        // that has never run, or one whose `runs_dir` relocated the corpus — names the path
         // it looked at.
         let home = tempfile::tempdir().expect("tempdir");
         let base = home.path().join(crate::paths::RUNS_LEAF);

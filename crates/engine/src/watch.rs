@@ -8,8 +8,8 @@
 //!   (which [`EventKind`]s), `glob` (path filter, default everything at any depth),
 //!   and `ignore` (exclusions) — a pure function of the event and the config.
 //! - The [`WatchTrigger`]'s drive loop runs the **trailing-debounce** rule: each
-//!   *matching* event opens (or re-arms) a quiet window, and the service fires
-//!   **once** after `debounce` of quiet (a burst of saves collapses to one fire).
+//!   *matching* event opens (or re-arms) a quiet window, and the service runs
+//!   **once** after `debounce` of quiet (a burst of saves collapses to one run).
 //!   The quiet timer is the existing monotonic [`Clock`] —
 //!   never the `WallClock` — so determinism and stop-responsiveness carry over.
 //!
@@ -17,7 +17,7 @@
 //! unwatchable root at arm) ends the drive with [`DriveOutcome::Faulted`], so the
 //! supervisor parks the service `Crashed` with the reason. The `Trigger::drive`
 //! contract requires it: draining instead would leave the service looking armed and
-//! healthy while it can never fire.
+//! healthy while it can never run.
 //!
 //! **No real filesystem is needed to test any of this.** A fake `FsWatch` emitting
 //! scripted [`PathEvent`]s plus a `FakeClock` driving
@@ -33,7 +33,7 @@
 //! one-shot `DebounceTimer` that waits `debounce` on the monotonic [`Clock`] and
 //! then flips that child. A `next_events` returning `Interrupted` is disambiguated by
 //! the real `stop`: a real-stop flip drains the loop; a child-only flip is the quiet
-//! window elapsing, which fires. Each matching batch re-arms a fresh timer (resets
+//! window elapsing, which runs. Each matching batch re-arms a fresh timer (resets
 //! the window). The timer drives its wait on the **same injected `Clock`** the
 //! interval trigger uses, so the whole thing stays deterministic under `FakeClock`
 //! and a graceful shutdown cancels it promptly.
@@ -44,10 +44,10 @@
 //! debounce → run_once → next_events`. Events that arrive *during* a synchronous
 //! `run_once` are **buffered by the adapter's channel** and delivered on the next
 //! `next_events`, where they are drained, debounced, and collapsed to **one**
-//! follow-up fire ([`FireSlot`]). Because the run is synchronous, no second run can
+//! follow-up run ([`RunSlot`]). Because the run is synchronous, no second run can
 //! start while one is in flight, and no mark can be lost: the buffered events are
-//! still there to read after the run returns. The [`FireSlot`] records the single
-//! pending fire honestly — it is the coalescing *state shape*; the no-overlap
+//! still there to read after the run returns. The [`RunSlot`] records the single
+//! pending run honestly — it is the coalescing *state shape*; the no-overlap
 //! *guarantee* comes from the synchronous loop, not from the slot being atomic
 //! (it is not shared across threads here).
 
@@ -58,13 +58,13 @@ use afkd_config::glob_matches;
 
 use crate::clock::{Clock, WaitOutcome};
 use crate::context::RunContext;
-use crate::fire::{FireGate, FireSlot};
 use crate::fswatch::{EventKind, FsWatch, PathEvent, WatchOutcome};
+use crate::run::{RunGate, RunSlot};
 use crate::step::StepsRunner;
 use crate::sync::StopToken;
 use crate::trigger::DriveOutcome;
 
-/// A validated `watch` filter: which event kinds fire, which path globs match, and
+/// A validated `watch` filter: which event kinds run, which path globs match, and
 /// which globs are ignored (ADR-0016 §3). All matching is pure and host-independent.
 ///
 /// Defaults follow the DSL: `events` empty ⇒ every kind; `globs` empty ⇒ everything
@@ -173,13 +173,13 @@ impl WatchFilter {
     }
 }
 
-/// Fires a service on filesystem change: *block on the source → filter → debounce a
-/// burst to one fire → run once → re-evaluate* (ADR-0016 §3/§6).
+/// Runs a service on filesystem change: *block on the source → filter → debounce a
+/// burst to one run → run once → re-evaluate* (ADR-0016 §3/§6).
 ///
 /// Owns the [`FsWatch`] source and the pure [`WatchFilter`], plus the monotonic
 /// [`Clock`] used for the debounce quiet-window timer (an `Arc` so the one-shot
 /// timer thread can share it — the same clock the interval trigger waits on). The
-/// drive loop is single-threaded and synchronous, so fires never overlap and the
+/// drive loop is single-threaded and synchronous, so runs never overlap and the
 /// adapter's buffer makes the single-slot rule (§4) hold without a cross-thread slot.
 pub struct WatchTrigger {
     source: Box<dyn FsWatch + Send + Sync>,
@@ -188,9 +188,9 @@ pub struct WatchTrigger {
     /// The monotonic clock the debounce timer waits on.
     clock: Arc<dyn Clock + Send + Sync>,
     base: RunContext,
-    /// The operator force-fire gate (`[t]`): a `request` wakes an idle watch to run
-    /// once, disambiguated from a real stop by the fire-scoped child token.
-    gate: FireGate,
+    /// The operator run-now gate (`[t]`): a `request` wakes an idle watch to run
+    /// once, disambiguated from a real stop by the run-scoped child token.
+    gate: RunGate,
 }
 
 impl WatchTrigger {
@@ -213,14 +213,14 @@ impl WatchTrigger {
             debounce,
             clock,
             base,
-            gate: FireGate::new(),
+            gate: RunGate::new(),
         }
     }
 
     /// Run the watch loop until `stop` is flipped (ADR-0016 §6). Each batch of raw
     /// events is filtered; a matching event opens (or re-arms) the debounce window;
-    /// the service fires once the window is quiet, coalescing further mid-run events
-    /// into the single [`FireSlot`].
+    /// the service runs once the window is quiet, coalescing further mid-run events
+    /// into the single [`RunSlot`].
     ///
     /// Returns [`DriveOutcome::Drained`] for every ordinary end, and
     /// [`DriveOutcome::Faulted`] when the source reports it could not start
@@ -228,17 +228,17 @@ impl WatchTrigger {
     /// recover from, so the supervisor parks the service `Crashed` with the reason
     /// rather than leaving it armed and idle.
     fn run(&self, runner: &(dyn StepsRunner + Sync), stop: &StopToken) -> DriveOutcome {
-        let mut slot = FireSlot::new();
+        let mut slot = RunSlot::new();
         // `armed` is true while a debounce window is open: a matching event has
         // arrived and we are waiting for quiet.
         let mut armed = false;
         loop {
             if stop.is_stopped() {
-                // A real stop drains a still-pending force-fire — a shutdown is not a fire.
+                // A real stop drains a still-pending forced run — a shutdown is not a run.
                 self.gate.take();
                 return DriveOutcome::Drained;
             }
-            // An operator `[t]` force-fire (set between beats, in the UI-gate race, or
+            // An operator `[t]` forced run (set between beats, in the UI-gate race, or
             // while a debounce window was open) runs once at the top of the beat and does
             // not disturb the (possibly still-armed) window.
             if self.gate.take() {
@@ -249,7 +249,7 @@ impl WatchTrigger {
                 let outcome = self.wait_armed(stop);
                 if stop.is_stopped() {
                     // A real stop (propagated into the debounce child) drains the
-                    // loop — a shutdown is not a quiet-window fire.
+                    // loop — a shutdown is not a quiet-window run.
                     self.gate.take();
                     return DriveOutcome::Drained;
                 }
@@ -258,7 +258,7 @@ impl WatchTrigger {
                     // one resets the window (stay armed, re-arm a fresh timer); a
                     // batch with no match leaves the window open (also stay armed).
                     WatchOutcome::Events(_) => {}
-                    // The quiet timer elapsed with no new event: fire once.
+                    // The quiet timer elapsed with no new event: run once.
                     WatchOutcome::Interrupted => {
                         armed = false;
                         slot.mark();
@@ -276,7 +276,7 @@ impl WatchTrigger {
                 }
             } else {
                 // Idle: block on the source under the gate's wake child so an operator
-                // fire wakes it at once (the child is flipped by `request`), while a real
+                // run wakes it at once (the child is flipped by `request`), while a real
                 // stop still cascades in and drains.
                 let wake = self.gate.begin_wait(stop);
                 let outcome = self.source.next_events(&wake);
@@ -290,8 +290,8 @@ impl WatchTrigger {
                         // opened): loop back and block again.
                     }
                     WatchOutcome::Interrupted => {
-                        // Distinguish a force-fire (the wake child flipped, but not the
-                        // real stop) from a real stop / the source draining: a fire loops
+                        // Distinguish a forced run (the wake child flipped, but not the
+                        // real stop) from a real stop / the source draining: a run loops
                         // back so the top-of-loop `take` runs it; anything else ends the
                         // loop.
                         let forced = wake.is_stopped() && !stop.is_stopped();
@@ -348,7 +348,7 @@ impl DebounceTimer {
     /// Arm a one-shot timer that flips `child` after `debounce`, timing the wait on
     /// the shared monotonic `clock`. A `Clock::wait` that elapses means the window
     /// went quiet ⇒ flip the child so the blocked `next_events` returns
-    /// `Interrupted` = "fire"; an interrupted wait means the child was already
+    /// `Interrupted` = "run"; an interrupted wait means the child was already
     /// flipped (a new batch or a real stop), so there is nothing to do.
     fn arm(clock: Arc<dyn Clock + Send + Sync>, debounce: Duration, child: StopToken) -> Self {
         let handle = std::thread::Builder::new()
@@ -385,7 +385,7 @@ impl crate::trigger::Trigger for WatchTrigger {
         self.run(runner, stop)
     }
 
-    fn fire(&self) {
+    fn run_now(&self) {
         self.gate.request();
     }
 }
@@ -534,7 +534,7 @@ mod tests {
     /// A watched root may name a **file**, and every event about it *is* that root —
     /// stripping leaves the empty string, which matches no pattern. Such an event
     /// anchors on the root's own file name instead, which is what makes
-    /// `paths "docs" "README.md"` + `glob "**/*.md"` fire on the README half.
+    /// `paths "docs" "README.md"` + `glob "**/*.md"` run on the README half.
     ///
     /// The roots are the shipped flagship pair, under a unicode work dir: the two
     /// entries have different shapes (a directory and a file) and a shared prefix.
@@ -551,7 +551,7 @@ mod tests {
         assert_eq!(f.relative(std::path::Path::new(readme)), "README.md");
         assert!(
             f.passes(&ev(readme, EventKind::Modify)),
-            "the file half of `paths \"docs\" \"README.md\"` must fire"
+            "the file half of `paths \"docs\" \"README.md\"` must run"
         );
         // The directory half is unaffected, at any depth.
         assert!(f.passes(&ev("/srv/données/docs/guide.md", EventKind::Modify)));
@@ -604,48 +604,48 @@ mod tests {
     // --- WatchTrigger drive (filter + debounce + single-slot) --------------
 
     #[test]
-    fn a_burst_collapses_to_one_fire() {
+    fn a_burst_collapses_to_one_run() {
         // Three matching batches arrive back-to-back while armed (each a "reset"),
-        // then the quiet timer elapses → exactly ONE fire, then the source drains.
+        // then the quiet timer elapses → exactly ONE run, then the source drains.
         // The first three armed waits are interrupted by a NEW batch (the timer's
         // clock wait is cut short → UntilStop ticks); the fourth window goes quiet
-        // (an Elapsed tick) and fires.
+        // (an Elapsed tick) and runs.
         let script = WatchScript::new()
             .events(vec![ev("/work/a.md", EventKind::Modify)]) // idle → arm (no timer)
             .events(vec![ev("/work/b.md", EventKind::Modify)]) // reset #1 (armed wait)
             .events(vec![ev("/work/c.md", EventKind::Modify)]) // reset #2 (armed wait)
-            .quiet() // armed wait whose window goes quiet → fire
+            .quiet() // armed wait whose window goes quiet → run
             .interrupted(); // drain
                             // One timer per *armed* wait (the idle arming read spawns none): the two
                             // resets' timers are cut short by the next batch flipping the child
-                            // (UntilStop wakes on that flip, no fire); the third armed wait's window
-                            // elapses (Elapsed → the timer flips the child = "fire").
+                            // (UntilStop wakes on that flip, no run); the third armed wait's window
+                            // elapses (Elapsed → the timer flips the child = "run").
         let (trigger, runner, stop) = trigger_with(
             script,
             filter(vec![], &["**/*.md"], &[]),
             [Tick::UntilStop, Tick::UntilStop, Tick::Elapsed],
         );
         trigger.drive(&runner, &FakeClock::new([]), &stop);
-        assert_eq!(runner.runs(), 1, "a burst collapses to exactly one fire");
+        assert_eq!(runner.runs(), 1, "a burst collapses to exactly one run");
     }
 
     #[test]
-    fn an_event_matching_no_glob_does_not_fire() {
+    fn an_event_matching_no_glob_does_not_run() {
         // A `.txt` change matches the `**/*.md` glob's complement: it never arms,
-        // and the next batch is the interrupt that ends the loop → zero fires.
+        // and the next batch is the interrupt that ends the loop → zero runs.
         let script = WatchScript::new()
             .events(vec![ev("/work/notes.txt", EventKind::Modify)])
             .interrupted();
         let (trigger, runner, stop) =
             trigger_with(script, filter(vec![], &["**/*.md"], &[]), [Tick::Elapsed]);
         trigger.drive(&runner, &FakeClock::new([]), &stop);
-        assert_eq!(runner.runs(), 0, "a non-matching event must not fire");
+        assert_eq!(runner.runs(), 0, "a non-matching event must not run");
     }
 
     #[test]
     fn stop_during_an_idle_block_drains_promptly() {
         // The source returns Interrupted immediately (the stop seam at the source):
-        // the loop ends with no fire.
+        // the loop ends with no run.
         let script = WatchScript::new().interrupted();
         let (trigger, runner, stop) =
             trigger_with(script, filter(vec![], &[], &[]), [Tick::Elapsed]);
@@ -659,17 +659,17 @@ mod tests {
     }
 
     #[test]
-    fn events_during_a_run_coalesce_to_one_follow_up_fire() {
-        // Single-slot no-overlap (§4): a first matching burst fires once; while that
+    fn events_during_a_run_coalesce_to_one_follow_up_run() {
+        // Single-slot no-overlap (§4): a first matching burst runs once; while that
         // run is "in flight" the adapter buffers more matching events, which the
-        // next idle read drains and debounces into exactly ONE follow-up fire. The
-        // last fire is never dropped. The fake delivers the buffered batch right
-        // after the first fire, then a quiet window, then drains.
+        // next idle read drains and debounces into exactly ONE follow-up run. The
+        // last run is never dropped. The fake delivers the buffered batch right
+        // after the first run, then a quiet window, then drains.
         let script = WatchScript::new()
             .events(vec![ev("/work/a.md", EventKind::Modify)]) // arm
-            .quiet() // fire #1
+            .quiet() // run #1
             .events(vec![ev("/work/b.md", EventKind::Modify)]) // buffered-during-run → arm
-            .quiet() // fire #2 (the follow-up)
+            .quiet() // run #2 (the follow-up)
             .interrupted();
         let (trigger, runner, stop) = trigger_with(
             script,
@@ -686,12 +686,12 @@ mod tests {
 
     #[test]
     fn a_non_matching_batch_while_armed_keeps_waiting() {
-        // While armed, a batch with no matching event neither fires nor disarms; the
-        // following quiet window fires once.
+        // While armed, a batch with no matching event neither runs nor disarms; the
+        // following quiet window runs once.
         let script = WatchScript::new()
             .events(vec![ev("/work/a.md", EventKind::Modify)]) // arm
             .events(vec![ev("/work/skip.txt", EventKind::Modify)]) // no match: stays armed
-            .quiet() // fire
+            .quiet() // run
             .interrupted();
         let (trigger, runner, stop) = trigger_with(
             script,
@@ -703,9 +703,9 @@ mod tests {
     }
 
     #[test]
-    fn real_stop_while_armed_drains_without_firing() {
+    fn real_stop_while_armed_drains_without_running() {
         // While armed and waiting out the window, a real stop arrives: the loop must
-        // drain and NOT fire (a real shutdown is not a quiet-window fire). The
+        // drain and NOT run (a real shutdown is not a quiet-window run). The
         // scripted source flips the real stop then returns Interrupted.
         let script = WatchScript::new()
             .events(vec![ev("/work/a.md", EventKind::Modify)]) // arm
@@ -713,34 +713,34 @@ mod tests {
         let (trigger, runner, stop) =
             trigger_with(script, filter(vec![], &["**/*.md"], &[]), [Tick::UntilStop]);
         trigger.drive(&runner, &FakeClock::new([]), &stop);
-        assert_eq!(runner.runs(), 0, "a real stop while armed does not fire");
+        assert_eq!(runner.runs(), 0, "a real stop while armed does not run");
     }
 
     #[test]
-    fn a_pending_force_fire_runs_once_at_the_top_of_the_beat() {
-        // An operator `[t]` force-fire on an idle watch service runs once, whatever
-        // the filesystem does. A pre-`fire()` is taken at the top of the first beat (before
+    fn a_pending_forced_run_runs_once_at_the_top_of_the_beat() {
+        // An operator `[t]` forced run on an idle watch service runs once, whatever
+        // the filesystem does. A pre-`run_now()` is taken at the top of the first beat (before
         // any source read); the exhausted source then drains the loop. Exactly one run.
         let (trigger, runner, stop) = trigger_with(
             WatchScript::new().interrupted(),
             filter(vec![], &[], &[]),
             [],
         );
-        trigger.fire(); // operator pressed `t` before the loop parks
+        trigger.run_now(); // operator pressed `t` before the loop parks
         trigger.drive(&runner, &FakeClock::new([]), &stop);
         assert_eq!(
             runner.runs(),
             1,
-            "a forced fire runs once with no filesystem event"
+            "a forced run executes once with no filesystem event"
         );
     }
 
     #[test]
-    fn a_force_fire_while_idle_blocked_wakes_and_runs_once() {
-        // A fire that arrives while the watch is BLOCKED on an idle source
+    fn a_forced_run_while_idle_blocked_wakes_and_runs_once() {
+        // A run that arrives while the watch is BLOCKED on an idle source
         // read wakes it immediately (the gate flips the wait's child), and it runs once —
         // then the exhausted source drains. The idle read blocks on the wake child
-        // (`.quiet()`) until the fire from the other thread flips it.
+        // (`.quiet()`) until the run from the other thread flips it.
         let stop = StopToken::new();
         let source = Box::new(FakeFsWatch::new(WatchScript::new().quiet(), stop.clone()));
         let blocked = source.entered();
@@ -758,10 +758,10 @@ mod tests {
         let r = Arc::clone(&runner);
         let s = stop.clone();
         let driver = std::thread::spawn(move || t.drive(r.as_ref(), &FakeClock::new([]), &s));
-        // Block until the source read has provably parked, so the fire below lands
+        // Block until the source read has provably parked, so the run below lands
         // *during* the idle block rather than merely after a guessed pause.
         blocked.wait();
-        trigger.fire();
+        trigger.run_now();
         driver.join().unwrap();
 
         assert_eq!(
@@ -788,14 +788,14 @@ mod tests {
             trigger.drive(&runner, &FakeClock::new([]), &stop),
             DriveOutcome::Faulted(REASON.to_string())
         );
-        assert_eq!(runner.runs(), 0, "a source that never armed cannot fire");
+        assert_eq!(runner.runs(), 0, "a source that never armed cannot run");
     }
 
     /// The same fault from an **armed** window: a watcher that dies mid-debounce must
-    /// not be mistaken for the window going quiet (which would fire a service whose
+    /// not be mistaken for the window going quiet (which would run a service whose
     /// watch is gone). It ends the drive as a fault, with no run.
     #[test]
-    fn a_source_that_dies_mid_window_faults_without_firing() {
+    fn a_source_that_dies_mid_window_faults_without_running() {
         const REASON: &str =
             "cannot watch `/srv/données/README.md`: Permission denied (os error 13)";
         let script = WatchScript::new()

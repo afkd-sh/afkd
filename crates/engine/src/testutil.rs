@@ -795,7 +795,7 @@ impl Clock for FakeClock {
 /// A [`WallClock`] returning scripted [`CivilTime`]s, one per [`civil_now`] call.
 ///
 /// Deterministic, like [`FakeClock`] for the monotonic side: the wall-clock
-/// triggers read civil time through this to compute their next-fire gap with zero
+/// triggers read civil time through this to compute their next-run gap with zero
 /// real time or zone files. Each `civil_now` pops the next scripted time; once the
 /// script is exhausted it repeats the last value (so a `drive` loop that re-reads
 /// the clock after its scripted ticks does not panic). The `tz` argument is recorded
@@ -858,7 +858,7 @@ enum WatchStep {
     Events(Vec<PathEvent>),
     /// Block on the passed token until it is flipped, then return `Interrupted` —
     /// the "quiet window" case: in an armed wait the debounce timer flips the
-    /// debounce-scoped child, so this returns `Interrupted` = "fire".
+    /// debounce-scoped child, so this returns `Interrupted` = "run".
     Quiet,
     /// Return `Interrupted` immediately — the stop-at-source case during an idle
     /// block (the real stop is already flipped).
@@ -879,14 +879,14 @@ enum WatchStep {
 ///
 /// It holds the trigger's real run stop so a [`WatchStep::StopThenInterrupted`] step
 /// can model a graceful shutdown that arrives mid-window. The trigger hands
-/// `next_events` a fire-scoped *child* of the run stop (the `[t]` gate wake), so the
+/// `next_events` a run-scoped *child* of the run stop (the `[t]` gate wake), so the
 /// arg can no longer be scraped for the run stop — flipping a child never cascades
 /// back up to its parent, so the real stop must be injected here.
 pub struct FakeFsWatch {
     steps: Mutex<VecDeque<WatchStep>>,
     run_stop: StopToken,
-    /// Flipped as a blocking step ([`WatchStep::Quiet`]) parks, so a test firing from
-    /// another thread can prove the fire arrived *during* the block.
+    /// Flipped as a blocking step ([`WatchStep::Quiet`]) parks, so a test delivering from
+    /// another thread can prove the run arrived *during* the block.
     entered: Handshake,
 }
 
@@ -911,7 +911,7 @@ impl WatchScript {
 
     /// The next (armed) `next_events` blocks until the debounce child is flipped,
     /// then returns `Interrupted` — i.e. the quiet window elapsed and the trigger
-    /// fires.
+    /// runs.
     pub fn quiet(mut self) -> Self {
         self.steps.push(WatchStep::Quiet);
         self
@@ -952,7 +952,7 @@ impl FakeFsWatch {
     }
 
     /// The latch a blocking `next_events` flips as it parks — block on it to know the
-    /// source read is genuinely blocked before firing from another thread.
+    /// source read is genuinely blocked before delivering from another thread.
     pub fn entered(&self) -> Handshake {
         self.entered.clone()
     }
@@ -971,7 +971,7 @@ impl FsWatch for FakeFsWatch {
             // The quiet-window case: this is an *armed* read, so `stop` is the
             // debounce-scoped child the trigger's one-shot timer flips when the
             // window elapses. Block until that flip, then report `Interrupted` =
-            // "the window went quiet" → the trigger fires.
+            // "the window went quiet" → the trigger runs.
             Some(WatchStep::Quiet) => {
                 self.entered.signal();
                 block_until_stopped(stop);
@@ -979,7 +979,7 @@ impl FsWatch for FakeFsWatch {
             }
             // A real shutdown arriving mid-window: flip the real run stop, which
             // cascades into the debounce child `stop`, then report `Interrupted`. The
-            // trigger disambiguates by reading the real stop and drains without firing.
+            // trigger disambiguates by reading the real stop and drains without running.
             Some(WatchStep::StopThenInterrupted) => {
                 self.run_stop.stop();
                 block_until_stopped(stop);
@@ -1004,15 +1004,15 @@ fn block_until_stopped(stop: &StopToken) {
 /// modelling what the real webhook adapter would do on the next `next_delivery` call.
 #[derive(Debug, Clone)]
 enum DeliveryStep {
-    /// Return [`DeliveryOutcome::Fired`] immediately — an authenticated request arrived.
-    Fired,
+    /// Return [`DeliveryOutcome::Delivered`] immediately — an authenticated request arrived.
+    Delivered,
     /// Return [`DeliveryOutcome::Interrupted`] immediately — the stop-at-source case
     /// (the real stop is already flipped, or the server drained).
     Interrupted,
     /// Block on the passed token until it is flipped, then return `Interrupted` — the
-    /// idle-block case a force-fire (`[t]`) wakes: the trigger's `[t]` gate flips the
+    /// idle-block case a forced run (`[t]`) wakes: the trigger's `[t]` gate flips the
     /// wake child, so this returns `Interrupted` and the trigger disambiguates it as a
-    /// force-fire (the wake child flipped, not the real stop).
+    /// force a run of (the wake child flipped, not the real stop).
     Blocked,
     /// Flip the **real** run stop (captured on the first call), then block until the
     /// passed token is flipped (the cascade reaches the wake child) and return
@@ -1025,24 +1025,24 @@ enum DeliveryStep {
 
 /// A scripted, OS-free [`WebhookSource`] for the `webhook` trigger tests: it replays a
 /// [`DeliveryScript`] of [`DeliveryStep`]s, one per `next_delivery` call, so the whole
-/// fire + single-slot coalescing path is exercised with **no real HTTP server** (exactly
+/// run + single-slot coalescing path is exercised with **no real HTTP server** (exactly
 /// as [`FakeFsWatch`] does for the filesystem and [`FakeClock`] for time).
 ///
 /// It holds the trigger's real run stop so a [`DeliveryStep::StopThenInterrupted`] step
 /// can model a graceful shutdown arriving mid-block. The trigger hands `next_delivery` a
-/// fire-scoped *child* of the run stop (the `[t]` gate wake), so the arg can no longer be
+/// run-scoped *child* of the run stop (the `[t]` gate wake), so the arg can no longer be
 /// scraped for the run stop — flipping a child never cascades back up to its parent, so
 /// the real stop must be injected here.
 pub struct FakeWebhookSource {
     steps: Mutex<VecDeque<DeliveryStep>>,
     run_stop: StopToken,
-    /// Flipped as a blocking step ([`DeliveryStep::Blocked`]) parks, so a test firing
-    /// from another thread can prove the fire arrived *during* the block.
+    /// Flipped as a blocking step ([`DeliveryStep::Blocked`]) parks, so a test delivering
+    /// from another thread can prove the run arrived *during* the block.
     entered: Handshake,
 }
 
 /// A builder for a [`FakeWebhookSource`]'s scripted [`DeliveryStep`] sequence — reads in
-/// test order (`.fired().interrupted()`), one step consumed per `next_delivery`.
+/// test order (`.delivered().interrupted()`), one step consumed per `next_delivery`.
 #[derive(Default)]
 pub struct DeliveryScript {
     steps: Vec<DeliveryStep>,
@@ -1054,9 +1054,9 @@ impl DeliveryScript {
         Self::default()
     }
 
-    /// The next `next_delivery` returns `Fired` immediately (an authenticated request).
-    pub fn fired(mut self) -> Self {
-        self.steps.push(DeliveryStep::Fired);
+    /// The next `next_delivery` returns `Delivered` immediately (an authenticated request).
+    pub fn delivered(mut self) -> Self {
+        self.steps.push(DeliveryStep::Delivered);
         self
     }
 
@@ -1067,7 +1067,7 @@ impl DeliveryScript {
     }
 
     /// The next `next_delivery` blocks until the wake child is flipped, then returns
-    /// `Interrupted` — the idle block a `[t]` force-fire wakes.
+    /// `Interrupted` — the idle block a `[t]` forced run wakes.
     pub fn blocked(mut self) -> Self {
         self.steps.push(DeliveryStep::Blocked);
         self
@@ -1102,7 +1102,7 @@ impl FakeWebhookSource {
     }
 
     /// The latch a blocking `next_delivery` flips as it parks — block on it to know the
-    /// source read is genuinely blocked before firing from another thread.
+    /// source read is genuinely blocked before delivering from another thread.
     pub fn entered(&self) -> Handshake {
         self.entered.clone()
     }
@@ -1112,7 +1112,7 @@ impl WebhookSource for FakeWebhookSource {
     fn next_delivery(&self, stop: &StopToken) -> DeliveryOutcome {
         let step = lock(&self.steps).pop_front();
         match step {
-            Some(DeliveryStep::Fired) => DeliveryOutcome::Fired,
+            Some(DeliveryStep::Delivered) => DeliveryOutcome::Delivered,
             // The source drains: return `Interrupted` at once. An exhausted script
             // (`None`) behaves the same — a quiet source that ends.
             Some(DeliveryStep::Interrupted) | None => DeliveryOutcome::Interrupted,
@@ -1125,7 +1125,7 @@ impl WebhookSource for FakeWebhookSource {
             }
             // A real shutdown arriving mid-block: flip the real run stop, which cascades
             // into the wake child `stop`, then report `Interrupted`. The trigger
-            // disambiguates by reading the real stop and drains without firing.
+            // disambiguates by reading the real stop and drains without running.
             Some(DeliveryStep::StopThenInterrupted) => {
                 self.run_stop.stop();
                 block_until_stopped(stop);
@@ -1292,14 +1292,14 @@ impl ProcessGroups for MockProcessGroups {
     }
 }
 
-/// A [`StepsRunner`] that counts fires and returns a fixed [`Signal`].
+/// A [`StepsRunner`] that counts runs and returns a fixed [`Signal`].
 pub struct CountingRunner {
     runs: AtomicUsize,
     reply: Signal,
 }
 
 impl CountingRunner {
-    /// A runner that returns [`Signal::Proceed`] on each fire.
+    /// A runner that returns [`Signal::Proceed`] on each run.
     pub fn new() -> Self {
         Self {
             runs: AtomicUsize::new(0),
@@ -1327,8 +1327,8 @@ impl StepsRunner for CountingRunner {
 
     fn run_body(&self, _base: &RunContext, body: &[Step]) -> Signal {
         // An empty body (the default `init`/`cleanup`) is an immediate Proceed and
-        // is *not* counted as a fire — so a service with empty lifecycle bodies
-        // counts exactly as before. A non-empty body is treated as one fire,
+        // is *not* counted as a run — so a service with empty lifecycle bodies
+        // counts exactly as before. A non-empty body is treated as one run,
         // mirroring `run_once`.
         if body.is_empty() {
             return Signal::Proceed;
@@ -1347,7 +1347,7 @@ impl StepsRunner for CountingRunner {
 /// §5) by planting a sentinel step, and records the per-run sandbox stack so a
 /// test can confirm `init`/`cleanup` ran under the service sandbox (§7).
 pub struct RecordingRunner {
-    /// The tag of each body run, in call order (e.g. `"init"`, `"fire"`, `"cleanup"`).
+    /// The tag of each body run, in call order (e.g. `"init"`, `"run"`, `"cleanup"`).
     seen: Arc<Mutex<Vec<String>>>,
     /// Tags whose run must return [`Signal::Fault`] (e.g. a faulting `init`).
     faulting: HashSet<String>,
@@ -1437,7 +1437,7 @@ impl Default for RecordingRunner {
 
 impl StepsRunner for RecordingRunner {
     fn run_once(&self, base: &RunContext) -> Signal {
-        self.record(base, &Self::body("fire"))
+        self.record(base, &Self::body("run"))
     }
 
     fn run_body(&self, base: &RunContext, body: &[Step]) -> Signal {
@@ -1450,15 +1450,15 @@ impl StepsRunner for RecordingRunner {
 /// what the body *returned* and what the run was *given* (working dir, scratch dir,
 /// env, thread, seams).
 ///
-/// It is deliberately **passive** — it never fires anything, never blocks, and never
+/// It is deliberately **passive** — it never runs anything, never blocks, and never
 /// looks at a clock — so it introduces no timing coupling into a test that sequences
-/// with barriers. A double that has to *act* during its run (fire re-entrantly, seed a
+/// with barriers. A double that has to *act* during its run (run re-entrantly, seed a
 /// board, destroy the working dir) stays local to its test with a comment saying so.
 ///
 /// Three shapes fold into this one type:
 ///
 /// - **scripted signals** — [`new`](Self::new)/[`proceeding`](Self::proceeding): each
-///   fire pops the next [`Signal`], and an exhausted script proceeds forever.
+///   run pops the next [`Signal`], and an exhausted script proceeds forever.
 /// - **crafted facts** — [`with_facts`](Self::with_facts): the drive loop's
 ///   [`run_once_facts`](StepsRunner::run_once_facts) returns them verbatim, which is
 ///   how a test drives the terminal lifecycle dispatch off a known aggregate.
@@ -1466,15 +1466,15 @@ impl StepsRunner for RecordingRunner {
 ///   [`recover::recovering`](crate::recover::recovering) *before* it unwinds, so a test
 ///   can prove the body ran inside a `RecoveryScope`.
 pub struct ScriptRunner {
-    /// Replayed one per fire; an exhausted script yields [`Signal::Proceed`].
+    /// Replayed one per run; an exhausted script yields [`Signal::Proceed`].
     signals: Mutex<VecDeque<Signal>>,
-    /// Every context handed to a fire, in call order.
+    /// Every context handed to a run, in call order.
     seen: Mutex<Vec<RunContext>>,
     /// `Some` ⇒ [`StepsRunner::run_once_facts`] returns these verbatim.
     facts: Option<RunFacts>,
-    /// `Some` ⇒ each fire panics with this message instead of returning.
+    /// `Some` ⇒ each run panics with this message instead of returning.
     panic: Option<String>,
-    /// Whether the last fire ran inside a panic `RecoveryScope`, sampled **on the
+    /// Whether the last run ran inside a panic `RecoveryScope`, sampled **on the
     /// running thread** immediately before the panic (it is a thread-local, so it
     /// cannot be read afterwards from the test's thread). Always sampled — the store
     /// is free, and the accessor simply goes unread for a non-panicking runner.
@@ -1482,7 +1482,7 @@ pub struct ScriptRunner {
 }
 
 impl ScriptRunner {
-    /// A runner replaying `signals`, one per fire, then proceeding forever.
+    /// A runner replaying `signals`, one per run, then proceeding forever.
     pub fn new(signals: impl IntoIterator<Item = Signal>) -> Self {
         Self {
             signals: Mutex::new(signals.into_iter().collect()),
@@ -1493,7 +1493,7 @@ impl ScriptRunner {
         }
     }
 
-    /// A runner whose every fire proceeds cleanly.
+    /// A runner whose every run proceeds cleanly.
     pub fn proceeding() -> Self {
         Self::new([])
     }
@@ -1507,7 +1507,7 @@ impl ScriptRunner {
         }
     }
 
-    /// A runner whose every fire panics with `msg`, modelling a unit body that blows
+    /// A runner whose every run panics with `msg`, modelling a unit body that blows
     /// up mid-run. Read [`recovering_at_run`](Self::recovering_at_run) afterwards to
     /// prove it ran under a `RecoveryScope`.
     pub fn panicking(msg: impl Into<String>) -> Self {
@@ -1517,17 +1517,17 @@ impl ScriptRunner {
         }
     }
 
-    /// Every context handed to a fire, in call order.
+    /// Every context handed to a run, in call order.
     pub fn seen(&self) -> Vec<RunContext> {
         lock(&self.seen).clone()
     }
 
-    /// How many fires the runner was asked for.
+    /// How many runs the runner was asked for.
     pub fn runs(&self) -> usize {
         lock(&self.seen).len()
     }
 
-    /// Whether the most recent fire ran inside a panic `RecoveryScope`.
+    /// Whether the most recent run ran inside a panic `RecoveryScope`.
     pub fn recovering_at_run(&self) -> bool {
         self.recovering_at_run.load(Ordering::SeqCst)
     }
@@ -1704,16 +1704,16 @@ impl LogSink for RecordingSink {
 
 /// A [`Reporter`] double recording every observed event as a tagged string, in
 /// call order (ADR-0024) — so a supervisor/interp test can assert the
-/// `service_armed → fire_started → step_entered* → fire_ok/fire_failed` sequence.
+/// `service_armed → run_started → step_entered* → run_ok/run_failed` sequence.
 /// `Mutex`-backed and shared via [`RecordingReporter::events`] so a test reads the
 /// log after the supervisor has consumed the service.
 ///
 /// ## Three events are inert by default
 ///
-/// `service_stopping`, `agent_finished` and `service_next_fire` are **not** recorded
+/// `service_stopping`, `agent_finished` and `service_next_run` are **not** recorded
 /// unless a test asks for them by name ([`recording_stopping`](Self::recording_stopping),
 /// [`recording_agent_finished`](Self::recording_agent_finished),
-/// [`recording_next_fire`](Self::recording_next_fire)). Each fires on a path the
+/// [`recording_next_run`](Self::recording_next_run)). Each fires on a path the
 /// exact-match vectors span — a drain, every `run_agent`, every beat of a drive loop —
 /// so recording them by default would splice entries into ~30 assertions that name the
 /// whole sequence. Opting in is per-recorder, so the test that *is* about the drain
@@ -1725,13 +1725,13 @@ pub struct RecordingReporter {
     /// rather than a poll — the shape that keeps a control-sequencing test free of
     /// `sleep`.
     recorded: Condvar,
-    /// The raw `remaining` of each `service_next_fire`, kept alongside its tag so a
+    /// The raw `remaining` of each `service_next_run`, kept alongside its tag so a
     /// countdown test can assert the values rather than their presence. Only pushed
-    /// when [`Self::recording_next_fire`] opted in.
-    next_fires: Mutex<Vec<Option<Duration>>>,
+    /// when [`Self::recording_next_run`] opted in.
+    next_runs: Mutex<Vec<Option<Duration>>>,
     record_stopping: bool,
     record_agent_finished: bool,
-    record_next_fire: bool,
+    record_next_run: bool,
 }
 
 impl RecordingReporter {
@@ -1756,19 +1756,19 @@ impl RecordingReporter {
 
     /// Also record `agent_finished:{service}`. Off by default because every
     /// `run_agent` emits it, which would inject a spurious event into the vectors
-    /// that assert a fire's whole sequence.
+    /// that assert a run's whole sequence.
     pub fn recording_agent_finished(mut self) -> Self {
         self.record_agent_finished = true;
         self
     }
 
-    /// Also record the next-fire countdown, two ways: the tag
-    /// `next_fire:{service}:{some|none}` (presence, for a jittered instant nobody can
-    /// pin) and the raw `remaining` on [`Self::next_fires`] (the value, for a test
+    /// Also record the next-run countdown, two ways: the tag
+    /// `next_run:{service}:{some|none}` (presence, for a jittered instant nobody can
+    /// pin) and the raw `remaining` on [`Self::next_runs`] (the value, for a test
     /// that *is* about the countdown). Off by default because a drive loop emits it
     /// every beat, which would flood every supervisor vector.
-    pub fn recording_next_fire(mut self) -> Self {
-        self.record_next_fire = true;
+    pub fn recording_next_run(mut self) -> Self {
+        self.record_next_run = true;
         self
     }
 
@@ -1792,10 +1792,10 @@ impl RecordingReporter {
         self.snapshot().iter().any(|e| e.starts_with(prefix))
     }
 
-    /// The `remaining` of each recorded `service_next_fire`, in call order — empty
-    /// unless [`Self::recording_next_fire`] opted in.
-    pub fn next_fires(&self) -> Vec<Option<Duration>> {
-        lock(&self.next_fires).clone()
+    /// The `remaining` of each recorded `service_next_run`, in call order — empty
+    /// unless [`Self::recording_next_run`] opted in.
+    pub fn next_runs(&self) -> Vec<Option<Duration>> {
+        lock(&self.next_runs).clone()
     }
 
     /// Block until some recorded event starts with `prefix`, giving up after
@@ -1810,8 +1810,8 @@ impl RecordingReporter {
     }
 
     /// [`wait_for`](Self::wait_for) over several prefixes at once, returning as soon as
-    /// **any** of them arrives — for an edge with more than one spelling, like a fire
-    /// ending as either `fire_ok:{svc}` or `fire_failed:{svc}:`.
+    /// **any** of them arrives — for an edge with more than one spelling, like a run
+    /// ending as either `run_ok:{svc}` or `run_failed:{svc}:`.
     pub fn wait_for_any(&self, prefixes: &[&str], within: Duration) -> bool {
         let expiry = Instant::now() + within;
         let mut events = lock(&self.events);
@@ -1859,7 +1859,7 @@ impl Reporter for RecordingReporter {
     }
     fn queue_waiting(&self, service: &str, queue: &str) {
         // Recorded unconditionally, unlike `stopping`/`agent_finished`: it fires only
-        // when a fire genuinely parks on a **contended** lane, so it cannot splice into
+        // when a run genuinely parks on a **contended** lane, so it cannot splice into
         // an exact-match vector no lane test owns.
         self.push(format!("queued:{service}:{queue}"));
     }
@@ -1872,20 +1872,20 @@ impl Reporter for RecordingReporter {
     fn check_finished(&self, service: &str) {
         self.push(format!("check_done:{service}"));
     }
-    fn fire_started(&self, service: &str) {
-        self.push(format!("fire_started:{service}"));
+    fn run_started(&self, service: &str) {
+        self.push(format!("run_started:{service}"));
     }
     fn step_entered(&self, service: &str, breadcrumb: &str) {
         self.push(format!("step:{service}:{breadcrumb}"));
     }
-    fn fire_ok(&self, service: &str, _elapsed: Duration) {
+    fn run_ok(&self, service: &str, _elapsed: Duration) {
         // Supervisor tests assert event order/identity by name only; the
         // engine-measured `elapsed` is irrelevant to them, so it is ignored. A test
         // whose subject *is* the forwarded payload keeps a local recorder.
-        self.push(format!("fire_ok:{service}"));
+        self.push(format!("run_ok:{service}"));
     }
-    fn fire_failed(&self, service: &str, reason: &str, _elapsed: Duration) {
-        self.push(format!("fire_failed:{service}:{reason}"));
+    fn run_failed(&self, service: &str, reason: &str, _elapsed: Duration) {
+        self.push(format!("run_failed:{service}:{reason}"));
     }
     fn agent_finished(
         &self,
@@ -1930,15 +1930,15 @@ impl Reporter for RecordingReporter {
             "queue_parallelism_requested:{service}:{queue}:{parallelism}"
         ));
     }
-    fn service_next_fire(&self, service: &str, remaining: Option<Duration>) {
-        // Inert unless `recording_next_fire()` opted in: a drive loop emits this every
+    fn service_next_run(&self, service: &str, remaining: Option<Duration>) {
+        // Inert unless `recording_next_run()` opted in: a drive loop emits this every
         // beat. The tag buckets to presence (the instant is jittered, so `some`/`none`
-        // is all a probe can pin); the raw value lands on `next_fires()` for the tests
+        // is all a probe can pin); the raw value lands on `next_runs()` for the tests
         // that assert the countdown itself.
-        if self.record_next_fire {
+        if self.record_next_run {
             let bucket = if remaining.is_some() { "some" } else { "none" };
-            self.push(format!("next_fire:{service}:{bucket}"));
-            lock(&self.next_fires).push(remaining);
+            self.push(format!("next_run:{service}:{bucket}"));
+            lock(&self.next_runs).push(remaining);
         }
     }
 }
@@ -2171,7 +2171,7 @@ mod tests {
     }
 
     #[test]
-    fn counting_runner_counts_fires_and_non_empty_bodies() {
+    fn counting_runner_counts_runs_and_non_empty_bodies() {
         let runner = CountingRunner::new();
         let ctx = ctx();
         assert_eq!(runner.runs(), 0);
@@ -2180,7 +2180,7 @@ mod tests {
         // An empty lifecycle body proceeds without counting.
         assert!(matches!(runner.run_body(&ctx, &[]), Signal::Proceed));
         assert_eq!(runner.runs(), 1);
-        // A non-empty body counts as one fire.
+        // A non-empty body counts as one run.
         let body = [Step::RunCmd {
             cmd: "x".to_string(),
             timeout: None,
@@ -2194,7 +2194,7 @@ mod tests {
     fn recording_runner_records_tags_faults_and_skips_untagged() {
         let runner = RecordingRunner::faulting_on("boom");
         let ctx = ctx();
-        // A `run_once` records the implicit "fire" tag and proceeds.
+        // A `run_once` records the implicit "run" tag and proceeds.
         assert!(matches!(runner.run_once(&ctx), Signal::Proceed));
         // A tagged body that is not the faulting tag proceeds.
         assert!(matches!(
@@ -2210,7 +2210,7 @@ mod tests {
         assert!(matches!(runner.run_body(&ctx, &[]), Signal::Proceed));
         assert_eq!(
             *lock(&runner.log()),
-            vec!["fire".to_string(), "init".to_string(), "boom".to_string()]
+            vec!["run".to_string(), "init".to_string(), "boom".to_string()]
         );
         // One sandbox entry per recorded run (the no-op body recorded nothing).
         assert_eq!(lock(&runner.sandbox_log()).len(), 3);
@@ -2222,12 +2222,12 @@ mod tests {
         let runner = RecordingRunner::default();
         let ctx = ctx();
         assert!(matches!(runner.run_once(&ctx), Signal::Proceed));
-        assert_eq!(*lock(&runner.log()), vec!["fire".to_string()]);
+        assert_eq!(*lock(&runner.log()), vec!["run".to_string()]);
     }
 
     #[test]
     fn script_runner_replays_signals_then_proceeds_and_records_each_context() {
-        // The scripted arm: one signal per fire, in order, and an exhausted script
+        // The scripted arm: one signal per run, in order, and an exhausted script
         // proceeds forever — with every context recorded so a trigger test can assert
         // what the run was handed.
         let runner = ScriptRunner::new([Signal::Fault("boom".into()), Signal::Proceed]);
@@ -2249,7 +2249,7 @@ mod tests {
         );
 
         // An EMPTY body is `step.rs`'s immediate Proceed: nothing recorded, no signal
-        // burned. A non-empty one is one fire, so it *does* burn the next signal.
+        // burned. A non-empty one is one run, so it *does* burn the next signal.
         let runner = ScriptRunner::new([Signal::Fault("body".into())]);
         assert!(matches!(runner.run_body(&ctx, &[]), Signal::Proceed));
         assert_eq!(runner.runs(), 0, "an empty body records nothing");
@@ -2269,7 +2269,7 @@ mod tests {
     #[test]
     fn script_runner_with_facts_returns_them_verbatim_and_records_nothing() {
         // The crafted-facts arm: the drive loop's `run_once_facts` gets the fixture back
-        // untouched (duration, cost, turns, tokens, run name — the aggregate the terminal
+        // untouched (duration, cost, turns, tokens, run id — the aggregate the terminal
         // lifecycle dispatch reads), with no context recorded and no signal popped.
         let crafted = RunFacts {
             outcome: Signal::Fault("cargo test: 3 failed".into()),
@@ -2277,20 +2277,20 @@ mod tests {
             cost: 0.42,
             turns: Some(7),
             tokens: Some(9_001),
-            run_name: Some("260724-033814-issue-12-1".into()),
+            run_id: Some("260724-033814-issue-12-1".into()),
         };
         let runner = ScriptRunner::with_facts(crafted.clone());
         let ctx = ctx();
         let got = runner.run_once_facts(&ctx);
         assert!(matches!(got.outcome, Signal::Fault(ref m) if m == "cargo test: 3 failed"));
         assert_eq!(
-            (got.duration, got.cost, got.turns, got.tokens, got.run_name),
+            (got.duration, got.cost, got.turns, got.tokens, got.run_id),
             (
                 crafted.duration,
                 crafted.cost,
                 crafted.turns,
                 crafted.tokens,
-                crafted.run_name.clone(),
+                crafted.run_id.clone(),
             ),
             "the whole aggregate comes back untouched",
         );
@@ -2309,14 +2309,14 @@ mod tests {
         let ctx = ctx();
         assert!(
             !runner.recovering_at_run(),
-            "nothing sampled before the fire"
+            "nothing sampled before the run"
         );
         let scoped = crate::recover::RecoveryScope::enter();
         let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             runner.run_once(&ctx);
         }));
         drop(scoped);
-        assert!(caught.is_err(), "the fire panicked");
+        assert!(caught.is_err(), "the run panicked");
         assert!(
             runner.recovering_at_run(),
             "the sample was taken inside the RecoveryScope, before the unwind"
@@ -2425,42 +2425,42 @@ mod tests {
     }
 
     #[test]
-    fn recording_reporter_stays_inert_on_stopping_and_next_fire_until_opted_in() {
+    fn recording_reporter_stays_inert_on_stopping_and_next_run_until_opted_in() {
         // The landmine: three events fire on paths the exact-match vectors span, so they
         // are inert unless a test asks for them by name.
         let quiet = RecordingReporter::new();
         quiet.service_stopping("svc");
         quiet.agent_finished("svc", Some(3), Some(9), Some(0.5));
-        quiet.service_next_fire("svc", Some(Duration::from_secs(45)));
-        quiet.fire_ok("svc", Duration::from_millis(12));
+        quiet.service_next_run("svc", Some(Duration::from_secs(45)));
+        quiet.run_ok("svc", Duration::from_millis(12));
         assert_eq!(
             quiet.snapshot(),
-            vec!["fire_ok:svc".to_string()],
+            vec!["run_ok:svc".to_string()],
             "only the always-on event was recorded",
         );
-        assert!(quiet.next_fires().is_empty());
+        assert!(quiet.next_runs().is_empty());
 
         // Opted in: the tag lands in call order AND the raw `remaining` on the typed log,
         // so a presence probe and a countdown assertion are both served.
         let loud = RecordingReporter::new()
             .recording_stopping()
             .recording_agent_finished()
-            .recording_next_fire();
+            .recording_next_run();
         loud.service_stopping("svc");
         loud.agent_finished("svc", None, None, None);
-        loud.service_next_fire("svc", Some(Duration::from_secs(45)));
-        loud.service_next_fire("svc", None);
+        loud.service_next_run("svc", Some(Duration::from_secs(45)));
+        loud.service_next_run("svc", None);
         assert_eq!(
             loud.snapshot(),
             vec![
                 "stopping:svc".to_string(),
                 "agent_finished:svc".to_string(),
-                "next_fire:svc:some".to_string(),
-                "next_fire:svc:none".to_string(),
+                "next_run:svc:some".to_string(),
+                "next_run:svc:none".to_string(),
             ],
         );
         assert_eq!(
-            loud.next_fires(),
+            loud.next_runs(),
             vec![Some(Duration::from_secs(45)), None],
             "the typed log carries the value the tag buckets away",
         );
@@ -2480,10 +2480,10 @@ mod tests {
         );
         handle.join().expect("emitter thread");
 
-        // Either spelling of a fire's end satisfies `wait_for_any`.
-        recorder.fire_failed("worker", "boom", Duration::ZERO);
+        // Either spelling of a run's end satisfies `wait_for_any`.
+        recorder.run_failed("worker", "boom", Duration::ZERO);
         assert!(recorder.wait_for_any(
-            &["fire_ok:worker", "fire_failed:worker:"],
+            &["run_ok:worker", "run_failed:worker:"],
             Duration::from_secs(5)
         ));
 

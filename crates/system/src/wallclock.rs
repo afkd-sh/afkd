@@ -33,7 +33,7 @@ use afkd_engine::wallclock::{CivilTime, WallClock, Weekday};
 /// **test affordance**, not a user-facing feature: it exists solely so the
 /// `daily`/`hourly` end-to-end tests (`crates/cli/tests/e2e_run.rs`) can pin the
 /// spawned binary's civil "now" at/just-before a scheduled boundary, making a
-/// scheduled fire deterministic and fast without waiting real wall-clock hours.
+/// scheduled run deterministic and fast without waiting real wall-clock hours.
 ///
 /// It stays an ordinary env read (never `#[cfg(test)]`) so the normally-built
 /// binary the e2e harness spawns honours it — the precedent is the binary already

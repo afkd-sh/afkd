@@ -208,7 +208,7 @@ struct KindDecl {
     /// **nested** block the kind's block may carry, one table per dotted path.
     #[serde(default)]
     block: Vec<BlockDecl>,
-    /// The word a trigger kind's run names carry (`…-<run_kind>-<id>-<attempt>`,
+    /// The word a trigger kind's run ids carry (`…-<run_kind>-<id>-<attempt>`,
     /// ADR-0050 §5). Trigger only; absent means `unit`.
     #[serde(default)]
     run_kind: Option<String>,
@@ -294,7 +294,7 @@ pub(crate) struct PluginKind {
     /// empty for a manifest that declares none, which is exactly "every nested block is
     /// refused".
     blocks: BTreeMap<String, BlockVocab>,
-    /// A trigger kind's run-name word, validated as a run-name component; `None` for
+    /// A trigger kind's run-id word, validated as a run-id component; `None` for
     /// every other record, and for a trigger kind that declares none.
     pub(crate) run_kind: Option<String>,
     /// A trigger kind's dashboard noun; `None` falls back to the capitalized kind.
@@ -1163,7 +1163,7 @@ const MAX_DISPLAY_NAME: usize = 32;
 /// returning the clause its caller hangs off `` declares {role} kind `{kind}` with ``.
 ///
 /// All three describe how a *trigger's* runs and services look, so a worker declaring
-/// any of them is refused rather than silently ignored. `run_kind` becomes a run-name
+/// any of them is refused rather than silently ignored. `run_kind` becomes a run-id
 /// component, so it takes the unit id's alphabet; `display_name` is a dashboard cell, so
 /// it is one printable line of bounded width; and an `info_keys` entry names a setting
 /// the block may carry — [`stray_setting`]'s rule — once.
@@ -1191,7 +1191,7 @@ fn check_presentation(decl: &KindDecl, role: &str) -> Result<(), String> {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
         {
             return Err(format!(
-                "`run_kind` `{}`, which is not a run-name component (`A-Z a-z 0-9 . _ -`)",
+                "`run_kind` `{}`, which is not a run-id component (`A-Z a-z 0-9 . _ -`)",
                 word.escape_debug()
             ));
         }
@@ -2108,7 +2108,7 @@ durations = ["refresh"]
     #[test]
     fn a_bad_presentation_key_is_refused() {
         // Each rule is a one-line manifest fault naming the kind: the three keys are a
-        // trigger's alone, `run_kind` is a run-name component, `display_name` is one
+        // trigger's alone, `run_kind` is a run-id component, `display_name` is one
         // printable dashboard cell, and `info_keys` names each of its `settings` once.
         let long = "t".repeat(33);
         let wide = "東".repeat(17);
@@ -2152,7 +2152,7 @@ durations = ["refresh"]
                 "run_kind = \"my/ticket\"\n".to_string(),
                 String::new(),
                 "declares trigger kind `linear` with `run_kind` `my/ticket`, which is not a \
-                 run-name component (`A-Z a-z 0-9 . _ -`)"
+                 run-id component (`A-Z a-z 0-9 . _ -`)"
                     .to_string(),
             ),
             (

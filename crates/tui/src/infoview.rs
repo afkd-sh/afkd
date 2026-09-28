@@ -104,8 +104,8 @@ impl InfoView {
 
 /// Lay the info view out into a neutral [`InfoView`] (ADR-0030). `now` is the shell's
 /// tick clock (mirroring [`log_view`](crate::logview::log_view)'s hand-off): the total
-/// run time is the cumulative **completed**-fire `busy_total` *plus* the live remainder
-/// of any still-in-flight fire, so a long-running service mid-fire reads an honest
+/// run time is the cumulative **completed**-run `busy_total` *plus* the live remainder
+/// of any still-in-flight run, so a long-running service mid-run reads an honest
 /// running total rather than `0s`. Returns `None` when the model is not in the info view
 /// or the detailed service is unknown. `keys` is the effective keymap the footer sources
 /// its glyphs from (keybindings slice 3), handed in as data like `now`.
@@ -114,7 +114,7 @@ pub(crate) fn info_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) ->
 
     let title = format!("afkd › {} · {}", card.name, card.badge.label());
 
-    // Total run time = completed-fire wall time + the live tail of an in-flight fire, so
+    // Total run time = completed-run wall time + the live tail of an in-flight run, so
     // a busy service is not summarized as `0s` (impl-feedback #3). `saturating_*` keeps a
     // backwards clock from underflowing.
     let total_run_time = match card.in_flight_since {
@@ -122,9 +122,9 @@ pub(crate) fn info_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) ->
         None => card.busy_total,
     };
 
-    // **Overview** — who the service is and when it fires, at a glance: the accented state
+    // **Overview** — who the service is and when it runs, at a glance: the accented state
     // phrase, its dashboard group, its `queue` exclusion lane when it joined one, and the live
-    // next-fire countdown (`Next run`, the same datum the list `Next` cell shows, routed through
+    // next-run countdown (`Next run`, the same datum the list `Next` cell shows, routed through
     // the one `format_elapsed` formatter). The `Icon` row is intentionally gone — the diamond
     // already rides the list row and is not detail worth a line. The trigger block is its own
     // **Trigger** section now (below), so these at-a-glance scalars no longer sit level with
@@ -152,10 +152,10 @@ pub(crate) fn info_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) ->
         header: "Activity".to_string(),
         rows: vec![
             Row::Field(("Started".to_string(), started_phrase(card, model, now))),
-            Row::Field(("Last run".to_string(), last_fire_phrase(card, model, now))),
+            Row::Field(("Last run".to_string(), last_run_phrase(card, model, now))),
             Row::Field((
                 "Avg run time".to_string(),
-                avg_run_phrase(card.fires, card.fail, card.ok_busy_total),
+                avg_run_phrase(card.runs, card.fail, card.ok_busy_total),
             )),
             Row::Field(("Total run time".to_string(), format_elapsed(total_run_time))),
         ],
@@ -165,23 +165,23 @@ pub(crate) fn info_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) ->
     // lacked: the ok/fail success rate, a cheap fold of the existing counters. The average run
     // time it used to share this cell with has its own Activity row above, where the timings
     // live. The four short scalars pair two-up (`Runs`/`Tokens`, then `Cost`/`Stats`) so the
-    // section reads as a laid-out card and reclaims two body rows. A never-fired (or non-agent)
+    // section reads as a laid-out card and reclaims two body rows. A never-run (or non-agent)
     // service reads a calm `0` / `$0.00` / `n/a`.
     let usage = Section {
         header: "Usage".to_string(),
         rows: vec![
             Row::Pair([
-                ("Runs".to_string(), card.fires.to_string()),
+                ("Runs".to_string(), card.runs.to_string()),
                 ("Tokens".to_string(), format_tokens(card.tokens_total)),
             ]),
             Row::Pair([
                 ("Cost".to_string(), format!("${:.2}", card.cost_total)),
-                ("Stats".to_string(), stats_phrase(card.fires, card.fail)),
+                ("Stats".to_string(), stats_phrase(card.runs, card.fail)),
             ]),
         ],
     };
 
-    // **Health** — the fault signals. `Failures` is the per-fire fault count; this detail
+    // **Health** — the fault signals. `Failures` is the per-run fault count; this detail
     // page is the lone place afkd's swallowed-trigger `Diagnostics` count is surfaced, on its
     // own explicitly-labelled row, so the two signals stay distinct without making a healthy
     // service read as broken in the list (ADR-0030 §B). The conditional `Config` (orphan) and
@@ -335,7 +335,7 @@ fn overview_rows(card: &CardModel, model: &DashboardModel, now: Instant) -> Vec<
     // lane is known but whose level is not (wire skew, or a husk that learned its lane from
     // a live `Queued` event) renders the bare lane, with no empty parenthetical.
     //
-    // The lane's **parallelism** — how many fires it admits at once — follows on a ` · `
+    // The lane's **parallelism** — how many runs it admits at once — follows on a ` · `
     // suffix, because it is the operator's aim before pressing `+`/`-`: the keys send an
     // absolute target computed from this very number. It is the daemon's *live* width, not
     // the declared one, so a lane widened at runtime reads what it currently is. A card whose
@@ -422,14 +422,14 @@ fn trigger_kind(card: &CardModel) -> String {
         .to_string()
 }
 
-/// The `Next run` row value (ADR-0070): the parked service's next-fire moment as
+/// The `Next run` row value (ADR-0070): the parked service's next-run moment as
 /// `HH:MM (in <countdown>)` — the wall-clock time projected from the launch anchor plus the
 /// two-unit countdown [`format_elapsed`] renders, so the info countdown and the list
 /// `Next` cell are one formatter by construction (no divergent variant). Shown **only**
-/// for an `Idle` card carrying a live `next_fire_at` (mirroring the list `next_cell` gate);
+/// for an `Idle` card carrying a live `next_run_at` (mirroring the list `next_cell` gate);
 /// every other case — running, stopped, crashed, or a no-schedule idle — reads `none`.
 fn next_run_phrase(card: &CardModel, model: &DashboardModel, now: Instant) -> String {
-    match card.next_fire_at {
+    match card.next_run_at {
         Some(deadline) if card.badge == Badge::Idle => {
             let at = format_hm(time_of_day_secs(model, deadline));
             let countdown = format_elapsed(deadline.saturating_duration_since(now));
@@ -446,26 +446,26 @@ fn next_run_phrase(card: &CardModel, model: &DashboardModel, now: Instant) -> St
 /// client can enforce, so an impossible `failures > runs` reads `0% ok` rather than panicking.
 /// The average run time this cell used to carry lives on its own Activity row
 /// ([`avg_run_phrase`]), beside the timings it belongs with.
-fn stats_phrase(fires: u64, fail: u64) -> String {
-    if fires == 0 {
+fn stats_phrase(runs: u64, fail: u64) -> String {
+    if runs == 0 {
         return "n/a".to_string();
     }
-    let pct = fires.saturating_sub(fail) * 100 / fires;
+    let pct = runs.saturating_sub(fail) * 100 / runs;
     format!("{pct}% ok")
 }
 
 /// The `Avg run time` row value: the **mean wall time of a successful run** over the daemon's
-/// whole run history — `ok_busy_total / (fires - fail)` — formatted through the same
+/// whole run history — `ok_busy_total / (runs - fail)` — formatted through the same
 /// [`format_elapsed`] as `Total run time`, so the two durations are spelled identically at
 /// every tier.
 ///
 /// So a service whose every recorded run failed reads `"n/a"`, never a misleading `0s` — as
 /// does one with no runs at all. `saturating_sub` for the same reason [`stats_phrase`] uses it:
-/// both sides arrive off the wire, and an impossible `fail > fires` must read `"n/a"`, not
-/// panic. Completed runs only — a still-in-flight fire's live tail is not counted here (it
-/// lives on `Total run time`).
-fn avg_run_phrase(fires: u64, fail: u64, ok_busy_total: Duration) -> String {
-    let ok = fires.saturating_sub(fail);
+/// both sides arrive off the wire, and an impossible `fail > runs` must read `"n/a"`, not
+/// panic. Completed runs only — a still-in-flight run's live tail is not counted here (it lives
+/// on `Total run time`).
+fn avg_run_phrase(runs: u64, fail: u64, ok_busy_total: Duration) -> String {
+    let ok = runs.saturating_sub(fail);
     if ok == 0 {
         return "n/a".to_string();
     }
@@ -530,16 +530,16 @@ fn started_phrase(card: &CardModel, model: &DashboardModel, now: Instant) -> Str
 /// value, not a status state). A completed run always wins; when there is none but a run
 /// is in flight, show the current run as `HH:MM:SS (running, <elapsed>)` — its start time
 /// plus the live tail `Total run time` folds from the same `in_flight_since` seam — so a
-/// service running its first fire never reads `none`. Only a never-run idle service reads
+/// service running its first run never reads `none`. Only a never-run idle service reads
 /// `none`.
-fn last_fire_phrase(card: &CardModel, model: &DashboardModel, now: Instant) -> String {
-    match card.last_fire {
-        Some(fire) => {
-            let at = format_hms(time_of_day_secs(model, fire.at));
+fn last_run_phrase(card: &CardModel, model: &DashboardModel, now: Instant) -> String {
+    match card.last_run {
+        Some(run) => {
+            let at = format_hms(time_of_day_secs(model, run.at));
             format!(
                 "{at} ({}, {})",
-                fire.outcome.word(),
-                format_elapsed(fire.duration)
+                run.outcome.word(),
+                format_elapsed(run.duration)
             )
         }
         None => match card.in_flight_since {
@@ -650,28 +650,28 @@ mod tests {
     fn info_view_lists_runs_trigger_total_runtime_and_last_error() {
         let mut m = five();
         let t = m.started;
-        // Two fires for deploy_stage, the second failing — runs=2, errors carries 1.
+        // Two runs for deploy_stage, the second failing — runs=2, errors carries 1.
         m.apply(
-            ServiceEvent::FireStarted {
+            ServiceEvent::RunStarted {
                 service: "deploy_stage".into(),
             },
             t,
         );
         m.apply(
-            ServiceEvent::FireOk {
+            ServiceEvent::RunOk {
                 service: "deploy_stage".into(),
                 elapsed: Duration::from_secs(5),
             },
             t + Duration::from_secs(5),
         );
         m.apply(
-            ServiceEvent::FireStarted {
+            ServiceEvent::RunStarted {
                 service: "deploy_stage".into(),
             },
             t + Duration::from_secs(10),
         );
         m.apply(
-            ServiceEvent::FireFailed {
+            ServiceEvent::RunFailed {
                 service: "deploy_stage".into(),
                 reason: "deploy boom".into(),
                 elapsed: Duration::from_secs(3),
@@ -689,10 +689,10 @@ mod tests {
         assert_eq!(get("Kind"), "interval 30s");
         assert_eq!(get("Runs"), "2");
         // The two error counts are disambiguated on their own rows (ADR-0030 §A): one
-        // failed fire, no swallowed trigger diagnostics.
+        // failed run, no swallowed trigger diagnostics.
         assert_eq!(get("Failures"), "1");
         assert_eq!(get("Diagnostics (swallowed)"), "0");
-        // 5s + 3s of completed fire time → "8s".
+        // 5s + 3s of completed run time → "8s".
         assert_eq!(get("Total run time"), "8s");
         assert_eq!(get("Last error"), "deploy boom");
     }
@@ -783,7 +783,7 @@ mod tests {
     #[test]
     fn next_run_row_shows_wallclock_and_countdown() {
         // AC (new detail the flat view lacked): an armed `Idle` service carrying a live
-        // next-fire deadline reads `HH:MM (in <countdown>)` — the wall-clock projected from the
+        // next-run deadline reads `HH:MM (in <countdown>)` — the wall-clock projected from the
         // launch anchor plus the two-unit countdown the list `Next` cell uses.
         let mut m = five();
         let t = m.started;
@@ -796,7 +796,7 @@ mod tests {
             },
             t,
         );
-        m.cards[0].next_fire_at = Some(t + Duration::from_secs(12 * 60));
+        m.cards[0].next_run_at = Some(t + Duration::from_secs(12 * 60));
         open_info(&mut m);
         // Rendered at launch: 12m out from 14:40 → 14:52, countdown `12m`.
         let v = info_view_stock(&m, t).unwrap();
@@ -818,37 +818,37 @@ mod tests {
         let mut busy = five();
         let bt = busy.started;
         busy.apply(
-            ServiceEvent::FireStarted {
+            ServiceEvent::RunStarted {
                 service: "deploy_stage".into(),
             },
             bt,
         );
-        busy.cards[0].next_fire_at = Some(bt + Duration::from_secs(90));
+        busy.cards[0].next_run_at = Some(bt + Duration::from_secs(90));
         open_info(&mut busy);
         let v = info_view_stock(&busy, bt).unwrap();
         assert_eq!(row_value(&v, "Next run"), "none");
     }
 
-    /// Drive `fires` through `m`'s `deploy_stage` card as real `FireStarted` +
-    /// `FireOk`/`FireFailed` events — the live path a client folds — returning the instant
-    /// after the last one. `(ok, secs)` per fire, so a caller writes the *sample*, not the
+    /// Drive `runs` through `m`'s `deploy_stage` card as real `RunStarted` +
+    /// `RunOk`/`RunFailed` events — the live path a client folds — returning the instant
+    /// after the last one. `(ok, secs)` per run, so a caller writes the *sample*, not the
     /// counters it should produce.
-    fn drive_fires(m: &mut DashboardModel, fires: &[(bool, u64)]) -> Instant {
+    fn drive_runs(m: &mut DashboardModel, runs: &[(bool, u64)]) -> Instant {
         let mut at = m.started;
-        for &(ok, secs) in fires {
+        for &(ok, secs) in runs {
             m.apply(
-                ServiceEvent::FireStarted {
+                ServiceEvent::RunStarted {
                     service: "deploy_stage".into(),
                 },
                 at,
             );
             let ev = if ok {
-                ServiceEvent::FireOk {
+                ServiceEvent::RunOk {
                     service: "deploy_stage".into(),
                     elapsed: Duration::from_secs(secs),
                 }
             } else {
-                ServiceEvent::FireFailed {
+                ServiceEvent::RunFailed {
                     service: "deploy_stage".into(),
                     reason: "boom".into(),
                     elapsed: Duration::from_secs(secs),
@@ -865,7 +865,7 @@ mod tests {
     /// produces is discriminating — the failed run's 120s is deliberately *not* the ok mean, so
     /// a derivation that wrongly averages it in renders a different string (see
     /// [`avg_run_time_row_averages_successful_runs_only`]).
-    const MIXED_FIRES: [(bool, u64); 4] = [(true, 90), (true, 30), (false, 120), (true, 60)];
+    const MIXED_RUNS: [(bool, u64); 4] = [(true, 90), (true, 30), (false, 120), (true, 60)];
 
     #[test]
     fn usage_stats_row_derives_the_success_rate() {
@@ -873,11 +873,11 @@ mod tests {
         // rate — and only that; the average run time it used to share the cell with now has its
         // own Activity row.
         let mut m = five();
-        let at = drive_fires(&mut m, &MIXED_FIRES);
+        let at = drive_runs(&mut m, &MIXED_RUNS);
         open_info(&mut m);
         let v = info_view_stock(&m, at).unwrap();
         assert_eq!(row_value(&v, "Stats"), "75% ok");
-        // A never-fired service reads a calm `n/a` (nothing to derive).
+        // A never-run service reads a calm `n/a` (nothing to derive).
         let mut clean = five();
         open_info(&mut clean);
         let v = info_view_stock(&clean, clean.started).unwrap();
@@ -889,14 +889,14 @@ mod tests {
         //
         // The 120s is chosen so all four candidate derivations render *differently*, i.e. the
         // expected `"1m"` is discriminating rather than a coincidence:
-        //   ok_busy_total / (fires − fail) = 180s/3 → "1m"     ← correct
-        //   busy_total    / fires          = 300s/4 → "1m 15s" ← "average every run"
-        //   busy_total    / (fires − fail) = 300s/3 → "1m 40s"
-        //   ok_busy_total / fires          = 180s/4 → "45s"
-        // Driven through the real `FireOk`/`FireFailed` fold, so this also exercises
-        // `complete_fire`'s live `ok_busy_total` accumulation, not just the render.
+        //   ok_busy_total / (runs − fail) = 180s/3 → "1m"     ← correct
+        //   busy_total    / runs          = 300s/4 → "1m 15s" ← "average every run"
+        //   busy_total    / (runs − fail) = 300s/3 → "1m 40s"
+        //   ok_busy_total / runs          = 180s/4 → "45s"
+        // Driven through the real `RunOk`/`RunFailed` fold, so this also exercises
+        // `complete_run`'s live `ok_busy_total` accumulation, not just the render.
         let mut m = five();
-        let at = drive_fires(&mut m, &MIXED_FIRES);
+        let at = drive_runs(&mut m, &MIXED_RUNS);
         open_info(&mut m);
         let v = info_view_stock(&m, at).unwrap();
         assert_eq!(row_value(&v, "Runs"), "4");
@@ -919,7 +919,7 @@ mod tests {
         // (the average has no sample, though `Runs`/`Failures`/`Total run time` are all real),
         // and for one that has never run at all.
         let mut failed_only = five();
-        let at = drive_fires(&mut failed_only, &[(false, 90), (false, 30), (false, 240)]);
+        let at = drive_runs(&mut failed_only, &[(false, 90), (false, 30), (false, 240)]);
         open_info(&mut failed_only);
         let v = info_view_stock(&failed_only, at).unwrap();
         assert_eq!(row_value(&v, "Runs"), "3");
@@ -939,10 +939,10 @@ mod tests {
     #[test]
     fn a_hostile_wire_counter_cannot_underflow_the_derived_rows() {
         // Both sides of `(runs − failures)` now arrive off the wire, and a peer's numbers
-        // are not an invariant this client can enforce — so an impossible `fail > fires` must
+        // are not an invariant this client can enforce — so an impossible `fail > runs` must
         // render calmly rather than panic on the subtraction or the division.
         let mut m = five();
-        m.cards[0].fires = 3;
+        m.cards[0].runs = 3;
         m.cards[0].fail = 7;
         m.cards[0].busy_total = Duration::from_secs(600);
         m.cards[0].ok_busy_total = Duration::from_secs(120);
@@ -960,7 +960,7 @@ mod tests {
         // that length makes the average equal the total), not two hand-written strings.
         for secs in [45u64, 62, 134, 3_600, 14_580, 86_400, 273_600] {
             let mut m = five();
-            let at = drive_fires(&mut m, &[(true, secs)]);
+            let at = drive_runs(&mut m, &[(true, secs)]);
             open_info(&mut m);
             let v = info_view_stock(&m, at).unwrap();
             assert_eq!(
@@ -981,7 +981,7 @@ mod tests {
         // pins.
         for secs in [60u64, 61, 742, 3_600, 3_661, 40_000, 86_399] {
             let mut m = five();
-            let at = drive_fires(&mut m, &[(true, secs)]);
+            let at = drive_runs(&mut m, &[(true, secs)]);
             open_info(&mut m);
             let v = info_view_stock(&m, at).unwrap();
             assert_eq!(
@@ -996,7 +996,7 @@ mod tests {
         // a future change to either surface surfaces here rather than being absorbed silently.
         for secs in [47u64, 86_400, 273_600] {
             let mut m = five();
-            let at = drive_fires(&mut m, &[(true, secs)]);
+            let at = drive_runs(&mut m, &[(true, secs)]);
             open_info(&mut m);
             let v = info_view_stock(&m, at).unwrap();
             assert_ne!(
@@ -1011,12 +1011,12 @@ mod tests {
     fn restart_leaves_the_cumulative_usage_counters_untouched() {
         // The warning-diamond fix resets the icon's per-arm `faulted_since_arm` flag on restart,
         // but the info view's `Runs`/`Failures`/`Stats`/`Avg run time` read the **cumulative**
-        // `fires`/`fail` window and must survive a re-arm unchanged — else a 4-run/1-fail service,
+        // `runs`/`fail` window and must survive a re-arm unchanged — else a 4-run/1-fail service,
         // restarted, would render `Runs 4 · Failures 0 · Stats 100% ok`, a user-visible lie. Drive
         // the realistic mixed sample, snapshot the four rows, re-arm, and assert they are
         // identical.
         let mut m = five();
-        let at = drive_fires(&mut m, &MIXED_FIRES);
+        let at = drive_runs(&mut m, &MIXED_RUNS);
         open_info(&mut m);
         let v = info_view_stock(&m, at).unwrap();
         let before = (
@@ -1029,7 +1029,7 @@ mod tests {
             before,
             ("4".into(), "1".into(), "75% ok".into(), "1m".into()),
         );
-        // The failed fire lit the per-arm flag; a restart re-arms the service and clears it.
+        // The failed run lit the per-arm flag; a restart re-arms the service and clears it.
         assert!(m.cards[0].faulted_since_arm);
         m.apply(
             ServiceEvent::Armed {
@@ -1220,23 +1220,23 @@ mod tests {
     fn total_run_time_folds_in_the_live_in_flight_tail() {
         let mut m = five();
         let t = m.started;
-        // One completed 5s fire, then a second fire still in flight for 10s at render
+        // One completed 5s run, then a second run still in flight for 10s at render
         // time → 5s + 10s = "15s" (impl-feedback #3: a busy service is not shown as 0s).
         m.apply(
-            ServiceEvent::FireStarted {
+            ServiceEvent::RunStarted {
                 service: "deploy_stage".into(),
             },
             t,
         );
         m.apply(
-            ServiceEvent::FireOk {
+            ServiceEvent::RunOk {
                 service: "deploy_stage".into(),
                 elapsed: Duration::from_secs(5),
             },
             t + Duration::from_secs(5),
         );
         m.apply(
-            ServiceEvent::FireStarted {
+            ServiceEvent::RunStarted {
                 service: "deploy_stage".into(),
             },
             t + Duration::from_secs(20),
@@ -1274,7 +1274,7 @@ mod tests {
         let v = info_view_stock(&m, m.started).unwrap();
         assert_eq!(row_value(&v, "Tokens"), "1.5k");
         assert_eq!(row_value(&v, "Cost"), "$0.07");
-        // A never-fired service reads a calm zero on both rows.
+        // A never-run service reads a calm zero on both rows.
         let mut clean = five();
         open_info(&mut clean);
         let v = info_view_stock(&clean, clean.started).unwrap();
@@ -1391,7 +1391,7 @@ mod tests {
         let mut m = five();
         let t = m.started;
         m.apply(
-            ServiceEvent::FireStarted {
+            ServiceEvent::RunStarted {
                 service: "deploy_stage".into(),
             },
             t,
@@ -1655,13 +1655,13 @@ mod tests {
         // Anchor so the completion (+4 s) reads 14:37:48.
         m.set_started_tod(14 * 3600 + 37 * 60 + 44);
         m.apply(
-            ServiceEvent::FireStarted {
+            ServiceEvent::RunStarted {
                 service: "deploy_stage".into(),
             },
             t,
         );
         m.apply(
-            ServiceEvent::FireOk {
+            ServiceEvent::RunOk {
                 service: "deploy_stage".into(),
                 elapsed: Duration::from_secs(4),
             },
@@ -1683,13 +1683,13 @@ mod tests {
         let mut m = five();
         let t = m.started;
         m.apply(
-            ServiceEvent::FireStarted {
+            ServiceEvent::RunStarted {
                 service: "deploy_stage".into(),
             },
             t,
         );
         m.apply(
-            ServiceEvent::FireFailed {
+            ServiceEvent::RunFailed {
                 service: "deploy_stage".into(),
                 reason: "boom".into(),
                 elapsed: Duration::from_secs(3),
@@ -1706,8 +1706,8 @@ mod tests {
     }
 
     #[test]
-    fn last_run_shows_in_flight_run_when_no_completed_fire() {
-        // A service running its **first** fire has no completed run yet, but must not read
+    fn last_run_shows_in_flight_run_when_no_completed_run() {
+        // A service running its **first** run has no completed run yet, but must not read
         // `none` under a busy State row — it shows the current run's start time + live
         // elapsed, the same `in_flight_since` tail `Total run time` folds from.
         let mut m = five();
@@ -1716,7 +1716,7 @@ mod tests {
         // `format_elapsed` is exercised (not a single trivial second).
         m.set_started_tod(9 * 3600 + 15 * 60 + 3);
         m.apply(
-            ServiceEvent::FireStarted {
+            ServiceEvent::RunStarted {
                 service: "deploy_stage".into(),
             },
             t,
@@ -1732,26 +1732,26 @@ mod tests {
     #[test]
     fn last_run_prefers_completed_over_in_flight() {
         // A completed run always wins (ADR-0034 — `Last run` is the last *completed* run):
-        // a second fire in flight at render does not shadow the finished one.
+        // a second run in flight at render does not shadow the finished one.
         let mut m = five();
         let t = m.started;
         m.set_started_tod(14 * 3600 + 37 * 60 + 44);
         m.apply(
-            ServiceEvent::FireStarted {
+            ServiceEvent::RunStarted {
                 service: "deploy_stage".into(),
             },
             t,
         );
         m.apply(
-            ServiceEvent::FireOk {
+            ServiceEvent::RunOk {
                 service: "deploy_stage".into(),
                 elapsed: Duration::from_secs(4),
             },
             t + Duration::from_secs(4),
         );
-        // A second fire is now in flight and still running at render time.
+        // A second run is now in flight and still running at render time.
         m.apply(
-            ServiceEvent::FireStarted {
+            ServiceEvent::RunStarted {
                 service: "deploy_stage".into(),
             },
             t + Duration::from_secs(20),
@@ -1967,7 +1967,7 @@ mod tests {
 
     #[test]
     fn the_queue_row_suffixes_the_lanes_parallelism_and_never_a_stray_separator() {
-        // The `Queue` row's third datum: how many fires the lane admits at once, which is
+        // The `Queue` row's third datum: how many runs the lane admits at once, which is
         // what the operator aims at before pressing `+`/`-`. Three shapes over one
         // wide-glyph, `::`-qualified lane name — the row composes three optional parts and
         // each seam has to hold on its own.

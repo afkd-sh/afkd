@@ -124,7 +124,7 @@ fn wait_for_status(dir: &std::path::Path, state: &str) -> bool {
 }
 
 /// A daemon whose stderr is **streamed**, for the two cases whose fixture is wedged by
-/// construction (a `sleep` in `init` or in a fire): their teardown has to force the quit,
+/// construction (a `sleep` in `init` or in a run): their teardown has to force the quit,
 /// and the second interrupt is gated on the daemon's own drain notice so the two arrive as
 /// distinct events rather than coalescing.
 fn wedged_daemon_with(config: &str) -> (tempfile::TempDir, StreamingDaemon) {
@@ -390,7 +390,7 @@ fn control_start_of_a_slow_init_reports_in_flight_and_exits_zero() {
 /// halves only satisfy together. The drain arm now announces `ServiceStopping` at the token
 /// flip, so a live restart is held to the **accept** deadline like a `stop` rather than
 /// skipping it as `Drains`, and it is `classify_event`'s `Stop | Restart, ServiceStopping`
-/// arm that admits it. With the fire wedged on a sentinel the drain cannot finish, so that
+/// arm that admits it. With the run wedged on a sentinel the drain cannot finish, so that
 /// announcement is the *only* frame inside the accept window — drop it and this verb reads
 /// `the daemon did not answer` at exit 1 for a command the daemon plainly took.
 ///
@@ -413,19 +413,19 @@ fn control_restart_of_a_live_service_reports_in_flight_and_exits_zero() {
           run {
             if run_cmd "test ! -f started.marker" {
               run_cmd "touch started.marker"
-              run_cmd "until [ -f GO_FIRE ]; do sleep 0.05; done"
+              run_cmd "until [ -f GO_RUN ]; do sleep 0.05; done"
             }
           }
         }
         "#,
     );
     // Present at boot, so the boot `init` passes at once and the service really arms; the
-    // first fire then wedges on the absent `GO_FIRE`, which is what keeps the drain below
+    // first run then wedges on the absent `GO_RUN`, which is what keeps the drain below
     // from finishing inside the accept window.
     std::fs::write(dir.path().join("GO_INIT"), b"").expect("create the GO_INIT sentinel");
     assert!(
         wait_for(&dir.path().join("started.marker"), BUDGET),
-        "the wedging fire never started; log=\n{}",
+        "the wedging run never started; log=\n{}",
         log(dir.path())
     );
     // Removed now, so the **re-arm**'s `init` blocks once the drain does land.
@@ -451,7 +451,7 @@ fn control_restart_of_a_live_service_reports_in_flight_and_exits_zero() {
         log(dir.path())
     );
 
-    // The drain is still in flight — the fire is parked on `GO_FIRE` — and the coarse state
+    // The drain is still in flight — the run is parked on `GO_RUN` — and the coarse state
     // says so. Before this change it read `busy` for the whole window.
     assert!(
         wait_for_status(dir.path(), "stopping"),
@@ -488,9 +488,9 @@ fn control_restart_of_a_live_service_reports_in_flight_and_exits_zero() {
         log(dir.path())
     );
 
-    // Release the fire: the join lands, `finish_stop` re-arms, and the re-arm's `init`
+    // Release the run: the join lands, `finish_stop` re-arms, and the re-arm's `init`
     // blocks — so the same surface holds `starting` rather than dropping to `idle`.
-    std::fs::write(dir.path().join("GO_FIRE"), b"").expect("release the wedged fire");
+    std::fs::write(dir.path().join("GO_RUN"), b"").expect("release the wedged run");
     assert!(
         wait_for_status(dir.path(), "starting"),
         "the re-arm's init never reached the coarse state; last status:\n{}",
@@ -530,11 +530,11 @@ fn control_stop_onto_an_in_flight_drain_reports_draining_and_exits_zero() {
     );
     assert!(
         wait_for(&dir.path().join("started.marker"), BUDGET),
-        "the wedged fire never started; log=\n{}",
+        "the wedged run never started; log=\n{}",
         log(dir.path())
     );
 
-    // The first stop begins a drain that cannot finish inside the settle wait: the fire is
+    // The first stop begins a drain that cannot finish inside the settle wait: the run is
     // parked in a `sleep 30`.
     let (code, out, err) = control_with_env(
         dir.path(),
@@ -565,7 +565,7 @@ fn control_stop_onto_an_in_flight_drain_reports_draining_and_exits_zero() {
         log(dir.path())
     );
 
-    // The fire is parked in a `sleep 30`, so the graceful drain cannot complete.
+    // The run is parked in a `sleep 30`, so the graceful drain cannot complete.
     force_quit(daemon);
 }
 
@@ -590,7 +590,7 @@ fn control_stop_abandon_settles_a_wedged_stop() {
     );
     assert!(
         wait_for(&dir.path().join("started.marker"), BUDGET),
-        "the wedged fire never started; log=\n{}",
+        "the wedged run never started; log=\n{}",
         log(dir.path())
     );
 
@@ -1245,7 +1245,7 @@ fn client_verbs_leave_the_local_configs_warnings_to_the_config_commands() {
             "{args:?} printed the local config's warning; stderr=\n{err}"
         );
     }
-    // Nothing precedes the one diagnostic `runs` and `queue` do print: no fire, no lanes.
+    // Nothing precedes the one diagnostic `runs` and `queue` do print: no run, no lanes.
     let (_, _, err) = control(dir.path(), &["runs", SVC]);
     assert_eq!(
         stderr_lines(&err),

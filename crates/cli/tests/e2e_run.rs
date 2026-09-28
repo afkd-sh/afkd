@@ -1,5 +1,5 @@
 //! End-to-end **service-run** tests: spawn the real headless `afkd` binary against
-//! a live service config and prove the supervisor fires a trigger, executes the
+//! a live service config and prove the supervisor runs a trigger, executes the
 //! `on_trigger` steps, and produces observable side effects on disk — then
 //! drains gracefully (exit 0) on a single interrupt.
 //!
@@ -7,10 +7,10 @@
 //! (config → load → build_services → supervisor → trigger → interpreter →
 //! spawn chokepoint), complementing the deterministic seam-level unit tests in
 //! `afkd-engine`. Every config uses the sentinel-guard idiom documented in
-//! `common`, so assertions are invariant to how many times the interval fires.
+//! `common`, so assertions are invariant to how many times the interval runs.
 //!
 //! Scope: `interval`, `run_cmd`, `times`, `if`, `break`, `in_parallel`, `sleep`,
-//! the `daily`/`hourly` wall-clock triggers (fired deterministically via the
+//! the `daily`/`hourly` wall-clock triggers (ran deterministically via the
 //! `AFKD_FAKE_NOW` now-override seam so no real wall time passes), and the
 //! `in_env`/`in_worktree`/`in_sandbox`/`in_parallel` scoping constructs **nested
 //! together**, each proven **wrapped in a `times` loop** (so the per-iteration
@@ -41,7 +41,7 @@ fn interval_service_performs_observable_work() {
           trigger interval { every 100ms }
           run {
             if run_cmd "test ! -f done.marker" {
-              run_cmd "echo fired > result.txt"
+              run_cmd "echo ran > result.txt"
               run_cmd "touch done.marker"
             }
           }
@@ -52,7 +52,7 @@ fn interval_service_performs_observable_work() {
     let out = run_observing(dir.path(), DONE);
 
     assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
-    assert_eq!(read_trimmed(dir.path(), "result.txt"), "fired");
+    assert_eq!(read_trimmed(dir.path(), "result.txt"), "ran");
 }
 
 /// T2 — `times N` runs its body exactly N times.
@@ -153,7 +153,7 @@ fn bare_invocation_runs_the_default_config() {
           trigger interval { every 100ms }
           run {
             if run_cmd "test ! -f done.marker" {
-              run_cmd "echo fired > result.txt"
+              run_cmd "echo ran > result.txt"
               run_cmd "touch done.marker"
             }
           }
@@ -164,7 +164,7 @@ fn bare_invocation_runs_the_default_config() {
     let out = run_observing_bare(dir.path(), DONE);
 
     assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
-    assert_eq!(read_trimmed(dir.path(), "result.txt"), "fired");
+    assert_eq!(read_trimmed(dir.path(), "result.txt"), "ran");
 }
 
 /// ADR-0029 — `afkd PATH` runs an explicitly named config file (not the default
@@ -180,7 +180,7 @@ fn run_with_an_explicit_path_runs_that_config() {
           trigger interval { every 100ms }
           run {
             if run_cmd "test ! -f done.marker" {
-              run_cmd "echo fired > result.txt"
+              run_cmd "echo ran > result.txt"
               run_cmd "touch done.marker"
             }
           }
@@ -191,7 +191,7 @@ fn run_with_an_explicit_path_runs_that_config() {
     let out = run_observing_with_args(dir.path(), &["other.conf"], DONE);
 
     assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
-    assert_eq!(read_trimmed(dir.path(), "result.txt"), "fired");
+    assert_eq!(read_trimmed(dir.path(), "result.txt"), "ran");
 }
 
 /// T6 — a failing `run_cmd` faults the run and stops the step sequence; the
@@ -222,7 +222,7 @@ fn a_failing_command_stops_the_sequence_but_not_the_daemon() {
     assert_eq!(
         out.status.code(),
         Some(0),
-        "a per-fire fault must not crash the supervisor"
+        "a per-run fault must not crash the supervisor"
     );
     assert_eq!(read_trimmed(dir.path(), "before.txt"), "before");
     assert!(
@@ -246,12 +246,12 @@ fn sleep_wakes_promptly_on_graceful_interrupt() {
     );
 
     let child = spawn_headless(dir.path(), &[]);
-    // Wait until the fire has genuinely begun and parked in the long sleep (the marker is
-    // touched by the step just before it), so the single interrupt lands on a fire *in* the
+    // Wait until the run has genuinely begun and parked in the long sleep (the marker is
+    // touched by the step just before it), so the single interrupt lands on a run *in* the
     // sleep — an on-disk barrier, not a blind timing sleep.
     assert!(
         wait_for(&dir.path().join("parked.marker"), Duration::from_secs(10)),
-        "the fire began and parked in the long sleep"
+        "the run began and parked in the long sleep"
     );
 
     let start = Instant::now();
@@ -266,28 +266,28 @@ fn sleep_wakes_promptly_on_graceful_interrupt() {
     );
 }
 
-/// A `daily` trigger fires on its scheduled day boundary, driven end-to-end
+/// A `daily` trigger runs on its scheduled day boundary, driven end-to-end
 /// through the whole binary. The `AFKD_FAKE_NOW` seam pins the civil "now" to
 /// `2026-06-24T12:59:59Z` — one second before the `13:00` UTC target (minute-of-day
 /// 779, 59s in; target 780 ⇒ `reaching(1s)`, verified against `schedule.rs`). The
-/// drive loop waits ~1s on the *real* monotonic clock, then fires, so the fire is
+/// drive loop waits ~1s on the *real* monotonic clock, then runs, so the run is
 /// driven by the overridden civil time landing on the daily `at` boundary with zero
 /// dependence on the suite's real time-of-day. `2026-06-24` is a Wednesday (in
-/// `all_days`) and `UTC` is DST-free, so the fire instant is unambiguous everywhere.
+/// `all_days`) and `UTC` is DST-free, so the run instant is unambiguous everywhere.
 ///
-/// Kept alongside `hourly_trigger_fires_on_each_hour_boundary`, which shares this
+/// Kept alongside `hourly_trigger_runs_on_each_hour_boundary`, which shares this
 /// fixture and fake-now instant: what is proven here is the `daily` trigger's
 /// `at`+`timezone` target on a day-of-week eligible date — a different schedule
 /// kind, not a different harness.
 #[test]
-fn daily_trigger_fires_on_the_scheduled_day_boundary() {
+fn daily_trigger_runs_on_the_scheduled_day_boundary() {
     let dir = dir_with_config(
         r#"
         service worker {
           trigger daily { at "13:00"; timezone "UTC" }
           run {
             if run_cmd "test ! -f done.marker" {
-              run_cmd "echo fired > result.txt"
+              run_cmd "echo ran > result.txt"
               run_cmd "touch done.marker"
             }
           }
@@ -298,30 +298,30 @@ fn daily_trigger_fires_on_the_scheduled_day_boundary() {
     let out = run_observing_bare_at(dir.path(), DONE, "2026-06-24T12:59:59Z");
 
     assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
-    assert_eq!(read_trimmed(dir.path(), "result.txt"), "fired");
+    assert_eq!(read_trimmed(dir.path(), "result.txt"), "ran");
 }
 
-/// An `hourly` trigger fires on the top-of-hour boundary, driven end-to-end
+/// An `hourly` trigger runs on the top-of-hour boundary, driven end-to-end
 /// through the binary. Same `AFKD_FAKE_NOW` override (`2026-06-24T12:59:59Z`):
 /// `at ":00"` expands to every hour's :00, so the next target strictly after
-/// minute-of-day 779 is 780 (13:00) ⇒ `reaching(1s)` ⇒ a fire on the top-of-hour
-/// boundary. Per interpretation R4, this proves an `hourly` fire lands on **an**
+/// minute-of-day 779 is 780 (13:00) ⇒ `reaching(1s)` ⇒ a run on the top-of-hour
+/// boundary. Per interpretation R4, this proves an `hourly` run lands on **an**
 /// hour/`at`-minute boundary deterministically (paralleling the daily test); a
 /// multi-boundary advance would need an advanceable override, out of scope here.
 ///
-/// Kept alongside `daily_trigger_fires_on_the_scheduled_day_boundary`: the shared
+/// Kept alongside `daily_trigger_runs_on_the_scheduled_day_boundary`: the shared
 /// fixture and fake-now instant are the harness, while the claim here is the
 /// `hourly` `at ":00"` expansion across every hour — a day-of-week gate never
 /// enters it.
 #[test]
-fn hourly_trigger_fires_on_each_hour_boundary() {
+fn hourly_trigger_runs_on_each_hour_boundary() {
     let dir = dir_with_config(
         r#"
         service worker {
           trigger hourly { at ":00"; timezone "UTC" }
           run {
             if run_cmd "test ! -f done.marker" {
-              run_cmd "echo fired > result.txt"
+              run_cmd "echo ran > result.txt"
               run_cmd "touch done.marker"
             }
           }
@@ -332,25 +332,25 @@ fn hourly_trigger_fires_on_each_hour_boundary() {
     let out = run_observing_bare_at(dir.path(), DONE, "2026-06-24T12:59:59Z");
 
     assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
-    assert_eq!(read_trimmed(dir.path(), "result.txt"), "fired");
+    assert_eq!(read_trimmed(dir.path(), "result.txt"), "ran");
 }
 
-/// ADR-0078 — a `monthly` `day` token over the `weekday` **class** fires on the month's
+/// ADR-0078 — a `monthly` `day` token over the `weekday` **class** runs on the month's
 /// business days, driven end-to-end through the binary on the same `AFKD_FAKE_NOW` seam
 /// the daily/hourly cases use (pinned one second before the `09:00` UTC target, so the
-/// drive loop waits ~1s on the real monotonic clock and fires).
+/// drive loop waits ~1s on the real monotonic clock and runs).
 ///
 /// Three pins, each a month where the class token disagrees with an *existing* one, so
-/// no combination of the tokens that already shipped explains the fires together:
+/// no combination of the tokens that already shipped explains the runs together:
 ///
 /// - `first-weekday` on **2026-08-03**: August opens on a Saturday, so the first business
-///   day is the 3rd — a `day 1` schedule would have fired two days earlier, on a weekend.
+///   day is the 3rd — a `day 1` schedule would have run two days earlier, on a weekend.
 /// - `first-weekday` on **2026-09-01**: September opens on a Tuesday, so the first
-///   business day is the 1st — a `first-mon` schedule would not fire until the 7th.
+///   business day is the 1st — a `first-mon` schedule would not run until the 7th.
 /// - `last-weekday` on **2026-05-29**: May ends on a Sunday, so the last business day is
-///   the 29th — a `day last` schedule would not fire until the 31st.
+///   the 29th — a `day last` schedule would not run until the 31st.
 #[test]
-fn monthly_weekday_class_fires_on_the_months_business_days() {
+fn monthly_weekday_class_runs_on_the_months_business_days() {
     for (token, fake_now) in [
         ("first-weekday", "2026-08-03T08:59:59Z"),
         ("first-weekday", "2026-09-01T08:59:59Z"),
@@ -362,7 +362,7 @@ fn monthly_weekday_class_fires_on_the_months_business_days() {
               trigger monthly {{ day {token}; at "09:00"; timezone "UTC" }}
               run {{
                 if run_cmd "test ! -f done.marker" {{
-                  run_cmd "echo fired > result.txt"
+                  run_cmd "echo ran > result.txt"
                   run_cmd "touch done.marker"
                 }}
               }}
@@ -379,8 +379,8 @@ fn monthly_weekday_class_fires_on_the_months_business_days() {
         );
         assert_eq!(
             read_trimmed(dir.path(), "result.txt"),
-            "fired",
-            "`day {token}` did not fire at {fake_now}"
+            "ran",
+            "`day {token}` did not run at {fake_now}"
         );
     }
 }
@@ -580,7 +580,7 @@ fn env_worktree_sandbox_and_parallel_nest_four_levels_deep() {
     assert_eq!(read_trimmed(dir.path(), "outside.txt"), "outside");
     // `DONE` (touched *outside* the worktree, after the nest) is `run_observing`'s
     // sentinel: its presence proves the whole 4-level stack unwound without fault —
-    // and, via the `test "$K" = v` gate on the innermost fires, that the binding
+    // and, via the `test "$K" = v` gate on the innermost runs, that the binding
     // reached the confined command (a wrong/absent `$K` would have faulted the
     // sequence before this touch).
     assert!(
@@ -649,7 +649,7 @@ fn in_sandbox_confines_commands_two_run_workflow_levels_deep() {
     std::fs::create_dir_all(&leak).expect("mk leakzone");
 
     // The `run` once-guard keeps the marker set idempotent across however many times
-    // the 200ms interval fires: only the first fire enters the sandbox nest.
+    // the 200ms interval runs: only the first run enters the sandbox nest.
     let config = format!(
         r#"
         sandbox locked {{ network none; read_only "/usr" "/etc" }}
@@ -817,7 +817,7 @@ fn times_loop_wraps_in_worktree_each_iteration() {
 
 /// T-C — `times 2` wrapping **`in_env { K "v" }`**: the binding must be pushed fresh
 /// and visible to the inner `run_cmd` on **each** iteration. The proof is behavioural
-/// (mirrors the 4-level test): each fire is `test "$K" = v && echo ok >> count.txt`,
+/// (mirrors the 4-level test): each run is `test "$K" = v && echo ok >> count.txt`,
 /// so if the binding were absent/wrong on any iteration, `test` exits non-zero, `&&`
 /// short-circuits, the `run_cmd` faults, the sequence aborts **before** `touch
 /// done.marker`, `DONE` never appears, and `run_observing` panics on the sentinel
@@ -901,7 +901,7 @@ fn times_loop_wraps_in_sandbox_each_iteration() {
     std::fs::create_dir_all(&leak).expect("mk leakzone");
 
     // The `run` once-guard keeps the count stable across however many times the 200ms
-    // interval fires: only the first fire enters the `times`-wrapped sandbox nest.
+    // interval runs: only the first run enters the `times`-wrapped sandbox nest.
     let config = format!(
         r#"
         sandbox locked {{ network none; read_only "/usr" "/etc" }}
@@ -1049,7 +1049,7 @@ fn in_parallel_branches_are_sandboxes_two_distinct_policies() {
     std::fs::create_dir_all(&zone_b).expect("mk zone_b");
 
     // The `run` once-guard keeps the marker set idempotent across however many times
-    // the 200ms interval fires: only the first fire enters the parallel sandbox nest.
+    // the 200ms interval runs: only the first run enters the parallel sandbox nest.
     let config = format!(
         r#"
         sandbox pol_a {{ network none; read_only "/usr" "/etc"; read_write "{zone_a}" }}
@@ -1176,12 +1176,12 @@ fn starts_with_civil_stamp(line: &str) -> bool {
 }
 
 /// T-H — **the per-run file log is reachable on the real run path** (ADR-0050 §4, as
-/// amended). A keyless `interval` fire writes its transcript to the `run.log` inside its
+/// amended). A keyless `interval` run writes its transcript to the `run.log` inside its
 /// run dir under `<state dir>/runs/<service>/`, stamped, containing the child's
 /// stdout. This is the assertion the seam-level tests could not make: they wired
 /// `with_run_log(Some(..))` by hand, which is exactly how the tee shipped dead (minted
 /// only on the headless path ADR-0024 had already removed). Existential on purpose —
-/// a later interval fire may be mid-write, so we never assert a count. The tee rides the
+/// a later interval run may be mid-write, so we never assert a count. The tee rides the
 /// headless run path now, so this observes through the keyless [`run_observing`].
 #[test]
 fn a_real_run_writes_a_stamped_per_run_file_log() {
@@ -1210,7 +1210,7 @@ fn a_real_run_writes_a_stamped_per_run_file_log() {
         "a real run left no `run.log` under the state dir's `runs/worker/`"
     );
 
-    // Some fire's transcript holds the child's stdout: the tee reached the run path.
+    // Some run's transcript holds the child's stdout: the tee reached the run path.
     let transcripts: Vec<(&PathBuf, String)> = logs
         .iter()
         .map(|p| (p, std::fs::read_to_string(p).expect("read run log")))
@@ -1245,9 +1245,9 @@ fn a_real_run_writes_a_stamped_per_run_file_log() {
     );
 }
 
-/// A keyless `interval` fire writes its node tree to `trace.jsonl` beside the `run.log` in
+/// A keyless `interval` run writes its node tree to `trace.jsonl` beside the `run.log` in
 /// the SAME run dir; every line parses as one event object, every `opened` id has a
-/// matching `closed`, ids are unique across the fire (including the `in_parallel` block's
+/// matching `closed`, ids are unique across the run (including the `in_parallel` block's
 /// children), and the observed tree carries the `cmd` and `parallel` nodes the body ran.
 /// Observed through the keyless [`run_observing`], which reaps the daemon before we read —
 /// so the files are flushed and closed.
@@ -1293,7 +1293,7 @@ fn a_real_run_writes_a_parsed_trace_jsonl_beside_the_run_log() {
                 v
             })
             .collect();
-        // The work-bearing fire is the one whose tree ran the guarded `echo` command.
+        // The work-bearing run is the one whose tree ran the guarded `echo` command.
         if events
             .iter()
             .any(|v| v["label"] == "echo hello-from-the-run")
@@ -1306,7 +1306,7 @@ fn a_real_run_writes_a_parsed_trace_jsonl_beside_the_run_log() {
         "no run dir held both `run.log` and `trace.jsonl`"
     );
 
-    let events = work_tree.expect("the guarded fire's `trace.jsonl` was captured");
+    let events = work_tree.expect("the guarded run's `trace.jsonl` was captured");
     // Every `opened` id has a matching `closed`.
     let opened: Vec<u64> = events
         .iter()
@@ -1324,7 +1324,7 @@ fn a_real_run_writes_a_parsed_trace_jsonl_beside_the_run_log() {
             "opened id {id} never closed: {events:?}"
         );
     }
-    // Opened ids are unique across the whole fire — including the in_parallel children.
+    // Opened ids are unique across the whole run — including the in_parallel children.
     let unique: std::collections::HashSet<u64> = opened.iter().copied().collect();
     assert_eq!(
         unique.len(),
@@ -1448,7 +1448,7 @@ fn run_spares_a_user_file_in_a_hand_made_skills_tier() {
           trigger interval { every 100ms }
           run {
             if run_cmd "test ! -f done.marker" {
-              run_cmd "echo fired > result.txt"
+              run_cmd "echo ran > result.txt"
               run_cmd "touch done.marker"
             }
           }
@@ -1488,8 +1488,8 @@ fn run_spares_a_user_file_in_a_hand_made_skills_tier() {
 /// The counterpart with **nothing** planted (ADR-0062 §13): a real `run` through
 /// `main.rs`'s `bootstrap_home` leaves `~/.config/afkd/skills` **absent**. The service names
 /// the bundled `telegram` skill, so this also proves resolution tolerates the missing
-/// user root — the run reaches its fire and drains cleanly rather than erroring on the
-/// absent tier. The completed fire (the `DONE` sentinel `run_observing` waits for) and
+/// user root — the run reaches its run and drains cleanly rather than erroring on the
+/// absent tier. The completed run (the `DONE` sentinel `run_observing` waits for) and
 /// the exit-0 drain are what make the negative assertion non-vacuous: bootstrap
 /// demonstrably ran.
 #[test]
@@ -1501,7 +1501,7 @@ fn run_does_not_create_the_skills_tier() {
           trigger interval { every 100ms }
           run {
             if run_cmd "test ! -f done.marker" {
-              run_cmd "echo fired > result.txt"
+              run_cmd "echo ran > result.txt"
               run_cmd "touch done.marker"
             }
           }
@@ -1531,7 +1531,7 @@ fn run_does_not_create_the_skills_tier() {
 const CATCH_UP_SERVICE: &str = "worker";
 
 /// The pinned civil now every `catch_up` phase runs at: an hour before the `13:00` UTC
-/// target, so **no** phase can fire on its schedule and every fire observed is a make-up.
+/// target, so **no** phase can run on its schedule and every run observed is a make-up.
 /// `2026-06-24` is a Wednesday and `UTC` is DST-free, so the instant is unambiguous.
 const CATCH_UP_NOW: &str = "2026-06-24T12:00:00Z";
 
@@ -1543,7 +1543,7 @@ fn catch_up_config(setting: &str) -> String {
           trigger daily {{ at "13:00"; timezone "UTC"; catch_up {setting} }}
           run {{
             if run_cmd "test ! -f done.marker" {{
-              run_cmd "echo fired > result.txt"
+              run_cmd "echo ran > result.txt"
               run_cmd "touch done.marker"
             }}
           }}
@@ -1589,21 +1589,21 @@ fn seed_due(home: &Path, at_ms: u64) {
 
 /// `catch_up yes` survives a real restart: a `daily` instant that fell due while the
 /// daemon was **down** is made up once at the next start, then the ordinary schedule
-/// resumes — and with `catch_up no` nothing fires at all.
+/// resumes — and with `catch_up no` nothing runs at all.
 ///
 /// Three phases, because `AFKD_FAKE_NOW` moves only the civil clock and **not** the Unix
 /// epoch the durable record is measured against: ageing the record in situ would need
 /// real wall-clock hours, and pinning the civil clock a second before the boundary would
-/// prove the boundary fire, not the restore. So phase A proves the daemon **writes** the
+/// prove the boundary run, not the restore. So phase A proves the daemon **writes** the
 /// record (uncapped, ~1h — not the 60s drift-recheck cap), phase B seeds that record into
-/// the past and proves the daemon **restores** it and fires once, and phase C is the
+/// the past and proves the daemon **restores** it and runs once, and phase C is the
 /// negative control over the same seeded past. The seam between the phases is the file,
 /// which is the contract.
 ///
-/// Every phase pins the civil clock an hour short of the `13:00` target, so a fire on the
-/// *schedule* is impossible and any fire observed is a make-up. Each daemon is a
+/// Every phase pins the civil clock an hour short of the `13:00` target, so a run on the
+/// *schedule* is impossible and any run observed is a make-up. Each daemon is a
 /// `StreamingDaemon` so its interrupt is ordered behind the supervising banner: phases A
-/// and C are meant *not* to fire, so they leave no on-disk sentinel to wait for, and an
+/// and C are meant *not* to run, so they leave no on-disk sentinel to wait for, and an
 /// early SIGINT would kill the daemon before its handler exists and pass for the wrong
 /// reason.
 #[test]
@@ -1627,7 +1627,7 @@ fn catch_up_makes_up_one_daily_instant_missed_while_the_daemon_was_down() {
     assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
     assert!(
         !dir.path().join("result.txt").exists(),
-        "nothing fires an hour short of the target; stderr=\n{}",
+        "nothing runs an hour short of the target; stderr=\n{}",
         String::from_utf8_lossy(&out.stderr),
     );
     // The **uncapped** hour to 13:00, not the 60s `MAX_WAIT` drift-recheck step the wait
@@ -1644,20 +1644,20 @@ fn catch_up_makes_up_one_daily_instant_missed_while_the_daemon_was_down() {
     let started = Instant::now();
     let daemon =
         spawn_headless_streaming_with_env(dir.path(), &[], &[("AFKD_FAKE_NOW", CATCH_UP_NOW)]);
-    let fired = wait_for(&dir.path().join(DONE), Duration::from_secs(10));
-    let fire_latency = started.elapsed();
+    let ran = wait_for(&dir.path().join(DONE), Duration::from_secs(10));
+    let run_latency = started.elapsed();
     daemon.signal(libc::SIGINT);
     let out = daemon.reap(Duration::from_secs(10));
     assert!(
-        fired,
-        "a passed record must fire once at arm; stderr=\n{}",
+        ran,
+        "a passed record must run once at arm; stderr=\n{}",
         String::from_utf8_lossy(&out.stderr),
     );
     assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
-    assert_eq!(read_trimmed(dir.path(), "result.txt"), "fired");
+    assert_eq!(read_trimmed(dir.path(), "result.txt"), "ran");
     // …and exactly **one** make-up: the body is `done.marker`-idempotent, so a second
     // one would leave the same two files. The run dirs are what tell them apart — phase
-    // A fired nothing and this config has no lifecycle bodies, so one dir is one run.
+    // A ran nothing and this config has no lifecycle bodies, so one dir is one run.
     let run_dirs: Vec<_> = std::fs::read_dir(runs_root(dir.path()).join(CATCH_UP_SERVICE))
         .expect("the make-up minted a run dir")
         .map(|e| e.expect("a run dir entry").file_name())
@@ -1677,7 +1677,7 @@ fn catch_up_makes_up_one_daily_instant_missed_while_the_daemon_was_down() {
     );
 
     // --- Phase C: the negative control ---------------------------------------
-    // The same seeded past instant, `catch_up no`: nothing is restored, nothing fires,
+    // The same seeded past instant, `catch_up no`: nothing is restored, nothing runs,
     // and the file is left byte-identical (an off service reads and writes nothing).
     let off = dir_with_config(&catch_up_config("no"));
     seed_due(off.path(), now_ms() - 60_000);
@@ -1688,9 +1688,9 @@ fn catch_up_makes_up_one_daily_instant_missed_while_the_daemon_was_down() {
         daemon.wait_for_stderr_line(SUPERVISING_BANNER, Duration::from_secs(10)),
         "the daemon never announced its services",
     );
-    // Hold well past the window phase B's make-up landed inside, so "it did not fire" is
+    // Hold well past the window phase B's make-up landed inside, so "it did not run" is
     // a real absence rather than a race with the arm.
-    std::thread::sleep((fire_latency * 4).max(Duration::from_secs(2)));
+    std::thread::sleep((run_latency * 4).max(Duration::from_secs(2)));
     daemon.signal(libc::SIGINT);
     let out = daemon.reap(Duration::from_secs(10));
     assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");

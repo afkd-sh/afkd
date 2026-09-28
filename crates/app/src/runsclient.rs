@@ -339,7 +339,7 @@ mod tests {
                 line: "[lunchbox::develop] claim card · München".into(),
                 node: Some(7),
             }),
-            Frame::Event(Event::FireStarted {
+            Frame::Event(Event::RunStarted {
                 service: "noodles::discuss".into(),
             }),
             Frame::Meta(Meta::Status {
@@ -386,7 +386,7 @@ mod tests {
         // timeout, and they resolve at once rather than burning the wait.
         for message in [
             "no run corpus at /home/you/.local/state/afkd/runs",
-            "lunchbox::develop has run dirs, but none recorded a fire",
+            "lunchbox::develop has run dirs, but none recorded a run",
             "the run listing is 70000 bytes, over the wire's 65536-byte frame limit",
         ] {
             let (_tx, rx) = channel(vec![Frame::Meta(Meta::Error {

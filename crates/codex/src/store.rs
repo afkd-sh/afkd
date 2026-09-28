@@ -1,7 +1,7 @@
 //! The **session key → codex thread id** map, `~/.local/state/afkd/codex-sessions.json`.
 //!
 //! Codex mints its own conversation ids and, unlike claude, cannot be told one — so
-//! resuming a conversation across fires means afkd remembering the id it saw. That
+//! resuming a conversation across runs means afkd remembering the id it saw. That
 //! map is the provider's business, as ADR-0067 anticipated for exactly this worker
 //! (`docs/adr/0067-reusable-agent-sessions.md:92-97`); it is **not** an amendment to
 //! claude's "no key→uuid map is ever persisted", which describes claude's own
@@ -13,8 +13,8 @@
 //!
 //! **Uncached, read-modify-write.** Unlike [`FileClaimJournal`], this holds no
 //! in-memory map: a config reload builds a *new* router and hence a new store, so a
-//! cached map could clobber a concurrent fire's entry with a stale snapshot. The file
-//! is tiny and touched at most twice per fire, so re-reading costs nothing.
+//! cached map could clobber a concurrent run's entry with a stale snapshot. The file
+//! is tiny and touched at most twice per run, so re-reading costs nothing.
 //!
 //! [`FileClaimJournal`]: https://docs.rs/afkd-app
 //!
@@ -29,11 +29,11 @@ use std::sync::Mutex;
 /// The key → thread-id map backing an agent's `session` setting.
 pub struct SessionStore {
     /// The JSON file the map persists to; `None` on a build with no resolvable afkd
-    /// home (and on the hermetic `validate`/`doctor` build, which never fires) —
+    /// home (and on the hermetic `validate`/`doctor` build, which never runs) —
     /// every lookup then misses and nothing is ever written.
     path: Option<PathBuf>,
     /// Serializes the read-modify-write in [`record`](SessionStore::record) against
-    /// this process's other fires, so two services recording at once do not lose an
+    /// this process's other runs, so two services recording at once do not lose an
     /// entry between the read and the write.
     write: Mutex<()>,
 }
@@ -149,7 +149,7 @@ mod tests {
         let (store, path) = store_at(dir.path());
         // Missing.
         assert_eq!(store.get("k"), None);
-        // Garbled — a half-written or hand-edited file must not fault a fire.
+        // Garbled — a half-written or hand-edited file must not fault a run.
         std::fs::write(&path, "{not json at all").unwrap();
         assert_eq!(store.get("k"), None);
         // ...and a record over the garbage still lands, replacing it wholesale.
@@ -198,7 +198,7 @@ mod tests {
     #[test]
     fn the_temp_file_is_consumed_and_keys_hold_adversarial_text() {
         // The rename consumed the sibling temp (no `.json.tmp` litter), and a key
-        // carrying a namespaced service, unicode and a `/`-bearing thread round-trips
+        // carrying a namespaced service, unicode and a `/`-bearing claim round-trips
         // through the JSON exactly — the realistic shape of `<service>/<agent>/<key>`.
         let dir = tempfile::tempdir().unwrap();
         let (store, path) = store_at(dir.path());

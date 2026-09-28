@@ -7,15 +7,15 @@
 //! - the **unit-drive spine** ([`drive`]): the whole poll → claim → attempt →
 //!   terminal-lifecycle loop, as [`UnitTrigger`] over a [`ForgeUnits`] half — the
 //!   identity resolve, the stale-claim reap (ADR-0059), the claim journalling, the §5
-//!   run-name mint, the scratch layout write, the attempt bound and its three-way
+//!   run-id mint, the scratch layout write, the attempt bound and its three-way
 //!   [`UnitOutcome`], the caught-panic path, and the poll cadence;
-//! - the **drive scaffold**: the per-attempt [`RunFileLog`], the run-name mint
-//!   ([`unit_run_name`]), the poison-recovering [`lock`], the panic-payload renderer
+//! - the **drive scaffold**: the per-attempt [`RunFileLog`], the run-id mint
+//!   ([`unit_run_id`]), the poison-recovering [`lock`], the panic-payload renderer
 //!   ([`panic_message`]), the feedback-section renderer ([`render_feedback_section`]),
 //!   the fixed scratch/run filenames ([`RUN_LOG_FILE`], [`TRACE_FILE`], [`TASK_FILE`],
 //!   [`ISSUE_DIR`], [`NUMBER_FILE`]), the untrusted-text frame the spine writes
 //!   [`TASK_FILE`] under ([`brief`]), and the shared timestamp reader ([`rfc3339`]);
-//! - the **claim marker** ([`claim`]): the text a fire writes into the unit's
+//! - the **claim marker** ([`claim`]): the text a run writes into the unit's
 //!   append-only comment log to hold it, its renewal text, the predicate that
 //!   recognizes one, and the lifetime/renewal cadence every plugin claims under;
 //! - the **comment watch** ([`watch`]): the follow-up loop that folds new comments on
@@ -38,7 +38,7 @@ use std::sync::Arc;
 
 use afkd_engine::log::{JsonlTraceSink, RunFileTee};
 use afkd_engine::logclock::LogClock;
-use afkd_engine::runname::{run_name, RunKind};
+use afkd_engine::run_id::{run_id, RunKind};
 
 pub mod brief;
 pub mod claim;
@@ -96,19 +96,19 @@ pub const NUMBER_FILE: &str = "number";
 // here because it is the spine's single import surface.
 pub use afkd_engine::sync::lock;
 
-/// Mint the per-attempt run name for a unit-driven fire (ADR-0050 §5): the
+/// Mint the per-attempt run id for a unit-driven run (ADR-0050 §5): the
 /// `<yymmdd>-<hhmmss>-<kind>-<id>-<attempt>` grammar off `clock`, with the same-second
 /// conflict rule stat-ing candidate dirs under `scratch_root`. `id` is the bare
-/// issue/pr number (already filesystem-safe); `kind` is the trigger's run-name word
+/// issue/pr number (already filesystem-safe); `kind` is the trigger's run-id word
 /// ([`ForgeUnits::run_kind`]).
-pub fn unit_run_name(
+pub fn unit_run_id(
     clock: &dyn LogClock,
     scratch_root: &Path,
     kind: &str,
     id: String,
     attempt: u32,
 ) -> String {
-    run_name(
+    run_id(
         clock.now_local(),
         &RunKind::Unit { kind, id, attempt },
         |candidate| scratch_root.join(candidate).exists(),
@@ -117,13 +117,13 @@ pub fn unit_run_name(
 
 /// A per-attempt file guard (ADR-0050 §3/§4, ADR-0068): [`open`](Self::open) creates
 /// `<scratch_root>/<name>/run.log` (*inside* the run dir the caller has just prepared) and
-/// installs it into the per-service tee, and arms the fire's `trace.jsonl` on the
+/// installs it into the per-service tee, and arms the run's `trace.jsonl` on the
 /// per-service trace sink beside it; [`Drop`] clears both so the handles are closed at
 /// attempt end even on a fault. Each leg is a no-op when its sink is unwired (the
-/// `validate`/`doctor` build, which never fires) or the file cannot be created (best-effort
+/// `validate`/`doctor` build, which never runs) or the file cannot be created (best-effort
 /// — a run is never faulted by a missing transcript). The vendor `CallerPrepared` triggers
 /// own their own per-attempt dir-mint seam, so — unlike the keyless [`ServiceRunner`] path —
-/// this is where the trace sink learns each fire's `trace.jsonl` target.
+/// this is where the trace sink learns each run's `trace.jsonl` target.
 pub struct RunFileLog<'a> {
     tee: Option<&'a RunFileTee>,
     trace: Option<&'a JsonlTraceSink>,
@@ -133,7 +133,7 @@ impl<'a> RunFileLog<'a> {
     /// Open and install this attempt's `run.log` into `tee`, and arm its `trace.jsonl` on
     /// `trace`, for whichever sinks are wired. `run.log` opens eagerly; the trace file is
     /// opened **lazily** by the sink on the first emitted node (the factory does the
-    /// `std::fs::File::create`, keeping the engine free of `std::fs`), so a fire that opens
+    /// `std::fs::File::create`, keeping the engine free of `std::fs`), so a run that opens
     /// no node leaves no empty `trace.jsonl`.
     pub fn open(
         tee: Option<&'a Arc<RunFileTee>>,
@@ -199,7 +199,7 @@ mod tests {
     }
 
     /// A [`LogClock`](afkd_engine::logclock::LogClock) frozen at one instant — two mints
-    /// against it are a same-second pair, which is exactly the conflict `unit_run_name`'s
+    /// against it are a same-second pair, which is exactly the conflict `unit_run_id`'s
     /// `exists` closure has to see.
     struct FrozenClock;
     impl afkd_engine::logclock::LogClock for FrozenClock {
@@ -216,24 +216,24 @@ mod tests {
         }
     }
 
-    /// The vendor seam over the pure `run_name` grammar (ADR-0050 §5): `unit_run_name`
-    /// mints the unit name off the clock **and** hands `run_name` a real filesystem
+    /// The vendor seam over the pure `run_id` grammar (ADR-0050 §5): `unit_run_id`
+    /// mints the unit name off the clock **and** hands `run_id` a real filesystem
     /// `exists` predicate rooted at `scratch_root`. The grammar itself is pinned in
-    /// `engine::runname`; what is only provable here is that the predicate stats the
+    /// `engine::run_id`; what is only provable here is that the predicate stats the
     /// scratch root, so a second attempt in the same second cannot collide with the
     /// first attempt's directory.
     #[test]
-    fn unit_run_name_mints_the_unit_grammar_and_steps_past_a_same_second_collision() {
+    fn unit_run_id_mints_the_unit_grammar_and_steps_past_a_same_second_collision() {
         let scratch = tempfile::TempDir::new().unwrap();
         let clock = FrozenClock;
 
-        let first = unit_run_name(&clock, scratch.path(), "issue", "42".into(), 1);
+        let first = unit_run_id(&clock, scratch.path(), "issue", "42".into(), 1);
         assert_eq!(first, "260722-141802-issue-42-1");
 
         // The trigger mints the dir it just named; a retry at the *same* instant must not
         // be handed that name back.
         std::fs::create_dir_all(scratch.path().join(&first)).unwrap();
-        let second = unit_run_name(&clock, scratch.path(), "issue", "42".into(), 1);
+        let second = unit_run_id(&clock, scratch.path(), "issue", "42".into(), 1);
         assert_eq!(
             second, "260722-141802-407-issue-42-1",
             "a same-second collision inserts the millisecond before the kind suffix"
@@ -246,12 +246,12 @@ mod tests {
         // A different id/attempt is a different natural name, so it never sees the
         // conflict rule — the predicate is keyed on the whole candidate, not the second.
         assert_eq!(
-            unit_run_name(&clock, scratch.path(), "issue", "42".into(), 2),
+            unit_run_id(&clock, scratch.path(), "issue", "42".into(), 2),
             "260722-141802-issue-42-2"
         );
         // An id the vendor hands through verbatim (a tracker's short link) keeps its case.
         assert_eq!(
-            unit_run_name(&clock, scratch.path(), "card", "FF2iciHV".into(), 1),
+            unit_run_id(&clock, scratch.path(), "card", "FF2iciHV".into(), 1),
             "260722-141802-card-FF2iciHV-1"
         );
     }
@@ -268,7 +268,7 @@ mod tests {
     /// [`RunFileTee`] and a [`JsonlTraceSink`] over one attempt dir opens `run.log` eagerly
     /// and arms `trace.jsonl` lazily; a node emitted through a [`TraceHandle`] over the same
     /// sink lands in `trace.jsonl`, and — the point of the guard — a `Drop` clears **both**,
-    /// so a line written / a node emitted after the fire ends reaches neither file. This is
+    /// so a line written / a node emitted after the run ends reaches neither file. This is
     /// the trace sibling of the `run.log` arming the keyless [`ServiceRunner`] path already
     /// had; it is what makes a vendor `CallerPrepared` (card-board) run persist a trace.
     #[test]
@@ -284,7 +284,7 @@ mod tests {
         let tee = Arc::new(RunFileTee::new(Arc::clone(&clock), RecordingSink::shared()));
         let sink = Arc::new(JsonlTraceSink::new());
         // A handle over the SAME sink, exactly as the composition root stamps onto every
-        // fire's context — the only thing that reaches the armed file.
+        // run's context — the only thing that reaches the armed file.
         let handle = TraceHandle::new(
             Arc::clone(&sink) as Arc<dyn afkd_engine::trace::TraceSink>,
             "svc",
@@ -318,7 +318,7 @@ mod tests {
             tee.write_line(LogStream::Stdout, b"a run.log line");
         }
 
-        // After the guard drops, both files hold what the fire wrote and no more.
+        // After the guard drops, both files hold what the run wrote and no more.
         let trace = std::fs::read_to_string(&trace_path).unwrap();
         assert!(trace.contains("\"kind\":\"workflow\""), "{trace}");
         assert!(trace.contains("\"kind\":\"cmd\""), "{trace}");
@@ -346,7 +346,7 @@ mod tests {
         );
     }
 
-    /// The `trace: None` arm (the `validate`/`doctor` build, which never fires) arms nothing:
+    /// The `trace: None` arm (the `validate`/`doctor` build, which never runs) arms nothing:
     /// `open` with a `run.log` tee but no trace sink leaves the passed-in sink Idle, so a node
     /// emitted through a handle over it writes no `trace.jsonl` — the parity of the `run_log:
     /// None` no-op the tee leg already had.

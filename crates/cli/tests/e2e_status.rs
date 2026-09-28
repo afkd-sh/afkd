@@ -5,17 +5,17 @@
 //! `free_loopback_port` / `wait_for_log` barriers, no PTY: `status` has no terminal, so the
 //! observables are the process's own stdout/stderr and its exit code.
 //!
-//! ## Why the fixture fires exactly once, then stops
+//! ## Why the fixture runs exactly once, then stops
 //!
-//! The remote report's `fires` count must not move between the barrier and the assertion,
-//! and a repeating trigger cannot give that: `fires` increments on *every completed fire*,
-//! and the guarded-`run` idiom (`if run_cmd "test ! -f …marker"`) only makes the fire's
+//! The remote report's `runs` count must not move between the barrier and the assertion,
+//! and a repeating trigger cannot give that: `runs` increments on *every completed run*,
+//! and the guarded-`run` idiom (`if run_cmd "test ! -f …marker"`) only makes the run's
 //! **work** one-shot, not the count. Between the barrier clearing and the daemon serving the
 //! document there is an `afkd` spawn, a config load, a TCP connect, the handshake and the
-//! whole backfill burst — hundreds of milliseconds, several more fires on a short interval.
-//! So the fixture arms an `every 1h` interval (which settles idle and never fires on its
-//! own) and is fired **once** by `afkd run`; the next fire is an hour out, which freezes
-//! `fires 1`, `fail 0` and the `run …` figure across the read.
+//! whole backfill burst — hundreds of milliseconds, several more runs on a short interval.
+//! So the fixture arms an `every 1h` interval (which settles idle and never runs on its
+//! own) and is run **once** by `afkd run`; the next run is an hour out, which freezes
+//! `runs 1`, `fail 0` and the `run …` figure across the read.
 
 mod common;
 
@@ -27,7 +27,7 @@ use common::*;
 /// never-satisfied predicate fails loudly well before the test binary's own timeout.
 const BUDGET: Duration = Duration::from_secs(10);
 
-/// The service the fixtures fire — **qualified**, as the daemon really knows one, so the
+/// The service the fixtures run — **qualified**, as the daemon really knows one, so the
 /// name survives the argv, the wire and the report in one piece.
 const SVC: &str = "lunchbox::develop";
 
@@ -77,7 +77,7 @@ fn wait_for_log(dir: &std::path::Path, needle: &str) -> bool {
 }
 
 /// Poll the daemon's own `status.json` until `needle` appears in it, up to [`BUDGET`] — the
-/// barrier that proves the *fold* landed, not merely that the fire was accepted.
+/// barrier that proves the *fold* landed, not merely that the run was accepted.
 fn wait_for_status(dir: &std::path::Path, needle: &str) -> bool {
     let path = state_dir(dir).join("status.json");
     let deadline = std::time::Instant::now() + BUDGET;
@@ -103,13 +103,13 @@ fn free_loopback_port() -> u16 {
     port
 }
 
-/// The one-fire fixture: a TCP endpoint, one autostart service on an hour-long interval (so
-/// it arms, settles idle and never fires by itself), and one parked service. The 50ms sleep
+/// The one-run fixture: a TCP endpoint, one autostart service on an hour-long interval (so
+/// it arms, settles idle and never runs by itself), and one parked service. The 50ms sleep
 /// in the `run` is load-bearing for one column — `run …` only prints when the folded busy
-/// time is non-zero, and a bare `run_cmd "true"` can fold a 0ms fire. The bare-word
+/// time is non-zero, and a bare `run_cmd "true"` can fold a 0ms run. The bare-word
 /// `password none` is the endpoint's explicit auth opt-out (ADR-0060 §6): without it a TCP
 /// `bind` is fail-closed and never binds at all. The gated cases below carry a real one.
-fn one_fire_config(port: u16) -> String {
+fn one_run_config(port: u16) -> String {
     format!(
         r#"
         bind {{
@@ -129,9 +129,9 @@ fn one_fire_config(port: u16) -> String {
     )
 }
 
-/// Bring the one-fire fixture to its quiesced state: armed, fired exactly once, folded. The
+/// Bring the one-run fixture to its quiesced state: armed, ran exactly once, folded. The
 /// prologue of the three report cases below.
-fn fire_once(dir: &std::path::Path) {
+fn run_service_once(dir: &std::path::Path) {
     assert!(
         wait_for_log(dir, "tcp endpoint bound"),
         "the daemon never bound its TCP endpoint; log=\n{}",
@@ -143,14 +143,14 @@ fn fire_once(dir: &std::path::Path) {
         log(dir)
     );
 
-    // The control verb that landed in `807bd77`, over the local socket: a fire at a
-    // parked-armed service is admitted at once. Its exit 0 is asserted, so a *declined* fire
-    // fails here rather than silently leaving `fires 0` for the report to trip over.
+    // The control verb that landed in `807bd77`, over the local socket: a run at a
+    // parked-armed service is admitted at once. Its exit 0 is asserted, so a *declined* run
+    // fails here rather than silently leaving `runs 0` for the report to trip over.
     let (code, out, err) = afkd(dir, &["run", SVC]);
-    assert_eq!(code, Some(0), "the fire was declined; stdout={out}\n{err}");
+    assert_eq!(code, Some(0), "the run was declined; stdout={out}\n{err}");
     assert!(
-        wait_for_status(dir, r#""fires": 1"#),
-        "the fire never folded into the snapshot; status.json=\n{}",
+        wait_for_status(dir, r#""runs": 1"#),
+        "the run never folded into the snapshot; status.json=\n{}",
         std::fs::read_to_string(state_dir(dir).join("status.json")).unwrap_or_default()
     );
 }
@@ -172,8 +172,8 @@ fn drain(daemon: Daemon) {
 #[test]
 fn a_remote_status_reports_the_daemons_own_document() {
     let port = free_loopback_port();
-    let (dir, daemon) = daemon_with(&one_fire_config(port));
-    fire_once(dir.path());
+    let (dir, daemon) = daemon_with(&one_run_config(port));
+    run_service_once(dir.path());
 
     // A second home: no config beyond a placeholder service, no daemon, no status.json — so
     // every figure below can only have crossed the wire.
@@ -201,21 +201,21 @@ fn a_remote_status_reports_the_daemons_own_document() {
         "the header lost its usage clause: {header:?}"
     );
 
-    // The fired service: every column the local report prints, by name — with a `fires`
-    // count the fire above actually moved, not a floor.
-    let fired = lines
+    // The run service: every column the local report prints, by name — with a `runs`
+    // count the run above actually moved, not a floor.
+    let ran = lines
         .iter()
         .find(|l| l.contains(SVC))
-        .unwrap_or_else(|| panic!("the fired service is missing; stdout=\n{out}"));
-    assert!(fired.contains("idle"), "{fired:?}");
+        .unwrap_or_else(|| panic!("the service that ran is missing; stdout=\n{out}"));
+    assert!(ran.contains("idle"), "{ran:?}");
     assert!(
-        fired.contains("fires 1") && fired.contains("fail 0"),
-        "the counters must be the daemon's own, exact: {fired:?}"
+        ran.contains("runs 1") && ran.contains("fail 0"),
+        "the counters must be the daemon's own, exact: {ran:?}"
     );
-    assert!(fired.contains("run "), "the run-time column: {fired:?}");
+    assert!(ran.contains("run "), "the run-time column: {ran:?}");
     assert!(
-        fired.contains("last ok "),
-        "the last-fire outcome and age: {fired:?}"
+        ran.contains("last ok "),
+        "the last-run outcome and age: {ran:?}"
     );
 
     // …and the parked one is reported too, with the counters it truthfully has.
@@ -225,7 +225,7 @@ fn a_remote_status_reports_the_daemons_own_document() {
         .unwrap_or_else(|| panic!("the parked service is missing; stdout=\n{out}"));
     assert!(parked.contains("stopped"), "{parked:?}");
     assert!(
-        parked.contains("fires 0") && parked.contains("fail 0"),
+        parked.contains("runs 0") && parked.contains("fail 0"),
         "{parked:?}"
     );
 
@@ -280,8 +280,8 @@ fn a_remote_status_at_a_dead_port_exits_one_and_prints_no_report() {
 #[test]
 fn a_local_status_beside_a_bound_tcp_endpoint_is_unchanged() {
     let port = free_loopback_port();
-    let (dir, daemon) = daemon_with(&one_fire_config(port));
-    fire_once(dir.path());
+    let (dir, daemon) = daemon_with(&one_run_config(port));
+    run_service_once(dir.path());
 
     let (code, out, err) = afkd(dir.path(), &["status"]);
     assert_eq!(code, Some(0), "a running daemon exits 0; stderr=\n{err}");
@@ -298,13 +298,13 @@ fn a_local_status_beside_a_bound_tcp_endpoint_is_unchanged() {
         "a local report names no endpoint: {:?}",
         lines[0]
     );
-    let fired = lines
+    let ran = lines
         .iter()
         .find(|l| l.contains(SVC))
-        .unwrap_or_else(|| panic!("the fired service is missing; stdout=\n{out}"));
+        .unwrap_or_else(|| panic!("the service that ran is missing; stdout=\n{out}"));
     assert!(
-        fired.contains("idle") && fired.contains("fires 1") && fired.contains("fail 0"),
-        "{fired:?}"
+        ran.contains("idle") && ran.contains("runs 1") && ran.contains("fail 0"),
+        "{ran:?}"
     );
     assert!(
         lines
@@ -435,7 +435,7 @@ fn a_remote_status_with_no_password_and_no_stdin_exits_one() {
 #[test]
 fn a_status_targets_reads_the_same_either_side_of_the_word() {
     let port = free_loopback_port();
-    let (dir, daemon) = daemon_with(&one_fire_config(port));
+    let (dir, daemon) = daemon_with(&one_run_config(port));
     assert!(
         wait_for_log(dir.path(), "tcp endpoint bound"),
         "the daemon never bound its TCP endpoint; log=\n{}",

@@ -2,7 +2,7 @@
 //! thread-id map is stored under (ADR-0067).
 //!
 //! Pure: no I/O, no process. The DSL key is free text; [`resolve_key`] substitutes
-//! any `@{run:thread}` in it against the fire's claimed-unit thread, and
+//! any `@{run:thread}` in it against the run's claim, and
 //! [`store_key`] folds the resolved key with the service and agent names into the
 //! `<service>/<agent>/<key>` triple [`crate::store`] keys its entries by.
 //!
@@ -19,22 +19,22 @@
 //! though, is one shared semantic across both providers — see the app's
 //! `codex_and_claude_resolve_a_session_key_identically` parity test.
 
-/// Resolve a raw `session` key against the fire's claimed-unit `thread`.
+/// Resolve a raw `session` key against the run's `claim`.
 ///
-/// Every `@{run:thread}` in `raw` is substituted with `thread`. A constant key (no
+/// Every `@{run:thread}` in `raw` is substituted with `claim`. A constant key (no
 /// `@{run:thread}`) passes through unchanged. Returns `None` — the **cold-start
-/// fallback** — when `raw` names `@{run:thread}` but `thread` is `None`: the
+/// fallback** — when `raw` names `@{run:thread}` but `claim` is `None`: the
 /// keyless-gate (ADR-0067) makes this unreachable in a valid config, so it is a
 /// defensive guard rather than a live path, but it must never key a stored
-/// conversation on an empty thread (which would collide every keyless fire onto one
+/// conversation on an empty claim (which would collide every keyless run onto one
 /// conversation).
-pub fn resolve_key(raw: &str, thread: Option<&str>) -> Option<String> {
-    const THREAD: &str = "@{run:thread}";
-    if !raw.contains(THREAD) {
+pub fn resolve_key(raw: &str, claim: Option<&str>) -> Option<String> {
+    const CLAIM_REF: &str = "@{run:thread}";
+    if !raw.contains(CLAIM_REF) {
         return Some(raw.to_string());
     }
-    let thread = thread?;
-    Some(raw.replace(THREAD, thread))
+    let claim = claim?;
+    Some(raw.replace(CLAIM_REF, claim))
 }
 
 /// Fold the `<service>/<agent>/<resolved key>` triple into the string
@@ -49,7 +49,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn resolve_key_substitutes_the_thread() {
+    fn resolve_key_substitutes_the_claim() {
         assert_eq!(
             resolve_key("@{run:thread}", Some("card-42")).as_deref(),
             Some("card-42")
@@ -71,7 +71,7 @@ mod tests {
     }
 
     #[test]
-    fn resolve_key_without_a_thread_is_the_cold_start_fallback() {
+    fn resolve_key_without_a_claim_is_the_cold_start_fallback() {
         assert_eq!(resolve_key("@{run:thread}", None), None);
         assert_eq!(resolve_key("groom-@{run:thread}", None), None);
     }

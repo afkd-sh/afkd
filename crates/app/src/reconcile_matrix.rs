@@ -2,7 +2,7 @@
 //!
 //! `ctrl+r` marks a running service *stale* when its [`EffectiveDef`](super::EffectiveDef)
 //! drifted, and the only cure for a stale service is a restart: `cleanup`, re-`init`,
-//! a killed in-flight run, a re-armed trigger. So the marker must fire **exactly** when
+//! a killed in-flight run, a re-armed trigger. So the marker must run **exactly** when
 //! that cost is justified. Both failure directions are bugs, and each is worse than a
 //! missing feature:
 //!
@@ -695,10 +695,10 @@ const A2G_SERVICES: [&str; 2] = ["ops::api", "ops::sweeper"];
 
 /// Relocating the run base drifts **every** service, whatever it
 /// reaches — the base is not reached *from* anywhere, it is where every service's run tree
-/// is written on its next fire (ADR-0028 amendment).
+/// is written on its next run (ADR-0028 amendment).
 ///
 /// Through [`drift`], so `stale == changed` is asserted for free: the base is read on every
-/// fire, not once at boot, so it takes the `persist_runs` shape and not `autostart`'s.
+/// run, not once at boot, so it takes the `persist_runs` shape and not `autostart`'s.
 /// [`drift_sets`] crosses it with both run states underneath.
 #[test]
 fn a_runs_dir_edit_drifts_every_service() {
@@ -2449,7 +2449,7 @@ mod gen {
         /// `stale` (ADR-0028 amendment). See [`Mutation::expect_stale`].
         Autostart(usize),
         /// Flips `persist_runs`. Unlike [`Mutation::Autostart`], a running instance reads it on
-        /// every fire, so its two oracles agree: it is `changed` **and** `stale`.
+        /// every run, so its two oracles agree: it is `changed` **and** `stale`.
         PersistRuns(usize),
         EnvValue(usize),
         EnvAdded(usize),
@@ -2748,10 +2748,10 @@ mod gen {
                 // definition differs (`changed`) while the running instance does not
                 // (ADR-0028 amendment).
                 Mutation::Autostart(_) => vec![],
-                // `persist_runs` governs every fire, not just boot: a running instance reads it
+                // `persist_runs` governs every run, not just boot: a running instance reads it
                 // each time, so a flip is stale exactly as it is changed.
                 Mutation::PersistRuns(_) => self.expect(cfg),
-                // The run base is read on every fire too — the `PersistRuns` shape, not the
+                // The run base is read on every run too — the `PersistRuns` shape, not the
                 // `Autostart` one — so every running service is stale, exactly as it is
                 // changed.
                 Mutation::RunsDir => self.expect(cfg),

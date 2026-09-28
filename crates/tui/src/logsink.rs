@@ -13,7 +13,7 @@
 //! `LogSink::write_line` carries only the stream + bytes, so the service identity is
 //! stamped here, at construction, by the wiring that builds one sink per service over
 //! one shared `SyncSender`. The channel is **bounded and best-effort**: a full or
-//! closed channel drops the line rather than ever blocking or panicking a service fire
+//! closed channel drops the line rather than ever blocking or panicking a service run
 //! (ADR-0027).
 
 use std::sync::mpsc::SyncSender;
@@ -57,7 +57,7 @@ pub struct LogLine {
 /// (`TrySendError::Full`) — **drops** the line: the log view is a best-effort observer,
 /// never back-pressure on the run (ADR-0027). `try_send` never blocks, so a chatty
 /// service whose lines outrun the shell's drain loses a line rather than stalling its
-/// fire.
+/// run.
 ///
 /// On the interactive path this sink also **owns the per-physical-line split and the
 /// civil-time read** that `StampingSink` performs headless (ADR-0042): the interactive
@@ -101,7 +101,7 @@ impl ChannelLogSink {
         };
         // Best-effort (ADR-0027): `try_send` returns immediately. A full bounded
         // channel (`Full`) or a gone receiver (`Disconnected`) drops the line — never
-        // block, never panic, never fault the fire.
+        // block, never panic, never fault the run.
         let _ = self.tx.try_send(log);
     }
 
@@ -306,7 +306,7 @@ mod tests {
 
     #[test]
     fn a_send_after_the_receiver_drops_is_silently_ignored() {
-        // Best-effort (ADR-0027): a closed channel must never block or panic a fire.
+        // Best-effort (ADR-0027): a closed channel must never block or panic a run.
         let (tx, rx) = channel();
         let s = sink("svc", tx);
         drop(rx);
@@ -316,7 +316,7 @@ mod tests {
     #[test]
     fn a_full_bounded_channel_drops_without_blocking_or_panicking() {
         // ADR-0027 best-effort under backpressure: a bounded channel whose receiver
-        // has not drained must DROP further lines (never block the fire, never panic).
+        // has not drained must DROP further lines (never block the run, never panic).
         // A capacity-1 channel filled once cannot accept a second line — and the
         // `try_send` returns at once rather than parking the writer.
         let (tx, rx) = mpsc::sync_channel(1);

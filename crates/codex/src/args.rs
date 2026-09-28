@@ -12,7 +12,7 @@
 
 use crate::settings::CodexAgentConfig;
 
-/// A decided session launch: the codex **thread id** this fire resumes. Built by the
+/// A decided session launch: the codex **thread id** this run resumes. Built by the
 /// worker from [`crate::store`]; consumed by [`build_args`].
 ///
 /// Codex mints its own ids and has no `--session-id`, so there is no "create under a

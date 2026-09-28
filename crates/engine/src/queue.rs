@@ -2,20 +2,20 @@
 //! process-wide registry that shares one slot per name, and the [`StepsRunner`]
 //! decorator that runs a service's bodies through it.
 //!
-//! A queue is **`parallelism` fires wide** — 1 unless the declaration says otherwise —
-//! and it covers a joined service's **fires**: every fire of `run` holds the lane for its
+//! A queue is **`parallelism` runs wide** — 1 unless the declaration says otherwise —
+//! and it covers a joined service's **runs**: every run of `run` holds the lane for its
 //! whole extent, so at most `parallelism` of the services on one queue overlap in the
-//! work they do. A fire that comes due on a full lane **waits** and runs when a holder
+//! work they do. A run that comes due on a full lane **waits** and runs when a holder
 //! finishes — announcing that wait as
 //! [`Reporter::queue_waiting`](crate::report::Reporter::queue_waiting), which the
-//! front-end renders as its own `Queued` state rather than as a fire that has begun.
+//! front-end renders as its own `Queued` state rather than as a run that has begun.
 //!
-//! When a slot frees it goes to the waiting fire with the **highest**
+//! When a slot frees it goes to the waiting run with the **highest**
 //! [`QueuePriority`] — the level its service wrote on its own `queue NAME { priority … }`
 //! reference — ties broken by **arrival order**, so lane-mates at one level are granted
 //! in the plain FIFO order they have always been. Three properties fall out of that and
 //! are deliberate: **nothing is preempted** (the level decides who goes next, never who
-//! is interrupted, so a `Low` fire that takes an hour holds the lane for an hour); a
+//! is interrupted, so a `Low` run that takes an hour holds the lane for an hour); a
 //! **free** lane is taken by whoever asks, at any level; and priority is **strict**, so a
 //! `Low` service behind a lane-mate that is always ready at a higher level can wait
 //! indefinitely. There is no ageing rule — that is what asking for priority buys.
@@ -24,24 +24,24 @@
 //! serializes jobs, not the brackets around them: a service parked on its `init` has
 //! not armed — its trigger is not watching, and an edit or a delivery in that window is
 //! gone — and a control `Restart`, which tears the service down through `cleanup` and
-//! back up through `init`, would hang for as long as a lane-mate's fire. A lifecycle
+//! back up through `init`, would hang for as long as a lane-mate's run. A lifecycle
 //! body therefore runs the moment the service thread reaches it, on a held lane exactly
 //! as on a free one, which is byte-for-byte an unqueued service's path.
 //!
 //! A **claim-bearing** (forge) trigger takes the same lane one level higher: its beat
 //! does irreversible remote work — the claim lock, the vendor's `on_claim` moves —
 //! before it ever reaches the runner, so it acquires before it polls and holds across
-//! its own fire. The [`QueuedRunner`] beneath it then re-acquires on that same thread,
+//! its own run. The [`QueuedRunner`] beneath it then re-acquires on that same thread,
 //! which is why [`QueueSlot`] is **re-entrant per owning thread**: the decorator stays
 //! the unconditional backstop for every trigger kind without deadlocking against a
 //! trigger that already owns the lane.
 //!
 //! Nothing is ever dropped and no waiter limit is needed, because the depth is
 //! structural: a service is one thread with a synchronous drive loop and a single
-//! coalescing pending slot ([`crate::fire`]), so it can have at most **one** thing
+//! coalescing pending slot ([`crate::run`]), so it can have at most **one** thing
 //! waiting on the lane and the line never grows past *(services naming it) − 1*. That
 //! bound is also what a **paused** lane (`parallelism 0`, which grants to nobody) banks:
-//! one fire per member, not one per beat the pause covered, so an hourly member held for
+//! one run per member, not one per beat the pause covered, so an hourly member held for
 //! six hours runs **once** when the lane reopens. The
 //! ticket exists only to make the order fair, not to bound it — which is also why the
 //! grant scans the line rather than indexing it: at that length a scan is the honest
@@ -95,9 +95,9 @@ struct SlotState {
     /// guard.
     ///
     /// This exists for exactly one shape: a claim-bearing (forge) trigger takes the lane
-    /// above its poll and then fires through the [`QueuedRunner`] beneath it *inline, on
+    /// above its poll and then runs through the [`QueuedRunner`] beneath it *inline, on
     /// its own service thread*. It is not a general recursive lock — a runner that ever
-    /// handed a fire to **another** thread would make that thread a genuine waiter on a
+    /// handed a run to **another** thread would make that thread a genuine waiter on a
     /// lane its own beat holds, and it would park until the stop.
     ///
     /// A **set** rather than one `Option`: past parallelism 1 several threads hold the
@@ -125,12 +125,12 @@ struct Waiter {
 }
 
 impl QueueSlot {
-    /// A free lane named `name`, one fire wide — what a bare `queue NAME` buys.
+    /// A free lane named `name`, one run wide — what a bare `queue NAME` buys.
     pub fn new(name: impl Into<String>) -> Arc<Self> {
         Self::with_parallelism(name, 1)
     }
 
-    /// A free lane named `name`, `parallelism` fires wide — what the registry mints a
+    /// A free lane named `name`, `parallelism` runs wide — what the registry mints a
     /// declared lane through. The width is written **verbatim**, `0` included: a declared
     /// `0` is a **paused** lane, which grants nothing until it is widened, and that is the
     /// point of it. [`QueueSlot::new`] still mints **1**, since a bare `queue NAME` names
@@ -149,7 +149,7 @@ impl QueueSlot {
         })
     }
 
-    /// The lane's name — the lane a queued fire names on its `queue_waiting` event.
+    /// The lane's name — the lane a queued run names on its `queue_waiting` event.
     pub fn name(&self) -> &str {
         &self.name
     }
@@ -164,9 +164,9 @@ impl QueueSlot {
     /// normal grace.
     ///
     /// It is the **wait** the stop cuts, not the acquire: a free lane is taken at any
-    /// level even under an already-flipped token, so a queued service's uncontended fire
+    /// level even under an already-flipped token, so a queued service's uncontended run
     /// behaves exactly like an unqueued one and the decorator adds no second reason to
-    /// skip a fire the drive loop already decided to run.
+    /// skip a run the drive loop already decided to run.
     ///
     /// The level is an **argument** rather than a defaulted one: every caller states the
     /// level it waits at, so none can silently inherit `Normal`. In production it always
@@ -177,7 +177,7 @@ impl QueueSlot {
 
     /// [`acquire`](Self::acquire), calling `on_wait` **once** if this caller actually has
     /// to wait — the seam a forge beat narrates its pre-poll block through and the one
-    /// [`QueuedRunner`] announces a queued fire on, so a wait is never silent.
+    /// [`QueuedRunner`] announces a queued run on, so a wait is never silent.
     ///
     /// The decision to notify is taken inside the acquire's own critical section, off the
     /// state the loop is looping on, so the harmful half of the race cannot happen: a
@@ -274,7 +274,7 @@ impl QueueSlot {
         lock(&self.state).waiting.len()
     }
 
-    /// How many fires may hold this lane at once. `pub` for the same reason
+    /// How many runs may hold this lane at once. `pub` for the same reason
     /// [`waiting`](Self::waiting) is — the app's and the forge spine's lane tests live
     /// outside this crate.
     pub fn parallelism(&self) -> usize {
@@ -288,12 +288,12 @@ impl QueueSlot {
         lock(&self.state).held
     }
 
-    /// Set how many fires may hold this lane at once and wake the line, so a **widen**
+    /// Set how many runs may hold this lane at once and wake the line, so a **widen**
     /// frees its waiters at once rather than one `STOP_POLL` slice later.
     ///
     /// **Narrowing never touches a live guard.** `held` may exceed the new `capacity`
     /// until those guards drop, and [`is_next`]'s `held < capacity` admits nobody
-    /// meanwhile — so a narrowed lane runs its in-flight fires to their own end and simply
+    /// meanwhile — so a narrowed lane runs its in-flight runs to their own end and simply
     /// stops granting. That rule lives here, in the slot, so no front-end can re-implement
     /// it wrongly.
     ///
@@ -449,7 +449,7 @@ impl Lane {
         self.priority
     }
 
-    /// The lane's name — what a queued fire announces its wait on.
+    /// The lane's name — what a queued run announces its wait on.
     pub fn name(&self) -> &str {
         self.slot.name()
     }
@@ -501,7 +501,7 @@ impl QueueRegistry {
     /// build path knows the name, not the number — [`apply_parallelism`](Self::apply_parallelism)
     /// is what writes the declared width.
     ///
-    /// Minting at 1 cannot leak a fire past a lane declared **paused**, because the apply
+    /// Minting at 1 cannot leak a run past a lane declared **paused**, because the apply
     /// lands before any service thread exists: the first build calls the per-service build
     /// and then `apply_parallelism` inside one function, and the daemon only constructs
     /// and starts the supervisor from that function's `Ready`.
@@ -553,25 +553,25 @@ impl QueueRegistry {
     }
 }
 
-/// A [`StepsRunner`] decorator that runs the service's **fires** through one
+/// A [`StepsRunner`] decorator that runs the service's **runs** through one
 /// [`QueueSlot`]; `init`/`cleanup` pass straight through (see
 /// [`run_body`](StepsRunner::run_body)).
 ///
 /// Wired **outside** the `ReportingRunner` (`QueuedRunner { ReportingRunner {
 /// ServiceRunner } }`), deliberately: the wait is a state of its own
 /// (`Reporter::queue_waiting`, the front-end's `Queued` badge), and it can only be
-/// announced *before* the fire if it happens above the bracket. Two consequences fall
-/// out of that order, and they are the point of it: the engine-measured fire span
-/// **excludes** the wait, so a fire that queued an hour still reports its body time; and
-/// a fire whose wait the stop cuts short returns [`RunFacts::none`] without ever reaching
-/// the reporter, so a shutdown never logs a fire that did not run.
+/// announced *before* the run if it happens above the bracket. Two consequences fall
+/// out of that order, and they are the point of it: the engine-measured run span
+/// **excludes** the wait, so a run that queued an hour still reports its body time; and
+/// a run whose wait the stop cuts short returns [`RunFacts::none`] without ever reaching
+/// the reporter, so a shutdown never logs a run that did not run.
 ///
-/// Because the decorator is outermost, **both** of its fire entries are live production
-/// paths: a keyless trigger's bare-signal fire enters at `run_once` here and is funnelled
+/// Because the decorator is outermost, **both** of its run entries are live production
+/// paths: a keyless trigger's bare-signal run enters at `run_once` here and is funnelled
 /// into `run_once_facts` by the reporter beneath.
 ///
 /// A claim-bearing (forge) trigger holds the lane from before its poll, so by the time
-/// its fire reaches here the acquire is a re-entrant no-op that neither waits nor can be
+/// its run reaches here the acquire is a re-entrant no-op that neither waits nor can be
 /// cut short. It announces nothing **because the beat above already announced both
 /// edges**: its pre-poll wait raises the `queue_waiting` (plus its narration), and the
 /// `Reporter::check_started` it raises the instant it wins the lane is that wait's close
@@ -588,7 +588,7 @@ pub struct QueuedRunner {
 }
 
 impl QueuedRunner {
-    /// Gate `inner`'s every fire on `lane`, announcing a real wait on `report`.
+    /// Gate `inner`'s every run on `lane`, announcing a real wait on `report`.
     pub fn new(
         inner: Arc<dyn StepsRunner + Send + Sync>,
         lane: Lane,
@@ -601,9 +601,9 @@ impl QueuedRunner {
         }
     }
 
-    /// Take the lane for a fire **at the service's configured level**, announcing the
+    /// Take the lane for a run **at the service's configured level**, announcing the
     /// wait **once** if it actually parks: the service is `Queued` for as long as this
-    /// call takes, and the `fire_started` the reporter beneath emits on the way in is the
+    /// call takes, and the `run_started` the reporter beneath emits on the way in is the
     /// announcement's matching close. A free lane and a re-entrant (forge) acquire notify
     /// nothing — neither waited.
     fn acquire(&self, base: &RunContext) -> Option<QueueGuard<'_>> {
@@ -616,9 +616,9 @@ impl StepsRunner for QueuedRunner {
     fn run_once(&self, base: &RunContext) -> Signal {
         // NOT delegated to `self.run_once_facts` the way `ReportingRunner::run_once`
         // does: `run_once` and `run_once_facts` are distinct **inner** entry points, so
-        // funnelling would silently re-route an inner runner's bare-signal fire into its
+        // funnelling would silently re-route an inner runner's bare-signal run into its
         // facts entry. (With the decorator outermost this is a live production path — a
-        // keyless trigger's bare-signal fire enters here first, and the reporter beneath
+        // keyless trigger's bare-signal run enters here first, and the reporter beneath
         // is what funnels it onward.)
         match self.acquire(base) {
             // The stop cut the wait: nothing ran and nothing failed.
@@ -636,9 +636,9 @@ impl StepsRunner for QueuedRunner {
 
     fn run_body(&self, base: &RunContext, body: &[Step]) -> Signal {
         // Deliberately transparent: the lane serializes jobs, not the brackets around
-        // them. Gating `init` would park a service un-armed behind a lane-mate's fire —
+        // them. Gating `init` would park a service un-armed behind a lane-mate's run —
         // trigger not yet watching, an edit in that window gone — and gating `cleanup`
-        // would make a control `Restart` hang for the length of that fire, since it
+        // would make a control `Restart` hang for the length of that run, since it
         // tears the service down through `cleanup` and back up through `init`. Empty or
         // not, a lifecycle body runs the moment the service thread reaches it.
         self.inner.run_body(base, body)
@@ -657,8 +657,8 @@ mod tests {
     use crate::testutil::{RecordingReporter, RecordingRunner, ScriptRunner};
 
     /// A runner that holds each entry for a beat and records its kind, so the test can
-    /// assert what ran. A **fire** also increments a shared live-holder counter that
-    /// **panics on a second holder**, so two overlapping fires fail loudly however brief
+    /// assert what ran. A **run** also increments a shared live-holder counter that
+    /// **panics on a second holder**, so two overlapping runs fail loudly however brief
     /// the overlap is. A lifecycle body is deliberately not counted: it never takes the
     /// lane, so it may legitimately run beside anything.
     struct Recorder {
@@ -676,10 +676,10 @@ mod tests {
 
         fn enter(&self, tag: &str) -> Signal {
             lock(&self.runs).push(tag.to_string());
-            let exclusive = tag == "fire";
+            let exclusive = tag == "run";
             if exclusive {
                 let seen = self.live.fetch_add(1, Ordering::SeqCst) + 1;
-                assert_eq!(seen, 1, "two fires were inside the lane at once");
+                assert_eq!(seen, 1, "two runs were inside the lane at once");
             }
             thread::sleep(Duration::from_millis(5));
             if exclusive {
@@ -691,7 +691,7 @@ mod tests {
 
     impl StepsRunner for Recorder {
         fn run_once(&self, _base: &RunContext) -> Signal {
-            self.enter("fire")
+            self.enter("run")
         }
 
         fn run_body(&self, _base: &RunContext, body: &[Step]) -> Signal {
@@ -699,7 +699,7 @@ mod tests {
         }
     }
 
-    /// A bare run context — the shape every fire/lifecycle call is handed.
+    /// A bare run context — the shape every run/lifecycle call is handed.
     fn base() -> RunContext {
         RunContext::new("/work", "/scratch/run1", RunToken::new("run1"))
     }
@@ -716,10 +716,10 @@ mod tests {
     }
 
     /// The sibling [`Recorder`] a **wide** lane needs. It records each entry's kind and
-    /// tracks the **maximum** number of fires inside the lane at once, where `Recorder`
+    /// tracks the **maximum** number of runs inside the lane at once, where `Recorder`
     /// panics on the second — which is exactly the contract parallelism > 1 buys.
     ///
-    /// Each fire also parks until the test [`release`](Self::release)s it, so the lane
+    /// Each run also parks until the test [`release`](Self::release)s it, so the lane
     /// can be held full while the assertions run. The park gives up past a deadline
     /// rather than panicking: a panic inside a spawned closure unwinds into
     /// `thread::scope`'s join and **hangs** the suite instead of reddening it, so every
@@ -743,14 +743,14 @@ mod tests {
             }
         }
 
-        /// Let every parked fire — and every later one — run to its end.
+        /// Let every parked run — and every later one — run to its end.
         fn release(&self) {
             self.released.store(1, Ordering::SeqCst);
         }
 
         fn enter(&self, tag: &str) -> Signal {
             lock(&self.runs).push(tag.to_string());
-            if tag != "fire" {
+            if tag != "run" {
                 return Signal::Proceed;
             }
             let seen = self.live.fetch_add(1, Ordering::SeqCst) + 1;
@@ -763,7 +763,7 @@ mod tests {
 
     impl StepsRunner for GatedRecorder {
         fn run_once(&self, _base: &RunContext) -> Signal {
-            self.enter("fire")
+            self.enter("run")
         }
 
         fn run_once_facts(&self, base: &RunContext) -> RunFacts {
@@ -1101,9 +1101,9 @@ mod tests {
 
     #[test]
     fn a_free_lane_is_taken_even_under_a_flipped_stop() {
-        // It is the *wait* the stop cuts, not the acquire: an uncontended fire on a
+        // It is the *wait* the stop cuts, not the acquire: an uncontended run on a
         // queued service behaves exactly like an unqueued one, so the decorator never
-        // becomes a second reason to skip a fire the drive loop already decided to run.
+        // becomes a second reason to skip a run the drive loop already decided to run.
         let slot = QueueSlot::new("heavy");
         let stop = StopToken::new();
         stop.stop();
@@ -1113,7 +1113,7 @@ mod tests {
     #[test]
     fn a_reentrant_acquire_is_a_no_op_guard_and_only_the_outer_drop_releases() {
         // The shape a claim-bearing trigger creates: it holds the lane across its own
-        // fire, and the `QueuedRunner` beneath it acquires again on that same thread.
+        // run, and the `QueuedRunner` beneath it acquires again on that same thread.
         let slot = QueueSlot::new("heavy");
         let stop = StopToken::new();
         let outer = slot
@@ -1134,7 +1134,7 @@ mod tests {
             wait_until(|| queued(&slot) == 1);
             // The re-entry asks for a DIFFERENT level than the outer guard took: the
             // no-op guard is keyed on the owning thread, never on the level, so a
-            // claim-bearing beat that holds the lane and then fires through the decorator
+            // claim-bearing beat that holds the lane and then runs through the decorator
             // beneath it re-enters whatever either of the two says.
             let inner = slot
                 .acquire(QueuePriority::High, &stop)
@@ -1239,9 +1239,9 @@ mod tests {
     }
 
     #[test]
-    fn a_queued_fire_on_a_paused_lane_never_runs_its_body() {
+    fn a_queued_run_on_a_paused_lane_never_runs_its_body() {
         // A member of a paused lane still runs its lifecycle bodies (they never take the
-        // lane), announces its wait exactly once, and its FIRE does not reach the inner
+        // lane), announces its wait exactly once, and its RUN does not reach the inner
         // runner until the lane is widened.
         let slot = QueueSlot::with_parallelism("ops::媒体-heavy", 0);
         let inner = Arc::new(Recorder::new());
@@ -1255,7 +1255,7 @@ mod tests {
         let ctx = base();
         thread::scope(|scope| {
             // `init`/`cleanup` never take the lane, so a paused lane still arms, reloads
-            // and restarts its members — only their fires wait.
+            // and restarts its members — only their runs wait.
             let started = Instant::now();
             for body in [Vec::new(), a_body()] {
                 assert!(matches!(runner.run_body(&ctx, &body), Signal::Proceed));
@@ -1266,32 +1266,32 @@ mod tests {
                 "a lifecycle body waited on the paused lane"
             );
 
-            let fire = scope.spawn(|| runner.run_once_facts(&ctx));
+            let run = scope.spawn(|| runner.run_once_facts(&ctx));
             wait_until(|| queued(&slot) == 1);
             thread::sleep(STOP_POLL * 3);
             assert_eq!(
                 *lock(&runs),
                 vec!["empty".to_string(), "body".to_string()],
-                "the fire's body ran on a paused lane"
+                "the run's body ran on a paused lane"
             );
             // Widening releases it, in the usual way and with no second announcement.
             slot.set_parallelism(1);
-            fire.join().unwrap();
+            run.join().unwrap();
         });
         assert_eq!(
             *lock(&runs),
-            vec!["empty".to_string(), "body".to_string(), "fire".to_string()],
-            "the released fire never reached the inner runner"
+            vec!["empty".to_string(), "body".to_string(), "run".to_string()],
+            "the released run never reached the inner runner"
         );
         assert_eq!(
             reporter.snapshot(),
             vec!["queued:svc:ops::媒体-heavy".to_string()],
-            "a fire held by a pause names its lane exactly once, as a full lane's wait does"
+            "a run held by a pause names its lane exactly once, as a full lane's wait does"
         );
     }
 
     #[test]
-    fn a_queued_fire_whose_stop_flips_never_runs_the_body() {
+    fn a_queued_run_whose_stop_flips_never_runs_the_body() {
         let slot = QueueSlot::new("heavy");
         let inner = Arc::new(ScriptRunner::proceeding());
         let runner = QueuedRunner::new(
@@ -1303,11 +1303,11 @@ mod tests {
         let stop = StopToken::new();
         let ctx = base().with_stop(stop.clone());
         thread::scope(|scope| {
-            let fire = scope.spawn(|| runner.run_once_facts(&ctx));
+            let run = scope.spawn(|| runner.run_once_facts(&ctx));
             wait_until(|| queued(&slot) == 1);
             stop.stop();
-            let facts = fire.join().unwrap();
-            // Nothing ran and nothing failed (D3), so the fire proceeds.
+            let facts = run.join().unwrap();
+            // Nothing ran and nothing failed (D3), so the run proceeds.
             assert!(matches!(facts.outcome, Signal::Proceed));
         });
         drop(held);
@@ -1315,9 +1315,9 @@ mod tests {
     }
 
     #[test]
-    fn a_bare_signal_fire_is_gated_and_stop_aware_too() {
+    fn a_bare_signal_run_is_gated_and_stop_aware_too() {
         // With the decorator outermost, `run_once` is a live production path: a keyless
-        // trigger's bare-signal fire enters here, and the reporter *beneath* is what
+        // trigger's bare-signal run enters here, and the reporter *beneath* is what
         // funnels it onward — so both entries have to gate and both have to be stop-aware.
         let slot = QueueSlot::new("heavy");
         let inner = Arc::new(ScriptRunner::proceeding());
@@ -1330,14 +1330,14 @@ mod tests {
         let stop = StopToken::new();
         let ctx = base().with_stop(stop.clone());
         thread::scope(|scope| {
-            let fire = scope.spawn(|| runner.run_once(&ctx));
+            let run = scope.spawn(|| runner.run_once(&ctx));
             wait_until(|| queued(&slot) == 1);
             stop.stop();
-            assert!(matches!(fire.join().unwrap(), Signal::Proceed));
+            assert!(matches!(run.join().unwrap(), Signal::Proceed));
         });
         drop(held);
         assert_eq!(inner.runs(), 0, "the queued body ran after the stop");
-        // With a free lane and a fresh token it does run the inner fire.
+        // With a free lane and a fresh token it does run the inner run.
         assert!(matches!(runner.run_once(&base()), Signal::Proceed));
         assert_eq!(inner.runs(), 1);
     }
@@ -1346,7 +1346,7 @@ mod tests {
     fn no_lifecycle_body_touches_the_lane() {
         // The carve-out, both halves: empty or not, a lifecycle body runs the moment the
         // service thread reaches it. A body that queued would park an un-armed service —
-        // and a control `Restart` — behind a lane-mate's fire.
+        // and a control `Restart` — behind a lane-mate's run.
         let slot = QueueSlot::new("heavy");
         let inner = Arc::new(Recorder::new());
         let runs = Arc::clone(&inner.runs);
@@ -1390,9 +1390,9 @@ mod tests {
     }
 
     #[test]
-    fn every_fire_of_one_runner_serializes_but_a_lifecycle_body_does_not() {
-        // The decorator's two fire entries share one lane — a facts fire and a
-        // bare-signal fire driven concurrently never overlap (the recorder's live counter
+    fn every_run_of_one_runner_serializes_but_a_lifecycle_body_does_not() {
+        // The decorator's two run entries share one lane — a facts run and a
+        // bare-signal run driven concurrently never overlap (the recorder's live counter
         // panics if two are ever inside at once) — while the lifecycle body alongside
         // them runs whenever it likes and is not counted.
         let slot = QueueSlot::new("heavy");
@@ -1408,12 +1408,12 @@ mod tests {
         });
         let mut seen = lock(&runs).clone();
         seen.sort();
-        assert_eq!(seen, vec!["body", "fire", "fire"]);
+        assert_eq!(seen, vec!["body", "run", "run"]);
     }
 
     #[test]
-    fn a_waiting_fire_names_its_lane_but_a_lifecycle_body_is_silent() {
-        // The announcement is the **wait**, not the fire: a fire that genuinely parks
+    fn a_waiting_run_names_its_lane_but_a_lifecycle_body_is_silent() {
+        // The announcement is the **wait**, not the run: a run that genuinely parks
         // names the lane it is parked on, once, before it has run a step — while a
         // lifecycle body, which never takes the lane at all, has no wait to announce.
         // The lane name is namespaced, since that is what the resolver stamps on a
@@ -1429,7 +1429,7 @@ mod tests {
         );
         let ctx = base();
         // The holder is a *different* thread, and that is load-bearing twice over: a hold
-        // taken here would make the fire's own acquire a silent re-entry, and `run_body`
+        // taken here would make the run's own acquire a silent re-entry, and `run_body`
         // would re-enter too and pass with the carve-out gone. It gives up after a bounded
         // grace so a regression fails rather than deadlocking the suite.
         let release = Arc::new(AtomicUsize::new(0));
@@ -1455,35 +1455,35 @@ mod tests {
                 "a lifecycle body announced a lane it never took: {:?}",
                 reporter.snapshot()
             );
-            // Now a fire, which does park — and is released only once it is observably in
+            // Now a run, which does park — and is released only once it is observably in
             // the line, so the wait it announces is a real one.
-            let fire = scope.spawn(|| runner.run_once_facts(&ctx));
+            let run = scope.spawn(|| runner.run_once_facts(&ctx));
             wait_until(|| queued(&slot) == 1);
             // Several `STOP_POLL` slices parked: one announcement per wait, not per wake.
             thread::sleep(STOP_POLL * 3);
             release.store(1, Ordering::SeqCst);
-            fire.join().unwrap();
+            run.join().unwrap();
         });
         // Every entry reached the inner runner, so each was un-gated or released rather
         // than skipped — the silence above is the announcement's, not a dead path's.
         assert_eq!(
             *lock(&runs),
-            vec!["empty".to_string(), "body".to_string(), "fire".to_string()]
+            vec!["empty".to_string(), "body".to_string(), "run".to_string()]
         );
         assert_eq!(
             reporter.snapshot(),
             vec!["queued:svc:ops::heavy".to_string()],
-            "a waiting fire names its lane exactly once, and nothing else does"
+            "a waiting run names its lane exactly once, and nothing else does"
         );
     }
 
     #[test]
-    fn a_lane_at_any_level_gates_only_fires_and_announces_one_wait() {
+    fn a_lane_at_any_level_gates_only_runs_and_announces_one_wait() {
         // The level decides who the lane goes to next,
         // and nothing else. Both lifecycle shapes (empty and non-empty) still run the
         // moment the service thread reaches them — on a held lane, taking no ticket and
         // announcing nothing — so a `high` service cannot arm sooner and a `low` one
-        // cannot be delayed in arming or in a `[r]` restart. The fire that follows is the
+        // cannot be delayed in arming or in a `[r]` restart. The run that follows is the
         // only thing that parks, and it names its lane exactly once.
         for priority in [QueuePriority::Low, QueuePriority::High] {
             let slot = QueueSlot::new("ops::媒体-heavy");
@@ -1497,7 +1497,7 @@ mod tests {
             );
             let ctx = base();
             // The holder is a *different* thread, and that is load-bearing twice over: a
-            // hold taken here would make the fire's own acquire a silent re-entry, and
+            // hold taken here would make the run's own acquire a silent re-entry, and
             // `run_body` would re-enter too and pass with the carve-out gone. It gives up
             // after a bounded grace so a regression fails rather than deadlocking.
             let release = Arc::new(AtomicUsize::new(0));
@@ -1528,28 +1528,28 @@ mod tests {
                     "a {priority:?} lifecycle body announced a lane it never took: {:?}",
                     reporter.snapshot()
                 );
-                // Now a fire, which does park — released only once it is observably in
+                // Now a run, which does park — released only once it is observably in
                 // the line, so the wait it announces is a real one.
-                let fire = scope.spawn(|| runner.run_once_facts(&ctx));
+                let run = scope.spawn(|| runner.run_once_facts(&ctx));
                 wait_until(|| queued(&slot) == 1);
                 // Several `STOP_POLL` slices parked: one announcement per wait, never one
                 // per wake.
                 thread::sleep(STOP_POLL * 3);
                 release.store(1, Ordering::SeqCst);
-                fire.join().unwrap();
+                run.join().unwrap();
             });
             // Every entry reached the inner runner, so each was un-gated or released
             // rather than skipped — the silence above is the announcement's, not a dead
             // path's.
             assert_eq!(
                 *lock(&runs),
-                vec!["empty".to_string(), "body".to_string(), "fire".to_string()],
+                vec!["empty".to_string(), "body".to_string(), "run".to_string()],
                 "{priority:?}"
             );
             assert_eq!(
                 reporter.snapshot(),
                 vec!["queued:svc:ops::媒体-heavy".to_string()],
-                "a waiting {priority:?} fire names its lane exactly once, and nothing else does"
+                "a waiting {priority:?} run names its lane exactly once, and nothing else does"
             );
         }
     }
@@ -1577,8 +1577,8 @@ mod tests {
     // --- a wide lane (`queue NAME { parallelism N }`) ---------------------------
 
     #[test]
-    fn a_wide_lane_runs_its_parallelism_of_fires_at_once_and_queues_the_rest() {
-        // The feature: at parallelism 3, three fires hold the lane together and the
+    fn a_wide_lane_runs_its_parallelism_of_runs_at_once_and_queues_the_rest() {
+        // The feature: at parallelism 3, three runs hold the lane together and the
         // fourth waits — reading `Queued` on the dashboard, which is the
         // `queue_waiting` announcement and nothing else. The lane name is namespaced
         // and non-ASCII, since that is what the resolver stamps on a cross-namespace
@@ -1608,16 +1608,12 @@ mod tests {
             3,
             "the lane never ran its full parallelism at once"
         );
-        assert_eq!(
-            lock(&runs).len(),
-            4,
-            "a fire was dropped rather than queued"
-        );
+        assert_eq!(lock(&runs).len(), 4, "a run was dropped rather than queued");
         assert_eq!(slot.held(), 0, "a slot was left held");
         assert_eq!(
             reporter.snapshot(),
             vec!["queued:svc:ops::媒体-heavy".to_string()],
-            "exactly the one fire that waited names its lane, exactly once"
+            "exactly the one run that waited names its lane, exactly once"
         );
     }
 
@@ -1742,8 +1738,8 @@ mod tests {
     }
 
     #[test]
-    fn narrowing_a_live_lane_never_cuts_a_running_fire() {
-        // AC D: a lane narrowed from 3 to 1 under three in-flight fires runs all three to
+    fn narrowing_a_live_lane_never_cuts_a_running_run() {
+        // AC D: a lane narrowed from 3 to 1 under three in-flight runs runs all three to
         // their own end and admits nothing new until it has drained past the new width.
         // The rule lives in the slot — `is_next`'s `held < capacity` — so `held` simply
         // exceeds `capacity` for as long as the guards are out.
@@ -1778,10 +1774,10 @@ mod tests {
             wait_until(|| queued(&slot) == 1);
 
             slot.set_parallelism(1);
-            assert_eq!(slot.held(), 3, "narrowing cut a running fire");
+            assert_eq!(slot.held(), 3, "narrowing cut an in-flight run");
             assert_eq!(slot.parallelism(), 1);
 
-            // One fire ends. The lane is still over its new width, so the waiter stays
+            // One run ends. The lane is still over its new width, so the waiter stays
             // parked — given several poll slices to prove it, not a single re-check.
             stage.store(1, Ordering::SeqCst);
             wait_until(|| slot.held() == 2);
@@ -1804,12 +1800,12 @@ mod tests {
         assert_eq!(
             ended,
             vec![0, 1, 2],
-            "a narrowed lane must run every in-flight fire to its own end"
+            "a narrowed lane must run every in-flight run to its own end"
         );
     }
 
     #[test]
-    fn pausing_a_live_lane_never_cuts_a_running_fire_and_admits_nothing_after() {
+    fn pausing_a_live_lane_never_cuts_a_running_run_and_admits_nothing_after() {
         // `set_parallelism(0)` is the narrowing above taken to its limit. Its first
         // half is the same claim — the three in-flight guards run to their own end — but
         // its second is the one a mere narrow cannot show: after the lane has drained
@@ -1834,7 +1830,7 @@ mod tests {
                 });
             }
             wait_until(|| slot.held() == 3);
-            // The waiter arrives BEFORE the pause, so it is a fire that was already in
+            // The waiter arrives BEFORE the pause, so it is a run that was already in
             // the line when the operator held the lane — the case the pause is for.
             {
                 let slot = Arc::clone(&slot);
@@ -1849,7 +1845,7 @@ mod tests {
             wait_until(|| queued(&slot) == 1);
 
             slot.set_parallelism(0);
-            assert_eq!(slot.held(), 3, "pausing cut a running fire");
+            assert_eq!(slot.held(), 3, "pausing cut an in-flight run");
             assert_eq!(slot.parallelism(), 0);
             thread::sleep(STOP_POLL * 2);
             assert_eq!(queued(&slot), 1, "the paused lane released its waiter");
@@ -1875,13 +1871,13 @@ mod tests {
         assert_eq!(
             ended,
             vec![0, 1, 2],
-            "a paused lane must run every in-flight fire to its own end"
+            "a paused lane must run every in-flight run to its own end"
         );
     }
 
     #[test]
     fn widening_a_lane_wakes_its_waiter_without_a_poll_slice() {
-        // AC D′: the widen's own `notify_all` is what makes the waiting fire start now.
+        // AC D′: the widen's own `notify_all` is what makes the waiting run start now.
         // Without it every sample pays a full `STOP_POLL` (50 ms) before the waiter
         // re-checks, so the gate is on the **minimum** of several samples — a mean would
         // be satisfied by a lucky wake, and a single sample by nothing at all.
@@ -1978,7 +1974,7 @@ mod tests {
     #[test]
     fn a_reentrant_acquire_on_a_wide_lane_takes_no_ticket_and_frees_nothing() {
         // AC E′: the forge shape — a claim-bearing beat holding the lane above its poll
-        // and firing through the decorator beneath it on the same thread — on a lane
+        // and running through the decorator beneath it on the same thread — on a lane
         // several threads hold at once. The carve-out now asks the holder SET, so a
         // second holder beside this thread cannot make the re-entry look like a waiter.
         let slot = QueueSlot::with_parallelism("heavy", 3);

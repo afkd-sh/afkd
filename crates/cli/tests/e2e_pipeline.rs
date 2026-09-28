@@ -2,7 +2,7 @@
 //! the suite proves only in halves. `e2e_skills.rs` drives a bundled skill
 //! *standalone*; the engine's fake-`Worker` unit tests (`interp-seam`) exercise
 //! `run_agent` in-process. Nothing else spawns the real binary and watches a trigger
-//! **fire an agent that runs to completion and, through that agent, reaches a skill** —
+//! **run an agent that runs to completion and, through that agent, reaches a skill** —
 //! because every runtime-registered worker provider spawns a real vendor binary (here
 //! `claude`) the hermetic suite must never invoke.
 //!
@@ -26,7 +26,7 @@
 //! no real `claude`, model, or network. Each test **gates on `python3`** (skips loudly
 //! via [`python3_available`], the `e2e_skills` idiom) so a python-less CI image stays
 //! green. As in the other e2e suites, the config uses the **sentinel-guard** idiom so
-//! only the first fire does work, invariant to how many times the interval fires.
+//! only the first run does work, invariant to how many times the interval runs.
 
 mod common;
 
@@ -146,16 +146,16 @@ fn run_pipeline(
 
 /// The sentinel-guarded body that runs the agent then touches the completion marker.
 /// The marker is touched **after** `run_agent` returns, so once it exists the agent
-/// (and thus the skill's message POST) has completed. Only the first fire does work.
+/// (and thus the skill's message POST) has completed. Only the first run does work.
 const RUN_AGENT_BODY: &str =
     r#"if run_cmd "test ! -f done.marker" { run_agent poster; run_cmd "touch done.marker" }"#;
 
-/// Fire → `run_agent` → skill → bot write, end to end. The interval fires, the
+/// Run → `run_agent` → skill → bot write, end to end. The interval runs, the
 /// `run` body runs `run_agent poster`, and the stubbed agent reaches `send_message.py`,
 /// which POSTs the message. Asserts the message landed (the POST body) — proving the
 /// whole chain through the real binary.
 #[test]
-fn trigger_fire_runs_agent_that_reaches_a_skill() {
+fn trigger_run_runs_agent_that_reaches_a_skill() {
     if !python3_available() {
         eprintln!("skipping: python3 not available");
         return;

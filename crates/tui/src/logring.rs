@@ -241,7 +241,7 @@ mod tests {
     }
 
     /// A realistic in-progress `run.log` tail: a narration line, an escape-stripped build line,
-    /// a unicode/wide path, an empty line, and a long line — the classes a real mid-fire log
+    /// a unicode/wide path, an empty line, and a long line — the classes a real mid-run log
     /// carries across the seam.
     fn tail() -> Vec<String> {
         vec![
@@ -361,7 +361,7 @@ mod tests {
 
     #[test]
     fn arming_with_nothing_leaves_the_seam_disarmed() {
-        // An empty in-progress `run.log` (a fire that has emitted nothing yet) arms no guard,
+        // An empty in-progress `run.log` (a run that has emitted nothing yet) arms no guard,
         // so the first live line is admitted rather than measured against an empty tail.
         let mut seam = LogSeam::default();
         seam.arm(Vec::new());

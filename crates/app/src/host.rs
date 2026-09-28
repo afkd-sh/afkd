@@ -117,7 +117,7 @@ pub(crate) type ReloadTrigger = Arc<dyn Fn() + Send + Sync>;
 /// drive the mux with a stub. The **clamp** lives in the one implementation below, so no
 /// caller — and no second front-end — re-derives `0..=MAX_QUEUE_PARALLELISM` for itself.
 pub(crate) trait QueueLanes: Send + Sync {
-    /// How many fires the lane named `lane` admits at once, or `None` when there is no such lane.
+    /// How many runs the lane named `lane` admits at once, or `None` when there is no such lane.
     fn parallelism(&self, lane: &str) -> Option<u32>;
     /// Set the lane's parallelism (clamped into `0..=MAX_QUEUE_PARALLELISM`) and return the
     /// value it now holds, or `None` when there is no such lane — which the caller answers as
@@ -353,7 +353,7 @@ pub(crate) fn parse_tcp_endpoint(
 /// rejected for events, and drop-client stays as the memory-exhaustion floor.
 ///
 /// The one sound softening is a **deeper queue**: it raises the threshold so a
-/// normal event storm (a reload/reconcile burst, many concurrent fires, a brief
+/// normal event storm (a reload/reconcile burst, many concurrent runs, a brief
 /// writer-thread stall) no longer trips the prune, while a persistently-unread
 /// client still fills even the deeper bound and is reclaimed. 4096 absorbs a
 /// ~680-service reconcile burst (~6 lifecycle frames/service) plus wakeup
@@ -388,37 +388,37 @@ struct Inner {
     /// app-side seed; only each entry's coarse `state` is folded from the events the host
     /// sees.
     services: Vec<ServiceState>,
-    /// When each currently-firing service's fire started, keyed by name — set on
-    /// `fire_started`, cleared when the fire settles (`fire_ok`/`fire_failed`/crash).
+    /// When each currently-running service's run started, keyed by name — set on
+    /// `run_started`, cleared when the run settles (`run_ok`/`run_failed`/crash).
     /// The snapshot reads it to stamp each busy service's in-flight elapsed so a late
-    /// client seeds the fire at its real start (a drain keeps the marker — a stopping
-    /// service may still be firing).
-    fire_started_at: HashMap<String, Instant>,
-    /// Each armed service's next-fire/next-check **deadline** on the daemon's monotonic
-    /// clock (ADR-0070), keyed by name — set from the `service_next_fire(Some(remaining))`
+    /// client seeds the run at its real start (a drain keeps the marker — a stopping
+    /// service may still be running).
+    run_started_at: HashMap<String, Instant>,
+    /// Each armed service's next-run/next-check **deadline** on the daemon's monotonic
+    /// clock (ADR-0070), keyed by name — set from the `service_next_run(Some(remaining))`
     /// the drive loop reports each beat (`Instant::now() + remaining`), cleared on
     /// `None`/busy/stopped/crashed. The snapshot reads it to stamp each armed service's
     /// remaining `next_ms` fresh at attach time, so a late client sees a live countdown
     /// rather than a boot-time value. Storing the absolute `Instant` (not the remaining)
     /// is what keeps the stamped countdown current between reports.
-    next_fire_at: HashMap<String, Instant>,
+    next_run_at: HashMap<String, Instant>,
     /// When each service last emitted a log line or trace event **from a run**, keyed by name —
     /// the daemon-side twin of the client's `apply_log`/`apply_trace` activity stamp, set at the
     /// broadcasting log/trace sinks' fan-out seams. The snapshot reads it to cross each
     /// service's `last_activity_ms` (idle-since), the **only** source of that column on either
     /// transport: the local client keeps no second opinion of its own. Stamped on every fanned
-    /// line/event regardless of attached clients, so a fire that finished before any client
-    /// attached still leaves its last-emit time — but only while [`fire_started_at`] holds the
+    /// line/event regardless of attached clients, so a run that finished before any client
+    /// attached still leaves its last-emit time — but only while [`run_started_at`] holds the
     /// service, so the boot lifecycle's narration and `init`/`cleanup` (which emit no
-    /// fire-boundary events) never re-anchor a service on the daemon's own boot.
+    /// run-boundary events) never re-anchor a service on the daemon's own boot.
     ///
     /// **Boot-seeded** from the run dirs ([`boot_activity_seed`], the sibling of the
-    /// `state_entered_at` seed below): a service that ran before a restart and has not fired
-    /// since reads its own last run's age, not the restart's. A live in-fire emit overwrites the
+    /// `state_entered_at` seed below): a service that ran before a restart and has not run
+    /// since reads its own last run's age, not the restart's. A live in-run emit overwrites the
     /// seed as usual. An entry lives exactly as long as its name is in `services`: [`prune_service`]
     /// drops it with the name, so a pool copy re-minted onto a **reused** index (ADR-0047) starts
     /// blank rather than reading the retired copy's age. A reload-*added* service likewise has no
-    /// seed until its first fire (the seed runs once, at `start`).
+    /// seed until its first run (the seed runs once, at `start`).
     last_activity_at: HashMap<String, Instant>,
     /// When each service **entered its current coarse state**, keyed by name — stamped at
     /// boot for every seeded service (the seed's `starting`/`stopped` is entered when the
@@ -426,7 +426,7 @@ struct Inner {
     /// repeated same-state emit never resets the dwell. The snapshot reads it to cross each
     /// service's `state_ms`, so a late attach seeds the card's state anchor at the true
     /// transition rather than at the attach instant — the `busy_ms` treatment for the
-    /// states with no fire clock. Pruned alongside a reload's dropped services.
+    /// states with no run clock. Pruned alongside a reload's dropped services.
     state_entered_at: HashMap<String, Instant>,
     /// When the daemon booted, on the daemon's own monotonic clock — stamped once at
     /// [`SocketHost::start`]. The attach snapshot crosses `now − started_at` as a
@@ -548,8 +548,8 @@ type Shared = Arc<Mutex<Inner>>;
 /// for a service whose boot lifecycle happened to narrate, reporting the restart instant.
 ///
 /// One bounded `read_dir` per configured service, plus two `stat`s on the dir it picks
-/// ([`backfill::newest_fire_run_dir`] + [`backfill::recorded_activity_age`], the *same* readers
-/// and the same "a real run is a dir whose trace recorded a fire" filter the tree backfill uses, so
+/// ([`backfill::newest_recorded_run_dir`] + [`backfill::recorded_activity_age`], the *same* readers
+/// and the same "a real run is a dir whose trace recorded a run" filter the tree backfill uses, so
 /// local and remote cannot diverge on which dir counts). Called from [`SocketHost::start`] **before**
 /// `Inner` is built, so this I/O is structurally outside the registry lock the log/trace
 /// fan-out takes.
@@ -573,7 +573,7 @@ fn boot_activity_seed(
             // so this lands on the exact dir `scratch_root` wrote (`afkd_config::name_segment`)
             // — the same derivation the backfill reader uses.
             let service_runs = runs_base.join(afkd_config::name_segment(&s.name));
-            let run_dir = backfill::newest_fire_run_dir(&service_runs)?;
+            let run_dir = backfill::newest_recorded_run_dir(&service_runs)?;
             let age = backfill::recorded_activity_age(&run_dir)?;
             Some((s.name.clone(), boot.checked_sub(age).unwrap_or(boot)))
         })
@@ -602,7 +602,7 @@ impl SocketHost {
     /// Bind the control socket at `socket_path` and start accepting clients, seeding
     /// the snapshot registry from `seed` (one entry per config service, in config
     /// order, each carrying its dashboard fields and initial coarse state). Client
-    /// commands are funneled into `control`; a `reload` command instead fires
+    /// commands are funneled into `control`; a `reload` command instead runs
     /// `reload` (the daemon's config-reload path, §2 — not a `ServiceControl`).
     ///
     /// Creates the parent dir, unlinks any stale socket first (the same rebind
@@ -652,7 +652,7 @@ impl SocketHost {
         // client attaching to a just-booted daemon must read on its first frame, since none of
         // them can be recovered from a client-session fold. Stamped onto the seed copy that
         // becomes `Inner::services`, whence the attach snapshot's `..s.clone()` carries it out;
-        // every fire of *this* daemon generation is folded live instead (`emit_guarded`), so
+        // every run of *this* daemon generation is folded live instead (`emit_guarded`), so
         // nothing is counted twice.
         let history = backfill::run_history_seed(runs_base.as_deref(), seed);
         let mut services = seed.to_vec();
@@ -669,8 +669,8 @@ impl SocketHost {
         let shared: Shared = Arc::new(Mutex::new(Inner {
             clients: Vec::new(),
             services,
-            fire_started_at: HashMap::new(),
-            next_fire_at: HashMap::new(),
+            run_started_at: HashMap::new(),
+            next_run_at: HashMap::new(),
             last_activity_at,
             // The seed states (`starting` for an autostart service that has not armed yet,
             // `stopped` for one that never will) are entered *now*, at boot — and nothing
@@ -804,7 +804,7 @@ impl SocketHost {
     /// every event to `inner` (so the daemon's `HeadlessReporter` — status file,
     /// running set, daemon log — keeps working) and fans it out to every attached
     /// client. This is the one `Reporter` the run wires to **both** `build_first` and
-    /// the supervisor, so trigger-origin diagnostics and fire/lifecycle events alike
+    /// the supervisor, so trigger-origin diagnostics and run/lifecycle events alike
     /// reach clients.
     ///
     /// `orphans` is the run's shared orphan stash (the config-of-record's half): the
@@ -908,7 +908,7 @@ impl SocketHost {
     /// blank husk `BroadcastReporter::emit` would otherwise append for a name the boot
     /// seed never saw. A changed service **metadata-merges** onto its existing entry —
     /// only the metadata fields, never the live `state`/`busy_ms` — so a late attach
-    /// reads the new group without a client's in-flight fire being clobbered.
+    /// reads the new group without a client's in-flight run being clobbered.
     /// `orphaned`/`adopted` set/clear the snapshot entry's `orphan` bit under the same
     /// lock — a removed-but-still-**running** service stays in the registry, so a late
     /// attach snapshots the sigil the broadcast lit (and re-adoption clears it). Each
@@ -983,7 +983,7 @@ impl SocketHost {
         }
         // Merge each changed service's fresh **metadata** onto its snapshot entry so a
         // late attach reads the new group/trigger/sandbox/lane rather than the boot seed —
-        // leaving the entry's live coarse `state`/`busy_ms` (a client's in-flight fire)
+        // leaving the entry's live coarse `state`/`busy_ms` (a client's in-flight run)
         // untouched — and, with the state, its `state_entered_at` dwell: a metadata merge is
         // not a transition. A name the seed never saw is pushed whole as a fallback.
         for svc in changed {
@@ -1127,7 +1127,7 @@ impl SocketHost {
     }
 
     /// Hand the registry the daemon's live queue lanes, so a [`Command::QueueParallelism`]
-    /// moves the lane the fires actually wait on and the attach snapshot reads each card's
+    /// moves the lane the runs actually wait on and the attach snapshot reads each card's
     /// parallelism off it. Called once by `run_headless` with the retained registry the boot
     /// build returned; a host that is never given one refuses the command as an unknown lane
     /// and stamps no parallelism.
@@ -1234,7 +1234,7 @@ impl BroadcastReporter {
     /// it — otherwise nothing at all happens, not the fold and not the frame.
     ///
     /// For a signal that closes a window the service may already have left: a poller's
-    /// `check_finished` arrives after the fire its check started has finished (`armed`) or
+    /// `check_finished` arrives after the run its check started has finished (`armed`) or
     /// after a drain cut it (`stopping`), and in neither case may it emit a duplicate frame
     /// or drag the service back. The compare is read under the **one** lock `emit` already
     /// takes, so no window exists between it and the set. A service with no registry entry
@@ -1265,14 +1265,14 @@ impl BroadcastReporter {
             )),
             _ => None,
         };
-        // The same extraction for a **completed fire**, whose `(succeeded, elapsed_ms)` extends
+        // The same extraction for a **completed run**, whose `(succeeded, elapsed_ms)` extends
         // the boot-seeded run history ([`backfill::run_history_seed`]) from this generation on.
         // Same lock, same entry, so the usage fold's exactly-once argument carries over verbatim:
         // a concurrent attach either sees this delta in the snapshot or receives the broadcast,
         // never both and never neither.
         let completed = match &event {
-            Event::FireOk { elapsed_ms, .. } => Some((true, *elapsed_ms)),
-            Event::FireFailed { elapsed_ms, .. } => Some((false, *elapsed_ms)),
+            Event::RunOk { elapsed_ms, .. } => Some((true, *elapsed_ms)),
+            Event::RunFailed { elapsed_ms, .. } => Some((false, *elapsed_ms)),
             _ => None,
         };
         // A poisoned force-abandon rides `ServiceCrashed { poisoned: true }`: capture the bit
@@ -1371,56 +1371,56 @@ impl BroadcastReporter {
                     poisoned: poison,
                     // A husk names a service the boot seed never saw, so the boot run-history
                     // scan never walked its dirs either: it starts at zero and the live fold
-                    // below counts its completed fires from here on.
+                    // below counts its completed runs from here on.
                     runs_total: 0,
                     run_failures_total: 0,
                     run_time_total_ms: 0,
                     ok_run_time_total_ms: 0,
                 }),
             }
-            // Track the in-flight fire's start so the snapshot can stamp its elapsed. A
-            // fire begins at `busy` and settles at `armed`/`stopped`/`crashed`, or is
-            // discarded at `starting` (a re-arm spawns a fresh thread, so no fire of the
+            // Track the in-flight run's start so the snapshot can stamp its elapsed. A
+            // run begins at `busy` and settles at `armed`/`stopped`/`crashed`, or is
+            // discarded at `starting` (a re-arm spawns a fresh thread, so no run of the
             // instance the restart interrupted can still be in flight — and without this
             // the restart route `busy → stopping → starting` would leave the marker
             // standing, so a reconnect would read a growing `busy_ms` under a `Starting`
-            // badge and the served backfill would arm run seams for a fire that ended);
-            // `stopping` (a drain) leaves the marker, since the fire may still be running.
-            // The two pre-fire states, `queued` and `checking`, touch it deliberately in
-            // **neither** direction: the fire has not begun, so there is nothing to stamp,
+            // badge and the served backfill would arm run seams for a run that ended);
+            // `stopping` (a drain) leaves the marker, since the run may still be running.
+            // The two pre-run states, `queued` and `checking`, touch it deliberately in
+            // **neither** direction: the run has not begun, so there is nothing to stamp,
             // and the `busy` that follows a claim is what starts the clock — which is what
             // keeps the lane wait and the board check out of `busy_ms`.
             match state {
                 "busy" => {
                     inner
-                        .fire_started_at
+                        .run_started_at
                         .entry(service.to_string())
                         .or_insert_with(Instant::now);
                 }
                 "armed" | "starting" | "stopped" | "crashed" => {
-                    inner.fire_started_at.remove(service);
+                    inner.run_started_at.remove(service);
                 }
                 _ => {}
             }
-            // Manage the next-fire deadline in lock-step (ADR-0070 §5 "exactly one timing
-            // cell live"): a fire in flight (`busy`), a beat waiting at a lane's door
-            // (`queued`) and one looking at its board (`checking`) all have no next fire,
+            // Manage the next-run deadline in lock-step (ADR-0070 §5 "exactly one timing
+            // cell live"): a run in flight (`busy`), a beat waiting at a lane's door
+            // (`queued`) and one looking at its board (`checking`) all have no next run,
             // a service still running its `init` (`starting`) is not armed yet, and a stopped
             // or crashed one is not armed at all — clear all six. `armed` leaves it
             // alone: the drive loop re-reports the fresh deadline via
-            // `service_next_fire` on its next beat, and `stopping` (a drain, the daemon
+            // `service_next_run` on its next beat, and `stopping` (a drain, the daemon
             // exiting) is a harmless transient.
             match state {
                 "busy" | "queued" | "checking" | "starting" | "stopped" | "crashed" => {
-                    inner.next_fire_at.remove(service);
+                    inner.next_run_at.remove(service);
                 }
                 _ => {}
             }
         }
-        // Fold the completed fire onto the entry, **after** the state block above — both fire
+        // Fold the completed run onto the entry, **after** the state block above — both run
         // events carry `state = Some("armed")`, and that block is what *appends* an entry for a
         // service the boot seed never saw, so folding afterwards counts a husk's first completed
-        // fire instead of dropping it. Both verdicts bump the run count and the cumulative wall
+        // run instead of dropping it. Both verdicts bump the run count and the cumulative wall
         // time (a failed run really did spend it running); only a failure bumps the fault count,
         // and only a success feeds the average's numerator — so `failures ⊆ runs` and
         // `ok_run_time ⊆ run_time` hold on this half exactly as they do on the boot seed's.
@@ -1457,7 +1457,7 @@ impl Reporter for BroadcastReporter {
         // A re-arm adopts the staged recipe (the operator's `r`), so the drift is now zero:
         // clear the durable `stale` bit on the snapshot entry, the once-per-rearm counterpart
         // to `orphaned`/`adopted`. Hooked here — not on the coarse `"armed"` state fold in
-        // `emit`, which also fires on `fire_ok`/`fire_failed` — so a plain finished fire never
+        // `emit`, which also runs on `run_ok`/`run_failed` — so a plain finished run never
         // clears the sigil while the instance still runs the old recipe.
         if let Some(entry) = lock(&self.shared)
             .services
@@ -1518,8 +1518,8 @@ impl Reporter for BroadcastReporter {
 
     fn queue_waiting(&self, service: &str, queue: &str) {
         self.inner.queue_waiting(service, queue);
-        // A wait is not a fire: the coarse state is its own `queued`, and the `busy` the
-        // acquire's `fire_started` folds next is what starts the fire clock. So the
+        // A wait is not a run: the coarse state is its own `queued`, and the `busy` the
+        // acquire's `run_started` folds next is what starts the run clock. So the
         // snapshot's `busy_ms` — and with it the info view's `Total run time` and `afkd
         // status`'s `run` — stays free of the wait, while the badge's elapsed rides the
         // `state_ms` `emit` stamps for free on a real change.
@@ -1535,8 +1535,8 @@ impl Reporter for BroadcastReporter {
 
     fn check_started(&self, service: &str) {
         self.inner.check_started(service);
-        // A check is not a fire either: its own coarse state, folded exactly as `queued` is
-        // — `fire_started_at` untouched in both directions, so the tens of seconds a board
+        // A check is not a run either: its own coarse state, folded exactly as `queued` is
+        // — `run_started_at` untouched in both directions, so the tens of seconds a board
         // read costs never enter `busy_ms`, the info view's `Total run time` or `afkd
         // status`'s `run`. The badge's elapsed rides the `state_ms` `emit` stamps on the
         // change, and the fold clears the countdown the drive loop already blanked.
@@ -1554,13 +1554,13 @@ impl Reporter for BroadcastReporter {
         // Back to the coarse `armed` the check interrupted — but only if the check is still
         // what the service is doing. The guard that raises this spans the beat, so it lands
         // *after* whatever the check started: a beat that claimed a unit is already `armed`
-        // from its `fire_ok` (so the close must be silent, not a duplicate frame), and one a
+        // from its `run_ok` (so the close must be silent, not a duplicate frame), and one a
         // stop cut is `stopping`/`stopped` from the drain (so the close must not resurrect
         // it). Deliberately **not** through `service_armed`, whose re-arm hook clears the
         // durable `stale` sigil: looking at a board says nothing about which recipe the
         // instance runs, so erasing that warning here would be silent. The `"armed"` fold in
-        // `emit` is right on its own terms: it clears `fire_started_at` (no fire began) and
-        // leaves `next_fire_at` for the drive loop's next beat to re-report.
+        // `emit` is right on its own terms: it clears `run_started_at` (no run began) and
+        // leaves `next_run_at` for the drive loop's next beat to re-report.
         self.emit_guarded(
             service,
             Some("checking"),
@@ -1571,12 +1571,12 @@ impl Reporter for BroadcastReporter {
         );
     }
 
-    fn fire_started(&self, service: &str) {
-        self.inner.fire_started(service);
+    fn run_started(&self, service: &str) {
+        self.inner.run_started(service);
         self.emit(
             service,
             Some("busy"),
-            Event::FireStarted {
+            Event::RunStarted {
                 service: service.to_string(),
             },
         );
@@ -1584,7 +1584,7 @@ impl Reporter for BroadcastReporter {
 
     fn step_entered(&self, service: &str, breadcrumb: &str) {
         self.inner.step_entered(service, breadcrumb);
-        // A step within a fire does not move the coarse state (it stays `busy`).
+        // A step within a run does not move the coarse state (it stays `busy`).
         self.emit(
             service,
             None,
@@ -1595,25 +1595,25 @@ impl Reporter for BroadcastReporter {
         );
     }
 
-    fn fire_ok(&self, service: &str, elapsed: Duration) {
-        self.inner.fire_ok(service, elapsed);
+    fn run_ok(&self, service: &str, elapsed: Duration) {
+        self.inner.run_ok(service, elapsed);
         self.emit(
             service,
             Some("armed"),
-            Event::FireOk {
+            Event::RunOk {
                 service: service.to_string(),
                 elapsed_ms: elapsed.as_millis() as u64,
             },
         );
     }
 
-    fn fire_failed(&self, service: &str, reason: &str, elapsed: Duration) {
-        self.inner.fire_failed(service, reason, elapsed);
-        // A failed fire leaves the service armed and idle (not crashed).
+    fn run_failed(&self, service: &str, reason: &str, elapsed: Duration) {
+        self.inner.run_failed(service, reason, elapsed);
+        // A failed run leaves the service armed and idle (not crashed).
         self.emit(
             service,
             Some("armed"),
-            Event::FireFailed {
+            Event::RunFailed {
                 service: service.to_string(),
                 reason: reason.to_string(),
                 elapsed_ms: elapsed.as_millis() as u64,
@@ -1727,8 +1727,8 @@ impl Reporter for BroadcastReporter {
             .retain(|c| c.tx.try_send(line.clone()).is_ok());
     }
 
-    fn service_next_fire(&self, service: &str, remaining: Option<Duration>) {
-        self.inner.service_next_fire(service, remaining);
+    fn service_next_run(&self, service: &str, remaining: Option<Duration>) {
+        self.inner.service_next_run(service, remaining);
         // Store the deadline (not the remaining) so the attach snapshot can recompute a
         // fresh countdown at any later instant (ADR-0070 §2) **and** broadcast the fresh
         // remaining as a live frame so an already-attached client re-anchors between
@@ -1738,7 +1738,7 @@ impl Reporter for BroadcastReporter {
         let next_ms = remaining.map(|d| d.as_millis() as u64);
         let line: Arc<str> = format!(
             "{}\n",
-            proto::to_line(&Frame::Event(Event::ServiceNextFire {
+            proto::to_line(&Frame::Event(Event::ServiceNextRun {
                 service: service.to_string(),
                 next_ms,
             }))
@@ -1748,11 +1748,11 @@ impl Reporter for BroadcastReporter {
         match remaining {
             Some(d) => {
                 inner
-                    .next_fire_at
+                    .next_run_at
                     .insert(service.to_string(), Instant::now() + d);
             }
             None => {
-                inner.next_fire_at.remove(service);
+                inner.next_run_at.remove(service);
             }
         }
         // Best-effort fan-out + prune, the same posture every other broadcaster uses.
@@ -1835,10 +1835,10 @@ impl BroadcastLogSink {
         // Stamp the daemon's last-emit time for this service (the twin of the client's
         // `apply_log` activity stamp), so the attach snapshot's `last_activity_ms` reflects
         // this line even when no client is attached to receive the frame — but only while a
-        // fire is in flight (`fire_started_at` holds the service). `init`/`cleanup` and the
-        // boot lifecycle's sandbox narration emit no fire-boundary events, so they leave no
+        // run is in flight (`run_started_at` holds the service). `init`/`cleanup` and the
+        // boot lifecycle's sandbox narration emit no run-boundary events, so they leave no
         // entry there and their output does not re-anchor the column on the daemon's boot.
-        if inner.fire_started_at.contains_key(&self.service) {
+        if inner.run_started_at.contains_key(&self.service) {
             inner
                 .last_activity_at
                 .insert(self.service.clone(), Instant::now());
@@ -1950,7 +1950,7 @@ impl TraceSink for BroadcastTraceSink {
         // this event even when no client is attached to receive the frame — under the same
         // in-flight gate the log sink applies, so an `init`/`cleanup` or boot-narration node
         // is not mistaken for a run.
-        if inner.fire_started_at.contains_key(&self.service) {
+        if inner.run_started_at.contains_key(&self.service) {
             inner
                 .last_activity_at
                 .insert(self.service.clone(), Instant::now());
@@ -2358,15 +2358,15 @@ fn handle_connection(
             .services
             .iter()
             .map(|s| {
-                let busy_ms = inner.fire_started_at.get(&s.name).map_or(0, |start| {
+                let busy_ms = inner.run_started_at.get(&s.name).map_or(0, |start| {
                     now.saturating_duration_since(*start).as_millis() as u64
                 });
-                // Recompute the remaining to the next fire fresh from the stored deadline
+                // Recompute the remaining to the next run fresh from the stored deadline
                 // (ADR-0070 §2), so the countdown is current at attach time, not frozen at
                 // its last report. A deadline already in the past reads `0` (due any moment);
                 // an unarmed / no-schedule service has no entry → `None`.
                 let next_ms = inner
-                    .next_fire_at
+                    .next_run_at
                     .get(&s.name)
                     .map(|dl| dl.saturating_duration_since(now).as_millis() as u64);
                 // Cross each service's idle-since fresh from the daemon's last-emit stamp
@@ -2808,14 +2808,14 @@ fn status_answer(shared: &Shared) -> Arc<str> {
 }
 
 /// The pre-framed answer to one [`Command::Runs`] query (ADR-0079 §2d): the newest
-/// [`RUNS_LIMIT`](crate::RUNS_LIMIT) fire-bearing runs per service off **this daemon's own**
+/// [`RUNS_LIMIT`](crate::RUNS_LIMIT) run-bearing runs per service off **this daemon's own**
 /// `<state dir>/runs`, served compact and stamped with the daemon's wall clock so every `WHEN`
 /// in the listing is computed in this machine's clock domain.
 ///
 /// The twin of [`status_answer`], down to the refusals: a corpus that cannot be listed answers
 /// `Meta::Error` carrying [`RunsError`](crate::RunsError)'s own sentence — a daemon with no
 /// home anchor, no `runs/` base, an unknown service, a service that has only ever armed, or a
-/// corpus with no fire anywhere — and so does a listing too large for the codec's [`MAX_LINE`]
+/// corpus with no run anywhere — and so does a listing too large for the codec's [`MAX_LINE`]
 /// frame cap, naming the document's own size rather than writing a line the client cannot
 /// decode. The cap bites only past roughly thirty services at the bound.
 ///
@@ -3121,7 +3121,7 @@ fn to_service_control(command: Command) -> Option<ServiceControl> {
         }),
         Command::Stop { service } => Some(ServiceControl::Stop(service)),
         Command::Restart { service } => Some(ServiceControl::Restart { name: service }),
-        Command::Run { service } => Some(ServiceControl::Fire { name: service }),
+        Command::Run { service } => Some(ServiceControl::Run { name: service }),
         Command::Abandon { service } => Some(ServiceControl::Force(service)),
         // Reload, the lane-parallelism verb and the four read-only queries are all intercepted
         // by the mux before this maps (none is a `ServiceControl`: §2, ADR-0079
@@ -3160,7 +3160,7 @@ fn awaited_service(control: &ServiceControl) -> Option<&str> {
     match control {
         ServiceControl::Start { name, .. } | ServiceControl::Restart { name } => Some(name),
         ServiceControl::Stop(name) => Some(name),
-        ServiceControl::Fire { name } => Some(name),
+        ServiceControl::Run { name } => Some(name),
         ServiceControl::Force(name) => Some(name),
         _ => None,
     }
@@ -3225,7 +3225,7 @@ fn spawn_ack_watch(
 /// `instances auto` index is **reused** (ADR-0047): leaving it behind would hand the next copy
 /// minted onto that name the retired copy's idle age.
 ///
-/// Deliberately leaves `fire_started_at`/`next_fire_at` (already cleared by `emit`'s
+/// Deliberately leaves `run_started_at`/`next_run_at` (already cleared by `emit`'s
 /// `"stopped"` arm).
 fn prune_service(inner: &mut Inner, name: &str) {
     inner.services.retain(|s| s.name != name);
@@ -3815,12 +3815,12 @@ mod tests {
 
         // Both clients received their snapshot, so both are registered: an event drives
         // out to each, in order, 1:1 with the codec vocabulary.
-        observer.fire_ok("web", Duration::from_millis(42));
+        observer.run_ok("web", Duration::from_millis(42));
         observer.service_crashed("web", "boom");
         for client in [&mut a, &mut b] {
             assert_eq!(
                 client.read::<Frame>(),
-                Frame::Event(Event::FireOk {
+                Frame::Event(Event::RunOk {
                     service: "web".into(),
                     elapsed_ms: 42,
                 })
@@ -3896,13 +3896,13 @@ mod tests {
     #[test]
     fn agent_finished_accumulates_cumulative_usage_into_the_snapshot() {
         // The daemon's per-service cumulative usage (tokens/cost/turns) folds onto the
-        // registry entry as each agent fire finishes (host `emit`, under the broadcast
+        // registry entry as each agent run finishes (host `emit`, under the broadcast
         // lock), so a late attach's snapshot carries the running session total — the seam
         // that lets `afkd top` seed the header `tok`/`$` from the daemon's real spend
         // rather than a client-side zero that resets on reconnect.
         let (host, path, _rx, _dir) = started(&["web"]);
         let observer = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
-        // Two confirmed fires accumulate; a `None` envelope (unconfirmed usage) adds nothing.
+        // Two confirmed runs accumulate; a `None` envelope (unconfirmed usage) adds nothing.
         observer.agent_finished("web", Some(3), Some(20_000), Some(0.05));
         observer.agent_finished("web", Some(2), Some(1_000), Some(0.01));
         observer.agent_finished("web", None, None, None);
@@ -3927,8 +3927,8 @@ mod tests {
     }
 
     /// Plant a service's run history on a fresh disk and return the runs base to start a host
-    /// with: one ok run of 90s, one failed run of 60s, and a dir killed mid-fire (an open root)
-    /// that must contribute nothing — the shape a daemon that has been firing for days leaves
+    /// with: one ok run of 90s, one failed run of 60s, and a dir killed mid-run (an open root)
+    /// that must contribute nothing — the shape a daemon that has been running for days leaves
     /// behind for the *next* daemon to seed from. The shared `parity::run_history_events`
     /// fixture, so the host's expectations cannot drift from the fold's own tests.
     fn planted_history_runs_base(home: &tempfile::TempDir, service: &str) -> PathBuf {
@@ -3982,7 +3982,7 @@ mod tests {
     #[test]
     fn the_attach_snapshot_carries_the_boot_seeded_run_history() {
         // A client attaching to a daemon whose service completed runs **before that daemon
-        // booted** reads the real history on its first frame, with no fire observed post-attach —
+        // booted** reads the real history on its first frame, with no run observed post-attach —
         // on **both** transports, since a TCP attach runs no local backfill and so has the
         // snapshot as its only source. One host, one disk, two attaches.
         let home = tempfile::tempdir().unwrap();
@@ -4005,7 +4005,7 @@ mod tests {
         assert_eq!(
             run_history_of(&local),
             (2, 1, 150_000, 90_000),
-            "the ok 90s and the failed 60s run; the dir killed mid-fire counts for nothing",
+            "the ok 90s and the failed 60s run; the dir killed mid-run counts for nothing",
         );
         drop(host);
     }
@@ -4039,15 +4039,15 @@ mod tests {
     }
 
     #[test]
-    fn a_fire_completing_before_the_attach_lands_in_the_snapshot_not_the_stream() {
+    fn a_run_completing_before_the_attach_lands_in_the_snapshot_not_the_stream() {
         // The live fold and the attach snapshot are guarded by the same
-        // lock, so a fire that completed *before* a client attached crosses in its snapshot and
+        // lock, so a run that completed *before* a client attached crosses in its snapshot and
         // is **not** replayed as a frame — while one completing after lands as a frame on top.
         // Counting both would double a run; counting neither would lose one.
         let (host, path, _rx, _dir) = started(&["web"]);
         let observer = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
-        observer.fire_started("web");
-        observer.fire_ok("web", Duration::from_secs(90));
+        observer.run_started("web");
+        observer.run_ok("web", Duration::from_secs(90));
 
         let mut client = TestClient::connect(&path);
         client.hello(PROTO_VERSION);
@@ -4055,24 +4055,24 @@ mod tests {
         assert_eq!(
             run_history_of(&entry),
             (1, 0, 90_000, 90_000),
-            "the pre-attach fire is in the snapshot",
+            "the pre-attach run is in the snapshot",
         );
 
-        // A second, differently-timed fire completes now that the client is registered. Its
-        // frame — and only its frame — reaches the stream: had the pre-attach 90s fire also been
+        // A second, differently-timed run completes now that the client is registered. Its
+        // frame — and only its frame — reaches the stream: had the pre-attach 90s run also been
         // replayed, this read would return that one instead.
-        observer.fire_started("web");
-        observer.fire_failed("web", "boom", Duration::from_secs(30));
+        observer.run_started("web");
+        observer.run_failed("web", "boom", Duration::from_secs(30));
         loop {
             match client.read::<Frame>() {
-                Frame::Event(Event::FireFailed { elapsed_ms, .. }) => {
-                    assert_eq!(elapsed_ms, 30_000, "the live frame is the post-attach fire");
+                Frame::Event(Event::RunFailed { elapsed_ms, .. }) => {
+                    assert_eq!(elapsed_ms, 30_000, "the live frame is the post-attach run");
                     break;
                 }
-                Frame::Event(Event::FireOk { elapsed_ms, .. }) => {
-                    panic!("the pre-attach fire was replayed as a frame ({elapsed_ms}ms)")
+                Frame::Event(Event::RunOk { elapsed_ms, .. }) => {
+                    panic!("the pre-attach run was replayed as a frame ({elapsed_ms}ms)")
                 }
-                // The `busy`/`armed` state edges around the fire are expected traffic.
+                // The `busy`/`armed` state edges around the run are expected traffic.
                 _ => continue,
             }
         }
@@ -4083,7 +4083,7 @@ mod tests {
         assert_eq!(
             run_history_of(&attached_snapshot_entry(&mut late, "web")),
             (2, 1, 120_000, 90_000),
-            "each fire counted once: 2 runs, 1 fault, 120s total, 90s of it successful",
+            "each run counted once: 2 runs, 1 fault, 120s total, 90s of it successful",
         );
         drop(host);
     }
@@ -4095,10 +4095,10 @@ mod tests {
         // removes (the next boot's seed is the only thing that would ever bring it back).
         let (host, path, _rx, _dir) = started(&["web"]);
         let observer = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
-        observer.fire_started("web");
-        observer.fire_ok("web", Duration::from_secs(90));
-        observer.fire_started("web");
-        observer.fire_failed("web", "boom", Duration::from_secs(30));
+        observer.run_started("web");
+        observer.run_ok("web", Duration::from_secs(90));
+        observer.run_started("web");
+        observer.run_failed("web", "boom", Duration::from_secs(30));
 
         let readded = ServiceState {
             name: "web".into(),
@@ -4362,13 +4362,13 @@ mod tests {
     fn a_reload_result_metadata_merges_a_changed_service_and_preserves_live_state() {
         // A `changed` service metadata-merges onto its existing snapshot entry: the new
         // group/trigger/sandbox land while the entry's live `state`/`busy_ms` — a client's
-        // in-flight fire — are preserved (the reason the merge is field-scoped, not a whole
+        // in-flight run — are preserved (the reason the merge is field-scoped, not a whole
         // `*entry = svc`). The broadcast frame carries the changed service too.
         let (host, path, _rx, _dir) = started(&["web"]);
         let mut a = TestClient::connect(&path);
         a.attach();
 
-        // Pre-seed `web` mid-fire under its boot group, as the live event stream would.
+        // Pre-seed `web` mid-run under its boot group, as the live event stream would.
         {
             let mut inner = lock(&host.shared);
             let web = inner
@@ -5170,13 +5170,13 @@ mod tests {
     }
 
     #[test]
-    fn a_snapshot_stamps_the_in_flight_fire_elapsed() {
-        // A fire in flight when a client attaches carries a non-zero `busy_ms` in the
-        // seed snapshot (so the client can back-date the graph); once the fire settles the
+    fn a_snapshot_stamps_the_in_flight_run_elapsed() {
+        // A run in flight when a client attaches carries a non-zero `busy_ms` in the
+        // seed snapshot (so the client can back-date the graph); once the run settles the
         // next attacher's snapshot reads `0` again.
         let (host, path, _rx, _dir) = started(&["web"]);
         let observer = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
-        observer.fire_started("web");
+        observer.run_started("web");
 
         let mut mid = TestClient::connect(&path);
         mid.hello(PROTO_VERSION);
@@ -5185,12 +5185,12 @@ mod tests {
             Frame::Meta(Meta::Snapshot { services, .. }) => {
                 let web = &services[0];
                 assert_eq!(web.state, "busy");
-                assert!(web.busy_ms < 60_000, "a freshly-started fire is bounded");
+                assert!(web.busy_ms < 60_000, "a freshly-started run is bounded");
             }
             other => panic!("expected a snapshot, got {other:?}"),
         }
 
-        observer.fire_ok("web", Duration::from_millis(5));
+        observer.run_ok("web", Duration::from_millis(5));
         let mut after = TestClient::connect(&path);
         after.hello(PROTO_VERSION);
         let _welcome: Handshake = after.read();
@@ -5198,7 +5198,7 @@ mod tests {
             Frame::Meta(Meta::Snapshot { services, .. }) => {
                 let web = &services[0];
                 assert_eq!(web.state, "armed");
-                assert_eq!(web.busy_ms, 0, "a settled fire clears the elapsed");
+                assert_eq!(web.busy_ms, 0, "a settled run clears the elapsed");
             }
             other => panic!("expected a snapshot, got {other:?}"),
         }
@@ -5206,13 +5206,13 @@ mod tests {
     }
 
     #[test]
-    fn a_snapshot_stamps_the_next_fire_countdown_and_clears_it_per_state() {
+    fn a_snapshot_stamps_the_next_run_countdown_and_clears_it_per_state() {
         // A service that
-        // never reports a next fire snapshots `next_ms == None` (no fabricated `0`); once
-        // the drive loop reports `service_next_fire(Some(30m))` it snapshots a fresh
-        // remaining ≈ 30m; a fire in flight (`fire_started` → `busy`) clears it (ADR-0070
+        // never reports a next run snapshots `next_ms == None` (no fabricated `0`); once
+        // the drive loop reports `service_next_run(Some(30m))` it snapshots a fresh
+        // remaining ≈ 30m; a run in flight (`run_started` → `busy`) clears it (ADR-0070
         // §5 "exactly one timing cell"); a control stop (`service_paused(true)`) and a
-        // crash both clear it too (not armed ⇒ no next fire).
+        // crash both clear it too (not armed ⇒ no next run).
         let (host, path, _rx, _dir) = started(&["web"]);
         let observer = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
 
@@ -5220,24 +5220,24 @@ mod tests {
         assert_eq!(snapshot_next_ms(&path, "web"), None);
 
         // The drive loop reports its deadline: the snapshot stamps a fresh remaining.
-        observer.service_next_fire("web", Some(Duration::from_secs(1800)));
+        observer.service_next_run("web", Some(Duration::from_secs(1800)));
         let next = snapshot_next_ms(&path, "web").expect("an armed service carries a countdown");
         assert!(
             (1_740_000..=1_800_000).contains(&next),
             "the countdown is a fresh ~30m remaining; got {next}"
         );
 
-        // A fire in flight has no next fire — the busy state clears the deadline.
-        observer.fire_started("web");
+        // A run in flight has no next run — the busy state clears the deadline.
+        observer.run_started("web");
         assert_eq!(
             snapshot_next_ms(&path, "web"),
             None,
-            "an in-flight fire clears the countdown"
+            "an in-flight run clears the countdown"
         );
 
-        // Re-report after the fire settles, then a control stop clears it (not armed).
-        observer.fire_ok("web", Duration::from_millis(5));
-        observer.service_next_fire("web", Some(Duration::from_secs(1800)));
+        // Re-report after the run settles, then a control stop clears it (not armed).
+        observer.run_ok("web", Duration::from_millis(5));
+        observer.service_next_run("web", Some(Duration::from_secs(1800)));
         assert!(snapshot_next_ms(&path, "web").is_some());
         observer.service_paused("web", true);
         assert_eq!(
@@ -5247,7 +5247,7 @@ mod tests {
         );
 
         // A crash likewise clears it.
-        observer.service_next_fire("web", Some(Duration::from_secs(1800)));
+        observer.service_next_run("web", Some(Duration::from_secs(1800)));
         assert!(snapshot_next_ms(&path, "web").is_some());
         observer.service_crashed("web", "boom");
         assert_eq!(
@@ -5259,20 +5259,20 @@ mod tests {
     }
 
     #[test]
-    fn a_re_arm_after_a_drain_clears_the_interrupted_fires_clock() {
+    fn a_re_arm_after_a_drain_clears_the_interrupted_runs_clock() {
         // The restart route, folded on the reporter exactly as the supervisor drives it: a
-        // service mid-fire (`busy`, clock running) takes an `r`, whose drain announces
+        // service mid-run (`busy`, clock running) takes an `r`, whose drain announces
         // `stopping` and whose post-drain `rearm` announces `paused(false)`. Neither the
-        // drain nor the state it settles from clears the fire clock, so without `starting`
+        // drain nor the state it settles from clears the run clock, so without `starting`
         // in `emit`'s first match a client attaching during the re-arm's `init` would read a
-        // growing `busy_ms` under a `Starting` badge — the clock of the fire the restart
+        // growing `busy_ms` under a `Starting` badge — the clock of the run the restart
         // interrupted.
         let (host, path, _rx, _dir) = started(&["web"]);
         let observer = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
 
-        observer.service_next_fire("web", Some(Duration::from_secs(1800)));
-        observer.fire_started("web");
-        // The drain: the badge moves, the clock deliberately does **not** — the fire may
+        observer.service_next_run("web", Some(Duration::from_secs(1800)));
+        observer.run_started("web");
+        // The drain: the badge moves, the clock deliberately does **not** — the run may
         // still be running. Asserted so the clear below is attributed to the `starting`
         // fold rather than to an already-empty map; the pause is only so the elapsed has a
         // whole millisecond to be non-zero in.
@@ -5282,7 +5282,7 @@ mod tests {
         assert_eq!(draining.state, "stopping");
         assert!(
             draining.busy_ms > 0,
-            "the drain leaves the interrupted fire's clock running; got {}",
+            "the drain leaves the interrupted run's clock running; got {}",
             draining.busy_ms
         );
 
@@ -5295,11 +5295,11 @@ mod tests {
         );
         assert_eq!(
             starting.busy_ms, 0,
-            "a reconnect during the re-arm's init reads no fire in flight"
+            "a reconnect during the re-arm's init reads no run in flight"
         );
         assert_eq!(
             starting.next_ms, None,
-            "a service running its init is not armed, so it has no next fire"
+            "a service running its init is not armed, so it has no next run"
         );
         assert!(
             starting.state_ms.is_some(),
@@ -5314,17 +5314,17 @@ mod tests {
     }
 
     #[test]
-    fn a_queue_wait_folds_to_queued_and_starts_no_fire_clock() {
+    fn a_queue_wait_folds_to_queued_and_starts_no_run_clock() {
         // The wire half of the `Queued` state. A wait broadcasts its own additive event
         // and folds the coarse state to `queued`, which (a) blanks the `Next Run`
-        // countdown — the fire is due, there is nothing left to count down to — and
-        // (b) starts **no** fire clock: `busy_ms` stays 0 through the wait, so the info
+        // countdown — the run is due, there is nothing left to count down to — and
+        // (b) starts **no** run clock: `busy_ms` stays 0 through the wait, so the info
         // view's `Total run time` and `afkd status`'s `run` never bill it. The badge's own
         // elapsed rides `state_ms`, which `emit` stamps for free on the change. The
-        // acquire's `fire_started` is what flips it `busy` and starts the clock.
+        // acquire's `run_started` is what flips it `busy` and starts the clock.
         let (host, path, _rx, _dir) = started(&["web"]);
         let observer = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
-        observer.service_next_fire("web", Some(Duration::from_secs(1800)));
+        observer.service_next_run("web", Some(Duration::from_secs(1800)));
         assert!(snapshot_next_ms(&path, "web").is_some());
         // Attached *after* the countdown report, so the first frame this client reads is
         // the wait's own.
@@ -5343,15 +5343,15 @@ mod tests {
 
         let waiting = snapshot_service(&path, "web");
         assert_eq!(waiting.state, "queued");
-        assert_eq!(waiting.next_ms, None, "a fire that is due has no next fire");
-        assert_eq!(waiting.busy_ms, 0, "the wait must not start the fire clock");
+        assert_eq!(waiting.next_ms, None, "a run that is due has no next run");
+        assert_eq!(waiting.busy_ms, 0, "the wait must not start the run clock");
         assert!(
             waiting.state_ms.is_some(),
             "the dwell is stamped, so a mid-wait attach reads the true age"
         );
 
-        // The acquire: the fire clock starts here, not at the wait.
-        observer.fire_started("web");
+        // The acquire: the run clock starts here, not at the wait.
+        observer.run_started("web");
         let running = snapshot_service(&path, "web");
         assert_eq!(running.state, "busy");
         assert_eq!(running.next_ms, None);
@@ -5363,7 +5363,7 @@ mod tests {
         // The check window's wire half — the pair a claim-bearing beat brackets its vendor
         // call with, because the poll that follows the lane may claim nothing. Its open is
         // the lane wait's close (`queued → checking`, never a blink through `armed`), it
-        // bills no run time, and its own close folds to the coarse `armed` (no fire began,
+        // bills no run time, and its own close folds to the coarse `armed` (no run began,
         // so the countdown is the drive loop's to re-report) — but must NOT go through
         // `service_armed`: that hook clears the durable `stale` sigil, and looking at a
         // board says nothing about which recipe the instance runs. A regression there
@@ -5401,7 +5401,7 @@ mod tests {
 
         let looking = snapshot_service(&path, "web");
         assert_eq!(looking.state, "checking", "the wait never handed over");
-        assert_eq!(looking.next_ms, None, "a beat mid-check has no next fire");
+        assert_eq!(looking.next_ms, None, "a beat mid-check has no next run");
         assert_eq!(
             looking.busy_ms, 0,
             "a beat that has claimed nothing must bill no run time"
@@ -5424,7 +5424,7 @@ mod tests {
         assert_eq!(settled.state, "armed", "the check was not closed");
         assert_eq!(
             settled.busy_ms, 0,
-            "a board looked at and nothing fired must bill no run time"
+            "a board looked at and nothing ran must bill no run time"
         );
         assert!(
             lock(&host.shared)
@@ -5463,10 +5463,10 @@ mod tests {
         assert_eq!(
             snapshot_service(&path, "web").busy_ms,
             0,
-            "the check stamped a fire clock — its seconds would ride `Busy`'s elapsed"
+            "the check stamped a run clock — its seconds would ride `Busy`'s elapsed"
         );
-        observer.fire_started("web");
-        observer.fire_ok("web", Duration::from_millis(1_200));
+        observer.run_started("web");
+        observer.run_ok("web", Duration::from_millis(1_200));
         observer.check_finished("web");
         // …and the sentinel that proves nothing sat between them.
         observer.service_stopping("web");
@@ -5477,10 +5477,10 @@ mod tests {
                 Frame::Event(Event::ServiceChecking {
                     service: "web".into()
                 }),
-                Frame::Event(Event::FireStarted {
+                Frame::Event(Event::RunStarted {
                     service: "web".into()
                 }),
-                Frame::Event(Event::FireOk {
+                Frame::Event(Event::RunOk {
                     service: "web".into(),
                     elapsed_ms: 1_200,
                 }),
@@ -5551,7 +5551,7 @@ mod tests {
         assert_eq!(settled.state, "armed");
         assert_eq!(
             settled.busy_ms, 0,
-            "the closed check left a fire clock running"
+            "the closed check left a run clock running"
         );
         drop(host);
     }
@@ -5643,7 +5643,7 @@ mod tests {
         // copy's last-emit stamp is a ghost the next copy minted onto that name would read:
         // the card's operator watched a seconds-old `afkd::discuss+2` report the previous
         // copy's `10m 54s` idle age. The retire drops the stamp with the registry entry, so
-        // the re-mint starts blank until its own first in-fire emit.
+        // the re-mint starts blank until its own first in-run emit.
         //
         // The rewinds stay at 3s deliberately — a monotonic `Instant` cannot name a moment
         // before the machine booted (the rule `a_snapshot_crosses_each_services_state_age`
@@ -5655,7 +5655,7 @@ mod tests {
         };
         let order = vec!["afkd::discuss".to_string(), copy.name.clone()];
         host.broadcast_spawned(copy.clone(), order.clone());
-        // Both the copy and its base have emitted from a fire, exactly as the broadcasting
+        // Both the copy and its base have emitted from a run, exactly as the broadcasting
         // log/trace sinks stamp them.
         {
             let mut inner = lock(&host.shared);
@@ -5860,7 +5860,7 @@ mod tests {
     #[test]
     fn a_repeated_same_state_emit_does_not_reset_the_state_age() {
         // The stamp is change-only (the `CardModel::enter` rule): re-emitting the state a
-        // service is already in — an `armed` re-report on a settled fire, say — must not reset
+        // service is already in — an `armed` re-report on a settled run, say — must not reset
         // its dwell, or a long-running state would read as freshly entered on every beat. A
         // genuine transition does reset it.
         let (host, path, _rx, _dir) = started(&["web"]);
@@ -5966,14 +5966,14 @@ mod tests {
         // The daemon-side activity stamp (the twin of the client's `apply_log`/`apply_trace`):
         // both fan-out seams — the broadcasting log sink and trace sink — record the service's
         // last-emit time into `last_activity_at`, and do so with **no client attached** — so a
-        // fire that finished before any client connected still crosses a real idle-since at the
+        // run that finished before any client connected still crosses a real idle-since at the
         // next attach, not a blank.
         let (host, _path, _rx, _dir) = started(&["web", "worker"]);
-        // Both services are firing — the stamp is gated on an in-flight fire, and the reporter
-        // is the real seam that populates `fire_started_at`.
+        // Both services are running — the stamp is gated on an in-flight run, and the reporter
+        // is the real seam that populates `run_started_at`.
         let observer = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
-        observer.fire_started("web");
-        observer.fire_started("worker");
+        observer.run_started("web");
+        observer.run_started("worker");
         // No client is connected; the sinks still stamp the map under their fan-out lock.
         let log = log_sink("web", &host);
         log.write_line(EngineLogStream::Stdout, b"[web] building\n");
@@ -6000,7 +6000,7 @@ mod tests {
     /// without sleeping) while both output files are stamped `age_secs` in the past (which is
     /// what [`backfill::recorded_activity_age`] reads). The body is the shared adversarial
     /// fixture — multi-line, unicode/wide and long labels, an empty and a rich detail, a
-    /// guard/zero-output node, still-open mid-fire nodes — so the seed reads what a real run
+    /// guard/zero-output node, still-open mid-run nodes — so the seed reads what a real run
     /// leaves behind, not a one-node placeholder. Returns the run dir.
     fn plant_aged_run(
         home: &Path,
@@ -6030,7 +6030,7 @@ mod tests {
     }
 
     /// Plant the **abandoned** arming dir the daemon mints when a service arms and never
-    /// fires: a 0-byte `run.log`, no `trace.jsonl`. Reporting its mtime as activity is exactly
+    /// runs: a 0-byte `run.log`, no `trace.jsonl`. Reporting its mtime as activity is exactly
     /// what collapsed every row onto the daemon's boot.
     fn plant_arming_dir(home: &Path, service: &str, run: &str, dir_mtime: u64) -> PathBuf {
         let dir = crate::parity::run_dir(home, service, run);
@@ -6039,12 +6039,12 @@ mod tests {
         dir
     }
 
-    /// Plant a fire-less **sandbox lifecycle** run dir: a lone `Sandbox` scope wrapper
+    /// Plant a runless **sandbox lifecycle** run dir: a lone `Sandbox` scope wrapper
     /// open/close, no work node — the shape an **empty** `init`/`cleanup` under `in_sandbox`
     /// persists when a daemon reload re-arms the service (`Start` re-runs `init`, so a sandboxed
-    /// service writes a fire-shaped dir whose trace is only the wrapper). Its files carry a real
+    /// service writes a run-shaped dir whose trace is only the wrapper). Its files carry a real
     /// `run.log`+`trace.jsonl`, so it passes the cheap presence gate; only the content gate
-    /// ([`backfill::newest_fire_run_dir`]) tells it from a fire. Reporting its *reload*-instant
+    /// ([`backfill::newest_recorded_run_dir`]) tells it from a run. Reporting its *reload*-instant
     /// mtime as `Last Activity` is the half of the bug the disk seed still leaked. `age_secs`
     /// ages its files; `dir_mtime` orders the picker.
     fn plant_sandbox_lifecycle_dir(
@@ -6193,7 +6193,7 @@ mod tests {
     fn the_boot_seed_skips_an_abandoned_dir_newer_than_the_real_run() {
         // An abandoned arming dir (0-byte `run.log`, **no** `trace.jsonl`) is minted at
         // arm time, so it is the newest dir by mtime for any service that armed and has not
-        // fired. It is not a run: the seed skips it and reports the older *real* run's age.
+        // ran. It is not a run: the seed skips it and reports the older *real* run's age.
         // This is the half of the bug that made every restarted service read "just now".
         let home = tempfile::tempdir().unwrap();
         plant_aged_run(home.path(), "web", "260722-195851-m", 1_000, 90);
@@ -6213,17 +6213,17 @@ mod tests {
     }
 
     #[test]
-    fn the_boot_seed_skips_a_fire_less_sandbox_lifecycle_dir() {
+    fn the_boot_seed_skips_a_runless_sandbox_lifecycle_dir() {
         // On a daemon reload, `Start` re-runs a sandboxed service's `init`/`cleanup`
-        // in-sandbox; an **empty** body persists a fire-less lifecycle dir (a lone `sandbox`
+        // in-sandbox; an **empty** body persists a runless lifecycle dir (a lone `sandbox`
         // open/close) whose mtime is the reload instant. That dir is trace-bearing, so the old
         // presence gate wrongly counted it — collapsing `Last Activity` onto the reconcile. The
-        // seed now gates on a real fire, so:
+        // seed now gates on a real run, so:
         //   - `digest` (a sandboxed monthly service): the reload lifecycle is the newest dir, but
-        //     the seed falls through it to the last real fire ~90s back — never the ~5s reload.
-        //   - `onlyreload`: its **only** dir is a fire-less sandbox lifecycle → no key → blank.
-        //   - `update` (a sandbox-less service that genuinely fired, a `Workflow`+`Cmd` trace):
-        //     still seeded from its fire.
+        //     the seed falls through it to the last real run ~90s back — never the ~5s reload.
+        //   - `onlyreload`: its **only** dir is a runless sandbox lifecycle → no key → blank.
+        //   - `update` (a sandbox-less service that genuinely ran, a `Workflow`+`Cmd` trace):
+        //     still seeded from its run.
         let home = tempfile::tempdir().unwrap();
         // The reload lifecycle dir is the newest by mtime (5_000 > 1_000), just as it is on a
         // real reload, so a mtime-only picker would wrongly land on it.
@@ -6239,26 +6239,26 @@ mod tests {
             boot,
         );
 
-        // Digest reads its last real monthly fire (~90s), not the newer reload (~5s).
+        // Digest reads its last real monthly run (~90s), not the newer reload (~5s).
         let age = seeded_age(&seed, boot, "digest");
         assert!(
             age >= Duration::from_secs(85) && age <= Duration::from_secs(120),
-            "digest anchors on its last real fire (~90s), not the reload instant (~5s): {age:?}",
+            "digest anchors on its last real run (~90s), not the reload instant (~5s): {age:?}",
         );
-        // A service whose only dir is the fire-less lifecycle gets no key → blank.
+        // A service whose only dir is the runless lifecycle gets no key → blank.
         assert!(
             !seed.contains_key("onlyreload"),
-            "a fire-less sandbox lifecycle is not a run, so no key is seeded: {seed:?}",
+            "a runless sandbox lifecycle is not a run, so no key is seeded: {seed:?}",
         );
-        // A sandbox-less service that genuinely fired still seeds from that fire.
+        // A sandbox-less service that genuinely ran still seeds from that run.
         assert!(
             seed.contains_key("update"),
-            "a sandbox-less service that really fired stays seeded: {seed:?}",
+            "a sandbox-less service that really ran stays seeded: {seed:?}",
         );
         let update_age = seeded_age(&seed, boot, "update");
         assert!(
             update_age >= Duration::from_secs(86_000),
-            "update reads yesterday's real fire (~1d): {update_age:?}",
+            "update reads yesterday's real run (~1d): {update_age:?}",
         );
     }
 
@@ -6387,7 +6387,7 @@ mod tests {
         // sandboxed one narrates into it — an emit, on the very sinks that stamp the map. If
         // that counted, the disk seed would be overwritten by the restart instant for every
         // sandboxed service and only the blank rows would be fixed, not the misreporting ones.
-        // `init`/`cleanup` emit no fire-boundary events, so `fire_started_at` is the seam.
+        // `init`/`cleanup` emit no run-boundary events, so `run_started_at` is the seam.
         let home = tempfile::tempdir().unwrap();
         plant_aged_run(home.path(), "web", "260722-195851-m", 1_000, 90);
         let runs = home.path().join(crate::paths::RUNS_LEAF);
@@ -6398,7 +6398,7 @@ mod tests {
             .expect("the boot seed ran");
 
         // The boot lifecycle's own shape: the `[sbox]` narration line and the `Sandbox` node
-        // the init run opens and closes — with **no fire in flight**.
+        // the init run opens and closes — with **no run in flight**.
         let log = log_sink("web", &host);
         let trace = trace_sink("web", &host);
         log.write_line(EngineLogStream::Stdout, b"[sbox] enter afkd::sandbox\n");
@@ -6428,15 +6428,15 @@ mod tests {
             "boot narration leaves the disk seed untouched — it is not a run",
         );
 
-        // The same two emits, once a fire is in flight, do move it to ~now.
+        // The same two emits, once a run is in flight, do move it to ~now.
         let observer = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
-        observer.fire_started("web");
+        observer.run_started("web");
         log.write_line(EngineLogStream::Stdout, b"[web] cargo build --release\n");
         let after_log = *lock(&host.shared)
             .last_activity_at
             .get("web")
             .expect("still keyed");
-        assert!(after_log > seeded, "an in-fire log line overrides the seed");
+        assert!(after_log > seeded, "an in-run log line overrides the seed");
         trace.emit(trace_opened(2, "deploy web"));
         let after_trace = *lock(&host.shared)
             .last_activity_at
@@ -6444,14 +6444,14 @@ mod tests {
             .expect("still keyed");
         assert!(
             after_trace >= after_log,
-            "an in-fire trace event overrides it too",
+            "an in-run trace event overrides it too",
         );
         drop(host);
     }
 
     #[test]
-    fn an_in_fire_emit_overrides_the_boot_seed() {
-        // A client attaching after a fire's first
+    fn an_in_run_emit_overrides_the_boot_seed() {
+        // A client attaching after a run's first
         // output reads the fresh age, so the seed only ever covers the pre-boot past.
         let home = tempfile::tempdir().unwrap();
         plant_aged_run(home.path(), "web", "260722-024614-m", 1_000, 86_400);
@@ -6459,7 +6459,7 @@ mod tests {
         let (host, path, _rx, _dir) = started_with_runs(&["web"], Some(runs));
 
         let observer = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
-        observer.fire_started("web");
+        observer.run_started("web");
         log_sink("web", &host).write_line(EngineLogStream::Stdout, b"[web] step 1/3\n");
 
         let mut client = TestClient::connect(&path);
@@ -6472,7 +6472,7 @@ mod tests {
                     .expect("keyed by the live emit");
                 assert!(
                     ms < 5_000,
-                    "the live in-fire emit overrode yesterday's seed: {ms}",
+                    "the live in-run emit overrode yesterday's seed: {ms}",
                 );
             }
             other => panic!("expected a snapshot, got {other:?}"),
@@ -6481,10 +6481,10 @@ mod tests {
     }
 
     #[test]
-    fn service_next_fire_broadcasts_a_live_frame_every_beat() {
+    fn service_next_run_broadcasts_a_live_frame_every_beat() {
         // The between-snapshots re-anchor. A poller re-reports a
         // fresh short interval every beat (and immediately after a `[t]` force-poll), so each
-        // `service_next_fire` must reach an already-attached client as its own frame — not
+        // `service_next_run` must reach an already-attached client as its own frame — not
         // only on the attach snapshot. Without this the client's one-time snapshot stamp
         // decays to `~0s` and sticks; the live frame keeps `Next` counting down.
         let (host, path, _rx, _dir) = started(&["web"]);
@@ -6493,9 +6493,9 @@ mod tests {
         client.attach();
 
         // First beat: a fresh ~22s interval lands as a live frame carrying the remaining ms.
-        observer.service_next_fire("web", Some(Duration::from_secs(22)));
+        observer.service_next_run("web", Some(Duration::from_secs(22)));
         match client.read::<Frame>() {
-            Frame::Event(Event::ServiceNextFire { service, next_ms }) => {
+            Frame::Event(Event::ServiceNextRun { service, next_ms }) => {
                 assert_eq!(service, "web");
                 let ms = next_ms.expect("a live re-anchor carries the remaining ms");
                 assert!(
@@ -6503,14 +6503,14 @@ mod tests {
                     "the frame carries a fresh ~22s remaining; got {ms}"
                 );
             }
-            other => panic!("expected a live next-fire frame, got {other:?}"),
+            other => panic!("expected a live next-run frame, got {other:?}"),
         }
 
-        // Second beat: a *different* fresh interval fires a *second* frame — the push
+        // Second beat: a *different* fresh interval runs a *second* frame — the push
         // re-arms every beat, not once (the freeze-at-`0s` bug's fix).
-        observer.service_next_fire("web", Some(Duration::from_secs(18)));
+        observer.service_next_run("web", Some(Duration::from_secs(18)));
         match client.read::<Frame>() {
-            Frame::Event(Event::ServiceNextFire { service, next_ms }) => {
+            Frame::Event(Event::ServiceNextRun { service, next_ms }) => {
                 assert_eq!(service, "web");
                 let ms = next_ms.expect("the second beat re-anchors afresh");
                 assert!(
@@ -6518,14 +6518,14 @@ mod tests {
                     "the second frame carries the re-sampled ~18s; got {ms}"
                 );
             }
-            other => panic!("expected a second live next-fire frame, got {other:?}"),
+            other => panic!("expected a second live next-run frame, got {other:?}"),
         }
 
         // A `None` report (the service disarmed) broadcasts a clearing frame.
-        observer.service_next_fire("web", None);
+        observer.service_next_run("web", None);
         assert_eq!(
             client.read::<Frame>(),
-            Frame::Event(Event::ServiceNextFire {
+            Frame::Event(Event::ServiceNextRun {
                 service: "web".into(),
                 next_ms: None,
             }),
@@ -6570,17 +6570,17 @@ mod tests {
 
         // The reporter call returns promptly (no back-pressure) and the live client
         // keeps receiving.
-        observer.fire_started("web");
-        observer.fire_ok("web", Duration::from_millis(5));
+        observer.run_started("web");
+        observer.run_ok("web", Duration::from_millis(5));
         assert_eq!(
             live.read::<Frame>(),
-            Frame::Event(Event::FireStarted {
+            Frame::Event(Event::RunStarted {
                 service: "web".into(),
             })
         );
         assert_eq!(
             live.read::<Frame>(),
-            Frame::Event(Event::FireOk {
+            Frame::Event(Event::RunOk {
                 service: "web".into(),
                 elapsed_ms: 5,
             })
@@ -6614,7 +6614,7 @@ mod tests {
         client.send(&Frame::Command(Command::Run {
             service: "web".into(),
         }));
-        assert!(matches!(recv(&rx), ServiceControl::Fire { name } if name == "web"));
+        assert!(matches!(recv(&rx), ServiceControl::Run { name } if name == "web"));
 
         drop(host);
     }
@@ -6790,10 +6790,10 @@ mod tests {
             .expect("an awaited verb carries an ack")
             .resolve(LifecycleOutcome::Completed);
         let broadcast = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
-        broadcast.fire_started("lunchbox::develop");
+        broadcast.run_started("lunchbox::develop");
         assert_eq!(
             client.read::<Frame>(),
-            Frame::Event(Event::FireStarted {
+            Frame::Event(Event::RunStarted {
                 service: "lunchbox::develop".into(),
             }),
         );
@@ -6845,7 +6845,7 @@ mod tests {
         client.send(&Frame::Command(Command::Run {
             service: "web".into(),
         }));
-        assert!(matches!(recv(&rx), ServiceControl::Fire { name } if name == "web"));
+        assert!(matches!(recv(&rx), ServiceControl::Run { name } if name == "web"));
         drop(host);
     }
 
@@ -7046,11 +7046,11 @@ mod tests {
                 message: "The daemon is shutting down".into(),
             })
         );
-        // ...and the reload seam was never fired (no reconcile against a draining supervisor).
+        // ...and the reload seam was never run (no reconcile against a draining supervisor).
         assert_eq!(
             reloads.load(Ordering::SeqCst),
             0,
-            "a mid-drain reload must not fire the reconcile seam"
+            "a mid-drain reload must not run the reconcile seam"
         );
         drop(host);
     }
@@ -7077,7 +7077,7 @@ mod tests {
         client.attach();
 
         client.send(&Frame::Command(Command::Reload));
-        // The reload trigger fires exactly once...
+        // The reload trigger runs exactly once...
         wait_until(|| reloads.load(Ordering::SeqCst) == 1);
         // ...and nothing reaches the control receiver (reload is not muxed into it).
         assert!(
@@ -7093,7 +7093,7 @@ mod tests {
         // `Command::Status`, and gets the daemon's *live* status document back on its own
         // connection — parseable, carrying the services the handle folded, stamped with the
         // daemon's clock. The handle is fed a realistic fold first (a qualified name, a
-        // completed fire with usage, a unicode breadcrumb mid-fire) so the answer is a real
+        // completed run with usage, a unicode breadcrumb mid-run) so the answer is a real
         // document rather than an empty seed.
         let home = tempfile::tempdir().unwrap();
         let status = Arc::new(crate::status::StatusHandle::new(
@@ -7104,10 +7104,10 @@ mod tests {
                 "noodles::discuss".to_string(),
             ],
         ));
-        status.fire_started("noodles::discuss");
-        status.fire_ok("noodles::discuss", 1_200);
+        status.run_started("noodles::discuss");
+        status.run_ok("noodles::discuss", 1_200);
         status.agent_finished("noodles::discuss", Some(3), Some(184_320), Some(4.02));
-        status.fire_started("lunchbox::develop");
+        status.run_started("lunchbox::develop");
         status.step_entered("lunchbox::develop", "claim card · München");
 
         let dir = tempfile::tempdir().unwrap();
@@ -7990,7 +7990,7 @@ mod tests {
 
     #[test]
     fn widening_a_lane_over_the_wire_admits_a_waiter() {
-        // A lane of one with a fire in it and two behind it. Each `+` the dashboard
+        // A lane of one with a run in it and two behind it. Each `+` the dashboard
         // sends admits exactly one waiter, promptly — the widen wakes the line rather than
         // leaving it to time out into the next poll slice — and the daemon answers every
         // attached client with the width the lane now holds.
@@ -8000,7 +8000,7 @@ mod tests {
         let mut client = TestClient::connect(&path);
         client.attach();
 
-        // The lane is full: one fire holds it, two more are parked at its door.
+        // The lane is full: one run holds it, two more are parked at its door.
         let held = slot.hold();
         let (granted_tx, granted_rx) = std::sync::mpsc::channel();
         let (first, release_first) = park_on_lane(Arc::clone(&slot), "encode", granted_tx.clone());
@@ -8042,8 +8042,8 @@ mod tests {
         let second_in = granted_rx
             .recv_timeout(Duration::from_secs(2))
             .expect("the second widen admitted the other waiter");
-        assert_ne!(first_in, second_in, "two different fires got in");
-        assert_eq!(slot.held(), 3, "all three fires are in the lane");
+        assert_ne!(first_in, second_in, "two different runs got in");
+        assert_eq!(slot.held(), 3, "all three runs are in the lane");
         assert_eq!(slot.parallelism(), 3);
 
         drop(release_first);
@@ -8056,7 +8056,7 @@ mod tests {
 
     #[test]
     fn narrowing_a_lane_over_the_wire_never_takes_a_live_guard() {
-        // Narrowing a **full** lane never stops a running fire. Both in-flight guards
+        // Narrowing a **full** lane never stops an in-flight run. Both in-flight guards
         // stay out and run to their own end — `held` is simply allowed to exceed the new
         // parallelism — and the lane admits nobody new until it is back under it. (The
         // slot-level rule is the engine's `set_parallelism_never_wedges_a_lane_shut`
@@ -8074,7 +8074,7 @@ mod tests {
         for _ in 0..2 {
             granted_rx
                 .recv_timeout(Duration::from_secs(2))
-                .expect("both fires took the two-wide lane");
+                .expect("both runs took the two-wide lane");
         }
 
         client.send(&Frame::Command(Command::QueueParallelism {
@@ -8092,10 +8092,10 @@ mod tests {
         assert_eq!(
             slot.held(),
             2,
-            "neither in-flight fire was taken from — `held` outruns the new width while it drains"
+            "neither in-flight run was taken from — `held` outruns the new width while it drains"
         );
 
-        // A third fire arriving now waits: the lane admits nobody until it is back under 1.
+        // A third run arriving now waits: the lane admits nobody until it is back under 1.
         let (c, release_c) = park_on_lane(Arc::clone(&slot), "render", granted_tx);
         wait_until(|| slot.waiting() == 1);
         assert!(
@@ -8103,7 +8103,7 @@ mod tests {
             "an over-full lane grants nothing"
         );
 
-        // The two in-flight fires finish normally — the join is the proof that neither was
+        // The two in-flight runs finish normally — the join is the proof that neither was
         // cancelled or poisoned — and only then does the waiter get in.
         drop(release_a);
         a.join().unwrap();
@@ -8639,8 +8639,8 @@ mod tests {
         );
         assert!(
             got.iter()
-                .any(|c| matches!(c, ServiceControl::Fire { name } if name == "web")),
-            "client b's fire arrived"
+                .any(|c| matches!(c, ServiceControl::Run { name } if name == "web")),
+            "client b's run arrived"
         );
         drop(host);
     }
@@ -8682,9 +8682,9 @@ mod tests {
     #[test]
     fn an_oversized_command_line_does_not_wedge_the_mux() {
         // Fix 1 (mux): a normally-attached client sends an over-cap command line, then a
-        // valid `Fire`. The daemon drains the oversized line in `MAX_LINE`-bounded chunks
+        // valid `Run`. The daemon drains the oversized line in `MAX_LINE`-bounded chunks
         // (each failing to decode, ignored per the skew rule) rather than buffering it
-        // whole, so the following `Fire` still muxes through — no wedge, no OOM.
+        // whole, so the following `Run` still muxes through — no wedge, no OOM.
         let (host, path, rx, _dir) = started(&["web"]);
         let mut client = TestClient::connect(&path);
         client.attach();
@@ -8699,7 +8699,7 @@ mod tests {
             service: "web".into(),
         }));
         assert!(
-            matches!(recv(&rx), ServiceControl::Fire { name } if name == "web"),
+            matches!(recv(&rx), ServiceControl::Run { name } if name == "web"),
             "a valid command after an over-cap line still muxes through"
         );
         drop(host);
@@ -8771,15 +8771,15 @@ mod tests {
             fn service_armed(&self, _service: &str) {}
             fn service_paused(&self, _service: &str, _paused: bool) {}
             fn service_stopping(&self, _service: &str) {}
-            fn fire_started(&self, _service: &str) {}
+            fn run_started(&self, _service: &str) {}
             fn step_entered(&self, _service: &str, _breadcrumb: &str) {}
-            fn fire_ok(&self, service: &str, elapsed: Duration) {
+            fn run_ok(&self, service: &str, elapsed: Duration) {
                 self.events
                     .lock()
                     .unwrap()
                     .push(format!("ok:{service}:{}", elapsed.as_millis()));
             }
-            fn fire_failed(&self, _service: &str, _reason: &str, _elapsed: Duration) {}
+            fn run_failed(&self, _service: &str, _reason: &str, _elapsed: Duration) {}
             fn agent_finished(
                 &self,
                 _service: &str,
@@ -8803,7 +8803,7 @@ mod tests {
             Arc::clone(&recorder) as Arc<dyn Reporter>,
             Arc::new(OrphanStash::default()),
         );
-        observer.fire_ok("web", Duration::from_millis(9));
+        observer.run_ok("web", Duration::from_millis(9));
         observer.service_crashed("web", "boom");
         assert_eq!(
             *recorder.events.lock().unwrap(),
@@ -8963,8 +8963,8 @@ mod tests {
         let shared: Shared = Arc::new(Mutex::new(Inner {
             clients: vec![Client { id: 0, tx }],
             services: Vec::new(),
-            fire_started_at: HashMap::new(),
-            next_fire_at: HashMap::new(),
+            run_started_at: HashMap::new(),
+            next_run_at: HashMap::new(),
             last_activity_at: HashMap::new(),
             state_entered_at: HashMap::new(),
             started_at: Instant::now(),
@@ -9022,8 +9022,8 @@ mod tests {
         let shared: Shared = Arc::new(Mutex::new(Inner {
             clients: vec![Client { id: 0, tx }],
             services: Vec::new(),
-            fire_started_at: HashMap::new(),
-            next_fire_at: HashMap::new(),
+            run_started_at: HashMap::new(),
+            next_run_at: HashMap::new(),
             last_activity_at: HashMap::new(),
             state_entered_at: HashMap::new(),
             started_at: Instant::now(),
@@ -9179,8 +9179,8 @@ mod tests {
         let shared: Shared = Arc::new(Mutex::new(Inner {
             clients: vec![Client { id: 0, tx }],
             services: Vec::new(),
-            fire_started_at: HashMap::new(),
-            next_fire_at: HashMap::new(),
+            run_started_at: HashMap::new(),
+            next_run_at: HashMap::new(),
             last_activity_at: HashMap::new(),
             state_entered_at: HashMap::new(),
             started_at: Instant::now(),
@@ -9321,7 +9321,7 @@ mod tests {
     /// Plant one service's persisted run under a fresh runs base and return the base — the
     /// disk a served backfill reads. The body is the shared adversarial fixture
     /// ([`crate::parity::parity_events`]: multi-line, unicode/wide and long labels, an empty
-    /// and a rich detail, a guard/zero-output node, still-open mid-fire nodes), so what crosses
+    /// and a rich detail, a guard/zero-output node, still-open mid-run nodes), so what crosses
     /// the wire here is what a real in-progress run looks like, not a one-node placeholder.
     fn planted_runs_base(home: &tempfile::TempDir, service: &str) -> PathBuf {
         let dir = crate::parity::run_dir(home.path(), service, "260716-093015-m");
@@ -9506,7 +9506,7 @@ mod tests {
         // The served read applies the *same*
         // window the local client's read does (the one shared `backfill::tree_backfill_window`),
         // so a remote tree can never span more — or fewer — run dirs than a local one. Plant a
-        // disk that straddles a daemon re-mint: gen A's six fires (ids 51..=56, the *high* ids a
+        // disk that straddles a daemon re-mint: gen A's six runs (ids 51..=56, the *high* ids a
         // long-lived generation ends on) then gen B's six (ids 1..=6, the fresh allocator's).
         // Twelve dirs — more than the retired 8-dir cap — so both halves of the card are under
         // test at once: **all six** of gen B are served (a dir cap would have dropped the two
@@ -10150,8 +10150,8 @@ mod tests {
         let shared: Shared = Arc::new(Mutex::new(Inner {
             clients: Vec::new(),
             services: Vec::new(),
-            fire_started_at: HashMap::new(),
-            next_fire_at: HashMap::new(),
+            run_started_at: HashMap::new(),
+            next_run_at: HashMap::new(),
             last_activity_at: HashMap::new(),
             state_entered_at: HashMap::new(),
             started_at: Instant::now(),

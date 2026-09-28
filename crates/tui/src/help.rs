@@ -110,7 +110,7 @@ pub(crate) fn help_lines(view: &ViewMode, flat: bool, keys: Keys<'_>) -> Vec<Hin
             rows.push(Hint::note("🔷", "Executing now (init/run/cleanup)"));
             rows.push(Hint::note(
                 "🔸",
-                "Failed fires or crashed (clears on restart)",
+                "Failed runs or crashed (clears on restart)",
             ));
             rows
         }
@@ -255,10 +255,10 @@ mod tests {
             "Expand group",
             // The bulk-fold row (`H`/`L`) the list view now binds.
             "Expand all / collapse all groups",
-            // The default-icon legend: 🔷 grows while service code runs, 🔸 once a fire failed
+            // The default-icon legend: 🔷 grows while service code runs, 🔸 once a run failed
             // or the service crashed.
             "Executing now (init/run/cleanup)",
-            "Failed fires or crashed (clears on restart)",
+            "Failed runs or crashed (clears on restart)",
         ] {
             assert!(
                 list.contains(needle),
@@ -285,7 +285,7 @@ mod tests {
         for h in help_lines(&ViewMode::List, false, stock()) {
             match h {
                 // ADR-0028: the two reconcile markers (🪦 orphan, 🕸️ stale) plus the two icon
-                // notes — 🔷 executing-now and 🔸 failed-fires — are the glyph rows.
+                // notes — 🔷 executing-now and 🔸 failed-runs — are the glyph rows.
                 Hint::Note { glyph, .. } => assert!(
                     glyph == "🪦" || glyph == "🕸️" || glyph == "🔷" || glyph == "🔸",
                     "a marker row is the 🪦, 🕸️, 🔷 or 🔸 note, got {glyph:?}"

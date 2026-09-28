@@ -148,7 +148,7 @@ const ALLOWED_HOME_PATHS: &[&str] = &[
     "~/.local/state/afkd/codex-sessions.json",
     "~/.local/state/afkd/daemon.log",
     "~/.local/state/afkd/due.json",
-    // The operator's own codex config home, which the per-fire `CODEX_HOME` deliberately
+    // The operator's own codex config home, which the per-run `CODEX_HOME` deliberately
     // replaces (§9) — vendor-owned, and unaffected by the split: the codex provider reads
     // the real `$HOME`, never afkd's anchors.
     "~/.codex",
@@ -778,7 +778,7 @@ const NON_KEY_TOKENS: &[&str] = &[
     "stopped",  // `:597`
     "stop",     // `:1348` — the operator verb, spelled as the daemon narrates it
     "queued",   // `:1355`
-    "checking", // `:1406` — the poller's pre-fire board check
+    "checking", // `:1406` — the poller's pre-run board check
     // More deliberately-named **non**-keys, same device as `recursive` above.
     "group",      // `:872` — "there is no `group`/org key" (retired by ADR-0072)
     "worktree",   // `:1037` — there is no bare `worktree` step, only `in_worktree`
@@ -3316,7 +3316,7 @@ fn the_cli_page_tabulates_exactly_the_exit_codes_the_binary_returns() {
     );
     record(out.status.code(), "doctor on an unprovisioned host");
 
-    // 130 — the forced quit: a fire wedged in a long `sleep` cannot drain, so the second
+    // 130 — the forced quit: a run wedged in a long `sleep` cannot drain, so the second
     // interrupt escalates (the `e2e_lifecycle` idiom, gated on the daemon's own notice so
     // the two signals arrive as distinct events).
     let wedged = dir_with_config(
@@ -3338,7 +3338,7 @@ fn the_cli_page_tabulates_exactly_the_exit_codes_the_binary_returns() {
             &wedged.path().join("started.marker"),
             Duration::from_secs(10)
         ),
-        "the wedged fire started"
+        "the wedged run started"
     );
     child.signal(libc::SIGINT);
     assert!(
@@ -3434,7 +3434,7 @@ fn sweepable_tree(root: &std::path::Path) -> Vec<PathBuf> {
 }
 
 /// Each `(relative path, 1-based line, line text)` in the sweepable tree for which `flag`
-/// fires, skipping any file whose relative path is in `exempt`.
+/// runs, skipping any file whose relative path is in `exempt`.
 fn sweep_hits(exempt: &[&str], flag: impl Fn(&str) -> bool) -> Vec<String> {
     let root = std::fs::canonicalize(REPO_ROOT).expect("the repo root resolves");
     let mut hits = Vec::new();

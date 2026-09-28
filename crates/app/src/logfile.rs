@@ -1,7 +1,7 @@
 //! Bounded tail read-back of a completed run's persisted `run.log` — the log sibling of
 //! [`crate::tracefile`]'s trace read-back (ADR-0063/ADR-0068).
 //!
-//! Every supervised fire tees its captured, stamped output to `run.log` beside `trace.jsonl`
+//! Every supervised run tees its captured, stamped output to `run.log` beside `trace.jsonl`
 //! (`StampingSink`, `crate::engine::log`); the daemon keeps **no** log ring, so a completed
 //! run's output is otherwise unrecoverable in `afkd top`. The on-attach backfill
 //! ([`crate::backfill`]) tails this file into each service's scrollback ring so a cold attach

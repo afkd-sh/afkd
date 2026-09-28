@@ -79,7 +79,7 @@ impl StampTime {
         out
     }
 
-    /// The filesystem-safe `yymmdd` date component of a run name (ADR-0050 §5):
+    /// The filesystem-safe `yymmdd` date component of a run id (ADR-0050 §5):
     /// `yy` is the year mod 100, month and day each zero-padded to two digits, with
     /// no colons or spaces (distinct from [`format`](Self::format), which is for log
     /// stamps). Six ASCII digits.
@@ -92,14 +92,14 @@ impl StampTime {
         )
     }
 
-    /// The filesystem-safe `hhmmss` time component of a run name (ADR-0050 §5): each
+    /// The filesystem-safe `hhmmss` time component of a run id (ADR-0050 §5): each
     /// of hour/minute/second zero-padded to two digits, no colons or spaces. Six
     /// ASCII digits.
     pub(crate) fn time6(&self) -> String {
         format!("{:02}{:02}{:02}", self.hour, self.minute, self.second)
     }
 
-    /// The `mmm` millisecond component inserted after `hhmmss` under the run-name
+    /// The `mmm` millisecond component inserted after `hhmmss` under the run-id
     /// conflict rule (ADR-0050 §5): the millisecond padded to exactly three digits.
     pub(crate) fn millis3(&self) -> String {
         format!("{:03}", self.millis % 1000)
@@ -132,11 +132,11 @@ pub trait LogClock: Send + Sync {
 }
 
 /// A default [`LogClock`] returning a fixed sentinel instant. It exists so the
-/// engine-only run-name seams (the vendor triggers) can carry a naming clock field
+/// engine-only run-id seams (the vendor triggers) can carry a naming clock field
 /// without depending on the system clock adapter (`afkd-system`, which owns the real
 /// [`SystemLogClock`]). Production always injects the real clock at the composition
 /// root; this default is only the never-injected fallback, so its exact instant is
-/// immaterial (a run name minted against it is still well-formed).
+/// immaterial (a run id minted against it is still well-formed).
 #[derive(Debug, Default, Clone, Copy)]
 pub struct EpochLogClock;
 
@@ -214,10 +214,10 @@ mod tests {
         assert_eq!(t.format().len(), 19);
     }
 
-    /// The run-name components render fixed-width with no colons or spaces (ADR-0050
+    /// The run-id components render fixed-width with no colons or spaces (ADR-0050
     /// §5), distinct from the colon-bearing log stamp.
     #[test]
-    fn run_name_components_are_filesystem_safe() {
+    fn run_id_components_are_filesystem_safe() {
         let t = StampTime {
             year: 2026,
             month: 7,

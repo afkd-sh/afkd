@@ -53,7 +53,7 @@
 //! watcher callback feeds, waking in short polls to honour the [`StopToken`]: a
 //! flipped token returns [`WatchOutcome::Interrupted`] promptly so a watching
 //! service drains under shutdown. Events that arrive while the engine is busy
-//! running a fire are **buffered in the channel** and delivered on the next call,
+//! running a run are **buffered in the channel** and delivered on the next call,
 //! so the synchronous drive loop never loses an event it did not get to read
 //! (the single-slot rule, §4, builds on this).
 
@@ -258,7 +258,7 @@ fn plan_watches(roots: &[PathBuf]) -> Result<WatchPlan, FsWatchError> {
 /// config whose roots are simply absent on the validating host). Deferring the real
 /// watcher's construction to arm time — reached only by `run`, never by `validate`
 /// — puts the check exactly where it belongs: a service whose root is absent at arm
-/// fails its own arm (no fire), while validate stays FS-free.
+/// fails its own arm (no run), while validate stays FS-free.
 ///
 /// Note: the **lazy/arm-time placement** of the absent-root check is a
 /// design choice for the open question in ADR-0016 §9 ("missing `watch` root:
@@ -404,7 +404,7 @@ fn coarsen(event: &Event) -> Vec<PathEvent> {
         // Any other modify (data write, metadata, an unspecified rename) is a
         // content change of the touched path(s).
         NotifyKind::Modify(_) => return one(&event.paths, EventKind::Modify),
-        // Access / Other / Any: not a create/modify/delete the engine fires on.
+        // Access / Other / Any: not a create/modify/delete the engine runs on.
         _ => return Vec::new(),
     };
     event

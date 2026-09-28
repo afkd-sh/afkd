@@ -410,7 +410,7 @@ mod tests {
                 line: "[lunchbox::develop] claim card · München".into(),
                 node: Some(7),
             }),
-            Frame::Event(Event::FireStarted {
+            Frame::Event(Event::RunStarted {
                 service: "noodles::discuss".into(),
             }),
             Frame::Meta(Meta::Status {

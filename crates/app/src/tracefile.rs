@@ -1,7 +1,7 @@
 //! Offline read-back of a completed run's tree from its persisted `trace.jsonl`
 //! (ADR-0068 decision 5, the on-disk counterpart of the live-only attach).
 //!
-//! Every supervised fire writes its full node tree to `trace.jsonl` beside `run.log`
+//! Every supervised run writes its full node tree to `trace.jsonl` beside `run.log`
 //! (`JsonlTraceSink`, `crate::engine::log`); the daemon keeps **no** ring, so a completed
 //! run's tree is otherwise unrecoverable in the tool. This module is the **inverse of the
 //! wire fold**, off the hot path: it parses each `trace.jsonl` line into an engine
@@ -46,7 +46,7 @@ pub enum TraceReadError {
     /// `$XDG_STATE_HOME` / `$HOME`), so the default `~/.local/state/afkd/runs` base
     /// cannot be formed.
     HomeUnset,
-    /// The resolved `trace.jsonl` does not exist (no such run, or the fire opened no node
+    /// The resolved `trace.jsonl` does not exist (no such run, or the run opened no node
     /// so left no file).
     NotFound(PathBuf),
     /// The file exists but could not be read.

@@ -9,7 +9,7 @@
 //! ever spawning a stranger's binary (`validate_and_doctor_never_spawn_the_plugin` is the
 //! standing proof).
 //!
-//! The **worker protocol** legs at the bottom (ADR-0082 §5) do fire a headless supervisor,
+//! The **worker protocol** legs at the bottom (ADR-0082 §5) do run a headless supervisor,
 //! because that is the only place the whole chain is observable: a plugin-provided
 //! `worker` kind running an agent step, its metadata reaching the narration and the
 //! dashboard, its stderr reaching the service log, the engine's own deadline cutting it
@@ -1015,7 +1015,7 @@ fn set_executable(path: &Path) {
 }
 
 /// Poll every `run.log` of `service` until one contains `needle`, returning the
-/// concatenated logs. The run-log surface has no path to wait on — the fire writes into
+/// concatenated logs. The run-log surface has no path to wait on — the run writes into
 /// a run dir named at claim time — so this is `wait_for`'s content twin.
 fn wait_for_log(home: &Path, service: &str, needle: &str, budget: Duration) -> String {
     let deadline = std::time::Instant::now() + budget;
@@ -1042,8 +1042,8 @@ fn plant_exec(home: &Path, body: &str) {
 }
 
 /// An interval service whose body runs the plugin-provided `bot` agent, under the
-/// sentinel-guard idiom every e2e fire uses: the marker is touched **before** the agent,
-/// so exactly one fire reaches the plugin however the step ends.
+/// sentinel-guard idiom every e2e run uses: the marker is touched **before** the agent,
+/// so exactly one run reaches the plugin however the step ends.
 ///
 /// The prompt is the adversarial one — multi-line, wide/unicode, and brace-bearing — so
 /// what crosses the pipe is the text that breaks a naive framing, not a placeholder.
@@ -1054,8 +1054,8 @@ fn worker_config(home: &Path, agent_body: &str) -> String {
          \x20 work_dir \"{root}\"\n\
          \x20 trigger interval {{ every 200ms }}\n\
          \x20 run {{\n\
-         \x20   if run_cmd \"test ! -f fired.marker\" {{\n\
-         \x20     run_cmd \"touch fired.marker\"\n\
+         \x20   if run_cmd \"test ! -f ran.marker\" {{\n\
+         \x20     run_cmd \"touch ran.marker\"\n\
          \x20     run_agent bot {{ prompt \"デプロイ done\\n  - touched `src/{{a,b}}.rs`\" }}\n\
          \x20   }}\n\
          \x20 }}\n\
@@ -1065,7 +1065,7 @@ fn worker_config(home: &Path, agent_body: &str) -> String {
 }
 
 /// Spawn the headless daemon, wait for `needle` in the service log, and drain it.
-fn fire_and_read(dir: &tempfile::TempDir, needle: &str) -> String {
+fn run_and_read(dir: &tempfile::TempDir, needle: &str) -> String {
     let child = spawn_headless(dir.path(), &[]);
     let log = wait_for_log(dir.path(), "cards", needle, Duration::from_secs(30));
     signal_child(&child, libc::SIGINT);
@@ -1105,7 +1105,7 @@ fn a_plugin_worker_runs_an_agent_step_and_narrates_its_metadata() {
          printf '%s\\n' '{\"outcome\":\"finished\",\"proto\":1,\"turns\":3,\"cost\":0.125,\"tokens\":45012}'\n",
     );
 
-    let log = fire_and_read(&dir, "[OK] run_agent: bot");
+    let log = run_and_read(&dir, "[OK] run_agent: bot");
     let ok_line = log
         .lines()
         .find(|l| l.contains("[OK]") && l.contains("run_agent: bot"))
@@ -1167,7 +1167,7 @@ fn stub_codex_dir(body: &str) -> tempfile::TempDir {
 #[test]
 fn a_plugin_supplied_skill_is_staged_into_a_real_run() {
     // The mechanism end to end through the real binary: two installed plugins each carry
-    // a `skills/triage`, an agent names both under `<plugin>/<skill>`, and the fire
+    // a `skills/triage`, an agent names both under `<plugin>/<skill>`, and the run
     // stages each into the run's own codex home under its flattened segment. The stub
     // codex REFUSES to run unless both are really there — and unless no staged segment
     // carries a `@` — so a pass cannot be vacuous.
@@ -1247,7 +1247,7 @@ fn a_plugin_supplied_skill_is_staged_into_a_real_run() {
     // The negative control, same config: with the plugins gone, nothing resolves and the
     // guarded stub fails the step instead of passing on a skill it never looked for.
     std::fs::remove_dir_all(plugins_root(dir.path())).expect("uninstall both plugins");
-    std::fs::remove_file(dir.path().join("fired.marker")).expect("re-arm the fire guard");
+    std::fs::remove_file(dir.path().join("ran.marker")).expect("re-arm the run guard");
     let child = spawn_headless_with_env(dir.path(), &[], &[("PATH", &path)]);
     let log = wait_for_log(
         dir.path(),
@@ -1323,7 +1323,7 @@ fn a_plugin_that_outlives_its_deadline_is_cut_short() {
     // The card's second criterion, "proven by a plugin that deliberately outlives its
     // deadline": the engine's per-agent timeout — not the plugin's cooperation — ends
     // the run, and the child's process group dies with it. The plugin would sleep for
-    // ten minutes and never writes an envelope; the fire is over in seconds.
+    // ten minutes and never writes an envelope; the run is over in seconds.
     let dir = dir_with_config("");
     install(dir.path(), "linear", &manifest());
     std::fs::write(
@@ -1343,10 +1343,10 @@ fn a_plugin_that_outlives_its_deadline_is_cut_short() {
     );
 
     let started = std::time::Instant::now();
-    let log = fire_and_read(&dir, "[SIG] run_agent: bot");
+    let log = run_and_read(&dir, "[SIG] run_agent: bot");
     assert!(
         started.elapsed() < Duration::from_secs(60),
-        "the fire outlived its 1s deadline by minutes: the plugin was never cut short"
+        "the run outlived its 1s deadline by minutes: the plugin was never cut short"
     );
     assert!(
         log.contains("run_agent: bot timed out after 1.00s - sending SIGKILL"),
@@ -1402,7 +1402,7 @@ fn a_broken_plugin_worker_faults_the_step_naming_the_plugin() {
          exit 2\n",
     );
 
-    let log = fire_and_read(&dir, "[ERR] run_agent: bot");
+    let log = run_and_read(&dir, "[ERR] run_agent: bot");
     assert!(
         log.contains("[bot:err] Traceback (most recent call last):")
             && log.contains("[bot:err]   RuntimeError: 認証に失敗しました"),
@@ -1648,14 +1648,14 @@ fn a_run_plugin_step_dispatches_in_a_real_run() {
     std::fs::write(
         main_conf(&root),
         format!(
-            "service ship {{\n             \x20 work_dir \"{root}\"\n             \x20 trigger interval {{ every 200ms }}\n             \x20 run {{\n             \x20   if run_cmd \"test -f fired.marker\" {{ break }}\n             \x20   run_cmd \"touch fired.marker\"\n             \x20   if not run_plugin linear is_stale {{\n             \x20     run_plugin linear comment {{\n             \x20       text \"handled 媒体 in @{{run:name}}\"\n             \x20       label triaged\n             \x20       label 媒体\n             \x20     }}\n             \x20   }}\n             \x20 }}\n             }}\n",
+            "service ship {{\n             \x20 work_dir \"{root}\"\n             \x20 trigger interval {{ every 200ms }}\n             \x20 run {{\n             \x20   if run_cmd \"test -f ran.marker\" {{ break }}\n             \x20   run_cmd \"touch ran.marker\"\n             \x20   if not run_plugin linear is_stale {{\n             \x20     run_plugin linear comment {{\n             \x20       text \"handled 媒体 in @{{run:name}}\"\n             \x20       label triaged\n             \x20       label 媒体\n             \x20     }}\n             \x20   }}\n             \x20 }}\n             }}\n",
             root = root.display()
         ),
     )
     .expect("write the config");
     install_command_plugin(&root, &command_plugin_exec(&root));
 
-    let observed = run_observing(&root, "fired.marker");
+    let observed = run_observing(&root, "ran.marker");
     assert_eq!(
         observed.status.code(),
         Some(0),
@@ -1711,14 +1711,14 @@ fn a_refused_run_plugin_statement_faults_the_run_with_the_plugins_reason() {
     std::fs::write(
         main_conf(&root),
         format!(
-            "service ship {{\n             \x20 work_dir \"{root}\"\n             \x20 trigger interval {{ every 200ms }}\n             \x20 run {{\n             \x20   if run_cmd \"test -f fired.marker\" {{ break }}\n             \x20   run_cmd \"touch fired.marker\"\n             \x20   run_plugin linear is_stale\n             \x20   run_cmd \"touch never.marker\"\n             \x20 }}\n             }}\n",
+            "service ship {{\n             \x20 work_dir \"{root}\"\n             \x20 trigger interval {{ every 200ms }}\n             \x20 run {{\n             \x20   if run_cmd \"test -f ran.marker\" {{ break }}\n             \x20   run_cmd \"touch ran.marker\"\n             \x20   run_plugin linear is_stale\n             \x20   run_cmd \"touch never.marker\"\n             \x20 }}\n             }}\n",
             root = root.display()
         ),
     )
     .expect("write the config");
     install_command_plugin(&root, &command_plugin_exec(&root));
 
-    let observed = run_observing(&root, "fired.marker");
+    let observed = run_observing(&root, "ran.marker");
     let narration = String::from_utf8_lossy(&observed.stderr);
     let log = wait_for_log(&root, "ship", "run_plugin", Duration::from_secs(10));
     assert!(
@@ -1736,8 +1736,8 @@ fn a_refused_run_plugin_statement_faults_the_run_with_the_plugins_reason() {
 /// rooted at `home` so its artifacts land where the test reads them.
 ///
 /// Its body writes the unit's own environment to a file: that is the observable that
-/// proves the work item the plugin handed over reached the fire, rather than only that a
-/// fire happened.
+/// proves the work item the plugin handed over reached the run, rather than only that a
+/// run happened.
 fn plugin_trigger_config(home: &Path) -> String {
     format!(
         "service cards {{\n\
@@ -1820,7 +1820,7 @@ fn a_plugin_trigger_drives_a_service_end_to_end() {
         String::from_utf8_lossy(&out.stderr)
     );
 
-    // The unit's environment reached the fire's `run_cmd` — not just that something ran.
+    // The unit's environment reached the run's `run_cmd` — not just that something ran.
     assert_eq!(read_trimmed(dir.path(), "unit.txt"), "unit=ENG-421");
 
     // The brief was written by **afkd**, under the untrusted-text frame: the header names
@@ -1908,7 +1908,7 @@ fn a_broken_plugin_trigger_parks_its_service_crashed() {
     );
     assert!(
         !dir.path().join("unit.txt").exists(),
-        "a plugin that could not be run must never look like one that fired"
+        "a plugin that could not be run must never look like one that ran"
     );
 
     // The sentence also reaches `status.json`, which is what the dashboard's info view

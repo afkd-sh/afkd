@@ -5,7 +5,7 @@
 //! eligible, how a claim is won and released, what the brief says, which endpoint
 //! vocabulary reaches the run's environment. The other half is the *drive*: resolve
 //! an identity once, reap a crashed run's stale claims, poll for one unit, journal
-//! the claim, mint the §5 run-name, write the scratch layout, arm `run.log` +
+//! the claim, mint the §5 run-id, write the scratch layout, arm `run.log` +
 //! `trace.jsonl`, run up to `max_attempts` attempts, hand the terminal outcome back
 //! to the vendor, release the journal entry, and pace the next beat. That half names
 //! no vendor concept, so it lives here: [`UnitTrigger`] owns it, and each vendor
@@ -25,11 +25,11 @@ use afkd_config::DurationSpec;
 use afkd_engine::claimjournal::ClaimTracker;
 use afkd_engine::clock::{Clock, WaitOutcome};
 use afkd_engine::context::{RunContext, RunToken};
-use afkd_engine::fire::FireGate;
 use afkd_engine::log::{stdio_sink, JsonlTraceSink, LogSink, LogStream, RunFileTee};
 use afkd_engine::logclock::{EpochLogClock, LogClock};
 use afkd_engine::queue::Lane;
 use afkd_engine::report::ReportHandle;
+use afkd_engine::run::RunGate;
 use afkd_engine::signal::Signal;
 use afkd_engine::step::{RunFacts, StepsRunner};
 use afkd_engine::sync::StopToken;
@@ -38,9 +38,9 @@ use afkd_engine::trigger::{drive_poll_loop, DriveOutcome, PollBeat, Trigger};
 use crate::brief;
 use crate::claim::CLAIM_RENEW;
 use crate::watch::{ClaimMemory, Unheard};
-use crate::{panic_message, unit_run_name, RunFileLog, TASK_FILE};
+use crate::{panic_message, unit_run_id, RunFileLog, TASK_FILE};
 
-/// How many **follow-up rounds** one fire may run beyond its first: a round is earned
+/// How many **follow-up rounds** one run may run beyond its first: a round is earned
 /// only by text the run-end sweep found unheard (`crate::watch`), so each one needs a
 /// *new* comment landing in the tail window of the round before it. The cap therefore
 /// only bites on a unit being actively chatted at, which is why it is a spine constant
@@ -48,7 +48,7 @@ use crate::{panic_message, unit_run_name, RunFileLog, TASK_FILE};
 const FOLLOW_UP_ROUNDS: u32 = 3;
 
 /// Where a trigger's own diagnostics go: the per-service scrollback sink plus a
-/// non-fire `service_error` signal (never a raw terminal write). One copy of the
+/// non-run `service_error` signal (never a raw terminal write). One copy of the
 /// `diagnose`/`log_err` pair each vendor trigger used to spell for itself, handed to
 /// the vendor half so its claim-time and lifecycle failures surface the same way.
 /// `Clone` because the mid-run watch (`crate::watch`) runs on its own thread beside
@@ -75,7 +75,7 @@ impl Diagnostics {
         self.sink = sink;
     }
 
-    /// Raise the diagnostics as non-fire `service_error` signals on `report`.
+    /// Raise the diagnostics as non-run `service_error` signals on `report`.
     pub fn set_report(&mut self, report: ReportHandle) {
         self.report = report;
     }
@@ -85,7 +85,7 @@ impl Diagnostics {
         &self.report
     }
 
-    /// Surface one diagnostic: a sink line plus a non-fire `service_error` signal.
+    /// Surface one diagnostic: a sink line plus a non-run `service_error` signal.
     pub fn diagnose(&self, msg: &str) {
         self.sink
             .write_line(LogStream::Stderr, format!("{msg}\n").as_bytes());
@@ -154,7 +154,7 @@ pub struct SpineSettings {
     pub creds_env: BTreeMap<String, String>,
     /// How often a claimed unit is re-read **while its run is in flight**, so a human
     /// who speaks after the brief was written is heard by the agent already working
-    /// rather than only by the unit's next fire (`crate::watch`). `None` — the default
+    /// rather than only by the unit's next run (`crate::watch`). `None` — the default
     /// — runs no watcher at all: no extra polling, no live launch, byte-identical to
     /// the pre-watch behaviour.
     ///
@@ -213,13 +213,13 @@ pub trait ForgeUnits: Send + Sync {
     /// built from.
     ///
     /// `Send + Sync` because the unit is borrowed by the claim-renewal thread
-    /// [`run_unit`](UnitTrigger::run_unit) keeps alive beside the fire. Every unit is
+    /// [`run_unit`](UnitTrigger::run_unit) keeps alive beside the run. Every unit is
     /// plain data, so this costs no vendor anything.
     type Unit: Send + Sync;
     /// The vendor's forge error. Only its rendering reaches the spine.
     type Error: std::fmt::Display;
 
-    /// The kind label this trigger stamps into a run name (ADR-0050 §5) —
+    /// The kind label this trigger stamps into a run id (ADR-0050 §5) —
     /// `issue` / `pr` / `mr`.
     const RUN_KIND: &'static str;
     /// The vendor's own word for itself, for the one diagnostic that names it (a
@@ -229,8 +229,8 @@ pub trait ForgeUnits: Send + Sync {
     /// Build the vendor half for `cfg`, talking to its forge through `client`.
     fn new(client: Self::Client, cfg: &Self::Config) -> Self;
 
-    /// The run-name word for **this instance** (ADR-0050 §5): what the spine stamps into
-    /// a run name and a brief's source line. Defaults to [`RUN_KIND`](Self::RUN_KIND);
+    /// The run-id word for **this instance** (ADR-0050 §5): what the spine stamps into
+    /// a run id and a brief's source line. Defaults to [`RUN_KIND`](Self::RUN_KIND);
     /// a vendor whose word is data rather than a constant — one declared in a manifest,
     /// say — overrides it.
     fn run_kind(&self) -> &str {
@@ -286,13 +286,13 @@ pub trait ForgeUnits: Send + Sync {
     }
 
     /// Refresh this unit's claim so a rival reads it as still live. Called every
-    /// `renew_interval` for as long as the fire holds the claim; best-effort, so a
+    /// `renew_interval` for as long as the run holds the claim; best-effort, so a
     /// failure is diagnosed through `diag` and never reaches the run.
     ///
     /// The claim's lifetime (`CLAIM_LIFETIME`) is measured from the marker's last
-    /// renewal, so a fire that outlives it keeps its unit and a rival posting
+    /// renewal, so a run that outlives it keeps its unit and a rival posting
     /// meanwhile loses the race. `renewal` counts from 1 and is monotonic across the
-    /// whole fire — attempts and follow-up rounds alike — and rides into the marker's
+    /// whole run — attempts and follow-up rounds alike — and rides into the marker's
     /// body, which must *change* each time or a vendor is free not to move its
     /// last-touched stamp.
     ///
@@ -303,15 +303,15 @@ pub trait ForgeUnits: Send + Sync {
     /// The unit's in-flight journal key (ADR-0059): `<location>#<number>`.
     fn unit_key(&self, unit: &Self::Unit) -> String;
 
-    /// The unit's stable run thread (ADR-0067). Defaults to
+    /// The unit's stable claim (ADR-0067). Defaults to
     /// [`unit_key`](Self::unit_key), which is the right answer whenever the journal
     /// key does not carry a per-claim component — a vendor whose key changes on every
-    /// claim overrides this with something stable across fires.
-    fn unit_thread(&self, unit: &Self::Unit) -> String {
+    /// claim overrides this with something stable across runs.
+    fn unit_claim(&self, unit: &Self::Unit) -> String {
         self.unit_key(unit)
     }
 
-    /// The id half of the unit's run name (ADR-0050 §5) — the bare issue/PR/MR number.
+    /// The id half of the unit's run id (ADR-0050 §5) — the bare issue/PR/MR number.
     fn unit_id(&self, unit: &Self::Unit) -> String;
 
     /// The per-unit environment each run carries, merged over
@@ -441,7 +441,7 @@ pub struct UnitTrigger<U: ForgeUnits> {
     /// How often a claimed unit is re-read while its run is in flight
     /// (`crate::watch`), from [`SpineSettings::watch_interval`]. `None` ⇒ no watch.
     watch_interval: Option<DurationSpec>,
-    /// How often the fire re-asserts the claim it holds
+    /// How often the run re-asserts the claim it holds
     /// ([`ForgeUnits::renew_claim`]), so a run outliving [`CLAIM_LIFETIME`] is not
     /// double-booked. [`CLAIM_RENEW`] but for a test, which injects a short one
     /// through [`with_renew_interval`](Self::with_renew_interval): no fake clock can
@@ -457,31 +457,31 @@ pub struct UnitTrigger<U: ForgeUnits> {
     /// also raise on. Stamped via [`with_sink`](Self::with_sink) /
     /// [`with_report`](Self::with_report).
     diag: Diagnostics,
-    /// The civil-time clock the per-attempt run names are minted against (ADR-0050 §5).
+    /// The civil-time clock the per-attempt run ids are minted against (ADR-0050 §5).
     naming_clock: Arc<dyn LogClock>,
     /// The per-service file-log tee each attempt's `run.log` is installed into (§4).
     run_log: Option<Arc<RunFileTee>>,
     /// The per-service trace sink each attempt's `trace.jsonl` is armed on (ADR-0068),
     /// the vendor-seam sibling of `run_log`.
     trace_sink: Option<Arc<JsonlTraceSink>>,
-    /// The operator force-fire gate (`[t]`): a `request` wakes the poll wait for an
+    /// The operator run-now gate (`[t]`): a `request` wakes the poll wait for an
     /// immediate forced poll (a unit runs iff one is eligible right then).
-    gate: FireGate,
+    gate: RunGate,
     /// The **poke handle of the watch currently in flight** (`crate::watch`), if any.
     /// Set for the extent of one attempt's run and cleared on the way out.
     ///
-    /// This is what makes a doorbell useful during a run. [`Trigger::fire`] — where an
+    /// This is what makes a doorbell useful during a run. [`Trigger::run_now`] — where an
     /// inbound `webhook`, an `afkd_trigger` step and the operator's `[t]` key all
     /// arrive — could previously do nothing for a *busy* trigger but queue one
-    /// follow-up fire behind the run in flight. Now it also wakes that run's watch, so
+    /// follow-up run behind the run in flight. Now it also wakes that run's watch, so
     /// the same doorbell re-reads the unit the agent is working on.
     live_watch: Mutex<Option<Arc<crate::watch::WatchPoke>>>,
     /// The claim journal binding (ADR-0059): records a unit in-flight when claimed and
-    /// clears it when the fire completes, so a crash mid-fire is recoverable. `None` off
+    /// clears it when the run completes, so a crash mid-run is recoverable. `None` off
     /// the headless run path (interactive/`validate`/`doctor`), where no reaping happens.
     claim_journal: Option<ClaimTracker>,
     /// Units whose terminal lifecycle this process already failed to deliver once,
-    /// keyed on [`unit_thread`](ForgeUnits::unit_thread) (stable across re-claims,
+    /// keyed on [`unit_claim`](ForgeUnits::unit_claim) (stable across re-claims,
     /// unlike [`unit_key`](ForgeUnits::unit_key)). A second undelivered verdict is not
     /// abandoned again: the recovery is evidently not going to work, so the entry is
     /// released and the operator told, rather than the unit being re-claimed and the
@@ -491,7 +491,7 @@ pub struct UnitTrigger<U: ForgeUnits> {
     ///
     /// A forge beat does irreversible **remote** work — the claim lock, the vendor's
     /// `on_claim` list move and member add — before it ever reaches the runner, so the
-    /// lane has to cover the whole beat rather than just the fire: a waiter that cannot
+    /// lane has to cover the whole beat rather than just the run: a waiter that cannot
     /// get it must not have claimed anything. The [`Lane`] carries the service's own
     /// level beside the shared slot, so a queued poller's beat waits at the level it
     /// configured — this acquire, not the `QueuedRunner`'s beneath it, is the one that
@@ -536,7 +536,7 @@ impl<U: ForgeUnits> UnitTrigger<U> {
             naming_clock: Arc::new(EpochLogClock),
             run_log: None,
             trace_sink: None,
-            gate: FireGate::new(),
+            gate: RunGate::new(),
             live_watch: Mutex::new(None),
             claim_journal: None,
             undelivered: Mutex::new(HashSet::new()),
@@ -554,14 +554,14 @@ impl<U: ForgeUnits> UnitTrigger<U> {
         self
     }
 
-    /// Raise this trigger's own diagnostics as non-fire `service_error` signals on
+    /// Raise this trigger's own diagnostics as non-run `service_error` signals on
     /// `report`. The headless default is the no-op handle.
     pub fn with_report(mut self, report: ReportHandle) -> Self {
         self.diag.set_report(report);
         self
     }
 
-    /// Set the civil-time clock the per-attempt run names are minted against
+    /// Set the civil-time clock the per-attempt run ids are minted against
     /// (ADR-0050 §5). The wiring passes the SAME shared `SystemLogClock` the service
     /// sink stamps with, so a run's dir name and its log stamps read one instant;
     /// tests inject a fixed clock for a deterministic name.
@@ -570,7 +570,7 @@ impl<U: ForgeUnits> UnitTrigger<U> {
         self
     }
 
-    /// Set how often the fire re-asserts the claim it holds
+    /// Set how often the run re-asserts the claim it holds
     /// ([`ForgeUnits::renew_claim`]). Production runs at [`CLAIM_RENEW`]; a test
     /// injects a few milliseconds, because the wait is the stop token's own and no
     /// fake clock can shorten it — the same reason
@@ -634,7 +634,7 @@ impl<U: ForgeUnits> UnitTrigger<U> {
     }
 
     /// One poll's bookkeeping: claim the next eligible unit and record it in-flight.
-    /// Transient forge failures are logged with their stage and swallowed (no fire);
+    /// Transient forge failures are logged with their stage and swallowed (no run);
     /// `clock` and `stop` are the beat's own, for a claim that settles before it is
     /// decided.
     ///
@@ -666,7 +666,7 @@ impl<U: ForgeUnits> UnitTrigger<U> {
             }
             Err(ClaimFault::Fatal(reason)) => return Err(reason),
         };
-        // Record the claim in-flight (ADR-0059) BEFORE running, so a crash mid-fire
+        // Record the claim in-flight (ADR-0059) BEFORE running, so a crash mid-run
         // leaves a journal entry the next start releases + retries.
         if let Some(tracker) = &self.claim_journal {
             tracker.claim(&self.units.unit_key(&unit));
@@ -735,15 +735,15 @@ impl<U: ForgeUnits> UnitTrigger<U> {
         }
     }
 
-    /// Run one unit, keeping its claim alive for the extent of the fire. A caught
-    /// panic is surfaced as a non-fire diagnostic so the serial poll loop keeps going
+    /// Run one unit, keeping its claim alive for the extent of the run. A caught
+    /// panic is surfaced as a non-run diagnostic so the serial poll loop keeps going
     /// rather than the panic propagating out of `drive`; the `catch_unwind` runs
     /// inside a [`RecoveryScope`](afkd_engine::recover::RecoveryScope) so an
     /// interactive front-end's global panic hook stands down (ADR-0024). Returns
     /// whether the beat **did work**.
     ///
     /// The renewal ([`ForgeUnits::renew_claim`]) runs on a scoped thread beside the
-    /// fire — a scope rather than a detached spawn because it borrows the vendor half
+    /// run — a scope rather than a detached spawn because it borrows the vendor half
     /// and the unit rather than owning clones — and is stopped after the unwind is
     /// caught and *before* [`settle_claim`](Self::settle_claim), so it covers
     /// `finish` as well as the attempts: the terminal lifecycle is itself a slow
@@ -764,7 +764,7 @@ impl<U: ForgeUnits> UnitTrigger<U> {
         // `catch_unwind` so the verdict survives the unwind.
         let delivered = AtomicBool::new(false);
         // A child of the run's stop, so a daemon shutdown reaches the renewal too and
-        // the fire can end it alone without touching the run's own token.
+        // the run can end it alone without touching the run's own token.
         let renew_stop = stop.child();
         let outcome = std::thread::scope(|scope| {
             scope.spawn(|| self.renew_while(unit, &renew_stop));
@@ -799,7 +799,7 @@ impl<U: ForgeUnits> UnitTrigger<U> {
 
     /// Re-assert the unit's claim every `renew_interval` until `stop` is flipped —
     /// the body of the renewal thread [`run_unit`](Self::run_unit) runs beside the
-    /// fire.
+    /// run.
     ///
     /// The wait is the stop token's own rather than an engine [`Clock`]: `run_unit`
     /// holds none (a [`UnitTrigger`] carries only a `naming_clock`) and `dyn Clock` is
@@ -836,7 +836,7 @@ impl<U: ForgeUnits> UnitTrigger<U> {
         }
     }
 
-    /// Clear or hold the unit's journal entry now the fire is over (ADR-0059).
+    /// Clear or hold the unit's journal entry now the run is over (ADR-0059).
     ///
     /// `delivered` — the vendor's terminal state reached the remote — releases the
     /// entry: whatever claim state remains on the remote is intentional, not an
@@ -856,8 +856,8 @@ impl<U: ForgeUnits> UnitTrigger<U> {
             tracker.release(&key);
             return;
         }
-        let thread = self.units.unit_thread(unit);
-        if crate::lock(&self.undelivered).insert(thread.clone()) {
+        let claim = self.units.unit_claim(unit);
+        if crate::lock(&self.undelivered).insert(claim.clone()) {
             tracker.abandon(&key);
             self.diag.diagnose(&format!(
                 "afkd: could not deliver the terminal lifecycle for {key}; \
@@ -866,7 +866,7 @@ impl<U: ForgeUnits> UnitTrigger<U> {
         } else {
             tracker.release(&key);
             self.diag.diagnose(&format!(
-                "afkd: the terminal lifecycle for {thread} failed twice; \
+                "afkd: the terminal lifecycle for {claim} failed twice; \
                  leaving the claim in place for a human"
             ));
         }
@@ -885,7 +885,7 @@ impl<U: ForgeUnits> UnitTrigger<U> {
         delivered: &AtomicBool,
     ) -> bool {
         let (outcome, facts) = self.run_attempts(runner, stop, unit);
-        // The fire is over (timed by the runner's own span). The deciding attempt's
+        // The run is over (timed by the runner's own span). The deciding attempt's
         // `facts` (what the run actually did) ride into the terminal dispatch, and its
         // verdict is stored where `run_unit` reads it back after the unwind. Nothing
         // between that store and the end of this closure can panic, so the flag is
@@ -909,11 +909,11 @@ impl<U: ForgeUnits> UnitTrigger<U> {
     /// is not finished after all, so the unit earns another round against the *same*
     /// claim, with that text already restored into the fresh brief, **before** the
     /// caller's terminal lifecycle touches anything. On a unit whose lifecycle closes
-    /// it there is no later fire to answer in.
+    /// it there is no later run to answer in.
     ///
     /// Three boundaries earn no round: a **failed** unit (its attempt budget is spent,
     /// and its `on_fail` puts it where a human is looking anyway), a **stopped** run
-    /// (shutdown is not the time for another agent), and a fire that has already used
+    /// (shutdown is not the time for another agent), and a run that has already used
     /// its [`FOLLOW_UP_ROUNDS`] — which is diagnosed, naming the unit, rather than
     /// passing in silence.
     pub fn run_attempts(
@@ -930,8 +930,8 @@ impl<U: ForgeUnits> UnitTrigger<U> {
         // given, and would then be told each of them a second time. Empty and untouched
         // when nothing watches.
         let memory = ClaimMemory::default();
-        // Monotonic across the whole fire, rounds included: every attempt keeps its own
-        // §5 run name and scratch dir (ADR-0050 §5). The *within-round* index below is
+        // Monotonic across the whole run, rounds included: every attempt keeps its own
+        // §5 run id and scratch dir (ADR-0050 §5). The *within-round* index below is
         // what the vendor's per-attempt mark renders ("attempt n of max"), which a
         // monotonic counter would push past `max`.
         let mut n = 0;
@@ -958,7 +958,7 @@ impl<U: ForgeUnits> UnitTrigger<U> {
                 self.diag.diagnose(&format!(
                     "afkd: {key} was spoken to after the last agent stopped and the \
                      follow-up round cap was reached; the last message went unanswered \
-                     in this fire"
+                     in this run"
                 ));
                 return (outcome, facts);
             }
@@ -996,9 +996,9 @@ impl<U: ForgeUnits> UnitTrigger<U> {
             .ephemeral
             .as_ref()
             .map_or(&self.scratch_root, |(temp, _)| temp);
-        // Mint the §5 run name (`…-<kind>-<id>-<attempt>`) once, shared by the dir and
+        // Mint the §5 run id (`…-<kind>-<id>-<attempt>`) once, shared by the dir and
         // the run token; `unit_key` stays the claim identity, untouched (§6a).
-        let name = unit_run_name(
+        let name = unit_run_id(
             &*self.naming_clock,
             live_root,
             self.units.run_kind(),
@@ -1019,10 +1019,10 @@ impl<U: ForgeUnits> UnitTrigger<U> {
         let mut ctx = RunContext::new(self.working_dir.clone(), &scratch, token);
         ctx.extra_env = self.creds_env.clone();
         ctx.extra_env.extend(self.units.unit_env(unit));
-        // Stamp the stable claimed-unit thread (ADR-0067): stable across every fire of
+        // Stamp the stable claim (ADR-0067): stable across every run of
         // this unit and distinct across units — the `unit_key` unless the vendor's key
         // carries a per-claim component.
-        ctx.thread = Some(self.units.unit_thread(unit));
+        ctx.claim = Some(self.units.unit_claim(unit));
         // `AFKD_SCRATCH_DIR` is exported centrally by `ServiceRunner::context_for`
         // for every trigger kind (ADR-0050 §5), so the vendor path no longer sets it.
         ctx = ctx.with_stop(stop.clone());
@@ -1044,7 +1044,7 @@ impl<U: ForgeUnits> UnitTrigger<U> {
             Some(watch) => {
                 ctx = ctx.with_inbox(watch.inbox());
                 // Publish the poke handle for the extent of the run, so a doorbell
-                // arriving now reaches this watch (see `Trigger::fire`).
+                // arriving now reaches this watch (see `Trigger::run_now`).
                 *crate::lock(&self.live_watch) = Some(watch.poke_handle());
                 Some(LiveWatch {
                     watch: Some(watch),
@@ -1055,7 +1055,7 @@ impl<U: ForgeUnits> UnitTrigger<U> {
         };
         let facts = runner.run_once_facts(&ctx);
         // The agents have stopped, so this is the last moment anything said on the unit
-        // can still be answered in this fire: take the watch out of the guard — which
+        // can still be answered in this run: take the watch out of the guard — which
         // unpublishes the poke handle, so no doorbell rings a watch whose thread is
         // about to end — and read the unit once more whatever the interval was. Nothing
         // this finds was heard by anybody.
@@ -1109,14 +1109,14 @@ impl<U: ForgeUnits> UnitTrigger<U> {
     /// no vendor can forget to be framed (ADR-0081 §2).
     fn write_layout(&self, dir: &Path, unit: &U::Unit) -> std::io::Result<()> {
         std::fs::create_dir_all(dir)?;
-        let thread = self.units.unit_thread(unit);
+        let claim = self.units.unit_claim(unit);
         for (rel, contents) in self.units.scratch_layout(unit) {
             let path = dir.join(&rel);
             if let Some(parent) = path.parent() {
                 std::fs::create_dir_all(parent)?;
             }
             let contents = if rel == Path::new(TASK_FILE) {
-                brief::framed(U::VENDOR, self.units.run_kind(), &thread, &contents)
+                brief::framed(U::VENDOR, self.units.run_kind(), &claim, &contents)
             } else {
                 contents
             };
@@ -1164,7 +1164,7 @@ impl Drop for LiveWatch<'_> {
 }
 
 /// Brackets one beat's **vendor window** — the identity resolve, the stale-claim reap,
-/// the poll+claim and the fire any claim starts: [`ReportHandle::check_started`] on open,
+/// the poll+claim and the run any claim starts: [`ReportHandle::check_started`] on open,
 /// [`ReportHandle::check_finished`] on drop.
 ///
 /// A guard rather than a call at each exit because the beat has four of them below the
@@ -1207,7 +1207,7 @@ impl<U: ForgeUnits> Trigger for UnitTrigger<U> {
         // time. `drive_poll_loop` owns the cadence — a poll that ran a unit to a
         // non-failing finish (clean or a park) re-polls immediately, an empty poll or an
         // exhausted failure takes the jittered interval. A native tick and an operator
-        // `[t]` force-fire both poll now (a forced fire is an immediate poll).
+        // `[t]` forced run both poll now (a forced run is an immediate poll).
         drive_poll_loop(
             &self.gate,
             clock,
@@ -1235,7 +1235,7 @@ impl<U: ForgeUnits> Trigger for UnitTrigger<U> {
                     }) {
                         Some(guard) => Some(guard),
                         // The stop won the wait: end the beat having polled nothing and
-                        // claimed nothing. The next `wait_or_fire` sees the flipped token
+                        // claimed nothing. The next `wait_or_run_now` sees the flipped token
                         // and returns `Interrupted`, so the loop exits without a poll. No
                         // check window is opened — the drain's own `stopping`/`stopped`
                         // edges settle the card, and a window opened here could not be
@@ -1292,11 +1292,11 @@ impl<U: ForgeUnits> Trigger for UnitTrigger<U> {
         )
     }
 
-    fn fire(&self) {
+    fn run_now(&self) {
         // Wake an idle drive loop to poll now (unchanged)…
         self.gate.request();
         // …and, when a run is in flight, its watch as well: on a busy trigger the gate
-        // alone only queues a follow-up fire behind the current run, which does nothing
+        // alone only queues a follow-up run behind the current run, which does nothing
         // for the unit that run is working on.
         if let Some(watch) = crate::lock(&self.live_watch).as_ref() {
             watch.poke();
@@ -1392,14 +1392,14 @@ mod tests {
         /// vendor's `on_done`/`on_fail` did not reach the remote.
         undelivered: AtomicBool,
         /// Every `attempt_failed(n, max)` the vendor was told about, in order — so a
-        /// round's per-attempt mark can be told from the fire's monotonic attempt index.
+        /// round's per-attempt mark can be told from the run's monotonic attempt index.
         attempt_marks: Mutex<Vec<(u32, u32)>>,
         /// The scripted unit's **comment thread**: what a watch on the claimed unit
         /// reads. A run posts into it ([`CommentingRunner`]), which is physically what
         /// "a human commented while the agent was working" is.
         comments: Mutex<Vec<crate::watch::WatchedComment>>,
         /// How many times a watch read that thread. Every watched test pins an hour-long
-        /// `watch_interval`, so no tick can fire and this counts run-end **sweeps**.
+        /// `watch_interval`, so no tick can run and this counts run-end **sweeps**.
         comment_reads: AtomicU64,
         /// The ordered witness of what happened when — one entry per attempt, one per
         /// terminal lifecycle — so "the rounds all ran before `finish`" is a direct
@@ -1679,7 +1679,7 @@ mod tests {
 
     /// A runner replaying one [`RunFacts`] per attempt — the shape that can tell the
     /// *first* attempt's facts from the *last*, which the shared
-    /// `ScriptRunner::with_facts` (one crafted value for every fire) cannot.
+    /// `ScriptRunner::with_facts` (one crafted value for every run) cannot.
     struct FactsRunner {
         facts: Mutex<VecDeque<RunFacts>>,
         seen: Mutex<Vec<PathBuf>>,
@@ -1862,7 +1862,7 @@ mod tests {
         }
     }
 
-    /// A [`LogClock`] pinned to a fixed instant, so the §5 run name is deterministic.
+    /// A [`LogClock`] pinned to a fixed instant, so the §5 run id is deterministic.
     struct FixedClock;
     impl LogClock for FixedClock {
         fn now_local(&self) -> afkd_engine::logclock::StampTime {
@@ -1920,7 +1920,7 @@ mod tests {
             cost,
             turns: Some(n),
             tokens: Some(120 * u64::from(n)),
-            run_name: Some(format!("260708-094000-issue-7-{n}")),
+            run_id: Some(format!("260708-094000-issue-7-{n}")),
         };
         let runner = FactsRunner::new([attempt(1, 0.17), attempt(2, 0.42)]);
 
@@ -1940,7 +1940,7 @@ mod tests {
         assert!((facts.cost - 0.42).abs() < 1e-9, "cost {}", facts.cost);
         assert_eq!(facts.turns, Some(2));
         assert_eq!(facts.tokens, Some(240));
-        assert_eq!(facts.run_name.as_deref(), Some("260708-094000-issue-7-2"));
+        assert_eq!(facts.run_id.as_deref(), Some("260708-094000-issue-7-2"));
     }
 
     #[test]
@@ -1980,13 +1980,13 @@ mod tests {
     // --- Rounds: the run-end sweep (`crate::watch`) ---
 
     /// A comment that lands after the watch's last tick is found by the run-end sweep,
-    /// earns the unit a second round of the *same* fire with the text already in that
+    /// earns the unit a second round of the *same* run with the text already in that
     /// round's brief, and only then does the terminal lifecycle run — once, last,
     /// carrying the last round's facts.
     #[test]
     fn a_sweep_that_finds_something_runs_another_round_before_finish() {
         let h = Harness::with(Script::shared(), watching(1));
-        // Round 1's run is spoken to; round 2's is not, so the fire settles.
+        // Round 1's run is spoken to; round 2's is not, so the run settles.
         let runner = CommentingRunner::new(&h.script, [LATE.to_string()], Signal::Proceed);
 
         h.trigger.run_unit(
@@ -2153,7 +2153,7 @@ mod tests {
         assert_eq!(h.script.sweeps(), 0, "and no board read either");
     }
 
-    /// The overwhelming majority: nothing was said, so the fire is one round and one
+    /// The overwhelming majority: nothing was said, so the run is one round and one
     /// terminal lifecycle, for one extra comment read.
     #[test]
     fn a_quiet_unit_runs_one_round_and_one_terminal_lifecycle() {
@@ -2168,7 +2168,7 @@ mod tests {
         );
 
         assert_eq!(lock(&h.script.timeline).clone(), vec!["run 1", "finish"]);
-        assert_eq!(h.script.sweeps(), 1, "one extra comment read per fire");
+        assert_eq!(h.script.sweeps(), 1, "one extra comment read per run");
     }
 
     /// A service that does not set `follow_comments` is left exactly as it was: no
@@ -2190,7 +2190,7 @@ mod tests {
         );
 
         assert_eq!(lock(&h.script.timeline).clone(), vec!["run 1", "finish"]);
-        assert_eq!(h.script.sweeps(), 0, "the forge is never read mid-fire");
+        assert_eq!(h.script.sweeps(), 0, "the forge is never read mid-run");
         assert_eq!(h.script.finished()[0].1, UnitOutcome::Clean);
     }
 
@@ -2211,7 +2211,7 @@ mod tests {
         }
         fn abandon(&self, _owner: &str, key: &str) {
             // One set stands in for both the live and victim halves here, so insert
-            // only if absent — `claim` already pushed the key this fire started from.
+            // only if absent — `claim` already pushed the key this run started from.
             let mut held = lock(&self.held);
             if !held.iter().any(|k| k == key) {
                 held.push(key.to_string());
@@ -2229,7 +2229,7 @@ mod tests {
     }
 
     #[test]
-    fn a_claim_is_journalled_before_the_fire_and_released_after() {
+    fn a_claim_is_journalled_before_the_run_and_released_after() {
         let (tracker, journal) = journal();
         let script = Script::shared();
         script.queue([ScriptUnit::new("acme/widgets", 7)]);
@@ -2243,7 +2243,7 @@ mod tests {
         assert_eq!(
             journal.in_flight("svc"),
             vec!["acme/widgets#7".to_string()],
-            "the claim is recorded BEFORE the fire"
+            "the claim is recorded BEFORE the run"
         );
 
         trigger.run_unit(
@@ -2254,7 +2254,7 @@ mod tests {
         );
         assert!(
             journal.in_flight("svc").is_empty(),
-            "the finished fire clears the entry"
+            "the finished run clears the entry"
         );
     }
 
@@ -2381,7 +2381,7 @@ mod tests {
             .recorder
             .snapshot()
             .iter()
-            .any(|e| e.starts_with("fire_failed")));
+            .any(|e| e.starts_with("run_failed")));
     }
 
     #[test]
@@ -2499,7 +2499,7 @@ mod tests {
     }
 
     #[test]
-    fn the_context_carries_creds_plus_unit_env_the_thread_and_the_stop() {
+    fn the_context_carries_creds_plus_unit_env_the_claim_and_the_stop() {
         let h = Harness::new(Script::shared());
         let runner = ScriptRunner::new([Signal::Proceed]);
         let stop = StopToken::new();
@@ -2528,8 +2528,8 @@ mod tests {
                 .map(String::as_str),
             Some("7")
         );
-        // The pre-run thread (ADR-0067) is the stable `unit_key`.
-        assert_eq!(base.thread.as_deref(), Some("acme/widgets#7"));
+        // The pre-run claim (ADR-0067) is the stable `unit_key`.
+        assert_eq!(base.claim.as_deref(), Some("acme/widgets#7"));
         assert_eq!(base.working_dir, h._tmp.path().join("work"));
         // The run's stop token is this drive's, so a shutdown reaches the attempt.
         stop.stop();
@@ -2555,7 +2555,7 @@ mod tests {
             &StopToken::new(),
         );
 
-        assert!(runner.seen().is_empty(), "no identity ⇒ no poll ⇒ no fire");
+        assert!(runner.seen().is_empty(), "no identity ⇒ no poll ⇒ no run");
         assert!(
             lock(&script.queue).len() == 1,
             "the eligible unit was never claimed"
@@ -2590,7 +2590,7 @@ mod tests {
             .is_some());
     }
 
-    // --- The drive loop: forced fire + the cadence contract ---
+    // --- The drive loop: forced run + the cadence contract ---
 
     #[test]
     fn a_transient_claim_error_keeps_polling_but_a_fatal_ends_the_drive() {
@@ -2643,24 +2643,20 @@ mod tests {
     }
 
     #[test]
-    fn a_forced_fire_polls_immediately() {
-        // An operator `[t]` forces an immediate poll: a `Fired` beat claims and runs an
-        // eligible unit exactly as an `Elapsed` beat would. A pre-`fire()` turns the
+    fn a_forced_run_polls_immediately() {
+        // An operator `[t]` forces an immediate poll: a `RunNow` beat claims and runs an
+        // eligible unit exactly as an `Elapsed` beat would. A pre-`run_now()` turns the
         // first `Interrupted` tick into a forced poll, then the stop drains.
         let script = Script::shared();
         script.queue([ScriptUnit::new("acme/widgets", 7)]);
         let h = Harness::new(script);
         let runner = ScriptRunner::new([Signal::Proceed]);
 
-        h.trigger.fire();
+        h.trigger.run_now();
         h.trigger
             .drive(&runner, &FakeClock::interrupting([]), &StopToken::new());
 
-        assert_eq!(
-            runner.seen().len(),
-            1,
-            "a forced fire polls and runs a unit"
-        );
+        assert_eq!(runner.seen().len(), 1, "a forced run polls and runs a unit");
     }
 
     /// Drive one beat over `runner` and report the waits the clock recorded: the first
@@ -2726,7 +2722,7 @@ mod tests {
     // --- The queue lane ---
     //
     // A forge beat claims a unit REMOTELY before it reaches the runner, so the lane has
-    // to cover the whole beat, not just the fire. These drive the real
+    // to cover the whole beat, not just the run. These drive the real
     // `QueuedRunner { ReportingRunner { … } }` stack wherever the claim is about the two
     // layers meeting, rather than a hand-rolled one.
 
@@ -2737,7 +2733,7 @@ mod tests {
 
     /// Recorded events with the [`ScriptUnits`] double's own claim narration dropped: it
     /// goes out through `diagnose` (so it lands as `service_error:…`) between the poll and
-    /// the fire, and a lane-ordering assertion is about the beat's edges and the fire's.
+    /// the run, and a lane-ordering assertion is about the beat's edges and the run's.
     fn lane_edges(events: Vec<String>) -> Vec<String> {
         events
             .into_iter()
@@ -2773,9 +2769,9 @@ mod tests {
         assert!(settled(cond), "never happened: {what}");
     }
 
-    /// The real wired fire stack a supervised queued service runs through:
+    /// The real wired run stack a supervised queued service runs through:
     /// `QueuedRunner { ReportingRunner { inner } }`, in `build_retained`'s exact order.
-    /// The reporter is the one authoritative fire span and it is the **innermost** layer,
+    /// The reporter is the one authoritative run span and it is the **innermost** layer,
     /// so the lane decorator's wait sits outside the bracket entirely — which is why a
     /// pre-poll wait, taken a level above both, cannot land inside it either.
     fn production_stack(
@@ -2786,8 +2782,8 @@ mod tests {
     }
 
     /// [`production_stack`] over a caller-supplied handle, for a test whose subject is
-    /// the **order** of the beat's own edges against the fire's: the default builds a
-    /// throwaway recorder, so a `Harness`'s `events()` would not see the fire at all.
+    /// the **order** of the beat's own edges against the run's: the default builds a
+    /// throwaway recorder, so a `Harness`'s `events()` would not see the run at all.
     fn production_stack_with(
         inner: Arc<dyn StepsRunner + Send + Sync>,
         slot: &Arc<QueueSlot>,
@@ -3059,7 +3055,7 @@ mod tests {
             "the stopped beat polled its vendor"
         );
         assert_eq!(lock(&script.queue).len(), 1, "the unit was claimed");
-        assert_eq!(inner.runs(), 0, "a fire reached the inner runner");
+        assert_eq!(inner.runs(), 0, "a run reached the inner runner");
         // The wait was announced, and the stop-cut wait gets NO close: the drain's own
         // `stopping`/`stopped` edges settle the card. In particular the beat never opens
         // its check window — it took no lane and will touch no vendor, so a `checking:svc`
@@ -3073,7 +3069,7 @@ mod tests {
 
     #[test]
     fn a_queued_beat_measures_the_run_not_the_lane_wait() {
-        // The `ReportingRunner` bracket is the one authoritative fire span, and it sits
+        // The `ReportingRunner` bracket is the one authoritative run span, and it sits
         // ABOVE the lane decorator — so with the lane taken beneath it, a five-minute
         // queue wait was billed as five minutes of agent work and `@{run:duration}` in an
         // `on_done` comment said so. With the lane above the poll the span is the run.
@@ -3106,7 +3102,7 @@ mod tests {
         assert_eq!(finished.len(), 1);
         assert!(
             finished[0].2.duration < Duration::from_millis(400),
-            "the fire span swallowed the lane wait: {:?}",
+            "the run span swallowed the lane wait: {:?}",
             finished[0].2.duration
         );
     }
@@ -3162,7 +3158,7 @@ mod tests {
     #[test]
     fn a_blocked_beat_narrates_its_wait_once_on_stdout() {
         // The wait must not be silent: `drive_poll_loop` clears the countdown before the
-        // tick and the block sits outside any fire bracket, so nothing else marks it.
+        // tick and the block sits outside any run bracket, so nothing else marks it.
         // One line per wait — not one per `STOP_POLL` wake — on stdout, so a service
         // waiting its turn is not painted as faulting. The lane's name is its resolved
         // canonical spelling, which is what a namespaced `queue ops::heavy` stamps.
@@ -3263,7 +3259,7 @@ mod tests {
         // The reported state, not just the scrollback line: the wait is `Queued` from the
         // instant the beat blocks — before it has asked the vendor whether it has any work
         // at all. And an EMPTY board is the leg that has to close itself: the poll that
-        // follows the acquire claims nothing, so no `fire_started` ever arrives and only
+        // follows the acquire claims nothing, so no `run_started` ever arrives and only
         // the beat's own check window can take the card out of `Queued` and then out of
         // `Checking`.
         let slot = QueueSlot::new("heavy");
@@ -3312,7 +3308,7 @@ mod tests {
             "an empty board finished a unit: {:?}",
             script.finished()
         );
-        // Exactly the wait and the check window that follows it — no `fire_started`, so
+        // Exactly the wait and the check window that follows it — no `run_started`, so
         // nothing but this pair could have taken the card out of `Queued` and then out of
         // `Checking`. A missing `check_done:svc` here is a row stranded on `◎ Checking`
         // until the next claim, which is the whole reason the close event exists.
@@ -3328,12 +3324,12 @@ mod tests {
     }
 
     #[test]
-    fn a_waiting_beat_closes_its_wait_before_the_fire_starts() {
+    fn a_waiting_beat_closes_its_wait_before_the_run_starts() {
         // The claiming leg, over the real wired stack (`QueuedRunner { ReportingRunner }`)
-        // and the harness's own recorder, so the beat's edges and the fire's land in one
+        // and the harness's own recorder, so the beat's edges and the run's land in one
         // vector. Ordering is the whole point, twice over: the check that closes the wait
-        // precedes `fire_started` (so the run clock anchors at the fire and not at the
-        // wait), and the check's own close lands *after* `fire_ok` — the guard spans the
+        // precedes `run_started` (so the run clock anchors at the run and not at the
+        // wait), and the check's own close lands *after* `run_ok` — the guard spans the
         // run — which is exactly the ordering the host's compare-and-set has to absorb
         // without re-emitting `armed`.
         let slot = QueueSlot::new("heavy");
@@ -3370,15 +3366,15 @@ mod tests {
             vec![
                 "queued:svc:heavy".to_string(),
                 "checking:svc".to_string(),
-                "fire_started:svc".to_string(),
-                "fire_ok:svc".to_string(),
+                "run_started:svc".to_string(),
+                "run_ok:svc".to_string(),
                 "check_done:svc".to_string(),
             ],
-            "the wait's close did not land before the fire began"
+            "the wait's close did not land before the run began"
         );
     }
 
-    // --- Keeping the claim alive for the life of the fire ---
+    // --- Keeping the claim alive for the life of the run ---
 
     /// One claimed unit as the renewal sees it: the marker's comment id and the
     /// identity it was claimed as — the two every production unit already carries.
@@ -3418,7 +3414,7 @@ mod tests {
         /// set — the best-effort path.
         failing: AtomicBool,
         /// `renew_claim` panics while set: the vendor bug a scoped thread would
-        /// otherwise re-raise at scope exit, past the fire's own `catch_unwind`.
+        /// otherwise re-raise at scope exit, past the run's own `catch_unwind`.
         panicking: AtomicBool,
         /// Every terminal lifecycle, in order — the claim's release is one of these,
         /// so "cleared exactly once" is a direct reading.
@@ -3570,7 +3566,7 @@ mod tests {
     /// on an assertion instead of hanging.
     struct RenewingRunner {
         log: Arc<RenewLog>,
-        /// Panic once that first renewal has landed — a fire dying with a live
+        /// Panic once that first renewal has landed — a run dying with a live
         /// renewal thread beside it, which is the case a scope must still join.
         panic_after: bool,
         seen: Mutex<Vec<PathBuf>>,
@@ -3594,7 +3590,7 @@ mod tests {
         fn run_once(&self, base: &RunContext) -> Signal {
             lock(&self.seen).push(base.scratch_dir.clone());
             self.log.await_first_renewal();
-            assert!(!self.panic_after, "boom mid-fire, with a renewal in flight");
+            assert!(!self.panic_after, "boom mid-run, with a renewal in flight");
             Signal::Proceed
         }
         fn run_body(&self, base: &RunContext, _body: &[afkd_config::Step]) -> Signal {
@@ -3604,7 +3600,7 @@ mod tests {
 
     /// A runner that simply takes `dur` — long enough to outlast many renewal
     /// intervals, so "this vendor renewed nothing" is an observation rather than a
-    /// race with a fire that finished first.
+    /// race with a run that finished first.
     struct SlowRunner {
         dur: Duration,
         seen: Mutex<Vec<PathBuf>>,
@@ -3658,11 +3654,11 @@ mod tests {
         }
     }
 
-    /// A few milliseconds: the renewal period every test below injects, so a fire
+    /// A few milliseconds: the renewal period every test below injects, so a run
     /// that blocks for a moment provably outlives it.
     const FAST_RENEW: Duration = Duration::from_millis(5);
 
-    /// A fire whose runner outlasts the interval edits its marker at least once: by
+    /// A run whose runner outlasts the interval edits its marker at least once: by
     /// the claim's own comment id, with a body that still reads as a claim, under a
     /// counter that starts at 1 and only goes up.
     #[test]
@@ -3674,11 +3670,11 @@ mod tests {
 
         let did_work = h.trigger.run_unit(&runner, &StopToken::new(), &unit, &me());
 
-        assert!(did_work, "the fire ran cleanly");
+        assert!(did_work, "the run ran cleanly");
         let renewals = log.renewals();
         assert!(
             !renewals.is_empty(),
-            "a fire that outlived the renewal interval never re-asserted its claim"
+            "a run that outlived the renewal interval never re-asserted its claim"
         );
         for (i, (id, body, n)) in renewals.iter().enumerate() {
             // The verb edits **by id**, so a renewal has no way to mint a second
@@ -3697,10 +3693,10 @@ mod tests {
         }
     }
 
-    /// The renewal is the fire's, not the service's: nothing is edited once `run_unit`
+    /// The renewal is the run's, not the service's: nothing is edited once `run_unit`
     /// returns, and the terminal lifecycle that clears the marker ran once.
     #[test]
-    fn the_renewal_stops_when_the_fire_does() {
+    fn the_renewal_stops_when_the_run_does() {
         let log = RenewLog::shared();
         let h = RenewHarness::new(&log, FAST_RENEW);
         let runner = RenewingRunner::new(&log, false);
@@ -3709,14 +3705,14 @@ mod tests {
         h.trigger.run_unit(&runner, &StopToken::new(), &unit, &me());
 
         let settled = log.calls();
-        assert!(settled >= 1, "the fire never renewed at all");
+        assert!(settled >= 1, "the run never renewed at all");
         // Forty intervals' worth of quiet: a thread the scope failed to stop and join
         // would have renewed many times over by now.
         thread::sleep(FAST_RENEW * 40);
         assert_eq!(
             log.calls(),
             settled,
-            "the renewal outlived the fire that held the claim"
+            "the renewal outlived the run that held the claim"
         );
         assert_eq!(
             log.finished(),
@@ -3727,12 +3723,12 @@ mod tests {
 
     /// A renewal the vendor could not deliver is best-effort: the attempt, the outcome
     /// and the terminal lifecycle are what they are without it. Asserted as a *parity*
-    /// between the two fires rather than against a hand-written expectation — and
+    /// between the two runs rather than against a hand-written expectation — and
     /// deliberately not on the diagnostic, which the double writes itself (the
     /// per-vendor failure tests carry that half against the real `renew_marker`).
     #[test]
     fn a_failing_renewal_does_not_touch_the_outcome() {
-        let fire = |failing: bool| {
+        let run = |failing: bool| {
             let log = RenewLog::shared();
             log.failing.store(failing, Ordering::SeqCst);
             let h = RenewHarness::new(&log, FAST_RENEW);
@@ -3740,7 +3736,7 @@ mod tests {
             let did_work = h
                 .trigger
                 .run_unit(&runner, &StopToken::new(), &renew_unit(), &me());
-            assert!(log.calls() >= 1, "the fire never renewed at all");
+            assert!(log.calls() >= 1, "the run never renewed at all");
             assert_eq!(
                 log.renewals().is_empty(),
                 failing,
@@ -3750,21 +3746,21 @@ mod tests {
         };
 
         assert_eq!(
-            fire(true),
-            fire(false),
-            "a failing renewal changed the attempt or the fire's outcome"
+            run(true),
+            run(false),
+            "a failing renewal changed the attempt or the run's outcome"
         );
     }
 
-    /// A fire that panics mid-run still stops and joins the renewal thread. The test
+    /// A run that panics mid-run still stops and joins the renewal thread. The test
     /// completing at all is the "does not hang" half; the frozen call count after it
     /// returns is the "still stopped" one.
     #[test]
-    fn a_panicking_fire_stops_its_renewal() {
+    fn a_panicking_run_stops_its_renewal() {
         let log = RenewLog::shared();
         let h = RenewHarness::new(&log, FAST_RENEW);
         // Panics only once a renewal has landed, so the thread is provably live at the
-        // moment the fire dies.
+        // moment the run dies.
         let runner = RenewingRunner::new(&log, true);
 
         let did_work = h
@@ -3774,12 +3770,12 @@ mod tests {
         assert!(!did_work, "a caught panic is not work");
         assert!(h.capture.saw("panicked"), "{:?}", h.capture.texts());
         let settled = log.calls();
-        assert!(settled >= 1, "the fire panicked before it ever renewed");
+        assert!(settled >= 1, "the run panicked before it ever renewed");
         thread::sleep(FAST_RENEW * 40);
         assert_eq!(
             log.calls(),
             settled,
-            "the renewal outlived the fire that panicked"
+            "the renewal outlived the run that panicked"
         );
     }
 
@@ -3788,7 +3784,7 @@ mod tests {
     /// `run_unit`'s own `catch_unwind` and take the drive loop down with it — so the
     /// renewal catches its own.
     #[test]
-    fn a_panicking_renewal_does_not_take_the_fire_down() {
+    fn a_panicking_renewal_does_not_take_the_run_down() {
         let log = RenewLog::shared();
         log.panicking.store(true, Ordering::SeqCst);
         let h = RenewHarness::new(&log, FAST_RENEW);
@@ -3800,7 +3796,7 @@ mod tests {
 
         assert!(
             did_work,
-            "a panicking renewal failed the fire it rode beside"
+            "a panicking renewal failed the run it rode beside"
         );
         assert_eq!(
             log.finished(),
@@ -3816,13 +3812,13 @@ mod tests {
         assert_eq!(log.calls(), 1, "the renewal kept going after it panicked");
     }
 
-    /// `ScriptUnits` does not implement the hook, so a fire of it at a
-    /// five-millisecond renewal interval and the same fire at the production one are
-    /// the same fire — asserted over the script's own witnesses rather than as "it
+    /// `ScriptUnits` does not implement the hook, so a run of it at a
+    /// five-millisecond renewal interval and the same run at the production one are
+    /// the same run — asserted over the script's own witnesses rather than as "it
     /// recorded no renewal", which it has nowhere to record.
     #[test]
     fn the_default_hook_leaves_a_vendor_untouched() {
-        let fire = |renew: Duration| {
+        let run = |renew: Duration| {
             let h = Harness::with(Script::shared(), watching(1));
             let script = Arc::clone(&h.script);
             let trigger = h.trigger.with_renew_interval(renew);
@@ -3844,8 +3840,8 @@ mod tests {
         };
 
         assert_eq!(
-            fire(FAST_RENEW),
-            fire(crate::claim::CLAIM_RENEW),
+            run(FAST_RENEW),
+            run(crate::claim::CLAIM_RENEW),
             "a vendor with no renewal hook was moved by the renewal interval"
         );
     }

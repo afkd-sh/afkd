@@ -21,7 +21,7 @@
 //! codex mints its own conversation ids and cannot be told one, so an agent's
 //! `session` key is mapped to a remembered thread id in the afkd home
 //! ([`store`], the provider-owned map ADR-0067 anticipated); and codex discovers
-//! skills from its **config home** rather than a `--plugin-dir`, so each fire
+//! skills from its **config home** rather than a `--plugin-dir`, so each run
 //! runs under a throwaway `CODEX_HOME` beneath its scratch ([`home`]).
 //!
 //! The flags and the event field names below are read from the vendor's 0.147.0
@@ -62,7 +62,7 @@ pub use worker::CodexWorker;
 pub const WORKER_KIND: &str = "codex";
 
 /// The relative subdirectory, beneath the **run's scratch**, where afkd stages
-/// this provider's skills — and, for codex, the whole per-fire config home
+/// this provider's skills — and, for codex, the whole per-run config home
 /// (ADR-0017 Revision §1/§2, ADR-0019 §2): the engine stages each resolved skill
 /// flat into `<scratch>/<this>/skills/<flat-name>`, which is exactly the
 /// `$CODEX_HOME/skills` root codex discovers skills from, so the provider points
@@ -82,7 +82,7 @@ pub(crate) const SKILL_STAGING_SUBDIR: &str = "codex-home";
 
 /// The codex provider's skill-staging subdir declaration (ADR-0017 Revision §2):
 /// the relative path, beneath the run's scratch, where afkd stages this worker's
-/// skills — for codex, the fire's whole config home. The wiring reads this at
+/// skills — for codex, the run's whole config home. The wiring reads this at
 /// construction to assemble its `kind → staging-subdir` map; the engine consumes the
 /// returned path opaquely (it stages `skills/<flat>` beneath it) and hands the full
 /// staged dir back on the task, where the provider turns it into `CODEX_HOME`.

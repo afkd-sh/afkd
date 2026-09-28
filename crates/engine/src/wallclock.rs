@@ -2,7 +2,7 @@
 //!
 //! The monotonic [`Clock`](crate::clock::Clock) stays calendar-blind — it answers
 //! *how much time has passed*, never *what civil time is it*. The `daily`/`hourly`
-//! triggers need the latter to compute the gap to their next firing instant, so the
+//! triggers need the latter to compute the gap to their next run instant, so the
 //! engine gains a second, narrow seam: [`WallClock`]. Exactly like `Clock`, the
 //! trait is defined here (pure engine) and satisfied in the effectful adapter crate
 //! (`afkd-system`, over an IANA tz database), and faked in tests — so the schedule
@@ -44,7 +44,7 @@ impl CivilTime {
     }
 
     /// The seconds elapsed past the current minute boundary (`0..=59`), used to
-    /// align a fire onto the exact start of a target minute.
+    /// align a run onto the exact start of a target minute.
     pub(crate) fn seconds_into_minute(&self) -> u32 {
         u32::from(self.second)
     }

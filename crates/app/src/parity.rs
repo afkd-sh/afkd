@@ -13,13 +13,13 @@
 //! 2. [`backfilled_tree_equals_live_folded_tree`] — folding a run's events **live** and
 //!    round-tripping the *same* events through the disk backfill reader yield structurally
 //!    identical trees.
-//! 3. [`multi_run_backfill_union_equals_live_union`] — a service's init + fire live in
+//! 3. [`multi_run_backfill_union_equals_live_union`] — a service's init + run live in
 //!    *separate* run dirs, so the multi-run on-attach backfill must union them into the same
 //!    tree the live stream built across those dirs; the single-latest-dir backfill dropped the
 //!    init subtree on every restart.
 //! 4. [`backfilled_log_text_equals_live_folded_log_text`] — the same source **bytes** fanned to
 //!    the live capture and to the run's `run.log` must reach the ring as byte-identical text, so
-//!    a mid-fire attach's backfilled scrollback reads exactly as the live stream would have
+//!    a mid-run attach's backfilled scrollback reads exactly as the live stream would have
 //!    rendered it (and so the ring's content-keyed seam can match at all).
 //! 5. [`remote_served_tree_equals_local_backfilled_tree`] — a **remote** client's run tree is
 //!    built from the daemon's served `Frame::Backfill` burst rather than its own disk read, so
@@ -57,11 +57,11 @@
 //!     wiping the live run's own ancestors mid-fold.
 //!
 //! 12. [`codex_and_claude_resolve_a_session_key_identically`] — the two worker providers each
-//!     resolve an agent's `session "<key>"` against the fire's claimed-unit thread before
+//!     resolve an agent's `session "<key>"` against the run's claim before
 //!     folding it (claude into a uuid it tells the CLI, codex into the key its remembered-id
 //!     map is stored under). The *resolution* is one semantic duplicated in two crates, so a
 //!     drift in either would silently split one conversation in two — asserted over one shared
-//!     adversarial key/thread list rather than two hand-written expectations.
+//!     adversarial key/claim list rather than two hand-written expectations.
 //!
 //! 13. [`a_pool_spawn_folds_like_a_reload_add_on_both_surfaces`] — the add twin of criterion 8:
 //!     one service's card is *minted* by two frames, a reload's `added` verdict and the
@@ -83,7 +83,7 @@
 //!     [`render_status`](crate::render_status), so the *only* difference the endpoint may
 //!     make is the header's `afkd@<endpoint>:` prefix — every service line must be
 //!     byte-identical over one shared document. Byte-identity is provable here and only
-//!     here: two *live* reports move (`fires`, `run …` and `last … ago` all advance between
+//!     here: two *live* reports move (`runs`, `run …` and `last … ago` all advance between
 //!     two invocations), so the e2e asserts the remote report's columns by name instead.
 //!
 //! 16. [`console_tui_and_json_surfaces_neutralize_one_hostile_line_alike`] — one log line is
@@ -478,7 +478,7 @@ fn busy_backfill_then_live_overlap_equals_live_only_tree() {
     // purely-live client built — no duplicate sibling, no wiped subtree.
     //
     // `parity_events` doubles as the in-progress fixture: its root (id1) and id7 are left open
-    // (`Running`), exactly a mid-fire tree, and it carries the adversarial classes (multi-line
+    // (`Running`), exactly a mid-run tree, and it carries the adversarial classes (multi-line
     // id2, unicode/long id3, rich-detail id4, guard/zero-output id5). Assert the busy
     // backfill+overlap tree equals the live-only tree node-for-node.
     let events = parity_events();
@@ -526,7 +526,7 @@ fn busy_backfill_then_live_overlap_equals_live_only_tree() {
 
 /// The **init** run's events: a service's `init` body persists a single `Guard` root (id 1),
 /// closed `Skipped` with **no output** — the `⊘ not is_dir …/.git` guard afkd_selfupdate
-/// shows. Its own run dir; the fire below is a *separate* one.
+/// shows. Its own run dir; the run below is a *separate* one.
 fn init_events() -> Vec<TraceEvent> {
     vec![
         opened(
@@ -540,10 +540,10 @@ fn init_events() -> Vec<TraceEvent> {
     ]
 }
 
-/// The **fire** run's events: the trigger body persists a single `Cmd` root (id 2), closed
+/// The trigger **run**'s events: the trigger body persists a single `Cmd` root (id 2), closed
 /// `Ok` — a **multi-line** `git fetch` command (the newline/indent class), in a run dir
 /// distinct from [`init_events`]'s.
-fn fire_events() -> Vec<TraceEvent> {
+fn run_events() -> Vec<TraceEvent> {
     vec![
         opened(
             2,
@@ -567,7 +567,7 @@ fn fire_events() -> Vec<TraceEvent> {
 /// One **completed run**'s events as a sandboxed service persists them: an `in_sandbox` scope
 /// root (id 1) wrapping one `cmd` work node (id 2), the root closing with `status` after
 /// `elapsed_ms`. The shape the run-history fold reads a verdict and a wall time off — the root's
-/// close — with a work node under it so the dir reads as a fire at all, and a child close whose
+/// close — with a work node under it so the dir reads as a run at all, and a child close whose
 /// own elapsed differs, so a fold that summed every close rather than the roots would read
 /// differently. Shared by [`crate::backfill`]'s and [`crate::host`]'s run-history tests and by
 /// criterion 14 below, so no two of them can disagree about what a run on disk looks like.
@@ -610,7 +610,7 @@ pub(crate) fn set_mtime(dir: &std::path::Path, secs_since_epoch: u64) {
 }
 
 /// A [`ServiceState`] for `service` with an explicit `busy_ms` — the shape a cold attach
-/// seeds before backfill (`busy_ms == 0` for an idle service, non-zero for a mid-fire one).
+/// seeds before backfill (`busy_ms == 0` for an idle service, non-zero for a mid-run one).
 fn service_state_busy(service: &str, busy_ms: u64) -> ServiceState {
     ServiceState {
         name: service.to_string(),
@@ -650,29 +650,29 @@ fn service_state(service: &str) -> ServiceState {
 
 #[test]
 fn multi_run_backfill_union_equals_live_union() {
-    // Criterion 3: afkd_selfupdate's init (a guard, id 1) and each fire (a cmd, id 2) persist
+    // Criterion 3: afkd_selfupdate's init (a guard, id 1) and each run (a cmd, id 2) persist
     // in *separate* run dirs. The live stream unions them; the single-latest-dir backfill folded
-    // only the fire, dropping the guard on every restart. Fold the init then the fire live, then
-    // write them to two run dirs (init older than fire by mtime) and fold via the real on-attach
+    // only the run, dropping the guard on every restart. Fold the init then the run live, then
+    // write them to two run dirs (init older than run by mtime) and fold via the real on-attach
     // `backfill_latest_runs`. Assert the multi-run backfill equals the live union node-for-node —
     // over one shared fixture (a guard/zero-output node + a multi-line cmd), so a green result is
     // the proof the guard survives the restart.
     let init = init_events();
-    let fire = fire_events();
+    let run = run_events();
 
-    // Live union: fold the init run then the fire run straight through one model.
+    // Live union: fold the init run then the run straight through one model.
     let mut live = seed_model("selfupdate");
-    for ev in init.iter().chain(fire.iter()) {
+    for ev in init.iter().chain(run.iter()) {
         live.apply_trace("selfupdate", ev.clone());
     }
 
-    // Backfill: write the init run to dir A and the fire run to dir B, A older than B by mtime,
+    // Backfill: write the init run to dir A and the run to dir B, A older than B by mtime,
     // then fold the whole service through the real on-attach path.
     let home = tempfile::tempdir().expect("tempdir");
     let dir_a = run_dir(home.path(), "selfupdate", "260716-000000-init");
-    let dir_b = run_dir(home.path(), "selfupdate", "260716-093015-fire");
+    let dir_b = run_dir(home.path(), "selfupdate", "260716-093015-run");
     write_trace_jsonl(&dir_a, &init);
-    write_trace_jsonl(&dir_b, &fire);
+    write_trace_jsonl(&dir_b, &run);
     // A run.log in each dir: the tree unions both runs, but the log stays latest-run-only (B).
     std::fs::write(
         dir_a.join(RUN_LOG_FILE),
@@ -681,7 +681,7 @@ fn multi_run_backfill_union_equals_live_union() {
     .expect("write log A");
     std::fs::write(
         dir_b.join(RUN_LOG_FILE),
-        "260716 09:30:15.250 [selfupdate] fire-line\n",
+        "260716 09:30:15.250 [selfupdate] run-line\n",
     )
     .expect("write log B");
     set_mtime(&dir_a, 1_000);
@@ -697,11 +697,11 @@ fn multi_run_backfill_union_equals_live_union() {
     let live_tree = card_trace(&live, "selfupdate");
     let backfill_tree = card_trace(&backfill, "selfupdate");
 
-    // Both fire roots survive and match the live union node-for-node.
+    // Both run roots survive and match the live union node-for-node.
     assert_eq!(
         live_tree.roots(),
         backfill_tree.roots(),
-        "both the init (id 1) and fire (id 2) roots survive the backfill"
+        "both the init (id 1) and run (id 2) roots survive the backfill"
     );
     assert_eq!(
         all_nodes(live_tree),
@@ -724,7 +724,7 @@ fn multi_run_backfill_union_equals_live_union() {
     let log: Vec<&str> = card.log.iter().map(|e| e.text.as_str()).collect();
     assert_eq!(
         log,
-        vec!["[selfupdate] fire-line"],
+        vec!["[selfupdate] run-line"],
         "the log backfill stays latest-run-only while the tree unions both runs"
     );
 }
@@ -786,8 +786,8 @@ fn remote_served_tree_equals_local_backfilled_tree() {
     // renders a different history than `afkd top` on the same daemon.
     //
     // One shared on-disk fixture covering both shapes the reader has to get right: a busy
-    // service mid-fire (`web`, the adversarial `parity_events` in a single in-progress run dir,
-    // with still-open ancestors) *and* a service whose init and fire persist in **separate** run
+    // service mid-run (`web`, the adversarial `parity_events` in a single in-progress run dir,
+    // with still-open ancestors) *and* a service whose init and run persist in **separate** run
     // dirs (`selfupdate`), which is what makes the shared window bound and the oldest→newest
     // ordering load-bearing rather than incidental.
     let home = tempfile::tempdir().expect("tempdir");
@@ -795,11 +795,11 @@ fn remote_served_tree_equals_local_backfilled_tree() {
     write_trace_jsonl(&busy, &parity_events());
     set_mtime(&busy, 3_000);
     let init = run_dir(home.path(), "selfupdate", "260716-000000-init");
-    let fire = run_dir(home.path(), "selfupdate", "260716-093015-fire");
+    let run = run_dir(home.path(), "selfupdate", "260716-093015-run");
     write_trace_jsonl(&init, &init_events());
-    write_trace_jsonl(&fire, &fire_events());
+    write_trace_jsonl(&run, &run_events());
     set_mtime(&init, 1_000);
-    set_mtime(&fire, 2_000);
+    set_mtime(&run, 2_000);
 
     // Local: the client's own disk read (the path a UDS attach still takes, unchanged).
     let mut local = seed_models(&["web", "selfupdate"]);
@@ -809,7 +809,7 @@ fn remote_served_tree_equals_local_backfilled_tree() {
         Some(home.path()),
     );
 
-    // Remote: the daemon's read, over the wire, folded as replayed history. `web` is the mid-fire
+    // Remote: the daemon's read, over the wire, folded as replayed history. `web` is the mid-run
     // (busy) service, `selfupdate` is not — the same busy states the local seed uses above.
     let remote = fold_served_backfill(home.path(), &[("web", true), ("selfupdate", false)]);
 
@@ -851,7 +851,7 @@ fn remote_backfill_then_live_overlap_equals_live_only_tree() {
     //   it never re-links — which is exactly the "bare leaves with no parent structure" the card
     //   reports. Seeding the ancestors first is what keeps that rule from firing.
     //
-    // `parity_events` is the mid-fire fixture: id1 (the workflow root) and id7 are left open, so
+    // `parity_events` is the mid-run fixture: id1 (the workflow root) and id7 are left open, so
     // they are precisely the pre-attach ancestors a remote client would otherwise be missing.
     let events = parity_events();
     let new_live = [
@@ -874,7 +874,7 @@ fn remote_backfill_then_live_overlap_equals_live_only_tree() {
         ),
     ];
 
-    // Live-only control: a client that saw the whole fire on the wire, backfill or not.
+    // Live-only control: a client that saw the whole run on the wire, backfill or not.
     let mut live = seed_model("busy");
     for ev in events.iter().chain(new_live.iter()) {
         live.apply_trace("busy", ev.clone());
@@ -944,7 +944,7 @@ fn remote_backfill_then_live_overlap_equals_live_only_tree() {
 }
 
 /// The **shared** realistic/adversarial raw child-output bytes both log surfaces fold — the
-/// exact bytes a fire's capture hands its sink, before any stamping or sanitizing. It covers
+/// exact bytes a run's capture hands its sink, before any stamping or sanitizing. It covers
 /// the classes a plain `foo\n` fixture hides:
 ///
 /// - a narration-tagged line (the `[service]` tag the transcript keeps verbatim),
@@ -984,7 +984,7 @@ fn backfilled_log_text_equals_live_folded_log_text() {
     // Criterion 4: the ring is fed from two places — the live `ChannelLogSink`
     // capture, and the on-attach backfill re-reading the run's persisted `run.log`. Both fold
     // the *same* source bytes, so both must produce the same ring text; anything else means a
-    // mid-fire attach renders a line differently from the client that watched it stream, and
+    // mid-run attach renders a line differently from the client that watched it stream, and
     // the seam's content key could never match.
     //
     // The two are driven off ONE fan-out: a real `RunFileTee` whose primary is the live
@@ -1204,7 +1204,7 @@ fn remote_served_log_equals_local_backfilled_log() {
     // — a **local** client reads the file itself (`backfill_latest_runs`), a **remote** one has
     // the daemon read it and serve the tail over the wire (`served_backfill_lines` →
     // `Frame::BackfillLog` → `apply_served_log`). Both must reach the ring as byte-identical text,
-    // or `afkd @orion:8788 top` renders a mid-fire scrollback differently from `afkd top` on the
+    // or `afkd @orion:8788 top` renders a mid-run scrollback differently from `afkd top` on the
     // same daemon — and the content-keyed seam could never match across the transports.
     //
     // One shared on-disk fixture: an adversarial `run.log` written through the **real**
@@ -1247,7 +1247,7 @@ fn remote_served_log_equals_local_backfilled_log() {
     tee.clear();
     set_mtime(&dir, 2_000);
 
-    // Ring A — local: the client's own disk read, as a busy (mid-fire) service.
+    // Ring A — local: the client's own disk read, as a busy (mid-run) service.
     let mut local = seed_model("web");
     backfill_latest_runs(
         &mut local,
@@ -1830,7 +1830,7 @@ fn the_local_and_remote_run_history_seeds_read_the_same_wire_value() {
     // snapshot alone (`seed_from_snapshot`); a **local** one runs that same seed and then the
     // on-attach disk backfill on top, which must not hold a second opinion about how many runs
     // there were or how long they took. Every seam here is the **real** function, over one disk
-    // carrying the adversarial shape: an ok run, a failed run, a dir killed mid-fire (an open
+    // carrying the adversarial shape: an ok run, a failed run, a dir killed mid-run (an open
     // root), a lone `sandbox` lifecycle wrapper, and an abandoned trace-less arming dir that is
     // the newest by mtime — all under a namespaced `ns::name` service.
     use std::time::Duration;
@@ -1854,7 +1854,7 @@ fn the_local_and_remote_run_history_seeds_read_the_same_wire_value() {
         &run_history_events(NodeStatus::Failed, 60_000),
         2_000,
     );
-    // Killed mid-fire: the root never closed, so it is no run at all.
+    // Killed mid-run: the root never closed, so it is no run at all.
     plant(
         "260819-110000-card-70qVKLzs-3",
         &run_history_events(NodeStatus::Ok, 30_000)[..2],
@@ -1889,7 +1889,7 @@ fn the_local_and_remote_run_history_seeds_read_the_same_wire_value() {
             folded.ok_run_time_total_ms,
         ),
         (2, 1, 150_000, 90_000),
-        "two countable runs: one ok 90s, one failed 60s — the mid-fire, lifecycle and arming \
+        "two countable runs: one ok 90s, one failed 60s — the mid-run, lifecycle and arming \
          dirs contribute nothing",
     );
     let wire = ServiceState {
@@ -1933,7 +1933,7 @@ fn the_local_and_remote_run_history_seeds_read_the_same_wire_value() {
             .iter()
             .find(|c| c.name == SERVICE)
             .expect("card");
-        (card.fires, card.fail, card.busy_total, card.ok_busy_total)
+        (card.runs, card.fail, card.busy_total, card.ok_busy_total)
     };
     assert_eq!(
         counters(&local),
@@ -1995,9 +1995,9 @@ fn reconnected_tree_equals_tree_connected_since_the_generation_began() {
     // have, had you been connected from the first millisecond" is the whole contract, so it is
     // asserted directly rather than approximated by two hand-written expected trees.
     //
-    // One disk spanning a daemon **re-mint**: gen A's surviving fire carries the *high* ids a
+    // One disk spanning a daemon **re-mint**: gen A's surviving run carries the *high* ids a
     // long-lived generation ends on (115..122 — its low-id runs having aged off the window), then
-    // the fresh allocator's two fires (1..8, 9..16). Folded two ways over that one fixture:
+    // the fresh allocator's two runs (1..8, 9..16). Folded two ways over that one fixture:
     //
     //   (a) **streamed live**, event by event in disk order — the client that never disconnected.
     //       It is wiped at the re-mint by `TraceTree::open`'s generation guard, so what it holds
@@ -2008,10 +2008,10 @@ fn reconnected_tree_equals_tree_connected_since_the_generation_began() {
     // They must be structurally equal. Both halves of this change's bug break it: without the fold
     // guard, (a) keeps gen A's higher ids as its frontier while (b) does not; with the fold guard
     // but a collision-only reader, (b) ships gen A's events and the fold wipes *mid-run*, leaving
-    // the newest fire as a set of parentless leaves. The runs are all real fires, no fire-less
+    // the newest run as a set of parentless leaves. The runs are all real runs, no runless
     // lifecycle dir — that one narrow exception (a reload's lone `sandbox` wrapper keeps the
     // previous generation on screen) is deliberately outside the contract, and is covered where it
-    // is made, in `backfill::the_seed_falls_through_a_fire_less_lifecycle_to_the_last_fire`.
+    // is made, in `backfill::the_seed_falls_through_a_runless_lifecycle_to_the_last_run`.
     let gen_a = rebased_parity_events(114);
     let gen_b_first = rebased_parity_events(0);
     let gen_b_second = rebased_parity_events(8);
@@ -2063,12 +2063,12 @@ fn reconnected_tree_equals_tree_connected_since_the_generation_began() {
         "a reconnected tree equals the tree of a client connected since the generation began",
     );
 
-    // Not vacuous: both really did trim to gen B's two fires, ancestors intact — not two empties,
+    // Not vacuous: both really did trim to gen B's two runs, ancestors intact — not two empties,
     // and not two trees that agree on a decapitated shape.
     assert_eq!(
         reconnected_tree.roots(),
         &[1, 9],
-        "gen B's two fires are the tree; gen A is out of the window by design",
+        "gen B's two runs are the tree; gen A is out of the window by design",
     );
     assert_eq!(
         all_nodes(reconnected_tree).len(),
@@ -2078,10 +2078,10 @@ fn reconnected_tree_equals_tree_connected_since_the_generation_began() {
     assert_eq!(
         reconnected_tree
             .get(9)
-            .expect("the newest fire's root")
+            .expect("the newest run's root")
             .children,
         vec![10, 11, 12, 13, 14, 15, 16],
-        "the newest fire keeps its own children — the decapitation signature is absent",
+        "the newest run keeps its own children — the decapitation signature is absent",
     );
     // Gen A is absent from the tree, but its trace is still on disk for `afkd trace`.
     assert!(
@@ -2103,10 +2103,10 @@ fn reconnected_tree_equals_tree_connected_since_the_generation_began() {
     );
 }
 
-/// The shared, adversarial `session` key / thread pairs both providers resolve. Realistic
+/// The shared, adversarial `session` key / claim pairs both providers resolve. Realistic
 /// shapes an afkd fire actually produces — a bare reference, one embedded in a larger key,
-/// one repeated twice, a constant, a unicode/wide thread, a thread carrying `/` and `#` (the
-/// forge unit keys do), an empty thread, and the threadless cold-start case — plus a key
+/// one repeated twice, a constant, a unicode/wide claim, a claim carrying `/` and `#` (the
+/// forge unit keys do), an empty claim, and the claimless cold-start case — plus a key
 /// whose literal text merely *looks* like the reference.
 fn session_key_fixture() -> Vec<(&'static str, Option<&'static str>)> {
     vec![
@@ -2127,7 +2127,7 @@ fn session_key_fixture() -> Vec<(&'static str, Option<&'static str>)> {
 
 /// Criterion 12: the claude and codex providers resolve a `session` key identically.
 ///
-/// Both crates own a `resolve_key(raw, thread)` because each folds the result differently
+/// Both crates own a `resolve_key(raw, claim)` because each folds the result differently
 /// afterwards — claude into a deterministic uuid it hands the CLI, codex into the key its
 /// `codex-sessions.json` entry lives under. The *resolution* is the same semantic in two
 /// places, and a drift would be invisible per-crate: one provider would start a second
@@ -2136,15 +2136,15 @@ fn session_key_fixture() -> Vec<(&'static str, Option<&'static str>)> {
 #[test]
 fn codex_and_claude_resolve_a_session_key_identically() {
     let fixture = session_key_fixture();
-    for (raw, thread) in &fixture {
+    for (raw, claim) in &fixture {
         assert_eq!(
-            afkd_claude::session::resolve_key(raw, *thread),
-            afkd_codex::session::resolve_key(raw, *thread),
-            "the providers disagree on `session {raw:?}` with thread {thread:?}",
+            afkd_claude::session::resolve_key(raw, *claim),
+            afkd_codex::session::resolve_key(raw, *claim),
+            "the providers disagree on `session {raw:?}` with claim {claim:?}",
         );
     }
     // Not vacuous: the fixture really exercises both arms — a substitution that changes the
-    // key, and the threadless cold-start fallback that yields none.
+    // key, and the claimless cold-start fallback that yields none.
     assert_eq!(
         afkd_codex::session::resolve_key("groom-@{run:thread}", Some("card-1OW0pvbF")).as_deref(),
         Some("groom-card-1OW0pvbF"),
@@ -2153,31 +2153,31 @@ fn codex_and_claude_resolve_a_session_key_identically() {
     assert!(
         fixture
             .iter()
-            .any(|(raw, thread)| afkd_codex::session::resolve_key(raw, *thread).is_none()),
-        "the fixture covers the threadless cold-start fallback",
+            .any(|(raw, claim)| afkd_codex::session::resolve_key(raw, *claim).is_none()),
+        "the fixture covers the claimless cold-start fallback",
     );
 }
 
 /// One status document as a *live* daemon serves it — the fixture criterion 15 renders twice.
 /// Deliberately adversarial where the report actually formats: two `::`-qualified names, one
-/// service mid-fire with a non-ASCII breadcrumb and a live `fire_started_ms` (the `run` column's
-/// moving half) beside one settled with a completed fire and a `last_fire` age, non-zero
+/// service mid-run with a non-ASCII breadcrumb and a live `run_started_ms` (the `run` column's
+/// moving half) beside one settled with a completed run and a `last_run` age, non-zero
 /// tokens/cost on both (so the header's usage clause and the per-service `$` column are on the
 /// line at all), and a failure count that is not zero.
 fn status_document(now_ms: u64) -> String {
     let started = now_ms - (2 * 3600 + 14 * 60) * 1000;
     let last_ok = now_ms - 8_000;
-    let fire_started = now_ms - 41 * 60 * 1000 - 3_000;
+    let run_started = now_ms - 41 * 60 * 1000 - 3_000;
     format!(
         r#"{{"pid":8123,"config_path":"/h/.config/afkd/afkd.conf","started_ms":{started},
           "updated_ms":{now_ms},"exited_ms":null,"exit_reason":null,"services":[
-          {{"name":"lunchbox::develop","state":"busy","fires":12,"failures":0,"errors":0,
-            "breadcrumb":"claim card · München","last_error":null,"last_fire":null,
-            "tokens":184320,"turns":9,"cost":3.10,"busy_ms":0,"fire_started_ms":{fire_started}}},
-          {{"name":"noodles::discuss","state":"idle","fires":3,"failures":1,"errors":0,
-            "breadcrumb":null,"last_error":"run_cmd `sh -c \"boom\"` failed","last_fire":
+          {{"name":"lunchbox::develop","state":"busy","runs":12,"failures":0,"errors":0,
+            "breadcrumb":"claim card · München","last_error":null,"last_run":null,
+            "tokens":184320,"turns":9,"cost":3.10,"busy_ms":0,"run_started_ms":{run_started}}},
+          {{"name":"noodles::discuss","state":"idle","runs":3,"failures":1,"errors":0,
+            "breadcrumb":null,"last_error":"run_cmd `sh -c \"boom\"` failed","last_run":
               {{"at_ms":{last_ok},"outcome":"ok","duration_ms":372000}},
-            "tokens":4096,"turns":2,"cost":0.92,"busy_ms":372000,"fire_started_ms":null}}]}}"#
+            "tokens":4096,"turns":2,"cost":0.92,"busy_ms":372000,"run_started_ms":null}}]}}"#
     )
 }
 
@@ -2186,7 +2186,9 @@ fn the_local_and_remote_status_reports_render_one_document_the_same_way() {
     // Criterion 15: `afkd status` reads one document over two transports — off the local
     // snapshot file, or off the wire from the daemon an `@host` target names — and prints one
     // report either way. So the endpoint may buy exactly one thing, the header's `afkd@…:`
-    // prefix; every service line must come out byte-identical.
+    // prefix; every service line must come out byte-identical. Rendered from the **same**
+    // document with the same `pid` and the same `now`, which is the only setting where the
+    // comparison is deterministic (two live reports move on `runs`, `run …` and `last … ago`).
     const NOW: u64 = 1_756_908_000_000;
     const ENDPOINT: &str = "orion:8788";
     let document = status_document(NOW);
@@ -2213,7 +2215,7 @@ fn the_local_and_remote_status_reports_render_one_document_the_same_way() {
     // an age that is `now`-relative.
     let busy = &local.lines[1];
     assert!(
-        busy.contains("fires 12")
+        busy.contains("runs 12")
             && busy.contains("run 41m03s")
             && busy.contains("$3.10")
             && busy.contains("[claim card · München]"),
@@ -2429,9 +2431,9 @@ pub(crate) const CORPUS_SHOUTED: &str = "LUNCHBOX::DEVELOP";
 /// segment is the *only* name anything can give it.
 pub(crate) const CORPUS_POOL_COPY: &str = "afkd__discuss+1";
 
-/// A closed fire root — one work node, so `is_fire_run_dir` says *fire*. The label is
-/// multi-line and non-ASCII, the class of content a real fire's command carries.
-fn corpus_fire(status: NodeStatus, elapsed_ms: u64) -> Vec<TraceEvent> {
+/// A closed run root — one work node, so `records_a_run` says *run*. The label is
+/// multi-line and non-ASCII, the class of content a real run's command carries.
+fn corpus_run(status: NodeStatus, elapsed_ms: u64) -> Vec<TraceEvent> {
     vec![
         opened(
             1,
@@ -2444,13 +2446,13 @@ fn corpus_fire(status: NodeStatus, elapsed_ms: u64) -> Vec<TraceEvent> {
     ]
 }
 
-/// An **unfinished** fire: a root that opened and never closed — a run in flight, or a daemon
-/// that went away mid-fire.
+/// An **unfinished** run: a root that opened and never closed — a run in flight, or a daemon
+/// that went away mid-run.
 fn corpus_unfinished() -> Vec<TraceEvent> {
     vec![opened(1, None, NodeKind::Cmd, "claim card", "")]
 }
 
-/// A fire-less **lifecycle** dir: a lone `sandbox` scope wrapper, which every reload of a
+/// A runless **lifecycle** dir: a lone `sandbox` scope wrapper, which every reload of a
 /// sandboxed service persists.
 fn corpus_lifecycle() -> Vec<TraceEvent> {
     vec![
@@ -2462,7 +2464,7 @@ fn corpus_lifecycle() -> Vec<TraceEvent> {
 /// Write one run dir under `home/runs/<segment>/<run>` — a `trace.jsonl` through the **real**
 /// [`JsonlTraceSink`], a `run.log` beside it, and a stamped mtime so the ordering is
 /// deterministic without sleeps. `events` empty writes no trace at all: the **abandoned arming
-/// dir** a service that armed and never fired leaves behind.
+/// dir** a service that armed and never ran leaves behind.
 ///
 /// `age_secs` is how long **before** [`CORPUS_NOW_MS`] the run last wrote, and it is stamped on
 /// the dir *and* on both of its files: the dir's mtime is what `recent_run_dirs` orders on,
@@ -2498,13 +2500,13 @@ pub(crate) fn write_corpus_run(
 ///
 /// - a `::`-**qualified** service with **three** runs — one ok, one **failed**, one
 ///   **unfinished** (an open root) — so the verdict column has all three values;
-/// - under that same service, a fire-less **lifecycle** dir and a trace-less **arming** dir,
-///   both stamped **newer** than every fire it holds, so a reader that capped before filtering
+/// - under that same service, a runless **lifecycle** dir and a trace-less **arming** dir,
+///   both stamped **newer** than every run it holds, so a reader that capped before filtering
 ///   would list the service as empty;
 /// - a flat single-run service, so the grouping has a second group to order against;
 /// - an `instances auto` **pool copy** (`afkd__discuss+1`), a service no config lists and only
 ///   its segment can name;
-/// - a `Skipped` root (a false guard, which the daemon reported as a successful fire).
+/// - a `Skipped` root (a false guard, which the daemon reported as a successful run).
 ///
 /// Returns the home; the corpus is at `home/runs`.
 pub(crate) fn run_corpus() -> tempfile::TempDir {
@@ -2514,14 +2516,14 @@ pub(crate) fn run_corpus() -> tempfile::TempDir {
         root,
         CORPUS_SEGMENT,
         "260905-071002-card-Ef1Xj2xH-1",
-        &corpus_fire(NodeStatus::Ok, 1_082_000),
+        &corpus_run(NodeStatus::Ok, 1_082_000),
         6 * 3600 + 22 * 60,
     );
     write_corpus_run(
         root,
         CORPUS_SEGMENT,
         "260905-074410-card-0uVBm0aV-1",
-        &corpus_fire(NodeStatus::Failed, 259_000),
+        &corpus_run(NodeStatus::Failed, 259_000),
         5 * 3600 + 51 * 60,
     );
     write_corpus_run(
@@ -2531,7 +2533,7 @@ pub(crate) fn run_corpus() -> tempfile::TempDir {
         &corpus_unfinished(),
         2 * 3600 + 14 * 60,
     );
-    // Newer than every fire above, and neither of them is one.
+    // Newer than every run above, and neither of them is one.
     write_corpus_run(
         root,
         CORPUS_SEGMENT,
@@ -2545,14 +2547,14 @@ pub(crate) fn run_corpus() -> tempfile::TempDir {
         root,
         CORPUS_POOL_COPY,
         "260904-235959-card-Zz9-1",
-        &corpus_fire(NodeStatus::Skipped, 12_000),
+        &corpus_run(NodeStatus::Skipped, 12_000),
         9 * 3600 + 60,
     );
     write_corpus_run(
         root,
         "web",
         "260905-090000-i",
-        &corpus_fire(NodeStatus::Ok, 900),
+        &corpus_run(NodeStatus::Ok, 900),
         4 * 3600 + 30 * 60,
     );
     home

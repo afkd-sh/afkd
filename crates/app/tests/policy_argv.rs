@@ -227,7 +227,7 @@ fn run_cmd_dirs() -> SpawnDirs {
 #[test]
 fn a_named_scratch_dir_resolves_to_a_real_bind_at_spawn() {
     // ADR-0011 §4.3 amendment: a `read_write "@{run:scratch_dir}"` grant survives config
-    // load as a literal ref; the composer late-binds it against the fire's run context,
+    // load as a literal ref; the composer late-binds it against the run's run context,
     // so it reaches `bwrap` as a `--bind <resolved>` of the real scratch dir — not the
     // literal `@{run:…}` text. Observed all the way through the compose→argv seam.
     let argv = argv(

@@ -78,7 +78,7 @@ pub struct SpawnDirs {
     /// The **run context** the composer late-binds any deferred `@{run:KEY}` sandbox
     /// path against (ADR-0011 §4.3): a `read_only`/`read_write` path naming a context key
     /// (`@{run:scratch_dir}`, …) resolves against this `key → value` map at spawn, not at
-    /// config load. It is built from the fire's `RunContext` (`run_context_map`), **not**
+    /// config load. It is built from the run's `RunContext` (`run_context_map`), **not**
     /// its child env, so a user's `env { AFKD_SCRATCH_DIR "…" }` cannot move the boundary.
     /// Plain carried data like the dirs above — the composer reads it, the engine
     /// interprets nothing. **Empty ⇒ no deferral**: a path carrying no deferred ref is
@@ -110,8 +110,8 @@ impl SpawnDirs {
 
     /// A copy of these structural dirs carrying `context` — the run-context map the
     /// composer late-binds a deferred `@{run:KEY}` sandbox path against (ADR-0011 §4.3).
-    /// The spawn chokepoint hands the fire's `run_context_map` here so a named scratch
-    /// dir resolves to the current fire's path (never a child-env override). Empty (the
+    /// The spawn chokepoint hands the run's `run_context_map` here so a named scratch
+    /// dir resolves to the current run's path (never a child-env override). Empty (the
     /// default) ⇒ no deferral.
     pub fn with_context(mut self, context: BTreeMap<String, String>) -> Self {
         self.context = context;

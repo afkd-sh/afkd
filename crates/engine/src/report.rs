@@ -11,8 +11,8 @@
 //! exactly as before.
 //!
 //! The **completion** events carry an engine-measured `elapsed`
-//! ([`fire_ok`](Reporter::fire_ok)/[`fire_failed`](Reporter::fire_failed)) as
-//! data — the authoritative fire duration the supervisor brackets with a plain
+//! ([`run_ok`](Reporter::run_ok)/[`run_failed`](Reporter::run_failed)) as
+//! data — the authoritative run duration the supervisor brackets with a plain
 //! span (ADR-0024). It is carried as a value, not a clock: no method exposes a
 //! time *source*, the seam stays OS-free and vendor-blind, and the front-end
 //! model stays a deterministic fold that reads no clock. Uptime and
@@ -21,7 +21,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-/// A fire-and-forget observer of a service's lifecycle and per-fire boundaries.
+/// A fire-and-forget observer of a service's lifecycle and per-run boundaries.
 ///
 /// Every method takes `&self`, returns `()`, and must not block or fault: the
 /// engine emits these on its hot path and never inspects a result. Implementations
@@ -52,28 +52,28 @@ pub trait Reporter: Send + Sync {
     /// crash / force-quit.
     fn service_stopping(&self, service: &str);
 
-    /// A fire began — the service's `on_trigger` body is about to run.
-    fn fire_started(&self, service: &str);
+    /// A run began — the service's `on_trigger` body is about to run.
+    fn run_started(&self, service: &str);
 
-    /// A breadcrumb-worthy step was entered inside a fire (or a lifecycle body):
+    /// A breadcrumb-worthy step was entered inside a run (or a lifecycle body):
     /// `breadcrumb` is a short, render-agnostic label (e.g. `"in_worktree"`).
     fn step_entered(&self, service: &str, breadcrumb: &str);
 
-    /// A fire finished without faulting; `elapsed` is the engine-measured fire
-    /// duration (the span the supervisor brackets around the fire body).
-    fn fire_ok(&self, service: &str, elapsed: Duration);
+    /// A run finished without faulting; `elapsed` is the engine-measured run
+    /// duration (the span the supervisor brackets around the run body).
+    fn run_ok(&self, service: &str, elapsed: Duration);
 
-    /// A fire faulted; `reason` is the fault's message and `elapsed` is the
-    /// engine-measured fire duration up to the fault.
-    fn fire_failed(&self, service: &str, reason: &str, elapsed: Duration);
+    /// A run faulted; `reason` is the fault's message and `elapsed` is the
+    /// engine-measured run duration up to the fault.
+    fn run_failed(&self, service: &str, reason: &str, elapsed: Duration);
 
     /// One `run_agent` step finished, carrying the provider-confirmed per-run usage
     /// the front-end folds into its per-service + session token/cost counters: the
     /// turn count, the total tokens consumed, and the run cost in USD. Each is `Some`
     /// only when the provider's result envelope confirmed it (the
     /// envelope-verification rule); the front-end adds only the present values. Fired
-    /// once per agent run, so a fire that runs several agents accumulates naturally —
-    /// orthogonal to `fire_ok`/`fire_failed`, which bound the whole fire.
+    /// once per agent run, so a run that runs several agents accumulates naturally —
+    /// orthogonal to `run_ok`/`run_failed`, which bound the whole run.
     fn agent_finished(
         &self,
         service: &str,
@@ -83,13 +83,13 @@ pub trait Reporter: Send + Sync {
     );
 
     /// afkd's own trigger/service diagnostic fired (poll/claim/lifecycle/scratch) —
-    /// not a fire fault; the front-end surfaces it as a visible error indicator
-    /// without counting it as a failed fire.
+    /// not a run fault; the front-end surfaces it as a visible error indicator
+    /// without counting it as a failed run.
     fn service_error(&self, service: &str, reason: &str);
 
     /// The service exited **involuntarily** and is no longer running — its `init`
     /// faulted, so the trigger never armed (ADR-0012 §5). Distinct from a transient
-    /// fire fault ([`fire_failed`](Reporter::fire_failed), which leaves the service
+    /// run fault ([`run_failed`](Reporter::run_failed), which leaves the service
     /// armed and idle) and from a voluntary control stop
     /// ([`service_paused(true)`](Reporter::service_paused)): the front-end surfaces a
     /// crashed service as a terminal alarm state that a restart (`s`) recovers from.
@@ -125,7 +125,7 @@ pub trait Reporter: Send + Sync {
     /// The `afkd_reload` step ran and raised **daemon-wide** reload intent
     /// (ADR-0028): the live reporter enqueues a reload onto the existing coalescing
     /// channel (the one SIGHUP / the wire `reload` feed), and the main loop applies
-    /// it — re-read + reconcile + `broadcast_reload_result` — between fires, not
+    /// it — re-read + reconcile + `broadcast_reload_result` — between runs, not
     /// inside the step. `service` is the service whose body ran the step, carried
     /// only for the bound-name idiom; the intent is process-wide, not per-service.
     /// Defaulted to a no-op so every existing `Reporter` (and test-double) keeps
@@ -135,13 +135,13 @@ pub trait Reporter: Send + Sync {
     }
 
     /// The `afkd_queue` step ran and asked for a **lane's** width (ADR-0052 §11): set
-    /// `queue` to admit `parallelism` fires at once, at once and in memory only.
+    /// `queue` to admit `parallelism` runs at once, at once and in memory only.
     ///
     /// Unlike [`quit_requested`](Reporter::quit_requested) and
     /// [`reload_requested`](Reporter::reload_requested), which only breadcrumb, the live
     /// reporter **applies** this one before returning — neither of their hazards exists
     /// here (see [`afkd_config::Step::AfkdQueue`]), so a body can narrow a lane, do its
-    /// work and widen it back within one fire. The interpreter holds no registry handle,
+    /// work and widen it back within one run. The interpreter holds no registry handle,
     /// which is why the request travels this seam at all.
     ///
     /// `service` is the service whose body ran the step, carried for the bound-name idiom
@@ -164,9 +164,9 @@ pub trait Reporter: Send + Sync {
     /// overrides it (to broadcast a `Meta::Quitting` and stamp the attach snapshot).
     fn draining(&self) {}
 
-    /// The service's **next firing/poll instant** moved, carried as the `remaining`
+    /// The service's **next run/poll instant** moved, carried as the `remaining`
     /// [`Duration`] the front-end counts down (ADR-0070 §1/§2). A scheduler
-    /// (`interval`/`daily`/`hourly`/`monthly`) reports the remaining to its next fire;
+    /// (`interval`/`daily`/`hourly`/`monthly`) reports the remaining to its next run;
     /// a poller reports the remaining to its next *check*. `None` clears it — the
     /// service is stopped, crashed, in-flight, or event-driven (`watch`/`webhook`/`none`
     /// never call this, so their cell stays blank by construction). Emitted from the
@@ -176,21 +176,21 @@ pub trait Reporter: Send + Sync {
     /// Defaulted to a no-op so every existing `Reporter` (and test-double) keeps
     /// compiling untouched — only the daemon host's `BroadcastReporter` overrides it (to
     /// store the deadline the attach snapshot stamps).
-    fn service_next_fire(&self, service: &str, remaining: Option<Duration>) {
+    fn service_next_run(&self, service: &str, remaining: Option<Duration>) {
         let _ = (service, remaining);
     }
 
-    /// Blocked at a queue's door: this service's fire is in the line for `queue` and has
+    /// Blocked at a queue's door: this service's run is in the line for `queue` and has
     /// not run one step yet. Emitted **only when the acquire actually waits** — a free
-    /// lane and a re-entrant acquire announce nothing, so an uncontended fire is
-    /// byte-identical to an unqueued one. The fire's
-    /// [`fire_started`](Reporter::fire_started) is the matching close on the runner path
-    /// (the lane is taken and the fire begins in the same breath); a claim-bearing beat
+    /// lane and a re-entrant acquire announce nothing, so an uncontended run is
+    /// byte-identical to an unqueued one. The run's
+    /// [`run_started`](Reporter::run_started) is the matching close on the runner path
+    /// (the lane is taken and the run begins in the same breath); a claim-bearing beat
     /// takes the lane *before* it polls, so it may hold it and claim nothing, and closes
     /// its own wait with [`check_started`](Reporter::check_started) — the window it opens
     /// the instant the lane is won. A wait the stop cuts short is closed by neither — the
     /// drain's own [`service_stopping`](Reporter::service_stopping) lands microseconds
-    /// later. Fires only — a service's `init`/`cleanup` never take the lane at all.
+    /// later. Runs only — a service's `init`/`cleanup` never take the lane at all.
     /// Defaulted to a no-op so every existing `Reporter` (and test-double) keeps compiling
     /// untouched — only the observing front-end reporters override it.
     fn queue_waiting(&self, service: &str, queue: &str) {
@@ -200,7 +200,7 @@ pub trait Reporter: Send + Sync {
     /// A poller's beat is about to touch its vendor: it holds its lane (or needed none),
     /// and the identity resolve, the stale-claim reap and the poll+claim that follow are
     /// all network. Tens of seconds for a board that reads a comment per card, and the
-    /// beat may claim nothing at all — so this is a *check*, not a fire. Also the close of
+    /// beat may claim nothing at all — so this is a *check*, not a run. Also the close of
     /// any [`queue_waiting`](Reporter::queue_waiting) that preceded it: the wait ends
     /// exactly where the check begins.
     ///
@@ -215,12 +215,12 @@ pub trait Reporter: Send + Sync {
     /// done touching its vendor, whatever the outcome (an unresolved identity, an empty
     /// poll, a claimed unit run to completion, a caught panic).
     ///
-    /// **Contract**: it follows every `check_started`, and it may arrive *after* the fire
+    /// **Contract**: it follows every `check_started`, and it may arrive *after* the run
     /// that check started has already finished — the guard that raises it spans the run.
     /// So every consumer's fold must be a **compare-and-set** on "still checking": a beat
     /// that ran a unit is already back to its armed state when this lands, and a beat a
     /// stop cut is draining. Carries no outcome: what the check found is already told by
-    /// the [`fire_started`](Reporter::fire_started) that did or did not follow it.
+    /// the [`run_started`](Reporter::run_started) that did or did not follow it.
     /// Defaulted to a no-op so every existing `Reporter` (and test-double) keeps compiling
     /// untouched — only the observing front-end reporters override it.
     fn check_finished(&self, service: &str) {
@@ -236,10 +236,10 @@ impl Reporter for NoopReporter {
     fn service_armed(&self, _service: &str) {}
     fn service_paused(&self, _service: &str, _paused: bool) {}
     fn service_stopping(&self, _service: &str) {}
-    fn fire_started(&self, _service: &str) {}
+    fn run_started(&self, _service: &str) {}
     fn step_entered(&self, _service: &str, _breadcrumb: &str) {}
-    fn fire_ok(&self, _service: &str, _elapsed: Duration) {}
-    fn fire_failed(&self, _service: &str, _reason: &str, _elapsed: Duration) {}
+    fn run_ok(&self, _service: &str, _elapsed: Duration) {}
+    fn run_failed(&self, _service: &str, _reason: &str, _elapsed: Duration) {}
     fn agent_finished(
         &self,
         _service: &str,
@@ -255,7 +255,7 @@ impl Reporter for NoopReporter {
     fn reload_requested(&self, _service: &str) {}
     fn queue_parallelism_requested(&self, _service: &str, _queue: &str, _parallelism: usize) {}
     fn draining(&self) {}
-    fn service_next_fire(&self, _service: &str, _remaining: Option<Duration>) {}
+    fn service_next_run(&self, _service: &str, _remaining: Option<Duration>) {}
     fn queue_waiting(&self, _service: &str, _queue: &str) {}
     fn check_started(&self, _service: &str) {}
     fn check_finished(&self, _service: &str) {}
@@ -266,7 +266,7 @@ impl Reporter for NoopReporter {
 /// name so a step need only say *what* happened, not *which* service.
 ///
 /// Cloned freely (an `Arc` + a `String`) so the context's `..self.clone()`
-/// builders propagate it for free, and stamped onto the per-fire/per-body context
+/// builders propagate it for free, and stamped onto the per-run/per-body context
 /// by the [`ReportingRunner`](crate::supervisor::ReportingRunner) so the
 /// interpreter can read `ctx.report` to emit per-step breadcrumbs.
 #[derive(Clone)]
@@ -337,9 +337,9 @@ impl ReportHandle {
         self.reporter.check_finished(&self.service);
     }
 
-    /// Forward [`Reporter::fire_started`] for the bound service.
-    pub fn fire_started(&self) {
-        self.reporter.fire_started(&self.service);
+    /// Forward [`Reporter::run_started`] for the bound service.
+    pub fn run_started(&self) {
+        self.reporter.run_started(&self.service);
     }
 
     /// Forward [`Reporter::step_entered`] for the bound service.
@@ -347,14 +347,14 @@ impl ReportHandle {
         self.reporter.step_entered(&self.service, breadcrumb);
     }
 
-    /// Forward [`Reporter::fire_ok`] for the bound service.
-    pub fn fire_ok(&self, elapsed: Duration) {
-        self.reporter.fire_ok(&self.service, elapsed);
+    /// Forward [`Reporter::run_ok`] for the bound service.
+    pub fn run_ok(&self, elapsed: Duration) {
+        self.reporter.run_ok(&self.service, elapsed);
     }
 
-    /// Forward [`Reporter::fire_failed`] for the bound service.
-    pub fn fire_failed(&self, reason: &str, elapsed: Duration) {
-        self.reporter.fire_failed(&self.service, reason, elapsed);
+    /// Forward [`Reporter::run_failed`] for the bound service.
+    pub fn run_failed(&self, reason: &str, elapsed: Duration) {
+        self.reporter.run_failed(&self.service, reason, elapsed);
     }
 
     /// Forward [`Reporter::agent_finished`] for the bound service.
@@ -394,9 +394,9 @@ impl ReportHandle {
             .queue_parallelism_requested(&self.service, queue, parallelism);
     }
 
-    /// Forward [`Reporter::service_next_fire`] for the bound service.
-    pub fn next_fire(&self, remaining: Option<Duration>) {
-        self.reporter.service_next_fire(&self.service, remaining);
+    /// Forward [`Reporter::service_next_run`] for the bound service.
+    pub fn next_run(&self, remaining: Option<Duration>) {
+        self.reporter.service_next_run(&self.service, remaining);
     }
 }
 
@@ -414,7 +414,7 @@ mod tests {
     /// A test double recording every forwarded event as a tagged string — including the
     /// `elapsed`/`turns`/`tokens`/`cost` **payloads**, which is why it is not
     /// [`crate::testutil::RecordingReporter`]: the shared recorder deliberately discards
-    /// them (30+ supervisor vectors match `fire_ok:{svc}` exactly), and the subject here
+    /// them (30+ supervisor vectors match `run_ok:{svc}` exactly), and the subject here
     /// is precisely that [`ReportHandle`] forwards every argument intact. It also lives
     /// in the trait's own module, where the double *is* the subject's mirror.
     struct Recorder(Mutex<Vec<String>>);
@@ -432,7 +432,7 @@ mod tests {
         fn service_stopping(&self, service: &str) {
             self.0.lock().unwrap().push(format!("stopping:{service}"));
         }
-        fn fire_started(&self, service: &str) {
+        fn run_started(&self, service: &str) {
             self.0.lock().unwrap().push(format!("started:{service}"));
         }
         fn step_entered(&self, service: &str, breadcrumb: &str) {
@@ -441,13 +441,13 @@ mod tests {
                 .unwrap()
                 .push(format!("step:{service}:{breadcrumb}"));
         }
-        fn fire_ok(&self, service: &str, elapsed: Duration) {
+        fn run_ok(&self, service: &str, elapsed: Duration) {
             self.0
                 .lock()
                 .unwrap()
                 .push(format!("ok:{service}:{}", elapsed.as_millis()));
         }
-        fn fire_failed(&self, service: &str, reason: &str, elapsed: Duration) {
+        fn run_failed(&self, service: &str, reason: &str, elapsed: Duration) {
             self.0
                 .lock()
                 .unwrap()
@@ -486,9 +486,9 @@ mod tests {
         fn draining(&self) {
             self.0.lock().unwrap().push("draining".to_string());
         }
-        fn service_next_fire(&self, service: &str, remaining: Option<Duration>) {
+        fn service_next_run(&self, service: &str, remaining: Option<Duration>) {
             self.0.lock().unwrap().push(format!(
-                "next_fire:{service}:{:?}",
+                "next_run:{service}:{:?}",
                 remaining.map(|d| d.as_millis())
             ));
         }
@@ -512,15 +512,15 @@ mod tests {
         let handle = ReportHandle::new(rec.clone(), "svc");
         handle.service_armed();
         handle.service_stopping();
-        handle.fire_started();
+        handle.run_started();
         handle.step_entered("in_worktree");
-        handle.fire_ok(Duration::from_millis(29));
-        handle.fire_failed("boom", Duration::from_millis(7));
+        handle.run_ok(Duration::from_millis(29));
+        handle.run_failed("boom", Duration::from_millis(7));
         handle.agent_finished(Some(3), Some(20_078), Some(0.05));
         handle.service_error("board unreachable");
         handle.service_abandoned("force-stopped; thread abandoned");
-        handle.next_fire(Some(Duration::from_millis(1800)));
-        handle.next_fire(None);
+        handle.next_run(Some(Duration::from_millis(1800)));
+        handle.next_run(None);
         handle.queue_waiting("ops::heavy");
         handle.check_started();
         handle.check_finished();
@@ -538,9 +538,9 @@ mod tests {
                 "agent:svc:Some(3):Some(20078):Some(0.05)",
                 "service_error:svc:board unreachable",
                 "abandoned:svc:force-stopped; thread abandoned",
-                // The next-fire countdown forwards through the handle, `Some` and `None`.
-                "next_fire:svc:Some(1800)",
-                "next_fire:svc:None",
+                // The next-run countdown forwards through the handle, `Some` and `None`.
+                "next_run:svc:Some(1800)",
+                "next_run:svc:None",
                 // The lane forwards verbatim, with the bound service stamped onto it.
                 "queued:svc:ops::heavy",
                 // The check pair carries no lane — only the bound service, on both edges.
@@ -558,10 +558,10 @@ mod tests {
         reporter.service_armed("svc");
         reporter.service_paused("svc", true);
         reporter.service_stopping("svc");
-        reporter.fire_started("svc");
+        reporter.run_started("svc");
         reporter.step_entered("svc", "in_worktree");
-        reporter.fire_ok("svc", Duration::from_millis(29));
-        reporter.fire_failed("svc", "boom", Duration::from_millis(7));
+        reporter.run_ok("svc", Duration::from_millis(29));
+        reporter.run_failed("svc", "boom", Duration::from_millis(7));
         reporter.agent_finished("svc", Some(1), Some(100), Some(0.01));
         reporter.service_error("svc", "board unreachable");
         reporter.service_crashed("svc", "init failed");
@@ -571,8 +571,8 @@ mod tests {
         reporter.quit_requested("svc");
         reporter.reload_requested("svc");
         reporter.draining();
-        reporter.service_next_fire("svc", Some(Duration::from_millis(1800)));
-        reporter.service_next_fire("svc", None);
+        reporter.service_next_run("svc", Some(Duration::from_millis(1800)));
+        reporter.service_next_run("svc", None);
         reporter.queue_waiting("svc", "ops::heavy");
         reporter.check_started("svc");
         reporter.check_finished("svc");
@@ -594,10 +594,10 @@ mod tests {
             }
             fn service_paused(&self, _service: &str, _paused: bool) {}
             fn service_stopping(&self, _service: &str) {}
-            fn fire_started(&self, _service: &str) {}
+            fn run_started(&self, _service: &str) {}
             fn step_entered(&self, _service: &str, _breadcrumb: &str) {}
-            fn fire_ok(&self, _service: &str, _elapsed: Duration) {}
-            fn fire_failed(&self, _service: &str, _reason: &str, _elapsed: Duration) {}
+            fn run_ok(&self, _service: &str, _elapsed: Duration) {}
+            fn run_failed(&self, _service: &str, _reason: &str, _elapsed: Duration) {}
             fn agent_finished(
                 &self,
                 _service: &str,
@@ -619,8 +619,8 @@ mod tests {
         reporter.quit_requested("lunchbox::develop");
         reporter.reload_requested("lunchbox::develop");
         reporter.draining();
-        reporter.service_next_fire("lunchbox::develop", Some(Duration::from_secs(16_260)));
-        reporter.service_next_fire("lunchbox::develop", None);
+        reporter.service_next_run("lunchbox::develop", Some(Duration::from_secs(16_260)));
+        reporter.service_next_run("lunchbox::develop", None);
         reporter.queue_waiting("lunchbox::develop", "lunchbox::heavy");
         reporter.check_started("lunchbox::develop");
         reporter.check_finished("lunchbox::develop");
@@ -643,7 +643,7 @@ mod tests {
         // is inert and the Debug carries an empty bound service.
         let handle = ReportHandle::default();
         handle.service_armed();
-        handle.fire_ok(Duration::ZERO);
+        handle.run_ok(Duration::ZERO);
         assert!(format!("{handle:?}").contains("\"\""));
     }
 
@@ -660,7 +660,7 @@ mod tests {
         let handle = ReportHandle::noop();
         // Every forwarder is a no-op (it does not panic and records nothing).
         handle.service_armed();
-        handle.fire_ok(Duration::ZERO);
+        handle.run_ok(Duration::ZERO);
         // The hand Debug impl prints the bound service and a reporter placeholder.
         let shown = format!("{handle:?}");
         assert!(shown.contains("service"));

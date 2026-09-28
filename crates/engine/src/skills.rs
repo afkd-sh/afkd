@@ -633,7 +633,7 @@ pub(crate) fn prepare_skills(
 /// best-effort policy is in one place; the engine performs no other I/O here.
 ///
 /// Routed through the run's [`LogSink`](crate::log::LogSink) on `ctx` (ADR-0027), not a
-/// raw `eprintln!`: this fires on the per-fire skill-prepare path, which in interactive
+/// raw `eprintln!`: this runs on the per-run skill-prepare path, which in interactive
 /// mode runs inside `ratatui`'s alternate screen — a raw stderr write would corrupt the
 /// frame. The default console sink assembles the same line the old `eprintln!` wrote and
 /// renders it as printable cells; an interactive sink captures it into the service's
@@ -1391,7 +1391,7 @@ mod tests {
 
     #[test]
     fn diagnostics_route_through_the_context_sink_not_raw_stderr() {
-        // ADR-0027 CRITICAL invariant: the per-fire skill-prepare diagnostics (here a
+        // ADR-0027 CRITICAL invariant: the per-run skill-prepare diagnostics (here a
         // flatten collision) must route through the run context's LogSink — so in
         // interactive mode they land in the service's scrollback, never the alternate
         // screen — not a raw `eprintln!`. A capturing sink on the context proves it.

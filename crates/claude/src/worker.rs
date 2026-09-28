@@ -327,8 +327,8 @@ impl Worker for ClaudeWorker {
             }
         }
         // Session plan (ADR-0067): resolve the `session "<key>"` setting against this
-        // fire's claimed-unit thread and fold it into a deterministic id. `None` ⇒ a
-        // cold session (absent setting, or an `@{run:thread}` key on a threadless fire —
+        // run's claim and fold it into a deterministic id. `None` ⇒ a
+        // cold session (absent setting, or an `@{run:thread}` key on a claimless run —
         // the defensive cold-start fallback). The resume-vs-create *decision* is made
         // here (try resume first), while `build_args` stays a pure emitter of the
         // decided flags.
@@ -404,7 +404,7 @@ struct Collected {
 
 /// The `claude` run-time error a `--resume` prints when no conversation exists at the
 /// given id (measured against claude 2.1.168). Version-pinned: if the CLI reword it the
-/// fallback silently stops firing and every fire cold-starts under a fresh resume that
+/// fallback silently stops running and every run cold-starts under a fresh resume that
 /// keeps missing — but the id is stable, so the run still *works*, it just never
 /// resumes. It degrades to today's behaviour, never breaks a run.
 const RESUME_MISS: &str = "No conversation found with session ID";
@@ -429,14 +429,14 @@ fn is_resume_miss(c: &Collected) -> bool {
     matches!(c.outcome, RunOutcome::NoReply) && c.stderr.contains(RESUME_MISS)
 }
 
-/// Build this fire's session plan (ADR-0067) from the agent's `session` setting: resolve
-/// its `@{run:thread}` against the task thread, fold `<service>/<agent>/<key>` into the
+/// Build this run's session plan (ADR-0067) from the agent's `session` setting: resolve
+/// its `@{run:thread}` against the task's claim, fold `<service>/<agent>/<key>` into the
 /// deterministic id, and return a `Resume` [`SessionArgs`](crate::args::SessionArgs) —
 /// the worker tries resume first. `None` when the setting is absent, or when a
-/// `@{run:thread}` key has no thread (the cold-start fallback).
+/// `@{run:thread}` key has no claim (the cold-start fallback).
 fn plan_session(cfg: &ClaudeAgentConfig, task: &WorkerTask) -> Option<crate::args::SessionArgs> {
     let raw = cfg.session.as_deref()?;
-    let key = crate::session::resolve_key(raw, task.thread.as_deref())?;
+    let key = crate::session::resolve_key(raw, task.claim.as_deref())?;
     let id = crate::session::session_id(task.service_name.as_deref(), &task.agent_name, &key);
     Some(crate::args::SessionArgs {
         mode: crate::args::SessionMode::Resume,
@@ -485,7 +485,7 @@ impl ClaudeWorker {
             .envs([DISABLE_BACKGROUND_TASKS_ENV, BASH_MAX_TIMEOUT_ENV])
             .envs(task.extra_env.clone())
             // The run context the composer late-binds a `@{run:scratch_dir}` policy path
-            // against (ADR-0011 §4.3), built from the fire's `RunContext`, not this env.
+            // against (ADR-0011 §4.3), built from the run's `RunContext`, not this env.
             .sandbox_context(task.sandbox_context.clone())
             // A streamed prompt needs stdin to be a pipe afkd holds open and writes
             // (`crate::pump`); every other launch keeps the null stdin an unattended
@@ -540,7 +540,7 @@ impl ClaudeWorker {
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
         // The pump half of a streamed launch (`crate::pump`): it owns the child's
-        // stdin, writes the prompt as the opening message, relays whatever the fire's
+        // stdin, writes the prompt as the opening message, relays whatever the run's
         // inbox produces, and closes the pipe — which is what makes the child exit, so
         // the reaper's `wait` below depends on this thread finishing. `None` on the
         // positional path, where stdin is `/dev/null` and there is nothing to drive.
@@ -1346,7 +1346,7 @@ mod tests {
     }
 
     #[test]
-    fn plan_session_resolves_thread_service_and_agent_into_a_resume() {
+    fn plan_session_resolves_claim_service_and_agent_into_a_resume() {
         // The plan folds `<service>/<agent>/<resolved key>` into a `Resume` `SessionArgs`
         // whose id matches the pure derivation, and whose name is the resolved key.
         let cfg = ClaudeAgentConfig {
@@ -1355,7 +1355,7 @@ mod tests {
         };
         let task = WorkerTask::new("bot", "claude", "go", ".")
             .with_service_name(Some("groomer".into()))
-            .with_thread(Some("card-42".into()));
+            .with_claim(Some("card-42".into()));
         let plan = plan_session(&cfg, &task).expect("a session is planned");
         assert_eq!(plan.mode, crate::args::SessionMode::Resume);
         assert_eq!(
@@ -1370,9 +1370,9 @@ mod tests {
     }
 
     #[test]
-    fn plan_session_is_none_when_absent_or_threadless() {
-        // No `session` setting ⇒ no plan (cold). An `@{run:thread}` key on a threadless
-        // fire ⇒ no plan (the cold-start fallback), never an id over an empty thread.
+    fn plan_session_is_none_when_absent_or_claimless() {
+        // No `session` setting ⇒ no plan (cold). An `@{run:thread}` key on a claimless
+        // run ⇒ no plan (the cold-start fallback), never an id over an empty claim.
         let task = WorkerTask::new("bot", "claude", "go", ".").with_service_name(Some("s".into()));
         assert!(plan_session(&ClaudeAgentConfig::default(), &task).is_none());
         let cfg = ClaudeAgentConfig {
@@ -1381,7 +1381,7 @@ mod tests {
         };
         assert!(
             plan_session(&cfg, &task).is_none(),
-            "a threadless @{{run:thread}} key cold-starts"
+            "a claimless @{{run:thread}} key cold-starts"
         );
     }
 
@@ -1503,10 +1503,10 @@ done"#,
         );
     }
 
-    /// A fire with no inbox takes the positional path unchanged: nothing is written to
+    /// A run with no inbox takes the positional path unchanged: nothing is written to
     /// stdin at all, and the prompt rides in the argument vector as it always did.
     #[test]
-    fn a_fire_without_an_inbox_still_launches_positionally() {
+    fn a_run_without_an_inbox_still_launches_positionally() {
         let recdir = tempfile::TempDir::new().unwrap();
         let record = recdir.path().join("frames.jsonl");
         let (_stub_dir, stub) = streaming_stub(&record);

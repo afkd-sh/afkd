@@ -54,7 +54,7 @@ pub enum LogStream {
 /// tagged with the [`LogStream`] it came from. Implementations **must
 /// not block or panic**: the engine calls this on a service's hot path (every output
 /// line) and never inspects a result, so a full/closed capture channel drops the line
-/// rather than stalling the fire.
+/// rather than stalling the run.
 ///
 /// `Send + Sync` so one shared sink (`Arc`) fans out across every service thread, the
 /// same as the [`Reporter`](crate::report::Reporter) seam.
@@ -99,7 +99,7 @@ impl LogSink for StdioSink {
         // Render to printable cells first (total and infallible), then one `write_all`
         // per line under the locked handle: line-atomic against concurrent services,
         // exactly as the pre-seam direct-to-stdout path. A write error is ignored — a
-        // broken console is not the run's concern, and the seam must never fault a fire.
+        // broken console is not the run's concern, and the seam must never fault a run.
         let out = sanitize_console_bytes(line);
         match stream {
             LogStream::Stdout => {
@@ -253,18 +253,18 @@ fn push_json_string(out: &mut String, s: &str) {
 }
 
 /// The run-trace seam's JSONL writer (ADR-0068 / ADR-0050 §3): the concrete
-/// [`TraceSink`](crate::trace::TraceSink) that projects a fire's node tree into the
+/// [`TraceSink`](crate::trace::TraceSink) that projects a run's node tree into the
 /// run's `trace.jsonl`, **one [`TraceEvent`](crate::trace::TraceEvent) per line**. It is
 /// the trace sibling of [`RunFileTee`]'s file half — `system` mints the per-run `File`
-/// (this crate owns no `std::fs`) and the sink is re-pointed each fire by the same
+/// (this crate owns no `std::fs`) and the sink is re-pointed each run by the same
 /// dir-minting seam: [`install`](Self::install) arms this run's file target and
-/// [`clear`](Self::clear) detaches it at run end. Because services fire serially, the
+/// [`clear`](Self::clear) detaches it at run end. Because services run serially, the
 /// interior-mutable "current destination" has a clean single-writer lifetime.
 ///
 /// `install` does not open the file; it stores a factory closure the sink calls **once**,
-/// on the first emitted event. A fire that opens no node therefore leaves no empty
+/// on the first emitted event. A run that opens no node therefore leaves no empty
 /// `trace.jsonl` behind. A factory that fails (an unwritable scratch dir) drops that
-/// event and every later one this run — no retry storm — and never faults the fire.
+/// event and every later one this run — no retry storm — and never faults the run.
 ///
 /// **Serializer-free (ADR-0059).** Each event is rendered to JSON by hand, reusing
 /// [`push_json_string`], so the engine core stays free of a serializer and
@@ -281,10 +281,10 @@ pub struct JsonlTraceSink {
 /// when the file cannot be created, leaving the sink idle for the rest of the run.
 type TraceOpen = Box<dyn FnOnce() -> Option<Box<dyn Write + Send>> + Send>;
 
-/// The sink's current per-run destination: idle between fires, armed-but-unopened after
+/// The sink's current per-run destination: idle between runs, armed-but-unopened after
 /// [`JsonlTraceSink::install`], or the open writer after the first event.
 enum TraceDest {
-    /// Between fires (and after a failed open): every event drops.
+    /// Between runs (and after a failed open): every event drops.
     Idle,
     /// Armed by `install`, not yet opened: the factory mints the file on the first event
     /// (the lazy-open decision).
@@ -294,7 +294,7 @@ enum TraceDest {
 }
 
 impl JsonlTraceSink {
-    /// A sink with no run installed — the between-fires idle state.
+    /// A sink with no run installed — the between-runs idle state.
     pub fn new() -> Self {
         Self {
             current: Mutex::new(TraceDest::Idle),
@@ -324,7 +324,7 @@ impl Default for JsonlTraceSink {
 
 impl TraceSink for JsonlTraceSink {
     fn emit(&self, ev: TraceEvent) {
-        // Best-effort: a poisoned lock drops the event rather than faulting the fire.
+        // Best-effort: a poisoned lock drops the event rather than faulting the run.
         let Ok(mut dest) = self.current.lock() else {
             return;
         };
@@ -344,7 +344,7 @@ impl TraceSink for JsonlTraceSink {
             let mut line = render_event(&ev);
             line.push('\n');
             // Flush per line so a killed run keeps the lines it emitted; any write error
-            // is dropped (a broken file never faults a fire).
+            // is dropped (a broken file never faults a run).
             let _ = writer.write_all(line.as_bytes());
             let _ = writer.flush();
         }
@@ -551,7 +551,7 @@ impl LogSink for StampingSink {
     }
 }
 
-/// The tee's file half: the **current run's** writer, or none between fires. A
+/// The tee's file half: the **current run's** writer, or none between runs. A
 /// [`LogSink`] so the file branch can be composed under a [`StampingSink`] like any
 /// other destination; the bytes it receives are written through verbatim.
 struct RunFile(Mutex<Option<Box<dyn Write + Send>>>);
@@ -560,7 +560,7 @@ impl LogSink for RunFile {
     fn write_line(&self, _stream: LogStream, line: &[u8]) {
         // The stream distinction is not recorded: a run's `.log` is the interleaved
         // transcript both surfaces show. Best-effort — a poisoned lock or a
-        // write/flush error drops the line, never faulting a fire. Flushed per line so
+        // write/flush error drops the line, never faulting a run. Flushed per line so
         // a run's transcript is on disk the moment it is emitted (a run may be killed).
         if let Ok(mut guard) = self.0.lock() {
             if let Some(writer) = guard.as_mut() {
@@ -575,10 +575,10 @@ impl LogSink for RunFile {
 /// when one is installed, to the **current run's** file (ADR-0050 §4, as amended).
 ///
 /// The sink minted at wiring is per *service*, but the file log is per *run*: so the
-/// tee **is** the service's sink and its file handle is **re-pointed each fire** at the
+/// tee **is** the service's sink and its file handle is **re-pointed each run** at the
 /// exact seam that mints the per-run scratch dir — [`install`](Self::install) opens the
 /// run's `run.log`, [`clear`](Self::clear) closes it at run end. Because services
-/// fire serially, the interior-mutable "current file" has a clean single-writer
+/// run serially, the interior-mutable "current file" has a clean single-writer
 /// lifetime.
 ///
 /// The two branches want **different framing**, so the stamp lives *inside* the file
@@ -593,7 +593,7 @@ impl LogSink for RunFile {
 /// The `File` itself is created by the dir-minting seam (which owns `std::fs`); this
 /// decorator only takes a `Box<dyn Write + Send>`, keeping the engine free of
 /// `std::fs::File`. Best-effort throughout: a write/flush error is ignored (a broken
-/// file never faults a fire), and a poisoned lock drops the line rather than panicking —
+/// file never faults a run), and a poisoned lock drops the line rather than panicking —
 /// the same contract every other sink honours.
 pub struct RunFileTee {
     primary: Arc<dyn LogSink>,
@@ -607,7 +607,7 @@ pub struct RunFileTee {
 
 impl RunFileTee {
     /// Wrap `primary` (the service's real destination) with a tee whose per-run file
-    /// starts empty — installed per fire by [`install`](Self::install) — and whose file
+    /// starts empty — installed per run by [`install`](Self::install) — and whose file
     /// branch stamps each line against `clock`. Argument order mirrors
     /// [`StampingSink::new`].
     pub fn new(clock: Arc<dyn LogClock>, primary: Arc<dyn LogSink>) -> Self {
@@ -652,7 +652,7 @@ impl LogSink for RunFileTee {
         // Always the primary destination first (the TUI ring), byte-for-byte: the tee
         // is transparent on that branch.
         self.primary.write_line(stream, line);
-        // Then the stamped copy for this run's file, if one is installed. Between fires
+        // Then the stamped copy for this run's file, if one is installed. Between runs
         // no file is installed and the stamped half renders one line buffer that
         // `RunFile` drops — cheap, and the idle state emits almost nothing.
         self.stamped_file.write_line(stream, line);
@@ -668,8 +668,8 @@ impl LogSink for RunFileTee {
     }
 }
 
-/// Where a fire's captured child output goes plus the rendered service prefix to
-/// stamp on each line (ADR-0027). Carried **per-fire** to a worker so its
+/// Where a run's captured child output goes plus the rendered service prefix to
+/// stamp on each line (ADR-0027). Carried **per-run** to a worker so its
 /// stdout/stderr lines land in the service's scrollback, byte-aligned with the
 /// `run_cmd` path: the worker streams each child line through `sink` after framing it
 /// with `prefix` (the very bytes the `run_cmd` path uses), so the two share one ring.
@@ -689,7 +689,7 @@ impl LogSink for RunFileTee {
 /// stamped sink reaches the console headless), so narration appears on both surfaces.
 #[derive(Clone)]
 pub struct CapturedOutput {
-    /// The destination for the fire's captured stdout/stderr lines (the same `Arc` the
+    /// The destination for the run's captured stdout/stderr lines (the same `Arc` the
     /// `run_cmd` path writes to, so all of a service's output shares one ring).
     pub sink: Arc<dyn LogSink>,
     /// The rendered `[name]` prefix bytes stamped ahead of each captured line, so a
@@ -1288,7 +1288,7 @@ mod tests {
     }
 
     /// The tee with no file installed is a transparent pass-through to the primary —
-    /// the between-fires and any-fault state.
+    /// the between-runs and any-fault state.
     #[test]
     fn tee_without_a_file_is_a_pass_through() {
         let rec = RecordingSink::shared();
@@ -1451,7 +1451,7 @@ mod tests {
         assert_eq!(lines.len(), 2, "one physical line per event: {written}");
     }
 
-    /// A fire that opens no node never calls the factory, so no (empty) file is
+    /// A run that opens no node never calls the factory, so no (empty) file is
     /// created — the lazy-open guarantee.
     #[test]
     fn lazy_open_no_event_no_file() {
@@ -1497,7 +1497,7 @@ mod tests {
     }
 
     /// An idle sink (never installed, and after `clear`) drops every event — the
-    /// between-fires state writes nothing.
+    /// between-runs state writes nothing.
     #[test]
     fn idle_and_cleared_sinks_drop_events() {
         let sink = JsonlTraceSink::new();

@@ -71,7 +71,7 @@ pub(crate) enum Route {
         /// Whether `--managed` was given (ADR-0058): the daemon is under a process
         /// manager (the systemd unit sets it in `ExecStart`), so it may sweep its own
         /// cgroup empty as its last act. Off for every dev / test / manual run — the
-        /// explicit, non-inherited guard that keeps the sweep from ever firing for a
+        /// explicit, non-inherited guard that keeps the sweep from ever running for a
         /// transient `afkd`.
         managed: bool,
     },

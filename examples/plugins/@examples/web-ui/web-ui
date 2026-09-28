@@ -148,7 +148,7 @@ class Board:
             entry["trigger_label"] = state.get("trigger_label", "")
             entry["queue"] = state.get("queue", "")
             entry["confined"] = bool(state.get("confined", False))
-            # `busy_ms` is 0 when the service is not firing, and `next_ms` is absent
+            # `busy_ms` is 0 when the service has no run in flight, and `next_ms` is absent
             # entirely for one with no schedule — every read is a `.get` with a default.
             busy = state.get("busy_ms", 0) or 0
             entry["busy_ms"] = busy if busy > 0 else None
@@ -188,12 +188,12 @@ class Board:
         elif tag == "service_checking":
             entry["state"] = "checking"
         elif tag == "service_check_done":
-            # It can land after the fire that check started has finished, so this is a
+            # It can land after the run that check started has finished, so this is a
             # compare-and-set rather than an assignment.
             if entry["state"] != "checking":
                 return False
             entry["state"] = "armed"
-        elif tag == "fire_started":
+        elif tag == "run_started":
             entry["state"] = "busy"
             entry["busy_ms"] = 0
             entry["next_ms"] = None
@@ -202,11 +202,11 @@ class Board:
             entry["outcome"] = ""
         elif tag == "step_entered":
             entry["step"] = frame.get("breadcrumb", "")
-        elif tag in ("fire_ok", "fire_failed"):
+        elif tag in ("run_ok", "run_failed"):
             entry["state"] = "armed"
             entry["busy_ms"] = None
             elapsed = frame.get("elapsed_ms", 0)
-            if tag == "fire_ok":
+            if tag == "run_ok":
                 entry["outcome"] = "ok in %sms" % elapsed
             else:
                 entry["outcome"] = "failed in %sms: %s" % (elapsed, frame.get("reason", ""))
@@ -221,7 +221,7 @@ class Board:
             entry["state"] = "crashed"
             entry["outcome"] = "crashed: %s" % frame.get("reason", "")
             entry["busy_ms"] = None
-        elif tag == "service_next_fire":
+        elif tag == "service_next_run":
             entry["next_ms"] = frame.get("next_ms")
             entry["stamped_at"] = now
         else:

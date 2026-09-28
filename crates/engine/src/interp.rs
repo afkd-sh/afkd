@@ -766,9 +766,9 @@ impl<'a> Interpreter<'a> {
     /// return the [`RunFacts`] the run produced — its terminal [`Signal`] plus the
     /// already-summed agent cost/turns/tokens (the same aggregate the
     /// `run_workflow: finished` line reports). The `duration` is left
-    /// [`Duration::ZERO`]: the authoritative fire span is stamped later by the
+    /// [`Duration::ZERO`]: the authoritative run span is stamped later by the
     /// `ReportingRunner` bracket (ADR-0024), not measured a second time here.
-    /// The `run_name` is left `None` for the same reason: the interpreter does not
+    /// The `run_id` is left `None` for the same reason: the interpreter does not
     /// own the run directory, so the `ServiceRunner` stamps it from the dir it used.
     /// [`Self::run`] (the `run_body` path) is unchanged.
     pub fn run_collecting(&self, steps: &[Step], ctx: &RunContext) -> RunFacts {
@@ -779,7 +779,7 @@ impl<'a> Interpreter<'a> {
             cost: flow.cost,
             turns: flow.turns,
             tokens: flow.tokens,
-            run_name: None,
+            run_id: None,
         }
     }
 
@@ -998,10 +998,10 @@ impl<'a> Interpreter<'a> {
                 // chokepoint the `run_cmd` path does (ADR-0011 §7).
                 .with_sandbox(ctx.sandbox.clone())
                 // …and the run-context map beside it, so a policy naming
-                // `read_write "@{run:scratch_dir}"` late-binds to this fire's scratch dir
+                // `read_write "@{run:scratch_dir}"` late-binds to this run's scratch dir
                 // at the agent spawn exactly as it does at the shell spawn (ADR-0011 §4.3).
                 .with_sandbox_context(ctx.run_context_map())
-                // Carry the per-fire captured-output payload (ADR-0027): in
+                // Carry the per-run captured-output payload (ADR-0027): in
                 // interactive mode the wiring stamped a capturing sink + prefix
                 // onto the context, so the worker streams its child pipes into the
                 // service's scrollback. `None` headless/in unit tests ⇒ unchanged.
@@ -1019,18 +1019,18 @@ impl<'a> Interpreter<'a> {
                 // for the agent's tool nodes. Drawing ids from this handle keeps them
                 // in the same per-service sequence the interpreter uses.
                 .with_trace(Some(ctx.trace.clone()), ctx.trace_node)
-                // Carry the fire's inbox onto the task (`crate::inbox`), beside the
-                // other per-fire seams: a trigger watching its claimed unit stamped a
+                // Carry the run's inbox onto the task (`crate::inbox`), beside the
+                // other per-run seams: a trigger watching its claimed unit stamped a
                 // producing handle on the context, and a provider whose CLI accepts
                 // mid-run input delivers what arrives into the live conversation.
                 // Detached ⇒ nothing to collect, the pre-inbox behaviour.
                 .with_inbox(ctx.inbox.clone())
-                // Carry the pre-run thread onto the task (ADR-0067), exactly as
+                // Carry the pre-run claim onto the task (ADR-0067), exactly as
                 // `with_log_capture` mirrors its context field: `None` outside a
-                // claim-bearing fire; the claude `session` derivation resolves an
+                // claim-bearing run; the claude `session` derivation resolves an
                 // `@{run:thread}` key against it.
-                .with_thread(ctx.thread.clone())
-                // Carry the service name onto the task (ADR-0067), beside the thread:
+                .with_claim(ctx.claim.clone())
+                // Carry the service name onto the task (ADR-0067), beside the claim:
                 // the claude `session` id folds `<service>/<agent>/<key>`, so two
                 // services grooming one unit never share a conversation. `None` outside
                 // a supervised service.
@@ -1069,7 +1069,7 @@ impl<'a> Interpreter<'a> {
                         // Report the per-run usage to any attached observer (the dashboard
                         // folds it into per-service + session token/cost totals). Emitted
                         // here, where the envelope metadata is already in hand; one event
-                        // per `run_agent` step, so a multi-agent fire accumulates naturally.
+                        // per `run_agent` step, so a multi-agent run accumulates naturally.
                         ctx.report.agent_finished(turns, tokens, cost);
                         Flow {
                             signal: Signal::Proceed,
@@ -1461,10 +1461,10 @@ impl<'a> Interpreter<'a> {
                 // Raise reload intent onto the existing coalescing channel (the one
                 // SIGHUP / the wire `reload` feed) and return immediately. The step
                 // must NOT reconcile inline: a body reloading the config that defines
-                // its own running workflow would swap the world mid-fire — a
+                // its own running workflow would swap the world mid-run — a
                 // reentrancy hazard. It only breadcrumbs; the main loop applies the
-                // reload between fires (ADR-0028), so the in-flight run finishes
-                // against its original config and the new one lands on the next fire.
+                // reload between runs (ADR-0028), so the in-flight run finishes
+                // against its original config and the new one lands on the next run.
                 ctx.report.reload_requested();
                 Flow::proceed()
             }
@@ -1477,7 +1477,7 @@ impl<'a> Interpreter<'a> {
                 // own state lock for a `usize` write and a `notify_all`, and this body
                 // holds a queue *guard*, not that lock, so a service on `build` narrowing
                 // `build` cannot deadlock against itself, and the guard it holds is
-                // untouched by the narrowing (a narrowed lane runs its in-flight fires to
+                // untouched by the narrowing (a narrowed lane runs its in-flight runs to
                 // their own end and simply stops granting).
                 //
                 // One `OK` line, not a `RUN`/`OK` pair: there is no duration to bracket —
@@ -1504,11 +1504,11 @@ impl<'a> Interpreter<'a> {
                 //
                 // §6's "self actions must defer" is free, and for a stronger reason
                 // than the ADR states: the supervisor is free to dispatch a queued
-                // `Stop(self)`/`Restart(self)` *while* this fire is still in flight —
+                // `Stop(self)`/`Restart(self)` *while* this run is still in flight —
                 // the select loop and the service thread are concurrent. It is safe
                 // anyway because `dispatch_control` only flips the service's
                 // `StopToken` and off-loads the join to a joiner thread, and that token
-                // is read at the trigger's drive-loop boundary, so the in-flight fire
+                // is read at the trigger's drive-loop boundary, so the in-flight run
                 // always finishes through `cleanup`. Nothing re-enters this body.
                 // A `Named` operand addresses the whole **instance family** it is the base
                 // of (ADR-0047 decision #8): `afkd_stop bosse` reaches `bosse` and every
@@ -1534,7 +1534,7 @@ impl<'a> Interpreter<'a> {
                     },
                     LifecycleAction::Stop => ServiceControl::Stop(name.clone()),
                     LifecycleAction::Restart => ServiceControl::Restart { name: name.clone() },
-                    LifecycleAction::Trigger => ServiceControl::Fire { name: name.clone() },
+                    LifecycleAction::Trigger => ServiceControl::Run { name: name.clone() },
                 };
                 // The default turns on the **target**, not the verb (§4): a `Named` other
                 // service waits, and a step naming its own service does not. `self` needs
@@ -3707,7 +3707,7 @@ mod tests {
             .map(|command| match command {
                 ServiceControl::Start { name, .. }
                 | ServiceControl::Restart { name }
-                | ServiceControl::Fire { name } => name.as_str(),
+                | ServiceControl::Run { name } => name.as_str(),
                 ServiceControl::Stop(name) | ServiceControl::Force(name) => name.as_str(),
                 other => panic!("not a name-addressed lifecycle command: {other:?}"),
             })
@@ -3761,7 +3761,7 @@ mod tests {
             "got {sent:?}"
         );
 
-        // `afkd_trigger` is exactly the `t`-key path — the same `Fire` the dashboard
+        // `afkd_trigger` is exactly the `t`-key path — the same `Run` the dashboard
         // sends, so the `m` manual-run accounting is inherited unchanged.
         let (_, sent) = dispatched(
             lifecycle(
@@ -3771,7 +3771,7 @@ mod tests {
             Some("me"),
         );
         assert!(
-            matches!(sent.as_slice(), [ServiceControl::Fire { name }] if name == "db"),
+            matches!(sent.as_slice(), [ServiceControl::Run { name }] if name == "db"),
             "got {sent:?}"
         );
     }
@@ -5662,7 +5662,7 @@ mod tests {
     /// A two-`run_agent` body folds cost/turns/tokens up through `run_collecting`:
     /// each is the sum of the confirmed envelope values, and the outcome is the
     /// terminal `Proceed`. The duration is left `ZERO` here — the `ReportingRunner`
-    /// stamps the authoritative fire span, not the interpreter.
+    /// stamps the authoritative run span, not the interpreter.
     #[test]
     fn run_collecting_sums_confirmed_cost_turns_and_tokens() {
         let mut p = Parts::new();
@@ -6036,7 +6036,7 @@ mod tests {
             node: None,
         };
         // The `Prompt::File` must resolve (else the run faults before the deadline
-        // fires); give the mock fs the prompt file so the label carries its token.
+        // runs); give the mock fs the prompt file so the label carries its token.
         fs.put("/work/docs/agents/fix.md", "fix it");
         let c = ctx().with_narration(Some(narration));
         let signal = interp.run(
@@ -6246,7 +6246,7 @@ mod tests {
     const RUN_DIR: &str =
         "/home/u/.local/state/afkd/runs/afkd::selfdev/260721-073711-card-RpIanT60-1";
 
-    /// A context shaped like a real fire's: `scratch_dir` set to a stamped run dir, so
+    /// A context shaped like a real run's: `scratch_dir` set to a stamped run dir, so
     /// `run_context_map` yields `scratch_dir`=`RUN_DIR` and `name`=its leaf. The
     /// `AFKD_SCRATCH_DIR` env var still rides in `extra_env` (the child-env value afkd
     /// injects, exactly as `context_for` leaves it), but the late bind reads
@@ -6491,11 +6491,11 @@ mod tests {
     }
 
     #[test]
-    fn run_name_late_binds_during_a_run_from_the_scratch_leaf() {
+    fn run_id_late_binds_during_a_run_from_the_scratch_leaf() {
         // `@{run:name}` resolves throughout `init`/`run`/`cleanup`,
         // not just in a post-run comment — the leaf of `ctx.scratch_dir`, the SAME string
-        // `RunFacts::run_name` reads back off the run dir. `write_file "@{run:name}.md"`
-        // therefore names a file after the fire's own run name.
+        // `RunFacts::run_id` reads back off the run dir. `write_file "@{run:name}.md"`
+        // therefore names a file after the run's own run id.
         let p = Parts::new();
         p.commands.push(CommandStatus::ok());
         let signal = p.run_in(
@@ -6510,7 +6510,7 @@ mod tests {
         assert_eq!(
             p.commands.seen(),
             vec!["printf plan > 260721-073711-card-RpIanT60-1.md".to_string()],
-            "the run name (the scratch leaf) is bound during the run"
+            "the run id (the scratch leaf) is bound during the run"
         );
     }
 

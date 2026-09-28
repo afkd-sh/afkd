@@ -443,7 +443,7 @@ pub enum ConfigError {
     /// The exact shape of [`Self::UnknownSandbox`]: the reference is resolved at load
     /// against the defined workflows — local-first from the defining namespace, then
     /// global (ADR-0072 §3) — so a name that resolves nowhere is a fault here rather
-    /// than an interpreter crash on the service's first fire. Carries a "did you
+    /// than an interpreter crash on the service's first run. Carries a "did you
     /// mean …?" candidate when a defined workflow name is a plausible typo, and the
     /// line `0` a step reference always reports (a `Step` records none).
     #[error("unknown workflow: {name} (line {line})")]

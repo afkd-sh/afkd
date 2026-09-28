@@ -123,7 +123,7 @@ pub fn run_headless(
     // Single-instance guard (headless daemon hardening, ADR-0058/0059): the caller
     // acquired the instance lock — refusing a second supervisor in this afkd home —
     // *before* printing the service plan, and handed us the held `_lock`. Two daemons
-    // would double-fire every trigger and race the same forge claim, and the per-home
+    // would double-run every trigger and race the same forge claim, and the per-home
     // status snapshot + claim journal assume one writer. The bound `_lock` holds the
     // `flock` for the whole run (it releases on return, or on a crash).
 
@@ -198,7 +198,7 @@ pub fn run_headless(
     // that fans every engine event out to attached clients while still forwarding to the
     // `HeadlessReporter` (status file + running set + daemon log); it is the one Arc
     // handed to `build_first` (trigger-origin diagnostics), to `Supervisor` (the
-    // fire/lifecycle events), and to every `headless_reload` build below, so no seam —
+    // run/lifecycle events), and to every `headless_reload` build below, so no seam —
     // and no reload-added service — bypasses clients. `socket_host` is kept in
     // scope for the whole run — a reload broadcasts its outcome through it, and its `Drop`
     // unlinks the socket after a clean drain.
@@ -368,7 +368,7 @@ pub fn run_headless(
     }
 
     // Hand the socket host the same retained lane registry, so an operator's `+`/`-` moves
-    // the lane the fires actually wait on and the attach snapshot reads each card's
+    // the lane the runs actually wait on and the attach snapshot reads each card's
     // parallelism off the live slot rather than off the config (ADR-0060 §2's relay posture:
     // the host is handed the collaborator, it does not go looking for one).
     //
@@ -597,7 +597,7 @@ pub fn run_headless(
     let outcome = outcome_of(shutdown);
 
     // Empty-cgroup guarantee (ADR-0058): strictly AFTER `handle.join()` — every drain
-    // is complete and every fire's process group already reaped — a `--managed` daemon
+    // is complete and every run's process group already reaped — a `--managed` daemon
     // SIGKILLs any straggler pinned in its own cgroup (a leaked e2e test daemon, a tool
     // orphaned by a watchdog) so systemd relaunches the self-update within `RestartSec`
     // instead of stalling `TimeoutStopSec` waiting for the cgroup to empty. The sweep is
@@ -1226,7 +1226,7 @@ pub(crate) fn service_state(
         // Likewise never stale at the seed; the stale bit is folded in later by
         // `broadcast_reload_result` when a running service's definition drifts (ADR-0028).
         stale: false,
-        // The next-fire countdown is live state, not a config seed: the drive loop reports
+        // The next-run countdown is live state, not a config seed: the drive loop reports
         // it once armed and the snapshot stamps it fresh (ADR-0070). The seed carries `None`.
         next_ms: None,
         // Idle-since is live state, not a config seed: the daemon stamps it fresh from its
@@ -1239,7 +1239,7 @@ pub(crate) fn service_state(
         // Poller-ness is a static property of the trigger kind (ADR-0070 §4b), so it is
         // decided here at the seed and rides the wire — the tui never learns a kind exists.
         is_poller: is_poller(&svc.trigger.kind, providers),
-        // Cumulative usage starts at zero and is folded onto the entry as agent fires
+        // Cumulative usage starts at zero and is folded onto the entry as agent runs
         // finish (host `emit`); the snapshot then carries the running total.
         tokens: 0,
         cost: 0.0,
@@ -1249,7 +1249,7 @@ pub(crate) fn service_state(
         poisoned: false,
         // The run history is disk state, not a config seed: `SocketHost::start` stamps each
         // entry from the service's own run dirs (`backfill::run_history_seed`) and the live
-        // fire fold extends it from there. The seed carries zeros.
+        // run fold extends it from there. The seed carries zeros.
         runs_total: 0,
         run_failures_total: 0,
         run_time_total_ms: 0,
@@ -1259,12 +1259,12 @@ pub(crate) fn service_state(
 
 /// Whether a trigger `kind` is a **poller** — a loop that *checks* an upstream on a
 /// cadence and reports the countdown to its next check, as opposed to a scheduler that
-/// fires at a promised time. Exactly the kinds driven by the engine's `drive_poll_loop`,
+/// runs at a promised time. Exactly the kinds driven by the engine's `drive_poll_loop`,
 /// which today is every plugin trigger kind, whatever its plugin polls; no compiled-in
 /// kind is one. Feeds [`ServiceState::is_poller`], which crosses the wire and lands on the
 /// card but is now **render-unused** — the `~` sigil it once drove on the `Next` cell was
 /// dropped (ADR-0070 §4b). The built-in schedulers (interval/daily/hourly/monthly) and the
-/// fire-on-event kinds (fswatch/webhook/none) are **not** pollers.
+/// run-on-event kinds (fswatch/webhook/none) are **not** pollers.
 fn is_poller(kind: &str, providers: &ProviderRegistry) -> bool {
     providers.plugin_trigger(kind).is_some()
 }
@@ -1274,7 +1274,7 @@ fn is_poller(kind: &str, providers: &ProviderRegistry) -> bool {
 /// flag, the dashboard group, the icon, the service's own sentence, and the `queue` lane
 /// with the level it waits at.
 /// The reload's changed-set keys on these differing (not on `state`, which an autostart flip
-/// moves, nor `busy_ms`, which is per-fire), so a cosmetic-only drift — an icon recolour
+/// moves, nor `busy_ms`, which is per-run), so a cosmetic-only drift — an icon recolour
 /// included — still pushes a `Changed`, and a state-only flip does not. A lane move is in
 /// the set because the info view's `Queue` row would otherwise freeze on an attached
 /// client's boot seed; the level is in for the same reason, since a `priority` edit changes
@@ -1386,7 +1386,7 @@ fn capitalize_first(s: &str) -> String {
 /// and one with none degrades to the bare noun; the dropped facets (`days`, `between`,
 /// `day`, `timezone`) lie one-per-row in the info view, which is where the full config
 /// belongs. Pollers stay bare: `poll_interval` is how often afkd *checks* an upstream, not
-/// a promised firing time.
+/// a promised run time.
 ///
 /// This vocabulary diverges from [`trigger_detail`]'s on purpose — the info view's `Kind`
 /// row still reads the config word `daily`. The detail page is where the operator reads the
@@ -1732,7 +1732,7 @@ impl Reporter for HeadlessReporter {
         if let Some(status) = self.status() {
             status.queued(service, queue);
         }
-        // The one per-fire verb in the transcript, taken deliberately — see the
+        // The one per-run verb in the transcript, taken deliberately — see the
         // `DaemonLog::service` doc for why it earns its place there.
         self.daemon.service(service, "queued", Some(queue));
     }
@@ -1742,7 +1742,7 @@ impl Reporter for HeadlessReporter {
             status.checking(service);
         }
         // No transcript line, deliberately — and unlike `queued`, which earns one because
-        // only a genuinely contended lane ever emits it. A check fires on **every** beat of
+        // only a genuinely contended lane ever emits it. A check runs on **every** beat of
         // **every** poller, forever, so a line here would bury the transcript. The state's
         // surfaces are the badge, `status.json` and the wire.
     }
@@ -1754,9 +1754,9 @@ impl Reporter for HeadlessReporter {
         // No transcript line, for the same reason as the open above.
     }
 
-    fn fire_started(&self, service: &str) {
+    fn run_started(&self, service: &str) {
         if let Some(status) = self.status() {
-            status.fire_started(service);
+            status.run_started(service);
         }
     }
 
@@ -1766,15 +1766,15 @@ impl Reporter for HeadlessReporter {
         }
     }
 
-    fn fire_ok(&self, service: &str, elapsed: Duration) {
+    fn run_ok(&self, service: &str, elapsed: Duration) {
         if let Some(status) = self.status() {
-            status.fire_ok(service, elapsed.as_millis() as u64);
+            status.run_ok(service, elapsed.as_millis() as u64);
         }
     }
 
-    fn fire_failed(&self, service: &str, reason: &str, elapsed: Duration) {
+    fn run_failed(&self, service: &str, reason: &str, elapsed: Duration) {
         if let Some(status) = self.status() {
-            status.fire_failed(service, reason, elapsed.as_millis() as u64);
+            status.run_failed(service, reason, elapsed.as_millis() as u64);
         }
     }
 
@@ -1838,7 +1838,7 @@ impl Reporter for HeadlessReporter {
         // Feed the coalescing reload channel — the SAME call the wire `reload_trigger`
         // closure makes (a SIGHUP raises it too). The main loop parks on `next_reload`,
         // wakes with `Wake::Reload`, and runs `headless_reload` (reconcile +
-        // `broadcast_reload_result`) between fires (ADR-0028). Non-blocking: the in-flight
+        // `broadcast_reload_result`) between runs (ADR-0028). Non-blocking: the in-flight
         // step that ran `afkd_reload` finishes against its original config.
         self.listener.request_reload();
     }
@@ -2023,7 +2023,7 @@ mod tests {
 
     #[test]
     fn an_afkd_queue_widen_frees_a_waiter_at_once() {
-        // The widen is immediate — a fire waiting at the lane's door starts without
+        // The widen is immediate — a run waiting at the lane's door starts without
         // waiting for the body that widened it to finish. Driven through the step's own
         // seam (the reporter hop) over a **real** `QueueRegistry`, so what is measured is
         // the live lane rather than a stub's bookkeeping.
@@ -2031,9 +2031,9 @@ mod tests {
         queues.apply_parallelism(&load_src(&lane_src("queue heavy")).queues);
         let reporter = lane_reporter(&queues, Arc::new(DaemonLog::disabled()));
         let slot = queues.slot("heavy");
-        assert_eq!(slot.parallelism(), 1, "a bare declaration is one fire wide");
+        assert_eq!(slot.parallelism(), 1, "a bare declaration is one run wide");
 
-        // One fire in the lane and one parked at its door.
+        // One run in the lane and one parked at its door.
         let (granted_tx, granted_rx) = std::sync::mpsc::channel();
         let (holder, release_holder) = park_on_lane(Arc::clone(&slot), "swap", granted_tx.clone());
         wait_until(|| slot.held() == 1);
@@ -2068,7 +2068,7 @@ mod tests {
     fn an_afkd_queue_narrow_keeps_its_own_body_and_admits_nobody() {
         // A body on lane `heavy` that narrows `heavy` to 1 keeps running to its own
         // end, and the lane admits nobody new until it is back under the new width — no
-        // fire is interrupted, and nothing deadlocks. The narrowing call is made **by a
+        // run is interrupted, and nothing deadlocks. The narrowing call is made **by a
         // thread that is itself holding a guard on that lane**, which is the self-deadlock
         // the step would hit if it took the lane's own lock rather than its state lock.
         let queues = QueueRegistry::new();
@@ -2109,11 +2109,11 @@ mod tests {
         assert_eq!(
             slot.held(),
             2,
-            "neither in-flight fire was taken from — `held` outruns the new width while it \
+            "neither in-flight run was taken from — `held` outruns the new width while it \
              drains"
         );
 
-        // A third fire arriving now waits, and keeps waiting while the lane is over-full.
+        // A third run arriving now waits, and keeps waiting while the lane is over-full.
         let (third, release_third) = park_on_lane(Arc::clone(&slot), "docs", granted_tx);
         wait_until(|| slot.waiting() == 1);
         assert!(
@@ -2457,7 +2457,7 @@ mod tests {
     #[test]
     fn is_poller_is_true_for_exactly_the_plugin_kinds() {
         // ADR-0070 §4b: a `drive_poll_loop`-driven kind is a poller, and that is every
-        // plugin trigger kind; the built-in schedulers and fire-on-event kinds are not.
+        // plugin trigger kind; the built-in schedulers and run-on-event kinds are not.
         // Pins the classification set (still carried on the wire, though render-unused
         // since the `~` sigil was dropped), over one registry that carries both tiers.
         let tmp = tempfile::tempdir().expect("tempdir");
@@ -2604,7 +2604,7 @@ mod tests {
             "an identical state is not a drift"
         );
         // …and live-state churn over a lane-holding base is still not a drift: a service
-        // waiting on (or holding) its lane must not push a `Changed` on every fire.
+        // waiting on (or holding) its lane must not push a `Changed` on every run.
         let busier = ServiceState {
             state: "busy".into(),
             busy_ms: 4200,
@@ -2683,7 +2683,7 @@ mod tests {
             "an identical state is not a drift"
         );
         // …and live-state churn over a levelled base is still not a drift: a service waiting
-        // at its level must not push a `Changed` on every fire.
+        // at its level must not push a `Changed` on every run.
         let busier = ServiceState {
             state: "busy".into(),
             busy_ms: 4200,
@@ -3156,7 +3156,7 @@ mod tests {
     #[test]
     fn trigger_label_describes_each_schedule() {
         // The whole point of the column: two schedulers of the same kind that differ only in
-        // their firing time must read differently, so an operator does not have to open the
+        // their run time must read differently, so an operator does not have to open the
         // info view to learn when anything runs.
         assert_eq!(label_of(r#"daily { at "02:00" }"#), "Daily at 02:00");
         assert_eq!(label_of(r#"daily { at "01:00" }"#), "Daily at 01:00");
@@ -3309,17 +3309,17 @@ mod tests {
         assert!(!reload_summary(1, 2, 1, 1, 1, true).contains('\n'));
     }
 
-    /// How many fires of `service` have ended, on either verdict — the one-shot guard's
-    /// witness: a fixture that re-fired would count more than one. The shared recorder
-    /// spells the two verdicts apart (`fire_ok:{svc}` / `fire_failed:{svc}:{reason}`), so
-    /// the fold back to "a fire ended" lives here rather than in the double.
-    fn fires_ended(reporter: &RecordingReporter, service: &str) -> usize {
+    /// How many runs of `service` have ended, on either verdict — the one-shot guard's
+    /// witness: a fixture that rerun would count more than one. The shared recorder
+    /// spells the two verdicts apart (`run_ok:{svc}` / `run_failed:{svc}:{reason}`), so
+    /// the fold back to "a run ended" lives here rather than in the double.
+    fn runs_ended(reporter: &RecordingReporter, service: &str) -> usize {
         reporter
             .snapshot()
             .iter()
             .filter(|e| {
-                **e == format!("fire_ok:{service}")
-                    || e.starts_with(&format!("fire_failed:{service}:"))
+                **e == format!("run_ok:{service}")
+                    || e.starts_with(&format!("run_failed:{service}:"))
             })
             .count()
     }
@@ -3401,11 +3401,11 @@ mod tests {
     /// stop **SIGKILLs its in-flight run's child process group**, so a side-effecting child
     /// (the analogue of a `claude` agent still running to send its mail) never completes.
     ///
-    /// The fire announces itself on the `ready` FIFO, then parks forever reading a `wedge`
+    /// The run announces itself on the `ready` FIFO, then parks forever reading a `wedge`
     /// FIFO nobody writes, and only afterwards WOULD touch a `finished` marker (its side
     /// effect). We wedge it with a control-`Stop` — the blocked read ignores the cooperative
     /// token, so the stop's join blocks and the service pins `Stopping` — then `Force` it.
-    /// Force must resolve the wedged fire's run token via the registry `build_first` returned
+    /// Force must resolve the wedged run's run token via the registry `build_first` returned
     /// (and the runner wrote) and cut the child group NOW, and the kill is then observed
     /// **exactly**: reading `ready` to EOF returns only once every writer's fd has closed,
     /// i.e. once the child group is dead, at which point `finished.marker` can never appear.
@@ -3413,17 +3413,17 @@ mod tests {
     /// returned, or returned but not handed to the runners) also fails here.
     ///
     /// The fixture's `test ! -f started.marker` guard is **load-bearing**, not decoration: it
-    /// holds the 50 ms interval trigger to exactly one fire, so exactly one process ever holds
-    /// `ready`'s write end and EOF ⇔ that child died. A second fire would keep that fd open
+    /// holds the 50 ms interval trigger to exactly one run, so exactly one process ever holds
+    /// `ready`'s write end and EOF ⇔ that child died. A second run would keep that fd open
     /// and the EOF read would never return, so the proof is void without the guard — which
     /// would surface as this test timing out on its bounded read, not as a silent pass.
     #[test]
-    fn force_stopping_a_wedged_fire_kills_the_child_before_its_side_effect() {
+    fn force_stopping_a_wedged_run_kills_the_child_before_its_side_effect() {
         use std::io::Read;
 
         let dir = tempfile::TempDir::new().unwrap();
         let work = dir.path().display();
-        // Both FIFOs exist before the supervisor starts, so the first fire's shell finds them
+        // Both FIFOs exist before the supervisor starts, so the first run's shell finds them
         // (a redirection from a missing path fails instead of parking).
         let ready = dir.path().join("ready");
         let wedge = dir.path().join("wedge");
@@ -3448,7 +3448,7 @@ mod tests {
         ));
 
         // Started barrier: opening the read end parks until the child opens the write end, so
-        // this returns exactly when the fire is live — and the child then parks opening
+        // this returns exactly when the run is live — and the child then parks opening
         // `wedge` for read, which nobody ever writes. No poll, no arming window.
         let mut ready_end = std::fs::File::open(&ready).expect("open the ready FIFO for read");
 
@@ -3461,10 +3461,10 @@ mod tests {
                 .wait_for("stopping:worker", Duration::from_secs(10)),
             "the stop never flipped the service's token",
         );
-        // Force it: resolve the wedged fire's run token and SIGKILL its child group NOW.
+        // Force it: resolve the wedged run's run token and SIGKILL its child group NOW.
         sup.control.send(ServiceControl::Force("worker".into()));
 
-        // The service poisoned (the force-abandon fired) …
+        // The service poisoned (the force-abandon ran) …
         assert!(
             sup.reporter
                 .wait_for("abandoned:worker", Duration::from_secs(10)),
@@ -3487,24 +3487,24 @@ mod tests {
             "Force SIGKILLed the child group, so the side-effecting step never completed",
         );
 
-        // Drain: the leaked joiner's killed fire returns, and the interrupt ends the run.
+        // Drain: the leaked joiner's killed run returns, and the interrupt ends the run.
         sup.inbox.raise();
         assert_eq!(sup.handle.join().unwrap(), Shutdown::Graceful);
     }
 
     /// The feedback's central wiring risk, asserted directly: the `ActiveRuns` `build_first`
     /// **returns** is the very one the built [`ServiceRunner`]s **write** into. Drive a real
-    /// fire through the production seam and observe the run token appear in the RETURNED
-    /// registry while the fire is live, then clear once it ends — so a mint-but-don't-return
+    /// run through the production seam and observe the run token appear in the RETURNED
+    /// registry while the run is live, then clear once it ends — so a mint-but-don't-return
     /// (or return-a-different-Arc) mis-wire, which would silently defeat Force, reddens here.
     ///
-    /// The fire is held live on a `ready`/`release` FIFO pair rather than a sleep, so both
+    /// The run is held live on a `ready`/`release` FIFO pair rather than a sleep, so both
     /// halves are observed at the exact edge. As in the force-stop test the fixture's
-    /// `test ! -f fired.marker` guard holds the interval trigger to one fire — without it a
-    /// re-fire would repopulate the registry after the first fire ended and the closing
-    /// assertion would flap. The recorder's ended-fire count pins that guard directly.
+    /// `test ! -f ran.marker` guard holds the interval trigger to one run — without it a
+    /// rerun would repopulate the registry after the first run ended and the closing
+    /// assertion would flap. The recorder's ended-run count pins that guard directly.
     #[test]
-    fn a_live_fires_token_appears_in_the_returned_active_runs() {
+    fn a_live_runs_token_appears_in_the_returned_active_runs() {
         let dir = tempfile::TempDir::new().unwrap();
         let work = dir.path().display();
         let ready = dir.path().join("ready");
@@ -3518,8 +3518,8 @@ mod tests {
                   work_dir "{work}"
                   trigger interval {{ every "50ms" }}
                   run {{
-                    if run_cmd "test ! -f fired.marker" {{
-                      run_cmd "touch fired.marker && exec 3>{ready} && read _ < {release}"
+                    if run_cmd "test ! -f ran.marker" {{
+                      run_cmd "touch ran.marker && exec 3>{ready} && read _ < {release}"
                     }}
                   }}
                 }}
@@ -3529,33 +3529,33 @@ mod tests {
             release = release.display(),
         ));
 
-        // Opening the read end parks until the fire's child opens the write end, so the fire
+        // Opening the read end parks until the run's child opens the write end, so the run
         // is provably live here: its run token is registered under the service in the returned
         // registry — proof the returned Arc IS the one the runner writes.
         let ready_end = std::fs::File::open(&ready).expect("open the ready FIFO for read");
         assert!(
             !sup.active_runs.tokens_for("worker").is_empty(),
-            "the live fire's token never reached the returned active-run registry",
+            "the live run's token never reached the returned active-run registry",
         );
 
-        // Release the child, then block on the fire's own end edge — no timer either side.
+        // Release the child, then block on the run's own end edge — no timer either side.
         std::fs::write(&release, b"go\n").expect("release the wedged child");
         assert!(
             sup.reporter.wait_for_any(
-                &["fire_ok:worker", "fire_failed:worker:"],
+                &["run_ok:worker", "run_failed:worker:"],
                 Duration::from_secs(10)
             ),
-            "the released fire never ended",
+            "the released run never ended",
         );
         drop(ready_end);
         assert!(
             sup.active_runs.tokens_for("worker").is_empty(),
-            "the finished fire's token was never deregistered from the returned registry",
+            "the finished run's token was never deregistered from the returned registry",
         );
         assert_eq!(
-            fires_ended(&sup.reporter, "worker"),
+            runs_ended(&sup.reporter, "worker"),
             1,
-            "the fixture's marker guard must hold the trigger to exactly one fire",
+            "the fixture's marker guard must hold the trigger to exactly one run",
         );
 
         sup.inbox.raise();
@@ -3564,10 +3564,10 @@ mod tests {
 
     // --- ADR-0070 fan-out: the reload build binds the SAME observer boot does ---------
 
-    // The probe below is `engine::testutil`'s shared recorder with `recording_next_fire()`
+    // The probe below is `engine::testutil`'s shared recorder with `recording_next_run()`
     // opted in — off by default because a drive loop emits the countdown every beat. It
     // records the two trigger-origin report kinds a reload-added service must still reach
-    // an attached client with: the next-fire countdown (`Next Run`), bucketed to
+    // an attached client with: the next-run countdown (`Next Run`), bucketed to
     // presence because the fixture jitters the instant, and the trigger's own diagnostics
     // (a vendor poll/claim fault lands on `service_error`). Both travel through the SAME
     // per-service `ReportHandle` the build path stamps onto the trigger, so recording both
@@ -3594,7 +3594,7 @@ mod tests {
     /// Drive exactly one trigger beat of `recipe`. An already-stopped token makes the beat
     /// deterministic and instant: `IntervalTrigger::drive` reports its countdown *before*
     /// the wait (ADR-0070), and a born-stopped child token returns `Interrupted` from
-    /// `wait_or_fire` at once — so no run, no child process, and no sleeping.
+    /// `wait_or_run_now` at once — so no run, no child process, and no sleeping.
     fn drive_one_beat(recipe: &SupervisedService) {
         let stop = StopToken::new();
         stop.stop();
@@ -3690,8 +3690,8 @@ mod tests {
         // string — an edit to either call site fails here. Before the fix the reload half
         // recorded nothing (its services' `ReportHandle`s wrapped the bare
         // `HeadlessReporter`, which fans out to no client) while boot recorded a countdown.
-        let reload_probe = Arc::new(RecordingReporter::new().recording_next_fire());
-        let boot_probe = Arc::new(RecordingReporter::new().recording_next_fire());
+        let reload_probe = Arc::new(RecordingReporter::new().recording_next_run());
+        let boot_probe = Arc::new(RecordingReporter::new().recording_next_run());
         let reload_observer = Arc::clone(&reload_probe) as Arc<dyn Reporter>;
         let boot_observer = Arc::clone(&boot_probe) as Arc<dyn Reporter>;
 
@@ -3711,8 +3711,8 @@ mod tests {
         assert_eq!(
             boot,
             vec![
-                "next_fire:lun::refine:some".to_string(),
-                "next_fire:lun::vendor::sweep:some".to_string(),
+                "next_run:lun::refine:some".to_string(),
+                "next_run:lun::vendor::sweep:some".to_string(),
             ],
             "the shared value must be the namespaced services' countdowns, not nothing",
         );
@@ -3720,7 +3720,7 @@ mod tests {
 
     #[test]
     fn a_reload_added_services_countdown_reaches_the_observer() {
-        let probe = Arc::new(RecordingReporter::new().recording_next_fire());
+        let probe = Arc::new(RecordingReporter::new().recording_next_run());
         let observer = Arc::clone(&probe) as Arc<dyn Reporter>;
         for recipe in reload_recipes(NAMESPACED_FIXTURE, &observer) {
             drive_one_beat(&recipe);
@@ -3728,7 +3728,7 @@ mod tests {
         assert!(
             probe
                 .snapshot()
-                .contains(&"next_fire:lun::refine:some".to_string()),
+                .contains(&"next_run:lun::refine:some".to_string()),
             "a reload-added service's countdown never reached the observer: {:?}",
             probe.snapshot(),
         );
@@ -3804,8 +3804,7 @@ mod tests {
             config: load_src(old_src),
             ..ConfigOfRecord::default()
         };
-        let observer =
-            Arc::new(RecordingReporter::new().recording_next_fire()) as Arc<dyn Reporter>;
+        let observer = Arc::new(RecordingReporter::new().recording_next_run()) as Arc<dyn Reporter>;
         headless_reload(
             &path,
             &ChildProcessGroups::new(),
@@ -3898,7 +3897,7 @@ mod tests {
             ..ConfigOfRecord::default()
         };
         let width = || queues.slot("heavy").parallelism();
-        assert_eq!(width(), 1, "a lane starts one fire wide");
+        assert_eq!(width(), 1, "a lane starts one run wide");
 
         // Applied: the only edit is the declaration's body, and the live lane moves.
         reload_over(
@@ -4806,7 +4805,7 @@ mod tests {
         // instances polling the same board — the orphan on its stashed recipe, plus a fresh
         // one under a name no config mentions. Now: one `Insert` for the new name (parked,
         // so not a second instance) and nothing at all for the orphan (its run is its own,
-        // possibly mid-fire — the card's non-goal).
+        // possibly mid-run — the card's non-goal).
         let renamed = drift_fixture(true, OLD_INIT).replace("infra::mongo", "infra::discuss");
         let commands = reload_commands(
             &drift_fixture(true, OLD_INIT),
@@ -4914,8 +4913,7 @@ mod tests {
             config: load_src(""),
             ..ConfigOfRecord::default()
         };
-        let observer =
-            Arc::new(RecordingReporter::new().recording_next_fire()) as Arc<dyn Reporter>;
+        let observer = Arc::new(RecordingReporter::new().recording_next_run()) as Arc<dyn Reporter>;
         headless_reload(
             &config_path,
             &ChildProcessGroups::new(),

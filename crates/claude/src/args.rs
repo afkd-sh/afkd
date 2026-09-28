@@ -45,14 +45,14 @@ pub(crate) struct SessionArgs {
 pub(crate) enum PromptDelivery {
     /// The prompt is the trailing positional argument, after a `--` terminator, and
     /// the CLI's stdin is closed to it. The launch is a monologue: what the run was
-    /// told at spawn is everything it will ever hear. Every fire without an attached
+    /// told at spawn is everything it will ever hear. Every run without an attached
     /// [`Inbox`](afkd_engine::inbox::Inbox) takes this path, unchanged.
     Positional,
     /// The prompt is delivered as the first message on stdin, in the CLI's
     /// `stream-json` input framing (`--input-format stream-json`), and the pipe stays
     /// open. Further messages written to it are queued into the same conversation and
     /// picked up at the running turn's next tool boundary; the session ends when the
-    /// pipe closes, not when the agent first falls silent. Taken only when the fire
+    /// pipe closes, not when the agent first falls silent. Taken only when the run
     /// carries an inbox, so a producer exists to write those messages.
     Streamed,
 }

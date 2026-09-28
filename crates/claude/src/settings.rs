@@ -145,8 +145,8 @@ pub struct ClaudeAgentConfig {
     /// same Claude grammar as `allowed_tools`; afkd never parses them.
     pub disallowed_tools: Vec<String>,
     /// The **session key** naming a resumable conversation (ADR-0067; unset when
-    /// absent ⇒ a cold session per fire, exactly as before). Free text: an
-    /// `@{run:thread}` in it is resolved per-fire against the claimed unit (one
+    /// absent ⇒ a cold session per run, exactly as before). Free text: an
+    /// `@{run:thread}` in it is resolved per-run against the claimed unit (one
     /// conversation per unit, resumed each poll), a constant is one durable
     /// conversation forever. The worker folds it into a deterministic session id
     /// (`crate::session`) and tries `--resume` before cold-starting under that id —

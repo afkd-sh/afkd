@@ -3,13 +3,13 @@
 //! Unlike `cli.rs` (which asserts routing/usage/config-fault behaviour without
 //! ever letting a service do work), these suites spawn the real `afkd`
 //! binary against a seeded `afkd.conf` and prove the supervisor actually
-//! **fires a trigger, executes steps, and produces observable side effects** —
+//! **runs a trigger, executes steps, and produces observable side effects** —
 //! the layer that was previously untested end-to-end.
 //!
 //! ## Driving a headless run from a non-TTY test
 //!
 //! None of these tests assert anything about the rendered dashboard — they need a
-//! supervised run that fires a trigger and a clean shutdown. That is exactly what the
+//! supervised run that runs a trigger and a clean shutdown. That is exactly what the
 //! **headless** path (a bare `afkd`, no `-i`) provides, and its shutdown is
 //! signal-driven, so the whole PTY / controlling-terminal apparatus is unnecessary
 //! here. The harness spawns bare `afkd` with `HOME` pinned to the run dir and stdin
@@ -24,12 +24,12 @@
 //!
 //! ## Beating interval non-determinism
 //!
-//! An `interval` trigger fires repeatedly until interrupted, so naive
+//! An `interval` trigger runs repeatedly until interrupted, so naive
 //! append-and-count assertions are flaky. Every config here uses a **sentinel
 //! guard** — `if run_cmd "test ! -f done.marker" { …work…; run_cmd "touch done.marker" }`
-//! — so only the *first* fire does work and every later fire is a no-op. This is
-//! race-free because fires are serial (no overlap, ADR-0016 §4): by the second
-//! tick the marker exists, so the artifact is stable no matter how many fires
+//! — so only the *first* run does work and every later run is a no-op. This is
+//! race-free because runs are serial (no overlap, ADR-0016 §4): by the second
+//! tick the marker exists, so the artifact is stable no matter how many runs
 //! happen before we interrupt. The trailing marker doubles as the **observable
 //! completion signal**: once it exists, the work it follows is fully written, so
 //! interrupting is safe.
@@ -61,7 +61,7 @@ use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
 /// The marker every guarded config touches **last**; its appearance means the
-/// fire's observable work has fully completed.
+/// run's observable work has fully completed.
 pub(crate) const DONE: &str = "done.marker";
 
 /// The path to the freshly built `afkd` binary.
@@ -604,7 +604,7 @@ pub(crate) fn spawn_captured(dir: &Path, args: &[&str]) -> CapturedTui {
 /// Like [`spawn_captured`], but sets each `(name, value)` in `extra_env` on the child in
 /// addition to the pinned `HOME` — the frame-capturing counterpart of
 /// [`spawn_headless_with_env`]. The quit-drain test uses it to lead the child's `PATH` with a
-/// stub `claude`, so a `run_agent` fire parks in flight while the drain frame is captured.
+/// stub `claude`, so a `run_agent` run parks in flight while the drain frame is captured.
 /// [`spawn_captured`] delegates here with an empty slice, so existing callers are unchanged.
 pub(crate) fn spawn_captured_with_env(
     dir: &Path,
@@ -886,7 +886,7 @@ pub(crate) fn spawn_headless_with_env(
 /// [`wait_for`]:
 ///
 /// - **Handler installed.** The daemon prints `supervising N service(s)` only *after* its
-///   SIGINT/SIGTERM handler is installed; a test whose service never fires (so has no
+///   SIGINT/SIGTERM handler is installed; a test whose service never runs (so has no
 ///   marker to wait on) blocks on that line before its first signal, so the signal is
 ///   caught by the handler rather than taking SIGINT's default (terminate) disposition.
 /// - **Draining.** On the first interrupt the supervisor prints `Press interrupt again to
@@ -998,12 +998,12 @@ pub(crate) fn spawn_headless_streaming_with_env(
 pub(crate) const DRAIN_NOTICE: &str = "Press interrupt again to force quit.";
 
 /// The banner the headless daemon prints to stderr **after** its signal handler is
-/// installed (`headless.rs`), the barrier a never-firing test blocks on before its first
+/// installed (`headless.rs`), the barrier a never-running test blocks on before its first
 /// signal so the signal is caught rather than taking SIGINT's default disposition.
 pub(crate) const SUPERVISING_BANNER: &str = "supervising";
 
 /// The headless run/observe/signal cycle: spawn a bare `afkd args…` (the console
-/// supervisor), wait until `sentinel` appears — proving a fire completed its
+/// supervisor), wait until `sentinel` appears — proving a run completed its
 /// observable work — then send `signum` (SIGINT/SIGTERM) to drain it and collect the
 /// output. The shared engine behind [`run_observing`] and friends. Panics if the
 /// sentinel never appears within ten seconds.
@@ -1061,7 +1061,7 @@ pub(crate) fn wait_or_kill(child: Daemon, budget: Duration) -> Output {
 }
 
 /// The canonical run/observe/drain cycle: spawn a bare `afkd`, wait until `sentinel`
-/// (relative to `dir`) appears — proving a fire completed its observable work — then
+/// (relative to `dir`) appears — proving a run completed its observable work — then
 /// `SIGINT` for a graceful drain and return the collected output. Panics if the
 /// sentinel never appears within ten seconds.
 pub(crate) fn run_observing(dir: &Path, sentinel: &str) -> Output {
@@ -1105,7 +1105,7 @@ pub(crate) fn run_observing_with_env(
 /// The bare `afkd` run/observe/drain cycle with the civil "now" **pinned** to
 /// `fake_now` (an RFC-3339 instant) via `AFKD_FAKE_NOW` on the child. The scheduled
 /// (`daily`/`hourly`) tests need it to position the binary's calendar just before a
-/// boundary so a wall-clock trigger fires deterministically without real time passing
+/// boundary so a wall-clock trigger runs deterministically without real time passing
 /// (the seam in `crates/system/src/wallclock.rs`). A thin delegate to
 /// [`run_observing_with_env`] over that one variable.
 pub(crate) fn run_observing_bare_at(dir: &Path, sentinel: &str, fake_now: &str) -> Output {
@@ -1285,7 +1285,7 @@ pub(crate) fn manifest_path(home: &Path, name: &str) -> PathBuf {
 /// - `poll` sleeps `poll_delay` before it looks — what a real tracker's list call costs —
 ///   so the check a beat takes is a dwell rather than a sub-frame blink;
 /// - `finish` moves nothing, and each unit's `key` is unique per poll, so an item keeps
-///   firing and pool copies (or repeat polls) never collide in one claim journal.
+///   running and pool copies (or repeat polls) never collide in one claim journal.
 ///
 /// The dashboard noun is `Inbox`. The interpreter is the absolute `python3` the caller
 /// has already gated on ([`python3_available`]).

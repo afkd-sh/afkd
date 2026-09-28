@@ -6,16 +6,16 @@
 //! (pure engine) and satisfied in the effectful adapter crate (`afkd-system`, over a
 //! blocking HTTP server), faked in tests. The split is the same SoC: the adapter is a
 //! **dumb source** that authenticates a request and yields a single "the doorbell
-//! rang" signal, while the engine owns the fire policy (run once, coalesce a burst).
+//! rang" signal, while the engine owns the run policy (run once, coalesce a burst).
 //!
-//! **Doorbell only.** A [`DeliveryOutcome::Fired`] carries no payload — the request
+//! **Doorbell only.** A [`DeliveryOutcome::Delivered`] carries no payload — the request
 //! body is ignored, so no untrusted external data ever reaches the agent. A valid
-//! authenticated request fires the service's `on_trigger` body exactly as the
-//! [`IntervalTrigger`](crate::trigger::IntervalTrigger) fires on a timer.
+//! authenticated request runs the service's `on_trigger` body exactly as the
+//! [`IntervalTrigger`](crate::trigger::IntervalTrigger) runs on a timer.
 //!
 //! **The `id` is the secret.** Authentication is a capability URL: the adapter matches
 //! the request path's id against the registered id (constant-time) and only a match
-//! reaches this source as a `Fired`. The engine never sees the id — it only asks "did
+//! reaches this source as a `Delivered`. The engine never sees the id — it only asks "did
 //! an authenticated request for my id arrive next?".
 //!
 //! Stop is honoured **at the source**: [`WebhookSource::next_delivery`] returns
@@ -39,9 +39,9 @@ use crate::sync::StopToken;
 pub enum DeliveryOutcome {
     /// One or more authenticated requests for this source's id arrived. Carries no
     /// payload — the body is ignored (doorbell only). A burst that buffered during an
-    /// in-flight run is coalesced by the adapter's channel into one `Fired` on the
+    /// in-flight run is coalesced by the adapter's channel into one `Delivered` on the
     /// next call, so the synchronous drive loop collapses it to a single follow-up.
-    Fired,
+    Delivered,
     /// The stop token was flipped before any delivery arrived: the trigger drains.
     Interrupted,
     /// The source has no endpoint: it could not **start** (the address cannot be bound)
@@ -66,8 +66,8 @@ pub trait WebhookSource {
     /// [`DeliveryOutcome::Interrupted`] when `stop` is flipped, or
     /// [`DeliveryOutcome::Failed`] when there is no endpoint left to wait on — the
     /// source could not start, or the one it had died. Deliveries that arrive
-    /// while the engine is busy running a fire are **buffered by the adapter** and
-    /// delivered as one `Fired` on the next call, so the synchronous drive loop never
+    /// while the engine is busy running a run are **buffered by the adapter** and
+    /// delivered as one `Delivered` on the next call, so the synchronous drive loop never
     /// loses a delivery it did not get to read (the single-slot rule, ADR-0016 §4).
     fn next_delivery(&self, stop: &StopToken) -> DeliveryOutcome;
 }

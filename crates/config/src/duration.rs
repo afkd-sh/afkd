@@ -4,7 +4,7 @@
 //! A plain `3m` is a [`DurationSpec::Fixed`]; `2m..3m` is a
 //! [`DurationSpec::Range`] whose [`DurationSpec::sample`] draws a fresh
 //! `Duration` in `[lo, hi]` each time it is read, so repeating timers stop
-//! firing in lockstep. Both ends use the existing duration grammar
+//! running in lockstep. Both ends use the existing duration grammar
 //! ([`crate::cursor::parse_duration`]).
 //!
 //! This module is **pure**: parsing is total, `sample` is a deterministic

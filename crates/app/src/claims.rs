@@ -1,7 +1,7 @@
 //! The file-backed claim journal (ADR-0059): the effectful
 //! [`ClaimJournal`](afkd_engine::claimjournal::ClaimJournal) adapter a headless run
 //! installs, persisting the in-flight forge `unit_key`s to
-//! `~/.local/state/afkd/claims.json` so a crash mid-fire is recoverable.
+//! `~/.local/state/afkd/claims.json` so a crash mid-run is recoverable.
 //!
 //! **Crash-victim snapshot.** On construction the journal loads the persisted set and
 //! *freezes a copy* as the crash victims — the units a previous run left claimed but
@@ -10,10 +10,10 @@
 //! run is never reported as a victim — a config reload can rebuild a trigger and its
 //! reap will still not touch a currently-running claim.
 //! [`abandon`](FileClaimJournal::abandon) is the one deliberate exception: a unit whose
-//! fire is over but whose terminal state never reached the remote is grown *into* the
+//! run is over but whose terminal state never reached the remote is grown *into* the
 //! snapshot, so this process's own reaper retries the recovery on the next poll instead
 //! of the wait falling to the next start. The guarantee survives because the key is
-//! abandoned only after the fire — by then it is a crash victim in all but the crash.
+//! abandoned only after the run — by then it is a crash victim in all but the crash.
 //!
 //! **Process-global.** A run installs one journal for the whole process (via
 //! [`set_claim_journal`]); the vendor forge factories read it ([`current_claim_journal`])
@@ -66,7 +66,7 @@ struct Inner {
     live: BTreeMap<String, BTreeSet<String>>,
     /// The crash victims: a copy of `live` at construction, minus anything reaped since.
     /// `claim` never touches it, so this-run claims are never victims; `abandon` is the
-    /// single writer that grows it, deliberately, for a key whose fire is already over.
+    /// single writer that grows it, deliberately, for a key whose run is already over.
     victims: BTreeMap<String, BTreeSet<String>>,
 }
 
@@ -209,7 +209,7 @@ mod tests {
     fn in_flight_returns_the_frozen_startup_victims_not_this_run_claims() {
         let dir = tempfile::TempDir::new().expect("tempdir");
         let path = dir.path().join("claims.json");
-        // Seed a previous run's leftover: `svc` was mid-fire on `r#1` when it crashed.
+        // Seed a previous run's leftover: `svc` was mid-run on `r#1` when it crashed.
         std::fs::write(&path, r#"{"svc":["acme/r#1"]}"#).expect("seed");
 
         let journal = FileClaimJournal::load(path.clone());

@@ -1,9 +1,9 @@
-//! The step-runner seam: the interpreter entry a trigger fires once per cycle,
+//! The step-runner seam: the interpreter entry a trigger runs once per cycle,
 //! plus the arbitrary-body entry the supervisor brackets a drive with.
 //!
 //! A [`StepsRunner`] runs one pass of a service's `on_trigger` body — not a named
 //! `workflow NAME { }`. [`StepsRunner::run_once`] is what a
-//! [`crate::trigger::Trigger`] fires each cycle; an implementation builds a fresh
+//! [`crate::trigger::Trigger`] runs each cycle; an implementation builds a fresh
 //! per-run context and interprets the service's `on_trigger` steps, returning the
 //! run's top-level [`Signal`].
 //!
@@ -12,7 +12,7 @@
 //! run token, **and the same `in_sandbox` policy registry**, ADR-0015 §2). It is
 //! what the supervisor uses to run a service's `init` and `cleanup` bodies around
 //! `trigger.drive(...)` (ADR-0012 §4): the lifecycle wrap is the engine's
-//! bracket, run through the *same* runner that fires `on_trigger`, so no trigger
+//! bracket, run through the *same* runner that runs `on_trigger`, so no trigger
 //! provider learns anything and the `Trigger`/drive seam is unchanged. `run_once`
 //! is then just `run_body` over the service's stored `on_trigger` body. The base
 //! context is unsandboxed (ADR-0015 §3): a policy is applied only by an
@@ -25,14 +25,14 @@ use afkd_config::Step;
 use crate::context::RunContext;
 use crate::signal::Signal;
 
-/// The already-computed facts a single fire produced, surfaced to a vendor's
+/// The already-computed facts a single run produced, surfaced to a vendor's
 /// terminal lifecycle dispatch (`on_done`/`on_fail`) so a post-run action can be
 /// handed what the run actually did (the prerequisite for the `@{run:…}` seam).
 ///
 /// Every field is a value the engine **already** computes and today drops on the
-/// floor: the run's terminal control-flow [`Signal`], the fire's wall-clock span
+/// floor: the run's terminal control-flow [`Signal`], the run's wall-clock span
 /// (the one authoritative duration the [`crate::supervisor::ReportingRunner`]
-/// brackets and hands `fire_ok`/`fire_failed`, ADR-0024), and the run's summed
+/// brackets and hands `run_ok`/`run_failed`, ADR-0024), and the run's summed
 /// agent usage — cost/turns/tokens, the same aggregation the interpreter's
 /// `run_workflow …: finished (<dur>, $<cost>)` line reports. No new measurement is
 /// taken here.
@@ -45,7 +45,7 @@ pub struct RunFacts {
     /// The run's terminal control-flow signal — both the outcome and the
     /// clean/fail discriminator (via [`succeeded`](RunFacts::succeeded)).
     pub outcome: Signal,
-    /// The fire's wall-clock duration, stamped at the `ReportingRunner` bracket
+    /// The run's wall-clock duration, stamped at the `ReportingRunner` bracket
     /// (the one authoritative span, ADR-0024); [`Duration::ZERO`] until stamped.
     pub duration: Duration,
     /// The summed agent cost in USD across the run's `run_agent` steps.
@@ -55,11 +55,11 @@ pub struct RunFacts {
     pub turns: Option<u32>,
     /// The summed token count across the run's agents, merged the same way.
     pub tokens: Option<u64>,
-    /// The name of the run directory this fire wrote under `.afkd/runs/<service>/`
-    /// — the fire's own identity (§5's `<yymmdd>-<hhmmss>[-<ms>]` plus its kind
+    /// The name of the run directory this run wrote under `.afkd/runs/<service>/`
+    /// — the run's own identity (§5's `<yymmdd>-<hhmmss>[-<ms>]` plus its kind
     /// suffix), stamped by the `ServiceRunner` from the directory it actually used
     /// rather than recomputed; `None` until stamped.
-    pub run_name: Option<String>,
+    pub run_id: Option<String>,
 }
 
 impl RunFacts {
@@ -74,12 +74,12 @@ impl RunFacts {
             cost: 0.0,
             turns: None,
             tokens: None,
-            run_name: None,
+            run_id: None,
         }
     }
 
     /// The neutral "no run happened" value: a [`Signal::Proceed`] outcome with
-    /// zeroed facts. Passed to the pre-run `on_claim` dispatch (no fire has run at
+    /// zeroed facts. Passed to the pre-run `on_claim` dispatch (no run has run at
     /// claim time) and by unit-test callers that dispatch actions directly.
     pub fn none() -> Self {
         RunFacts::of(Signal::Proceed)
@@ -92,22 +92,22 @@ impl RunFacts {
         !matches!(self.outcome, Signal::Fault(_))
     }
 
-    /// Stamp the fire's measured wall-clock span onto these facts (the
+    /// Stamp the run's measured wall-clock span onto these facts (the
     /// `ReportingRunner` bracket, ADR-0024).
     pub(crate) fn with_duration(mut self, duration: Duration) -> Self {
         self.duration = duration;
         self
     }
 
-    /// Stamp the name of the run directory this fire used onto these facts (the
+    /// Stamp the name of the run directory this run used onto these facts (the
     /// `ServiceRunner` seam, which owns the dir it minted/was handed).
-    pub fn with_run_name(mut self, name: impl Into<String>) -> Self {
-        self.run_name = Some(name.into());
+    pub fn with_run_id(mut self, name: impl Into<String>) -> Self {
+        self.run_id = Some(name.into());
         self
     }
 }
 
-/// The interpreter entry a [`crate::trigger::Trigger`] fires once per cycle (the
+/// The interpreter entry a [`crate::trigger::Trigger`] runs once per cycle (the
 /// service's `on_trigger` body), plus the [`run_body`](StepsRunner::run_body)
 /// entry the supervisor uses to run a service's `init`/`cleanup` bodies once each
 /// around the drive loop.
@@ -119,18 +119,18 @@ impl RunFacts {
 /// `on_trigger` spawn is (ADR-0015 §2).
 pub trait StepsRunner {
     /// Run the service's `on_trigger` body once against a context derived from
-    /// `base`. This is the per-fire entry a trigger calls each cycle.
+    /// `base`. This is the per-run entry a trigger calls each cycle.
     fn run_once(&self, base: &RunContext) -> Signal;
 
     /// Run the service's `on_trigger` body once as [`run_once`](StepsRunner::run_once)
     /// does, returning the [`RunFacts`] the run produced — its terminal outcome
     /// plus the already-computed aggregate (cost/turns/tokens, and, at the
-    /// `ReportingRunner`, the stamped fire duration) — rather than the bare
+    /// `ReportingRunner`, the stamped run duration) — rather than the bare
     /// [`Signal`]. The vendor drive loops call this so a run's facts reach the
     /// terminal lifecycle dispatch.
     ///
     /// The two production runners override it (the interpreter folds the aggregate;
-    /// the `ReportingRunner` stamps the authoritative fire span). The default wraps
+    /// the `ReportingRunner` stamps the authoritative run span). The default wraps
     /// [`run_once`](StepsRunner::run_once)'s signal with zeroed facts
     /// ([`RunFacts::of`]), so a test double that only scripts a `Signal` — and
     /// every interval/webhook caller that only wants the signal — needs no change.

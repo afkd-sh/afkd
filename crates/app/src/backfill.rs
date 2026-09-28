@@ -4,15 +4,15 @@
 //! events stream in.
 //!
 //! The daemon keeps no in-memory ring (ADR-0068 decision 5); the durable per-run files are
-//! the only source, so a run that fired while no client watched is still recoverable. This is
+//! the only source, so a run that ran while no client watched is still recoverable. This is
 //! a pure client-side disk read that **reuses the existing readers/folds**: the trace path is
 //! [`tracefile::read_trace_events`] + [`DashboardModel::apply_trace`] (the same fold the live
 //! `Frame::Trace` client runs), and the log path is [`logfile::tail_run_log`] +
 //! [`DashboardModel::apply_log`] — no parallel tree/log logic.
 //!
-//! **The tree is backfilled for every service, busy or not** — a busy (mid-fire) service's
+//! **The tree is backfilled for every service, busy or not** — a busy (mid-run) service's
 //! in-progress run is the newest run dir and folds like any other, so a client attaching N
-//! minutes into a fire recovers the pre-attach subtree instead of a run tree that starts at
+//! minutes into a run recovers the pre-attach subtree instead of a run tree that starts at
 //! the attach instant. The disk-backfill and the live stream overlap on the `[register,
 //! disk-read]` window (an event flushed to `trace.jsonl` before the fan-out is read from both
 //! disk and the buffered live channel), but the per-node id fold is idempotent for that
@@ -42,11 +42,11 @@
 //! of the in-progress run's trailing lines folds once. A remote client's log pane therefore now
 //! seeds the same scrollback a local one does.
 //!
-//! **The daemon's two boot seeds live here as well** — [`newest_fire_run_dir`] (the
+//! **The daemon's two boot seeds live here as well** — [`newest_recorded_run_dir`] (the
 //! `Last Activity` anchor) and [`run_history_seed`] (the run counters the info view's
 //! `Runs`/`Failures`/`Total run time`/`Avg run time` read, and which no client-session fold can
 //! recover) — because both walk the *same* run dirs through the *same* readers and the *same*
-//! one definition of a fire ([`is_fire_node`]). Keeping them beside the client-side window is
+//! one definition of a run ([`is_run_node`]). Keeping them beside the client-side window is
 //! what stops the daemon and a local client drifting on which dirs count as runs.
 //!
 //! All I/O is best-effort: a missing home / runs dir / file yields nothing and never panics.
@@ -67,20 +67,20 @@ use crate::paths::RUNS_LEAF;
 use crate::proto::ServiceState;
 use crate::tracefile::{self, TRACE_FILE};
 
-/// The **tree** backfill's window for one service: the fire-bearing run dirs it folds and their
+/// The **tree** backfill's window for one service: the run-bearing run dirs it folds and their
 /// concatenated events, both oldest→newest. One value because the walk reads each candidate's
 /// `trace.jsonl` exactly **once** ([`tree_backfill_window`]) — the dirs alone would force a second
 /// read — and because both consumers want both halves: the events to fold, and `dirs.last()` as
 /// the **log** tail's anchor (the same newest real dir the tree ends on, never a second picker).
 pub(crate) struct TreeBackfill {
-    /// The fire-bearing run dirs in the window, oldest→newest. Its last entry is the log anchor.
+    /// The run-bearing run dirs in the window, oldest→newest. Its last entry is the log anchor.
     pub(crate) dirs: Vec<PathBuf>,
     /// Every event of those dirs, concatenated in the same oldest→newest order.
     pub(crate) events: Vec<TraceEvent>,
 }
 
 /// One candidate run dir's trace, read once: its events plus the id facts the window walk votes on.
-struct FireRun {
+struct RunTrace {
     /// Every event the dir's `trace.jsonl` parsed to, in write order.
     events: Vec<TraceEvent>,
     /// The lowest / highest `Opened` id in the run.
@@ -101,10 +101,10 @@ struct FireRun {
 /// counterpart in a connected client — and it stops at the newest daemon **generation**. Walking
 /// the trace-bearing dirs newest→oldest ([`recent_run_dirs`], mtime order):
 ///
-/// - a **fire-less** lifecycle dir (a lone `sandbox`/`worktree` scope wrapper, e.g. an empty
+/// - a **runless** lifecycle dir (a lone `sandbox`/`worktree` scope wrapper, e.g. an empty
 ///   `init`/`cleanup` under `in_sandbox`) takes no slot, does not end the walk, and does not vote
-///   on the generation boundary — so right after a reload, before the new generation has fired
-///   anything, the window is still the previous generation's fires and the peek shows the last
+///   on the generation boundary — so right after a reload, before the new generation has run
+///   anything, the window is still the previous generation's runs and the peek shows the last
 ///   real work instead of going blank;
 /// - the walk **stops before** a dir whose highest `Opened` id is at or above the lowest of the
 ///   oldest dir kept so far. Within one generation ids strictly increase in open order, so that
@@ -127,14 +127,14 @@ struct FireRun {
 /// there and shows a shorter history rather than mixing generations. A real dir mtime is
 /// sub-second, so a same-*second* conflict pair still orders correctly and never reaches the
 /// tiebreak. Best-effort: a missing service dir yields nothing; a missing / truncated / garbage
-/// trace records no fire and contributes nothing.
+/// trace records no run and contributes nothing.
 pub(crate) fn tree_backfill_window(service_runs: &Path) -> TreeBackfill {
     let mut kept: Vec<(PathBuf, Vec<TraceEvent>)> = Vec::new();
     // The lowest `Opened` id over the dirs kept so far — the generation's retained floor.
     let mut oldest_min = u64::MAX;
     let mut nodes = 0usize;
     for dir in recent_run_dirs(service_runs, usize::MAX).into_iter().rev() {
-        let Some(run) = read_fire_run(&dir) else {
+        let Some(run) = read_run_trace(&dir) else {
             continue;
         };
         if run.max_id >= oldest_min {
@@ -161,11 +161,11 @@ pub(crate) fn tree_backfill_window(service_runs: &Path) -> TreeBackfill {
 }
 
 /// Read one candidate run dir's `trace.jsonl` **once**, or `None` when it records no real
-/// [fire](is_fire_node) — the per-dir step of [`tree_backfill_window`]'s walk. One read is the
+/// [run](is_run_node) — the per-dir step of [`tree_backfill_window`]'s walk. One read is the
 /// point: the walk visits more dirs than the retired dir cap did, so classifying a dir and then
 /// re-reading it to fold would double every candidate's I/O. Best-effort: a missing / truncated /
-/// garbage trace parses to no fire node and reads as no fire.
-fn read_fire_run(dir: &Path) -> Option<FireRun> {
+/// garbage trace parses to no run node and reads as no run.
+fn read_run_trace(dir: &Path) -> Option<RunTrace> {
     if !is_real_run_dir(dir) {
         return None;
     }
@@ -173,16 +173,16 @@ fn read_fire_run(dir: &Path) -> Option<FireRun> {
     let mut min_id = u64::MAX;
     let mut max_id = 0;
     let mut nodes = 0usize;
-    let mut fire = false;
+    let mut ran = false;
     for ev in &events {
         if let TraceEvent::Opened { node, .. } = ev {
             min_id = min_id.min(node.id);
             max_id = max_id.max(node.id);
             nodes += 1;
-            fire |= is_fire_node(ev);
+            ran |= is_run_node(ev);
         }
     }
-    fire.then_some(FireRun {
+    ran.then_some(RunTrace {
         events,
         min_id,
         max_id,
@@ -213,11 +213,11 @@ pub(crate) fn backfill_latest_runs(
         let service_runs = runs_base.join(afkd_config::name_segment(&svc.name));
         // Trace → the run tree (which feeds the activity peek transitively), reusing the
         // offline reader and the live fold — for **every** service, busy included. A busy
-        // service's in-progress run dir is the newest, so a client attaching mid-fire
+        // service's in-progress run dir is the newest, so a client attaching mid-run
         // recovers its pre-attach subtree; the disk↔live overlap is made safe by the
         // idempotent id fold in `TraceTree::open` (an identical replayed `Opened` is a
         // no-op). Fold the window's dirs **oldest→newest** so the client rebuilds the same
-        // per-service union the live stream did: the init lifecycle (id 1) and each fire
+        // per-service union the live stream did: the init lifecycle (id 1) and each run
         // (ids 2, 3, …) live in separate run dirs, and chronological folding lets a newer
         // generation's first root clear the prior generation via `TraceTree::open`'s
         // generation guard — no disk-side generation bookkeeping.
@@ -229,11 +229,11 @@ pub(crate) fn backfill_latest_runs(
         // **real** run only — the last of the oldest→newest real-run list the tree just folded,
         // *not* a separate picker. Deriving the log anchor from the same trace-filtered list the
         // tree uses is what makes them structurally unable to disagree about which dir is real:
-        // an abandoned trace-less dir (a minted-but-never-written arming/force-fire dir, newest
+        // an abandoned trace-less dir (a minted-but-never-written arming/forced-run dir, newest
         // by mtime) is already excluded, so the log never anchors on an empty dir and renders
         // nothing while the tree shows the real run (Bug A). Latest run only (the tree's
         // multi-run union is a tree concern; the log stays "what just happened"), for **every**
-        // service, busy included: a client attaching mid-fire must see the scrollback that already
+        // service, busy included: a client attaching mid-run must see the scrollback that already
         // exists on disk, not an empty pane that only fills if the in-flight step happens to speak
         // again. The overlap a busy service's live tail then replays is made safe by the ring's own
         // idempotent key — the `LogSeam` armed below. The stamp is split off for correct time
@@ -314,7 +314,7 @@ pub(crate) fn recorded_activity_age(run_dir: &Path) -> Option<Duration> {
 }
 
 /// Whether `path` is a **real** run dir: a directory holding a `trace.jsonl`. An abandoned
-/// force-fire dir (minted, `run.log` only, never a trace) is **not**. [`recent_run_dirs`] filters
+/// forced-run dir (minted, `run.log` only, never a trace) is **not**. [`recent_run_dirs`] filters
 /// on this so a trace-less dir never takes a slot in the tree fold — and, because the log tail
 /// anchors on the newest of *that same* real-run list (see [`backfill_latest_runs`]) rather than a
 /// separate picker, the log can never anchor an empty dir the tree skipped and render nothing
@@ -324,13 +324,13 @@ fn is_real_run_dir(path: &Path) -> bool {
     path.is_dir() && path.join(TRACE_FILE).is_file()
 }
 
-/// Whether one trace event is a **fire**'s: an `Opened` whose kind is neither a
+/// Whether one trace event is a **run**'s: an `Opened` whose kind is neither a
 /// [`Sandbox`](NodeKind::Sandbox) nor a [`Worktree`](NodeKind::Worktree) scope wrapper. The single
-/// definition both fire readers share — [`read_fire_run`]'s full scan (the window walk, which
-/// needs every `Opened`'s id anyway) and [`is_fire_run_dir`]'s short-circuiting `.any` (the
+/// definition both run readers share — [`read_run_trace`]'s full scan (the window walk, which
+/// needs every `Opened`'s id anyway) and [`records_a_run`]'s short-circuiting `.any` (the
 /// activity seed, which wants only the yes/no) — so the window and the seed cannot drift on what
-/// counts as a fire.
-fn is_fire_node(ev: &TraceEvent) -> bool {
+/// counts as a run.
+fn is_run_node(ev: &TraceEvent) -> bool {
     matches!(
         ev,
         TraceEvent::Opened { node, .. }
@@ -338,26 +338,26 @@ fn is_fire_node(ev: &TraceEvent) -> bool {
     )
 }
 
-/// Whether `path` recorded a real **fire**: a real run dir ([`is_real_run_dir`]) whose trace holds
-/// at least one [fire node](is_fire_node). An empty `init`/`cleanup`-under-`in_sandbox`
+/// Whether `path` recorded a real **run**: a real run dir ([`is_real_run_dir`]) whose trace holds
+/// at least one [run node](is_run_node). An empty `init`/`cleanup`-under-`in_sandbox`
 /// lifecycle emits **only** the wrapper (`Start` re-runs `init` on every daemon reload, so a
-/// sandboxed service persists a fire-shaped run dir whose trace is a lone `sandbox` open/close),
-/// so it reads as no fire — where `is_real_run_dir` (presence of a trace) would wrongly count it.
-/// A true `on_trigger` fire, or a sandbox-less service's `guard`/`cmd`, carries a work node and
-/// reads as a fire. Layered on the cheap presence gate, not a replacement: `is_real_run_dir` still
+/// sandboxed service persists a run-shaped run dir whose trace is a lone `sandbox` open/close),
+/// so it reads as no run — where `is_real_run_dir` (presence of a trace) would wrongly count it.
+/// A true `on_trigger` run, or a sandbox-less service's `guard`/`cmd`, carries a work node and
+/// reads as a run. Layered on the cheap presence gate, not a replacement: `is_real_run_dir` still
 /// excludes the trace-less abandoned arming dir before any trace is read. Bounded — the
-/// `.any(..)` short-circuits on the first work node, and a fire-less lifecycle dir is 1-2 lines.
-fn is_fire_run_dir(path: &Path) -> bool {
+/// `.any(..)` short-circuits on the first work node, and a runless lifecycle dir is 1-2 lines.
+fn records_a_run(path: &Path) -> bool {
     is_real_run_dir(path)
         && tracefile::read_trace_events(&path.join(TRACE_FILE))
             .iter()
-            .any(is_fire_node)
+            .any(is_run_node)
 }
 
 /// A service's **recent** run sub-directories under `<state dir>/runs/<service>/`, ordered
 /// oldest→newest by the dir's modification time and capped to the newest `n`. Keys on mtime
-/// (tie-broken by name), *not* the run-name string: the run grammar's optional `-<ms>` conflict
-/// segment sits *before* the kind suffix (`afkd_engine::runname`), so within one second a
+/// (tie-broken by name), *not* the run-id string: the run grammar's optional `-<ms>` conflict
+/// segment sits *before* the kind suffix (`afkd_engine::run_id`), so within one second a
 /// conflict name (`…-128-m`) sorts *before* the earlier natural name (`…-m`) — lexical order is
 /// not chronological there. A dir with no readable `trace.jsonl` (an **abandoned**
 /// empty run dir, minted but never written) is skipped so it never consumes one of the `n`
@@ -388,35 +388,35 @@ fn recent_run_dirs(service_runs: &Path, n: usize) -> Vec<PathBuf> {
 }
 
 /// The newest run sub-directory under a service's `<state dir>/runs/<service>/` that recorded a real
-/// **fire** ([`is_fire_run_dir`]), walking newest→older, or `None` when the dir is missing / holds
-/// no fire — the daemon's boot **activity seed** anchor
+/// **run** ([`records_a_run`]), walking newest→older, or `None` when the dir is missing / holds
+/// no run — the daemon's boot **activity seed** anchor
 /// ([`host::boot_activity_seed`](crate::host)), whose [`recorded_activity_age`] it feeds. Shares
-/// the tree fold's *one* definition of a fire (`is_fire_run_dir`), so the seed and the tree agree
+/// the tree fold's *one* definition of a run (`records_a_run`), so the seed and the tree agree
 /// on which dirs count — the same "one bound, both paths" discipline [`tree_backfill_window`]
-/// applies. Filtering matters here twice over: a just-armed service that has fired nothing has only
+/// applies. Filtering matters here twice over: a just-armed service that has run nothing has only
 /// its **abandoned** arming dir (minted, `run.log`-only, no `trace.jsonl`) — its arm instant is not
-/// activity; and a sandboxed service reloaded by a restart persists a fire-less `init`/`cleanup`
+/// activity; and a sandboxed service reloaded by a restart persists a runless `init`/`cleanup`
 /// lifecycle dir (a lone `sandbox` open/close), whose *reload* instant is likewise not activity.
 /// Both made `Last Activity` collapse onto the daemon's reconcile. Walking uncapped newest→older
-/// (not stopping where [`tree_backfill_window`] does) is deliberate: the last real fire may sit
+/// (not stopping where [`tree_backfill_window`] does) is deliberate: the last real run may sit
 /// *before* the window's generation stop, or past its node bound, and the column must still
-/// surface it — blank only when **no** fire survives on disk. Bounded: [`recent_run_dirs`] reads
+/// surface it — blank only when **no** run survives on disk. Bounded: [`recent_run_dirs`] reads
 /// no traces (it stats for `is_file`/mtime only), so `usize::MAX` costs the same readdir+sort; the
-/// trace peeks happen only in the `find`, newest-first, stopping at the first fire (normally the
+/// trace peeks happen only in the `find`, newest-first, stopping at the first run (normally the
 /// 0th or 1st dir). Best-effort: an unreadable dir or entry is skipped, never a fault.
-pub(crate) fn newest_fire_run_dir(service_runs: &Path) -> Option<PathBuf> {
+pub(crate) fn newest_recorded_run_dir(service_runs: &Path) -> Option<PathBuf> {
     recent_run_dirs(service_runs, usize::MAX)
         .into_iter()
         .rev()
-        .find(|dir| is_fire_run_dir(dir))
+        .find(|dir| records_a_run(dir))
 }
 
 /// One listed run: the dir's own name, when it last wrote, and its verdict — the per-row
 /// payload [`run_listing`] hands `afkd runs` (`crate::runs`).
 ///
 /// `at` and `verdict` are both optional and mean different things: an unstattable dir has no
-/// `at` (nothing on disk says when), and a fire whose root never closed — a run in flight, or a
-/// daemon that went away mid-fire — has no `verdict` and still lists. Filtering the second out
+/// `at` (nothing on disk says when), and a run whose root never closed — a run in flight, or a
+/// daemon that went away mid-run — has no `verdict` and still lists. Filtering the second out
 /// would hide exactly the run an operator most wants to `trace`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RunEntry {
@@ -429,17 +429,17 @@ pub(crate) struct RunEntry {
     pub(crate) verdict: Option<(bool, u64)>,
 }
 
-/// A service's newest `n` **fire-bearing** run dirs, newest first — the whole reader behind
+/// A service's newest `n` **run-bearing** run dirs, newest first — the whole reader behind
 /// `afkd runs` (`crate::runs`), composed from the same three primitives the tree backfill, the
 /// boot activity seed and the info view's counters run on ([`recent_run_dirs`],
-/// [`is_fire_run_dir`], [`run_verdict`]). No parallel walk: `runs` and `trace` and the dashboard
+/// [`records_a_run`], [`run_verdict`]). No parallel walk: `runs` and `trace` and the dashboard
 /// cannot disagree about which dirs are runs, because there is one definition and it is here.
 ///
-/// **Uncapped before the fire filter, capped after**, exactly as [`newest_fire_run_dir`] argues:
+/// **Uncapped before the run filter, capped after**, exactly as [`newest_recorded_run_dir`] argues:
 /// `recent_run_dirs(_, n)` caps on mtime *before* any trace is read, so a service with `n` newer
-/// arming/lifecycle dirs would otherwise list nothing while its fires sit on disk. Uncapped costs
+/// arming/lifecycle dirs would otherwise list nothing while its runs sit on disk. Uncapped costs
 /// the same readdir+stat (that function reads no traces); the trace reads are bounded by the
-/// `take(n)` plus whatever fire-less prefix sits above the newest fire, and a fire-less dir is
+/// `take(n)` plus whatever runless prefix sits above the newest run, and a runless dir is
 /// 1-2 lines.
 ///
 /// Best-effort throughout: a missing / unreadable service dir yields no entries, never a fault.
@@ -447,7 +447,7 @@ pub(crate) fn run_listing(service_runs: &Path, n: usize) -> Vec<RunEntry> {
     recent_run_dirs(service_runs, usize::MAX)
         .into_iter()
         .rev()
-        .filter(|dir| is_fire_run_dir(dir))
+        .filter(|dir| records_a_run(dir))
         .take(n)
         .map(|dir| RunEntry {
             run: dir
@@ -485,7 +485,7 @@ pub(crate) fn service_segments(runs_base: &Path) -> Vec<String> {
 /// snapshot carries (`proto::ServiceState::runs_total` and its three siblings) and the info
 /// view derives `Runs`, `Failures`, `Total run time`, the success rate and `Avg run time`
 /// from. Counters, never a pre-divided average, so the client keeps every figure live as
-/// post-attach fires land on top.
+/// post-attach runs land on top.
 ///
 /// `run_failures_total <= runs_total` and `ok_run_time_total_ms <= run_time_total_ms` hold by
 /// construction (every run bumps the totals, then exactly one of the two verdict halves), so
@@ -508,7 +508,7 @@ pub(crate) struct RunHistory {
 /// **before** `Inner` is built, so the I/O is structurally outside the registry lock the
 /// log/trace fan-out takes). It answers "how long does a run of this service usually take"
 /// on a client's *first* frame, for a daemon that has been up for seconds and a service that
-/// has been firing for days — a client-session fold cannot.
+/// has been running for days — a client-session fold cannot.
 ///
 /// Read **once, here**: the live fold in `BroadcastReporter::emit_guarded` keeps the counters
 /// current from this boot on, so a week-old daemon never re-walks tens of MB of traces because
@@ -518,17 +518,17 @@ pub(crate) struct RunHistory {
 /// Per service it walks [`recent_run_dirs`] uncapped (a readdir + stat, no trace read) and
 /// reads each dir's trace **once** through the shared [`tracefile::read_trace_events`],
 /// dropped per dir so peak memory is one trace. What counts as a run is
-/// [`run_verdict`]. The window is therefore "every fire-shaped run dir still on disk" — run
+/// [`run_verdict`]. The window is therefore "every run-shaped run dir still on disk" — run
 /// pruning caps it, and deleting run dirs legitimately resets the statistic.
 ///
 /// **A non-empty `init`/`cleanup` counts as a run here, and nowhere else.** A lifecycle body
-/// goes through the same `context_for`/`install_trace` a fire does (`system::run_body`), so it
-/// mints a run dir whose trace holds work nodes and [`is_fire_node`] says *fire* — while the
-/// live half never sees it (`supervisor::run_service_lifecycle` emits no `fire_ok`/`fire_failed`
+/// goes through the same `context_for`/`install_trace` a run does (`system::run_body`), so it
+/// mints a run dir whose trace holds work nodes and [`is_run_node`] says *run* — while the
+/// live half never sees it (`supervisor::run_service_lifecycle` emits no `run_ok`/`run_failed`
 /// edge), and nothing on disk names which body a run ran. Counting it is the deliberate cost of
-/// keeping **one** definition of a fire across both readers rather than forking a second: for a
+/// keeping **one** definition of a run across both readers rather than forking a second: for a
 /// service declaring a non-empty `init` — re-run on every daemon reload — those short runs land
-/// in the seed's sample and pull `Avg run time` below the true fire mean. A disk-side
+/// in the seed's sample and pull `Avg run time` below the true run mean. A disk-side
 /// discriminator would need new on-disk state; that is a follow-up, not a shim here.
 ///
 /// Best-effort throughout, exactly like [`boot_activity_seed`](crate::host): no runs base (no
@@ -573,27 +573,27 @@ pub(crate) fn run_history_seed(
 /// records no countable run. The per-dir step of [`run_history_seed`]'s fold, reading the
 /// trace exactly once.
 ///
-/// A run's spine is its **parent-less** nodes: a fire's top-level steps run with no trace
+/// A run's spine is its **parent-less** nodes: a run's top-level steps run with no trace
 /// parent, so a sandboxed service (the common case) opens exactly one root and an unsandboxed
 /// multi-step body opens one per top-level step. The wall time is their summed `elapsed_ms` —
 /// top-level steps run sequentially, so the sum is the body's span (exact for the single-root
 /// case; the inter-step overhead outside any root is sub-millisecond).
 ///
 /// `None` — contributing **nothing at all**, not a zero-length run — when:
-/// - the trace holds no [fire node](is_fire_node): a lone `sandbox`/`worktree` lifecycle
-///   wrapper is not a run, on the one definition both fire readers share;
-/// - it opened no root, or **any** opened root never closed: a daemon killed mid-fire leaves
+/// - the trace holds no [run node](is_run_node): a lone `sandbox`/`worktree` lifecycle
+///   wrapper is not a run, on the one definition both run readers share;
+/// - it opened no root, or **any** opened root never closed: a daemon killed mid-run leaves
 ///   an unclosed root whose span nothing on disk knows.
 ///
 /// The verdict follows the root closes: `Failed`/`Killed` ⇒ a failed run (both come from a
 /// `Signal::Fault` — a `run_agent` deadline still faults), `Ok`/`Skipped` ⇒ a successful one
-/// (a false root guard closes `Skipped` while the fire proceeded, so the daemon reported
-/// `fire_ok` for it). That mapping is what makes the two halves of the fold — this seed and the
-/// live `fire_ok`/`fire_failed` extension — assign a run they *both* count the same verdict, so
+/// (a false root guard closes `Skipped` while the run proceeded, so the daemon reported
+/// `run_ok` for it). That mapping is what makes the two halves of the fold — this seed and the
+/// live `run_ok`/`run_failed` extension — assign a run they *both* count the same verdict, so
 /// `failures ⊆ runs` holds on both and the success rate stays sound.
 fn run_verdict(dir: &Path) -> Option<(bool, u64)> {
     let events = tracefile::read_trace_events(&dir.join(TRACE_FILE));
-    if !events.iter().any(is_fire_node) {
+    if !events.iter().any(is_run_node) {
         return None;
     }
     let mut roots: Vec<(u64, Option<(NodeStatus, u64)>)> = Vec::new();
@@ -622,7 +622,7 @@ fn run_verdict(dir: &Path) -> Option<(bool, u64)> {
     let mut succeeded = true;
     for (_, close) in &roots {
         // `?`: one unclosed root and the whole run is uncountable — the general form of the
-        // killed-mid-fire rule, which also covers a partially-closed multi-root run.
+        // killed-mid-run rule, which also covers a partially-closed multi-root run.
         let (status, root_ms) = (*close)?;
         elapsed_ms += root_ms;
         succeeded &= !matches!(status, NodeStatus::Failed | NodeStatus::Killed);
@@ -743,7 +743,7 @@ mod tests {
     }
 
     /// The `Opened`+`Closed` pair for one closed **root** node — the single-node shape an
-    /// `init` (a guard) or a `fire` (a cmd) persists in its own run dir.
+    /// `init` (a guard) or a `run` (a cmd) persists in its own run dir.
     fn root_events(id: u64, kind: NodeKind, label: &str, status: NodeStatus) -> Vec<TraceEvent> {
         vec![
             TraceEvent::Opened {
@@ -810,10 +810,10 @@ mod tests {
     }
 
     /// One realistic **nested** run over the id range `first..=last`, the shape a sandboxed
-    /// selfdev fire persists: a `sandbox` scope root, a workflow under it, an agent under that,
+    /// selfdev run persists: a `sandbox` scope root, a workflow under it, an agent under that,
     /// and every remaining id a tool leaf under the agent — the ancestor chain the card's peek
     /// renders. `gen` tags every label, so a fold can be searched for stragglers from the wrong
-    /// generation; `live` leaves the whole chain open (a mid-fire run, the one the on-attach
+    /// generation; `live` leaves the whole chain open (a mid-run, the one the on-attach
     /// backfill must not decapitate). Ids are consecutive and ascending in open order, exactly
     /// as the per-service allocator mints them within one generation.
     fn nested_run_events(gen: char, first: u64, last: u64, live: bool) -> Vec<TraceEvent> {
@@ -864,15 +864,15 @@ mod tests {
 
     /// A lone scope-wrapper run: a closed `Opened`/`Closed` pair for a single node of `kind`
     /// (`Sandbox`/`Worktree`) with **no** child — the shape an **empty** `init`/`cleanup` under
-    /// `in_sandbox` persists when a daemon reload re-arms the service (the reproduced fire-less
+    /// `in_sandbox` persists when a daemon reload re-arms the service (the reproduced runless
     /// lifecycle dir: the `in_sandbox` scope narrates enter/leave over an empty body).
     fn scope_wrapper_events(kind: NodeKind) -> Vec<TraceEvent> {
         root_events(1, kind, "lunchbox::sandbox", NodeStatus::Ok)
     }
 
     /// A scope wrapper of `kind` (id 1) enclosing one closed `Cmd` work node (id 2) — a
-    /// **non-empty** sandboxed lifecycle, or a true `on_trigger` fire under `in_sandbox`: it
-    /// carries a work node, so it reads as a fire.
+    /// **non-empty** sandboxed lifecycle, or a true `on_trigger` run under `in_sandbox`: it
+    /// carries a work node, so it reads as a run.
     fn cmd_under_scope_events(kind: NodeKind) -> Vec<TraceEvent> {
         vec![
             TraceEvent::Opened {
@@ -892,7 +892,7 @@ mod tests {
     }
 
     /// An **in-progress** run's events: a root, one closed child, and one still-open child —
-    /// the shape a busy (mid-fire) service's `trace.jsonl` holds on disk at attach.
+    /// the shape a busy (mid-run) service's `trace.jsonl` holds on disk at attach.
     fn in_progress_events() -> Vec<TraceEvent> {
         vec![
             open_ev(1, None, "wf"),
@@ -904,7 +904,7 @@ mod tests {
 
     /// Write `events` to a `trace.jsonl` under `home/runs/service/run` through the real
     /// `JsonlTraceSink` writer, returning the run dir. Unlike [`write_run`] the caller supplies
-    /// the node shape, so a test can plant distinct per-generation init/fire runs.
+    /// the node shape, so a test can plant distinct per-generation init/run executes.
     fn write_trace_run(home: &Path, service: &str, run: &str, events: &[TraceEvent]) -> PathBuf {
         let run_dir = home.join(RUNS_LEAF).join(service).join(run);
         std::fs::create_dir_all(&run_dir).expect("mkdir run");
@@ -1062,8 +1062,8 @@ mod tests {
     #[test]
     fn a_never_run_service_leaves_activity_blank() {
         // A never-active service (no run dir on disk) is never seeded, so its anchor stays
-        // `None` → the layout renders a blank `Liveness` cell (idle + no fire). A **busy**
-        // service with no trace on disk (fired but nothing persisted yet) likewise degrades
+        // `None` → the layout renders a blank `Liveness` cell (idle + no run). A **busy**
+        // service with no trace on disk (ran but nothing persisted yet) likewise degrades
         // to empty without faulting.
         use afkd_config::Keymap;
         use afkd_tui::{list_view, Keys};
@@ -1099,11 +1099,11 @@ mod tests {
 
     #[test]
     fn a_busy_service_backfills_its_in_progress_tree() {
-        // The fix: a service firing at attach (busy_ms != 0) now has its in-progress run
-        // tree backfilled — a client attaching mid-fire recovers the pre-attach nodes
+        // The fix: a service running at attach (busy_ms != 0) now has its in-progress run
+        // tree backfilled — a client attaching mid-run recovers the pre-attach nodes
         // instead of an empty (then post-attach-only) tree. The activity anchor is seeded
         // too (it now runs for busy services) — from the wire, which a busy service always
-        // carries in production (its fire's own output stamped the daemon's map).
+        // carries in production (its run's own output stamped the daemon's map).
         let home = tempfile::tempdir().expect("tempdir");
         write_trace_run(home.path(), "web", "260714-093015-m", &in_progress_events());
 
@@ -1118,7 +1118,7 @@ mod tests {
         assert_eq!(card.trace.len(), 3, "the whole in-progress tree is folded");
         assert_eq!(card.trace.roots(), &[1]);
         assert_eq!(card.trace.get(2).expect("closed child").label, "done-cmd");
-        // The still-open node reads Running — a mid-fire node, not reconciled away.
+        // The still-open node reads Running — a mid-run node, not reconciled away.
         let open = card.trace.get(3).expect("open child");
         assert_eq!(open.label, "cat wedge.fifo");
         assert_eq!(open.status, afkd_tui::tracetree::NodeStatus::Running);
@@ -1135,7 +1135,7 @@ mod tests {
     }
 
     /// An **adversarial** in-progress `run.log`: its raw (unsanitized) physical lines and the
-    /// ring text each must fold to. Covers the classes a real mid-fire transcript carries —
+    /// ring text each must fold to. Covers the classes a real mid-run transcript carries —
     /// a narration tag, an ANSI-SGR-coloured line, a wide/unicode path, a tab + an embedded
     /// `\r`, an empty line, a very long line — plus a final **unterminated** line (a run killed
     /// mid-write). The expected texts are derived from the same fixture, never hand-written.
@@ -1158,8 +1158,8 @@ mod tests {
 
     #[test]
     fn a_busy_service_backfills_its_in_progress_log() {
-        // A service firing at attach now has its in-progress `run.log` folded
-        // into the ring, so a client attaching mid-fire sees the scrollback that already exists
+        // A service running at attach now has its in-progress `run.log` folded
+        // into the ring, so a client attaching mid-run sees the scrollback that already exists
         // on disk instead of an empty pane. The fixture is adversarial (escapes, wide unicode,
         // tab/embedded `\r`, empty, very long, unterminated), and the expectation is *derived*
         // from it through the live path's own `sanitize_log_line` — not hand-written.
@@ -1202,7 +1202,7 @@ mod tests {
         backfill_latest_runs(&mut model, &[service_state("web", 4200)], Some(home.path()));
 
         // The `[register, disk-read]` overlap: the daemon re-streams the tail's last three
-        // lines, then the fire speaks again.
+        // lines, then the run speaks again.
         let live = |text: &str| LogLine {
             service: "web".into(),
             stream: LogStream::Stdout,
@@ -1240,7 +1240,7 @@ mod tests {
 
         let mut model = model_with_card("web");
         backfill_latest_runs(&mut model, &[service_state("web", 4200)], Some(home.path()));
-        // Not one live line folds — the fire is parked.
+        // Not one live line folds — the run is parked.
 
         let card = model.cards.iter().find(|c| c.name == "web").expect("card");
         assert!(!card.log.is_empty(), "the quiet busy pane is not empty");
@@ -1317,7 +1317,7 @@ mod tests {
         assert_eq!(
             card.trace.get(3).expect("was-open child").status,
             afkd_tui::tracetree::NodeStatus::Ok,
-            "the mid-fire node closed in place, not as a new sibling"
+            "the mid-run node closed in place, not as a new sibling"
         );
     }
 
@@ -1331,12 +1331,12 @@ mod tests {
     }
 
     #[test]
-    fn newest_fire_run_dir_picks_the_newest_fire_dir() {
-        // `newest_fire_run_dir` walks the service's dirs
-        // newest→older and returns the first that recorded a fire — sharing the tree's own fire
-        // filter and the tree's own (mtime, name) order. So over a base holding several fire runs,
+    fn newest_recorded_run_dir_picks_the_newest_run_dir() {
+        // `newest_recorded_run_dir` walks the service's dirs
+        // newest→older and returns the first that recorded a run — sharing the tree's own run
+        // filter and the tree's own (mtime, name) order. So over a base holding several runs,
         // a stray file, and an abandoned trace-less dir that is the **newest** by mtime, it returns
-        // exactly the newest *fire* run — never the abandoned dir (reporting that dir's arm instant
+        // exactly the newest *recorded* run — never the abandoned dir (reporting that dir's arm instant
         // as activity is bug B), and never the lexically-last name (the run grammar's `-<ms>`
         // conflict segment sits before the kind suffix, so `…-120829-405-m` sorts *before* the
         // earlier `…-120829-m`: name order is not chronological).
@@ -1348,42 +1348,42 @@ mod tests {
         let abandoned = write_abandoned_dir(home.path(), "web", "260716-120830");
         set_mtime(&oldest, 1_000);
         set_mtime(&natural, 2_000);
-        set_mtime(&conflict, 3_000); // the newest *fire* run, though its name sorts earlier
+        set_mtime(&conflict, 3_000); // the newest *recorded* run, though its name sorts earlier
         set_mtime(&abandoned, 4_000); // newest by mtime, yet trace-less
                                       // A stray file is not a run dir and never wins.
         std::fs::write(base.join("stray"), "").expect("touch file");
 
         assert_eq!(
-            newest_fire_run_dir(&base).as_ref(),
+            newest_recorded_run_dir(&base).as_ref(),
             Some(&conflict),
-            "the newest fire run wins over the abandoned newest and the later name",
+            "the newest run wins over the abandoned newest and the later name",
         );
-        // The tree folds these same fire dirs; its newest entry is the seed's pick — one
-        // definition of "a real fire" shared by both paths.
+        // The tree folds these same run dirs; its newest entry is the seed's pick — one
+        // definition of "a real run" shared by both paths.
         assert_eq!(
-            newest_fire_run_dir(&base).as_ref(),
+            newest_recorded_run_dir(&base).as_ref(),
             tree_backfill_window(&base).dirs.last(),
             "the picker is the tree window's newest entry, not a second reader",
         );
 
         // Missing / empty / abandoned-only dirs yield None → the seed writes no key → blank.
-        assert!(newest_fire_run_dir(&home.path().join("absent")).is_none());
+        assert!(newest_recorded_run_dir(&home.path().join("absent")).is_none());
         let empty = home.path().join("empty");
         std::fs::create_dir_all(&empty).expect("mkdir empty");
-        assert!(newest_fire_run_dir(&empty).is_none());
+        assert!(newest_recorded_run_dir(&empty).is_none());
         let arming = tempfile::tempdir().expect("tempdir");
         write_abandoned_dir(arming.path(), "fresh", "260716-120830");
         assert!(
-            newest_fire_run_dir(&arming.path().join(RUNS_LEAF).join("fresh")).is_none(),
-            "a service whose only dir is a minted arming dir has no real fire",
+            newest_recorded_run_dir(&arming.path().join(RUNS_LEAF).join("fresh")).is_none(),
+            "a service whose only dir is a minted arming dir has no real run",
         );
     }
 
     #[test]
-    fn is_fire_run_dir_needs_a_non_scope_node() {
+    fn records_a_run_needs_a_non_scope_node() {
         // A run dir whose trace holds only a scope wrapper — a lone
         // `sandbox` (the reproduced empty `init`/`cleanup` under `in_sandbox`) or a lone
-        // `worktree` — is **not** a fire; a `cmd` work node under that same wrapper **is**. A
+        // `worktree` — is **not** a run; a `cmd` work node under that same wrapper **is**. A
         // trace-less dir (the abandoned arming dir) fails the cheap first gate before any read.
         let home = tempfile::tempdir().expect("tempdir");
         let sandbox = write_trace_run(
@@ -1407,36 +1407,36 @@ mod tests {
         let abandoned = write_abandoned_dir(home.path(), "lunchbox::digest", "260724-073952");
 
         assert!(
-            !is_fire_run_dir(&sandbox),
-            "a lone `sandbox` scope wrapper is no fire",
+            !records_a_run(&sandbox),
+            "a lone `sandbox` scope wrapper is no run",
         );
         assert!(
-            !is_fire_run_dir(&worktree),
-            "a lone `worktree` scope wrapper is no fire",
+            !records_a_run(&worktree),
+            "a lone `worktree` scope wrapper is no run",
         );
         assert!(
-            is_fire_run_dir(&cmd_under_sandbox),
-            "a `cmd` work node under the wrapper is a fire",
+            records_a_run(&cmd_under_sandbox),
+            "a `cmd` work node under the wrapper is a run",
         );
         assert!(
-            !is_fire_run_dir(&abandoned),
-            "a trace-less arming dir is no fire (fails the presence gate first)",
+            !records_a_run(&abandoned),
+            "a trace-less arming dir is no run (fails the presence gate first)",
         );
     }
 
     #[test]
-    fn the_seed_falls_through_a_fire_less_lifecycle_to_the_last_fire() {
-        // A sandboxed service reloaded by a daemon restart persists a fire-less `init`/
+    fn the_seed_falls_through_a_runless_lifecycle_to_the_last_run() {
+        // A sandboxed service reloaded by a daemon restart persists a runless `init`/
         // `cleanup` lifecycle dir (a lone `sandbox` open/close), newer than its last real monthly
-        // fire. The seed must skip the reload dir and land on the fire — never report the reload
+        // run. The seed must skip the reload dir and land on the run — never report the reload
         // instant as `Last Activity`. A plain (non-namespaced) service so the `::`→`__` dir
         // encoding — its own tested concern — never sits between the writer and the readers here.
         let home = tempfile::tempdir().expect("tempdir");
         let base = home.path().join(RUNS_LEAF).join("digest");
-        let fire = write_trace_run(
+        let run = write_trace_run(
             home.path(),
             "digest",
-            "260624-120000-m", // a month-old real monthly fire
+            "260624-120000-m", // a month-old real monthly run
             &root_events(
                 2,
                 NodeKind::Cmd,
@@ -1450,16 +1450,16 @@ mod tests {
             "260724-073949", // the restart's empty in_sandbox lifecycle, newest
             &scope_wrapper_events(NodeKind::Sandbox),
         );
-        set_mtime(&fire, 1_000);
+        set_mtime(&run, 1_000);
         set_mtime(&reload, 2_000); // the reload dir is the newest by mtime
         assert_eq!(
-            newest_fire_run_dir(&base).as_ref(),
-            Some(&fire),
-            "the seed skips the reload lifecycle and anchors on the last real fire",
+            newest_recorded_run_dir(&base).as_ref(),
+            Some(&run),
+            "the seed skips the reload lifecycle and anchors on the last real run",
         );
 
         // Uncapped reach: even behind ten reload lifecycles — more than the retired 8-dir cap —
-        // the seed still finds the fire (the column must not blank while a fire survives on disk).
+        // the seed still finds the run (the column must not blank while a run survives on disk).
         for i in 0..10u64 {
             let d = write_trace_run(
                 home.path(),
@@ -1470,15 +1470,15 @@ mod tests {
             set_mtime(&d, 3_000 + i);
         }
         assert_eq!(
-            newest_fire_run_dir(&base).as_ref(),
-            Some(&fire),
-            "the uncapped walk finds a fire buried under a pile of reload lifecycles",
+            newest_recorded_run_dir(&base).as_ref(),
+            Some(&run),
+            "the uncapped walk finds a run buried under a pile of reload lifecycles",
         );
 
-        // **And so does the tree.** A fire-less lifecycle dir takes no window slot, does not
+        // **And so does the tree.** A runless lifecycle dir takes no window slot, does not
         // end the walk and does not vote on the generation boundary, so right after a reload —
-        // before the new generation has fired anything — the window is still the previous
-        // generation's last real fire rather than empty. (Under the retired 8-dir cap this same
+        // before the new generation has run anything — the window is still the previous
+        // generation's last real run rather than empty. (Under the retired 8-dir cap this same
         // disk yielded nothing at all: eleven lifecycle dirs filled the window and the peek went
         // blank.) Deliberately a narrow exception to "the tree a connected client holds": that
         // client *was* wiped by the reload's own sandbox root, but blanking the peek after every
@@ -1486,8 +1486,8 @@ mod tests {
         let window = tree_backfill_window(&base);
         assert_eq!(
             window.dirs,
-            vec![fire.clone()],
-            "the window falls through the lifecycle dirs to the last real fire",
+            vec![run.clone()],
+            "the window falls through the lifecycle dirs to the last real run",
         );
         let mut model = model_with_card("digest");
         backfill_latest_runs(&mut model, &[service_state("digest", 0)], Some(home.path()));
@@ -1499,14 +1499,14 @@ mod tests {
         assert_eq!(
             card.trace.roots(),
             &[2],
-            "the peek's tree still holds the previous generation's fire, not nothing",
+            "the peek's tree still holds the previous generation's run, not nothing",
         );
         assert_eq!(
-            card.trace.get(2).expect("the fire").label,
+            card.trace.get(2).expect("the run").label,
             "./bin/digest --since 昨日",
         );
 
-        // A service whose **only** dir is a lone sandbox lifecycle → no fire → blank on both.
+        // A service whose **only** dir is a lone sandbox lifecycle → no run → blank on both.
         let only_reload = tempfile::tempdir().expect("tempdir");
         write_trace_run(
             only_reload.path(),
@@ -1516,8 +1516,8 @@ mod tests {
         );
         let only_base = only_reload.path().join(RUNS_LEAF).join("digest");
         assert!(
-            newest_fire_run_dir(&only_base).is_none(),
-            "no fire on disk → None → the seed writes no key → blank",
+            newest_recorded_run_dir(&only_base).is_none(),
+            "no run on disk → None → the seed writes no key → blank",
         );
         assert!(
             tree_backfill_window(&only_base).dirs.is_empty(),
@@ -1526,15 +1526,15 @@ mod tests {
     }
 
     #[test]
-    fn the_seed_and_tree_agree_on_which_dirs_are_fires() {
-        // Over one disk holding a fire-less sandbox lifecycle dir (newest) beside a real
-        // fire, both consumers exclude the *same* dir — the lifecycle takes no tree slot **and**
+    fn the_seed_and_tree_agree_on_which_dirs_are_runs() {
+        // Over one disk holding a runless sandbox lifecycle dir (newest) beside a real
+        // run, both consumers exclude the *same* dir — the lifecycle takes no tree slot **and**
         // is not the seed's anchor. The cmd-under-sandbox counterpart, a genuine work node, still
         // does both. A plain (non-namespaced) service so the `::`→`__` dir encoding — its own
         // tested concern — never sits between the writer and the reader here.
         let home = tempfile::tempdir().expect("tempdir");
         let base = home.path().join(RUNS_LEAF).join("digest");
-        let fire = write_trace_run(
+        let run = write_trace_run(
             home.path(),
             "digest",
             "260624-120000-m",
@@ -1546,10 +1546,10 @@ mod tests {
             "260724-073949",
             &scope_wrapper_events(NodeKind::Sandbox),
         );
-        set_mtime(&fire, 1_000);
-        set_mtime(&reload, 2_000); // newest by mtime, yet fire-less
+        set_mtime(&run, 1_000);
+        set_mtime(&reload, 2_000); // newest by mtime, yet runless
 
-        // The tree folds only the fire's node — the lifecycle dir took no slot.
+        // The tree folds only the run's node — the lifecycle dir took no slot.
         let mut model = model_with_card("digest");
         backfill_latest_runs(&mut model, &[service_state("digest", 0)], Some(home.path()));
         let card = model
@@ -1560,20 +1560,20 @@ mod tests {
         assert_eq!(
             card.trace.roots(),
             &[2],
-            "only the fire's node is in the tree; the lifecycle dir contributed nothing",
+            "only the run's node is in the tree; the lifecycle dir contributed nothing",
         );
-        // …and the seed anchors on that same fire, not the reload — both exclude the reload dir.
+        // …and the seed anchors on that same run, not the reload — both exclude the reload dir.
         assert_eq!(
-            newest_fire_run_dir(&base).as_ref(),
-            Some(&fire),
+            newest_recorded_run_dir(&base).as_ref(),
+            Some(&run),
             "the seed and the tree agree: the reload lifecycle dir counts for neither",
         );
 
-        // The cmd-under-sandbox counterpart: a work node under the wrapper is a fire, so it takes
+        // The cmd-under-sandbox counterpart: a work node under the wrapper is a run, so it takes
         // a tree slot and is the seed's anchor.
         let cmd_home = tempfile::tempdir().expect("tempdir");
         let cmd_base = cmd_home.path().join(RUNS_LEAF).join("digest");
-        let cmd_fire = write_trace_run(
+        let cmd_run = write_trace_run(
             cmd_home.path(),
             "digest",
             "260724-073949",
@@ -1593,29 +1593,29 @@ mod tests {
         assert_eq!(
             cmd_card.trace.roots(),
             &[1],
-            "the sandbox wrapper with a cmd child folds into the tree (a fire)",
+            "the sandbox wrapper with a cmd child folds into the tree (a run)",
         );
         assert_eq!(
-            newest_fire_run_dir(&cmd_base).as_ref(),
-            Some(&cmd_fire),
+            newest_recorded_run_dir(&cmd_base).as_ref(),
+            Some(&cmd_run),
             "and the seed anchors on it too — both count it",
         );
     }
 
     #[test]
     fn a_later_run_is_the_one_backfilled() {
-        // Latest-run-only (the "what just happened" bound): two fire runs on disk, the newer one
+        // Latest-run-only (the "what just happened" bound): two runs on disk, the newer one
         // (by mtime) is the one the log tail folds in — the log anchors on the newest of the
-        // tree's fire-run list, so the newer fire wins.
+        // tree's run list, so the newer run wins.
         let home = tempfile::tempdir().expect("tempdir");
         let older = write_run(home.path(), "web", "260714-090000");
         let newer = write_trace_run(
             home.path(),
             "web",
             "260714-093015",
-            // A genuine fire (a `Cmd` root), so the fire filter keeps it as the newer anchor — a
-            // fire-less trace here would be filtered and the log would fall back to `older`.
-            &root_events(2, NodeKind::Cmd, "newest-fire", NodeStatus::Ok),
+            // A genuine run (a `Cmd` root), so the run filter keeps it as the newer anchor — a
+            // runless trace here would be filtered and the log would fall back to `older`.
+            &root_events(2, NodeKind::Cmd, "newest-run", NodeStatus::Ok),
         );
         std::fs::write(
             newer.join(RUN_LOG_FILE),
@@ -1666,21 +1666,21 @@ mod tests {
 
         backfill_latest_runs(&mut model, &[service_state("web", 0)], Some(home.path()));
         let card = model.cards.iter().find(|c| c.name == "web").expect("card");
-        // The garbage trace parsed no complete node, so it confirms no fire: the dir is excluded
-        // from the fire list, taking neither a tree slot nor the log anchor. A trace with no
-        // confirmable fire node contributes nothing on either surface (still no panic).
+        // The garbage trace parsed no complete node, so it confirms no run: the dir is excluded
+        // from the run list, taking neither a tree slot nor the log anchor. A trace with no
+        // confirmable run node contributes nothing on either surface (still no panic).
         assert!(card.trace.is_empty());
         assert!(
             card.log.is_empty(),
-            "a fire-less garbage-trace dir anchors no log tail",
+            "a runless garbage-trace dir anchors no log tail",
         );
     }
 
     #[test]
     fn two_generations_trim_to_newest() {
         // Four run dirs spanning two daemon generations — gen A: init
-        // (id 1) + fire (id 2); gen B: init (id 1) + fire (id 2), each in its own dir with an
-        // ascending mtime. The window walks newest→oldest and stops before `a_fire`, whose max
+        // (id 1) + run (id 2); gen B: init (id 1) + run (id 2), each in its own dir with an
+        // ascending mtime. The window walks newest→oldest and stops before `a_run`, whose max
         // id (2) is not below the floor `b_init` set (1) — an id regression, i.e. a re-mint — so
         // gen A is never read, shipped, or folded. The tree ends holding only gen B's two nodes,
         // with no disk-side generation bookkeeping. (The fold's own guard is the correctness
@@ -1692,11 +1692,11 @@ mod tests {
             "260716-000000-init",
             &root_events(1, NodeKind::Guard, "genA-init", NodeStatus::Skipped),
         );
-        let a_fire = write_trace_run(
+        let a_run = write_trace_run(
             home.path(),
             "web",
-            "260716-000100-fire",
-            &root_events(2, NodeKind::Cmd, "genA-fire", NodeStatus::Ok),
+            "260716-000100-run",
+            &root_events(2, NodeKind::Cmd, "genA-run", NodeStatus::Ok),
         );
         let b_init = write_trace_run(
             home.path(),
@@ -1704,16 +1704,16 @@ mod tests {
             "260716-010000-init",
             &root_events(1, NodeKind::Guard, "genB-init", NodeStatus::Skipped),
         );
-        let b_fire = write_trace_run(
+        let b_run = write_trace_run(
             home.path(),
             "web",
-            "260716-010100-fire",
-            &root_events(2, NodeKind::Cmd, "genB-fire", NodeStatus::Ok),
+            "260716-010100-run",
+            &root_events(2, NodeKind::Cmd, "genB-run", NodeStatus::Ok),
         );
         set_mtime(&a_init, 1_000);
-        set_mtime(&a_fire, 2_000);
+        set_mtime(&a_run, 2_000);
         set_mtime(&b_init, 3_000);
-        set_mtime(&b_fire, 4_000);
+        set_mtime(&b_run, 4_000);
 
         let mut model = model_with_card("web");
         backfill_latest_runs(&mut model, &[service_state("web", 0)], Some(home.path()));
@@ -1721,18 +1721,18 @@ mod tests {
         let card = model.cards.iter().find(|c| c.name == "web").expect("card");
         assert_eq!(card.trace.len(), 2, "only gen B's two nodes remain");
         assert_eq!(card.trace.get(1).expect("id 1").label, "genB-init");
-        assert_eq!(card.trace.get(2).expect("id 2").label, "genB-fire");
+        assert_eq!(card.trace.get(2).expect("id 2").label, "genB-run");
     }
 
     #[test]
     fn the_real_two_generation_window_folds_the_newer_generation_intact() {
         // Over the id ranges of one service's `<state dir>/runs/afkd__discuss/`: gen A's window survivors are its **high** ids
         // (115..206 / 207..227 / 228..266 — its low-id dirs having aged out), then today's gen B
-        // (2..53 / 54..119 / 120..131 / 132..169 / 170..204, the last still firing). Each run is
+        // (2..53 / 54..119 / 120..131 / 132..169 / 170..204, the last still running). Each run is
         // the real nested shape (sandbox → workflow → agent → tool leaves), not a lone node, so
         // the decapitation this change fixes is visible at all: under the old 8-dir window gen B's
         // id 115 reopened gen A's id 115 **mid-run**, wiping 265 nodes together with the live
-        // fire's own ancestors and re-rooting every later event (nodes=90, roots=8).
+        // run's own ancestors and re-rooting every later event (nodes=90, roots=8).
         let home = tempfile::tempdir().expect("tempdir");
         let base = home.path().join(RUNS_LEAF).join("afkd__discuss");
         let gen_a = [(115, 206), (207, 227), (228, 266)];
@@ -1829,10 +1829,10 @@ mod tests {
                 }
                 assert!(seen >= 4, "{label}: root {root} kept its nested chain");
             }
-            // The live fire (ids 170..204) still has its ancestor path — sandbox → workflow →
+            // The live run (ids 170..204) still has its ancestor path — sandbox → workflow →
             // agent → leaves — which is what the inline peek walks up from (`peek_container` is
             // `pub(crate)` in `afkd_tui`, so assert the chain it would find).
-            let sandbox = trace.get(170).expect("the live fire's sandbox root");
+            let sandbox = trace.get(170).expect("the live run's sandbox root");
             assert_eq!(sandbox.parent, None);
             assert_eq!(sandbox.children, vec![171]);
             let workflow = trace.get(171).expect("the live workflow");
@@ -1859,28 +1859,28 @@ mod tests {
     }
 
     #[test]
-    fn a_generation_of_more_than_eight_fire_dirs_folds_whole() {
+    fn a_generation_of_more_than_eight_run_dirs_folds_whole() {
         // The window is bounded by the tree's own node capacity, not by a dir count, so a
-        // generation that has fired more than the retired eight times backfills **all** of it —
+        // generation that has run more than the retired eight times backfills **all** of it —
         // the `o` run tree after a reconnect lists the runs a client that stayed lists, not the
         // newest eight.
-        const FIRES: u64 = 12;
+        const RUN_COUNT: u64 = 12;
         let home = tempfile::tempdir().expect("tempdir");
         let base = home.path().join(RUNS_LEAF).join("web");
-        for i in 1..=FIRES {
+        for i in 1..=RUN_COUNT {
             let dir = write_trace_run(
                 home.path(),
                 "web",
                 &format!("260726-0730{i:02}-m"),
-                &root_events(i, NodeKind::Cmd, &format!("fire {i}"), NodeStatus::Ok),
+                &root_events(i, NodeKind::Cmd, &format!("run {i}"), NodeStatus::Ok),
             );
             set_mtime(&dir, 1_000 + i);
         }
 
         assert_eq!(
             tree_backfill_window(&base).dirs.len(),
-            FIRES as usize,
-            "every fire dir of the generation is in the window",
+            RUN_COUNT as usize,
+            "every run dir of the generation is in the window",
         );
 
         let mut model = model_with_card("web");
@@ -1888,8 +1888,8 @@ mod tests {
         let card = &model.cards[0];
         assert_eq!(
             card.trace.roots(),
-            (1..=FIRES).collect::<Vec<_>>(),
-            "all twelve fires fold, oldest→newest",
+            (1..=RUN_COUNT).collect::<Vec<_>>(),
+            "all twelve runs fold, oldest→newest",
         );
     }
 
@@ -1899,14 +1899,14 @@ mod tests {
         // `TRACE_TREE_CAPACITY`. Crossing on that last dir rather than stopping short is
         // deliberate — folding a superset is harmless (the tree evicts whole oldest roots down
         // to the same set a connected client retains) while stopping short would show fewer runs
-        // than one. Fourteen 200-node fires of one generation: ten cross the 2000-node bound.
+        // than one. Fourteen 200-node runs of one generation: ten cross the 2000-node bound.
         const PER_RUN: u64 = 200;
         const PLANTED: u64 = 14;
         let home = tempfile::tempdir().expect("tempdir");
         let base = home.path().join(RUNS_LEAF).join("web");
         for i in 0..PLANTED {
             let first = i * PER_RUN + 1;
-            let mut events = vec![open_ev(first, None, &format!("fire {i}"))];
+            let mut events = vec![open_ev(first, None, &format!("run {i}"))];
             events.extend((first + 1..first + PER_RUN).map(|id| {
                 open_ev(
                     id,
@@ -1943,14 +1943,14 @@ mod tests {
             TRACE_TREE_CAPACITY,
             "the folded tree lands on the tree's own bound, whole runs",
         );
-        assert_eq!(card.trace.roots().len(), kept, "ten whole fires retained");
+        assert_eq!(card.trace.roots().len(), kept, "ten whole runs retained");
     }
 
     #[test]
     fn non_overlapping_generations_trim_without_a_collision() {
         // Two generations whose retained id ranges do **not** overlap
         // produce no id collision at all, so nothing about a reused id can detect the boundary.
-        // Gen A's window survivor is one high-id run (115..266); gen B's first fire is 2..53.
+        // Gen A's window survivor is one high-id run (115..266); gen B's first run is 2..53.
         // The walk stops on the id *regression*, and the tree holds gen B only — otherwise gen
         // A's higher ids masquerade as the newest nodes and the peek anchors on yesterday's run.
         let home = tempfile::tempdir().expect("tempdir");
@@ -2040,7 +2040,7 @@ mod tests {
         assert!(recent_run_dirs(&empty, 8).is_empty());
     }
 
-    /// Plant an **abandoned** force-fire dir: minted, a 0-byte `run.log`, no `trace.jsonl`.
+    /// Plant an **abandoned** forced-run dir: minted, a 0-byte `run.log`, no `trace.jsonl`.
     /// Returns the dir so the caller can stamp its mtime.
     fn write_abandoned_dir(home: &Path, service: &str, run: &str) -> PathBuf {
         let run_dir = home.join(RUNS_LEAF).join(service).join(run);
@@ -2051,7 +2051,7 @@ mod tests {
 
     #[test]
     fn an_abandoned_newest_dir_never_masks_the_real_run() {
-        // Bug A: a force-fire leaves an abandoned dir (0-byte `run.log`, no `trace.jsonl`).
+        // Bug A: a forced run leaves an abandoned dir (0-byte `run.log`, no `trace.jsonl`).
         // When it is the newest by mtime, the log tail must skip it — it anchors on the newest
         // of the tree's trace-filtered real-run list, not the raw newest dir — so the log reads
         // the older *real* run's content, not empty. Also the tree seeds the real run.
@@ -2112,27 +2112,27 @@ mod tests {
             "the log anchors on the newest *real* run, not the abandoned newest",
         );
 
-        // The daemon's activity seed reads the same fire list's newest entry too, so the abandoned
+        // The daemon's activity seed reads the same run list's newest entry too, so the abandoned
         // dir can no longer be reported as activity on either path.
         assert_eq!(
-            newest_fire_run_dir(&base).as_ref(),
+            newest_recorded_run_dir(&base).as_ref(),
             Some(&real_new),
-            "the activity seed anchors on the newest fire run, like the log",
+            "the activity seed anchors on the newest run, like the log",
         );
     }
 
     #[test]
     fn a_fixed_disk_folds_to_a_byte_identical_peek_and_tree() {
         // Bug B's literal AC ("same disk state → same peek, every attach"). Seed a burst of
-        // force-fires as distinct monotonic roots (ids 3,4,5,…), including a same-second `-<ms>`
+        // forced runs as distinct monotonic roots (ids 3,4,5,…), including a same-second `-<ms>`
         // conflict pair and a subset carrying the rare clone-path guard child, plus one
         // abandoned trace-less dir. Fold the *identical* disk into two fresh models and assert
         // the peek's recent-window projection and the roots are byte-identical — no read-dir
         // order sensitivity, and the abandoned dir never perturbs the fold.
         use afkd_tui::tracetree::NodeStatus as TreeStatus;
 
-        // A force-fire with a clone-path guard child: `not is_dir …/.git` skipped, then the cmd.
-        let fire_with_guard = |root: u64, child: u64, label: &str| -> Vec<TraceEvent> {
+        // A forced run with a clone-path guard child: `not is_dir …/.git` skipped, then the cmd.
+        let run_with_guard = |root: u64, child: u64, label: &str| -> Vec<TraceEvent> {
             vec![
                 open_ev(root, None, label),
                 TraceEvent::Opened {
@@ -2175,7 +2175,7 @@ mod tests {
 
         // Build the identical burst under two independent homes.
         let build = |home: &Path| {
-            // init (id 1) + a plain fire (id 2).
+            // init (id 1) + a plain run (id 2).
             let init = write_trace_run(
                 home,
                 "web",
@@ -2186,28 +2186,28 @@ mod tests {
                 home,
                 "web",
                 "260718-072331-m",
-                &root_events(2, NodeKind::Cmd, "fire2", NodeStatus::Ok),
+                &root_events(2, NodeKind::Cmd, "run2", NodeStatus::Ok),
             );
-            // A same-second `-<ms>` conflict pair: two force-fires whose *run names* collide at
+            // A same-second `-<ms>` conflict pair: two forced runs whose *run ids* collide at
             // second resolution, so the later one carries the `-822-` conflict segment (which
             // sorts its name *before* the earlier natural one). ids 3+4 and 5.
             let f3 = write_trace_run(
                 home,
                 "web",
                 "260718-072617-m",
-                &fire_with_guard(3, 4, "fire3"),
+                &run_with_guard(3, 4, "run3"),
             );
             let f4 = write_trace_run(
                 home,
                 "web",
                 "260718-072617-822-m",
-                &root_events(5, NodeKind::Cmd, "fire4", NodeStatus::Ok),
+                &root_events(5, NodeKind::Cmd, "run4", NodeStatus::Ok),
             );
             let f5 = write_trace_run(
                 home,
                 "web",
                 "260718-072659-m",
-                &fire_with_guard(6, 7, "fire5"),
+                &run_with_guard(6, 7, "run5"),
             );
             // An abandoned trace-less dir, newest of all — must never perturb the fold.
             let abandoned = write_abandoned_dir(home, "web", "260718-072700");
@@ -2218,7 +2218,7 @@ mod tests {
             set_mtime(&init, 1_000);
             set_mtime(&f2, 2_000);
             set_mtime(&f3, 3_000);
-            set_mtime(&f4, 3_001); // one tick after f3 — the same run-name second
+            set_mtime(&f4, 3_001); // one tick after f3 — the same run-id second
             set_mtime(&f5, 4_000);
             set_mtime(&abandoned, 9_999);
         };
@@ -2234,18 +2234,14 @@ mod tests {
             a, b,
             "same disk state folds to a byte-identical peek + tree"
         );
-        // Sanity: the burst genuinely unioned (init + four distinct fire roots), and the guard
+        // Sanity: the burst genuinely unioned (init + four distinct run roots), and the guard
         // children rode along — not a trivially-equal empty tree. Roots are in fold order, so
         // compare the *set*. Ids are the ones a real per-service allocator mints — strictly
         // increasing over the whole generation, children included — which is what the window
         // walk reads as "one generation": all five run dirs are kept, none stops the walk.
         let mut roots = a.0.clone();
         roots.sort_unstable();
-        assert_eq!(
-            roots,
-            vec![1, 2, 3, 5, 6],
-            "init + four distinct fire roots"
-        );
+        assert_eq!(roots, vec![1, 2, 3, 5, 6], "init + four distinct run roots");
         assert!(
             a.1.iter().any(|(_, label, _)| label.contains(".git")),
             "the clone-path guard child folded into the peek window",
@@ -2370,7 +2366,7 @@ mod tests {
         // The verdict mapping, over the whole five-valued `NodeStatus` set the engine can close a
         // root with: `Failed`/`Killed` are the two faults (a `run_agent` deadline `CutShort`
         // still faults, so `Killed` is a failed run), while `Ok` and `Skipped` are runs the
-        // daemon reported `fire_ok` for — a false root guard closes `Skipped` and the fire
+        // daemon reported `run_ok` for — a false root guard closes `Skipped` and the run
         // proceeded. That agreement is what keeps `failures` a subset of `runs` on both halves of
         // the fold. `Running` never reaches disk as a close, so the unclosed-root case below
         // covers it instead.
@@ -2401,7 +2397,7 @@ mod tests {
 
     #[test]
     fn run_history_seed_skips_a_run_whose_root_never_closed() {
-        // A daemon killed mid-fire leaves an open root whose span nothing on disk
+        // A daemon killed mid-run leaves an open root whose span nothing on disk
         // knows, so the dir contributes **nothing at all** — not a zero-length run that would
         // drag the average toward zero. Two shapes, both beside one good 90s run whose totals
         // must be all that remains: an in-progress single-root run, and a *multi-root* run whose
@@ -2490,10 +2486,10 @@ mod tests {
     }
 
     #[test]
-    fn run_history_seed_skips_a_fire_less_lifecycle_dir() {
+    fn run_history_seed_skips_a_runless_lifecycle_dir() {
         // A lone `sandbox`/`worktree` scope wrapper — what an **empty**
         // `init`/`cleanup` persists on every daemon reload — is not a run, on the one
-        // [`is_fire_node`] definition both fire readers share. Neither wrapper kind may move a
+        // [`is_run_node`] definition both run readers share. Neither wrapper kind may move a
         // counter, and the neighbouring real run's totals must survive untouched.
         let scratch = tempfile::tempdir().expect("tempdir");
         write_trace_run(
@@ -2525,16 +2521,16 @@ mod tests {
     fn run_history_seed_counts_a_lifecycle_body_as_a_run() {
         // A **known limitation**, pinned so the next reader finds the choice instead of
         // re-deriving it: a *non-empty* `init`/`cleanup` body runs through the same
-        // `context_for`/`install_trace` a fire does, so it mints a run dir whose trace holds work
-        // nodes — indistinguishable on disk from a fire (same run-name grammar, same node kinds,
-        // no marker) — and `is_fire_node` says fire. So this seed counts it while the live
-        // `fire_ok`/`fire_failed` half never does, and for a service declaring a short `init`
-        // (re-run on every daemon reload) those runs pull `Avg run time` below the true fire
+        // `context_for`/`install_trace` a run does, so it mints a run dir whose trace holds work
+        // nodes — indistinguishable on disk from a run (same run-id grammar, same node kinds,
+        // no marker) — and `is_run_node` says run. So this seed counts it while the live
+        // `run_ok`/`run_failed` half never does, and for a service declaring a short `init`
+        // (re-run on every daemon reload) those runs pull `Avg run time` below the true run
         // mean.
         //
         // Accepted deliberately: the alternatives are worse inside this change's scope — a disk
         // discriminator is new on-disk state, and a shape heuristic would mis-sort a one-step
-        // fire — so the fold keeps **one** definition of a fire across both readers. This test
+        // run — so the fold keeps **one** definition of a run across both readers. This test
         // documents that consequence rather than desiring it; a future discriminator flips it.
         let scratch = tempfile::tempdir().expect("tempdir");
         write_trace_run(
@@ -2547,7 +2543,7 @@ mod tests {
             history_of(scratch.path(), "digest").runs_total,
             1,
             "a non-empty lifecycle body reads as a run — the accepted cost of one shared \
-             `is_fire_node` definition",
+             `is_run_node` definition",
         );
     }
 
@@ -2556,7 +2552,7 @@ mod tests {
         // The client derives the success rate as `(runs - failures) / runs`
         // and the average over `(runs - failures)`, so the seed must never produce a fault count
         // above the run count or an ok-time above the total. Asserted over one disk carrying
-        // every shape at once — ok, failed, killed, skipped, mid-fire, empty lifecycle wrapper,
+        // every shape at once — ok, failed, killed, skipped, mid-run, empty lifecycle wrapper,
         // non-empty lifecycle body — rather than a happy-path pair.
         let scratch = tempfile::tempdir().expect("tempdir");
         for (i, events) in [
@@ -2588,8 +2584,8 @@ mod tests {
             history.ok_run_time_total_ms <= history.run_time_total_ms,
             "the ok total cannot exceed the whole-history total: {history:?}",
         );
-        // ...and the numbers themselves: four fires + the non-empty lifecycle body count; the
-        // mid-fire and the empty wrapper do not.
+        // ...and the numbers themselves: four runs + the non-empty lifecycle body count; the
+        // mid-run and the empty wrapper do not.
         assert_eq!(history.runs_total, 5);
         assert_eq!(
             history.run_failures_total, 2,

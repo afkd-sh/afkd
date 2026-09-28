@@ -243,7 +243,7 @@ mod tests {
     #[test]
     fn dropped_children_do_not_accumulate() {
         // A long-lived parent (per-service-lifetime stop) hands out many
-        // short-lived children — one per `in_parallel` block per fire. Each
+        // short-lived children — one per `in_parallel` block per run. Each
         // child's handle drops at the end of its scope, so its weak link must be
         // pruned: the `children` list stays bounded to live children, it does NOT
         // grow with the number of blocks ever run.
@@ -277,7 +277,7 @@ mod tests {
     fn wait_timeout_elapses_when_not_flipped() {
         // The token is never flipped, so a real (short, capped) wait runs the
         // blocking branch and returns Elapsed once the deadline passes — the
-        // "interval fired normally" path a service loop takes between fires.
+        // "interval ran normally" path a service loop takes between runs.
         let token = StopToken::new();
         assert_eq!(
             token.wait_timeout(Duration::from_millis(20)),

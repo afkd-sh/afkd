@@ -49,7 +49,7 @@ use crate::sync::StopToken;
 ///   a reloaded service starts onto the current config); with `None` it re-arms from
 ///   the retained spec (today's headless behaviour, byte-for-byte).
 /// - [`Stop`](ServiceControl::Stop) — flip *that* service's stop so its in-flight
-///   fire drains, run its `cleanup`, then park the service. A no-op if it is
+///   run drains, run its `cleanup`, then park the service. A no-op if it is
 ///   already stopped.
 /// - [`Restart`](ServiceControl::Restart) — stop the named service and re-arm it **on
 ///   the `Stopped` edge** (ADR-0052 §5): the supervisor flips the stop exactly as
@@ -59,17 +59,17 @@ use crate::sync::StopToken;
 ///   edge lives **inside** the supervisor precisely so a headless lifecycle step gets a
 ///   restart the interactive front-end's `pending_restart` tracker cannot provide, and so
 ///   a naive `Stop`-then-`Start` cannot race the `Start` guard.
-/// - [`Fire`](ServiceControl::Fire) — deliver an **operator fire signal** to the named
+/// - [`Run`](ServiceControl::Run) — deliver an **operator run signal** to the named
 ///   service's trigger (the `[t]` key, which forces one run of any idle service): route
 ///   it to the running service's retained `Trigger` via
-///   [`Trigger::fire`](crate::trigger::Trigger::fire), whatever its kind, so its blocked
+///   [`Trigger::run_now`](crate::trigger::Trigger::run_now), whatever its kind, so its blocked
 ///   drive loop runs once. A no-op if the service is not currently running (a
-///   parked/again-arming service has no live drive to fire; the UI already gates it to a
+///   parked/again-arming service has no live drive to run; the UI already gates it to a
 ///   running, idle service).
 /// - [`Force`](ServiceControl::Force) — the **manual abandon** the STOP_JOIN_GRACE
 ///   rip-out queued: force-settle a service **stuck in `Stopping`/`Restarting`** into a
 ///   terminal *poisoned* state **now**, without waiting for its (possibly wedged) thread
-///   to join. First it **SIGKILLs the wedged fire's in-flight run child group** (ADR-0026):
+///   to join. First it **SIGKILLs the wedged run's in-flight run child group** (ADR-0026):
 ///   the live agent and everything it spawned die immediately, so a killed service can no
 ///   longer act on the world (send its mail, write its file) after the operator stopped it.
 ///   Rust cannot kill a *thread*, though, so the abandoned thread itself is still **leaked**
@@ -80,7 +80,7 @@ use crate::sync::StopToken;
 ///   lifts, and a re-arm works with no daemon restart. A no-op on any state that is not
 ///   mid-stop (a
 ///   `Running`/`Idle` service takes a plain `Stop`; a `Stopped` one has nothing to force),
-///   on an unknown name, or when the wedged fire's child already exited (no group to cut).
+///   on an unknown name, or when the wedged run's child already exited (no group to cut).
 /// - [`Crashed`](ServiceControl::Crashed) — the **engine-internal** notice a service
 ///   thread posts when its `init` faulted: "this arm is over, join it and park it". Never
 ///   sent by a front-end. The supervisor joins that exact thread (matched by
@@ -100,8 +100,8 @@ use crate::sync::StopToken;
 ///   spec inert — so it can never race a live thread; a no-op on an unknown name too.
 /// - [`Restage`](ServiceControl::Restage) — stage a supplied recipe **beside** a service's
 ///   retained spec, leaving both the live spec and the run state untouched (no stop, no
-///   re-arm). A **running** instance keeps driving its old recipe — and the fire gate that
-///   recipe's trigger owns, so an operator `Fire` still reaches it while staged — until the
+///   re-arm). A **running** instance keeps driving its old recipe — and the run gate that
+///   recipe's trigger owns, so an operator `Run` still reaches it while staged — until the
 ///   operator's next `Restart` adopts the staged one (ADR-0028 cold reload — a changed
 ///   running service is *staged*, not bounced); a **stopped** entry has nothing to protect,
 ///   so its next `Start` arms straight from the staged spec. A no-op on an unknown name.
@@ -128,11 +128,11 @@ pub enum ServiceControl {
         /// The service to stop-then-re-arm.
         name: String,
     },
-    /// Deliver an operator fire signal to the named service's trigger, forcing one run
+    /// Deliver an operator run signal to the named service's trigger, forcing one run
     /// whatever its kind — only if it is currently running. A no-op otherwise (nothing
-    /// to fire).
-    Fire {
-        /// The service whose trigger to fire.
+    /// to run).
+    Run {
+        /// The service whose trigger to run.
         name: String,
     },
     /// Force-abandon a service stuck mid-stop into a terminal **poisoned** state now:
@@ -168,7 +168,7 @@ pub enum ServiceControl {
     Remove(String),
     /// Stage `recipe` beside a service's retained spec, leaving the live spec and the run
     /// state untouched — the next re-arm adopts the staged spec (ADR-0028). A running
-    /// instance therefore keeps its old recipe *and* its live fire gate. A no-op on an
+    /// instance therefore keeps its old recipe *and* its live run gate. A no-op on an
     /// unknown name.
     Restage {
         /// The service to stage the recipe on.
@@ -192,7 +192,7 @@ impl std::fmt::Debug for ServiceControl {
             ServiceControl::Restart { name } => {
                 f.debug_struct("Restart").field("name", name).finish()
             }
-            ServiceControl::Fire { name } => f.debug_struct("Fire").field("name", name).finish(),
+            ServiceControl::Run { name } => f.debug_struct("Run").field("name", name).finish(),
             ServiceControl::Force(name) => f.debug_tuple("Force").field(name).finish(),
             ServiceControl::Crashed {
                 name,
@@ -225,7 +225,7 @@ impl std::fmt::Debug for ServiceControl {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LifecycleOutcome {
     /// The command reached its terminal state: the service parked `Stopped` (a stop), was
-    /// re-armed (a start/restart), or the fire was delivered to its gate (a trigger).
+    /// re-armed (a start/restart), or the run was delivered to its gate (a trigger).
     Completed,
     /// A dispatch guard made the command a no-op — the target was in a state the verb
     /// does nothing from, or it names no runtime service.
@@ -317,7 +317,7 @@ impl std::fmt::Debug for AckWaiter {
 }
 
 impl AckWaiter {
-    /// Mint a connected pair whose wake is a **child** of `stop` (the `FireGate::begin_wait`
+    /// Mint a connected pair whose wake is a **child** of `stop` (the `RunGate::begin_wait`
     /// idiom), so a daemon shutdown flips it without the supervisor knowing this wait exists.
     pub fn pair(stop: &StopToken) -> (AckSender, AckWaiter) {
         let inner = Arc::new(AckInner {
@@ -336,7 +336,7 @@ impl AckWaiter {
     ///
     /// The cell is read **first** on every pass, so a resolve landing before the wait
     /// begins can never be lost; `stop` is checked before the [`WaitOutcome`], which is
-    /// `wait_or_fire`'s own precedence.
+    /// `wait_or_run_now`'s own precedence.
     ///
     /// Bounded and unbounded are two different loops. With a `timeout` there is exactly
     /// one `clock.wait`, and an `Elapsed` from it *is* the deadline — the step faults.
@@ -361,7 +361,7 @@ impl AckWaiter {
                 match waited {
                     WaitOutcome::Elapsed => LifecycleOutcome::TimedOut,
                     // Woken with an empty cell and no stop: nothing left to wait for that
-                    // this loop could observe, so treat it as a drain (`wait_or_fire`'s
+                    // this loop could observe, so treat it as a drain (`wait_or_run_now`'s
                     // spurious-interrupt rule).
                     WaitOutcome::Interrupted => LifecycleOutcome::Interrupted,
                 }
@@ -451,7 +451,7 @@ impl ControlSender {
 /// is the context default, so every `run`/`load`/`doctor` path that never meets a
 /// supervisor sends into the void and behaves byte-for-byte as before. The supervisor's
 /// [`ReportingRunner`](crate::supervisor::ReportingRunner) stamps the attached handle onto
-/// the per-fire/per-body context, so `init`, `on_trigger`, and `cleanup` alike can enqueue
+/// the per-run/per-body context, so `init`, `on_trigger`, and `cleanup` alike can enqueue
 /// a [`ServiceControl`] — headless included.
 ///
 /// Sends stay best-effort at every layer: a handle outliving the supervisor (its receiver
@@ -481,9 +481,9 @@ impl ControlHandle {
     /// and best-effort when attached — the step never back-pressures or panics on the run.
     ///
     /// The command is **never re-entrant**: enqueue-and-return is what keeps the dispatch
-    /// off this thread. It is not *deferred* past this fire — the select loop and the
+    /// off this thread. It is not *deferred* past this run — the select loop and the
     /// service thread are concurrent, so the supervisor is free to dispatch it while the
-    /// fire that enqueued it is still running (ADR-0052 §6, as amended).
+    /// run that enqueued it is still running (ADR-0052 §6, as amended).
     pub fn send(&self, control: ServiceControl) {
         if let Some(sender) = &self.sender {
             sender.send(control);
@@ -590,8 +590,8 @@ mod tests {
         let stop = format!("{:?}", ServiceControl::Stop("web".into()));
         assert_eq!(stop, r#"Stop("web")"#);
 
-        let fire = format!("{:?}", ServiceControl::Fire { name: "web".into() });
-        assert_eq!(fire, r#"Fire { name: "web" }"#);
+        let run = format!("{:?}", ServiceControl::Run { name: "web".into() });
+        assert_eq!(run, r#"Run { name: "web" }"#);
 
         let restart = format!("{:?}", ServiceControl::Restart { name: "web".into() });
         assert_eq!(restart, r#"Restart { name: "web" }"#);
@@ -664,7 +664,7 @@ mod tests {
         // than an `assert_eq!` by value (ADR-0028).
         let (sender, rx) = control_channel();
         sender.send(ServiceControl::Stop("svc".into()));
-        sender.send(ServiceControl::Fire { name: "svc".into() });
+        sender.send(ServiceControl::Run { name: "svc".into() });
         sender.send(ServiceControl::Restart { name: "svc".into() });
         sender.send(ServiceControl::Start {
             name: "svc".into(),
@@ -676,7 +676,7 @@ mod tests {
         });
         assert!(matches!(rx.recv().unwrap().command, ServiceControl::Stop(name) if name == "svc"));
         assert!(
-            matches!(rx.recv().unwrap().command, ServiceControl::Fire { name } if name == "svc")
+            matches!(rx.recv().unwrap().command, ServiceControl::Run { name } if name == "svc")
         );
         assert!(
             matches!(rx.recv().unwrap().command, ServiceControl::Restart { name } if name == "svc")

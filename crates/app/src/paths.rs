@@ -168,7 +168,7 @@ pub(crate) fn state_dir() -> Option<PathBuf> {
 
 /// The `runs` leaf under afkd's **state** directory (ADR-0050 §2/§6b, ADR-0075
 /// corrected): the persistent `<state dir>/runs/<service-name>/` under which each
-/// fire's per-run dir (which holds its `run.log`) is created, so runs collect
+/// run's per-run dir (which holds its `run.log`) is created, so runs collect
 /// centrally instead of scattering across each service's `work_dir`. It is an
 /// actions history — the XDG spec's own example of state — and `runs_dir` is how it
 /// relocates alone: a top-level directive that overrides the whole base wholesale,
@@ -191,7 +191,7 @@ pub(crate) const RUN_LOCK_FILENAME: &str = "lock";
 pub(crate) const STATUS_FILENAME: &str = "status.json";
 
 /// The claim-journal filename, `~/.local/state/afkd/claims.json` (ADR-0059): the
-/// in-flight forge `unit_key`s a run is mid-fire on, so a crashed run's abandoned
+/// in-flight forge `unit_key`s a run is mid-run on, so a crashed run's abandoned
 /// claims are released (unclaimed) on the next start.
 pub(crate) const CLAIM_JOURNAL_FILENAME: &str = "claims.json";
 
@@ -205,7 +205,7 @@ pub(crate) const DUE_JOURNAL_FILENAME: &str = "due.json";
 /// The codex session-map filename, `~/.local/state/afkd/codex-sessions.json`
 /// (ADR-0067): the codex worker provider's `<service>/<agent>/<key>` →
 /// conversation-thread-id map. Codex mints its own conversation ids and cannot be told
-/// one, so resuming a conversation across fires means remembering the id — the
+/// one, so resuming a conversation across runs means remembering the id — the
 /// provider-owned map ADR-0067 anticipated for a second worker. In the same state
 /// family as the run lock / status snapshot / claim journal, and de-stuttered like
 /// them (no `afkd.` stem — the directory already says it).

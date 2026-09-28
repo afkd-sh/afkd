@@ -128,7 +128,7 @@ impl Worker for PluginWorker {
             .read_only_carveouts(task.read_only_carveouts.clone())
             .envs(task.extra_env.clone())
             // The run context the composer late-binds a `@{run:scratch_dir}` policy path
-            // against (ADR-0011 §4.3) — from the fire's `RunContext`, not this env.
+            // against (ADR-0011 §4.3) — from the run's `RunContext`, not this env.
             .sandbox_context(task.sandbox_context.clone())
             .stdio(SpawnStdio::PipedDuplex);
 
@@ -295,7 +295,7 @@ struct RunRequest<'a> {
 /// from the task so the prompt is never cloned.
 ///
 /// The three optional fields serialize as `null` rather than being skipped, so a plugin
-/// reading `task["thread"]` gets a value whether or not the fire carries one.
+/// reading `task["thread"]` gets a value whether or not the run carries one.
 #[derive(Debug, Serialize)]
 struct TaskEnvelope<'a> {
     agent_name: &'a str,
@@ -308,7 +308,10 @@ struct TaskEnvelope<'a> {
     scratch_dir: Option<String>,
     read_only_carveouts: Vec<String>,
     skill_staging_dir: Option<String>,
-    thread: Option<&'a str>,
+    /// Wire spelling kept for the published plugins; manifest v2 (ADR-0083 steps 16–19)
+    /// renames it.
+    #[serde(rename = "thread")]
+    claim: Option<&'a str>,
     service_name: Option<&'a str>,
 }
 
@@ -326,7 +329,7 @@ impl<'a> TaskEnvelope<'a> {
             scratch_dir: task.scratch_dir.as_deref().map(&path),
             read_only_carveouts: task.read_only_carveouts.iter().map(|p| path(p)).collect(),
             skill_staging_dir: task.skill_staging_dir.as_deref().map(&path),
-            thread: task.thread.as_deref(),
+            claim: task.claim.as_deref(),
             service_name: task.service_name.as_deref(),
         }
     }
@@ -513,7 +516,7 @@ repeatable = ["attempt"]
         .with_granted_dirs(vec![root.join("store"), root.join("worktrees")])
         .with_scratch_dir(Some(root.join("scratch")))
         .with_skill_staging_dir(Some(root.join("scratch").join("skills")))
-        .with_thread(Some("linear:ENG-421".to_string()))
+        .with_claim(Some("linear:ENG-421".to_string()))
         .with_service_name(Some("cards".to_string()));
         // `extra_env` and `read_only_carveouts` have engine-internal builders, and this
         // crate must not widen them (the card's no-engine-change rule); the fields are
@@ -632,7 +635,7 @@ repeatable = ["attempt"]
     fn the_other_three_outcomes_map_to_their_variants() {
         // The wire carries all four of `RunOutcome`'s variants (ADR-0082 §5). Accepting
         // `cut_short` does not move the timeout into the plugin: the engine's deadline
-        // fires independently and wins the race — which the deadline test below proves.
+        // runs independently and wins the race — which the deadline test below proves.
         let tmp = tempfile::tempdir().expect("tempdir");
         for (tag, want) in [
             ("unfinished", RunOutcome::Unfinished),

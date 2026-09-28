@@ -65,7 +65,7 @@ pub enum SpawnStdio {
     PipedStreaming,
     /// All three streams piped: like [`SpawnStdio::PipedCapture`] but with stdin a
     /// **pipe the caller writes** rather than `/dev/null` — the worker launch when
-    /// the fire carries an inbox, where the provider feeds its CLI further messages
+    /// the run carries an inbox, where the provider feeds its CLI further messages
     /// mid-run and the child's exit is driven by that pipe closing rather than by
     /// its own completion. A caller that takes this variant MUST close the stdin
     /// handle: the child waits on EOF, so a dropped-but-unclosed pipe would hang it
@@ -103,7 +103,7 @@ pub struct SpawnSpec {
     env: BTreeMap<String, String>,
     /// The **run context** (`scratch_dir`/`name` → value) the sandbox composer late-binds
     /// a deferred `@{run:KEY}` policy path against (ADR-0011 §4.3). Distinct from `env`:
-    /// it is built from the fire's `RunContext` (`run_context_map`), not the child
+    /// it is built from the run's `RunContext` (`run_context_map`), not the child
     /// environment, so a user's `env { AFKD_SCRATCH_DIR "…" }` cannot move the sandbox
     /// boundary. Empty by default — the no-policy path never reads it.
     context: BTreeMap<String, String>,
@@ -188,7 +188,7 @@ impl SpawnSpec {
 
     /// Set the **run context** (`scratch_dir`/`name` → value) the sandbox composer
     /// late-binds a deferred `@{run:KEY}` policy path against (ADR-0011 §4.3). Handed the
-    /// fire's `run_context_map`, so a named scratch dir resolves to this fire's path
+    /// run's `run_context_map`, so a named scratch dir resolves to this run's path
     /// independently of any `env` override. Empty by default — no deferral.
     pub fn sandbox_context(mut self, context: BTreeMap<String, String>) -> Self {
         self.context = context;
@@ -204,7 +204,7 @@ impl SpawnSpec {
         SpawnDirs::new(self.cwd.clone(), self.granted_dirs.clone())
             .with_carveouts(self.read_only_carveouts.clone())
             // The run context so the composer late-binds a deferred `@{run:KEY}` sandbox
-            // path (e.g. `read_write "@{run:scratch_dir}"`) to this fire's actual value at
+            // path (e.g. `read_write "@{run:scratch_dir}"`) to this run's actual value at
             // spawn (ADR-0011 §4.3), not to a frozen load-time literal. Built from the
             // `RunContext`, not the child `env`, so an override cannot move the boundary.
             .with_context(self.context.clone())
@@ -381,7 +381,7 @@ impl ChildProcessGroups {
     /// The one observable that makes "this adapter leaks no group" assertable from
     /// outside this crate: a per-invocation child (a `run_plugin` dispatch) must leave
     /// the record exactly as it found it, on the clean path and every failing one, or the
-    /// daemon accumulates a row per fire for its whole life. Exposes no pgid and no
+    /// daemon accumulates a row per run for its whole life. Exposes no pgid and no
     /// token, so it is a count and not a handle.
     pub fn tracked_groups(&self) -> usize {
         lock(&self.groups).len()
@@ -889,20 +889,20 @@ mod tests {
     fn spawn_dirs_carry_the_run_context_for_late_binding() {
         // ADR-0011 §4.3: the chokepoint hands the run CONTEXT down on `SpawnDirs` so the
         // composer can late-bind a deferred `@{run:scratch_dir}` sandbox path to this
-        // fire's real scratch dir. It rides separately from the child `env` — built from
+        // run's real scratch dir. It rides separately from the child `env` — built from
         // the `RunContext`, keyed by context key — so an `env { AFKD_SCRATCH_DIR "…" }`
         // override cannot reach it. Proves the spawn wiring carries it, not that the
         // composer resolves it (that is the `afkd-sandbox` unit test's job).
         let spec = SpawnSpec::new("true")
             .sandbox_context(BTreeMap::from([(
                 "scratch_dir".to_string(),
-                "/home/u/.local/state/afkd/runs/build/STAMP".to_string(),
+                "/home/u/.local/state/afkd/runs/build/RUN_ID".to_string(),
             )]))
             .envs([("AFKD_SCRATCH_DIR", "/tmp/bogus-override")]);
         let dirs = spec.spawn_dirs();
         assert_eq!(
             dirs.context.get("scratch_dir").map(String::as_str),
-            Some("/home/u/.local/state/afkd/runs/build/STAMP"),
+            Some("/home/u/.local/state/afkd/runs/build/RUN_ID"),
             "the composer receives the run context, not the child env"
         );
         assert!(

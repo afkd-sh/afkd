@@ -1,9 +1,10 @@
 //! End-to-end tests for the **codex** worker provider, through the real binary.
 //!
 //! That stub is the contract: it answers `--version` (the readiness probe), asserts the
-//! fire staged the agent's skill into **this fire's** `$CODEX_HOME`, runs the bundled
-//! `telegram/send_message.py` from that staged path, and replays the vendor's documented
-//! `--json` event stream verbatim, so `classify` → `Finished` and the sequence proceeds.
+//! run staged the agent's skill into **this run's** `$CODEX_HOME`, runs the bundled
+//! `telegram/send_message.py` from that staged path, and replays the vendor's
+//! documented `--json` event stream verbatim, so `classify` → `Finished` and the
+//! sequence proceeds.
 //!
 //! Four legs:
 //!
@@ -11,13 +12,13 @@
 //! 2. an unknown key is rejected with its source line and a did-you-mean hint;
 //! 3. `afkd doctor` reports the `codex` CLI as a host need — failing when it is
 //!    absent, passing when the stub is on `PATH`;
-//! 4. an interval trigger fires a `worker codex` agent that reaches a staged skill, whose
-//!    message lands on the loopback bot — and the fire's `run.log` / `trace.jsonl`
+//! 4. an interval trigger runs a `worker codex` agent that reaches a staged skill, whose
+//!    message lands on the loopback bot — and the run's `run.log` / `trace.jsonl`
 //!    carry the decoded agent message, the token-only `[OK]` line, and a tool node.
 //!
 //! Hermetic + gated like the other e2e suites: every bot interaction goes through
 //! `common::loopback`, the skill leg gates on `python3`, and the config uses the
-//! sentinel-guard idiom so only the first fire does work.
+//! sentinel-guard idiom so only the first run does work.
 
 mod common;
 
@@ -58,7 +59,7 @@ agent codexer {
 "#;
 
 /// A complete config wrapping `agent` in an interval-triggered service that invokes it
-/// — enough for `validate`/`doctor`, which never fire.
+/// — enough for `validate`/`doctor`, which never run.
 fn config_with(agent: &str) -> String {
     format!(
         "{agent}\nservice tick {{\n  trigger interval {{ every 1h }}\n  \
@@ -204,7 +205,7 @@ fn bot() -> Loopback {
 }
 
 /// The sentinel-guarded body that runs the agent then touches the completion marker,
-/// so only the first fire does work and the marker means "the agent returned".
+/// so only the first run does work and the marker means "the agent returned".
 const RUN_AGENT_BODY: &str =
     r#"if run_cmd "test ! -f done.marker" { run_agent codexer; run_cmd "touch done.marker" }"#;
 
@@ -233,19 +234,19 @@ fn dir_for_pipeline() -> tempfile::TempDir {
 
 #[test]
 fn a_codex_agent_reaches_a_staged_skill_and_narrates_its_run() {
-    // The whole chain through the real binary: the interval fires, the body fires a
+    // The whole chain through the real binary: the interval runs, the body runs a
     // `worker codex` agent, the provider stages the agent's `telegram` skill into THIS
-    // fire's codex home and names it on the spawn, and the stub — which refuses to run
+    // run's codex home and names it on the spawn, and the stub — which refuses to run
     // unless `$CODEX_HOME/skills/telegram/SKILL.md` is really there — invokes the staged
     // `send_message.py`, which POSTs to the loopback bot. Then it
-    // replays the documented event stream, so the fire's `run.log` and `trace.jsonl`
+    // replays the documented event stream, so the run's `run.log` and `trace.jsonl`
     // show what an attached `afkd top` would.
     if !python3_available() {
         eprintln!("skipping: python3 not available");
         return;
     }
     let bot = bot();
-    // (a) prove the staged skill is present in the fire's own codex home — not merely
+    // (a) prove the staged skill is present in the run's own codex home — not merely
     // that the stub knew where a skill lived; (b) run it FROM that staged path;
     // (c) replay the documented stream.
     let stub = stub_codex_dir(&format!(
@@ -273,12 +274,12 @@ fn a_codex_agent_reaches_a_staged_skill_and_narrates_its_run() {
     let out = wait_or_kill(child, Duration::from_secs(10));
     assert!(
         appeared,
-        "the codex fire never completed; stderr=\n{}",
+        "the codex run never completed; stderr=\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
     assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
 
-    // The skill really ran, from the staged copy in the fire's codex home.
+    // The skill really ran, from the staged copy in the run's codex home.
     assert!(
         bot.saw_body("POST", "/sendMessage", &format!("text={MESSAGE}")),
         "the codex agent reached its staged skill, which POSTed the message"
@@ -320,7 +321,7 @@ fn a_codex_agent_reaches_a_staged_skill_and_narrates_its_run() {
     );
 
     // The tree surface: the started/completed item pair became a `Tool` node in the
-    // fire's trace, the same bytes an attached client folds.
+    // run's trace, the same bytes an attached client folds.
     let traces: Vec<String> = run_traces(dir.path(), "worker")
         .iter()
         .filter_map(|p| std::fs::read_to_string(p).ok())

@@ -1,7 +1,7 @@
 //! The daemon's **empty-cgroup guarantee** at final exit (ADR-0058).
 //!
 //! A supervisor guarantees nothing it transitively spawned outlives it. On the
-//! `afkd_quit` path every drain has completed and every fire's process group has
+//! `afkd_quit` path every drain has completed and every run's process group has
 //! been reaped, but a process can still be *pinned* inside the unit's cgroup
 //! without being in afkd's process tree — an e2e test daemon whose `Drop` guard
 //! was skipped by a SIGKILL, a tool orphaned by a watchdog. cgroup membership

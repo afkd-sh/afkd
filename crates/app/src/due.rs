@@ -204,7 +204,7 @@ mod tests {
 
     #[test]
     fn a_passed_instant_reads_back_as_zero() {
-        // The make-up signal: an instant already behind us is `ZERO` (fire now), never a
+        // The make-up signal: an instant already behind us is `ZERO` (run now), never a
         // wrapped-around huge gap. Seeded as a raw epoch, the way a daemon that was down
         // for an hour leaves it.
         let dir = tempfile::TempDir::new().expect("tempdir");

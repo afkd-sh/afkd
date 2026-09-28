@@ -104,11 +104,11 @@ the help overlay (`help.rs`), so coverage is total.
 
 ## 3. Terminology — one word per concept
 
-verb **fire** (a trigger fires) vs. noun **run** (the execution it starts);
-**Fails** / **Failures** (fire failures) vs. **errors** (swallowed
+verb **run** (a trigger runs a service) and noun **run** (the execution);
+**Fails** / **Failures** (run failures) vs. **errors** (swallowed
 diagnostics); **orphan** vs. **stale** (the two reconcile markers, 🪦/🕸️);
 **Activity** / **Last Activity** (the last-**run**-output age signal — output
-outside a fire, such as the boot lifecycle's narration or `init`/`cleanup`, does
+outside a run, such as the boot lifecycle's narration or `init`/`cleanup`, does
 not count; the run elapsed rides the `▶ Busy` badge, not this column, ADR-0030).
 One concept is never spelled two ways across surfaces.
 
@@ -172,15 +172,15 @@ hold under `NO_COLOR` too (bold / dim / glyph carry it).
 
 The **state vocabulary** is eight words, each with one glyph and one accent —
 `◌ Starting` and `■ Stopping` yellow (transitional), `● Idle` gray, `▷ Queued`
-and `◎ Checking` the accent's dim **pre-fire step** (spelled per depth below),
+and `◎ Checking` the accent's dim **pre-run step** (spelled per depth below),
 `▶ Busy` bold in the accent itself (the one accent), `□ Stopped` dark
 gray, `✕ Crashed`
 red+bold. Shape carries meaning inside it: circles arm, squares tear down — a
 poller's beat looking at its board is still arming, so `Checking` takes the
 hollow-target circle — and hollow-vs-filled is that axis one step further: `▷` is
 `▶`'s hollow twin, so a
-fire waiting at its `queue` lane's door reads as work that exists but is not
-running. What the two pre-fire states are *spelled* in depends on the depth: at
+run waiting at its `queue` lane's door reads as work that exists but is not
+running. What the two pre-run states are *spelled* in depends on the depth: at
 `ansi` they share `Busy`'s cyan at DIM, because sixteen colours hold no darker
 one to name, so there the DIM alone tells the tier apart; at `truecolor` they
 take a darker step of the accent (`#298ab9`) and keep the DIM over it, so the
@@ -189,7 +189,7 @@ tier stops resting on an attribute a terminal is free to ignore. Either way
 
 The `Queues` section's `Slots` field **borrows** that vocabulary rather than
 owning a palette of its own: a lane's bar pictures its members, so a held `▮` is
-the accent a `▶ Busy` lane-mate wears, a waiting `∙` the pre-fire step a
+the accent a `▶ Busy` lane-mate wears, a waiting `∙` the pre-run step a
 `▷ Queued` one wears, and a free `▯` is nothing, so it takes the muted recede —
 as does the `╎` fence between the two runs. A held `▮` is drawn once per
 **holder**, the ones past the lane's declared width included (a narrowing never
@@ -260,10 +260,10 @@ them — so a busy row that showed that blue in its icon column and a
 terminal-defined cyan two cells later now agrees with itself.
 
 `accent-dim` is the one role pair that **shares** a spelling with another inside
-the `ansi` arm, and the reason the pre-fire tier is a role at all. Its 2.49 on
-the selection bar is the weakest figure in the table, beside the alarm's 2.88,
-and is accepted: the hue's job is to separate the tier from `▶ Busy`, and the
-`▷`/`◎` shapes and the DIM both survive the bar. The DIM **stays** in both arms —
+the `ansi` arm, and the reason the pre-run tier is a role at all. Its 2.49 on the
+selection bar is the weakest figure in the table, beside the alarm's 2.88, and is
+accepted: the hue's job is to separate the tier from `▶ Busy`, and the `▷`/`◎`
+shapes and the DIM both survive the bar. The DIM **stays** in both arms —
 dropping it at 24-bit would break the "two arms differ only in hue" contract
 below to buy a cue the new hue already carries. The muted tier raises no such
 question: it already owns its own spelling in both arms, so there is nothing in
@@ -360,8 +360,8 @@ whose width the daemon has not sent, in either case **holding nothing** — **op
 field with the `╎` door and stacks its pips behind it, with nothing inside: the door is what
 keeps them from reading as slots under that header, and the `Waiting` count still says how many
 wait. The field is blank in exactly one case — no bar **and** nobody waiting. Neither a lane
-wider than the field nor a paused one with a fire still in flight is one of them: the first has
-its bar cut and marked, not dropped, and the second draws that fire's cell and opens on the
+wider than the field nor a paused one with a run still in flight is one of them: the first has
+its bar cut and marked, not dropped, and the second draws that run's cell and opens on the
 after-bar door like any barred lane.
 
 On a **narrow** terminal the list sheds whole columns **static configuration
@@ -557,7 +557,7 @@ over >1 member, one shared body). They read as one designed system:
   `Force-stop` title and asks in its first body line (`Force-stop 2 stuck
   services?`), where the `stuck` qualifier fits. An accepted divergence: both
   arms ask, one row apart.
-- **Accept label: the bare verb** — `y force` / `y fire` / `y start` / `y stop` /
+- **Accept label: the bare verb** — `y force` / `y run` / `y start` / `y stop` /
   `y restart`, with `n cancel` beside it. Not `<verb> all`: the scope is already
   stated by the title one row up (`Start 5 services?`) and enumerated by the list
   below, and `force all` reads wrong on the force modal's legitimate single-target

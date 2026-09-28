@@ -223,7 +223,7 @@ fn step_label(step: &Step) -> &'static str {
     }
 }
 
-/// The labels of every step reachable from `steps` for one fire: mirrors the shape
+/// The labels of every step reachable from `steps` for one run: mirrors the shape
 /// of `lib.rs`'s `count_reachable_action_steps` (descend every body-bearing step,
 /// follow each `run_workflow` once via a `seen` guard) but collects a label per
 /// step rather than counting leaves.

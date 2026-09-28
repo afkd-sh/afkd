@@ -8,7 +8,7 @@
 //! restored for a `run_cmd` after the block.
 //!
 //! These use the sentinel-guard + `wait_or_kill` idioms from `common`, so
-//! assertions are invariant to how many times the interval fires.
+//! assertions are invariant to how many times the interval runs.
 
 mod common;
 

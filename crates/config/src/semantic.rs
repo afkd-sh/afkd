@@ -119,9 +119,9 @@ impl StripSpans for Service {
             root: _,
             trigger,
             autostart: _,
-            // Not a span: `persist_runs` governs every fire (not just boot), so a reload
+            // Not a span: `persist_runs` governs every run (not just boot), so a reload
             // that flips it is a real definition change — kept (never zeroed) so the
-            // running service is correctly marked stale and the next fire honours it.
+            // running service is correctly marked stale and the next run honours it.
             persist_runs: _,
             // Not a span either: `stop_on_error` is baked into the retained runner at
             // build time, so a reload that flips it must rebuild the running service —

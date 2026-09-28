@@ -258,8 +258,8 @@ pub enum Event {
         service: String,
     },
     /// [`Reporter::queue_waiting`](afkd_engine::report::Reporter::queue_waiting): the
-    /// service's fire is parked at a `queue` lane's door and has not run a step. Its
-    /// matching close is the [`FireStarted`](Event::FireStarted) that follows on acquire
+    /// service's run is parked at a `queue` lane's door and has not run a step. Its
+    /// matching close is the [`RunStarted`](Event::RunStarted) that follows on acquire
     /// — or, for a claim-bearing beat that takes the lane before it polls,
     /// [`ServiceChecking`](Event::ServiceChecking). Additive under the
     /// [`Unknown`](Event::Unknown) catch-all, so an older client decodes it to nothing
@@ -283,7 +283,7 @@ pub enum Event {
     },
     /// [`Reporter::check_finished`](afkd_engine::report::Reporter::check_finished): the
     /// [`ServiceChecking`](Event::ServiceChecking) window is closed. It may land after the
-    /// fire that check started has already finished, so its fold is a compare-and-set on
+    /// run that check started has already finished, so its fold is a compare-and-set on
     /// the service still reading `checking`. Additive under the
     /// [`Unknown`](Event::Unknown) catch-all, so an older client decodes it to nothing
     /// and `PROTO_VERSION` is untouched (ADR-0060 §3).
@@ -291,8 +291,8 @@ pub enum Event {
         /// The service the event is about.
         service: String,
     },
-    /// [`Reporter::fire_started`](afkd_engine::report::Reporter::fire_started).
-    FireStarted {
+    /// [`Reporter::run_started`](afkd_engine::report::Reporter::run_started).
+    RunStarted {
         /// The service the event is about.
         service: String,
     },
@@ -303,22 +303,22 @@ pub enum Event {
         /// The short, render-agnostic step label.
         breadcrumb: String,
     },
-    /// [`Reporter::fire_ok`](afkd_engine::report::Reporter::fire_ok). The
+    /// [`Reporter::run_ok`](afkd_engine::report::Reporter::run_ok). The
     /// engine-measured duration crosses as milliseconds; the `Duration↔ms`
     /// conversion is the wiring card's job.
-    FireOk {
+    RunOk {
         /// The service the event is about.
         service: String,
-        /// The engine-measured fire duration, in milliseconds.
+        /// The engine-measured run duration, in milliseconds.
         elapsed_ms: u64,
     },
-    /// [`Reporter::fire_failed`](afkd_engine::report::Reporter::fire_failed).
-    FireFailed {
+    /// [`Reporter::run_failed`](afkd_engine::report::Reporter::run_failed).
+    RunFailed {
         /// The service the event is about.
         service: String,
         /// The fault's message.
         reason: String,
-        /// The engine-measured fire duration up to the fault, in milliseconds.
+        /// The engine-measured run duration up to the fault, in milliseconds.
         elapsed_ms: u64,
     },
     /// [`Reporter::agent_finished`](afkd_engine::report::Reporter::agent_finished).
@@ -361,8 +361,8 @@ pub enum Event {
         #[serde(default)]
         poisoned: bool,
     },
-    /// [`Reporter::service_next_fire`](afkd_engine::report::Reporter::service_next_fire) —
-    /// the **live** re-anchor of a service's next-fire countdown between snapshots
+    /// [`Reporter::service_next_run`](afkd_engine::report::Reporter::service_next_run) —
+    /// the **live** re-anchor of a service's next-run countdown between snapshots
     /// (ADR-0070 §2). A poller re-samples a fresh short interval every beat, so the daemon
     /// re-reports each beat and this frame keeps the client's `Next` cell counting down;
     /// without it the client's one-time snapshot stamp decays to `0s` and sticks. Carries
@@ -370,10 +370,10 @@ pub enum Event {
     /// [`ServiceState::next_ms`]); `None` clears the deadline. `#[serde(default,
     /// skip_serializing_if)]` so a clear frame omits the key and an older daemon's frame (no
     /// field) still decodes; additive, so no [`PROTO_VERSION`] bump (ADR-0060 §3).
-    ServiceNextFire {
+    ServiceNextRun {
         /// The service the event is about.
         service: String,
-        /// The remaining milliseconds to the next fire/check, or `None` to clear.
+        /// The remaining milliseconds to the next run/check, or `None` to clear.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         next_ms: Option<u64>,
     },
@@ -396,7 +396,7 @@ pub enum Command {
         /// The service to start.
         service: String,
     },
-    /// Stop a running service (drain its in-flight fire, run `cleanup`, park it).
+    /// Stop a running service (drain its in-flight run, run `cleanup`, park it).
     Stop {
         /// The service to stop.
         service: String,
@@ -481,7 +481,7 @@ pub enum Command {
     /// variant, so an older daemon decodes it to [`Unknown`](Command::Unknown) and ignores it
     /// (§3 skew) — **no [`PROTO_VERSION`] bump**, and the asking client times out honestly.
     Validate,
-    /// Set how many fires a **queue lane** admits at once, for as long as this daemon lives
+    /// Set how many runs a **queue lane** admits at once, for as long as this daemon lives
     /// (the dashboard's `+`/`-`). Names a lane, not a service, and carries no recipe — so,
     /// like [`Reload`](Command::Reload), it is **not** a `ServiceControl`: the host routes it
     /// straight onto the live [`QueueRegistry`](afkd_engine::queue::QueueRegistry) it was
@@ -851,7 +851,7 @@ pub enum Meta {
     QueueParallelism {
         /// The lane, spelled with the resolved canonical name [`ServiceState::queue`] carries.
         queue: String,
-        /// How many fires that lane now admits at once.
+        /// How many runs that lane now admits at once.
         parallelism: u32,
     },
     /// An unrecognised meta tag — decoded to this catch-all rather than failing
@@ -953,10 +953,10 @@ pub struct ServiceState {
     /// Whether the service's steps run in a sandbox (the card's confinement flag).
     #[serde(default)]
     pub confined: bool,
-    /// The in-flight fire's elapsed milliseconds at snapshot time, `0` when the service
-    /// is not firing. Lets a late-attaching client seed the fire's *real* start (rather
-    /// than the attach instant), so an already-running fire's `Liveness` `busy …` elapsed
-    /// counts up from the moment the fire began, not the moment `top` connects. `#[serde(default)]`
+    /// The in-flight run's elapsed milliseconds at snapshot time, `0` when the service
+    /// is not running. Lets a late-attaching client seed the run's *real* start (rather
+    /// than the attach instant), so an already-running run's `Liveness` `busy …` elapsed
+    /// counts up from the moment the run began, not the moment `top` connects. `#[serde(default)]`
     /// so an older daemon's snapshot (no field) still decodes to `0` (§3 forward-compat).
     #[serde(default)]
     pub busy_ms: u64,
@@ -996,7 +996,7 @@ pub struct ServiceState {
     /// (ADR-0060 §3).
     #[serde(default)]
     pub queue_priority: String,
-    /// How many fires this service's [`queue`](Self::queue) lane admits at once — the lane's
+    /// How many runs this service's [`queue`](Self::queue) lane admits at once — the lane's
     /// **live** width, read off the daemon's registry at send time and never from the config,
     /// so a client attaching after a runtime `+`/`-` reads the runtime number. The info view's
     /// `Queue` row suffixes the lane with it (`ops::heavy (high) · parallelism 2`).
@@ -1034,7 +1034,7 @@ pub struct ServiceState {
     /// `PROTO_VERSION` bump (ADR-0060 §3).
     #[serde(default)]
     pub stale: bool,
-    /// The **remaining milliseconds** to this service's next fire (a scheduler) or next
+    /// The **remaining milliseconds** to this service's next run (a scheduler) or next
     /// check (a poller), recomputed fresh at snapshot time so a late attach reads a live
     /// countdown, not a boot-time freeze (ADR-0070 §1/§2). `None` — omitted from the wire
     /// — for a service with no schedule (`watch`/`webhook`/`none`) or one that is stopped,
@@ -1067,7 +1067,7 @@ pub struct ServiceState {
     /// `seed_from_snapshot` back-date the card's state anchor so a `Stopping`/`Starting`
     /// badge's elapsed reads the *true* dwell on a fresh attach (and the info view's
     /// `<Word> for <elapsed>` row with it), rather than counting up from the attach
-    /// instant — the `busy_ms` treatment, generalised to the states that have no fire
+    /// instant — the `busy_ms` treatment, generalised to the states that have no run
     /// clock. `None` — omitted from the wire — for a service the daemon has no entry
     /// for (or an older daemon with no field), in which case the client falls back to
     /// the attach instant, i.e. today's behaviour. Carried as a remaining-style duration,
@@ -1079,7 +1079,7 @@ pub struct ServiceState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state_ms: Option<u64>,
     /// Whether this service's trigger is a **poller** (a loop that *checks* an upstream on
-    /// a cadence — a tracker plugin's poll) rather than a **scheduler** that fires at a
+    /// a cadence — a tracker plugin's poll) rather than a **scheduler** that runs at a
     /// promised time (interval/daily/…). **Render-unused** by the tui: the `~` sigil it once
     /// drove on the `Next` cell was dropped (ADR-0070 §4b, visual noise) — a poller now
     /// renders the bare countdown, identical to a scheduler. Still decided app-side from the
@@ -1089,7 +1089,7 @@ pub struct ServiceState {
     #[serde(default)]
     pub is_poller: bool,
     /// The service's **cumulative** tokens consumed across the daemon's whole session
-    /// (every finished agent fire, not just those since a client attached). Lets a late
+    /// (every finished agent run, not just those since a client attached). Lets a late
     /// attach or a reconnect seed the header `tok`/`$` and the info-view per-service usage
     /// from the daemon's real totals, rather than a client-side zero that resets on each
     /// re-attach. `#[serde(default)]` so an older daemon's snapshot (no
@@ -1120,12 +1120,12 @@ pub struct ServiceState {
     pub poisoned: bool,
     /// The service's **completed runs on record**, both verdicts — the daemon's own run
     /// history, boot-seeded from its run dirs ([`backfill::run_history_seed`](crate::backfill))
-    /// and extended live by each finished fire, so it spans every daemon generation the run
+    /// and extended live by each finished run, so it spans every daemon generation the run
     /// pruning still keeps rather than this client's session. Lets a fresh attach read a real
     /// `Runs`/`Stats`/`Avg run time` on its first frame instead of the zeros a client-session
     /// fold starts at. Carried as a **counter**, never a pre-divided average (the
     /// [`last_activity_ms`](Self::last_activity_ms) posture: the client keeps every figure
-    /// live as post-attach fires land). `#[serde(default)]` so an older daemon's snapshot (no
+    /// live as post-attach runs land). `#[serde(default)]` so an older daemon's snapshot (no
     /// field) still decodes to `0` — the client then degrades to its own session numbers;
     /// additive, so no `PROTO_VERSION` bump (ADR-0060 §3).
     #[serde(default)]
@@ -1139,7 +1139,7 @@ pub struct ServiceState {
     pub run_failures_total: u64,
     /// The cumulative wall time of every run in [`runs_total`](Self::runs_total), failed ones
     /// included — the info view's `Total run time`. Named for the run history, never to be
-    /// confused with [`busy_ms`](Self::busy_ms), which is the **in-flight** fire's elapsed.
+    /// confused with [`busy_ms`](Self::busy_ms), which is the **in-flight** run's elapsed.
     /// `#[serde(default)]` so an older daemon's snapshot decodes to `0`; additive, so no
     /// `PROTO_VERSION` bump (ADR-0060 §3).
     #[serde(default)]
@@ -1223,7 +1223,7 @@ pub struct BackfillLog {
     /// The **already-sanitized** ring text — unlike live [`Log::line`], which is un-sanitized
     /// and stripped by the client's sink on fold.
     pub line: String,
-    /// Whether the serving service is **busy** (mid-fire): its in-progress run can still
+    /// Whether the serving service is **busy** (mid-run): its in-progress run can still
     /// re-stream, so the client arms the ring's seam from the served tail. A not-busy service's
     /// `run.log` is final and arms nothing.
     pub busy: bool,
@@ -1512,18 +1512,18 @@ mod tests {
             Event::ServiceCheckDone {
                 service: "a".into(),
             },
-            Event::FireStarted {
+            Event::RunStarted {
                 service: "a".into(),
             },
             Event::StepEntered {
                 service: "a".into(),
                 breadcrumb: "in_worktree".into(),
             },
-            Event::FireOk {
+            Event::RunOk {
                 service: "a".into(),
                 elapsed_ms: 29,
             },
-            Event::FireFailed {
+            Event::RunFailed {
                 service: "a".into(),
                 reason: "boom".into(),
                 elapsed_ms: 7,
@@ -1549,19 +1549,19 @@ mod tests {
                 reason: "force-stopped".into(),
                 poisoned: true,
             },
-            // The live next-fire re-anchor carries the remaining ms (ADR-0070 §2)…
-            Event::ServiceNextFire {
+            // The live next-run re-anchor carries the remaining ms (ADR-0070 §2)…
+            Event::ServiceNextRun {
                 service: "a".into(),
                 next_ms: Some(22_000),
             },
             // …and a `None` clear omits the key from the wire.
-            Event::ServiceNextFire {
+            Event::ServiceNextRun {
                 service: "a".into(),
                 next_ms: None,
             },
         ];
         // Every per-service `Reporter` method has a carrying wire variant here (the abandon
-        // reuses `ServiceCrashed`, and `service_next_fire` now carries a live re-anchor);
+        // reuses `ServiceCrashed`, and `service_next_run` now carries a live re-anchor);
         // the daemon-wide drain edge rides `Meta::Quitting`.
         assert_eq!(events.len(), 16);
         for ev in events {
@@ -1704,13 +1704,13 @@ mod tests {
         // The on-wire spelling of a representative event is locked exactly, so the
         // sibling-field shape (`type` + `event` + payload, the ADR §3 taxonomy)
         // cannot drift under the nested internal tagging.
-        let line = to_line(&Frame::Event(Event::FireOk {
+        let line = to_line(&Frame::Event(Event::RunOk {
             service: "x".into(),
             elapsed_ms: 29,
         }));
         assert_eq!(
             line,
-            r#"{"type":"event","event":"fire_ok","service":"x","elapsed_ms":29}"#
+            r#"{"type":"event","event":"run_ok","service":"x","elapsed_ms":29}"#
         );
     }
 
@@ -1886,7 +1886,7 @@ mod tests {
         // over a **realistic** document — `::`-qualified names, a unicode breadcrumb, an
         // embedded quote and a backslash in a last-error — because the payload is JSON
         // *inside* JSON and a `foo`/`bar` fixture would miss the escaping entirely.
-        let document = r#"{"pid":8123,"config_path":"/h/.config/afkd/afkd.conf","started_ms":1756900000000,"updated_ms":1756908000000,"exited_ms":null,"exit_reason":null,"services":[{"name":"lunchbox::develop","state":"busy","fires":12,"failures":0,"errors":0,"breadcrumb":"claim card · München","last_error":null,"last_fire":null,"tokens":184320,"turns":9,"cost":4.02,"busy_ms":2463000,"fire_started_ms":1756907000000},{"name":"noodles::discuss","state":"idle","fires":3,"failures":1,"errors":0,"breadcrumb":null,"last_error":"run_cmd `sh -c \"echo \\\"boom\\\"\"` failed","last_fire":{"at_ms":1756907992000,"outcome":"ok","duration_ms":372000},"tokens":0,"turns":0,"cost":0.92,"busy_ms":372000,"fire_started_ms":null}]}"#;
+        let document = r#"{"pid":8123,"config_path":"/h/.config/afkd/afkd.conf","started_ms":1756900000000,"updated_ms":1756908000000,"exited_ms":null,"exit_reason":null,"services":[{"name":"lunchbox::develop","state":"busy","runs":12,"failures":0,"errors":0,"breadcrumb":"claim card · München","last_error":null,"last_run":null,"tokens":184320,"turns":9,"cost":4.02,"busy_ms":2463000,"run_started_ms":1756907000000},{"name":"noodles::discuss","state":"idle","runs":3,"failures":1,"errors":0,"breadcrumb":null,"last_error":"run_cmd `sh -c \"echo \\\"boom\\\"\"` failed","last_run":{"at_ms":1756907992000,"outcome":"ok","duration_ms":372000},"tokens":0,"turns":0,"cost":0.92,"busy_ms":372000,"run_started_ms":null}]}"#;
         let answer = Frame::Meta(Meta::Status {
             json: document.to_string(),
             now_ms: 1_756_908_000_000,
@@ -1942,6 +1942,67 @@ mod tests {
             );
         }
         assert_eq!(PROTO_VERSION, 1, "a pre-1.0 rename moves no version");
+    }
+
+    #[test]
+    fn the_run_events_are_tagged_and_the_retired_fire_tags_are_unknown() {
+        // ADR-0083 §1.4 moved the run-boundary events off the retired verb with no alias
+        // (ADR-0069): each new tag round-trips byte-exact, and an older peer's `fire_*` /
+        // `service_next_fire` decodes to the `Unknown` catch-all like any tag it does not know.
+        let service = "lunchbox::デプロイ";
+        let reason = "exit status 1\nstderr: 権限がありません — /srv/デプロイ/run.sh";
+        for (event, tag) in [
+            (
+                Event::RunStarted {
+                    service: service.into(),
+                },
+                "run_started",
+            ),
+            (
+                Event::RunOk {
+                    service: service.into(),
+                    elapsed_ms: 1_234,
+                },
+                "run_ok",
+            ),
+            (
+                Event::RunFailed {
+                    service: service.into(),
+                    reason: reason.into(),
+                    elapsed_ms: 987,
+                },
+                "run_failed",
+            ),
+            (
+                Event::ServiceNextRun {
+                    service: service.into(),
+                    next_ms: Some(59_000),
+                },
+                "service_next_run",
+            ),
+        ] {
+            let line = to_line(&Frame::Event(event.clone()));
+            assert!(
+                line.starts_with(&format!(r#"{{"type":"event","event":"{tag}","#)),
+                "`{tag}` is the wire tag: {line}"
+            );
+            assert_eq!(from_line::<Frame>(&line).unwrap(), Frame::Event(event));
+        }
+        for retired in [
+            "fire_started",
+            "fire_ok",
+            "fire_failed",
+            "service_next_fire",
+        ] {
+            let line = format!(
+                r#"{{"type":"event","event":"{retired}","service":"{service}","elapsed_ms":1234,"reason":"boom","next_ms":59000}}"#
+            );
+            assert_eq!(
+                from_line::<Frame>(&line).unwrap(),
+                Frame::Event(Event::Unknown),
+                "`{retired}` is no longer an event tag"
+            );
+        }
     }
 
     #[test]
@@ -2469,7 +2530,7 @@ mod tests {
         // `cost`/`turns`/`poisoned`/`runs_total`/`run_failures_total`/`run_time_total_ms`/
         // `ok_run_time_total_ms`) — which a client seeds its dashboard from — cannot drift. The
         // four run-history counters are spelled apart from the in-flight `busy_ms` beside them,
-        // so no reader can confuse a cumulative with the current fire's elapsed.
+        // so no reader can confuse a cumulative with the current run's elapsed.
         // A lane-less service still spells `"queue":""` — and, beside it, `"queue_priority":""`,
         // as an undescribed one still spells `"description":""` (the `group`/`icon` posture: no
         // `skip_serializing_if`), which is what the empty values below pin: spelling the key
@@ -2529,11 +2590,11 @@ mod tests {
             !line.contains("started_ms") && !line.contains("started_at"),
             "no wall-clock start timestamp crosses the wire; got {line}"
         );
-        // A `None` next-fire is omitted (`skip_serializing_if`), so a no-schedule /
+        // A `None` next-run is omitted (`skip_serializing_if`), so a no-schedule /
         // stopped / in-flight service adds no key — the pinned shape above is unchanged.
         assert!(
             !line.contains("next_ms"),
-            "an absent next-fire adds no key; got {line}"
+            "an absent next-run adds no key; got {line}"
         );
         // A `None` idle-since is likewise omitted (`skip_serializing_if`), so a never-active
         // service adds no key — the pinned shape above is unchanged (its `last_activity_ms` is
@@ -2553,7 +2614,7 @@ mod tests {
 
     #[test]
     fn a_present_next_ms_serializes_and_round_trips() {
-        // An armed service's next-fire countdown crosses as `"next_ms":<n>` (remaining
+        // An armed service's next-run countdown crosses as `"next_ms":<n>` (remaining
         // milliseconds, ADR-0070 §2) and decodes back to the same `Some`. The `None` case
         // (omitted key) is pinned by `snapshot_wire_shape_is_pinned` above.
         let snapshot = Frame::Meta(Meta::Snapshot {
@@ -2593,7 +2654,7 @@ mod tests {
         let line = to_line(&snapshot);
         assert!(
             line.contains(r#""next_ms":3600000"#),
-            "a present next-fire crosses as milliseconds; got {line}"
+            "a present next-run crosses as milliseconds; got {line}"
         );
         assert_eq!(from_line::<Frame>(&line).unwrap(), snapshot);
     }
@@ -2935,10 +2996,10 @@ mod tests {
     fn unknown_fields_are_ignored() {
         // A known message with an extra field a newer peer added still decodes.
         let line =
-            r#"{"type":"event","event":"fire_ok","service":"x","elapsed_ms":29,"future":true}"#;
+            r#"{"type":"event","event":"run_ok","service":"x","elapsed_ms":29,"future":true}"#;
         assert_eq!(
             from_line::<Frame>(line).unwrap(),
-            Frame::Event(Event::FireOk {
+            Frame::Event(Event::RunOk {
                 service: "x".into(),
                 elapsed_ms: 29,
             })
@@ -3023,7 +3084,7 @@ mod tests {
     fn a_reason_with_a_newline_stays_one_line() {
         // A payload string containing a literal newline is escaped by serde, so the
         // JSONL one-line-per-message invariant holds.
-        let line = to_line(&Frame::Event(Event::FireFailed {
+        let line = to_line(&Frame::Event(Event::RunFailed {
             service: "x".into(),
             reason: "line one\nline two".into(),
             elapsed_ms: 5,
@@ -3033,7 +3094,7 @@ mod tests {
         // And it still round-trips back to the embedded newline.
         assert_eq!(
             from_line::<Frame>(&line).unwrap(),
-            Frame::Event(Event::FireFailed {
+            Frame::Event(Event::RunFailed {
                 service: "x".into(),
                 reason: "line one\nline two".into(),
                 elapsed_ms: 5,

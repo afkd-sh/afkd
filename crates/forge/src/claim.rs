@@ -1,4 +1,4 @@
-//! The **claim marker**: the text a fire writes into a unit's comment log to hold
+//! The **claim marker**: the text a run writes into a unit's comment log to hold
 //! it, the predicate that recognizes one, and the cadence a held claim is renewed
 //! at.
 //!
@@ -16,12 +16,12 @@ pub const CLAIM_MARKER: &str = "[afkd-claim]";
 /// stale and no longer keeps a rival out. Not a DSL knob: one number every tracker
 /// claims under, so no board can be half-locked.
 ///
-/// It no longer bounds a *live* run: the fire holding a claim renews it every
+/// It no longer bounds a *live* run: the run holding a claim renews it every
 /// [`CLAIM_RENEW`] for as long as it runs, so this only says how long a **dead**
 /// run's marker keeps others out.
 pub const CLAIM_LIFETIME: Duration = Duration::from_secs(3600);
 
-/// How often a fire re-asserts the claim it holds, so a rival reads it as still
+/// How often a run re-asserts the claim it holds, so a rival reads it as still
 /// live however long the run takes. Twelve missed renewals before a claim whose
 /// holder has stopped renewing reads as dead ([`CLAIM_LIFETIME`]) — wide enough
 /// that a flaky forge or a slow round-trip cannot age out a claim somebody is

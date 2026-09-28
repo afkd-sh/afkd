@@ -11,11 +11,11 @@
 //! of the rendered row and feeds exactly those bytes to a real `afkd trace`. A renderer that
 //! elided a cell, re-spelled a segment, or reordered the columns fails there.
 //!
-//! ## Why the fixture fires exactly once, then stops
+//! ## Why the fixture runs exactly once, then stops
 //!
 //! The listing must not grow between the barrier and the assertion, and a repeating trigger
-//! cannot give that: every fire mints another run dir. So the fixture arms an `every 1h`
-//! interval (which settles idle and never fires on its own) and is fired **once** by
+//! cannot give that: every run mints another run dir. So the fixture arms an `every 1h`
+//! interval (which settles idle and never runs on its own) and is run **once** by
 //! `afkd run`, which freezes the corpus at exactly one run across the read.
 
 mod common;
@@ -28,7 +28,7 @@ use common::*;
 /// never-satisfied predicate fails loudly well before the test binary's own timeout.
 const BUDGET: Duration = Duration::from_secs(10);
 
-/// The service the fixtures fire — **qualified**, as the daemon really knows one, so the name
+/// The service the fixtures run — **qualified**, as the daemon really knows one, so the name
 /// survives the argv, the wire and the listing in one piece.
 const SVC: &str = "lunchbox::develop";
 
@@ -36,7 +36,7 @@ const SVC: &str = "lunchbox::develop";
 /// reversible and the listing has no config to decode against.
 const SEGMENT: &str = "lunchbox__develop";
 
-/// The one command the fired run runs, and so the label its persisted tree carries — the
+/// The one command the run executes, and so the label its persisted tree carries — the
 /// needle that proves a traced run is *this* run rather than any tree at all.
 const RUN_CMD: &str = "sleep 0.05";
 
@@ -98,11 +98,11 @@ fn free_loopback_port() -> u16 {
     port
 }
 
-/// The one-fire fixture: a TCP endpoint and one autostart service on an hour-long interval (so
-/// it arms, settles idle and never fires by itself). The bare-word `password none` is the
+/// The one-run fixture: a TCP endpoint and one autostart service on an hour-long interval (so
+/// it arms, settles idle and never runs by itself). The bare-word `password none` is the
 /// endpoint's explicit auth opt-out (ADR-0060 §6): without it a TCP `bind` is fail-closed and
 /// never binds at all.
-fn one_fire_config(port: u16) -> String {
+fn one_run_config(port: u16) -> String {
     format!(
         r#"
         bind {{
@@ -117,18 +117,18 @@ fn one_fire_config(port: u16) -> String {
     )
 }
 
-/// Bring the fixture to its quiesced state: armed, fired exactly once, its run persisted. The
+/// Bring the fixture to its quiesced state: armed, ran exactly once, its run persisted. The
 /// prologue of every case below.
-fn fire_once(dir: &std::path::Path) {
+fn run_service_once(dir: &std::path::Path) {
     assert!(
         wait_for_log(dir, &format!("service {SVC}: armed")),
         "the service never armed; log=\n{}",
         log(dir)
     );
     let (code, out, err) = afkd(dir, &["run", SVC]);
-    assert_eq!(code, Some(0), "the fire was declined; stdout={out}\n{err}");
+    assert_eq!(code, Some(0), "the run was declined; stdout={out}\n{err}");
     // The barrier is the listing itself: poll the very command under test until the run it must
-    // list is on disk **and settled**. Exit 0 alone is too early — a fire whose root has not
+    // list is on disk **and settled**. Exit 0 alone is too early — a run whose root has not
     // closed yet lists as `unfinished`, which is correct behaviour and a moving target for the
     // assertions below.
     let deadline = std::time::Instant::now() + BUDGET;
@@ -144,7 +144,7 @@ fn fire_once(dir: &std::path::Path) {
         }
         assert!(
             std::time::Instant::now() < deadline,
-            "the fire never settled in the run corpus; listing=\n{out}\nlog=\n{}",
+            "the run never settled in the run corpus; listing=\n{out}\nlog=\n{}",
             log(dir)
         );
         std::thread::sleep(Duration::from_millis(20));
@@ -182,8 +182,8 @@ fn scrape_pair(stdout: &str) -> (String, String) {
 #[test]
 fn runs_lists_narrows_and_refuses_an_unknown_service() {
     let port = free_loopback_port();
-    let (dir, daemon) = daemon_with(&one_fire_config(port));
-    fire_once(dir.path());
+    let (dir, daemon) = daemon_with(&one_run_config(port));
+    run_service_once(dir.path());
 
     // Bare: every service with a corpus, under the documented header.
     let (code, out, err) = afkd(dir.path(), &["runs"]);
@@ -199,7 +199,7 @@ fn runs_lists_narrows_and_refuses_an_unknown_service() {
         assert!(lines[0].contains(column), "{:?}", lines[0]);
     }
     // The `SERVICE` column is the on-disk segment, and the row reads as a finished, successful
-    // run of a real fire.
+    // run of a real run.
     assert!(lines[1].starts_with(SEGMENT), "{:?}", lines[1]);
     assert!(lines[1].contains(" ago"), "{:?}", lines[1]);
     assert!(lines[1].ends_with("ok"), "{:?}", lines[1]);
@@ -233,8 +233,8 @@ fn runs_lists_narrows_and_refuses_an_unknown_service() {
 #[test]
 fn runs_and_trace_reach_one_corpus_from_every_spelling() {
     let port = free_loopback_port();
-    let (dir, daemon) = daemon_with(&one_fire_config(port));
-    fire_once(dir.path());
+    let (dir, daemon) = daemon_with(&one_run_config(port));
+    run_service_once(dir.path());
 
     let (_, canonical, err) = afkd(dir.path(), &["runs", SVC]);
     assert_eq!(canonical.lines().count(), 2, "stderr=\n{err}");
@@ -276,18 +276,18 @@ fn runs_and_trace_reach_one_corpus_from_every_spelling() {
     drain(daemon);
 }
 
-// --- A service whose dirs recorded no fire lists nothing ----------------------------
+// --- A service whose dirs recorded no run lists nothing ----------------------------
 
 #[test]
-fn a_service_whose_dirs_recorded_no_fire_lists_nothing() {
+fn a_service_whose_dirs_recorded_no_run_lists_nothing() {
     let port = free_loopback_port();
-    let (dir, daemon) = daemon_with(&one_fire_config(port));
-    fire_once(dir.path());
+    let (dir, daemon) = daemon_with(&one_run_config(port));
+    run_service_once(dir.path());
 
-    // Two dirs a real corpus grows that are **not** fires, planted beside the real run: the
+    // Two dirs a real corpus grows that are **not** runs, planted beside the real run: the
     // `init`/`cleanup` lifecycle dir a reload of a sandboxed service persists (a lone `sandbox`
     // open/close), and the trace-less arming dir a service mints before it has run anything.
-    // Both are stamped after the real fire, so a reader that capped before filtering would list
+    // Both are stamped after the real run, so a reader that capped before filtering would list
     // this service as empty.
     let corpus = runs_root(dir.path()).join("lunchbox__lifecycle");
     let wrapper = corpus.join("260905-110000-reload");
@@ -303,14 +303,14 @@ fn a_service_whose_dirs_recorded_no_fire_lists_nothing() {
     std::fs::create_dir_all(&arming).expect("mkdir the arming run");
     std::fs::write(arming.join("run.log"), "260905 11:05:00.000 [x] armed\n").expect("write log");
 
-    // The all-services listing is unchanged: the fire-less service is **absent**, not present
+    // The all-services listing is unchanged: the runless service is **absent**, not present
     // with zero rows.
     let (code, out, err) = afkd(dir.path(), &["runs"]);
     assert_eq!(code, Some(0), "stderr=\n{err}");
     assert_eq!(out.lines().count(), 2, "stdout=\n{out}");
     assert!(
         !out.contains("lunchbox__lifecycle"),
-        "a fire-less service was listed:\n{out}"
+        "a runless service was listed:\n{out}"
     );
 
     // Named, it is a reason of its own — distinct from "no such service", because the
@@ -320,7 +320,7 @@ fn a_service_whose_dirs_recorded_no_fire_lists_nothing() {
     assert!(out.is_empty(), "{out:?}");
     assert_eq!(
         reason(&err),
-        "afkd runs: lunchbox::lifecycle has run dirs, but none recorded a fire",
+        "afkd runs: lunchbox::lifecycle has run dirs, but none recorded a run",
         "{err:?}"
     );
 
@@ -332,8 +332,8 @@ fn a_service_whose_dirs_recorded_no_fire_lists_nothing() {
 #[test]
 fn a_listed_pair_is_a_trace_argument() {
     let port = free_loopback_port();
-    let (dir, daemon) = daemon_with(&one_fire_config(port));
-    fire_once(dir.path());
+    let (dir, daemon) = daemon_with(&one_run_config(port));
+    run_service_once(dir.path());
 
     let (_, out, _) = afkd(dir.path(), &["runs", SVC]);
     let (service, run) = scrape_pair(&out);
@@ -357,8 +357,8 @@ fn a_listed_pair_is_a_trace_argument() {
 #[test]
 fn a_remotely_listed_pair_is_a_trace_argument() {
     let port = free_loopback_port();
-    let (dir, daemon) = daemon_with(&one_fire_config(port));
-    fire_once(dir.path());
+    let (dir, daemon) = daemon_with(&one_run_config(port));
+    run_service_once(dir.path());
 
     // A second home: no daemon, no corpus of its own — so every cell below can only have
     // crossed the wire.

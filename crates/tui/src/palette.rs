@@ -55,7 +55,7 @@ pub(crate) enum Hue {
     /// self-coloured emoji, which no palette can recolour and which is therefore what the
     /// TUI has to match.
     Accent,
-    /// The pre-fire tier: `▷ Queued`/`◎ Checking`, the work that exists but is not running
+    /// The pre-run tier: `▷ Queued`/`◎ Checking`, the work that exists but is not running
     /// yet. Under [`Palette::Rgb`] it earns its **own** darker step of the accent; under
     /// [`Palette::Ansi`] it is deliberately the accent itself, because a 16-colour palette
     /// has no darker cyan to name — there the `DIM` baseline [`shell`](crate::shell)
@@ -104,9 +104,9 @@ pub(crate) const SELECTION_BG: Color = Color::Indexed(24);
 const fn ansi(role: Hue) -> Color {
     match role {
         Hue::Accent => Color::Cyan,
-        // The one spelling this arm hands to two roles, and the reason the pre-fire tier
+        // The one spelling this arm hands to two roles, and the reason the pre-run tier
         // exists as a role at all: there is no darker cyan among sixteen colours, so the
-        // pre-fire cell keeps the accent and rides the `DIM` it was already given.
+        // pre-run cell keeps the accent and rides the `DIM` it was already given.
         Hue::AccentDim => Color::Cyan,
         Hue::Caution => Color::Yellow,
         Hue::Alarm => Color::Red,
@@ -254,7 +254,7 @@ mod tests {
     #[test]
     fn the_ansi_arm_spells_the_sixteen_colour_render_it_replaced() {
         assert_eq!(Palette::Ansi.hue(Hue::Accent), Some(Color::Cyan));
-        // The pre-fire tier is the accent itself here — stated as the alias it is, so the
+        // The pre-run tier is the accent itself here — stated as the alias it is, so the
         // 16-colour render is provably unmoved by the role's arrival rather than
         // coincidentally equal to what it painted before.
         assert_eq!(Palette::Ansi.hue(Hue::AccentDim), Some(Color::Cyan));
@@ -359,12 +359,12 @@ mod tests {
         assert_eq!(
             Palette::Ansi.hue(Hue::AccentDim),
             Palette::Ansi.hue(Hue::Accent),
-            "the 16-colour arm has no darker cyan, so the pre-fire tier keeps the accent"
+            "the 16-colour arm has no darker cyan, so the pre-run tier keeps the accent"
         );
         assert_ne!(
             Palette::Rgb.hue(Hue::AccentDim),
             Palette::Rgb.hue(Hue::Accent),
-            "at 24-bit the pre-fire tier owns its own step, not a modifier"
+            "at 24-bit the pre-run tier owns its own step, not a modifier"
         );
     }
 

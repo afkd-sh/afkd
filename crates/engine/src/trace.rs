@@ -1,6 +1,6 @@
 //! The run-trace seam: a fire-and-forget [`TraceSink`] the interpreter drives so an
 //! attached front-end (the `afkd top` run tree, ADR-0068) can reconstruct the nested
-//! shape of a single fire — `workflow ▸ agent ▸ tool-call` — with per-node status,
+//! shape of a single run — `workflow ▸ agent ▸ tool-call` — with per-node status,
 //! duration, cost, and output size, without the engine learning the front-end exists.
 //!
 //! It is a **third sibling** of the [`Reporter`](crate::report::Reporter) and
@@ -167,7 +167,7 @@ pub enum TraceEvent {
 /// A fire-and-forget sink of [`TraceEvent`]s. Every call takes `&self`, returns `()`,
 /// and must not block or panic: the interpreter emits these on its hot path and never
 /// inspects a result, so a full/closed destination drops the event rather than stalling
-/// the fire (the lossy prune class, ADR-0068 decision 4). `Send + Sync` so one shared
+/// the run (the lossy prune class, ADR-0068 decision 4). `Send + Sync` so one shared
 /// sink (`Arc`) fans out across every service thread — and the scoped `in_parallel`
 /// branch threads.
 pub trait TraceSink: Send + Sync {

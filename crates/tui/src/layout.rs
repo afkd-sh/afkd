@@ -39,13 +39,13 @@ pub(crate) enum Column {
     Trigger,
     /// The row's **last activity**: the age since the service last emitted observable output
     /// — a child/log line or a trace event (ADR-0030) — as one number (`1m 30s`). The
-    /// running fire's elapsed no longer folds in here: it rides the `▶ Busy` badge (the
+    /// in-flight run's elapsed no longer folds in here: it rides the `▶ Busy` badge (the
     /// [`RowKind::Service`] `elapsed` field) so this cell carries the age alone. A running or a
     /// parked row shows its last-output age alike; a **never-active** row is blank. A group
     /// header rolls up to its most-recent member's age. Rendered by [`liveness_cell`] via the
     /// shared two-unit [`format_elapsed`] (secs below the hour, dropped above it).
     Liveness,
-    /// The fixed next-fire / next-check countdown of a **parked** (Idle) service — a bare
+    /// The fixed next-run / next-check countdown of a **parked** (Idle) service — a bare
     /// two-unit duration, identical in form for a scheduler and a poller (ADR-0070). Blank in
     /// every other case (running, stopped, crashed, no-schedule idle, group header): the
     /// complement of the `▶ Busy {elapsed}` badge (the [`RowKind::Service`] `elapsed` field), so
@@ -233,7 +233,7 @@ pub struct Row {
     pub trigger: String,
     /// The `Last Activity` cell (ADR-0030): the age since the service last emitted observable
     /// output — `1m 30s` — for a running or a parked service alike; never-active → empty. The
-    /// running fire's elapsed no longer folds in here — it rides the `▶ Busy` badge (the
+    /// in-flight run's elapsed no longer folds in here — it rides the `▶ Busy` badge (the
     /// [`RowKind::Service`] `elapsed` field), so this cell carries one number. A group header carries its
     /// most-recent member's age. Pre-rendered from the card's `last_activity_at` anchor against
     /// the front-end clock (the shared [`format_elapsed`] shape), ticking for free off the
@@ -247,14 +247,14 @@ pub struct Row {
     /// an open leaf, or a peek sub-row — no age ⇒ no emphasis, never dimmed). Rides the heartbeat
     /// `now` exactly like the age text, so it flips as the clock crosses the window.
     pub liveness_stale: bool,
-    /// The `next` cell: the countdown to a **parked** (Idle) service's next fire /
+    /// The `next` cell: the countdown to a **parked** (Idle) service's next run /
     /// next check (ADR-0070), a bare two-unit duration, empty in every other case. The
     /// complement of the `▶ Busy {elapsed}` badge (the [`RowKind::Service`] `elapsed` field) — a
     /// row is either running (a badge elapsed, no Next) or parked (Next, no elapsed) — so a
     /// countdown and a running elapsed never both show. Pre-rendered from the card's local
-    /// `next_fire_at` deadline against the front-end clock.
+    /// `next_run_at` deadline against the front-end clock.
     pub next: String,
-    /// Whether this row's [`next`](Self::next) countdown is **far off** — the fire is more than
+    /// Whether this row's [`next`](Self::next) countdown is **far off** — the run is more than
     /// [`NEXT_SOON_WINDOW`] out from the render `now`, so the shell dims the cell and lets it
     /// recede while an imminent one keeps full weight (mirroring
     /// [`liveness_stale`](Self::liveness_stale) on the FUTURE side). Minted together with the text
@@ -290,8 +290,8 @@ pub enum RowKind {
         /// the old recipe (ADR-0028) — the 🕸️ stale marker, staged for the operator's `r`.
         stale: bool,
         /// The state's elapsed time, appended to the badge as `{label} {elapsed}` (ADR-0030).
-        /// `Some` for three badges, each from its own clock: a live `Busy` fire from
-        /// `in_flight_since` (the running fire's age), and a transitional `Starting`/`Stopping`
+        /// `Some` for three badges, each from its own clock: a live `Busy` run from
+        /// `in_flight_since` (the in-flight run's age), and a transitional `Starting`/`Stopping`
         /// from `state_entered_at` (the dwell time in that state). Every other badge, and an
         /// idle card, carries `None`. All read the front-end clock, so the value ticks off the
         /// heartbeat exactly like the `Last Activity` age — rendered next to the badge now,
@@ -378,7 +378,7 @@ pub struct SlotRanges {
     /// field — drawn only when somebody stands outside it. It belongs to neither run, which is
     /// what stops two marks in one row reading as one.
     pub fence: Range<usize>,
-    /// The `∙` run, its own [`queue_overflow_mark`] included: the fires standing outside the
+    /// The `∙` run, its own [`queue_overflow_mark`] included: the runs standing outside the
     /// lane's door.
     pub waiting: Range<usize>,
 }
@@ -1119,7 +1119,7 @@ pub fn list_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> ListVi
                     liveness_stale: liveness.stale,
                     // A group header's `Next` is blank (ADR-0070 §4): a min-of-members
                     // countdown is a number that belongs to no member (the `7f34894`
-                    // aggregate lesson) — the earliest-firing member is a future change, not a
+                    // aggregate lesson) — the earliest-running member is a future change, not a
                     // freebie here.
                     next: String::new(),
                     // A blank `Next` carries no countdown, so no dim.
@@ -1427,10 +1427,10 @@ pub(crate) fn service_row(
     let badge = card.badge;
     let next = next_cell(card, now);
     // The elapsed rides five badges, each off its own clock — computed once here, where the
-    // card + `now` live: a live `▶ Busy` fire shows the running fire's age (`in_flight_since`),
-    // a transitional `Starting`/`Stopping` and a poller's pre-fire `Queued`/`Checking` show
+    // card + `now` live: a live `▶ Busy` run shows the in-flight run's age (`in_flight_since`),
+    // a transitional `Starting`/`Stopping` and a poller's pre-run `Queued`/`Checking` show
     // their dwell time in that state (`state_entered_at`), and no other badge (nor an idle
-    // card) carries one. That split is what re-anchors the run clock at the fire: the lane
+    // card) carries one. That split is what re-anchors the run clock at the run: the lane
     // wait's minutes belong to `Queued` and the board check's to `Checking`, so
     // `Busy <elapsed>` keeps meaning "has been running for". Same `format_elapsed` and
     // front-end clock throughout.
@@ -1487,7 +1487,7 @@ pub(crate) fn service_row(
 }
 
 /// The `Last Activity` cell (ADR-0030): the age since the service last emitted observable
-/// output, against the front-end clock — a bare `{age}`. The running fire's elapsed no longer
+/// output, against the front-end clock — a bare `{age}`. The in-flight run's elapsed no longer
 /// lives here; it rides the `▶ Busy` badge (`Busy {elapsed}`) in the `State` column, so this
 /// cell carries one number, not two.
 ///
@@ -1504,8 +1504,8 @@ pub(crate) fn service_row(
 ///   freshest possible state. The badge keeps ticking `Busy {elapsed}` alongside. On the leaf
 ///   close the anchor re-stamps, so the age reappears (reading `now`, then climbing through the
 ///   gap) and grows only through the genuine inter-command gap.
-/// - **In-flight** with no anchor yet — a service's *first-ever* fire, between `FireStarted`
-///   and its first in-fire output (only output from a run stamps `last_activity_at`, so the
+/// - **In-flight** with no anchor yet — a service's *first-ever* run, between `RunStarted`
+///   and its first in-run output (only output from a run stamps `last_activity_at`, so the
 ///   boot lifecycle's narration leaves nothing to age from) → blank (no anchor ⇒ nothing to age
 ///   from, and no leaf output to call `now`; the elapsed shows on the badge).
 /// - **Never active** (both `None`) → blank, the "never-active → blank" rule.
@@ -1554,7 +1554,7 @@ pub(crate) fn liveness_cell(
         // climbing silence age (an active command is not dead air) and not blank (blank reads as
         // "nothing" when the truth is "active right now"). The badge still ticks `Busy {elapsed}`.
         (Some(_), Some(_)) => "now".to_string(),
-        // In-flight with no anchor yet (a first-ever fire before its first in-fire output):
+        // In-flight with no anchor yet (a first-ever run before its first in-run output):
         // nothing to age from, and no leaf output to call `now` — blank.
         (Some(_), None) => String::new(),
         (None, Some(e)) => age_text(e),
@@ -1591,36 +1591,36 @@ pub(crate) struct LivenessCell {
 pub(crate) const ACTIVITY_FRESH_WINDOW: std::time::Duration =
     std::time::Duration::from_secs(5 * 60);
 
-/// How soon a parked service's next fire must be for its `Next` cell to keep **full weight** —
+/// How soon a parked service's next run must be for its `Next` cell to keep **full weight** —
 /// the FUTURE-side twin of [`ACTIVITY_FRESH_WINDOW`]. The shell leaves any countdown `<=` this at
 /// the base tone (imminent, draw the eye) and dims a farther one so it recedes, through the exact
-/// same recede style the `Last Activity` dim uses. Measured `now`→`next_fire_at` (the same value
+/// same recede style the `Last Activity` dim uses. Measured `now`→`next_run_at` (the same value
 /// [`format_elapsed`] already renders), so it ticks off the same 1 Hz heartbeat and flips
 /// dim→bright as the clock crosses the window — no navigation sensitivity. The single tuning knob
 /// for the soon/far cut; 10 min makes a `45s`/`2m 30s` next-run bright and a `33m 12s`/`59m 59s`
 /// one dim.
 pub(crate) const NEXT_SOON_WINDOW: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
-/// The `Next` cell: the countdown to a **parked** service's next fire / next check
+/// The `Next` cell: the countdown to a **parked** service's next run / next check
 /// (ADR-0070, amended). Rendered through [`format_elapsed`], so the countdown carries the same
 /// **two-unit** shape (`1m 40s`, `1h 40m`) as every other duration on the board — the `Liveness`
 /// age, the `▶ Busy` elapsed, the run tree's TOOK, the header uptime. Populated **only** for an
-/// [`Idle`](Badge::Idle) card carrying a [`next_fire_at`](crate::model::CardModel::next_fire_at)
+/// [`Idle`](Badge::Idle) card carrying a [`next_run_at`](crate::model::CardModel::next_run_at)
 /// deadline — the complementary timing rule (§5), made explicit here and belt-and-suspenders
 /// with `enter` clearing the deadline off-`Idle`. Every armed service renders the bare
 /// countdown, poller or scheduler alike — `is_poller` is no longer read here (ADR-0070 §4b
 /// dropped the poller `~` sigil; the field is retained on the card but render-unused). Every
 /// other case — running, stopped, crashed, and no-schedule idle (`watch`/`webhook`/`none`,
-/// which never report a next fire) — renders blank, never a `—`. The countdown ticks for
+/// which never report a next run) — renders blank, never a `—`. The countdown ticks for
 /// free off the shell's
 /// 1 Hz heartbeat repaint (the same `now` that ticks [`liveness_cell`]).
 ///
-/// Returns the countdown text plus a [`far`](NextCell::far) bit: whether the fire is more than
+/// Returns the countdown text plus a [`far`](NextCell::far) bit: whether the run is more than
 /// [`NEXT_SOON_WINDOW`] out, so the shell can dim it through the same recede style the
 /// `Last Activity` dim uses. The two are minted from the one `countdown` value so the emphasis
 /// can never outlive or mismatch the number it dims — the invariant [`liveness_cell`] documents.
 fn next_cell(card: &crate::model::CardModel, now: Instant) -> NextCell {
-    match card.next_fire_at {
+    match card.next_run_at {
         Some(deadline) if card.badge == Badge::Idle => {
             // Computed once so the text and the `far` bit read the same instant.
             let countdown = deadline.saturating_duration_since(now);
@@ -1637,14 +1637,14 @@ fn next_cell(card: &crate::model::CardModel, now: Instant) -> NextCell {
 }
 
 /// The `Next` cell minted by [`next_cell`]: the pre-rendered countdown text plus the
-/// [`far`](Self::far) bit that drives the shell's next-fire dim. Bundled into one struct — the
+/// [`far`](Self::far) bit that drives the shell's next-run dim. Bundled into one struct — the
 /// FUTURE-side twin of [`LivenessCell`] — so the two travel together from the single seam and
 /// cannot diverge (the emphasis can never drift from the countdown it dims).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct NextCell {
     /// The two-unit countdown text (or empty), as [`format_elapsed`] renders it.
     pub text: String,
-    /// Whether the fire is far off (see [`Row::next_far`]); always `false` for a blank cell.
+    /// Whether the run is far off (see [`Row::next_far`]); always `false` for a blank cell.
     pub far: bool,
 }
 
@@ -1657,11 +1657,11 @@ pub(crate) struct NextCell {
 pub(crate) const DEFAULT_ICON: &str = "🔹";
 
 /// The warning twin of [`DEFAULT_ICON`] — 🔸 (U+1F538), the small *orange* diamond — shown in
-/// place of the default whenever a card is in *trouble*: it has had a failed fire since it armed
+/// place of the default whenever a card is in *trouble*: it has had a failed run since it armed
 /// (`card.faulted_since_arm`) **or** is in the crash fault (`Badge::Crashed`). Same 2-cell emoji
 /// width class as 🔹 (asserted by the column-position tests), so swapping one for the other leaves
 /// `service_col_width` and the tree layout untouched. The cue rides the fault's lifetime: it appears
-/// on the first failed fire or the crash and clears exactly when the trouble does — the per-arm
+/// on the first failed run or the crash and clears exactly when the trouble does — the per-arm
 /// signal resets and the badge leaves `Crashed` on service/daemon restart. Deliberately redundant with the
 /// `✕ Crashed` badge (the icon strip is the glanceable left-edge echo), so do not "deduplicate" it
 /// away. A custom `icon` is left alone (the operator chose it — the info view's `Failures` row is
@@ -1680,7 +1680,7 @@ pub(crate) const EXEC_ICON: &str = "🔷";
 /// The **executing + failed** twin — 🔶 (U+1F536), the *large* orange diamond — shown while a
 /// service that has faulted since it armed (`card.faulted_since_arm`) is executing. The large/small axis carries
 /// activity (executing vs. parked) and the blue/orange axis carries health (clean vs.
-/// has-failed-fires), so 🔹🔸🔷🔶 form the full 2×2. Same 2-cell width class and same deliberate
+/// has-failed-runs), so 🔹🔸🔷🔶 form the full 2×2. Same 2-cell width class and same deliberate
 /// badge redundancy as [`EXEC_ICON`].
 pub(crate) const EXEC_WARN_ICON: &str = "🔶";
 
@@ -1772,9 +1772,9 @@ pub(crate) fn reconcile_marker(orphan: bool, stale: bool) -> &'static str {
 /// work was already over.
 ///
 /// The diamond *grows* while service code runs ([`is_executing`](crate::model::CardModel::is_executing)) —
-/// a live fire, plus the transitional `Starting` (init/arming) and `Stopping` (cleanup/drain)
-/// states, which execute service code with no fire clock of their own — and turns *orange* once a
-/// fire has failed **or** the service crashes (clearing when the per-arm signal resets and the badge
+/// a live run, plus the transitional `Starting` (init/arming) and `Stopping` (cleanup/drain)
+/// states, which execute service code with no run clock of their own — and turns *orange* once a
+/// run has failed **or** the service crashes (clearing when the per-arm signal resets and the badge
 /// leaves `Crashed` on restart). A crash is terminal, so it can only select the small orange 🔸,
 /// never the large 🔶. A custom icon is returned verbatim (the operator chose it — the info view's
 /// `Failures` row is the truth, and its icon is never resized).
@@ -1785,8 +1785,8 @@ pub(crate) fn reconcile_marker(orphan: bool, stale: bool) -> &'static str {
 /// (`#[serde(default)]` ⇒ `""`) still funnels through the same fallback. Both must flip.
 pub(crate) fn card_icon(card: &crate::model::CardModel) -> &str {
     if card.icon.is_empty() || card.icon == DEFAULT_ICON {
-        // The health axis reads *trouble* broadly: a failed fire since the current arm
-        // (`faulted_since_arm`) **or** the crash fault (`Badge::Crashed`). A crash is not a fire
+        // The health axis reads *trouble* broadly: a failed run since the current arm
+        // (`faulted_since_arm`) **or** the crash fault (`Badge::Crashed`). A crash is not a run
         // failure — it leaves `faulted_since_arm` untouched — but is just as much a fault, so it
         // must colour the diamond orange too. Both legs clear on the next arm (the `Armed` fold
         // resets the flag and `enter(Idle)` leaves `Crashed`), so a restart reverts to 🔹. A
@@ -1929,11 +1929,11 @@ const QUEUE_WAIT_MAX: usize = 4;
 
 /// The pip field's **floor**: [`QUEUE_WAIT_MAX`] pips plus one cell for the overflow mark's
 /// own `+`. The cells the bar may never take, whatever the lane's width — `waiting` moves on
-/// every frame a fire queues or is admitted, and a bar fitted to what the pips leave would
+/// every frame a run queues or is admitted, and a bar fitted to what the pips leave would
 /// redraw itself under the operator's eyes.
 const QUEUE_WAIT_CELLS: usize = QUEUE_WAIT_MAX + 1;
 
-/// The **door** between a lane's bar and the fires standing outside it (U+254E, box drawings
+/// The **door** between a lane's bar and the runs standing outside it (U+254E, box drawings
 /// light double dash vertical) between two spaces — three cells, drawn only when the row has
 /// pips. EAW *Neutral*, unlike the solid `│` (U+2502, *Ambiguous*), and in the same
 /// box-drawing family as the tree guides the list above already paints. It is what keeps two
@@ -2036,7 +2036,7 @@ pub(crate) enum QueueColumn {
     Parallelism,
     /// How many of the lane's slots are held right now.
     Held,
-    /// How many fires stand outside the lane's door, and the pips picturing them.
+    /// How many runs stand outside the lane's door, and the pips picturing them.
     Waiting,
 }
 
@@ -2111,7 +2111,7 @@ pub(crate) const QUEUE_LANE_PREFIX_W: usize = 3;
 
 /// The [`QueueColumn::Slots`] floor: the bar cells the floor pays for, the fence, then the pip
 /// field's own floor — so an eight-slot bar, its door and a `+`-marked wait fit exactly, a
-/// blank field keeps its columns, and nothing right of it moves as fires queue and are
+/// blank field keeps its columns, and nothing right of it moves as runs queue and are
 /// admitted. Folded from the three rather than typed, so the width it never goes below is the
 /// width the three of them cost.
 const QUEUE_SLOTS_MIN: usize = QUEUE_BAR_MAX + QUEUE_FENCE_W + QUEUE_WAIT_CELLS;
@@ -2242,7 +2242,7 @@ pub(crate) fn queue_header_line(cols: QueueCols) -> String {
 /// disagree, which is the only thing the bar is read against. The pips picture the
 /// line **outside** the door — one [`QUEUE_SLOT_WAITING`] per waiting lane-mate — because two
 /// lanes reading `▮▮▮` look identical at a glance whether one has nothing queued and the other
-/// has nine fires stacked behind it, which is exactly the moment the operator reaches for `l`.
+/// has nine runs stacked behind it, which is exactly the moment the operator reaches for `l`.
 /// They ride **directly behind the bar**, inside the same `Slots` field with only
 /// [`QUEUE_FENCE`] between them, so the lane's whole story reads left to right in one place:
 /// `∙` is still deliberately *not* a slot, and the distinct round glyph plus that door is what
@@ -2257,7 +2257,7 @@ pub(crate) fn queue_header_line(cols: QueueCols) -> String {
 ///
 /// The bar's budget is a **reservation** — the field less the fence and
 /// [`QUEUE_WAIT_CELLS`] — computed without reading `waiting`, so a lane with an empty queue
-/// does not spread into the pip field and a fire queueing or being admitted never redraws the
+/// does not spread into the pip field and a run queueing or being admitted never redraws the
 /// bar. The pips then take the true remainder, which is why a short bar's slack reaches them
 /// but a long one's absence of waiters never reaches the bar. The field is contained inside its
 /// own floor ([`QUEUE_SLOTS_MIN`] pays for [`QUEUE_BAR_MAX`] cells, the fence and the pips), so
@@ -2267,15 +2267,15 @@ pub(crate) fn queue_header_line(cols: QueueCols) -> String {
 /// draws whoever waits: it opens the field with the [`QUEUE_FENCE_LEAD`] door and stacks its
 /// pips behind it, with nothing inside. The **door** is what says those dots are not slots, so
 /// drawing it is what makes the pips safe to draw — and a paused lane's queue is its whole
-/// story, the one live fact left on the row. A lane paused at `0` with a fire **still in
-/// flight** is not that lane: it draws that fire's cell and opens on the after-bar
+/// story, the one live fact left on the row. A lane paused at `0` with a run **still in
+/// flight** is not that lane: it draws that run's cell and opens on the after-bar
 /// [`QUEUE_FENCE`] like any barred one. The field is blank in exactly one case: no bar
 /// **and** nobody waiting, which is where blankness is honest. The columns after it never
 /// move either way.
 ///
 /// A bar-less field spends two cells on its door where a barred one spends three, so un-pausing
 /// a lane re-cuts a long pip run — `╎ ∙∙∙∙∙∙∙` at a width of `0` holding nothing becomes
-/// `▮ ╎ ∙∙∙∙ +2` once it is a cell wide and holds it, and admitting the first fire off a paused
+/// `▮ ╎ ∙∙∙∙ +2` once it is a cell wide and holds it, and admitting the first run off a paused
 /// lane's queue does the same. The lane changed, so the picture is allowed to; the alternative
 /// is padding a bar-less field out to [`QUEUE_BAR_MAX`] and spending eight cells to picture a
 /// lane that has none.
@@ -2299,7 +2299,7 @@ pub(crate) fn queue_lane_line(
     let name = crate::treeview::truncate_width(lane, cols.name.saturating_sub(QUEUE_LANE_PREFIX_W));
     let name_range = prefix.len()..prefix.len() + name.len();
     // The bar's share of the field is reserved, not fitted to what the pips leave: `waiting`
-    // is read only below, so a fire queueing or being admitted cannot move a slot cell.
+    // is read only below, so a run queueing or being admitted cannot move a slot cell.
     let bar_budget = cols.slots.saturating_sub(QUEUE_FENCE_W + QUEUE_WAIT_CELLS);
     let (cells, bar_hidden) = queue_bar_cells(parallelism, held, bar_budget);
     let filled = held.min(cells);
@@ -2703,9 +2703,9 @@ fn footer(
                 hints.push(Hint::note("✕", crate::model::POISON_RECOVERY));
             }
             // Any idle service can take its run-now key (`t`), state-gated exactly like
-            // `s`/`x`: live only when a run is (`can_fire`, i.e. Idle), matching the
-            // `fire_selected` dispatch so the key is never inert when it reads live.
-            hints.extend(keys.hint_gated(act::LIST_RUN, "run now", badge.can_fire()));
+            // `s`/`x`: live only when a run is (`can_run`, i.e. Idle), matching the
+            // `run_selected` dispatch so the key is never inert when it reads live.
+            hints.extend(keys.hint_gated(act::LIST_RUN, "run now", badge.can_run()));
             // `r restart` dims while the card is draining (`Stopping`), so the advertised
             // weight matches the now-inert restart routing — mirrors how
             // `control_hints` dims `s`/`x`. A settled orphan keeps it live (drop). The poison
@@ -2723,7 +2723,7 @@ fn footer(
             // `+ widen` / `- narrow` move the selected service's **queue lane**, so they are
             // gated on the selection naming one rather than on its badge: a lane-less service
             // renders both dim (the keys exist; only this instant's selection withholds them),
-            // and a card on a lane keeps them live in every state — narrowing a lane a fire is
+            // and a card on a lane keeps them live in every state — narrowing a lane a run is
             // holding is legitimate and never interrupts it. Last in the actions category, past
             // the four per-service verbs: the lane is a level up from the service.
             let on_a_lane = model.selected_card().is_some_and(|c| !c.queue.is_empty());
@@ -2904,7 +2904,7 @@ fn stop_cell(stopping: bool, can_stop: bool, keys: Keys<'_>) -> Option<Hint> {
 /// the per-service gating — the same four cells in the same order, each **live when at least
 /// one member can take it** and dim otherwise, exactly as [`control_hints`] and the service
 /// branch's `[t]`/`[r]` cells gate at the per-service grain. Folds the same
-/// `can_start`/`can_stop`/`can_fire` (and the not-`Stopping` restart) gates over
+/// `can_start`/`can_stop`/`can_run` (and the not-`Stopping` restart) gates over
 /// `members` — **including** the poison gate both `[s]` and `[r]` carry per service, so a
 /// group whose only otherwise-eligible members are force-abandoned advertises neither as live
 /// and never dispatches an empty batch — so the advertised group key and the fanned-out
@@ -2927,7 +2927,7 @@ fn group_control_hints(members: &[&CardModel], keys: Keys<'_>) -> Vec<Hint> {
     hints.extend(keys.hint_gated(
         act::LIST_RUN,
         "run now",
-        members.iter().any(|c| c.badge.can_fire()),
+        members.iter().any(|c| c.badge.can_run()),
     ));
     hints.extend(
         keys.hint_gated(
@@ -3200,8 +3200,8 @@ mod tests {
         }
     }
 
-    /// The running fire's elapsed a service row carries on its `▶ Busy` badge — `Some` only
-    /// for a live `Busy` fire, `None` otherwise (panics on a group header). The datum the
+    /// The in-flight run's elapsed a service row carries on its `▶ Busy` badge — `Some` only
+    /// for a live `Busy` run, `None` otherwise (panics on a group header). The datum the
     /// `Last Activity` cell used to fold in as `busy {elapsed}`, now rendered on the badge.
     #[track_caller]
     fn elapsed_of(row: &Row) -> Option<String> {
@@ -4075,7 +4075,7 @@ mod tests {
         // AC: a default-icon service's diamond encodes health × activity as the full 2×2 —
         // 🔹 parked+clean, 🔸 parked+failed, 🔷 executing+clean, 🔶 executing+failed — and shrinks
         // back when parked. A draining `Stopping` service stays large the whole time (its cleanup
-        // executes), whether or not a fire is still in flight, twin of `Starting`. A custom icon
+        // executes), whether or not a run is still in flight, twin of `Starting`. A custom icon
         // never flips or resizes in any state. Drive it over the real grouped tree so each glyph
         // rides the actual service cell the list renders.
         let mut m = grouped();
@@ -4137,19 +4137,19 @@ mod tests {
         assert_only(&view(&m, m.started), "s1", EXEC_WARN_ICON); // 🔶 executing, failed
 
         // Drain stays large throughout, symmetric with Starting: Stopping executes its cleanup
-        // whether or not a fire is still mid-flight, so both the live-fire and settled legs keep
-        // the large diamond — clean (🔷) or, with a failed fire, the large warn (🔶).
+        // whether or not a run is still mid-flight, so both the live-run and settled legs keep
+        // the large diamond — clean (🔷) or, with a failed run, the large warn (🔶).
         m.cards[0].badge = Badge::Stopping;
         m.cards[0].in_flight_since = Some(m.started);
         m.cards[0].faulted_since_arm = false;
-        assert_only(&view(&m, m.started), "s1", EXEC_ICON); // drain, fire live ⇒ large
+        assert_only(&view(&m, m.started), "s1", EXEC_ICON); // drain, run live ⇒ large
         m.cards[0].in_flight_since = None;
         assert_only(&view(&m, m.started), "s1", EXEC_ICON); // settling drain ⇒ still large
         m.cards[0].faulted_since_arm = true;
         assert_only(&view(&m, m.started), "s1", EXEC_WARN_ICON); // troubled settling drain ⇒ large warn
         m.cards[0].faulted_since_arm = false; // reset so the crash leg below starts clean
 
-        // The crash leg of the health axis: a crash is not a fire failure (`fail` stays 0), yet the
+        // The crash leg of the health axis: a crash is not a run failure (`fail` stays 0), yet the
         // terminal `Crashed` fault must still colour the diamond orange. Drive the *real* crash and
         // re-arm folds so the badge transition — not a hand-set field — flips the glyph.
         m.apply(
@@ -4162,7 +4162,7 @@ mod tests {
         );
         assert_eq!(
             m.cards[0].fail, 0,
-            "a crash is not a fire failure — fail stays 0"
+            "a crash is not a run failure — fail stays 0"
         );
         assert_only(&view(&m, m.started), "s1", WARN_ICON); // 🔸 parked, crashed (fail == 0)
                                                             // A restart re-arms the crashed service: badge leaves `Crashed`, so the orange clears.
@@ -4174,18 +4174,18 @@ mod tests {
         );
         assert_only(&view(&m, m.started), "s1", DEFAULT_ICON); // 🔹 recovered ⇒ small blue
 
-        // The fail-counter leg of the health axis: a failed fire lights the diamond orange, and a
+        // The fail-counter leg of the health axis: a failed run lights the diamond orange, and a
         // restart (re-arm) must clear it back to 🔹 — the leg the info view's cumulative `fail`
-        // must **not** reset with. Drive the *real* `FireStarted`→`FireFailed` fold so the flag
+        // must **not** reset with. Drive the *real* `RunStarted`→`RunFailed` fold so the flag
         // flips through the production mutation path, not a hand-set field.
         m.apply(
-            crate::event::ServiceEvent::FireStarted {
+            crate::event::ServiceEvent::RunStarted {
                 service: "s1".into(),
             },
             m.started,
         );
         m.apply(
-            crate::event::ServiceEvent::FireFailed {
+            crate::event::ServiceEvent::RunFailed {
                 service: "s1".into(),
                 reason: "boom".into(),
                 elapsed: Duration::from_millis(7),
@@ -4194,9 +4194,9 @@ mod tests {
         );
         assert!(
             m.cards[0].faulted_since_arm,
-            "a failed fire arms the per-arm warning signal"
+            "a failed run arms the per-arm warning signal"
         );
-        assert_only(&view(&m, m.started), "s1", WARN_ICON); // 🔸 parked, failed fire
+        assert_only(&view(&m, m.started), "s1", WARN_ICON); // 🔸 parked, failed run
                                                             // The restart re-arms: the per-arm signal clears, so the icon reverts to 🔹 even though
                                                             // the cumulative `fail` stays 1 (the info view keeps that truthful — asserted separately).
         m.apply(
@@ -4282,7 +4282,7 @@ mod tests {
         // AC: off reads as off. A stopped service renders ▪️ where an armed, idle one renders 🔹,
         // so the two are asserted *different* on the same card rather than in isolation — while
         // the neighbouring facts keep their own glyphs: a draining `Stopping` service is still
-        // executing (🔷, live fire or settling), a crash is breakage not off-ness (🔸), and a
+        // executing (🔷, live run or settling), a crash is breakage not off-ness (🔸), and a
         // stopped service that faulted since it armed keeps its alarm (🔸 — trouble outranks
         // off). Driven through the real stop folds (`Stopping` → `Paused{paused:true}`, the
         // optimistic edge plus the engine's settle) over the namespaced tree, so each glyph
@@ -4334,13 +4334,13 @@ mod tests {
             "…and no longer looks like the armed, idle service it was one fold ago"
         );
 
-        // The other drain leg on the wide-CJK row: a fire still in flight when the stop lands
+        // The other drain leg on the wide-CJK row: a run still in flight when the stop lands
         // keeps the large diamond for the whole drain, and only settles to ▪️ once it is over.
         for ev in [
             ServiceEvent::Armed {
                 service: wide.into(),
             },
-            ServiceEvent::FireStarted {
+            ServiceEvent::RunStarted {
                 service: wide.into(),
             },
         ] {
@@ -4356,10 +4356,10 @@ mod tests {
         assert_eq!(
             only_glyph(&view(&m, m.started), wide),
             EXEC_ICON,
-            "a drain with a live fire is 🔷 until it ends — the icon must not claim the work is over"
+            "a drain with a live run is 🔷 until it ends — the icon must not claim the work is over"
         );
         for ev in [
-            ServiceEvent::FireOk {
+            ServiceEvent::RunOk {
                 service: wide.into(),
                 elapsed: Duration::from_millis(1200),
             },
@@ -4380,10 +4380,10 @@ mod tests {
             ServiceEvent::Armed {
                 service: faulty.into(),
             },
-            ServiceEvent::FireStarted {
+            ServiceEvent::RunStarted {
                 service: faulty.into(),
             },
-            ServiceEvent::FireFailed {
+            ServiceEvent::RunFailed {
                 service: faulty.into(),
                 reason: "boom".into(),
                 elapsed: Duration::from_millis(7),
@@ -4763,7 +4763,7 @@ mod tests {
     #[test]
     fn badge_elapsed_reads_each_badges_own_clock() {
         // The badge elapsed rides three states, each off its own clock (the layout gate):
-        // a live `▶ Busy` fire shows the *run* age (`in_flight_since`), a transitional
+        // a live `▶ Busy` run shows the *run* age (`in_flight_since`), a transitional
         // `Starting`/`Stopping` shows its *dwell* time in that state (`state_entered_at`),
         // and every other badge carries none. Over one card walked across the states, assert
         // the value comes from the right clock — including a `Stopping` whose `in_flight_since`
@@ -4771,23 +4771,23 @@ mod tests {
         // could never produce (source is genuinely distinct, not coincidentally shadowed).
         let now = Instant::now();
         let dwell = Duration::from_secs(5 * 60 + 2); // 5m 2s in the state
-        let run = Duration::from_secs(42); // 42s of a live fire
+        let run = Duration::from_secs(42); // 42s of a live run
         let entered = now - dwell;
-        let fired = now - run;
+        let started = now - run;
         let want_dwell = Some(format_elapsed(dwell)); // "5m 2s"
         let want_run = Some(format_elapsed(run)); // "42s"
         let mut m = model();
         // (badge, in_flight_since, state_entered_at, expected badge elapsed).
         for (badge, in_flight, state_at, want) in [
-            (Badge::Busy, Some(fired), Some(entered), want_run.clone()), // run age, not dwell
-            (Badge::Starting, None, Some(entered), want_dwell.clone()),  // dwell, no fire clock
+            (Badge::Busy, Some(started), Some(entered), want_run.clone()), // run age, not dwell
+            (Badge::Starting, None, Some(entered), want_dwell.clone()),    // dwell, no run clock
             (
                 Badge::Stopping,
-                Some(fired),
+                Some(started),
                 Some(entered),
                 want_dwell.clone(),
             ), // dwell, not run
-            (Badge::Stopping, None, Some(entered), want_dwell.clone()), // settling drain: dwell survives a cleared fire clock
+            (Badge::Stopping, None, Some(entered), want_dwell.clone()), // settling drain: dwell survives a cleared run clock
             (Badge::Idle, None, Some(entered), None),                   // no composite
             (Badge::Stopped, None, Some(entered), None),
             (Badge::Crashed, None, Some(entered), None),
@@ -4841,20 +4841,20 @@ mod tests {
     }
 
     #[test]
-    fn executing_icon_agrees_with_the_in_flight_fire() {
+    fn executing_icon_agrees_with_the_in_flight_run() {
         // Parity (crates/app/src/parity.rs posture — one fixture, two assertions): the default
-        // icon's size and the fire clock read the one `in_flight_since` truth, not a third notion
-        // of busyness. The *icon* is large ⟺ a fire is in flight (any badge) **or** the card is in
+        // icon's size and the run clock read the one `in_flight_since` truth, not a third notion
+        // of busyness. The *icon* is large ⟺ a run is in flight (any badge) **or** the card is in
         // a transitional phase — `Starting` (init) or `Stopping` (cleanup), whose code executes
-        // with no fire clock yet — the intentional gap called out in `is_executing`.
+        // with no run clock yet — the intentional gap called out in `is_executing`.
         let now = Instant::now();
         let is_large = |icon: &str| icon == EXEC_ICON || icon == EXEC_WARN_ICON;
         let mut m = model();
         for (badge, in_flight, want_large) in [
-            (Badge::Busy, Some(now), true),     // live fire
-            (Badge::Stopping, Some(now), true), // drain, fire still running
-            (Badge::Stopping, None, true),      // settling drain: cleanup executes, no fire clock
-            (Badge::Starting, None, true),      // arming: init executes, no fire clock yet
+            (Badge::Busy, Some(now), true),     // live run
+            (Badge::Stopping, Some(now), true), // drain, run still running
+            (Badge::Stopping, None, true),      // settling drain: cleanup executes, no run clock
+            (Badge::Starting, None, true),      // arming: init executes, no run clock yet
             (Badge::Idle, None, false),         // parked
         ] {
             m.cards[0].badge = badge;
@@ -6063,7 +6063,7 @@ mod tests {
         }
         // The operator cells are all present, weighted by whether *any* member can take
         // them: an all-`Starting` group is stoppable and restartable, and startable and
-        // fireable by nobody.
+        // runnable by nobody.
         for (cell, live) in [
             ("s start", false),
             ("x stop", true),
@@ -6253,7 +6253,7 @@ mod tests {
 
     /// A one-card model whose single service is a top-level (bare, un-namespaced) row, so the
     /// service row is `v.rows[0]` — the fixture for the `Next`-cell tests, which set the
-    /// card's badge / `next_fire_at` / `is_poller` by hand (the same posture as the
+    /// card's badge / `next_run_at` / `is_poller` by hand (the same posture as the
     /// `in_flight_since` tests above).
     fn next_model(badge: Badge) -> DashboardModel {
         let mut m = DashboardModel::seed(
@@ -6279,12 +6279,12 @@ mod tests {
 
     #[test]
     fn armed_scheduler_renders_a_bare_countdown() {
-        // ADR-0070 Proof-1: an Idle scheduler with a next-fire deadline renders the bare
+        // ADR-0070 Proof-1: an Idle scheduler with a next-run deadline renders the bare
         // countdown (no `~`), ticking off the front-end clock. A whole 12 minutes drops the
         // zero seconds component, so the two-unit form still reads `12m` here.
         let mut m = next_model(Badge::Idle);
         let now = Instant::now();
-        m.cards[0].next_fire_at = Some(now + Duration::from_secs(12 * 60));
+        m.cards[0].next_run_at = Some(now + Duration::from_secs(12 * 60));
         m.cards[0].is_poller = false;
         assert_eq!(next_of(&m, now), "12m");
     }
@@ -6302,7 +6302,7 @@ mod tests {
         let mut m = next_model(Badge::Idle);
         m.set_started_tod(14 * 3600 + 40 * 60); // launch reads 14:40
         let now = m.started;
-        m.cards[0].next_fire_at = Some(now + Duration::from_secs(100));
+        m.cards[0].next_run_at = Some(now + Duration::from_secs(100));
         // The list cell.
         let list_next = next_of(&m, now);
         assert_eq!(list_next, "1m 40s");
@@ -6329,7 +6329,7 @@ mod tests {
         // `next_cell`, so the two forms are the same.
         let mut m = next_model(Badge::Idle);
         let now = Instant::now();
-        m.cards[0].next_fire_at = Some(now + Duration::from_secs(40));
+        m.cards[0].next_run_at = Some(now + Duration::from_secs(40));
         m.cards[0].is_poller = true;
         assert_eq!(next_of(&m, now), "40s");
     }
@@ -6342,7 +6342,7 @@ mod tests {
         let mut m = next_model(Badge::Busy);
         let now = Instant::now();
         m.cards[0].in_flight_since = Some(now);
-        m.cards[0].next_fire_at = Some(now + Duration::from_secs(600)); // stale, must not show
+        m.cards[0].next_run_at = Some(now + Duration::from_secs(600)); // stale, must not show
         let v = view(&m, now + Duration::from_secs(5));
         let row = service_rows(&v)[0];
         assert_eq!(row.next, "", "a running row's Next is blank");
@@ -6354,16 +6354,16 @@ mod tests {
     }
 
     #[test]
-    fn a_queued_fire_reads_queued_with_a_blank_next_and_re_anchors_on_acquire() {
+    fn a_queued_run_reads_queued_with_a_blank_next_and_re_anchors_on_acquire() {
         //
         // While it waits it is `▷ Queued <dwell>`, not `▶ Busy`: its `Next` countdown is
-        // gone (the fire is due, so there is nothing to count down to), its icon stays the
+        // gone (the run is due, so there is nothing to count down to), its icon stays the
         // *small* 🔹 (nothing is executing) and the header's busy tally never counts it.
         // At the instant it acquires, the run clock **re-anchors** — `▶ Busy 0s`, not
         // `Busy 10m 12s` — so `Busy <elapsed>` keeps meaning "has been running for".
         let mut m = next_model(Badge::Idle);
         let t0 = Instant::now();
-        m.cards[0].next_fire_at = Some(t0 + Duration::from_secs(30 * 60));
+        m.cards[0].next_run_at = Some(t0 + Duration::from_secs(30 * 60));
         // A namespaced lane, which is what the resolver stamps on a cross-namespace
         // reference — the shape the info view has to render.
         m.cards[0].queue = "ops::heavy".to_string();
@@ -6382,16 +6382,13 @@ mod tests {
             Some(t0),
             "the dwell anchors at the wait"
         );
-        assert_eq!(
-            card.next_fire_at, None,
-            "a fire that is due has no next fire"
-        );
+        assert_eq!(card.next_run_at, None, "a run that is due has no next run");
         assert_eq!(
             card.in_flight_since, None,
             "nothing is in flight: the wait is not a run"
         );
         assert_eq!(card.queue, "ops::heavy", "the lane the engine named");
-        assert!(!card.is_executing(), "a parked fire is not executing");
+        assert!(!card.is_executing(), "a parked run is not executing");
         assert_eq!(m.in_flight_count(), 0, "the header must not count it busy");
 
         let waited = t0 + Duration::from_secs(10 * 60 + 12);
@@ -6415,9 +6412,9 @@ mod tests {
             row.service
         );
 
-        // The lane frees and the fire begins, at that same instant.
+        // The lane frees and the run begins, at that same instant.
         m.apply(
-            crate::event::ServiceEvent::FireStarted {
+            crate::event::ServiceEvent::RunStarted {
                 service: "svc".into(),
             },
             waited,
@@ -6444,22 +6441,22 @@ mod tests {
 
     #[test]
     fn stopped_and_crashed_services_render_a_blank_next() {
-        // Stopped/crashed carry no next-fire deadline (the model clears it off-Idle), so
+        // Stopped/crashed carry no next-run deadline (the model clears it off-Idle), so
         // their `Next` is blank — never a `—`.
         for badge in [Badge::Stopped, Badge::Crashed] {
             let mut m = next_model(badge);
-            m.cards[0].next_fire_at = None;
+            m.cards[0].next_run_at = None;
             assert_eq!(next_of(&m, m.started), "", "{badge:?} renders a blank Next");
         }
     }
 
     #[test]
     fn a_no_schedule_idle_service_renders_a_blank_next() {
-        // A `watch`/`webhook`/`none` service never reports a next fire ⇒ `next_fire_at ==
+        // A `watch`/`webhook`/`none` service never reports a next run ⇒ `next_run_at ==
         // None`, so an Idle-but-unscheduled row is blank. One case covers all three — the
         // render is kind-blind (it reads only the deadline + poller bit).
         let mut m = next_model(Badge::Idle);
-        m.cards[0].next_fire_at = None;
+        m.cards[0].next_run_at = None;
         assert_eq!(next_of(&m, m.started), "");
     }
 
@@ -6469,7 +6466,7 @@ mod tests {
         // `7f34894` lesson). Even with an armed member below it, the header cell is empty.
         let mut m = grouped();
         m.cards[0].badge = Badge::Idle;
-        m.cards[0].next_fire_at = Some(m.started + Duration::from_secs(300));
+        m.cards[0].next_run_at = Some(m.started + Duration::from_secs(300));
         let v = view(&m, m.started);
         assert!(matches!(v.rows[0].kind, RowKind::Group { .. }));
         assert_eq!(v.rows[0].next, "", "the group header's Next is blank");
@@ -6478,7 +6475,7 @@ mod tests {
     #[test]
     fn next_cell_renders_the_two_unit_form() {
         // ADR-0070 §3 (amended): the countdown carries the same two-largest-unit shape as every
-        // other duration on the board, so a fire 100s out reads `1m 40s`, not the old coarse
+        // other duration on the board, so a run 100s out reads `1m 40s`, not the old coarse
         // `1m`. Driven through the real `next_cell` seam (not the formatter) so it proves what
         // the *cell* renders, across every tier boundary and ceiling.
         let cases = [
@@ -6496,8 +6493,8 @@ mod tests {
         for (secs, want) in cases {
             let mut m = next_model(Badge::Idle);
             let now = Instant::now();
-            m.cards[0].next_fire_at = Some(now + Duration::from_secs(secs));
-            assert_eq!(next_of(&m, now), want, "a fire {secs}s out");
+            m.cards[0].next_run_at = Some(now + Duration::from_secs(secs));
+            assert_eq!(next_of(&m, now), want, "a run {secs}s out");
         }
     }
 
@@ -6571,7 +6568,7 @@ mod tests {
 
     #[test]
     fn next_far_in_a_realistic_mixed_frame() {
-        // Two Idle services in one frame — one firing in 45s (soon) and another in 59m (far) —
+        // Two Idle services in one frame — one due in 45s (soon) and another in 59m (far) —
         // read the two bands together. The far row's `Next` recedes; the soon one keeps full
         // weight, in the same render. Both text bands, multi-row, not `foo`/`bar`.
         let mut m = grouped(); // web.conf = s1 (cards[0]) + s2 (cards[2])
@@ -6580,8 +6577,8 @@ mod tests {
             c.badge = Badge::Idle;
         }
         let now = Instant::now();
-        m.cards[0].next_fire_at = Some(now + Duration::from_secs(45)); // 45s out — soon
-        m.cards[2].next_fire_at = Some(now + Duration::from_secs(59 * 60)); // 59m out — far
+        m.cards[0].next_run_at = Some(now + Duration::from_secs(45)); // 45s out — soon
+        m.cards[2].next_run_at = Some(now + Duration::from_secs(59 * 60)); // 59m out — far
         let v = view(&m, now);
         let rows = service_rows(&v);
         let soon = rows.iter().find(|r| r.name == "printouts").unwrap();
@@ -6601,7 +6598,7 @@ mod tests {
         let mut m = next_model(Badge::Idle);
         let t0 = Instant::now();
         let sec = Duration::from_secs(1);
-        m.cards[0].next_fire_at = Some(t0 + (NEXT_SOON_WINDOW + sec));
+        m.cards[0].next_run_at = Some(t0 + (NEXT_SOON_WINDOW + sec));
         // Read from a fixed deadline by advancing the render `now`, so the countdown shrinks
         // across the window exactly as the heartbeat drives it.
         assert!(
@@ -6619,12 +6616,12 @@ mod tests {
     fn next_far_is_false_for_a_blank_or_overdue_cell() {
         // The blank boundary carries no emphasis: a never-scheduled card (blank `Next`) is never
         // far. And an overdue deadline saturates to a 0s countdown, which is `<= window` ⇒ full
-        // weight (an about-to/overdue fire should draw the eye), matching the `0s` text there.
+        // weight (an about-to/overdue run should draw the eye), matching the `0s` text there.
         let mut m = next_model(Badge::Idle);
         let now = Instant::now();
         assert_eq!(next_of(&m, now), "", "no schedule ⇒ blank Next");
         assert!(!next_far_of(&m, now), "a blank Next cell never dims");
-        m.cards[0].next_fire_at = Some(now - Duration::from_secs(5)); // 5s overdue
+        m.cards[0].next_run_at = Some(now - Duration::from_secs(5)); // 5s overdue
         assert_eq!(next_of(&m, now), "0s", "an overdue deadline reads 0s");
         assert!(
             !next_far_of(&m, now),
@@ -6705,7 +6702,7 @@ mod tests {
             "1m",
             "the age grows off the shared `now` with no new stamp"
         );
-        // A quiet-for-hours fire reads coarse hours — secs dropped above the hour.
+        // A quiet-for-hours run reads coarse hours — secs dropped above the hour.
         assert_eq!(liveness_of(&m, t0 + Duration::from_secs(2 * 3600)), "2h");
         // A fresh emission re-anchors the age near zero (the badge elapsed keeps climbing
         // independently — the gap that flags a long silent run).
@@ -6725,7 +6722,7 @@ mod tests {
         // age-only cell ignores it.
         let t0 = Instant::now();
         let anchor = t0; // last output a long time before `now`
-        let since = t0; // fire started at `t0`
+        let since = t0; // run started at `t0`
         let now = t0 + Duration::from_secs(884); // 14m 44s — the live `… | tail` case
         assert_eq!(
             liveness_cell(Some(since), Some(anchor), false, now).text,
@@ -6960,7 +6957,7 @@ mod tests {
     fn an_idle_service_shows_its_last_run_final_output_age() {
         // An Idle service that last emitted output
         // (its last run's closing output, seeded live or by backfill) reads just that age, no
-        // `busy …` — the anchor is not cleared when the fire completes, so a parked service
+        // `busy …` — the anchor is not cleared when the run completes, so a parked service
         // answers "how long since anything happened here". Anchor at `t0`, read 2h forward.
         let mut m = next_model(Badge::Idle);
         let t0 = Instant::now();
@@ -7091,31 +7088,31 @@ mod tests {
     }
 
     #[test]
-    fn a_transient_fire_fault_counts_but_keeps_the_service_idle() {
+    fn a_transient_run_fault_counts_but_keeps_the_service_idle() {
         let mut m = model();
         let t = m.started;
-        // One ok, then one failed → 2 fires, 1 fail.
+        // One ok, then one failed → 2 runs, 1 fail.
         m.apply(
-            ServiceEvent::FireStarted {
+            ServiceEvent::RunStarted {
                 service: "deploy_stage".into(),
             },
             t,
         );
         m.apply(
-            ServiceEvent::FireOk {
+            ServiceEvent::RunOk {
                 service: "deploy_stage".into(),
                 elapsed: Duration::ZERO,
             },
             t,
         );
         m.apply(
-            ServiceEvent::FireStarted {
+            ServiceEvent::RunStarted {
                 service: "deploy_stage".into(),
             },
             t,
         );
         m.apply(
-            ServiceEvent::FireFailed {
+            ServiceEvent::RunFailed {
                 service: "deploy_stage".into(),
                 reason: "boom".into(),
                 elapsed: Duration::ZERO,
@@ -7124,11 +7121,11 @@ mod tests {
         );
         let v = view(&m, t);
         let sr = service_rows(&v);
-        // The fires/fail counters (now info-view-only, ADR-0030) still fold as before; the
+        // The runs/fail counters (now info-view-only, ADR-0030) still fold as before; the
         // list no longer shows them, but the fold's correctness is unchanged.
-        assert_eq!(m.cards[0].fires, 2);
+        assert_eq!(m.cards[0].runs, 2);
         assert_eq!(m.cards[0].fail, 1);
-        // A transient fire fault does NOT change service state: the service stays armed
+        // A transient run fault does NOT change service state: the service stays armed
         // and returns to `idle`; only the fail count records the fault.
         assert_eq!(badge_of(sr[0]), Badge::Idle);
         assert_eq!(badge_of(sr[0]).label(), "Idle");
@@ -7142,7 +7139,7 @@ mod tests {
         // A healthy card with no failures.
         assert_eq!(m.cards[0].fail, 0);
         // A swallowed trigger diagnostic bumps the internal `errors` tally but NOT the
-        // per-fire `fail` count, so a healthy service that merely had a background poll
+        // per-run `fail` count, so a healthy service that merely had a background poll
         // hiccup never reads as broken (the healthy-service invariant, ADR-0030 §B). Both
         // counters live on the info view now, not the list row.
         m.apply(
@@ -7154,7 +7151,7 @@ mod tests {
         );
         assert_eq!(
             m.cards[0].fail, 0,
-            "a swallowed diagnostic is not a fire fault"
+            "a swallowed diagnostic is not a run fault"
         );
         assert_eq!(m.cards[0].errors, 1, "it bumps the separate errors tally");
         let v = view(&m, t);
@@ -7173,13 +7170,13 @@ mod tests {
         // dwell elapsed and would not be the "never-active, no elapsed" case).
         m.cards[1].badge = Badge::Idle;
         m.apply(
-            ServiceEvent::FireStarted {
+            ServiceEvent::RunStarted {
                 service: "deploy_stage".into(),
             },
             t,
         );
-        // 134s into the current fire → the elapsed rides the `▶ Busy` badge as "2m 14s"
-        // (word-form, two largest units). `FireStarted` stamps neither `last_activity_at` nor an
+        // 134s into the current run → the elapsed rides the `▶ Busy` badge as "2m 14s"
+        // (word-form, two largest units). `RunStarted` stamps neither `last_activity_at` nor an
         // output, so this busy row has no age anchor yet — its `Last Activity` cell is blank
         // (the elapsed moved to the badge, it did not vanish).
         let v = view(&m, t + Duration::from_secs(134));
@@ -7189,7 +7186,7 @@ mod tests {
         assert_eq!(elapsed_of(sr[0]), Some("2m 14s".to_string()));
         assert_eq!(sr[0].liveness, "");
         // The idle, never-active service shows an empty badge elapsed and an empty Last Activity
-        // cell (no fire, no output).
+        // cell (no run, no output).
         assert_eq!(elapsed_of(sr[1]), None);
         assert_eq!(sr[1].liveness, "");
     }
@@ -7382,7 +7379,7 @@ mod tests {
                 service: "deploy_stage".into(),
                 paused: true,
             },
-            ServiceEvent::FireStarted {
+            ServiceEvent::RunStarted {
                 service: "deploy_stage".into(),
             },
             ServiceEvent::Crashed {
@@ -7494,7 +7491,7 @@ mod tests {
         // small tag. The flag is independent of the badge.
         let mut m = model();
         m.apply(
-            ServiceEvent::FireStarted {
+            ServiceEvent::RunStarted {
                 service: "deploy_stage".into(),
             },
             m.started,
@@ -7520,7 +7517,7 @@ mod tests {
         // sigil. The flag is independent of the badge (a stale service keeps running).
         let mut m = model();
         m.apply(
-            ServiceEvent::FireStarted {
+            ServiceEvent::RunStarted {
                 service: "deploy_stage".into(),
             },
             m.started,
@@ -7638,11 +7635,11 @@ mod tests {
                     card.badge = badge;
                     card.faulted_since_arm = faulted;
                 }
-                // A `Busy` card is executing only by virtue of a live fire clock, so drive the
+                // A `Busy` card is executing only by virtue of a live run clock, so drive the
                 // real event rather than stamping the badge — that is what grows the icon.
                 if matches!(badge, Badge::Busy) {
                     m.apply(
-                        ServiceEvent::FireStarted {
+                        ServiceEvent::RunStarted {
                             service: "lunchbox::stäubchen-north".into(),
                         },
                         m.started,
@@ -7688,7 +7685,7 @@ mod tests {
                     })
                     .expect("the service row is in the view");
                 // Both `State`-cell shapes are covered: the composite `{glyph} {label}
-                // {elapsed}` for a live fire or a transitional dwell, the bare two-token one
+                // {elapsed}` for a live run or a transitional dwell, the bare two-token one
                 // for the rest — so the sweep cannot silently degenerate to seven
                 // no-elapsed cases.
                 assert_eq!(
@@ -7795,7 +7792,7 @@ mod tests {
         // Busy → only stop applies; `s start` still holds its slot, dim, and neither key
         // shows a `(…)` form.
         m.apply(
-            ServiceEvent::FireStarted {
+            ServiceEvent::RunStarted {
                 service: "deploy_stage".into(),
             },
             m.started,
@@ -7830,7 +7827,7 @@ mod tests {
         // The weights the operator is actually shown for a
         // lane-blocked card. `x stop` is live (it is what abandons the wait), while `s` is
         // dim — the service is not terminal — and so is `t`, even though `Queued` displaced
-        // the fireable `Idle`: a fire is already pending on it. Both are still *printed*, so
+        // the runnable `Idle`: a run is already pending on it. Both are still *printed*, so
         // the block under the operator's eyes does not reflow when the lane frees up.
         let mut m = model();
         m.apply(
@@ -8181,8 +8178,8 @@ mod tests {
     #[test]
     fn footer_lives_trigger_for_any_selected_idle_service() {
         // The selected-service footer lives `[t] trigger` for ANY idle service (whatever
-        // its trigger kind), gated only by the badge `can_fire()` (Idle) — matching the
-        // `fire_selected` dispatch gate, which now forces a run of any idle service.
+        // its trigger kind), gated only by the badge `can_run()` (Idle) — matching the
+        // `run_selected` dispatch gate, which now forces a run of any idle service.
         let a = CardModel::seed("deploy", "Manual", false);
         let b = CardModel::seed("nightly", "Every 1h", false);
         let mut m = DashboardModel::seed("afkd.conf", Instant::now(), vec![a, b]);
@@ -8221,7 +8218,7 @@ mod tests {
         );
 
         // The badge dimension: a selected idle row lives `[t] trigger` **only** when it can
-        // fire (Idle). Drive it through each non-Idle state and assert the cell is still
+        // run (Idle). Drive it through each non-Idle state and assert the cell is still
         // *there* but dim — the dispatch is inert there, so the weight must say so; dropping
         // it is what used to reflow the whole key block.
         //
@@ -8238,12 +8235,12 @@ mod tests {
         let non_idle: [(&str, Vec<ServiceEvent>); 5] = [
             // Starting: the default seed, before any `Armed`.
             ("Starting", vec![]),
-            // Busy: armed, then a fire begins.
+            // Busy: armed, then a run begins.
             (
                 "Busy",
                 vec![
                     ServiceEvent::Armed { service: deploy() },
-                    ServiceEvent::FireStarted { service: deploy() },
+                    ServiceEvent::RunStarted { service: deploy() },
                 ],
             ),
             // Stopping: armed, then draining mid-transition.
@@ -8593,9 +8590,9 @@ mod tests {
         // service name and the plural fan-out form.
         for message in [
             "Config unchanged",
-            "Fired lunchbox::デプロイ",
+            "Run sent to lunchbox::デプロイ",
             "Restarting lunchbox::デプロイ",
-            "Fired 3 services",
+            "Run sent to 3 services",
         ] {
             let mut m = model();
             let t0 = m.started;
@@ -8672,7 +8669,7 @@ mod tests {
         // `is_quitting()` remap — the engine's `service_stopping` puts a genuine `Stopping`
         // in the model via `ServiceEvent::Draining`). A still-draining busy card reads
         // `stopping`; per Decision 1 the run elapsed rides only the `▶ Busy` badge, so a
-        // draining `Stopping` fire no longer surfaces its elapsed anywhere (an accepted
+        // draining `Stopping` run no longer surfaces its elapsed anywhere (an accepted
         // transient quit-frame drop) — `elapsed_of == None` and a blank `Last Activity` cell.
         // A card the engine has settled (`Paused(true)` → `Stopped`) reads `stopped` likewise.
         // The header still announces the drain with the in-flight count.
@@ -8691,7 +8688,7 @@ mod tests {
             m.started,
         );
         m.apply(
-            ServiceEvent::FireStarted {
+            ServiceEvent::RunStarted {
                 service: "deploy_stage".into(),
             },
             m.started,
@@ -8713,7 +8710,7 @@ mod tests {
             m.started,
         );
         // The idle card settles first: the engine emits `service_paused(true)` for it as
-        // its drain thread joins, while the busy card is still draining its in-flight fire.
+        // its drain thread joins, while the busy card is still draining its in-flight run.
         m.apply(
             ServiceEvent::Paused {
                 service: "nightly_docs".into(),
@@ -8721,14 +8718,14 @@ mod tests {
             },
             m.started,
         );
-        // 134s into the busy card's in-flight fire, so its elapsed cell is non-empty.
+        // 134s into the busy card's in-flight run, so its elapsed cell is non-empty.
         let now = m.started + Duration::from_secs(134);
         let v = view(&m, now);
 
         // The still-draining busy card: `stopping`, now carrying its **dwell** elapsed (time
         // since it entered Stopping, from `state_entered_at` — it entered at `m.started`, so
         // 134s = "2m 14s"), and a blank `Last Activity` cell (no output anchor). The dwell
-        // sources `state_entered_at`, not the in-flight fire clock. Rows carry the tree
+        // sources `state_entered_at`, not the in-flight run clock. Rows carry the tree
         // connector on the name, so match on the suffix.
         let busy = service_rows(&v)
             .into_iter()
@@ -8811,7 +8808,7 @@ mod tests {
             m.started,
         );
         m.apply(
-            ServiceEvent::FireStarted {
+            ServiceEvent::RunStarted {
                 service: "deploy_stage".into(),
             },
             m.started,
@@ -8915,7 +8912,7 @@ mod tests {
             );
         }
         m.apply(
-            ServiceEvent::FireStarted {
+            ServiceEvent::RunStarted {
                 service: "deploy_stage".into(),
             },
             m.started,
@@ -8967,7 +8964,7 @@ mod tests {
         }
     }
 
-    // A service stopped mid-fire (`Stopping`, fire still in flight) that the header /
+    // A service stopped mid-run (`Stopping`, run still in flight) that the header /
     // footer aggregate must count as one in-flight service (AC-A2). Shared setup.
     fn quitting_with_a_stopping_in_flight_service() -> DashboardModel {
         let mut m = model();
@@ -8978,7 +8975,7 @@ mod tests {
             m.started,
         );
         m.apply(
-            ServiceEvent::FireStarted {
+            ServiceEvent::RunStarted {
                 service: "deploy_stage".into(),
             },
             m.started,
@@ -9008,7 +9005,7 @@ mod tests {
 
     #[test]
     fn quitting_header_counts_a_stopping_in_flight_service() {
-        // AC-A2: a still-`Stopping` service with a live fire is one a forced shutdown would
+        // AC-A2: a still-`Stopping` service with a live run is one a forced shutdown would
         // interrupt, so the header counts it — the `(1 busy)` suffix, not `(0 busy)`/nothing.
         let m = quitting_with_a_stopping_in_flight_service();
         let v = view(&m, m.started);
@@ -9102,7 +9099,7 @@ mod tests {
     /// long ASCII one, a wide-unicode one), and a badge spread that between them would
     /// advertise **every** refused hint — an `Idle` (`stop`/`trigger`/`restart`), a stopped
     /// one (`start`), one wedged in `Stopping` (`force-stop`) and a force-abandoned
-    /// `Crashed` (poisoned, whose `start` is state-gated off anyway) — plus one live fire so
+    /// `Crashed` (poisoned, whose `start` is state-gated off anyway) — plus one live run so
     /// the header has a real `(n busy)` to report.
     fn draining() -> DashboardModel {
         let mut m = DashboardModel::seed(
@@ -9133,7 +9130,7 @@ mod tests {
             m.cards[i].group = group.to_string();
         }
         let t = m.started;
-        // Idle + a live fire on the first, stopped on the second, `Stopping` on the wedged
+        // Idle + a live run on the first, stopped on the second, `Stopping` on the wedged
         // one, and a force-abandoned crash on the last.
         for event in [
             ServiceEvent::Armed {
@@ -9142,7 +9139,7 @@ mod tests {
             ServiceEvent::Armed {
                 service: "宽字符备份服务".into(),
             },
-            ServiceEvent::FireStarted {
+            ServiceEvent::RunStarted {
                 service: "宽字符备份服务".into(),
             },
             ServiceEvent::Paused {
@@ -9371,15 +9368,15 @@ mod tests {
         let mut m = model();
         assert_eq!(m.in_flight_count(), 0);
         m.apply(
-            ServiceEvent::FireStarted {
+            ServiceEvent::RunStarted {
                 service: "nightly_docs".into(),
             },
             m.started,
         );
         assert_eq!(m.in_flight_count(), 1);
-        // The fire completing clears it — the count falls with no new engine event.
+        // The run completing clears it — the count falls with no new engine event.
         m.apply(
-            ServiceEvent::FireOk {
+            ServiceEvent::RunOk {
                 service: "nightly_docs".into(),
                 elapsed: Duration::ZERO,
             },
@@ -11276,7 +11273,7 @@ mod tests {
         };
         let header = queue_header_line(cols);
         let gpu = line("ops::gpu", Some(3), 2, 1);
-        // The over-held lane: one slot wide, two fires holding it, five stacked behind — the
+        // The over-held lane: one slot wide, two runs holding it, five stacked behind — the
         // bar past its own width, so neither manual's mock can drift back to a clamped one.
         let cpu = line("ops::cpu", Some(1), 2, 5);
         let io = line("ops::io", Some(1), 1, 9);
@@ -11866,7 +11863,7 @@ mod tests {
         // cannot move another lane's.
         //
         // Each width is swept across the **pip field's** every regime too — nobody waiting, one
-        // waiter, its floor's own four, one past that, and far past it — because a fire queuing or
+        // waiter, its floor's own four, one past that, and far past it — because a run queuing or
         // being admitted must move no column beside it, and the pips now share the `Slots`
         // field with the bar, so the sweep proves it over the merged field.
         let cols = QueueCols {
@@ -11983,12 +11980,12 @@ mod tests {
             (Some(1), 0usize, "▯"),
             (Some(3), 2, "▮▮▯"),
             (Some(8), 8, "▮▮▮▮▮▮▮▮"),
-            // A lane still **draining a narrow** holds more fires than its new capacity: the
+            // A lane still **draining a narrow** holds more runs than its new capacity: the
             // bar grows past the width rather than clamping to it, so its solid run is the
             // `Held` count and the two can never disagree.
             (Some(2), 4, "▮▮▮▮"),
             // The same at a width of `0` and at an unknown one: a paused lane's still-running
-            // fire, and a lane the daemon has sent no width for, each draw what they hold.
+            // run, and a lane the daemon has sent no width for, each draw what they hold.
             (Some(0), 1, "▮"),
             (None, 2, "▮▮"),
             // Past what this field holds the bar is cut, not dropped: four cells and the
@@ -12128,7 +12125,7 @@ mod tests {
             }
         }
         // The queue behind a lane
-        // moves on every frame a fire is queued or admitted, and none of that redraws the bar.
+        // moves on every frame a run is queued or admitted, and none of that redraws the bar.
         let bar_of = |waiting: usize| {
             let (line, _, r) = queue_lane_line(cols, "ops::gpu", Some(12), 3, waiting);
             line[r.held.start..r.free.end].to_string()
@@ -12190,8 +12187,8 @@ mod tests {
     fn a_draining_narrow_paints_its_holders_and_a_zero_and_an_unknown_width_say_so() {
         // The edges of a lane line, whole and pure: a lane draining a narrow grows its bar to
         // what it **holds**, so the picture cannot contradict the `Held` cell beside it, while
-        // its waiters still get their pips right behind it; a lane paused at `0` with a fire
-        // still in flight draws that fire's cell and opens on the **after-bar** door; a lane
+        // its waiters still get their pips right behind it; a lane paused at `0` with a run
+        // still in flight draws that run's cell and opens on the **after-bar** door; a lane
         // whose daemon has sent no width at all and holds nothing paints no bar but keeps the
         // column, reading `?` under `Parallelism` — a blank column mid-row would read as a
         // paint fault, so it says it does not know instead, and one that *does* hold draws its
@@ -12209,7 +12206,7 @@ mod tests {
             draining,
             "🧵 ops::gpu   ▮▮▮▮ ╎ ∙           2             4      1"
         );
-        // Paused at `0` and still holding one: the fire is on the row where it used to be
+        // Paused at `0` and still holding one: the run is on the row where it used to be
         // invisible, and the three-cell door after it is what says the pips are not slots.
         let (held_paused, _, _) = queue_lane_line(cols, "ops::gpu", Some(0), 1, 5);
         assert_eq!(
@@ -12347,7 +12344,7 @@ mod tests {
                     fence.clone(),
                     run(QUEUE_SLOT_WAITING, 1),
                 ),
-                // …and a lane paused at `0` with one fire still in flight: one held cell, and
+                // …and a lane paused at `0` with one run still in flight: one held cell, and
                 // the **after-bar** door rather than the field-leading one.
                 (
                     Some(0),
@@ -12850,7 +12847,7 @@ mod tests {
             before[1..],
             "widening one lane moved another lane's cells"
         );
-        // A fire **queuing** on the idle lane and the wait already parked on the busy lane
+        // A run **queuing** on the idle lane and the wait already parked on the busy lane
         // being **admitted** move only their own rows too: that is what the fixed number fields
         // and the fold-over-lane-names-only are both for.
         m.apply(
@@ -12861,7 +12858,7 @@ mod tests {
             m.started,
         );
         m.apply(
-            ServiceEvent::FireStarted {
+            ServiceEvent::RunStarted {
                 service: "ops::gpu-thumb".to_string(),
             },
             m.started,

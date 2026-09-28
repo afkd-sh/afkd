@@ -65,8 +65,8 @@ pub struct CodexAgentConfig {
     /// a `-c model_reasoning_effort=<value>` config override, not a flag of its own.
     pub effort: Option<String>,
     /// The **session key** naming a resumable conversation (ADR-0067; unset when
-    /// absent ⇒ a cold conversation per fire). Free text: an `@{run:thread}` in it is
-    /// resolved per-fire against the claimed unit (one conversation per unit, resumed
+    /// absent ⇒ a cold conversation per run). Free text: an `@{run:thread}` in it is
+    /// resolved per-run against the claimed unit (one conversation per unit, resumed
     /// each poll), a constant is one durable conversation forever.
     ///
     /// Codex mints its own thread ids and has no `--session-id`, so — unlike claude's

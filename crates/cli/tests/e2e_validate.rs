@@ -425,8 +425,8 @@ fn monthly_day_31_is_a_warning_and_stays_valid() {
     );
     assert!(
         stderr.contains(
-            "Monthly `day 31` in `month_end` never fires in Feb/Apr/Jun/Sep/Nov — those \
-             months are shorter  → Use `day last` to fire on the final day of every month"
+            "Monthly `day 31` in `month_end` never runs in Feb/Apr/Jun/Sep/Nov — those \
+             months are shorter  → Use `day last` to run on the final day of every month"
         ),
         "{stderr}"
     );
@@ -454,7 +454,7 @@ fn instances_auto_without_claims_is_a_warning_and_stays_valid() {
     assert!(
         stderr.contains(
             "Service `bosse` grows an `instances auto` pool behind a `interval` trigger — \
-             a minted copy runs its own schedule, adding firing, not capacity  → Drop \
+             a minted copy runs its own schedule, adding runs, not capacity  → Drop \
              `instances auto`, or set a fixed count"
         ),
         "{stderr}"
@@ -468,7 +468,7 @@ fn instances_auto_without_claims_is_a_warning_and_stays_valid() {
 
 #[test]
 fn instances_auto_on_a_queue_is_a_warning_and_stays_valid() {
-    // The sibling nudge: the lane serializes the pool's fires, and the controller never
+    // The sibling nudge: the lane serializes the pool's runs, and the controller never
     // mints against a copy parked at the lane's door, so the pool stops there rather than
     // walking to the ceiling and buys no capacity. Bad, but it breaks nothing — a warning,
     // exit 0, still valid. The lane crosses **resolved** (the namespace walk's canonical
@@ -499,7 +499,8 @@ service ops::bosse { instances auto
     // The claim-bearing (plugin) trigger earns no second warning: this pool would grow
     // capacity if the lane were not there.
     assert!(
-        !stderr.contains("adding firing, not capacity"),
+        !stderr.contains("adding runs, not capacity")
+            && !stderr.contains("adding firing, not capacity"),
         "a claim-bearing trigger must not earn the claims warning: {stderr}"
     );
     assert!(stdout.contains(": valid"), "{stdout}");
@@ -541,7 +542,7 @@ service ops::bosse { instances auto
 fn a_paused_queue_is_a_warning_and_stays_valid() {
     // `parallelism 0` is a **pause**, not a fault. The config
     // loads, `afkd validate` exits 0 and prints `: valid`, and one aligned `⚠` line names
-    // the lane and says its fires will wait — a deliberate hold reported, never refused.
+    // the lane and says its runs will wait — a deliberate hold reported, never refused.
     //
     // The member on the lane is there so the pause has something to hold; the lane crosses
     // **resolved** (`ops::heavy`), which is what the operator sees everywhere else.
@@ -558,7 +559,7 @@ service ops::媒体-ingest {
     assert_eq!(code, Some(0), "a pause warning never changes the exit code");
     assert!(
         stderr.contains(
-            "Queue `ops::heavy` is paused at `parallelism 0` — every fire on it waits \
+            "Queue `ops::heavy` is paused at `parallelism 0` — every run on it waits \
              until the lane is widened  → Set `parallelism` to 1 or more to release it"
         ),
         "{stderr}"
@@ -601,8 +602,8 @@ fn monthly_fifth_ordinal_is_a_warning_and_stays_valid() {
     );
     assert!(
         stderr.contains(
-            "Monthly `day fifth-mon` in `sweep` never fires in a month with no fifth \
-             Monday  → Use `day last-mon` to fire in every month"
+            "Monthly `day fifth-mon` in `sweep` never runs in a month with no fifth \
+             Monday  → Use `day last-mon` to run in every month"
         ),
         "{stderr}"
     );
@@ -623,7 +624,7 @@ fn monthly_ordinal_weekdays_parse_and_stay_silent() {
     assert_eq!(code, Some(0));
     assert!(stdout.contains(": valid"), "{stdout}");
     assert!(
-        !stderr.contains("never fires"),
+        !stderr.contains("never runs") && !stderr.contains("never fires"),
         "an ordinal monthly with no fifth is silent: {stderr:?}"
     );
 }
@@ -721,7 +722,7 @@ fn monthly_day_1_is_silent() {
     assert_eq!(code, Some(0));
     assert!(stdout.contains(": valid"), "{stdout}");
     assert!(
-        !stderr.contains("never fires"),
+        !stderr.contains("never runs") && !stderr.contains("never fires"),
         "a non-overshoot monthly is silent: {stderr:?}"
     );
 }

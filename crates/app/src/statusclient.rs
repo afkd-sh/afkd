@@ -218,26 +218,26 @@ mod tests {
     const ENDPOINT: &str = "orion:8788";
 
     /// A status document as a *live* daemon really serves one: two `::`-qualified services,
-    /// one mid-fire with a unicode breadcrumb and a live `fire_started_ms`, one settled with
-    /// a completed fire, non-zero usage on both. `started_ms` sits 2h14m before `NOW` and
-    /// the last fire 8s before it, in the **daemon's** clock domain.
+    /// one mid-run with a unicode breadcrumb and a live `run_started_ms`, one settled with
+    /// a completed run, non-zero usage on both. `started_ms` sits 2h14m before `NOW` and
+    /// the last run 8s before it, in the **daemon's** clock domain.
     const NOW: u64 = 1_756_908_000_000;
 
     fn document() -> String {
         let started = NOW - (2 * 3600 + 14 * 60) * 1000;
         let last_ok = NOW - 8_000;
-        let fire_started = NOW - 41 * 60 * 1000 - 3_000;
+        let run_started = NOW - 41 * 60 * 1000 - 3_000;
         format!(
             r#"{{"pid":8123,"config_path":"/h/.config/afkd/afkd.conf","started_ms":{started},
               "updated_ms":{NOW},"exited_ms":null,"exit_reason":null,"services":[
-              {{"name":"lunchbox::develop","state":"busy","fires":12,"failures":0,"errors":0,
-                "breadcrumb":"claim card · München","last_error":null,"last_fire":null,
+              {{"name":"lunchbox::develop","state":"busy","runs":12,"failures":0,"errors":0,
+                "breadcrumb":"claim card · München","last_error":null,"last_run":null,
                 "tokens":184320,"turns":9,"cost":3.10,"busy_ms":0,
-                "fire_started_ms":{fire_started}}},
-              {{"name":"noodles::discuss","state":"idle","fires":3,"failures":1,"errors":0,
-                "breadcrumb":null,"last_error":"boom","last_fire":
+                "run_started_ms":{run_started}}},
+              {{"name":"noodles::discuss","state":"idle","runs":3,"failures":1,"errors":0,
+                "breadcrumb":null,"last_error":"boom","last_run":
                   {{"at_ms":{last_ok},"outcome":"ok","duration_ms":372000}},
-                "tokens":4096,"turns":2,"cost":0.92,"busy_ms":372000,"fire_started_ms":null}}]}}"#
+                "tokens":4096,"turns":2,"cost":0.92,"busy_ms":372000,"run_started_ms":null}}]}}"#
         )
     }
 
@@ -265,7 +265,7 @@ mod tests {
     fn a_remote_report_uses_the_daemons_clock_not_the_clients() {
         // The document is absolute epoch stamps in the *daemon's* domain, so the
         // relative ages are only right when they are computed against the clock that rode
-        // with it. Driven at the daemon's `NOW`: 2h14m of uptime and an 8s-old last fire.
+        // with it. Driven at the daemon's `NOW`: 2h14m of uptime and an 8s-old last run.
         let report = report_from_document(&document(), NOW, ENDPOINT);
         assert!(report.running, "a daemon that answered is running");
         assert_eq!(
@@ -288,7 +288,7 @@ mod tests {
             );
             assert!(
                 !wrong.lines[2].contains("last ok 8s ago"),
-                "a six-hour skew must move the last-fire age: {:?}",
+                "a six-hour skew must move the last-run age: {:?}",
                 wrong.lines[2]
             );
         }
@@ -299,13 +299,13 @@ mod tests {
         // The document is rendered by the *shared* renderer, so the columns cannot be a
         // remote-only subset. Asserted over the rich fixture, whose busy service carries a
         // live run tail and a non-ASCII breadcrumb and whose idle one carries counters, a
-        // cost and a last-fire age.
+        // cost and a last-run age.
         let report = report_from_document(&document(), NOW, ENDPOINT);
         assert_eq!(report.lines.len(), 3, "{:?}", report.lines);
         let busy = &report.lines[1];
         assert!(busy.contains("lunchbox::develop"), "{busy:?}");
         assert!(busy.contains("busy"), "{busy:?}");
-        assert!(busy.contains("fires 12"), "{busy:?}");
+        assert!(busy.contains("runs 12"), "{busy:?}");
         assert!(busy.contains("fail 0"), "{busy:?}");
         assert!(busy.contains("run 41m03s"), "the live tail: {busy:?}");
         assert!(busy.contains("$3.10"), "{busy:?}");
@@ -316,7 +316,7 @@ mod tests {
         let idle = &report.lines[2];
         assert!(idle.contains("noodles::discuss"), "{idle:?}");
         assert!(
-            idle.contains("fires 3") && idle.contains("fail 1"),
+            idle.contains("runs 3") && idle.contains("fail 1"),
             "{idle:?}"
         );
         assert!(
@@ -371,7 +371,7 @@ mod tests {
                 line: "[lunchbox::develop] claim card · München".into(),
                 node: Some(7),
             }),
-            Frame::Event(Event::FireStarted {
+            Frame::Event(Event::RunStarted {
                 service: "noodles::discuss".into(),
             }),
             Frame::Meta(Meta::Quitting),

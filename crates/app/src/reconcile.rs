@@ -7,14 +7,14 @@
 //! and its running-and-observable subset `stale`). [`effective_def`] computes the
 //! per-service definition those answers compare: the service block plus every shared
 //! definition it reaches, **plus the process-global `runs_dir`** a run reads on every
-//! fire (ADR-0028 amendment), span-stripped, so drift means *semantic* drift and a
+//! run (ADR-0028 amendment), span-stripped, so drift means *semantic* drift and a
 //! reflowed comment costs no restart. [`ConfigOfRecord`] and its [`OrphanStash`] are the
 //! last-good baseline the reload path holds in between.
 //!
 //! The rest of the crate reaches this concern through a small `pub(crate)` seam:
 //! `headless` holds the config-of-record and calls [`reconcile`]/[`behaves_the_same`],
 //! `host` shares the [`OrphanStash`] with its reporter so an orphan's stop edge and the
-//! reload path mutate one map, and the crate root's keyless gate (`thread_ref_errors`,
+//! reload path mutate one map, and the crate root's keyless gate (`claim_ref_errors`,
 //! ADR-0067) borrows the reachability walk [`collect_reachable_refs`] so validation and
 //! drift read the same references. Nothing here is part of `afkd_app`'s public API.
 //!
@@ -141,9 +141,9 @@ pub(crate) struct EffectiveDef {
     sandboxes: Vec<Sandbox>,
     /// The **process-global** run base (`Config::runs_dir`) — the one member no service
     /// block reaches. It is here because it decides where every one of this service's runs
-    /// is written on its *next fire*, so relocating it changes what the service does, which
+    /// is written on its *next run*, so relocating it changes what the service does, which
     /// is the definition of drift (ADR-0028 amendment). Consequently a `runs_dir` edit
-    /// drifts **every** service, and — being read per fire rather than once at boot — it
+    /// drifts **every** service, and — being read per run rather than once at boot — it
     /// survives the [`autostart_blind`](EffectiveDef::autostart_blind) projection, so a
     /// running service is `stale` as well as `changed`.
     runs_dir: Option<RunsDirSetting>,

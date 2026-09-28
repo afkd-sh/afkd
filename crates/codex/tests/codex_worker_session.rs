@@ -6,8 +6,8 @@
 //! claude, which *tells* the CLI a derived id — afkd remembers the id it saw in
 //! `~/.local/state/afkd/codex-sessions.json`. Three behaviours are pinned:
 //!
-//! 1. **cold then resume** — the first fire records the `thread.started` id, and a
-//!    second fire of the same service+agent+key (through a *freshly built* store, as
+//! 1. **cold then resume** — the first run records the `thread.started` id, and a
+//!    second run of the same service+agent+key (through a *freshly built* store, as
 //!    a config reload or a daemon restart would) spawns `exec resume <that id>`.
 //! 2. **pruned conversation** — a resume whose rollout is gone starts no conversation
 //!    at all; the worker detects the miss structurally (no reply, no `thread.started`),
@@ -102,7 +102,7 @@ fn session_task(dir: &std::path::Path) -> WorkerTask {
     WorkerTask::new("bot", WORKER_KIND, "go", dir)
         .with_run_token("run-session")
         .with_service_name(Some("svc".into()))
-        .with_thread(Some("card-42".into()))
+        .with_claim(Some("card-42".into()))
 }
 
 /// The recorded thread id for `key` in the store file at `path`.
@@ -113,10 +113,10 @@ fn recorded(path: &std::path::Path, key: &str) -> Option<String> {
 }
 
 #[test]
-fn a_second_fire_resumes_the_first_fires_conversation() {
-    // Fire 1 is cold (nothing remembered): its argv carries no `resume`, and the
+fn a_second_run_resumes_the_first_runs_conversation() {
+    // Run 1 is cold (nothing remembered): its argv carries no `resume`, and the
     // `thread.started` id it reported is recorded under `<service>/<agent>/<key>`.
-    // Fire 2 runs through a FRESHLY BUILT worker over the same store file — what a
+    // Run 2 runs through a FRESHLY BUILT worker over the same store file — what a
     // config reload or a daemon restart builds — and resumes that id positionally.
     let dir = tempfile::TempDir::new().expect("tempdir");
     let log = dir.path().join("argv.log");
@@ -133,7 +133,7 @@ fn a_second_fire_resumes_the_first_fires_conversation() {
             run_until_finished(&cold, &task),
             RunOutcome::Finished { .. }
         ),
-        "the cold fire finished"
+        "the cold run finished"
     );
     assert_eq!(
         recorded(&store, "svc/bot/card-42").as_deref(),
@@ -145,7 +145,7 @@ fn a_second_fire_resumes_the_first_fires_conversation() {
             .last()
             .expect("one invocation")
             .contains("resume"),
-        "a cold fire never resumes: {:?}",
+        "a cold run never resumes: {:?}",
         argv_lines(&log)
     );
 
@@ -155,7 +155,7 @@ fn a_second_fire_resumes_the_first_fires_conversation() {
             run_until_finished(&reloaded, &task),
             RunOutcome::Finished { .. }
         ),
-        "the resuming fire finished"
+        "the resuming run finished"
     );
     let last = argv_lines(&log)
         .last()
@@ -163,7 +163,7 @@ fn a_second_fire_resumes_the_first_fires_conversation() {
         .expect("a second invocation");
     assert!(
         last.starts_with(&format!("exec resume {COLD_ID} --json")),
-        "the second fire continues the first fire's conversation: {last}"
+        "the second run continues the first run's conversation: {last}"
     );
 }
 
@@ -221,7 +221,7 @@ printf '%s\n' '{{"type":"thread.started","thread_id":"{FRESH_ID}"}}' '{TURN_COMP
 
 #[test]
 fn an_agent_with_no_session_key_never_resumes_and_writes_nothing() {
-    // The default: every fire is its own conversation. Nothing is looked up, nothing
+    // The default: every run is its own conversation. Nothing is looked up, nothing
     // is recorded — the map file is never even created.
     let dir = tempfile::TempDir::new().expect("tempdir");
     let log = dir.path().join("argv.log");

@@ -244,7 +244,7 @@ fn service_sandbox_property_confines_init_run_and_cleanup() {
     // Each body writes a permitted marker into the working dir, then attempts a
     // blocked write to the out-of-grant zone (`|| true` so the run_cmd still exits 0,
     // isolating the assertion to the on-disk effect). The `run` once-guard keeps the
-    // marker set idempotent across however many times the 200ms interval fires.
+    // marker set idempotent across however many times the 200ms interval runs.
     let config = format!(
         r#"
         sandbox confined {{ network none; read_only "/usr" "/etc/ssl" }}
@@ -275,7 +275,7 @@ fn service_sandbox_property_confines_init_run_and_cleanup() {
     );
     std::fs::write(afkd.join("afkd.conf"), &config).expect("write config");
 
-    // Wait until the on_trigger fire produced `run.ok` (relative to the home cwd, it
+    // Wait until the on_trigger run produced `run.ok` (relative to the home cwd, it
     // lands in the absolute working dir), then quit — the graceful drain runs cleanup.
     let out = run_observing(home.path(), "work/run.ok");
     assert_eq!(
@@ -341,10 +341,10 @@ fn bwrap_on_path() -> bool {
 /// `trace.jsonl` — a record of nothing.
 ///
 /// Three services, driven together so one daemon covers both halves: `boxed_none` never
-/// fires, so *any* dir under it is lifecycle litter; `boxed_empty` fires an empty
-/// `run { }` on a fast interval, so its dirs exist (a fire is still a fire) but must now
+/// runs, so *any* dir under it is lifecycle litter; `boxed_empty` runs an empty
+/// `run { }` on a fast interval, so its dirs exist (a run is still a run) but must now
 /// be free of the sandbox narration; `driver` is the unsandboxed sentinel that proves
-/// the daemon actually booted and reached a fire.
+/// the daemon actually booted and reached a run.
 #[test]
 fn service_sandbox_empty_bodies_mint_no_run_dir_and_narrate_no_sbox_scope() {
     if !bwrap_on_path() {
@@ -399,16 +399,16 @@ fn service_sandbox_empty_bodies_mint_no_run_dir_and_narrate_no_sbox_scope() {
             .unwrap_or_default(),
     );
 
-    // The fires of an empty `run { }` still mint their dirs (`run_once` is untouched),
+    // The runs of an empty `run { }` still mint their dirs (`run_once` is untouched),
     // but the body is empty all the way down: no `[sbox]` pair narrated into the
     // `run.log`, and no node opened — so the lazily-created `trace.jsonl` never appears.
     let logs = run_logs(dir.path(), "boxed_empty");
     assert!(
         !logs.is_empty(),
-        "the 100ms interval fired at least once, so the fire dirs are there to inspect",
+        "the 100ms interval ran at least once, so the run dirs are there to inspect",
     );
     for log in &logs {
-        let body = std::fs::read_to_string(log).expect("read a fire's run.log");
+        let body = std::fs::read_to_string(log).expect("read a run's run.log");
         assert!(
             !body.contains("[sbox]"),
             "an empty `run {{ }}` under the property narrates no sandbox scope; {log:?} holds:\n{body}",

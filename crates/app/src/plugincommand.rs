@@ -17,7 +17,7 @@
 //! **The grammar stays closed.** `run_plugin` is afkd's own keyword, so a config naming a
 //! plugin this host has not installed parses identically here and faults at *load* —
 //! [`validate_plugin_commands`](crate::factories) refuses it against the carried registry,
-//! spawning nothing. Nothing in this module runs unless a resolved step actually fires,
+//! spawning nothing. Nothing in this module runs unless a resolved step actually runs,
 //! which is what keeps `validate` and `doctor` hermetic (§8/§12).
 //!
 //! **The step's own confinement reaches the child.** The spawn goes through

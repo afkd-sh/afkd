@@ -303,14 +303,14 @@ fn event_service(event: &Event) -> Option<&str> {
         | Event::ServiceQueued { service, .. }
         | Event::ServiceChecking { service }
         | Event::ServiceCheckDone { service }
-        | Event::FireStarted { service }
+        | Event::RunStarted { service }
         | Event::StepEntered { service, .. }
-        | Event::FireOk { service, .. }
-        | Event::FireFailed { service, .. }
+        | Event::RunOk { service, .. }
+        | Event::RunFailed { service, .. }
         | Event::AgentFinished { service, .. }
         | Event::ServiceError { service, .. }
         | Event::ServiceCrashed { service, .. }
-        | Event::ServiceNextFire { service, .. } => service,
+        | Event::ServiceNextRun { service, .. } => service,
         Event::Unknown => return None,
     };
     Some(service.as_str())
@@ -392,7 +392,7 @@ fn classify_event(verb: ControlVerb, pre: &Pre, service: &str, event: &Event) ->
         // the trigger kind (a poller checks, a queued service waits at its lane door).
         (
             ControlVerb::Run,
-            Event::FireStarted { .. } | Event::ServiceQueued { .. } | Event::ServiceChecking { .. },
+            Event::RunStarted { .. } | Event::ServiceQueued { .. } | Event::ServiceChecking { .. },
         ) => settled(Report::ok(format!("{service}: {}", verb.past()))),
         (ControlVerb::Abandon, Event::ServiceCrashed { poisoned: true, .. }) => {
             settled(Report::ok(format!("{service}: {}", verb.past())))
@@ -981,7 +981,7 @@ mod tests {
         // A run settles on any of the three "the beat woke" edges — which one arrives
         // depends on the trigger kind.
         for frame in [
-            Frame::Event(Event::FireStarted {
+            Frame::Event(Event::RunStarted {
                 service: SVC.into(),
             }),
             Frame::Event(Event::ServiceQueued {
@@ -1276,7 +1276,7 @@ mod tests {
             Frame::Event(Event::ServiceStopping {
                 service: SVC.into(),
             }),
-            Frame::Event(Event::ServiceNextFire {
+            Frame::Event(Event::ServiceNextRun {
                 service: "lunchbox::staging".into(),
                 next_ms: Some(1_800_000),
             }),

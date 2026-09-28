@@ -1,6 +1,6 @@
 ---
 name: board-tour
-description: Read the @examples/web-ui companion's service board over HTTP and report what each service is doing. Use when an agent needs the daemon's live state — which services are armed, which are busy, and what fired last — without attaching to the control socket itself.
+description: Read the @examples/web-ui companion's service board over HTTP and report what each service is doing. Use when an agent needs the daemon's live state — which services are armed, which are busy, and what ran last — without attaching to the control socket itself.
 ---
 
 # board-tour
@@ -32,13 +32,13 @@ Each entry in `services` carries the whole row the page draws:
 | `group` | the namespace alone, or empty for an ungrouped service |
 | `icon` | the glyph the config gave it, or empty |
 | `state` | the coarse word below |
-| `trigger_label` | what fires it, as `afkd top` spells it |
+| `trigger_label` | what runs it, as `afkd top` spells it |
 | `queue` | the queue cell — empty when nothing is waiting |
 | `confined` | whether the service runs in a sandbox |
-| `busy_ms` | how long the current fire has been running, or `null` when it is not firing |
-| `next_ms` | how long until the next scheduled fire, or `null` for a service with no schedule |
-| `step` | the breadcrumb of the step the current fire is on, empty between fires |
-| `outcome` | a sentence about how the last fire ended, empty until one does |
+| `busy_ms` | how long the current run has been going, or `null` when there is none |
+| `next_ms` | how long until the next scheduled run, or `null` for a service with no schedule |
+| `step` | the breadcrumb of the step the current run is on, empty between runs |
+| `outcome` | a sentence about how the last run ended, empty until one does |
 | `usage` | the last agent's `turns`, `tokens` and `cost`, an object that stays empty until one reports |
 | `log` | that service's last log lines, newest last |
 

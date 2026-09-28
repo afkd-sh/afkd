@@ -4,11 +4,11 @@
 //! `||`, `not`, parens), the terminal `fail` step, and the `detached true` prop on
 //! `run_cmd`. Plus the load-time **name resolution** every reference-bearing step
 //! shares (ADR-0072 §3): that an undefined name is rejected by `validate`, and that a
-//! bare one inside a namespace reaches its own namespace's definition and fires — the
+//! bare one inside a namespace reaches its own namespace's definition and runs — the
 //! `run_agent` half over a `claude` stub, never the real binary.
 //!
-//! The run-firing tests use the sentinel-guard + `wait_or_kill` idioms from
-//! `common`, so assertions are invariant to how many times the interval fires.
+//! The run-driving tests use the sentinel-guard + `wait_or_kill` idioms from
+//! `common`, so assertions are invariant to how many times the interval runs.
 
 mod common;
 
@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use common::*;
 
-/// The `label` of every node of `kind` the service's fires opened, read off their
+/// The `label` of every node of `kind` the service's runs opened, read off their
 /// `trace.jsonl` (ADR-0068), in path order.
 ///
 /// A reference step's trace label **is** the name the config handed the engine
@@ -73,12 +73,12 @@ fn on_trigger_run_workflow_executes_the_named_workflow() {
 
 /// Regression: a **bare** `run_workflow` inside a namespaced service reaches its own
 /// namespace's workflow and *runs*. Before the load-time resolution landed, this
-/// config validated clean and then crashed on its first fire with
+/// config validated clean and then crashed on its first run with
 /// `unknown workflow 'task'` — a green `validate` in front of a service that could
 /// never work. The bare reference is written exactly as an operator would, and the
 /// workflow it names sits in the service's namespace.
 #[test]
-fn a_bare_local_run_workflow_inside_a_namespace_fires_clean() {
+fn a_bare_local_run_workflow_inside_a_namespace_runs_clean() {
     let dir = dir_with_config(
         r#"
         workflow foo::task {
@@ -114,7 +114,7 @@ fn a_bare_local_run_workflow_inside_a_namespace_fires_clean() {
 }
 
 /// Regression, the `run_agent` half: a **bare** `run_agent` inside a namespaced service
-/// reaches its own namespace's agent and the fire proceeds past it. The agent's name is
+/// reaches its own namespace's agent and the run proceeds past it. The agent's name is
 /// non-ASCII so the bare/qualified split is exercised on `::` boundaries rather than on
 /// bytes, and the call is written twice — plain, and *retuning* (`worker { … }`), which
 /// is the app-side seam `run_workflow` has no equivalent of: `resolved_agents` keys its
@@ -124,7 +124,7 @@ fn a_bare_local_run_workflow_inside_a_namespace_fires_clean() {
 /// unresolved `run_agent` faults, the guarded body aborts, and neither `out.txt` nor the
 /// sentinel is ever written.
 #[test]
-fn a_bare_local_run_agent_inside_a_namespace_fires_clean() {
+fn a_bare_local_run_agent_inside_a_namespace_runs_clean() {
     let dir = dir_with_config(
         r#"
         agent foo::編集者 { worker claude }
@@ -172,10 +172,10 @@ fn a_bare_local_run_agent_inside_a_namespace_fires_clean() {
 /// Regression, the `in_sandbox` half: a **bare** `in_sandbox box` inside a namespaced
 /// service resolves to that namespace's sandbox at load, so the run-time registry —
 /// keyed on the *qualified* definition name — finds it. Before the stamp landed this
-/// crashed the first fire past a green `validate` (and past a `doctor` that reported no
+/// crashed the first run past a green `validate` (and past a `doctor` that reported no
 /// confinement needed at all).
 ///
-/// Observed on the fire's own `trace.jsonl`, not on stderr: a fault raised in a `run`
+/// Observed on the run's own `trace.jsonl`, not on stderr: a fault raised in a `run`
 /// body never reaches the daemon console, so a bare `!contains("unknown sandbox")`
 /// there could not fail even on the broken tree. The sandbox node's label **is** the
 /// step's name as the config handed it over — `box` before this change, `foo::box`
@@ -231,14 +231,14 @@ fn a_bare_local_in_sandbox_resolves_to_its_own_namespaces_sandbox() {
     let labels = opened_labels(dir.path(), "foo__bosse", "sandbox");
     assert!(
         !labels.is_empty(),
-        "`foo::bosse` fired and opened its sandbox scope; stderr=\n{stderr}"
+        "`foo::bosse` ran and opened its sandbox scope; stderr=\n{stderr}"
     );
     assert!(
         labels.iter().all(|l| l == "foo::box"),
         "every `in_sandbox` node carries the canonical name; got {labels:?}"
     );
     // The fault the stamp removes, read where it would actually land: a `run`-body
-    // fault is written to that fire's `run.log`, and only a `init`/`cleanup` one is
+    // fault is written to that run's `run.log`, and only a `init`/`cleanup` one is
     // echoed to the console.
     let logs: String = run_logs(dir.path(), "foo__bosse")
         .iter()
@@ -246,7 +246,7 @@ fn a_bare_local_in_sandbox_resolves_to_its_own_namespaces_sandbox() {
         .collect();
     assert!(
         !logs.contains("unknown sandbox") && !stderr.contains("unknown sandbox"),
-        "no fire faulted on the reference; run.log=\n{logs}\nstderr=\n{stderr}"
+        "no run faulted on the reference; run.log=\n{logs}\nstderr=\n{stderr}"
     );
 }
 
@@ -309,9 +309,9 @@ fn in_env_binding_is_visible_to_run_cmd() {
 /// drop the binding pushed outside it. Two iterations each `printf '%s' "$K"` (no
 /// newline) append to `out`, so a binding present on both yields exactly `"vv"`.
 /// The `== "vv"` check is load-bearing: a binding missing on either pass
-/// would leave `"v"` or `""`, never `"vv"`. The first-fire guard makes the whole
+/// would leave `"v"` or `""`, never `"vv"`. The first-run guard makes the whole
 /// body run once overall, so the `>>` accumulation is deterministic regardless of
-/// how many times the interval fires. No external capability — runs anywhere.
+/// how many times the interval runs. No external capability — runs anywhere.
 #[test]
 fn in_env_binding_reaches_every_times_iteration() {
     let dir = dir_with_config(
@@ -457,12 +457,12 @@ fn run_agent_referencing_a_defined_agent_validates() {
 
 /// A `run_cmd "…" { timeout … }` whose command outlasts a short timeout is cut
 /// short through the real escalation ladder (ADR-0037): the timed-out step faults,
-/// so the fire aborts before the step after it, and the run completes far under
+/// so the run aborts before the step after it, and the run completes far under
 /// the 30 s the command would otherwise block for.
 ///
-/// The body's `if` guard makes the slow step run on the **first** fire only;
-/// because interval fires are serial (no overlap), the next fire — which touches
-/// `alive.marker` outside the guard — can only run once fire 1 has finished, which
+/// The body's `if` guard makes the slow step run on the **first** run only;
+/// because interval runs are serial (no overlap), the next run — which touches
+/// `alive.marker` outside the guard — can only run once run 1 has finished, which
 /// proves the 300 ms timeout actually fired rather than waiting out the sleep.
 /// `after.marker` (the step after the timed-out one, inside the faulting body) must
 /// be **absent**, proving the timed-out command faulted the run.
@@ -484,8 +484,8 @@ fn run_cmd_timeout_cuts_short_a_wedged_command() {
         "#,
     );
 
-    // `alive.marker` only appears on the fire AFTER the faulting one, so observing
-    // it proves the timed-out fire already completed — well within the 10 s budget,
+    // `alive.marker` only appears on the run AFTER the faulting one, so observing
+    // it proves the timed-out run already completed — well within the 10 s budget,
     // not the 30 s the `sleep` would take.
     let out = run_observing(dir.path(), "alive.marker");
 
@@ -530,7 +530,7 @@ fn if_is_file_true_branch_runs_when_the_path_is_present() {
 }
 
 /// An `if is_file "p" { … }` guard whose path is **absent** skips its body:
-/// nothing seeds `absent.txt`, so `out.txt` is never written, while the fire still
+/// nothing seeds `absent.txt`, so `out.txt` is never written, while the run still
 /// proceeds past the guard to touch the marker.
 #[test]
 fn if_is_file_false_branch_skips_when_the_path_is_absent() {
@@ -560,7 +560,7 @@ fn if_is_file_false_branch_skips_when_the_path_is_absent() {
 }
 
 /// The predicate triad splits **existence** from **type**, against a real
-/// filesystem: `init` seeds a regular file and a directory, then one fire proves
+/// filesystem: `init` seeds a regular file and a directory, then one run proves
 ///
 /// - `path_exists` is kind-blind — it holds for both `afile` and `adir`;
 /// - `path_exists "adir" && not is_file "adir"` holds, the exists-but-not-a-file
@@ -612,7 +612,7 @@ fn path_exists_holds_for_a_directory_where_is_file_does_not() {
 }
 
 /// A bare `create_dir "p"` command step (ADR-0033 §6) creates the directory as an
-/// observable side effect, then the fire proceeds to the marker.
+/// observable side effect, then the run proceeds to the marker.
 #[test]
 fn create_dir_makes_the_directory() {
     let dir = dir_with_config(
@@ -667,7 +667,7 @@ fn delete_dir_recurse_removes_a_non_empty_tree() {
     // `done.marker` is only reached after the recursive delete returned cleanly.
     assert!(
         wait_for(&dir.path().join(DONE), Duration::from_secs(0)),
-        "the fire reached the marker after the recursive delete"
+        "the run reached the marker after the recursive delete"
     );
     assert!(
         !dir.path().join("tree").exists(),
@@ -682,7 +682,7 @@ fn delete_dir_recurse_removes_a_non_empty_tree() {
 /// as the unreachable backstop (`afkd-engine` `run_agent_unknown_agent_faults`).
 ///
 /// This test used to pin the opposite — the deferral ADR-0004 left as `TODO(phase-2)`,
-/// which let a service crash on its first fire past a green `validate`.
+/// which let a service crash on its first run past a green `validate`.
 #[test]
 fn run_agent_referencing_an_undefined_agent_is_rejected_at_load() {
     let dir = dir_with_config(
@@ -786,7 +786,7 @@ fn if_else_runs_the_else_branch_when_the_guard_is_false() {
 
 /// `if not <guard> { … }` flips the guard's collapsed truthiness (ADR-0039), so
 /// the body runs exactly when the guard did **not** cleanly succeed. `init` seeds
-/// `present.txt`; two negated conditionals then pin both directions in one fire:
+/// `present.txt`; two negated conditionals then pin both directions in one run:
 /// `not is_file "absent.txt"` is a clean-false guard, so its negation is true
 /// and `negated.txt` is written; `not is_file "present.txt"` is a true guard,
 /// so its negation is false and `converse.txt` is skipped. The blessed `is_file`
@@ -830,7 +830,7 @@ fn if_not_negates_the_guard() {
 
 /// Boolean expression guards (ADR-0053) through the real binary: `&&`, `||`,
 /// `not`, and parens, plus the short-circuit contract on a **side-effecting**
-/// right operand. `init` seeds `seed.txt`, and one fire exercises all three shapes:
+/// right operand. `init` seeds `seed.txt`, and one run exercises all three shapes:
 ///
 /// - `is_file "seed.txt" && not is_file "absent.txt"` holds, writing
 ///   `and.txt`;
@@ -895,9 +895,9 @@ fn boolean_expression_guards_compose_and_short_circuit() {
 /// aborts the enclosing sequence, so **no step after it in the same body runs**.
 /// Because nothing after `fail` executes, there is no trailing sentinel inside the
 /// faulting branch; instead the timeout-test liveness idiom is reused — the first
-/// fire does the fail-work under the guard, and `alive.marker` (touched *outside*
-/// the guard, reached only on the next serial fire) is the observable "the faulting
-/// fire completed" signal. Asserting `after.marker` absent proves the abort, while
+/// run does the fail-work under the guard, and `alive.marker` (touched *outside*
+/// the guard, reached only on the next serial run) is the observable "the faulting
+/// run completed" signal. Asserting `after.marker` absent proves the abort, while
 /// `before.marker` present proves the pre-`fail` step ran. The `fail "boom"` form
 /// exercises the reason-carrying path; the reason text is not e2e-observable (it
 /// routes to the drained TUI scrollback), so it is not asserted.
@@ -919,8 +919,8 @@ fn fail_step_aborts_the_run_with_its_reason() {
         "#,
     );
 
-    // `alive.marker` only appears on the fire AFTER the faulting one, so observing
-    // it proves the faulting fire already completed.
+    // `alive.marker` only appears on the run AFTER the faulting one, so observing
+    // it proves the faulting run already completed.
     let out = run_observing(dir.path(), "alive.marker");
 
     assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
@@ -935,12 +935,12 @@ fn fail_step_aborts_the_run_with_its_reason() {
 }
 
 /// A `fail` inside a workflow invoked via `run_workflow` propagates *out of the
-/// workflow* and faults the fire (ADR-0039), so a step placed after the
+/// workflow* and faults the run (ADR-0039), so a step placed after the
 /// `run_workflow` call in `on_trigger` does not run — the distinguishing behaviour
 /// vs. the in-line `fail` test: here the fault crosses the `run_workflow` boundary.
 /// Same liveness idiom as the in-line case: `wf_before.marker` (touched by the
 /// workflow before its `fail`) both proves the pre-`fail` work ran and gates the
-/// first fire; `alive.marker` outside the guard, on the next serial fire, is the
+/// first run; `alive.marker` outside the guard, on the next serial run, is the
 /// completion sentinel. Asserting `after_call.marker` absent proves the fault
 /// aborted `on_trigger` after crossing the boundary.
 #[test]
@@ -989,10 +989,10 @@ fn fail_in_a_workflow_propagates_to_the_trigger_on_fail() {
 ///
 /// Same liveness idiom as the sibling: `phase_a_before.marker` (touched by
 /// `phase_a` before its `fail`) both proves the pre-`fail` step ran and gates the
-/// first fire; `alive.marker`, touched *outside* the once-guard, lands on the next
-/// serial fire (the guard now sees the pre-`fail` marker and skips the faulting
+/// first run; `alive.marker`, touched *outside* the once-guard, lands on the next
+/// serial run (the guard now sees the pre-`fail` marker and skips the faulting
 /// block) as the completion sentinel that does not itself depend on the faulting
-/// fire. `phase_b.marker` and `after_orch.marker` absent are the two not-run
+/// run. `phase_b.marker` and `after_orch.marker` absent are the two not-run
 /// markers, one per boundary crossed. No sandbox, so no gating.
 #[test]
 fn fail_in_a_phase_propagates_across_two_run_workflow_levels() {
@@ -1052,8 +1052,8 @@ fn fail_in_a_phase_propagates_across_two_run_workflow_levels() {
 /// while the child is still blocked — proof the sequence did not wait for the
 /// child. Synchronisation is purely file-based (never `sleep`); the sentinel is the
 /// child's own `child.marker`, so by quit time the child has finished and nothing
-/// lingers. Were `detached` to block, the fire would wait on a child that waits on
-/// a `release.marker` the fire never reaches → deadlock → `wait_or_kill` fails the
+/// lingers. Were `detached` to block, the run would wait on a child that waits on
+/// a `release.marker` the run never reaches → deadlock → `wait_or_kill` fails the
 /// test loudly.
 #[test]
 fn run_cmd_detached_does_not_block_the_sequence() {

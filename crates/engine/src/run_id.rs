@@ -1,9 +1,9 @@
-//! The run-name grammar (ADR-0050 §5): the single builder every run-minting seam
-//! calls, so the keyless, manual, and unit-driven run names can never drift.
+//! The run-id grammar (ADR-0050 §5): the single builder every run-minting seam
+//! calls, so the keyless, manual, and unit-driven run ids can never drift.
 //!
 //! afkd names runs at two distinct families of seams — the keyless `PerRunSubdir`
 //! arm (interval/daily/hourly/watch/monthly and manual `t`) and the per-vendor
-//! kind-bearing trigger leaves (issue/pr/mr/card). Both call [`run_name`] with the
+//! kind-bearing trigger leaves (issue/pr/mr/card). Both call [`run_id`] with the
 //! same civil-time [`StampTime`] and an `exists` predicate, so a single source of
 //! truth produces the grammar's every example row. Pure and OS-free: it names no
 //! clock and no filesystem, so every row is a table-driven unit test.
@@ -19,7 +19,7 @@ pub enum RunKind<'a> {
     Manual,
     /// A unit-driven forge/board run: `-<kind>-<id>-<attempt>`.
     Unit {
-        /// The trigger's run-name word (`issue`/`pr`/`mr`/`card`, or a plugin kind's
+        /// The trigger's run-id word (`issue`/`pr`/`mr`/`card`, or a plugin kind's
         /// declared `run_kind`).
         kind: &'a str,
         /// The opaque provider-supplied id for the subject (an issue/pr/mr number, a
@@ -41,14 +41,14 @@ impl RunKind<'_> {
     }
 }
 
-/// Build a run name for `now` and `kind` (ADR-0050 §5).
+/// Build a run id for `now` and `kind` (ADR-0050 §5).
 ///
 /// The natural name is `<yymmdd>-<hhmmss>` plus the kind's suffix (nothing for an
 /// interval run, `-m` for a manual run, `-<kind>-<id>-<attempt>` for a unit-driven
 /// run). If `exists(natural)` reports a same-second collision, the `-<ms>` component
 /// is inserted immediately after `hhmmss` — before the kind/`-m` suffix — and that
 /// name is returned instead. The conflict rule is uniform across every kind.
-pub fn run_name(now: StampTime, kind: &RunKind<'_>, exists: impl Fn(&str) -> bool) -> String {
+pub fn run_id(now: StampTime, kind: &RunKind<'_>, exists: impl Fn(&str) -> bool) -> String {
     let stem = format!("{}-{}", now.date6(), now.time6());
     let suffix = kind.suffix();
     let natural = format!("{stem}{suffix}");
@@ -78,12 +78,12 @@ mod tests {
 
     /// The natural (no-conflict) name for a given kind — `exists` always false.
     fn natural(now: StampTime, kind: &RunKind<'_>) -> String {
-        run_name(now, kind, |_| false)
+        run_id(now, kind, |_| false)
     }
 
     /// The conflicted name — `exists` always true, forcing the `-<ms>` insert.
     fn conflicted(now: StampTime, kind: &RunKind<'_>) -> String {
-        run_name(now, kind, |_| true)
+        run_id(now, kind, |_| true)
     }
 
     #[test]
@@ -206,7 +206,7 @@ mod tests {
         // stats `<scratch_root>/<natural>` and gets the `-ms` fallback only on a real
         // same-second collision.
         let seen = std::cell::RefCell::new(Vec::new());
-        let name = run_name(at(9, 0, 0, 338), &RunKind::Interval, |candidate| {
+        let name = run_id(at(9, 0, 0, 338), &RunKind::Interval, |candidate| {
             seen.borrow_mut().push(candidate.to_string());
             false
         });

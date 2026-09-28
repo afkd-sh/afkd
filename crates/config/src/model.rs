@@ -316,10 +316,10 @@ pub enum Step {
     ///
     /// Execution **enqueues** a reload onto the existing coalescing channel (the
     /// one SIGHUP / the wire `reload` feed) and returns without blocking; the main
-    /// loop applies it between fires. The in-flight run finishes against the config
+    /// loop applies it between runs. The in-flight run finishes against the config
     /// it started with — a service reloading the config that defines its own
     /// running workflow would be a reentrancy hazard — and the new config takes
-    /// effect on the next fire.
+    /// effect on the next run.
     ///
     /// `line` is carried purely for the codebase's per-construct line idiom
     /// (like `AfkdQuit`); it plays no part in execution.
@@ -339,7 +339,7 @@ pub enum Step {
     /// returns: setting a width takes the slot's own state lock for a `usize` write
     /// and a `notify_all`, and a running body holds a *guard*, not that lock, so a
     /// service on lane `build` narrowing `build` cannot deadlock against itself.
-    /// Narrowing never interrupts a fire already holding the lane — the lane simply
+    /// Narrowing never interrupts a run already holding the lane — the lane simply
     /// admits nobody new until it is back under the new width.
     ///
     /// The operand resolves against the declared queues at validate (ADR-0072 §3's
@@ -713,7 +713,7 @@ impl AgentOverride {
 }
 
 /// A service: a working location, a [`Trigger`], and a lifecycle trio of step
-/// bodies — `init` (once at start), `on_trigger` (each fire), `cleanup` (once at
+/// bodies — `init` (once at start), `on_trigger` (each run), `cleanup` (once at
 /// stop) (ADR-0012 §2). A service with only `on_trigger` is exactly today's
 /// service; `init`/`cleanup` default empty.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -726,7 +726,7 @@ pub struct Service {
     /// preferred key `work_dir` (deprecated alias: `root`, which still loads with a
     /// warning). The field name is unchanged — both spellings lower to it.
     pub root: PathBuf,
-    /// The single trigger that fires this service.
+    /// The single trigger that runs this service.
     pub trigger: Trigger,
     /// Whether this service is **armed and running at process boot** (ADR-0043).
     /// **Initial-state-only**: it governs boot arming, not a runtime toggle — `true`
@@ -740,22 +740,22 @@ pub struct Service {
     /// byte-for-byte today's service — following the per-field additive idiom of
     /// `init`/`cleanup`.
     pub autostart: bool,
-    /// Whether a **successful** keyless fire keeps its `runs/<service>/<stamp>/` run
-    /// dir. `true` (the default, and the value of an absent key) persists every fire
-    /// exactly as today; `false` deletes a successful fire's own run dir at teardown
+    /// Whether a **successful** keyless run keeps its `runs/<service>/<run-id>/` run
+    /// dir. `true` (the default, and the value of an absent key) persists every run
+    /// exactly as today; `false` deletes a successful run's own run dir at teardown
     /// while keeping a **faulted** one for debugging.
     ///
     /// Unlike [`Self::autostart`], this is **not** initial-state-only: a running
-    /// instance reads it on every fire, so a reload that flips it is a real
+    /// instance reads it on every run, so a reload that flips it is a real
     /// definition change (it is semantic, and marks the running service stale so the
-    /// next fire honours the new value).
+    /// next run honours the new value).
     ///
     /// Note: `persist_runs` is a newly added public `Service` field.
     /// It defaults to `true` — a service with no `persist_runs` key is byte-for-byte
     /// today's service — following the per-field additive idiom of `init`/`cleanup`.
     pub persist_runs: bool,
-    /// Whether the **first** faulted fire of `run` stops the service. `false` (the
-    /// default, and the value of an absent key) fires on regardless, exactly as
+    /// Whether the **first** faulted run of `run` stops the service. `false` (the
+    /// default, and the value of an absent key) runs on regardless, exactly as
     /// today; `true` parks the service `Stopped` after one fault, by the same route
     /// `afkd_stop self` takes — the in-flight body finishes, `cleanup` runs, and the
     /// entry is re-armable with `s`.
@@ -795,9 +795,9 @@ pub struct Service {
     pub sandbox: Option<String>,
     /// The cross-service mutual-exclusion lane declared by `queue NAME { priority … }`,
     /// or `None` when the service names none. A `Some(_)` serializes the service's
-    /// **fires** — every fire of `run` — against every other service on the same lane: at
+    /// **runs** — every run of `run` — against every other service on the same lane: at
     /// most the lane's declared parallelism (1 unless the declaration says otherwise) hold
-    /// it at once, and a fire that comes due on a full lane waits for it.
+    /// it at once, and a run that comes due on a full lane waits for it.
     /// `init`/`cleanup` are not on the lane, so a service on a busy lane still arms at
     /// once and a restart never waits for it. The name resolves against a top-level
     /// `queue NAME`; an unknown name is a load-time
@@ -805,7 +805,7 @@ pub struct Service {
     ///
     /// The [`QueuePriority`] rides here rather than on the lane because it is the
     /// *service's place on that lane* (see [`QueueRef`]): when the lane frees it goes to
-    /// the waiting fire with the highest level, ties broken by arrival order, so
+    /// the waiting run with the highest level, ties broken by arrival order, so
     /// equal-level lane-mates keep the plain arrival order they have always had. Nothing
     /// is preempted — priority decides who goes next, never who is interrupted — and a
     /// `Low` service behind an always-ready `High` one can wait indefinitely.
@@ -815,14 +815,14 @@ pub struct Service {
     /// deliberately does not copy.
     pub queue: Option<QueueRef>,
     /// The body run **once at service start**, before the trigger arms and before
-    /// any fire is possible (ADR-0012 §2/§5). Empty by default — a service with no
+    /// any run is possible (ADR-0012 §2/§5). Empty by default — a service with no
     /// `init` is exactly today's service. Reuses the [`Step`] grammar verbatim (no
     /// new step kind).
     ///
     /// The supervisor runs it before the drive loop and gates the loop on its
     /// success (`engine`'s `run_service_lifecycle`, ADR-0012 Slice B).
     pub init: Vec<Step>,
-    /// The body run **on each trigger fire** — the per-fire body. Declared with the
+    /// The body run **on each trigger run** — the per-run body. Declared with the
     /// preferred key `run` (deprecated alias: `on_trigger`, which still loads with a
     /// warning; `on_trigger` was itself the earlier rename of `steps`, and `steps`
     /// is now a hard break). The field name is unchanged — both spellings lower to it.
@@ -831,7 +831,7 @@ pub struct Service {
     /// is kept to minimise blast radius); the preferred *config* key is now `run`
     /// (deprecated aliases: `on_trigger`, and before it `steps`). Its runtime
     /// behavior is unchanged — it is still the body the supervisor interprets on
-    /// every fire.
+    /// every run.
     pub on_trigger: Vec<Step>,
     /// The body run **once at service stop**, on every exit path (ADR-0012 §2/§5).
     /// Empty by default.
@@ -1086,10 +1086,10 @@ pub struct PluginBlock {
 /// A named cross-service **mutual-exclusion lane** — the fifth top-level definition
 /// kind, and the only one whose body is **optional**.
 ///
-/// A queue is a name and a width: at most [`parallelism`](Self::parallelism) fires hold
-/// the lane at once — 1 unless the declaration says otherwise — so every fire of a joined
+/// A queue is a name and a width: at most [`parallelism`](Self::parallelism) runs hold
+/// the lane at once — 1 unless the declaration says otherwise — so every run of a joined
 /// service's `run` holds the lane for its whole extent and the lane's members overlap only
-/// as far as the number allows. A fire that comes due on a full lane waits for it, and the
+/// as far as the number allows. A run that comes due on a full lane waits for it, and the
 /// lane is granted by [`QueuePriority`] then arrival order; `init`/`cleanup` never take it.
 /// The declaration is written `queue NAME` on its own line, or `queue NAME { parallelism N }`
 /// when the shared thing takes more than one job at a time. The *level* belongs to the
@@ -1113,7 +1113,7 @@ pub struct Queue {
     // Kept, not a span: a pure function of the kept `name` — identity, like it (ADR-0072 §1).
     #[strip_spans(keep)]
     pub namespace: String,
-    /// How many fires may hold this lane at once (`queue NAME { parallelism N }`), `1`
+    /// How many runs may hold this lane at once (`queue NAME { parallelism N }`), `1`
     /// when the declaration is bodyless or names no width. Range-checked at validate
     /// against [`crate::MAX_QUEUE_PARALLELISM`]; `0` is a declared **pause** — the lane
     /// grants nothing until it is widened — and the engine's slot writes it verbatim.

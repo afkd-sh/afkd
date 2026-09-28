@@ -1,6 +1,6 @@
 //! The **inbox seam**: a channel for messages that arrive *while an agent is
 //! already running*, delivered into the live conversation instead of waiting for
-//! the next fire.
+//! the next run.
 //!
 //! The problem it solves is one-directional briefs. A trigger writes its brief
 //! before the run and the agent reads it once; anything a human says afterwards is
@@ -76,7 +76,7 @@ impl Eq for Inbox {}
 
 impl Inbox {
     /// The detached handle: no source, [`drain`](Self::drain) always empty. The
-    /// context default, and what every fire outside a producing trigger carries.
+    /// context default, and what every run outside a producing trigger carries.
     pub fn detached() -> Self {
         Self(None)
     }

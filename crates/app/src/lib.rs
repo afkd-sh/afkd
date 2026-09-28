@@ -134,7 +134,7 @@ use factories::{
 mod reconcile;
 // The ADR-0028 reload reconcile model moved to the sibling `reconcile` module; the
 // reload path reaches it through `headless`, and the only caller left here is the
-// keyless gate (`thread_ref_errors`), which borrows its reachability walk so
+// keyless gate (`claim_ref_errors`), which borrows its reachability walk so
 // validation and drift read the same references.
 use reconcile::{collect_reachable_refs, ReachableRefs};
 
@@ -330,7 +330,7 @@ const FSWATCH_KIND: &str = "fswatch";
 /// what the service watches, not the config word.
 const FSWATCH_DISPLAY_NAME: &str = "Filesystem";
 
-/// The built-in `webhook` doorbell trigger's kind (ADR-0055): a service that fires when an
+/// The built-in `webhook` doorbell trigger's kind (ADR-0055): a service that runs when an
 /// authenticated inbound request for its secret `id` arrives. Core, not a vendor —
 /// registered next to [`INTERVAL_KIND`]. The HTTP *server* lives only in `afkd-system`
 /// (over its own accept loop); this name is the engine-native `webhook`.
@@ -340,7 +340,7 @@ const WEBHOOK_KIND: &str = "webhook";
 const WEBHOOK_DISPLAY_NAME: &str = "Webhook";
 
 /// The built-in `none` trigger's kind: a service with **no native trigger source** that
-/// fires **only** on the operator's `t` key (no schedule, no poll). Core, not a vendor —
+/// runs **only** on the operator's `t` key (no schedule, no poll). Core, not a vendor —
 /// registered next to [`INTERVAL_KIND`]. Its factory sets `built.manual`, which the
 /// run-naming layer reads to stamp the on-demand `-m` signal (ADR-0050 §6a).
 const NONE_KIND: &str = "none";
@@ -626,20 +626,20 @@ fn collect_wiring_errors(
                 );
                 // The keyless-gate join (ADR-0067): a `@{run:thread}` in a worker setting
                 // of an agent this service can run is a hard fault when the trigger claims
-                // no unit — a keyless service has no thread. Only run it for a claim-less
+                // no unit — a keyless service has no claim. Only run it for a claim-less
                 // trigger; under a claim-bearing one the reference is legal here.
-                if !built.provides_thread {
-                    errors.extend(thread_ref_errors(config, service, &service.trigger.kind));
+                if !built.provides_claim {
+                    errors.extend(claim_ref_errors(config, service, &service.trigger.kind));
                 }
                 // ADR-0047's `auto` amendment: an elastic pool only buys throughput
                 // behind a **claim-bearing** trigger, where a second copy takes the next
-                // unclaimed unit off a shared queue. `provides_thread` is that
+                // unclaimed unit off a shared queue. `provides_claim` is that
                 // declaration — set at each factory site and documented as "this trigger
                 // claims a unit" — so the warning reads it rather than carrying a second
                 // kind→bool table that could silently disagree with it. Non-fatal: a
                 // copy behind a scheduler runs its own schedule, which is well-defined,
                 // just not what the operator wanted.
-                if service.pool == Some(PoolSpec::Auto) && !built.provides_thread {
+                if service.pool == Some(PoolSpec::Auto) && !built.provides_claim {
                     warnings.push(
                         ConfigWarning::AutoInstancesWithoutClaims {
                             service: service.name.clone(),
@@ -683,7 +683,7 @@ fn collect_wiring_errors(
 /// and construct it from its settings (a bad setting is [`ConfigError::InvalidSetting`]),
 /// **returning the whole [`BuiltTrigger`]** — its non-fatal [`ConfigWarning`]s (today a
 /// `monthly` overshoot, ADR-0048) with an empty `file` for the caller to stamp, plus its
-/// `provides_thread` capability flag the caller's keyless-gate check reads. Hermetic — a
+/// `provides_claim` capability flag the caller's keyless-gate check reads. Hermetic — a
 /// minimal, never-emitting context.
 fn build_service_trigger(
     providers: &ProviderRegistry,
@@ -708,15 +708,15 @@ fn build_service_trigger(
         sink: SupervisedService::stdio_sink(),
         report: afkd_engine::report::ReportHandle::noop(),
         // The hermetic `validate`/`doctor` warning-collection path constructs the
-        // trigger only to read its warnings, never fires: a default naming clock and no
+        // trigger only to read its warnings, never runs: a default naming clock and no
         // file-log tee (ADR-0050).
         naming_clock: Arc::new(afkd_engine::logclock::EpochLogClock),
         run_log: None,
         trace_sink: None,
         // Hermetic: a `webhook` trigger here uses a detached source and never binds a
-        // socket (ADR-0055) — the same never-fire posture as `run_log: None`.
+        // socket (ADR-0055) — the same never-run posture as `run_log: None`.
         webhook_bind: false,
-        // No lane either: nothing here ever polls, claims or fires, so a claim-bearing
+        // No lane either: nothing here ever polls, claims or runs, so a claim-bearing
         // trigger has nothing to serialize against.
         queue: None,
         // Built exactly as the run path builds it, so the trigger `validate` constructs is
@@ -751,7 +751,7 @@ fn build_service_trigger(
 /// `@{run:…}` grammar via [`run_ref::mentions_pre_run`], never a raw string scan. The
 /// const pass leaves
 /// `@{run:…}` literal, so the reference survives verbatim into `agent.settings`.
-fn thread_ref_errors(config: &Config, service: &Service, kind: &str) -> Vec<ConfigError> {
+fn claim_ref_errors(config: &Config, service: &Service, kind: &str) -> Vec<ConfigError> {
     let mut refs = ReachableRefs::default();
     let mut seen_workflows: Vec<&str> = Vec::new();
     for body in [&service.init, &service.on_trigger, &service.cleanup] {
@@ -762,7 +762,7 @@ fn thread_ref_errors(config: &Config, service: &Service, kind: &str) -> Vec<Conf
         let Some(agent) = config.agents.iter().find(|a| &a.name == name) else {
             continue;
         };
-        collect_thread_refs(&agent.settings, agent, kind, &mut errors);
+        collect_claim_refs(&agent.settings, agent, kind, &mut errors);
     }
     errors
 }
@@ -772,7 +772,7 @@ fn thread_ref_errors(config: &Config, service: &Service, kind: &str) -> Vec<Conf
 /// [`ConfigError::InvalidSetting`] per offender. `kind` is the claim-less trigger kind,
 /// folded into the message; the error's own `kind` is the **worker** kind (this is an
 /// invalid worker setting).
-fn collect_thread_refs(
+fn collect_claim_refs(
     settings: &SettingsTree,
     agent: &Agent,
     kind: &str,
@@ -791,13 +791,13 @@ fn collect_thread_refs(
                 line: entry.line,
                 problem: format!(
                     "`@{{run:thread}}` names the claimed unit, but the `{kind}` trigger \
-                     claims none — a keyless service has no thread; use a constant key \
+                     claims none — a keyless service has no claim; use a constant key \
                      (one conversation forever) or remove the reference"
                 ),
             });
         }
         if let Some(block) = &entry.block {
-            collect_thread_refs(block, agent, kind, errors);
+            collect_claim_refs(block, agent, kind, errors);
         }
     }
 }
@@ -952,7 +952,7 @@ fn probe_confiner() -> Option<Box<dyn Confiner>> {
 pub struct ServiceDescription {
     /// The service's name.
     pub name: String,
-    /// The kind of trigger that fires the service (`interval` / `webhook` / …),
+    /// The kind of trigger that runs the service (`interval` / `webhook` / …),
     /// read from the generic trigger shell.
     pub trigger_kind: String,
     /// The working location the service runs in.
@@ -1031,7 +1031,7 @@ pub(crate) enum FirstBuild {
         /// The shared service → active-run-token registry the supervisor's Force arm
         /// reads to SIGKILL a wedged service's in-flight child group (ADR-0026). Minted
         /// here — the single production mint point, exactly as `process_groups` is — and
-        /// handed BOTH to every built service (which registers its fires into it) AND to
+        /// handed BOTH to every built service (which registers its runs into it) AND to
         /// the Supervisor (which reads it), so the write and read sides are the same Arc.
         /// A cold reload builds a reload-added service against this **same** retained Arc.
         active_runs: Arc<ActiveRuns>,
@@ -1146,7 +1146,7 @@ fn reload_needs_confiner_message() -> String {
 /// on the chokepoint passed to `Supervisor::run`. Reloaded services must spawn through
 /// that **same** chokepoint or their children would survive a `Q`, so the reload builds
 /// against the retained `Arc`. The **same** argument holds for `active_runs` (ADR-0026):
-/// a reload-added/replaced service must register its fires into the **same** long-lived
+/// a reload-added/replaced service must register its runs into the **same** long-lived
 /// registry the Supervisor's Force arm reads, or a force-stop of that service would find
 /// no token and fail to kill its child — so the retained `active_runs` Arc threads through
 /// here too, exactly as `process_groups` does — and so does the retained `queues`
@@ -1555,7 +1555,7 @@ fn build_selected(
     }
     // And the same for every `run_plugin` step (ADR-0082, amending §3): this is the seam
     // `run` and `doctor` share, so an uninstalled plugin or an undeclared verb refuses the
-    // config here rather than becoming a fault at the step's first fire.
+    // config here rather than becoming a fault at the step's first run.
     if let Some(err) = validate_plugin_commands(providers, config)
         .into_iter()
         .next()
@@ -1617,16 +1617,16 @@ struct ConfigWiring<'a> {
     registry: &'a [(String, SandboxPolicy)],
     process_groups: &'a Arc<ChildProcessGroups>,
     /// The shared service → active-run-token registry every built [`ServiceRunner`]
-    /// registers its fires into (ADR-0026), so the supervisor's Force arm can resolve
+    /// registers its runs into (ADR-0026), so the supervisor's Force arm can resolve
     /// and SIGKILL a wedged service's in-flight child group. The **same** `Arc` the
     /// Supervisor reads (minted by `build_first`); a throwaway on the hermetic
-    /// `validate`/`doctor` build, where no fire runs so registration is inert.
+    /// `validate`/`doctor` build, where no run executes so registration is inert.
     active_runs: &'a Arc<ActiveRuns>,
     /// The shared `queue NAME` registry each built service resolves its lane out of
     /// (the **same** `Arc` across boot and every cold reload, minted by `build_first`).
     /// Keyed on the resolved canonical name `validate` stamped onto the service, so a
     /// bare cross-namespace reference and its qualified spelling get the same slot. A
-    /// throwaway on the hermetic `validate`/`doctor` build, where nothing fires.
+    /// throwaway on the hermetic `validate`/`doctor` build, where nothing runs.
     queues: &'a Arc<QueueRegistry>,
     /// The real filesystem seam the per-service build reads skill manifests through
     /// (ADR-0044): each service resolves its agents' skills and folds their declared
@@ -1694,7 +1694,7 @@ fn service_prefix(drop_service_label: bool, name: &str, width: usize) -> LinePre
     }
 }
 
-/// Where a fire's **verbatim** child output goes — the `run_agent` decoded stream and
+/// Where a run's **verbatim** child output goes — the `run_agent` decoded stream and
 /// the `run_cmd` stdout/stderr drains (ADR-0059 firehose split). `to_stdout` ⇒ the tee
 /// itself (stdout + `run.log`): a by-hand foreground run whose stdout is a terminal,
 /// which must still print child output to that terminal. Otherwise ⇒ the tee's
@@ -1846,7 +1846,7 @@ fn build_service(
     // tee's file-only half, so the agent firehose lands in `run.log` ONLY and stays out
     // of the journal; by hand (stdout IS a terminal) it stays the whole tee, so
     // child output still prints to the terminal exactly as before. The tee-less
-    // `validate`/`doctor` build never fires, so it just reuses the base `sink`.
+    // `validate`/`doctor` build never runs, so it just reuses the base `sink`.
     let child_sink: Arc<dyn afkd_engine::log::LogSink> = match &run_log {
         Some(tee) => {
             let to_stdout = std::io::stdout().is_terminal();
@@ -1876,8 +1876,8 @@ fn build_service(
     // the `run.log` tee stamps with, so a node's time and its transcript lines read one
     // instant, and it mints one per-service monotonic id source (shared across
     // `in_parallel` branch clones), as `supervisor.rs` promises. The sink itself is armed
-    // with each fire's `trace.jsonl` target by the runner's `PerRunSubdir` path (beside
-    // the `run.log` install), so a fire that writes a `run.log` writes a `trace.jsonl`.
+    // with each run's `trace.jsonl` target by the runner's `PerRunSubdir` path (beside
+    // the `run.log` install), so a run that writes a `run.log` writes a `trace.jsonl`.
     let (trace_sink, trace) = match &run_log {
         Some(_) => {
             let sink = Arc::new(afkd_engine::log::JsonlTraceSink::new());
@@ -1902,8 +1902,8 @@ fn build_service(
     };
 
     // The per-service report handle (ADR-0024), bound to the SAME observer Arc and
-    // service name the supervisor binds for fire events — so a trigger's own non-fire
-    // diagnostics land on the right card without double-counting fires. The no-op handle
+    // service name the supervisor binds for run events — so a trigger's own non-run
+    // diagnostics land on the right card without double-counting runs. The no-op handle
     // is used by the `None`-reporter build (`validate`/`doctor`), where the trigger's
     // diagnostics would stay on the console via its default `StdioSink`.
     let report = match reporter {
@@ -1939,11 +1939,11 @@ fn build_service(
         // supervised run; `None` only on the `validate`/`doctor` build).
         naming_clock: Arc::clone(stamp_clock),
         run_log: run_log.clone(),
-        // The per-run trace sink the vendor `CallerPrepared` triggers arm each fire's
+        // The per-run trace sink the vendor `CallerPrepared` triggers arm each run's
         // `trace.jsonl` on (ADR-0068). The SAME `Arc<JsonlTraceSink>` the service's
         // `TraceHandle` fans events to (minted just above) and the same one moved into the
-        // keyless runner's `.with_trace_sink` below: only one seam fires per service, so
-        // whichever path fires arms/clears the one shared sink. `None` on the
+        // keyless runner's `.with_trace_sink` below: only one seam runs per service, so
+        // whichever path runs arms/clears the one shared sink. `None` on the
         // `validate`/`doctor` build.
         trace_sink: trace_sink.clone(),
         // A `webhook` trigger binds its shared server only on an actual run
@@ -1953,11 +1953,11 @@ fn build_service(
         // left a headless webhook trigger unbound.)
         webhook_bind: running,
         // The lane resolved just above, for the claim-bearing triggers that must hold it
-        // across their poll and claim rather than only across the fire beneath them.
+        // across their poll and claim rather than only across the run beneath them.
         queue: queue.clone(),
         // A `persist_runs false` plugin trigger's live scratch base: the same temp base
         // the keyless runner below gets through `.with_ephemeral_scratch_root`, so both
-        // paths put a live run at `<temp>/afkd/runs/<service>/<run-name>/`.
+        // paths put a live run at `<temp>/afkd/runs/<service>/<run-id>/`.
         ephemeral_scratch_root: (!service.persist_runs)
             .then(|| ephemeral_scratch_root(&std::env::temp_dir(), service)),
     };
@@ -2098,7 +2098,7 @@ fn build_service(
     // tags survive either way — they are appended *after* this prefix.
     let prefix = service_prefix(drop_service_label, &service.name, *name_width);
 
-    // The per-fire captured-output payload for a `run_agent` worker (ADR-0027): the
+    // The per-run captured-output payload for a `run_agent` worker (ADR-0027): the
     // **child-output** sink (`child_sink`, the verbatim branch) plus the service's
     // rendered prefix bytes, so an agent's decoded turn-by-turn output streams into the
     // very ring the `run_cmd` drains use, byte-aligned. Built **unconditionally** (both
@@ -2107,7 +2107,7 @@ fn build_service(
     // narrates its progress live instead
     // of sitting silent from `[RUN]` to `[OK]` (ADR-0058), but under a daemon the
     // firehose stays off the journal (ADR-0059). The hermetic `validate`/`doctor` build
-    // constructs and drops it without ever firing, so the unconditional `Some` is inert
+    // constructs and drops it without ever running, so the unconditional `Some` is inert
     // there (its `child_sink` is just the base `sink`).
     let captured_output = Some(afkd_engine::log::CapturedOutput {
         sink: Arc::clone(&child_sink),
@@ -2150,7 +2150,7 @@ fn build_service(
     } else {
         // The keyless path (interval/daily/hourly/watch/monthly and the `none` `t`): the
         // on-demand signal (ADR-0050 §6a) rides `built.manual` set by the `none` factory,
-        // so the naming layer emits `-m` for an on-demand fire and nothing for the others.
+        // so the naming layer emits `-m` for an on-demand run and nothing for the others.
         ServiceRunner::with_scratch_policy(
             Arc::clone(router),
             Arc::clone(process_groups),
@@ -2172,13 +2172,13 @@ fn build_service(
     // Inject the `run_plugin` dispatch seam (ADR-0082, amending §3), beside the skill
     // config and for the same reason: the plugins root is the wiring's knowledge, not the
     // engine's. A config that writes no `run_plugin` never reaches it — the adapter
-    // spawns nothing until a resolved step actually fires.
+    // spawns nothing until a resolved step actually runs.
     .with_plugin_commands(Arc::new(plugincommand::PluginCommandAdapter::new(
         providers,
         Arc::clone(process_groups),
     )))
     // Honour the service's `persist_runs` opt-out (default `true`): with `false`, a
-    // successful keyless fire deletes its own run dir at teardown, keeping a faulted one.
+    // successful keyless run deletes its own run dir at teardown, keeping a faulted one.
     // A run-time-teardown concern that lives only on the runner (unrelated to the
     // `SupervisedService.autostart` boot flag).
     .with_persist_runs(service.persist_runs)
@@ -2218,7 +2218,7 @@ fn build_service(
         // firehose lands in `run.log` only while the `[RUN]`/`[OK]` narration keeps
         // riding `sink` to the journal; by hand it is the whole tee (terminal + file).
         .with_output_sink(Arc::clone(&child_sink))
-        // Stamp the per-fire captured-output payload so a `run_agent` worker streams
+        // Stamp the per-run captured-output payload so a `run_agent` worker streams
         // its decoded output into the same console stream as `run_cmd` (ADR-0027/0058),
         // so a headless agent run is not silent. The streamed lines share the same
         // timestamp-prefixed sink (only the inner `StdioSink` bytes are unchanged).
@@ -2228,26 +2228,26 @@ fn build_service(
         // lines and the real git-command lines ride the one stamped sink.
         .with_narration(Some(narration))
         // Qualify the two repo-global worktree namespaces (branch + dir) with this
-        // service's name so two services sharing a `work_dir` and firing the same
+        // service's name so two services sharing a `work_dir` and running the same
         // second — thus minting the SAME run token (Interval/Manual are not service-
         // qualified) — can never reset or remove each other's live checkout. This is
         // the single per-service builder used by both boot and reload, so one line
         // covers every worktree-minting path (mirrors the per-service scratch root).
         .with_worktree_namespace(&service.name)
-        // The keyless run-name clock + file-log tee (ADR-0050): the same shared clock
+        // The keyless run-id clock + file-log tee (ADR-0050): the same shared clock
         // the sink stamps with (so a run's dir name and its log stamps read one
-        // instant), and the run path's tee the `PerRunSubdir` arm installs each fire's
+        // instant), and the run path's tee the `PerRunSubdir` arm installs each run's
         // `run.log` into (`None` only on the `validate`/`doctor` build).
         .with_naming_clock(Arc::clone(stamp_clock))
         .with_run_log(run_log)
         // Arm the run-trace seam under the same gate as `run.log` (ADR-0068): the keyless
-        // `PerRunSubdir` path opens each fire's `trace.jsonl` on this sink beside the
+        // `PerRunSubdir` path opens each run's `trace.jsonl` on this sink beside the
         // `run.log`, lazily on the first node; `None` on the `validate`/`doctor` build.
         .with_trace_sink(trace_sink)
-        // Register every fire's run token in the shared registry the supervisor's Force
+        // Register every run's run token in the shared registry the supervisor's Force
         // arm reads (ADR-0026), so a force-stop can SIGKILL a wedged service's in-flight
         // child group. The **same** `Arc` the Supervisor is handed (via `build_first`);
-        // inert on the `validate`/`doctor` build (a throwaway registry, no fire runs).
+        // inert on the `validate`/`doctor` build (a throwaway registry, no run executes).
         .with_active_runs(Arc::clone(active_runs));
 
     Ok(SupervisedService {
@@ -2257,7 +2257,7 @@ fn build_service(
         // reload.
         autostart: service.autostart,
         // The per-service run-fault policy: carried onto the recipe so the retained
-        // `ReportingRunner` stops the service on its first faulted fire. Unlike
+        // `ReportingRunner` stops the service on its first faulted run. Unlike
         // `autostart` it outlives boot — a re-armed service still carries it.
         stop_on_error: service.stop_on_error,
         trigger: built.trigger,
@@ -2269,13 +2269,13 @@ fn build_service(
         host_requirements,
         sink,
         // The per-service run-trace handle (ADR-0068): a real handle over the
-        // `JsonlTraceSink` on any supervised run (so a fire's node tree is written to
+        // `JsonlTraceSink` on any supervised run (so a run's node tree is written to
         // `trace.jsonl`), or the zero-cost no-op handle on the `validate`/`doctor` build
         // (`run_log`/`trace_sink` are `None`). The supervisor's `ReportingRunner::stamp`
-        // puts this onto every fire/lifecycle context.
+        // puts this onto every run/lifecycle context.
         trace,
         // The service's mutual-exclusion lane (resolved above the ctx, so the trigger
-        // factories get the same `Arc`): every **fire** is gated on it, while
+        // factories get the same `Arc`): every **run** is gated on it, while
         // `init`/`cleanup` pass through un-gated. For a claim-bearing trigger the lane is
         // already in hand by then, and the acquire beneath is the re-entrant no-op.
         queue,
@@ -2336,7 +2336,7 @@ fn runs_base(config: &Config, state: Option<&Path>, service_root: &Path) -> Path
 /// configurable [`runs_base`] — **not** the disposable per-run worktree copy (§2) —
 /// so a finished run's scratch dir — `run.log` included — persists on disk to be
 /// inspected, and the per-service segment keeps two services sharing a base from
-/// colliding on an identical run name (§6b). The segment is the service name encoded
+/// colliding on an identical run id (§6b). The segment is the service name encoded
 /// by [`afkd_config::name_segment`] (`::` → `__`), collisions included.
 ///
 /// A `persist_runs false` service mints its **live** scratch under
@@ -2370,7 +2370,7 @@ fn service_roster(config: &Config) -> Vec<String> {
 }
 
 /// The **ephemeral** per-service scratch base a `persist_runs false` service's runs — a
-/// keyless fire and a plugin trigger's attempt alike — are minted under:
+/// keyless run and a plugin trigger's attempt alike — are minted under:
 /// `<temp>/afkd/runs/<service>` — the pre-ADR-0050 anchor, so an opted-out service's live
 /// scratch rides the temp dir's tmpfs and `<state dir>/runs/` is never created for it at
 /// all. `temp` is a parameter, not an `env::temp_dir()` read
@@ -2644,7 +2644,7 @@ impl Outcome {
 /// whatever config it loads, so a second `afkd` on that directory refuses. It guards
 /// the headless daemon path in
 /// particular: unattended there is no TUI to reveal a running supervisor, two would
-/// double-fire every trigger and race the same forge claim, and the per-home status
+/// double-run every trigger and race the same forge claim, and the per-home status
 /// snapshot + claim journal (ADR-0059) assume a single writer.
 #[derive(Debug)]
 pub struct InstanceLock {
@@ -3136,7 +3136,7 @@ mod tests {
         found
     }
 
-    /// Count the leaf **action** steps reachable from `steps` for one fire:
+    /// Count the leaf **action** steps reachable from `steps` for one run:
     /// descend every nested body (`repeat`/`if`/`in_worktree`/`in_env`/
     /// `in_parallel`/`in_sandbox`) and follow each `run_workflow` target once
     /// (guarded by `seen_workflows`, so a workflow cycle terminates), tallying
@@ -3292,7 +3292,7 @@ mod tests {
                         entry.file
                     );
 
-                    // (2c) Non-empty reachable per-fire step set for every service.
+                    // (2c) Non-empty reachable per-run step set for every service.
                     // The "no dangling references" half is carried by (2a); this is
                     // the "non-empty" half.
                     for service in &config.services {
@@ -4089,7 +4089,7 @@ service ingest {
     fn validate_report_rejects_run_thread_under_a_keyless_trigger() {
         // ADR-0067 keyless-gate: `@{run:thread}` in a worker setting of an agent a
         // keyless service runs is a hard `path:line` fault — a claim-less trigger has no
-        // claimed unit, so there is no thread to name. The fixture is otherwise
+        // claimed unit, so there is no claim to name. The fixture is otherwise
         // error-free so the wiring pass is reached (`validate-first-error-masks-settings`).
         let dir = std::env::temp_dir().join(format!("afkd-validate-thread-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("scratch dir");
@@ -4107,7 +4107,7 @@ service ingest {
         )
         .expect("write config");
         let report = validate_report(&path, &ProviderRegistry::builtin());
-        let thread_findings: Vec<_> = report
+        let claim_findings: Vec<_> = report
             .errors
             .iter()
             .filter(|f| match &f.error {
@@ -4116,14 +4116,14 @@ service ingest {
             })
             .collect();
         assert_eq!(
-            thread_findings.len(),
+            claim_findings.len(),
             1,
-            "one thread finding: {:?}",
+            "one claim finding: {:?}",
             report.errors
         );
         let ConfigError::InvalidSetting {
             kind, key, line, ..
-        } = &thread_findings[0].error
+        } = &claim_findings[0].error
         else {
             unreachable!("filtered to InvalidSetting");
         };
@@ -4131,13 +4131,13 @@ service ingest {
         assert_eq!(key, "model");
         // The `path:line` points at the offending `model` line (line 2 of the source).
         assert_eq!(*line, 2, "the finding's line is the `model` line");
-        if let ConfigError::InvalidSetting { problem, .. } = &thread_findings[0].error {
+        if let ConfigError::InvalidSetting { problem, .. } = &claim_findings[0].error {
             assert!(
                 problem.contains("interval"),
                 "names the trigger kind: {problem}"
             );
         }
-        assert_eq!(thread_findings[0].file, path, "stamped with the root path");
+        assert_eq!(claim_findings[0].file, path, "stamped with the root path");
         let _ = std::fs::remove_file(&path);
     }
 
@@ -4162,7 +4162,7 @@ service ingest {
         )
         .expect("write config");
         let report = validate_report(&path, &ProviderRegistry::builtin());
-        let thread_findings: Vec<_> = report
+        let claim_findings: Vec<_> = report
             .errors
             .iter()
             .filter(|f| match &f.error {
@@ -4171,12 +4171,12 @@ service ingest {
             })
             .collect();
         assert_eq!(
-            thread_findings.len(),
+            claim_findings.len(),
             1,
-            "one thread finding on the session key: {:?}",
+            "one claim finding on the session key: {:?}",
             report.errors
         );
-        let ConfigError::InvalidSetting { kind, key, .. } = &thread_findings[0].error else {
+        let ConfigError::InvalidSetting { kind, key, .. } = &claim_findings[0].error else {
             unreachable!("filtered to InvalidSetting");
         };
         assert_eq!(kind, "claude", "the error names the worker kind");
@@ -4187,8 +4187,8 @@ service ingest {
     #[test]
     fn validate_report_allows_run_thread_under_a_claiming_trigger() {
         // The gate is trigger-scoped, not a blanket ban: the same `@{run:thread}` under a
-        // plugin-kind service (which claims a unit, so `provides_thread == true`) raises NO
-        // thread finding — and no finding at all, so the pass is not a build that stopped
+        // plugin-kind service (which claims a unit, so `provides_claim == true`) raises NO
+        // claim finding — and no finding at all, so the pass is not a build that stopped
         // short of the gate.
         let (_root, providers) = linear_registry();
         let dir =
@@ -4377,7 +4377,7 @@ service ingest {
     /// service's run tree wholesale under `<path>` (the value used verbatim, no
     /// `runs` leaf), and two services sharing a `work_dir` get **distinct**
     /// `<path>/<service>/` parents — the structural cross-service isolation that keeps
-    /// them from colliding on an identical run name. The explicit base beats the state
+    /// them from colliding on an identical run id. The explicit base beats the state
     /// anchor, so the passed state dir is irrelevant.
     #[test]
     fn runs_dir_relocates_every_service_and_stays_per_service() {
@@ -4756,7 +4756,7 @@ service ingest {
 
     /// **The parity that keeps the claiming split honest.** `instances auto` only buys
     /// throughput behind a trigger that *claims* work, and the built trigger already
-    /// declares that (`provides_thread`, set at each factory site). So the warning is
+    /// declares that (`provides_claim`, set at each factory site). So the warning is
     /// asserted against **that bool**, read off the same build the warning reads — not
     /// against a second kind→bool list this test would have to keep in step.
     ///
@@ -4790,12 +4790,12 @@ service ingest {
             let warned = pool_warnings_with(&registry, &src).len();
             assert_eq!(
                 warned == 1,
-                !built.provides_thread,
+                !built.provides_claim,
                 "`{kind}`: the pool warning must be raised exactly when the trigger claims \
-                 no work (provides_thread = {})",
-                built.provides_thread,
+                 no work (provides_claim = {})",
+                built.provides_claim,
             );
-            if built.provides_thread {
+            if built.provides_claim {
                 claiming.push(*kind);
             }
         }
@@ -4856,7 +4856,7 @@ service ingest {
         .expect("a pool on a lane still builds");
         assert!(
             pool_warnings_with(&providers, src).is_empty(),
-            "a claiming pool earns no adding-firing warning"
+            "a claiming pool earns no adding-runs warning"
         );
     }
 
@@ -7835,7 +7835,7 @@ from . import helper
         }
     }
 
-    /// [`SHARED_LANE_CONFIG`] with the lane declared three fires wide — the same three
+    /// [`SHARED_LANE_CONFIG`] with the lane declared three runs wide — the same three
     /// services, the same levels, so the only difference is the declaration's bag.
     const WIDE_LANE_CONFIG: &str = r#"
         queue ops::heavy { parallelism 3 }
@@ -8337,7 +8337,7 @@ probe_args = ["--version"]
         let built = build_service_trigger(&providers, &config, service, &groups)
             .expect("the plugin kind resolves and constructs");
         assert!(
-            built.provides_thread,
+            built.provides_claim,
             "a plugin trigger claims a unit, so `@{{run:thread}}` resolves under it"
         );
         assert!(

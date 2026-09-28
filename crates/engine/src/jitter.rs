@@ -6,7 +6,7 @@
 //! interval trigger and the vendor poll loops — routes through [`sample`], so
 //! repeating timers de-correlate: three `instances` of a service are threads in
 //! one process drawing from one shared stepped stream, so each gets a distinct
-//! draw and they stop firing in lockstep.
+//! draw and they stop running in lockstep.
 //!
 //! The generator is a non-cryptographic splitmix64 stepped by a process-global
 //! [`AtomicU64`], seeded once from the wall clock. It only needs to decorrelate

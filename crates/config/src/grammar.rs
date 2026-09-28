@@ -140,7 +140,7 @@ enum BagPos {
 /// Properties of a `service` block — the spellings used as the "did you mean …?"
 /// candidate set (so a typo is steered toward these). `work_dir` is the working
 /// location; `run`/`init`/`cleanup` are the lifecycle step bodies (ADR-0012 §2):
-/// `run` is the per-fire body, the once-at-start body (`init`), and the
+/// `run` is the per-run body, the once-at-start body (`init`), and the
 /// once-at-stop body (`cleanup`). `steps` is **removed** — a config still using it
 /// is rejected as an unknown service key (ADR-0012 §3, a hard break). The
 /// service-level `sandbox NAME`
@@ -212,7 +212,7 @@ pub(crate) const RUN_CMD_KEYS: &[&str] = &["timeout", "detached"];
 pub(crate) const QUEUE_KEYS: &[&str] = &["priority"];
 
 /// The props a top-level `queue NAME { … }` **declaration** bag may carry: `parallelism`
-/// is how many fires may hold the lane at once (a whole number, 1 by default). Any other
+/// is how many runs may hold the lane at once (a whole number, 1 by default). Any other
 /// key takes the same unknown-property path [`QUEUE_KEYS`]' does, so a misspelling still
 /// gets its "did you mean …?" hint.
 pub(crate) const QUEUE_DEF_KEYS: &[&str] = &["parallelism"];
@@ -550,14 +550,14 @@ pub(crate) struct RawService {
     /// Whether the service is armed and running at process boot (`autostart`,
     /// ADR-0043); defaults to `true` (an absent key ⇒ today's always-armed service).
     pub autostart: bool,
-    /// Whether a successful fire's `runs/<service>/<stamp>/` dir is kept
+    /// Whether a successful run's `runs/<service>/<run-id>/` dir is kept
     /// (`persist_runs`); defaults to `true` (an absent key ⇒ today's always-persisted
-    /// run). When `false`, a **successful** keyless fire deletes its own run dir at
-    /// teardown; a **faulted** fire keeps it for debugging.
+    /// run). When `false`, a **successful** keyless run deletes its own run dir at
+    /// teardown; a **faulted** run keeps it for debugging.
     pub persist_runs: bool,
-    /// Whether the **first** faulted fire of `run` stops the service
+    /// Whether the **first** faulted run of `run` stops the service
     /// (`stop_on_error`); defaults to `false` (an absent key ⇒ today's service, which
-    /// keeps firing regardless). Covers the `run` body only: `init` keeps its
+    /// keeps running regardless). Covers the `run` body only: `init` keeps its
     /// hardwired crash gate and a `cleanup` fault stays best-effort.
     pub stop_on_error: bool,
     /// How this service's copies are sized (`instances N` or `instances auto`,
@@ -603,7 +603,7 @@ pub(crate) struct RawService {
     pub description: Option<String>,
     /// The body run once at service start (`init`, ADR-0012 §2); empty by default.
     pub init: Vec<Step>,
-    /// The body run each time the trigger fires. Declared with the `run` key (the
+    /// The body run each time the trigger runs. Declared with the `run` key (the
     /// internal field name `on_trigger` predates the rename of `steps` — ADR-0012 §3).
     pub on_trigger: Vec<Step>,
     /// The body run once at service stop (`cleanup`, ADR-0012 §2); empty by default.
@@ -1195,7 +1195,7 @@ impl<'t> Productions<'t> {
         // absent ⇒ `true`, byte-for-byte today's always-persisted run dir.
         let mut persist_runs = true;
         // The one service bool that defaults **off**: absent ⇒ `false`, byte-for-byte
-        // today's service, whose faulted fires are cosmetic and whose next fire comes
+        // today's service, whose faulted runs are cosmetic and whose next run comes
         // anyway.
         let mut stop_on_error = false;
         // ADR-0047: absent ⇒ `Fixed(1)`, a single service with no `+<i>` suffix.
@@ -1290,7 +1290,7 @@ impl<'t> Productions<'t> {
                     }
                     // The lifecycle trio (ADR-0012 §2): each reads a trailing
                     // `{ body }` via `parse_steps`, the exact step-body grammar.
-                    // The per-fire body is `run`; `init`/`cleanup` are once-per-lifetime.
+                    // The per-run body is `run`; `init`/`cleanup` are once-per-lifetime.
                     // A repeat's body is still parsed — so a malformed step inside it
                     // surfaces its own fault — and then discarded by `claim_key`, which
                     // keeps the first block and records the duplicate.
@@ -1362,7 +1362,7 @@ impl<'t> Productions<'t> {
                             }
                         }
                     }
-                    // A per-fire run-dir retention flag, read through the shared
+                    // A per-run-dir retention flag, read through the shared
                     // `parse_bool` exactly like `autostart` above: a bare or quoted
                     // value is accepted, a truly-absent operand is a hard
                     // `InvalidServiceProp`.
@@ -2758,7 +2758,7 @@ impl<'t> Productions<'t> {
     /// `None` and the prop is rejected the same way a bad bool value is. `detached`
     /// and `timeout`
     /// are **mutually exclusive** (a detached step never waits, so a deadline could
-    /// never fire): setting the second of the two is a
+    /// never run): setting the second of the two is a
     /// [`ConfigError::MutuallyExclusiveProps`], reported at that prop's line so
     /// order does not matter (OQ3). An undeclared key takes the same
     /// lenient-record-then-reject path (`skip_unknown`) an unknown `run_agent`
@@ -5228,7 +5228,7 @@ mod tests {
     }
 
     /// The **bodyless** compound shape is the one place the precise error does not
-    /// fire (ADR-0053 §5, documented gap): with no second block, `{ force true }` is
+    /// run (ADR-0053 §5, documented gap): with no second block, `{ force true }` is
     /// read as the if-body, so the author gets `UnknownStep: force`. Pinned so the
     /// gap cannot change silently.
     #[test]
@@ -5433,7 +5433,7 @@ mod tests {
 
     /// A service with no `stop_on_error` key defaults to `false` — the one service
     /// bool that defaults **off**, so a config that does not name it is byte-for-byte
-    /// today's service, whose faulted fires are cosmetic.
+    /// today's service, whose faulted runs are cosmetic.
     #[test]
     fn service_without_stop_on_error_defaults_false() {
         let cfg = load(r#"service s { trigger interval { } run { run_cmd "true" } }"#).unwrap();
@@ -10002,7 +10002,7 @@ workflow w { times 3 { if is_file "p" { in_sandbox s { run_cmd "x" } } } }"#,
     }
 
     /// The `work_dir`/`run` keys load with **zero** warnings — there is no longer any
-    /// deprecation channel to fire.
+    /// deprecation channel to run.
     #[test]
     fn preferred_keys_load_without_warnings() {
         let (cfg, warnings) = load_with_warnings(

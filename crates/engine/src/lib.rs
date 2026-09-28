@@ -45,9 +45,9 @@
 //!   front-end's capturing/backfill sinks on the ring side, so the two cannot drift.
 //! - [`trace`] — the [`trace::TraceSink`] run-trace seam (leaf, ADR-0068): a third
 //!   sibling of [`report`] and [`log`] carrying [`trace::TraceEvent`] open/close node
-//!   events so an attached front-end can rebuild a fire's tree. Vendor-blind and
+//!   events so an attached front-end can rebuild a run's tree. Vendor-blind and
 //!   serializer-free; defaults to a zero-cost [`trace::NoopTraceSink`].
-//! - [`runname`] — the run-name grammar (leaf, ADR-0050 §5): the single builder
+//! - [`run_id`] — the run-id grammar (leaf, ADR-0050 §5): the single builder
 //!   both run-minting seam families call so keyless, manual, and unit-driven names
 //!   never drift. Pure over a [`logclock::StampTime`] + an `exists` predicate.
 //! - [`control`] — the [`control::ServiceControl`] command seam and the
@@ -68,7 +68,7 @@
 //!   the chokepoint and a backend applies the result.
 //! - the concept seams the adapters implement (sit above the leaves):
 //!   [`command`], [`filesystem`], [`worktree`], [`clock`], [`interrupt`],
-//!   [`process`], the per-fire [`step::StepsRunner`], and the [`worker`] seam
+//!   [`process`], the per-run [`step::StepsRunner`], and the [`worker`] seam
 //!   ([`worker::Worker`] + [`worker::MockWorker`], folded in from the former
 //!   `afkd-worker` crate per ADR-0006 §8.1).
 //! - [`skills`] — the pure skill-preparation step (ADR-0017 §5/§6, Revision §2):
@@ -84,15 +84,15 @@
 //!   over an IANA database; the monotonic [`clock::Clock`] stays calendar-blind.
 //! - [`schedule`] — the pure `daily`/`hourly`/`monthly` schedule arithmetic (ADR-0016
 //!   §2/§5, ADR-0048): given the configured `at`/`days`/`between`/`day` and a
-//!   [`wallclock::CivilTime`], the [`std::time::Duration`] to the next firing instant,
+//!   [`wallclock::CivilTime`], the [`std::time::Duration`] to the next run instant,
 //!   fakeable and unit-tested.
-//! - [`fire`] — the no-overlap single-slot [`fire::FireSlot`] the `drive` loops use
-//!   to coalesce a burst of fires into one follow-up run (ADR-0016 §4).
+//! - [`run`] — the no-overlap single-slot [`run::RunSlot`] the `drive` loops use
+//!   to coalesce a burst of runs into one follow-up run (ADR-0016 §4).
 //! - [`queue`] — the named cross-service mutual-exclusion lane (`queue NAME`): the
 //!   priority-ordered [`queue::QueueSlot`] of the lane's declared parallelism (1 by
 //!   default), the [`queue::QueueRegistry`] sharing
 //!   one slot per name, and the [`queue::QueuedRunner`] decorator running a service's
-//!   `init`/fires/`cleanup` through it. Where [`fire`] serializes one service against
+//!   `init`/runs/`cleanup` through it. Where [`run`] serializes one service against
 //!   itself, this serializes several services against each other.
 //! - [`fswatch`] — the [`fswatch::FsWatch`] **filesystem-watch** seam (ADR-0016 §6):
 //!   the engine's only file-change source, defined here and satisfied in `system`
@@ -117,7 +117,6 @@ pub mod context;
 pub mod control;
 pub mod duejournal;
 pub mod filesystem;
-pub mod fire;
 pub mod fswatch;
 pub mod inbox;
 pub mod interp;
@@ -132,8 +131,9 @@ pub mod queue;
 pub mod readiness;
 pub mod recover;
 pub mod report;
+pub mod run;
+pub mod run_id;
 pub mod run_ref;
-pub mod runname;
 pub mod sandbox;
 pub mod schedule;
 pub mod secret;

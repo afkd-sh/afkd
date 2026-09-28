@@ -3,24 +3,24 @@
 //!
 //! A run's child process group is tracked (in the effectful adapter's
 //! [`ChildProcessGroups`](crate::process::ProcessGroups)) under the run's
-//! per-fire token — but that token is minted deep on the system side and never
+//! per-run token — but that token is minted deep on the system side and never
 //! reaches the supervisor, so a `ServiceControl::Force` has no way to name the
 //! group it must cut. This registry is that missing link: the run path registers
-//! `(service, token)` for the exact extent of a fire (via an RAII guard whose
-//! lifetime is the fire body), and the supervisor's Force arm looks the service
+//! `(service, token)` for the exact extent of a run (via an RAII guard whose
+//! lifetime is the run body), and the supervisor's Force arm looks the service
 //! up here to resolve the live token(s) and SIGKILL them through the same
 //! `ProcessGroups` registry `kill_all` reaps (ADR-0026).
 //!
 //! It is deliberately *not* a second child-tracking mechanism: it records only
 //! the token string, so the supervisor can address the one registry that already
-//! holds every group. A wedged fire never drops its guard, so its token stays
+//! holds every group. A wedged run never drops its guard, so its token stays
 //! registered — precisely the case Force must reach.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 /// The shared service → active-run-token registry. Written by the run path (one
-/// entry per live fire) and read by the supervisor's Force arm. `Send + Sync`,
+/// entry per live run) and read by the supervisor's Force arm. `Send + Sync`,
 /// shared as an `Arc` from the single production mint point (`build_first`).
 #[derive(Debug, Default)]
 pub struct ActiveRuns {
@@ -35,7 +35,7 @@ impl ActiveRuns {
 
     /// Record that `service` has a live run tracked under `token`. A service can
     /// hold more than one live token at once (an `init`/`cleanup` body and an
-    /// `on_trigger` fire never overlap on today's single-threaded drive, but the
+    /// `on_trigger` run never overlap on today's single-threaded drive, but the
     /// registry is a `Vec` so a future overlap is not silently lost).
     pub fn register(&self, service: &str, token: &str) {
         self.lock()

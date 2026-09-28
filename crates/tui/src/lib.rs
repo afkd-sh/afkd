@@ -82,7 +82,7 @@ pub fn observer() -> (Arc<dyn Reporter>, Receiver<ServiceEvent>) {
 
 /// How many captured log lines the bounded log channel buffers before back-pressure
 /// would set in (ADR-0027). The channel is **best-effort**: rather than ever block a
-/// service fire, a sink whose lines outrun the shell's per-tick drain drops the
+/// service run, a sink whose lines outrun the shell's per-tick drain drops the
 /// overflow (the scrollback shows a gap, never a stall). `4096` is generous enough
 /// that a normal burst between two ~100 ms ticks is never lost, while bounding the
 /// in-flight memory a runaway service can pin.
@@ -96,7 +96,7 @@ pub(crate) const LOG_CHANNEL_CAPACITY: usize = 4096;
 /// stream. Every sink shares the one [`SyncSender`](std::sync::mpsc::SyncSender); the
 /// render loop only ever reads. The channel is **bounded** ([`LOG_CHANNEL_CAPACITY`])
 /// and best-effort: a full/closed channel drops the line via `try_send`, never blocking
-/// a fire.
+/// a run.
 /// The concrete civil-time [`LogClock`](afkd_engine::logclock::LogClock) is injected
 /// from `app` (which owns the `system` adapter), keeping `tui` free of any OS/`system`
 /// dependency: each minted [`ChannelLogSink`] reads it once per captured physical line
@@ -144,10 +144,10 @@ mod tests {
     #[test]
     fn observer_transcribes_a_reporter_call_to_a_service_event() {
         let (reporter, rx) = observer();
-        reporter.fire_started("svc");
+        reporter.run_started("svc");
         assert_eq!(
             rx.try_iter().collect::<Vec<_>>(),
-            vec![ServiceEvent::FireStarted {
+            vec![ServiceEvent::RunStarted {
                 service: "svc".into()
             }],
         );

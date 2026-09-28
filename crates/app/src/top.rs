@@ -765,7 +765,7 @@ fn run_session(
                     // latest persisted run on disk, exactly as the initial attach does
                     // — so a reconnect shows the latest run, not a blank board. The id-reset
                     // worry (a restarted daemon resets its per-service node ids, so a fresh live
-                    // fire re-uses a backfilled run's low ids) is now handled by
+                    // run re-uses a backfilled run's low ids) is now handled by
                     // `TraceTree::open`'s generation guard, not by refusing to backfill.
                     // A *remote* reconnect reseeds too, without a call site here: the daemon
                     // serves its backfill per **connection**, and `await_reconnect` opened a
@@ -1046,7 +1046,7 @@ fn should_draw(
         || (repaint == Repaint::Coalesced && run_view)
 }
 
-/// Classify one inbound [`Event`] for the general `Frame::Event` fold (the `ServiceNextFire`
+/// Classify one inbound [`Event`] for the general `Frame::Event` fold (the `ServiceNextRun`
 /// re-anchor is classified at its own arm in [`apply_frame`]). See [`Repaint`] for the rule.
 fn event_repaint(event: &Event) -> Repaint {
     match event {
@@ -1057,32 +1057,32 @@ fn event_repaint(event: &Event) -> Repaint {
         | Event::ServiceQueued { .. }
         | Event::ServiceChecking { .. }
         | Event::ServiceCheckDone { .. }
-        | Event::FireStarted { .. }
-        | Event::FireOk { .. }
-        | Event::FireFailed { .. }
+        | Event::RunStarted { .. }
+        | Event::RunOk { .. }
+        | Event::RunFailed { .. }
         | Event::ServiceError { .. }
         | Event::ServiceCrashed { .. } => Repaint::Now,
-        // In-progress detail of a running fire: the breadcrumb, and the once-per-fire usage
+        // In-progress detail of an in-flight run: the breadcrumb, and the once-per-run usage
         // stamp whose cost/turns cells only redraw with the rest of the row anyway.
         Event::StepEntered { .. } | Event::AgentFinished { .. } => Repaint::Coalesced,
         // Classified at `apply_frame`'s dedicated arm; unreachable through this one, but it
         // shares that arm's classifier so the two cannot hold a split verdict.
-        Event::ServiceNextFire { next_ms, .. } => next_fire_repaint(*next_ms),
+        Event::ServiceNextRun { next_ms, .. } => next_run_repaint(*next_ms),
         // An unknown event folds to nothing (the §3 skew rule).
         Event::Unknown => Repaint::None,
     }
 }
 
-/// Classify a next-fire re-anchor by its polarity, for both [`apply_frame`]'s dedicated arm
+/// Classify a next-run re-anchor by its polarity, for both [`apply_frame`]'s dedicated arm
 /// and [`event_repaint`]'s unreachable twin.
 ///
-/// A *clearing* (`None`) next-fire is the visible half of a fire on a poller: the woken poll
+/// A *clearing* (`None`) next-run is the visible half of a run on a poller: the woken poll
 /// loop blanks the countdown before it polls ("an Idle badge with a dead countdown is a lie",
 /// ADR-0070 §5), so it is a state change the operator must see on the frame that carried it,
 /// not one the overview may hold back to the 1 Hz heartbeat. A live re-anchor (`Some`) is the
 /// per-beat countdown stamp the coalescing exists to throttle — `Next` only ticks at the held
 /// render clock anyway.
-fn next_fire_repaint(next_ms: Option<u64>) -> Repaint {
+fn next_run_repaint(next_ms: Option<u64>) -> Repaint {
     match next_ms {
         None => Repaint::Now,
         Some(_) => Repaint::Coalesced,
@@ -1112,17 +1112,17 @@ where
     F: Fn(&str) -> Arc<dyn LogSink>,
 {
     match frame {
-        // The live next-fire re-anchor (ADR-0070 §2) is a card-field stamp, not a state
-        // transition, so it routes straight to `stamp_next_fire` — the between-snapshots twin
+        // The live next-run re-anchor (ADR-0070 §2) is a card-field stamp, not a state
+        // transition, so it routes straight to `stamp_next_run` — the between-snapshots twin
         // of the snapshot seed's `now + next_ms` anchoring (`seed_from_snapshot`), not through
         // the `ServiceEvent` reducer. A poller re-reports each beat, keeping `Next` alive; a
         // `None` frame clears the deadline. Placed above the general `Event` arm so the
         // reducer never sees it.
-        Frame::Event(Event::ServiceNextFire { service, next_ms }) => {
-            let repaint = next_fire_repaint(next_ms);
+        Frame::Event(Event::ServiceNextRun { service, next_ms }) => {
+            let repaint = next_run_repaint(next_ms);
             let deadline =
                 next_ms.and_then(|ms| Instant::now().checked_add(Duration::from_millis(ms)));
-            model.stamp_next_fire(&service, deadline);
+            model.stamp_next_run(&service, deadline);
             repaint
         }
         Frame::Event(event) => {
@@ -1460,7 +1460,7 @@ struct Dispatched {
 ///
 /// Mirrors the supervised run's control gating but emits **wire** commands (no
 /// `ControlSender`, no recipe): the operator subset carries only
-/// `Start`/`Stop`/`Fire`/`Restart` plus the global `Reload`. `Reload` fires regardless of
+/// `Start`/`Stop`/`Run`/`Restart` plus the global `Reload`. `Reload` runs regardless of
 /// selection (it is daemon-global). Every other verb fans out over
 /// [`selected_targets`](DashboardModel::selected_targets) — one card for a service row, or
 /// every member for a group header (ADR-0064) — keeping only the eligible members
@@ -1478,7 +1478,7 @@ fn top_command(
     control: &Control,
     model: &DashboardModel,
 ) -> Vec<(proto::Command, Option<ServiceEvent>)> {
-    // While the daemon is draining, refuse every operator verb — Start/Stop/Fire/Restart
+    // While the daemon is draining, refuse every operator verb — Start/Stop/Run/Restart
     // *and* the global Reload: a draining daemon has nothing useful to do with any of them,
     // and forwarding one would only earn a `Meta::Error` (or a dropped ack). The refusal is
     // read from the shared table, which the footer and `?` legend consult to hide exactly
@@ -1562,7 +1562,7 @@ fn fanout_confirm(control: &Control, model: &DashboardModel) -> Option<(ConfirmV
     let verb = match control {
         Control::StartSelected => ConfirmVerb::Start { skipped },
         Control::StopSelected => ConfirmVerb::Stop { skipped },
-        Control::FireSelected => ConfirmVerb::Fire { skipped },
+        Control::RunSelected => ConfirmVerb::Run { skipped },
         Control::RestartSelected => ConfirmVerb::Restart { skipped },
         // No other control fans out over a selection; the dispatch arm only offers these four.
         _ => return None,
@@ -1572,7 +1572,7 @@ fn fanout_confirm(control: &Control, model: &DashboardModel) -> Option<(ConfirmV
 
 /// Gate one card's state against a polled operator [`Control`], emitting the wire
 /// [`Command`] plus the optimistic edge to fold — or `None` when the card cannot take the
-/// op. The per-badge gating (`can_start`/`can_stop`/`can_fire`, and the `Restart`
+/// op. The per-badge gating (`can_start`/`can_stop`/`can_run`, and the `Restart`
 /// running/terminal split) is the exact per-service rule the footer advertises, so a
 /// group op reuses one member-eligibility source of truth.
 fn command_for_card(
@@ -1602,7 +1602,7 @@ fn command_for_card(
         Control::ForceConfirmed if matches!(card.badge, Badge::Stopping) => {
             Some((Command::Abandon { service: name }, None))
         }
-        Control::FireSelected if card.badge.can_fire() => {
+        Control::RunSelected if card.badge.can_run() => {
             Some((Command::Run { service: name }, None))
         }
         // A live service restarts through the stop edge (optimistic `Stopping`); a
@@ -1658,7 +1658,7 @@ fn command_service(command: &proto::Command) -> Option<&str> {
 /// own `checking` lands within a beat and moves the row then), and neither does
 /// `r` on a `Stopped`/`Crashed` card — so those two say it in the footer instead:
 ///
-/// - `FireSelected` — always, it never folds an edge.
+/// - `RunSelected` — always, it never folds an edge.
 /// - `RestartSelected` — only when *no* dispatched command folded one. A group holding a
 ///   running member already flipped rows to `Stopping`, and a flash would displace a footer
 ///   that is telling the truth.
@@ -1674,7 +1674,7 @@ fn ack_flash(
     batch: &[(proto::Command, Option<ServiceEvent>)],
 ) -> Option<String> {
     let verb = match control {
-        Control::FireSelected => "Fired",
+        Control::RunSelected => "Run sent to",
         Control::RestartSelected if batch.iter().all(|(_, edge)| edge.is_none()) => "Restarting",
         _ => return None,
     };
@@ -1693,7 +1693,7 @@ fn ack_flash(
 /// group verb only ever reaches the wire through the confirm modal's `y`, so one helper is
 /// what keeps the two from drifting. The ack is computed before the loop (which moves the
 /// commands into frames) but posted after it, so a fan-out that died mid-write leaves no
-/// `Fired 3 services` on screen for a session that just ended.
+/// `Run sent to 3 services` on screen for a session that just ended.
 fn dispatch_commands(
     control: &Control,
     commands: Vec<(proto::Command, Option<ServiceEvent>)>,
@@ -1781,7 +1781,7 @@ fn dispatch_top_control(
         Ok(
             control @ (Control::StartSelected
             | Control::StopSelected
-            | Control::FireSelected
+            | Control::RunSelected
             | Control::RestartSelected),
         ) if fanout_confirm(control, model).is_some() => {
             // `Some` by the guard; recomputed rather than unwrapped (the crate denies
@@ -1803,9 +1803,9 @@ fn dispatch_top_control(
                     ..
                 }) => Control::ForceConfirmed,
                 Some(PendingConfirm {
-                    verb: ConfirmVerb::Fire { .. },
+                    verb: ConfirmVerb::Run { .. },
                     ..
-                }) => Control::FireSelected,
+                }) => Control::RunSelected,
                 Some(PendingConfirm {
                     verb: ConfirmVerb::Start { .. },
                     ..
@@ -1843,12 +1843,12 @@ fn dispatch_top_control(
             true
         }
         // The operator subset: resolve the wire command + optimistic edge, write it, fold.
-        // A group key over >1 eligible member is intercepted above, so `Start`/`Stop`/`Fire`/
+        // A group key over >1 eligible member is intercepted above, so `Start`/`Stop`/`Run`/
         // `Restart` reach here only for the instant ≤1-eligible case.
         Ok(
             control @ (Control::StartSelected
             | Control::StopSelected
-            | Control::FireSelected
+            | Control::RunSelected
             | Control::RestartSelected
             | Control::Reload
             // The two lane verbs ride the same path: one command, no optimistic edge, and no
@@ -2001,25 +2001,25 @@ pub(crate) fn seed_from_snapshot(
             // runs no local backfill — instead of the zeros a client-session fold starts at.
             // Re-derived fresh on every re-attach, so a reconnect re-stamps to the daemon's
             // now-larger totals rather than resetting or double-counting; the live
-            // `FireOk`/`FireFailed` fold (`model.rs`) adds post-attach runs on top, and the
+            // `RunOk`/`RunFailed` fold (`model.rs`) adds post-attach runs on top, and the
             // daemon only broadcasts a completion *after* the client registered (host
-            // `emit_guarded`'s lock), so a fire crossing the attach instant counts once. The
-            // ok-run *count* needs no field of its own: it is `fires - fail`.
-            card.fires = svc.runs_total;
+            // `emit_guarded`'s lock), so a run crossing the attach instant counts once. The
+            // ok-run *count* needs no field of its own: it is `runs - fail`.
+            card.runs = svc.runs_total;
             card.fail = svc.run_failures_total;
             card.busy_total = Duration::from_millis(svc.run_time_total_ms);
             card.ok_busy_total = Duration::from_millis(svc.ok_run_time_total_ms);
-            // Anchor the next-fire deadline on the client's own monotonic clock: the wire
+            // Anchor the next-run deadline on the client's own monotonic clock: the wire
             // carried the remaining `next_ms`, so `now + next_ms` re-anchors it locally and
             // the `Next` cell counts down skew-free (ADR-0070 §2) — re-derived fresh on each
             // re-attach. Placed after the direct badge set (not routed through `enter`, which
             // clears it), so the seeded deadline survives; `None` on the wire leaves it blank.
-            card.next_fire_at = svc
+            card.next_run_at = svc
                 .next_ms
                 .and_then(|ms| now.checked_add(Duration::from_millis(ms)));
-            // Seed the in-flight marker for a fire already running at attach, back-dated to
+            // Seed the in-flight marker for a run already running at attach, back-dated to
             // its real start (`now − busy_ms`) so the `Liveness` `busy …` elapsed counts up from
-            // the moment the fire began — not from when `top` connects. An older daemon sends no
+            // the moment the run began — not from when `top` connects. An older daemon sends no
             // `busy_ms`; fall back to the attach instant for a busy card so the elapsed still
             // ticks (it just cannot recover the pre-attach span).
             if svc.busy_ms > 0 {
@@ -2045,7 +2045,7 @@ pub(crate) fn seed_from_snapshot(
             // Anchor the state dwell on the client's own monotonic clock from the wire's
             // state age (`now − state_ms`), so a service that has been `Stopping` for an hour
             // reads that hour on a fresh attach instead of counting up from 0 — the `busy_ms`
-            // treatment for the states with no fire clock. Placed after the direct badge set
+            // treatment for the states with no run clock. Placed after the direct badge set
             // (not routed through `enter`, which would re-stamp it to `now`), so the back-date
             // survives; `DashboardModel::seed` then fills the attach instant for a `None`,
             // which is what an older daemon (no field) degrades to.
@@ -2057,7 +2057,7 @@ pub(crate) fn seed_from_snapshot(
         .collect();
     // `model.started` stays the **attach instant** — the anchor the info-view time-of-day
     // and the per-card fallback measure from. Only the header `up` back-dates (below), so
-    // the tod projection and busy-fire back-dating above keep reading the attach instant.
+    // the tod projection and busy-run back-dating above keep reading the attach instant.
     let mut model = DashboardModel::seed(target.label(), now, cards);
     // Hide the default local socket, name a remote endpoint: `seed` stores the label
     // unconditionally (keeping its `Into<String>` arg), so the app resets the header target
@@ -2161,7 +2161,7 @@ fn event_to_service_event(event: Event) -> Option<ServiceEvent> {
         Event::ServiceQueued { service, queue } => ServiceEvent::Queued { service, queue },
         Event::ServiceChecking { service } => ServiceEvent::Checking { service },
         Event::ServiceCheckDone { service } => ServiceEvent::CheckDone { service },
-        Event::FireStarted { service } => ServiceEvent::FireStarted { service },
+        Event::RunStarted { service } => ServiceEvent::RunStarted { service },
         Event::StepEntered {
             service,
             breadcrumb,
@@ -2169,18 +2169,18 @@ fn event_to_service_event(event: Event) -> Option<ServiceEvent> {
             service,
             breadcrumb,
         },
-        Event::FireOk {
+        Event::RunOk {
             service,
             elapsed_ms,
-        } => ServiceEvent::FireOk {
+        } => ServiceEvent::RunOk {
             service,
             elapsed: Duration::from_millis(elapsed_ms),
         },
-        Event::FireFailed {
+        Event::RunFailed {
             service,
             reason,
             elapsed_ms,
-        } => ServiceEvent::FireFailed {
+        } => ServiceEvent::RunFailed {
             service,
             reason,
             elapsed: Duration::from_millis(elapsed_ms),
@@ -2206,9 +2206,9 @@ fn event_to_service_event(event: Event) -> Option<ServiceEvent> {
             reason,
             poisoned,
         },
-        // Handled upstream in `apply_frame` as a direct card-field stamp (a next-fire
+        // Handled upstream in `apply_frame` as a direct card-field stamp (a next-run
         // re-anchor is not a state transition), so it never folds through the reducer.
-        Event::ServiceNextFire { .. } => return None,
+        Event::ServiceNextRun { .. } => return None,
         Event::Unknown => return None,
     })
 }
@@ -2590,10 +2590,10 @@ mod tests {
             })
         );
         assert_eq!(
-            event_to_service_event(Event::FireStarted {
+            event_to_service_event(Event::RunStarted {
                 service: "a".into()
             }),
-            Some(ServiceEvent::FireStarted {
+            Some(ServiceEvent::RunStarted {
                 service: "a".into()
             })
         );
@@ -2608,22 +2608,22 @@ mod tests {
             })
         );
         assert_eq!(
-            event_to_service_event(Event::FireOk {
+            event_to_service_event(Event::RunOk {
                 service: "a".into(),
                 elapsed_ms: 29
             }),
-            Some(ServiceEvent::FireOk {
+            Some(ServiceEvent::RunOk {
                 service: "a".into(),
                 elapsed: Duration::from_millis(29)
             })
         );
         assert_eq!(
-            event_to_service_event(Event::FireFailed {
+            event_to_service_event(Event::RunFailed {
                 service: "a".into(),
                 reason: "boom".into(),
                 elapsed_ms: 7
             }),
-            Some(ServiceEvent::FireFailed {
+            Some(ServiceEvent::RunFailed {
                 service: "a".into(),
                 reason: "boom".into(),
                 elapsed: Duration::from_millis(7)
@@ -2679,10 +2679,10 @@ mod tests {
                 poisoned: true,
             })
         );
-        // The live next-fire re-anchor folds to nothing here — it is handled upstream in
+        // The live next-run re-anchor folds to nothing here — it is handled upstream in
         // `apply_frame` as a direct card-field stamp, not a state transition.
         assert_eq!(
-            event_to_service_event(Event::ServiceNextFire {
+            event_to_service_event(Event::ServiceNextRun {
                 service: "a".into(),
                 next_ms: Some(22_000),
             }),
@@ -2946,7 +2946,7 @@ mod tests {
         for control in [
             Control::StartSelected,
             Control::StopSelected,
-            Control::FireSelected,
+            Control::RunSelected,
             Control::RestartSelected,
         ] {
             assert_eq!(
@@ -3484,10 +3484,10 @@ mod tests {
             | ServiceEvent::Queued { .. }
             | ServiceEvent::Checking { .. }
             | ServiceEvent::CheckDone { .. }
-            | ServiceEvent::FireStarted { .. }
+            | ServiceEvent::RunStarted { .. }
             | ServiceEvent::StepEntered { .. }
-            | ServiceEvent::FireOk { .. }
-            | ServiceEvent::FireFailed { .. }
+            | ServiceEvent::RunOk { .. }
+            | ServiceEvent::RunFailed { .. }
             | ServiceEvent::AgentFinished { .. }
             | ServiceEvent::Errored { .. }
             | ServiceEvent::Crashed { .. }
@@ -3633,24 +3633,24 @@ mod tests {
     }
 
     #[test]
-    fn service_next_fire_frame_re_stamps_the_countdown() {
-        // A live `service_next_fire` frame re-anchors the card's
-        // `next_fire_at` to `now + next_ms` — the between-snapshots twin of the snapshot seed.
+    fn service_next_run_frame_re_stamps_the_countdown() {
+        // A live `service_next_run` frame re-anchors the card's
+        // `next_run_at` to `now + next_ms` — the between-snapshots twin of the snapshot seed.
         // Start from an Idle card whose deadline has decayed to a frozen near-`now` value (the
         // bug: a one-time snapshot stamp stuck at `~0s`), then fold a fresh ~22s frame and
         // assert the countdown re-armed. A `None` frame clears it; a transition off Idle
-        // (a fire begins) drops it too, so a busy card shows no `Next`.
+        // (a run begins) drops it too, so a busy card shows no `Next`.
         let mut model = model_with(vec![card("web", Badge::Idle)]);
         let sink_for =
-            |_: &str| -> Arc<dyn LogSink> { unreachable!("a next-fire frame mints no sink") };
+            |_: &str| -> Arc<dyn LogSink> { unreachable!("a next-run frame mints no sink") };
         let mut sinks: HashMap<String, Arc<dyn LogSink>> = HashMap::new();
         let web = |m: &DashboardModel| m.cards.iter().find(|c| c.name == "web").unwrap().clone();
 
         // Prime the frozen residual, then push a fresh ~22s re-anchor.
-        model.stamp_next_fire("web", Some(Instant::now()));
+        model.stamp_next_run("web", Some(Instant::now()));
         let before = Instant::now();
         apply_frame(
-            Frame::Event(Event::ServiceNextFire {
+            Frame::Event(Event::ServiceNextRun {
                 service: "web".into(),
                 next_ms: Some(22_000),
             }),
@@ -3660,7 +3660,7 @@ mod tests {
         );
         let after = Instant::now();
         let deadline = web(&model)
-            .next_fire_at
+            .next_run_at
             .expect("the frame re-armed the deadline");
         assert!(
             deadline >= before + Duration::from_secs(22)
@@ -3670,7 +3670,7 @@ mod tests {
 
         // A `None` frame clears the deadline (the service disarmed).
         apply_frame(
-            Frame::Event(Event::ServiceNextFire {
+            Frame::Event(Event::ServiceNextRun {
                 service: "web".into(),
                 next_ms: None,
             }),
@@ -3679,7 +3679,7 @@ mod tests {
             &mut sinks,
         );
         assert_eq!(
-            web(&model).next_fire_at,
+            web(&model).next_run_at,
             None,
             "a None frame clears the deadline"
         );
@@ -3687,7 +3687,7 @@ mod tests {
         // A re-stamp followed by a transition off Idle drops the deadline again — the
         // busy card paints no `Next` (the `enter()` clear + the `next_cell` Idle gate hold).
         apply_frame(
-            Frame::Event(Event::ServiceNextFire {
+            Frame::Event(Event::ServiceNextRun {
                 service: "web".into(),
                 next_ms: Some(22_000),
             }),
@@ -3695,9 +3695,9 @@ mod tests {
             &sink_for,
             &mut sinks,
         );
-        assert!(web(&model).next_fire_at.is_some());
+        assert!(web(&model).next_run_at.is_some());
         apply_frame(
-            Frame::Event(Event::FireStarted {
+            Frame::Event(Event::RunStarted {
                 service: "web".into(),
             }),
             &mut model,
@@ -3706,13 +3706,13 @@ mod tests {
         );
         assert_eq!(web(&model).badge, Badge::Busy);
         assert_eq!(
-            web(&model).next_fire_at,
+            web(&model).next_run_at,
             None,
-            "a fire (Idle→Busy) clears the re-stamped deadline"
+            "a run (Idle→Busy) clears the re-stamped deadline"
         );
     }
 
-    /// One 100 ms window of a *busy* service's wire traffic: the frames a long-running fire
+    /// One 100 ms window of a *busy* service's wire traffic: the frames a long-running run
     /// actually streams — a deep trace node with a wide-glyph label, a unicode breadcrumb, a
     /// long captured log line, and the countdown re-anchor a poller re-reports each beat.
     fn busy_service_burst() -> Vec<Frame> {
@@ -3740,7 +3740,7 @@ mod tests {
                 line: format!("[デプロイ] {}", "warning: unused variable `x` ".repeat(8)),
                 node: Some(7),
             }),
-            Frame::Event(Event::ServiceNextFire {
+            Frame::Event(Event::ServiceNextRun {
                 service: "デプロイ".into(),
                 next_ms: Some(59_000),
             }),
@@ -3773,7 +3773,7 @@ mod tests {
 
     #[test]
     fn apply_frame_classifies_telemetry_apart_from_state_changes() {
-        // The split the coalescing rests on: a busy fire's telemetry is `Coalesced`, a
+        // The split the coalescing rests on: a busy run's telemetry is `Coalesced`, a
         // lifecycle edge is `Now`, an ignored/carried-downstream frame is `None`. Driven over
         // a real burst (see `busy_service_burst`) so the verdict is not bought at the cost of
         // the fold — each assertion below also checks the model actually moved.
@@ -3789,7 +3789,7 @@ mod tests {
 
         // Telemetry: the trace node, the breadcrumb, the countdown re-anchor, the usage stamp.
         let burst = busy_service_burst();
-        let (trace_open, step, log, next_fire, trace_close) = (
+        let (trace_open, step, log, next_run, trace_close) = (
             burst[0].clone(),
             burst[1].clone(),
             burst[2].clone(),
@@ -3798,7 +3798,7 @@ mod tests {
         );
         assert_eq!(fold(trace_open, &mut model), Repaint::Coalesced);
         assert_eq!(fold(step, &mut model), Repaint::Coalesced);
-        assert_eq!(fold(next_fire, &mut model), Repaint::Coalesced);
+        assert_eq!(fold(next_run, &mut model), Repaint::Coalesced);
         assert_eq!(fold(trace_close, &mut model), Repaint::Coalesced);
         assert_eq!(
             fold(
@@ -3886,8 +3886,8 @@ mod tests {
                 paused: true,
             },
             Event::ServiceStopping { service: svc() },
-            Event::FireStarted { service: svc() },
-            Event::FireOk {
+            Event::RunStarted { service: svc() },
+            Event::RunOk {
                 service: svc(),
                 elapsed_ms: 4_200,
             },
@@ -3898,18 +3898,18 @@ mod tests {
         ] {
             assert_eq!(event_repaint(&event), Repaint::Now, "{event:?} is an edge");
         }
-        // The next-fire re-anchor never reaches this function (`apply_frame` matches it
+        // The next-run re-anchor never reaches this function (`apply_frame` matches it
         // first), but it classifies the same way its own arm does — no split verdict, on
-        // **both** polarities (they share `next_fire_repaint`).
+        // **both** polarities (they share `next_run_repaint`).
         assert_eq!(
-            event_repaint(&Event::ServiceNextFire {
+            event_repaint(&Event::ServiceNextRun {
                 service: svc(),
                 next_ms: Some(59_000),
             }),
             Repaint::Coalesced
         );
         assert_eq!(
-            event_repaint(&Event::ServiceNextFire {
+            event_repaint(&Event::ServiceNextRun {
                 service: svc(),
                 next_ms: None,
             }),
@@ -3918,7 +3918,7 @@ mod tests {
     }
 
     #[test]
-    fn a_clearing_next_fire_paints_the_overview_now() {
+    fn a_clearing_next_run_paints_the_overview_now() {
         // The woken poll loop blanks the countdown before it polls, and that clear is the
         // visible half of an operator `[t]` on a poller — so `apply_frame` must call it `Now`,
         // not hold it to the 1 Hz heartbeat the way it holds a live re-anchor. Asserted on
@@ -3927,11 +3927,11 @@ mod tests {
         // the exact combination that produced the ≈1 s the card was filed for.
         let mut model = model_with(vec![card("デプロイ", Badge::Idle)]);
         let sink_for =
-            |_: &str| -> Arc<dyn LogSink> { unreachable!("a next-fire frame mints no sink") };
+            |_: &str| -> Arc<dyn LogSink> { unreachable!("a next-run frame mints no sink") };
         let mut sinks: HashMap<String, Arc<dyn LogSink>> = HashMap::new();
         let mut fold = |next_ms| {
             apply_frame(
-                Frame::Event(Event::ServiceNextFire {
+                Frame::Event(Event::ServiceNextRun {
                     service: "デプロイ".into(),
                     next_ms,
                 }),
@@ -4184,7 +4184,7 @@ mod tests {
         let mut burst = busy_service_burst();
         burst.insert(
             2,
-            Frame::Event(Event::FireFailed {
+            Frame::Event(Event::RunFailed {
                 service: "デプロイ".into(),
                 reason: "step `test` exited 1".into(),
                 elapsed_ms: 4_200,
@@ -4859,7 +4859,7 @@ mod tests {
              renders and not just the bucket"
         );
         assert_eq!(web.badge, Badge::Stopped);
-        // A non-firing card carries no in-flight marker.
+        // A non-running card carries no in-flight marker.
         assert_eq!(web.in_flight_since, None);
         let worker = &model.cards[1];
         assert_eq!(worker.name, "worker");
@@ -4875,7 +4875,7 @@ mod tests {
         );
         assert!(!worker.confined);
         assert_eq!(worker.badge, Badge::Busy);
-        // The busy card's fire is back-dated ~5s so the graph shows it from attach — the
+        // The busy card's run is back-dated ~5s so the graph shows it from attach — the
         // marker sits at least `busy_ms` before the model's launch instant.
         let elapsed = model
             .started
@@ -4970,7 +4970,7 @@ mod tests {
         // `seed_from_snapshot` re-seeds the correct disk-based age the restarted daemon now
         // sends — and then the boot lifecycle's own narration arrives *live*, on the very
         // folds that stamp the anchor. `init`/`cleanup` and the boot sandbox narration run
-        // with no fire in flight, which is the client's gate.
+        // with no run in flight, which is the client's gate.
         use afkd_engine::trace::{NodeKind, NodeStatus, TraceEvent, TraceNode};
 
         // ~8h28m. Comfortably under any runner's monotonic uptime.
@@ -4996,7 +4996,7 @@ mod tests {
             .expect("the restarted daemon's disk-seeded age crosses the wire");
 
         // The restart's boot lifecycle, live: the `[sbox]` narration line and the `Sandbox`
-        // node the init run opens and closes. The card is **not** busy — no fire is in flight.
+        // node the init run opens and closes. The card is **not** busy — no run is in flight.
         model.apply_log(LogLine {
             service: "develop".into(),
             stream: afkd_engine::log::LogStream::Stdout,
@@ -5126,7 +5126,7 @@ mod tests {
                 model.cards[idx].name
             );
         }
-        // A busy card's fire clock still comes from `busy_ms` — the state age does not
+        // A busy card's run clock still comes from `busy_ms` — the state age does not
         // move it, even though it is far larger.
         let builder = &model.cards[2];
         assert!(
@@ -5136,7 +5136,7 @@ mod tests {
                 >= before
                     .checked_sub(Duration::from_millis(4_200))
                     .expect("a monotonic clock at least 5s past boot"),
-            "the fire clock stays anchored at `busy_ms`, not at the state age"
+            "the run clock stays anchored at `busy_ms`, not at the state age"
         );
         // No `state_ms` on the wire (an older daemon) leaves the model's own seed to fill
         // the anchor with the attach instant — exactly today's behaviour, no regression.
@@ -5154,7 +5154,7 @@ mod tests {
         // Attaching mid-wait: the card comes up `Queued` with the **true** dwell (from the
         // wire's `state_ms`, not the attach instant) and names the lane it is parked on —
         // both off fields already on the snapshot, which is why the wait needed no field of
-        // its own. And it seeds **no** fire clock: `busy_ms` is 0 through a wait, so the
+        // its own. And it seeds **no** run clock: `busy_ms` is 0 through a wait, so the
         // info view's `Total run time` cannot pick the wait up on a reconnect either.
         let services = vec![ServiceState {
             name: "reindexer".into(),
@@ -5187,7 +5187,7 @@ mod tests {
         );
         assert_eq!(
             card.in_flight_since, None,
-            "a wait seeds no fire clock, so the run time cannot pick it up"
+            "a wait seeds no run clock, so the run time cannot pick it up"
         );
         let entered = card
             .state_entered_at
@@ -5210,7 +5210,7 @@ mod tests {
         // is looking at its board comes up `Checking` with the **true** dwell (from the
         // wire's `state_ms`, not the attach instant), so a reconnect during a slow
         // `discuss_with` poll does not reset the number the operator is watching. It seeds
-        // **no** fire clock either: `busy_ms` is 0 through a check, so the info view's
+        // **no** run clock either: `busy_ms` is 0 through a check, so the info view's
         // `Total run time` cannot pick the check up on a reconnect. The lane the beat waited
         // on still rides the snapshot — the card keeps it — but the badge is past it.
         let services = vec![ServiceState {
@@ -5236,7 +5236,7 @@ mod tests {
         assert_eq!(card.badge, Badge::Checking);
         assert_eq!(
             card.in_flight_since, None,
-            "a check seeds no fire clock, so the run time cannot pick it up"
+            "a check seeds no run clock, so the run time cannot pick it up"
         );
         let entered = card
             .state_entered_at
@@ -5272,7 +5272,7 @@ mod tests {
     }
 
     #[test]
-    fn seed_from_snapshot_anchors_the_next_fire_deadline_and_poller_bit() {
+    fn seed_from_snapshot_anchors_the_next_run_deadline_and_poller_bit() {
         // ADR-0070: the wire's remaining `next_ms` re-anchors to a **local** deadline
         // (`now + next_ms`) so the `Next` cell counts down skew-free, and the additive
         // `is_poller` bit rides onto the card (render-unused since the `~` sigil was dropped).
@@ -5355,16 +5355,16 @@ mod tests {
         // The deadline is anchored ~40s ahead on the client's own clock (a small render-time
         // slack for the seed's `Instant::now`).
         let remaining = poll
-            .next_fire_at
+            .next_run_at
             .expect("an armed poller carries a next-check deadline")
             .saturating_duration_since(model.started);
         assert!(
             remaining >= Duration::from_secs(39) && remaining <= Duration::from_secs(41),
-            "the next-fire deadline anchors ~40s ahead, got {remaining:?}"
+            "the next-run deadline anchors ~40s ahead, got {remaining:?}"
         );
         let tick = &model.cards[1];
         assert!(!tick.is_poller);
-        assert_eq!(tick.next_fire_at, None, "no next_ms ⇒ no local deadline");
+        assert_eq!(tick.next_run_at, None, "no next_ms ⇒ no local deadline");
 
         // Render both through the pure layout: the poller's `Next` is the bare countdown
         // (same form as a scheduler), the scheduler's is blank — the whole chain
@@ -5820,7 +5820,7 @@ mod tests {
     #[test]
     fn seed_from_snapshot_seeds_daemon_usage_per_service_and_in_the_header() {
         // A client attaching to a daemon that has already spent tokens/cost reads
-        // the daemon's cumulative usage immediately — before any post-attach fire finishes.
+        // the daemon's cumulative usage immediately — before any post-attach run finishes.
         // The header aggregates across cards (`total_tokens`/`total_cost`), AND each card
         // carries its own snapshot usage (the info view is per-service), not just the sum.
         let services = vec![
@@ -5900,8 +5900,8 @@ mod tests {
 
     #[test]
     fn seed_from_snapshot_seeds_the_daemons_run_history_per_service() {
-        // A client attaching to a daemon that has been firing for days reads
-        // the whole history immediately — before any post-attach fire completes — because the
+        // A client attaching to a daemon that has been running for days reads
+        // the whole history immediately — before any post-attach run completes — because the
         // four wire counters land on the card the info view derives every run row from. This is
         // also the *only* seed a TCP attach runs, which is why it carries all four rather than
         // leaving `Total run time` to the local disk backfill.
@@ -5918,12 +5918,12 @@ mod tests {
             None,
         );
         let web = &model.cards[0];
-        assert_eq!((web.fires, web.fail), (659, 36));
+        assert_eq!((web.runs, web.fail), (659, 36));
         assert_eq!(web.busy_total, Duration::from_secs(4_920));
         assert_eq!(web.ok_busy_total, Duration::from_secs(4_380));
         // A service with no history on the wire seeds the zeros its placeholders render from.
         let worker = &model.cards[1];
-        assert_eq!((worker.fires, worker.fail), (0, 0));
+        assert_eq!((worker.runs, worker.fail), (0, 0));
         assert_eq!(worker.busy_total, Duration::ZERO);
         assert_eq!(worker.ok_busy_total, Duration::ZERO);
     }
@@ -5947,7 +5947,7 @@ mod tests {
         );
         assert_eq!(
             (
-                model.cards[0].fires,
+                model.cards[0].runs,
                 model.cards[0].fail,
                 model.cards[0].busy_total,
                 model.cards[0].ok_busy_total,
@@ -5958,40 +5958,40 @@ mod tests {
 
         let at = Instant::now();
         model.apply(
-            ServiceEvent::FireStarted {
+            ServiceEvent::RunStarted {
                 service: "web".into(),
             },
             at,
         );
         model.apply(
-            ServiceEvent::FireOk {
+            ServiceEvent::RunOk {
                 service: "web".into(),
                 elapsed: Duration::from_secs(45),
             },
             at,
         );
-        assert_eq!(model.cards[0].fires, 1, "live fires still count from zero");
+        assert_eq!(model.cards[0].runs, 1, "live runs still count from zero");
         assert_eq!(model.cards[0].ok_busy_total, Duration::from_secs(45));
     }
 
     #[test]
-    fn a_reconnect_restamps_the_run_history_and_live_fires_stack_on_it() {
+    fn a_reconnect_restamps_the_run_history_and_live_runs_stack_on_it() {
         // `seed_from_snapshot` IS the reconnect reseed path (the `tokens` argument, applied
         // to the run counters). Seed at 5 runs, reconnect at the daemon's now-larger 9: the card
-        // reads 9 — not 5 (a stale seed) and not 14 (a double count). Then a post-attach fire
+        // reads 9 — not 5 (a stale seed) and not 14 (a double count). Then a post-attach run
         // stacks *on top of* the seed rather than replacing it, which is what makes the count
         // exactly-once across the attach instant: the daemon only broadcasts a completion after
         // the client registered.
         let target = Target::Uds("/tmp/sock".into());
         let first = vec![history_seed_service("web", 5, 1, 300_000, 240_000)];
         let model = seed_from_snapshot(&first, "9.9.9", &target, None, 0, None);
-        assert_eq!(model.cards[0].fires, 5, "the initial attach reads 5");
+        assert_eq!(model.cards[0].runs, 5, "the initial attach reads 5");
 
         let second = vec![history_seed_service("web", 9, 2, 600_000, 480_000)];
         let mut model = seed_from_snapshot(&second, "9.9.9", &target, None, 0, None);
         assert_eq!(
             (
-                model.cards[0].fires,
+                model.cards[0].runs,
                 model.cards[0].fail,
                 model.cards[0].busy_total,
                 model.cards[0].ok_busy_total,
@@ -6002,13 +6002,13 @@ mod tests {
 
         let at = Instant::now();
         model.apply(
-            ServiceEvent::FireStarted {
+            ServiceEvent::RunStarted {
                 service: "web".into(),
             },
             at,
         );
         model.apply(
-            ServiceEvent::FireOk {
+            ServiceEvent::RunOk {
                 service: "web".into(),
                 elapsed: Duration::from_secs(60),
             },
@@ -6016,7 +6016,7 @@ mod tests {
         );
         assert_eq!(
             (
-                model.cards[0].fires,
+                model.cards[0].runs,
                 model.cards[0].busy_total,
                 model.cards[0].ok_busy_total,
             ),
@@ -6052,7 +6052,7 @@ mod tests {
         // A single-service selection is the 1-member case of the fan-out: `top_command`
         // returns a one-element `Vec` when the op is eligible, else an empty one.
         //
-        // An Idle selected card: stop + fire fire; start is gated out.
+        // An Idle selected card: stop + run now; start is gated out.
         let idle = model_with(vec![card("a", Badge::Idle)]);
         assert_eq!(
             top_command(&Control::StopSelected, &idle),
@@ -6066,7 +6066,7 @@ mod tests {
             )]
         );
         assert_eq!(
-            top_command(&Control::FireSelected, &idle),
+            top_command(&Control::RunSelected, &idle),
             vec![(
                 Command::Run {
                     service: "a".into()
@@ -6088,8 +6088,8 @@ mod tests {
             )]
         );
 
-        // A Stopped selected card: start fires with a `Starting` edge; restart re-arms
-        // with no local edge; stop/fire are gated out.
+        // A Stopped selected card: start runs with a `Starting` edge; restart re-arms
+        // with no local edge; stop/run are gated out.
         let stopped = model_with(vec![card("a", Badge::Stopped)]);
         assert_eq!(
             top_command(&Control::StartSelected, &stopped),
@@ -6112,9 +6112,9 @@ mod tests {
             )]
         );
         assert_eq!(top_command(&Control::StopSelected, &stopped), vec![]);
-        assert_eq!(top_command(&Control::FireSelected, &stopped), vec![]);
+        assert_eq!(top_command(&Control::RunSelected, &stopped), vec![]);
 
-        // Reload is global — it fires regardless of selection (even with no cards).
+        // Reload is global — it runs regardless of selection (even with no cards).
         assert_eq!(
             top_command(&Control::Reload, &idle),
             vec![(Command::Reload, None)]
@@ -6157,7 +6157,7 @@ mod tests {
         let verbs = [
             Control::StartSelected,
             Control::StopSelected,
-            Control::FireSelected,
+            Control::RunSelected,
             Control::RestartSelected,
             Control::QueueWiden,
             Control::QueueNarrow,
@@ -6286,7 +6286,7 @@ mod tests {
         for control in [
             Control::StartSelected,
             Control::StopSelected,
-            Control::FireSelected,
+            Control::RunSelected,
             Control::RestartSelected,
             Control::Reload,
         ] {
@@ -6357,7 +6357,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            top_command(&Control::FireSelected, &m),
+            top_command(&Control::RunSelected, &m),
             vec![
                 (
                     Command::Run {
@@ -6405,7 +6405,7 @@ mod tests {
         let m = grouped_model(vec![card("a", Badge::Stopping), card("b", Badge::Stopping)]);
         assert_eq!(top_command(&Control::StopSelected, &m), vec![]);
         assert_eq!(top_command(&Control::StartSelected, &m), vec![]);
-        assert_eq!(top_command(&Control::FireSelected, &m), vec![]);
+        assert_eq!(top_command(&Control::RunSelected, &m), vec![]);
         assert_eq!(top_command(&Control::RestartSelected, &m), vec![]);
     }
 
@@ -6558,9 +6558,9 @@ mod tests {
     }
 
     #[test]
-    fn a_group_t_with_one_eligible_member_fires_instantly_no_modal() {
+    fn a_group_t_with_one_eligible_member_runs_instantly_no_modal() {
         // The common path stays instant: a group whose only idle member is `a` (the rest
-        // running/stopped) fires that one service on the first `t` — no confirm, no extra key.
+        // running/stopped) runs that one service on the first `t` — no confirm, no extra key.
         let mut model = grouped_model(vec![
             card("a", Badge::Idle),
             card("b", Badge::Busy),
@@ -6570,7 +6570,7 @@ mod tests {
         {
             let mut writer = record_commands(&mut recorded);
             dispatch_top_control(
-                Ok(Control::FireSelected),
+                Ok(Control::RunSelected),
                 &mut model,
                 &mut writer,
                 Instant::now(),
@@ -6582,15 +6582,15 @@ mod tests {
             vec![Command::Run {
                 service: "a".into()
             }],
-            "the single eligible member fires at once"
+            "the single eligible member runs at once"
         );
         assert!(!model.is_confirming(), "one eligible member opens no modal");
     }
 
     #[test]
-    fn a_group_t_with_two_eligible_members_opens_the_fire_confirm_without_writing() {
-        // The gate: a group `t` that would fire >1 idle member writes nothing and opens the
-        // fire confirm, capturing the exact post-gate names and the skipped count.
+    fn a_group_t_with_two_eligible_members_opens_the_run_confirm_without_writing() {
+        // The gate: a group `t` that would run >1 idle member writes nothing and opens the
+        // run confirm, capturing the exact post-gate names and the skipped count.
         let mut model = grouped_model(vec![
             card("a", Badge::Idle),
             card("b", Badge::Idle),
@@ -6600,7 +6600,7 @@ mod tests {
         {
             let mut writer = record_commands(&mut recorded);
             let d = dispatch_top_control(
-                Ok(Control::FireSelected),
+                Ok(Control::RunSelected),
                 &mut model,
                 &mut writer,
                 Instant::now(),
@@ -6609,16 +6609,16 @@ mod tests {
             assert_eq!(d.step, Step::Continue);
             assert!(d.redraw, "opening the modal repaints");
         }
-        assert!(recorded.is_empty(), "the first t writes no fire");
-        assert!(model.is_confirming(), "the fire modal is up");
+        assert!(recorded.is_empty(), "the first t writes no run");
+        assert!(model.is_confirming(), "the run modal is up");
         let pending = model.pending_confirm().expect("modal is up");
-        assert_eq!(pending.verb, ConfirmVerb::Fire { skipped: 1 });
+        assert_eq!(pending.verb, ConfirmVerb::Run { skipped: 1 });
         assert_eq!(pending.targets, ["a".to_string(), "b".to_string()]);
     }
 
     #[test]
-    fn confirming_the_fire_fans_out_fire_to_the_listed_set_and_closes() {
-        // The confirm `y` on a fire verb: `ConfirmAccepted` synthesizes `FireSelected`, writing
+    fn confirming_the_run_fans_out_run_to_the_listed_set_and_closes() {
+        // The confirm `y` on a run verb: `ConfirmAccepted` synthesizes `RunSelected`, writing
         // one `Command::Run` per eligible member, then closing the modal.
         let mut model = grouped_model(vec![
             card("a", Badge::Idle),
@@ -6626,7 +6626,7 @@ mod tests {
             card("c", Badge::Busy),
         ]);
         dispatch_top_control(
-            Ok(Control::FireSelected),
+            Ok(Control::RunSelected),
             &mut model,
             &mut |_| Ok(()),
             Instant::now(),
@@ -6654,15 +6654,15 @@ mod tests {
                     service: "b".into()
                 },
             ],
-            "y fires exactly the listed set"
+            "y runs exactly the listed set"
         );
         assert!(!model.is_confirming(), "y closes the modal");
     }
 
     #[test]
-    fn the_fire_confirm_lists_exactly_the_dispatched_set_with_skipped() {
+    fn the_run_confirm_lists_exactly_the_dispatched_set_with_skipped() {
         // The confirmed set == the dispatched set: the captured names equal the service names
-        // `top_command` produces from the same `can_fire` gate, and `skipped` == the members
+        // `top_command` produces from the same `can_run` gate, and `skipped` == the members
         // that gate dropped.
         let mut model = grouped_model(vec![
             card("a", Badge::Idle),
@@ -6670,7 +6670,7 @@ mod tests {
             card("c", Badge::Idle),
             card("d", Badge::Busy),
         ]);
-        let dispatched: Vec<String> = top_command(&Control::FireSelected, &model)
+        let dispatched: Vec<String> = top_command(&Control::RunSelected, &model)
             .into_iter()
             .filter_map(|(command, _)| match command {
                 Command::Run { service } => Some(service),
@@ -6678,7 +6678,7 @@ mod tests {
             })
             .collect();
         dispatch_top_control(
-            Ok(Control::FireSelected),
+            Ok(Control::RunSelected),
             &mut model,
             &mut |_| Ok(()),
             Instant::now(),
@@ -6691,16 +6691,16 @@ mod tests {
         );
         assert_eq!(
             pending.verb,
-            ConfirmVerb::Fire { skipped: 2 },
+            ConfirmVerb::Run { skipped: 2 },
             "skipped == the ineligible members (b stopped, d busy)"
         );
     }
 
     #[test]
-    fn an_active_filter_narrows_the_fire_confirm_set() {
+    fn an_active_filter_narrows_the_run_confirm_set() {
         // The filter narrows the fan-out (both read `visible_cards`): a `/` filter hiding one
         // eligible member means the opened set == the filtered `top_command` set, proving the
-        // dialog does not fire a member the filter hid.
+        // dialog does not run a member the filter hid.
         let mut model = grouped_model(vec![
             card("keep_a", Badge::Idle),
             card("keep_b", Badge::Idle),
@@ -6712,7 +6712,7 @@ mod tests {
         }
         model.apply_intent(UiIntent::FilterConfirm);
         model.apply_intent(UiIntent::SelectFirst);
-        let dispatched: Vec<String> = top_command(&Control::FireSelected, &model)
+        let dispatched: Vec<String> = top_command(&Control::RunSelected, &model)
             .into_iter()
             .filter_map(|(command, _)| match command {
                 Command::Run { service } => Some(service),
@@ -6725,7 +6725,7 @@ mod tests {
             "the filter hides drop_c from the fan-out"
         );
         dispatch_top_control(
-            Ok(Control::FireSelected),
+            Ok(Control::RunSelected),
             &mut model,
             &mut |_| Ok(()),
             Instant::now(),
@@ -6736,7 +6736,7 @@ mod tests {
             pending.targets, dispatched,
             "the confirm lists only the filtered members"
         );
-        assert_eq!(pending.verb, ConfirmVerb::Fire { skipped: 0 });
+        assert_eq!(pending.verb, ConfirmVerb::Run { skipped: 0 });
     }
 
     /// A dispatch writer that records the [`Command`]s a keystroke put on the wire, ignoring
@@ -6792,20 +6792,20 @@ mod tests {
     }
 
     #[test]
-    fn firing_a_row_acks_in_the_footer_on_the_keystroke() {
+    fn running_a_row_acks_in_the_footer_on_the_keystroke() {
         // `[t]` folds no **optimistic** edge on purpose — the client cannot know
         // whether the beat it just woke will claim anything, so there is no honest badge for
         // it to invent locally. The acknowledgement is therefore the footer line, raised in
-        // the *same* dispatch that wrote the `Fire`, with the row itself untouched. That is
+        // the *same* dispatch that wrote the `Run`, with the row itself untouched. That is
         // no longer the whole story on screen: the daemon answers with its own `Checking`
         // within a beat and the row moves then, on a state the daemon actually observed. The
-        // flash stays regardless — it is instant, and a `Fire` the gate refuses still needs a
+        // flash stays regardless — it is instant, and a `Run` the gate refuses still needs a
         // word.
         let mut model = selected_row(Badge::Idle);
-        model.stamp_next_fire("lunchbox::デプロイ", Some(Instant::now()));
+        model.stamp_next_run("lunchbox::デプロイ", Some(Instant::now()));
         let before = model.cards[0].clone();
         let now = Instant::now();
-        let (dispatched, recorded) = dispatch_at(Control::FireSelected, &mut model, now);
+        let (dispatched, recorded) = dispatch_at(Control::RunSelected, &mut model, now);
 
         assert_eq!(
             recorded,
@@ -6816,7 +6816,7 @@ mod tests {
         );
         assert_eq!(
             model.flash_message(now),
-            Some("Fired lunchbox::デプロイ"),
+            Some("Run sent to lunchbox::デプロイ"),
             "…and acked itself in the frame that handled it"
         );
         assert!(dispatched.redraw, "the ack is something to paint");
@@ -6826,7 +6826,7 @@ mod tests {
             "no badge the daemon may never confirm"
         );
         assert_eq!(
-            model.cards[0].next_fire_at, before.next_fire_at,
+            model.cards[0].next_run_at, before.next_run_at,
             "and no countdown moved locally — the daemon's clear owns that"
         );
     }
@@ -6880,7 +6880,7 @@ mod tests {
     fn restart_on_a_poisoned_card_writes_nothing_and_flashes_nothing() {
         // The lie the poison gate removes: `[r]` on a force-abandoned card used to dispatch a
         // `Command::Restart` the daemon no-ops, and because that arm mints no optimistic edge
-        // the "no badge moved" ack fired anyway — so the footer positively asserted
+        // the "no badge moved" ack flashed anyway — so the footer positively asserted
         // `Restarting <name>` for a restart that never happened. Both halves are asserted (the
         // written frames AND the footer), because either alone would still pass a half-fix.
         let mut model = selected_row(Badge::Crashed);
@@ -6904,25 +6904,25 @@ mod tests {
     }
 
     #[test]
-    fn a_group_fire_acks_the_dispatched_count_not_the_selected_one() {
+    fn a_group_run_acks_the_dispatched_count_not_the_selected_one() {
         // A group `[t]` reaches the wire only through the confirm modal's `y`, which
         // re-gates — so the ack must count what was *dispatched*. Four selected, three
         // displayed in the modal (one is `Starting`), and a daemon event flips a fourth to
-        // `Busy` while the modal is up: only the post-gate count can produce "Fired 2".
+        // `Busy` while the modal is up: only the post-gate count can produce "Run sent to 2".
         let mut model = grouped_model(vec![
             card("lunchbox::デプロイ", Badge::Idle),
             card("lunchbox::reindex", Badge::Idle),
             card("lunchbox::kanban", Badge::Idle),
             card("lunchbox::warm", Badge::Starting),
         ]);
-        let recorded = dispatch_recording(Control::FireSelected, &mut model);
+        let recorded = dispatch_recording(Control::RunSelected, &mut model);
         assert!(recorded.is_empty(), "the first t writes nothing");
-        let pending = model.pending_confirm().expect("the fire modal is up");
+        let pending = model.pending_confirm().expect("the run modal is up");
         assert_eq!(pending.targets.len(), 3, "the Starting member is skipped");
 
-        // A fire starts on one of the listed members while the operator reads the modal.
+        // A run starts on one of the listed members while the operator reads the modal.
         model.apply(
-            ServiceEvent::FireStarted {
+            ServiceEvent::RunStarted {
                 service: "lunchbox::kanban".into(),
             },
             Instant::now(),
@@ -6944,7 +6944,7 @@ mod tests {
         );
         assert_eq!(
             model.flash_message(now),
-            Some("Fired 2 services"),
+            Some("Run sent to 2 services"),
             "selected 4, displayed 3, dispatched 2"
         );
     }
@@ -7000,8 +7000,8 @@ mod tests {
         // reaches the wire, nothing repaints, and there is nothing to acknowledge.
         let mut model = selected_row(Badge::Starting);
         let now = Instant::now();
-        let (dispatched, recorded) = dispatch_at(Control::FireSelected, &mut model, now);
-        assert!(recorded.is_empty(), "a Starting card cannot fire");
+        let (dispatched, recorded) = dispatch_at(Control::RunSelected, &mut model, now);
+        assert!(recorded.is_empty(), "a Starting card cannot run");
         assert!(!dispatched.redraw, "a gated no-op paints nothing");
         assert_eq!(model.flash_message(now), None);
 
@@ -7010,7 +7010,7 @@ mod tests {
         let mut draining = selected_row(Badge::Idle);
         draining.begin_quitting(Instant::now());
         for control in [
-            Control::FireSelected,
+            Control::RunSelected,
             Control::RestartSelected,
             Control::Reload,
         ] {
@@ -7039,15 +7039,15 @@ mod tests {
     }
 
     #[test]
-    fn a_lost_write_on_a_fire_flashes_nothing() {
+    fn a_lost_write_on_a_run_flashes_nothing() {
         // The ack is posted only after every write landed, so a fan-out that died
-        // mid-write leaves no "Fired 3 services" on screen for a session that just ended.
+        // mid-write leaves no "Run sent to 3 services" on screen for a session that just ended.
         let mut model = grouped_model(vec![
             card("lunchbox::デプロイ", Badge::Idle),
             card("lunchbox::reindex", Badge::Idle),
         ]);
-        dispatch_recording(Control::FireSelected, &mut model);
-        assert!(model.is_confirming(), "the fire modal is up before y");
+        dispatch_recording(Control::RunSelected, &mut model);
+        assert!(model.is_confirming(), "the run modal is up before y");
 
         let now = Instant::now();
         let mut broken = |_: &Frame| -> io::Result<()> {
@@ -7438,7 +7438,7 @@ mod tests {
     #[test]
     fn a_reconnect_snapshot_seeds_a_plain_crashed_service_with_fail_zero() {
         // Durability leg of the orange-diamond AC: a service that crashed while the client was
-        // disconnected must come back `Crashed` — and, since a crash is an init fault, not a fire
+        // disconnected must come back `Crashed` — and, since a crash is an init fault, not a run
         // failure — with `fail == 0`. The crash leg has to ride the badge: the icon predicate
         // reads `fail > 0 || Crashed`, and the wire's fault counter is the *run* history
         // (`run_failures_total`), which a crash leaves at zero because it left no run dir. The
@@ -7457,7 +7457,7 @@ mod tests {
         assert_eq!(card.badge, Badge::Crashed, "the coarse state seeds Crashed");
         assert_eq!(
             card.fail, 0,
-            "a crash is not a fire failure — the counter seeds 0"
+            "a crash is not a run failure — the counter seeds 0"
         );
         assert!(
             !card.poisoned,
@@ -7480,7 +7480,7 @@ mod tests {
     }
 
     #[test]
-    fn fire_and_force_mint_no_optimistic_edge() {
+    fn run_and_force_mint_no_optimistic_edge() {
         // The premise the `awaited_service` widening rests on (ADR-0079 §2a): `[t]` and the
         // force confirm dispatch a command and fold **nothing** locally, so the
         // `Meta::ControlNoOp` they now earn has no edge of their own to revert. Asserted
@@ -7490,8 +7490,8 @@ mod tests {
         let stopping = card("lunchbox::develop", Badge::Stopping);
         let edge = command_for_card;
         assert!(
-            matches!(edge(&Control::FireSelected, &idle), Some((_, None))),
-            "`t` sends a fire and folds nothing"
+            matches!(edge(&Control::RunSelected, &idle), Some((_, None))),
+            "`t` sends a run and folds nothing"
         );
         assert!(
             matches!(edge(&Control::ForceConfirmed, &stopping), Some((_, None))),

@@ -10,7 +10,7 @@
 //!
 //! The door clause is [`Member::Queued`]'s. A copy parked at a queue's door is proof the
 //! **lane** is the bottleneck, not the pool: a minted copy would join the same line one
-//! deeper and could not fire any sooner, so the pool holds where it is until the lane
+//! deeper and could not run any sooner, so the pool holds where it is until the lane
 //! admits somebody. That makes a narrowed lane a real throttle — `afkd_queue <lane>
 //! { parallelism 0 }` stops the pools on it, and widening it starts them again.
 //!
@@ -64,7 +64,7 @@ use crate::{sandbox_registry, DaemonLog, LogFormat};
 pub(crate) const IDLE_COOL_DOWN: Duration = Duration::from_secs(600);
 
 /// How often the controller re-decides. Only the cool-down needs a clock at all, so the
-/// tick is coarse: a second's latency on a mint is invisible beside a fire.
+/// tick is coarse: a second's latency on a mint is invisible beside a run.
 const TICK: Duration = Duration::from_secs(1);
 
 /// How many consecutive mints may crash on `init` before the pool stops minting. The
@@ -75,7 +75,7 @@ const MINT_CRASH_LIMIT: u32 = 3;
 
 /// How long a committed retire may go unsettled before the pool takes its slot back.
 ///
-/// A `Stop` is cooperative and open-ended: the copy finishes the fire it is in, runs its
+/// A `Stop` is cooperative and open-ended: the copy finishes the run it is in, runs its
 /// `cleanup`, and only then parks — for an agent service, tens of minutes. So the bound is
 /// generous rather than tight. It exists for one failure only: a stop that *never* settles
 /// — a wedged `cleanup`, a leaked thread — must not disable this pool's retiring for the
@@ -94,13 +94,13 @@ enum Member {
     /// Armed and unoccupied since this instant — the pool's spare capacity.
     Idle {
         /// When this idle spell began. Refreshed by a real state change (an arm, a
-        /// finished fire), **never** by a poll: a beat that restarted the clock would
+        /// finished run), **never** by a poll: a beat that restarted the clock would
         /// keep a spare poller from ever cooling down.
         since: Instant,
     },
-    /// Occupied: a fire is running.
+    /// Occupied: a run is running.
     Busy,
-    /// Parked at a queue's door, waiting for the lane to admit its fire. Neither capacity
+    /// Parked at a queue's door, waiting for the lane to admit its run. Neither capacity
     /// nor something to mint against — another copy joins the same line one deeper — and
     /// deliberately clockless: a wait starts no idle spell, and a waiter is never retired
     /// for age. Named for the word the rest of the system already uses on this edge
@@ -151,7 +151,7 @@ struct Pool {
     /// an unsettled stop from disabling this pool's shrinking forever — when it has been
     /// held past [`RETIRE_SETTLE_LIMIT`]. Kept apart from `minting` deliberately: a drain
     /// is graceful and open-ended, so serialising a mint behind one would pause the pool's
-    /// invariant for as long as that copy's fire plus `cleanup` takes — see [`decide`].
+    /// invariant for as long as that copy's run plus `cleanup` takes — see [`decide`].
     retiring: Option<(usize, Instant)>,
     /// Set by a reload whose base changed or left the config: retire every ephemeral,
     /// one at a time, regardless of idleness and cool-down. New mints (once the flag
@@ -226,12 +226,12 @@ fn instance_index(base: &str, name: &str) -> Option<usize> {
 ///    block a mint. The retiring copy keeps its index in `taken` until it drops, so a
 ///    concurrent mint takes a different, free index and cannot `Insert` onto a name the
 ///    supervisor still holds — the hazard `taken` exists for. Serialising the mint behind
-///    the drain instead would pause the invariant for as long as that copy's fire plus
+///    the drain instead would pause the invariant for as long as that copy's run plus
 ///    `cleanup` takes, and forever if the stop wedges. Overshoot is accepted and
 ///    self-correcting: if the drain lands just after the mint the pool briefly holds two
 ///    spares and the cool-down sheds one, which is the ordinary shrink path. A copy with
 ///    its stop on the wire is never counted as idle, whatever its last folded edge said —
-///    a late `fire_ok` must not let a doomed copy pose as the pool's warm spare. The
+///    a late `run_ok` must not let a doomed copy pose as the pool's warm spare. The
 ///    retire slot is **bounded**: a stop unsettled for [`RETIRE_SETTLE_LIMIT`] releases it
 ///    ([`Autoscale::expire_retire`]), so a copy that never parks cannot disable this
 ///    pool's shrinking for the rest of the run.
@@ -240,7 +240,7 @@ fn instance_index(base: &str, name: &str) -> Option<usize> {
 ///    `retiring`. A copy parked at a lane's door counts as stoppable here, or a drain
 ///    declared while the lane is shut would find nothing to stop, never clear the flag,
 ///    and answer `None` for the rest of the run. The `Stop` cuts the wait cleanly — the
-///    waiter is dropped and the fire simply never runs — which is what a forced drain
+///    waiter is dropped and the run simply never starts — which is what a forced drain
 ///    wants.
 /// 3. A base that is absent (never armed, or parked/stopped by the operator), retiring or
 ///    crashed ⇒ **no mint**. The pool is parked: it is out of service, so it grows for
@@ -270,7 +270,7 @@ fn instance_index(base: &str, name: &str) -> Option<usize> {
 ///    base to hand work to, and a parked pool has nothing to be warm for, so it sheds
 ///    every cooled copy down to and including the last — stopping the base stops the
 ///    work. Still one at a time, still on the clocks: a copy that is `Busy` or `Queued`
-///    when its base parks finishes its fire — or waits the lane out — and goes when it
+///    when its base parks finishes its run — or waits the lane out — and goes when it
 ///    next reads idle. A `Queued` copy is never *chosen* here: it is not idle, so it holds
 ///    no clock this rule could read, and nothing retires it for age.
 /// 7. Otherwise nothing.
@@ -302,7 +302,7 @@ fn decide(pool: &Pool, now: Instant, cool_down: Duration) -> Option<Action> {
         .members
         .iter()
         // The copy whose `Stop` is on the wire is not capacity, whatever its last folded
-        // edge said: a trigger that wins a fire before the drive loop observes the token
+        // edge said: a trigger that wins a run before the drive loop observes the token
         // folds it back to `Idle`, and counting that as the pool's spare would decline
         // the mint — for as long as the drain takes, and forever if the stop wedges.
         .filter(|(k, _)| Some(**k) != pool.retiring_index())
@@ -312,7 +312,7 @@ fn decide(pool: &Pool, now: Instant, cool_down: Duration) -> Option<Action> {
         })
         .collect();
     // A copy at a lane's door proves the *lane* is the bottleneck, not the pool: a minted
-    // copy would join the same line behind it, one deeper, and could not fire any sooner.
+    // copy would join the same line behind it, one deeper, and could not run any sooner.
     // So the pool holds where it is until the lane admits somebody. No `retiring_index`
     // filter, unlike `idle` above: the states are exclusive, so a member whose `Stop` is on
     // the wire reads `Retiring` and can never also read `Queued`.
@@ -615,7 +615,7 @@ impl Autoscale {
             return self.mint_failed(base, index, "the build handles are not attached");
         };
         // The controller hands **itself** as the reporter, so the copy's own events reach
-        // the fold — without it a minted copy would never be seen to arm, fire or park.
+        // the fold — without it a minted copy would never be seen to arm, run or park.
         let Some(me) = self.me.upgrade() else {
             return; // Teardown: abandoning the mint is correct.
         };
@@ -983,8 +983,8 @@ impl Reporter for Autoscale {
         self.set_member(service, Member::Retiring);
     }
 
-    fn fire_started(&self, service: &str) {
-        self.inner.fire_started(service);
+    fn run_started(&self, service: &str) {
+        self.inner.run_started(service);
         self.set_member(service, Member::Busy);
     }
 
@@ -992,13 +992,13 @@ impl Reporter for Autoscale {
         self.inner.step_entered(service, breadcrumb);
     }
 
-    fn fire_ok(&self, service: &str, elapsed: Duration) {
-        self.inner.fire_ok(service, elapsed);
+    fn run_ok(&self, service: &str, elapsed: Duration) {
+        self.inner.run_ok(service, elapsed);
         self.set_member(service, self.idle_now());
     }
 
-    fn fire_failed(&self, service: &str, reason: &str, elapsed: Duration) {
-        self.inner.fire_failed(service, reason, elapsed);
+    fn run_failed(&self, service: &str, reason: &str, elapsed: Duration) {
+        self.inner.run_failed(service, reason, elapsed);
         self.set_member(service, self.idle_now());
     }
 
@@ -1103,16 +1103,16 @@ impl Reporter for Autoscale {
         self.draining.store(true, Ordering::SeqCst);
     }
 
-    fn service_next_fire(&self, service: &str, remaining: Option<Duration>) {
-        self.inner.service_next_fire(service, remaining);
+    fn service_next_run(&self, service: &str, remaining: Option<Duration>) {
+        self.inner.service_next_run(service, remaining);
     }
 
     fn queue_waiting(&self, service: &str, queue: &str) {
         self.inner.queue_waiting(service, queue);
         // **A wait at a door is not work.** Folding this `Busy` would make the pool grow
-        // against a lane that admits nothing: each held fire takes the last idle copy, the
+        // against a lane that admits nothing: each held run takes the last idle copy, the
         // tick mints another, and its first beat parks at the same door. Both closes
-        // already exist and stay as written — `fire_started` when the lane admits the fire
+        // already exist and stay as written — `run_started` when the lane admits the run
         // (`QueuedRunner` sits outside `ReportingRunner`, so the order is strictly
         // `Idle → Queued → Busy`), and `check_started` when a claim-bearing beat wins the
         // lane. A wait a stop cuts short is closed by neither, by contract; the drain's own
@@ -1311,7 +1311,7 @@ mod tests {
         "#;
 
     /// The config at fault: the same `instances auto` pool, on a **paused** lane. The
-    /// lane admits nothing, so every fire parks at its door.
+    /// lane admits nothing, so every run parks at its door.
     const HELD: &str = r#"
         queue hold { parallelism 0 }
         service bosse {
@@ -1501,7 +1501,7 @@ mod tests {
         // The regression this change exists for. A cooled spare is only ever retired while
         // a second member is idle — but nothing stops that one taking work a moment
         // later. Then every live member is busy, no copy is idle, and the pool must grow
-        // even though a copy is still draining: a graceful stop runs its in-flight fire
+        // even though a copy is still draining: a graceful stop runs its in-flight run
         // and its `cleanup` to completion, so the window is however long that takes.
         let now = Instant::now();
         let mut pool = pool_with(&[(0, Member::Busy), (1, Member::Retiring), (2, Member::Busy)]);
@@ -1516,7 +1516,7 @@ mod tests {
     #[test]
     fn a_copy_with_its_stop_on_the_wire_is_never_the_spare() {
         // A copy whose `Stop` is on the wire can report itself idle again: if its trigger
-        // wins a fire before the drive loop observes the token, `fire_started`/`fire_ok`
+        // wins a run before the drive loop observes the token, `run_started`/`run_ok`
         // fold it straight back to `Busy`/`Idle`. Counting that as the pool's warm spare
         // would decline the mint for the whole drain — and forever if the stop wedges.
         let now = Instant::now();
@@ -1773,10 +1773,10 @@ mod tests {
     #[test]
     fn every_close_of_a_lane_wait_lands_where_the_policy_needs_it() {
         // The ordinary runner path: `QueuedRunner` sits outside `ReportingRunner`, so the
-        // lane's grant is strictly followed by the fire's own start — `Idle → Queued →
+        // lane's grant is strictly followed by the run's own start — `Idle → Queued →
         // Busy`, one direction.
         let h = waiting_at_the_door();
-        h.autoscale.fire_started("bosse");
+        h.autoscale.run_started("bosse");
         assert_eq!(h.members("bosse"), vec![(0, Member::Busy)]);
 
         // The claim-bearing path: the beat raises `check_started` the instant it wins the
@@ -1885,7 +1885,7 @@ mod tests {
     fn retire_all_drains_a_queued_ephemeral() {
         // A reload-forced drain must be able to stop a copy parked at a shut door, or the
         // flag never clears and this pool answers `None` for the rest of the run. The
-        // `Stop` drops the waiter, so the fire simply never runs — what a drain wants.
+        // `Stop` drops the waiter, so the run simply never starts — what a drain wants.
         let now = Instant::now();
         let mut pool = pool_with(&[(0, idle_for(now, Duration::ZERO)), (1, Member::Queued)]);
         pool.retire_all = true;
@@ -1951,7 +1951,7 @@ mod tests {
         h.clock.advance(TEST_COOL_DOWN);
         let _ = h.drain();
 
-        h.autoscale.fire_started("bosse+1");
+        h.autoscale.run_started("bosse+1");
         assert_eq!(
             h.autoscale.commit_retire("bosse", 1),
             None,
@@ -1961,9 +1961,9 @@ mod tests {
         assert_eq!(h.members("bosse")[1], (1, Member::Busy), "not overwritten");
         assert_eq!(h.autoscale.pools()["bosse"].retiring_index(), None);
 
-        // The fire ends and the copy is idle again: now the very same commit goes
+        // The run ends and the copy is idle again: now the very same commit goes
         // through, taking the slot and marking the member.
-        h.autoscale.fire_ok("bosse+1", Duration::ZERO);
+        h.autoscale.run_ok("bosse+1", Duration::ZERO);
         assert_eq!(
             h.autoscale.commit_retire("bosse", 1),
             Some(("bosse+1".to_string(), "idle past the cool-down")),
@@ -1988,7 +1988,7 @@ mod tests {
             }
             "#,
         );
-        h.autoscale.fire_started("bosse+1");
+        h.autoscale.run_started("bosse+1");
         assert_eq!(
             h.autoscale.commit_retire("bosse", 1),
             Some(("bosse+1".to_string(), "pool base changed")),
@@ -2053,7 +2053,7 @@ mod tests {
 
         // B3's second half: a wedged retire must not disable minting for the rest of the
         // run. Occupy the base and the pool grows again — around the poisoned index.
-        h.autoscale.fire_started("bosse");
+        h.autoscale.run_started("bosse");
         h.autoscale.tick();
         assert_eq!(
             h.drain(),
@@ -2070,11 +2070,11 @@ mod tests {
         h.autoscale.service_armed("bosse");
         h.autoscale.service_armed("bosse+1");
         h.autoscale.service_armed("bosse+2");
-        // A bare `fire_ok` on an already-idle member is swallowed by the poll guard, so
-        // the later stamp is earned through a real fire — a minute after the arms.
+        // A bare `run_ok` on an already-idle member is swallowed by the poll guard, so
+        // the later stamp is earned through a real run — a minute after the arms.
         h.clock.advance(Duration::from_secs(60));
-        h.autoscale.fire_started("bosse+2");
-        h.autoscale.fire_ok("bosse+2", Duration::ZERO);
+        h.autoscale.run_started("bosse+2");
+        h.autoscale.run_ok("bosse+2", Duration::ZERO);
         h.clock.advance(TEST_COOL_DOWN);
         let _ = h.drain();
     }
@@ -2082,7 +2082,7 @@ mod tests {
     #[test]
     fn a_retire_that_never_settles_expires_and_frees_the_pool() {
         // The freeze this change is about: a `Stop` is cooperative and open-ended, so a copy
-        // whose fire or `cleanup` never returns holds the retire slot — and on master
+        // whose run or `cleanup` never returns holds the retire slot — and on master
         // holds it for the rest of the daemon's life, with every later cool-down ignored.
         // The slot expires instead, and the pool sheds a *different* cooled spare while
         // the wedged one drains. Up to the boundary the one-at-a-time guarantee is
@@ -2158,7 +2158,7 @@ mod tests {
 
         // The base takes work while the copy hangs in its drain: no member is idle, which
         // is the exact load rule 5 exists for.
-        h.autoscale.fire_started("bosse");
+        h.autoscale.run_started("bosse");
         h.clock.advance(RETIRE_SETTLE_LIMIT);
         h.autoscale.tick();
         assert_eq!(
@@ -2234,11 +2234,11 @@ mod tests {
         assert_eq!(h.drain(), vec!["Stop:bosse+1".to_string()]);
 
         // Five sixths of the bound, spent ticking and folding unrelated edges: the base
-        // fires and falls idle again between every tick.
+        // runs and falls idle again between every tick.
         for _ in 0..5 {
             h.clock.advance(RETIRE_SETTLE_LIMIT / 6);
-            h.autoscale.fire_started("bosse");
-            h.autoscale.fire_ok("bosse", Duration::ZERO);
+            h.autoscale.run_started("bosse");
+            h.autoscale.run_ok("bosse", Duration::ZERO);
             h.autoscale.tick();
             assert_eq!(
                 h.drain(),
@@ -2267,7 +2267,7 @@ mod tests {
             Vec::<String>::new(),
             "the base is never removed or un-carded",
         );
-        h.autoscale.fire_started("bosse+1");
+        h.autoscale.run_started("bosse+1");
         h.autoscale.tick();
         assert_eq!(h.drain(), Vec::<String>::new(), "a parked pool never grows");
 
@@ -2278,11 +2278,11 @@ mod tests {
         assert_eq!(
             h.drain(),
             Vec::<String>::new(),
-            "a busy copy finishes its fire"
+            "a busy copy finishes its run"
         );
 
-        // Its fire ends and its idle spell starts here, so the next tick is still early.
-        h.autoscale.fire_ok("bosse+1", Duration::ZERO);
+        // Its run ends and its idle spell starts here, so the next tick is still early.
+        h.autoscale.run_ok("bosse+1", Duration::ZERO);
         h.autoscale.tick();
         assert_eq!(h.drain(), Vec::<String>::new(), "the idle clock restarted");
 
@@ -2367,7 +2367,7 @@ mod tests {
         assert_eq!(h.members("bosse"), vec![(0, h.members("bosse")[0].1)]);
 
         // The index came back: the next mint reuses it rather than skipping to 2.
-        h.autoscale.fire_started("bosse");
+        h.autoscale.run_started("bosse");
         h.autoscale.tick();
         assert_eq!(
             h.drain(),
@@ -2384,7 +2384,7 @@ mod tests {
         // removal (leaving the entry behind forever) and pull the card mid-`cleanup`.
         let h = Harness::new(POOLED);
         h.autoscale.service_armed("bosse");
-        h.autoscale.fire_started("bosse");
+        h.autoscale.run_started("bosse");
         h.autoscale.tick();
         assert_eq!(
             h.drain(),
@@ -2414,7 +2414,7 @@ mod tests {
         // tries, and the fourth tick decides nothing at all.
         let h = Harness::new(POOLED);
         h.autoscale.service_armed("bosse");
-        h.autoscale.fire_started("bosse");
+        h.autoscale.run_started("bosse");
         for attempt in 1..=MINT_CRASH_LIMIT {
             h.autoscale.tick();
             assert_eq!(
@@ -2745,8 +2745,8 @@ mod tests {
         };
 
         // A mint: both live members are occupied, so the pool grows a copy of its own name.
-        h.autoscale.fire_started("bosse");
-        h.autoscale.fire_started("bosse+1");
+        h.autoscale.run_started("bosse");
+        h.autoscale.run_started("bosse+1");
         h.autoscale.tick();
         let mut sent = h.drain_scoped();
         assert_eq!(labels(&sent), ["Insert:bosse+2", "Start:bosse+2"]);
@@ -2893,7 +2893,7 @@ mod tests {
         // The base goes busy again: a new copy is minted, and it carries the **new**
         // recipe (the reloaded 5m cadence), because the mint reads the config-of-record
         // the hand-off swapped in.
-        h.autoscale.fire_started("bosse");
+        h.autoscale.run_started("bosse");
         h.autoscale.tick();
         assert_eq!(
             h.drain(),
@@ -2932,7 +2932,7 @@ mod tests {
         // mint from, so it never grows again.
         h.autoscale.service_paused("bosse+1", true);
         let _ = h.drain();
-        h.autoscale.fire_started("bosse");
+        h.autoscale.run_started("bosse");
         h.autoscale.tick();
         assert_eq!(h.drain(), Vec::<String>::new());
     }
@@ -2955,7 +2955,7 @@ mod tests {
 
         // `bosse+1` is live but is not the pool's member — the pool steps over it.
         h.autoscale.service_armed("bosse");
-        h.autoscale.fire_started("bosse");
+        h.autoscale.run_started("bosse");
         h.autoscale.tick();
         assert_eq!(
             h.drain(),
@@ -3132,8 +3132,8 @@ mod tests {
         /// This is what every `clock.advance` and every `tick()` below is sequenced on.
         /// A bare [`Self::wait_for`] returns on the *recorded* event, which is strictly
         /// earlier: the decorator forwards to `inner` before it folds, in every method
-        /// these fixtures wait on (`service_armed`, `service_stopping`, `fire_started`,
-        /// `fire_ok`), so an `advance` or a `tick` sequenced on the record alone can land
+        /// these fixtures wait on (`service_armed`, `service_stopping`, `run_started`,
+        /// `run_ok`), so an `advance` or a `tick` sequenced on the record alone can land
         /// in the gap — stamping an idle spell with the *advanced* now (the cool-down then
         /// never trips), or letting a member still folded `Idle`/`Busy` answer the rule.
         /// Built on [`Self::wait_until`], so the 15 s bound and the failure message stay
@@ -3173,11 +3173,11 @@ mod tests {
     /// the moment the tick decides, not a timing hope.
     ///
     /// Deterministic on the same terms as its siblings below: `every "1h"` plus
-    /// [`ServiceControl::Fire`] instead of a beat — [`afkd_engine::trigger::IntervalTrigger`]
-    /// anchors its deadline *before* the first wait and a forced fire re-anchors it a fresh hour
-    /// out — strictly *further* from firing, never nearer — and the [`ManualClock`] is handed to
+    /// [`ServiceControl::Run`] instead of a beat — [`afkd_engine::trigger::IntervalTrigger`]
+    /// anchors its deadline *before* the first wait and a forced run re-anchors it a fresh hour
+    /// out — strictly *further* from running, never nearer — and the [`ManualClock`] is handed to
     /// [`Autoscale::install`] alone while `crate::build_first` builds the services on the system
-    /// clock, so `clock.advance` provokes no beat. Nothing therefore fires on its own, and no stray `fire_ok` can
+    /// clock, so `clock.advance` provokes no beat. Nothing therefore runs on its own, and no stray `run_ok` can
     /// re-stamp an idle spell between an `advance` and a `tick`. The guards are
     /// per-instance (`hold-$AFKD_INSTANCE`), so only the copy the test has made a FIFO for
     /// ever blocks.
@@ -3215,11 +3215,11 @@ mod tests {
             "the base ran its own init with AFKD_INSTANCE=0",
         );
 
-        // Wedge the base's fire: opening the read end returns exactly when the child is
+        // Wedge the base's run: opening the read end returns exactly when the child is
         // live, so the pool provably has no idle copy when the tick below decides. The
         // *fold* is later than the child, though, so the mint waits on the table too —
         // a base still folded `Idle` is a spare, and rule 5 would decline.
-        run.control.send(ServiceControl::Fire {
+        run.control.send(ServiceControl::Run {
             name: "bosse".into(),
         });
         let ready_end = std::fs::File::open(&ready).expect("open the ready FIFO");
@@ -3238,12 +3238,12 @@ mod tests {
             run.status_names(),
         );
 
-        // Release the wedged fire; both copies fall idle, and the clock crosses the
+        // Release the wedged run; both copies fall idle, and the clock crosses the
         // cool-down. Waiting for the *folds* before the advance is what makes the
         // cool-down real: the idle spells are then stamped with the pre-advance now, so
         // the tick sees the full `TEST_COOL_DOWN` elapsed rather than zero.
         release(&hold);
-        run.wait_for("fire_ok:bosse");
+        run.wait_for("run_ok:bosse");
         // The wedged child's write end closes with it, so this returns once it is gone.
         drain_to_eof(ready_end);
         run.wait_member("`bosse` to fold idle", "bosse", 0, folded_idle);
@@ -3327,11 +3327,11 @@ mod tests {
     /// held the mint too — which for a stop that never settles is forever: the pool keeps
     /// serving with the members it has and silently never grows again.
     ///
-    /// Deterministic throughout. `every "1h"` plus [`ServiceControl::Fire`] instead of a
+    /// Deterministic throughout. `every "1h"` plus [`ServiceControl::Run`] instead of a
     /// beat: [`afkd_engine::trigger::IntervalTrigger`] anchors its deadline *before* the
-    /// first wait, so nothing fires on its own, and a forced fire inserts exactly one run and
-    /// pushes its next fire a fresh hour past that run — further out, never nearer. No
-    /// spontaneous fire can flicker a member `Busy` at a tick, and no `fire_ok` can reset an
+    /// first wait, so nothing runs on its own, and a forced run inserts exactly one run and
+    /// pushes its next run a fresh hour past that run — further out, never nearer. No
+    /// spontaneous run can flicker a member `Busy` at a tick, and no `run_ok` can reset an
     /// idle clock between an `advance` and a `tick`. Every wait
     /// is a FIFO rendezvous or a bounded `wait_for`, so a regression fails rather than
     /// wedging. The guards are per-instance (`hold-$AFKD_INSTANCE`), so only the copy the
@@ -3340,7 +3340,7 @@ mod tests {
     fn a_pool_grows_while_a_copy_is_wedged_in_its_cleanup() {
         let home = tempfile::TempDir::new().unwrap();
         let work = home.path().to_path_buf();
-        // The base's fire guard, and the copy's `cleanup` guard, each created only when
+        // The base's run guard, and the copy's `cleanup` guard, each created only when
         // the test wants that instance to park.
         let (ready, hold) = (work.join("ready-0"), work.join("hold-0"));
         let (cready, chold) = (work.join("cready-1"), work.join("chold-1"));
@@ -3374,7 +3374,7 @@ mod tests {
         run.wait_for("armed:bosse");
 
         // Round one: the base takes work, so the pool has no spare and grows.
-        run.control.send(ServiceControl::Fire {
+        run.control.send(ServiceControl::Run {
             name: "bosse".into(),
         });
         let ready_end = std::fs::File::open(&ready).expect("open the ready FIFO");
@@ -3395,7 +3395,7 @@ mod tests {
         // advance waits on the folds, not on the records: an idle spell stamped after it
         // carries the advanced now, and could never cool.
         release(&hold);
-        run.wait_for("fire_ok:bosse");
+        run.wait_for("run_ok:bosse");
         drain_to_eof(ready_end);
         run.wait_member("`bosse` to fold idle", "bosse", 0, folded_idle);
         run.wait_member("`bosse+1` to fold idle", "bosse", 1, folded_idle);
@@ -3408,7 +3408,7 @@ mod tests {
 
         // Round two: the base takes work again. Every live member is now busy or
         // draining, and no copy is idle — the exact load the invariant exists for.
-        run.control.send(ServiceControl::Fire {
+        run.control.send(ServiceControl::Run {
             name: "bosse".into(),
         });
         let ready_end = std::fs::File::open(&ready).expect("re-open the ready FIFO");
@@ -3490,7 +3490,7 @@ mod tests {
     /// the first still drains, and the wedged copy still drops normally when it lands.
     ///
     /// Deterministic on the same terms as the test above: `every "1h"` plus
-    /// [`ServiceControl::Fire`], every wait a FIFO rendezvous or a bounded `wait_for`, and
+    /// [`ServiceControl::Run`], every wait a FIFO rendezvous or a bounded `wait_for`, and
     /// the two copies given strictly different idle stamps so the shed order is proved.
     #[test]
     fn a_wedged_drain_stops_freezing_the_pool_over_a_real_supervisor() {
@@ -3532,7 +3532,7 @@ mod tests {
 
         // Grow the pool to base + two copies, each mint decided while every live member is
         // provably busy on a FIFO.
-        run.control.send(ServiceControl::Fire {
+        run.control.send(ServiceControl::Run {
             name: "bosse".into(),
         });
         let ready_end = std::fs::File::open(&ready).expect("open the base's ready FIFO");
@@ -3541,7 +3541,7 @@ mod tests {
         run.wait_for("armed:bosse+1");
         mkfifo(&ready1);
         mkfifo(&hold1);
-        run.control.send(ServiceControl::Fire {
+        run.control.send(ServiceControl::Run {
             name: "bosse+1".into(),
         });
         let ready1_end = std::fs::File::open(&ready1).expect("open the copy's ready FIFO");
@@ -3556,16 +3556,16 @@ mod tests {
         mkfifo(&cready);
         mkfifo(&chold);
         release(&hold1);
-        run.wait_for("fire_ok:bosse+1");
+        run.wait_for("run_ok:bosse+1");
         drain_to_eof(ready1_end);
         run.wait_member("`bosse+1` to fold idle", "bosse", 1, folded_idle);
         run.clock.advance(Duration::from_secs(60));
-        run.control.send(ServiceControl::Fire {
+        run.control.send(ServiceControl::Run {
             name: "bosse+2".into(),
         });
-        run.wait_for("fire_ok:bosse+2");
+        run.wait_for("run_ok:bosse+2");
         release(&hold);
-        run.wait_for("fire_ok:bosse");
+        run.wait_for("run_ok:bosse");
         drain_to_eof(ready_end);
 
         // The cool-down retires the colder spare — and its `cleanup` parks on the FIFO, so
@@ -3667,16 +3667,16 @@ mod tests {
     /// daemon's life — so stopping the service does not stop the work.
     ///
     /// Deterministic on the same terms as the test above: `every "1h"` plus
-    /// [`ServiceControl::Fire`], so nothing fires on its own and no stray `fire_ok` resets
+    /// [`ServiceControl::Run`], so nothing runs on its own and no stray `run_ok` resets
     /// an idle clock between an `advance` and a `tick`. The two copies are given strictly
-    /// different idle stamps (`bosse+2` is fired a minute later), so the shed order is
+    /// different idle stamps (`bosse+2` is run a minute later), so the shed order is
     /// proved rather than resting on a tie-break.
     #[test]
     fn stopping_the_base_drains_its_pool_over_a_real_supervisor() {
         let home = tempfile::TempDir::new().unwrap();
         let work = home.path().to_path_buf();
         // One wedge per copy the test wants to hold busy; instance 2 gets none, so its
-        // fires return at once.
+        // runs return at once.
         let (ready, hold) = (work.join("ready-0"), work.join("hold-0"));
         let (ready1, hold1) = (work.join("ready-1"), work.join("hold-1"));
         mkfifo(&ready);
@@ -3706,7 +3706,7 @@ mod tests {
 
         // Grow the pool to base + two copies, each mint decided while every live member
         // is provably busy on a FIFO.
-        run.control.send(ServiceControl::Fire {
+        run.control.send(ServiceControl::Run {
             name: "bosse".into(),
         });
         let ready_end = std::fs::File::open(&ready).expect("open the base's ready FIFO");
@@ -3715,7 +3715,7 @@ mod tests {
         run.wait_for("armed:bosse+1");
         mkfifo(&ready1);
         mkfifo(&hold1);
-        run.control.send(ServiceControl::Fire {
+        run.control.send(ServiceControl::Run {
             name: "bosse+1".into(),
         });
         let ready1_end = std::fs::File::open(&ready1).expect("open the copy's ready FIFO");
@@ -3727,16 +3727,16 @@ mod tests {
         // wait is what makes real, since a stamp taken after the advance carries the
         // advanced now and the two would tie.
         release(&hold1);
-        run.wait_for("fire_ok:bosse+1");
+        run.wait_for("run_ok:bosse+1");
         drain_to_eof(ready1_end);
         run.wait_member("`bosse+1` to fold idle", "bosse", 1, folded_idle);
         run.clock.advance(Duration::from_secs(60));
-        run.control.send(ServiceControl::Fire {
+        run.control.send(ServiceControl::Run {
             name: "bosse+2".into(),
         });
-        run.wait_for("fire_ok:bosse+2");
+        run.wait_for("run_ok:bosse+2");
         release(&hold);
-        run.wait_for("fire_ok:bosse");
+        run.wait_for("run_ok:bosse");
         drain_to_eof(ready_end);
 
         // The operator stops the service. The base parks — and that is all master does.
@@ -3820,14 +3820,16 @@ mod tests {
         let _ = run.handle.join();
     }
 
-    /// Each held fire took the last idle copy, the tick folded that copy `Busy`, minted
-    /// another, and the new copy's first beat parked at the same door.
+    /// On the real supervisor: a pool whose services wait on a lane declared `parallelism
+    /// 0` stays one copy wide. Were a waiting copy folded `Busy`, the tick would mint
+    /// another, whose first beat parks at the same door, until the pool stood at ten
+    /// copies with nothing running.
     ///
     /// The lane here is genuinely shut: [`PoolRun`] builds through [`crate::build_first`],
-    /// so the `hold` lane is a real [`QueueRegistry`] slot of capacity 0 and the fire below
+    /// so the `hold` lane is a real [`QueueRegistry`] slot of capacity 0 and the run below
     /// really does park in `acquire_notifying`. Deterministic on the same terms as its
-    /// siblings — `every "1h"` plus [`ServiceControl::Fire`] instead of a beat, so nothing
-    /// fires on its own — and the assertions are read **synchronously after `tick()`
+    /// siblings — `every "1h"` plus [`ServiceControl::Run`] instead of a beat, so nothing
+    /// runs on its own — and the assertions are read **synchronously after `tick()`
     /// returns**, since the mint is committed under the pool lock inside `tick`.
     ///
     /// **Red on `master`**: the wait folds `Busy` there, and the first tick mints `bosse+1`.
@@ -3854,10 +3856,10 @@ mod tests {
         );
         run.wait_for("armed:bosse");
 
-        // One forced fire, which the shut lane never admits: the base parks at the door.
+        // One forced run, which the shut lane never admits: the base parks at the door.
         // Waiting on the *fold* as well as the record is what makes the ticks below decide
         // on the state this test is about.
-        run.control.send(ServiceControl::Fire {
+        run.control.send(ServiceControl::Run {
             name: "bosse".into(),
         });
         run.wait_for("queued:bosse:hold");
@@ -3902,7 +3904,7 @@ mod tests {
         );
 
         // The drain cuts the lane wait rather than waiting on it: the waiter is dropped
-        // within one `STOP_POLL` slice and the fire simply never runs.
+        // within one `STOP_POLL` slice and the run simply never starts.
         run.inbox.raise();
         let _ = run.handle.join();
     }

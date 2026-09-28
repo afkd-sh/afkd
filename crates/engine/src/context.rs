@@ -55,7 +55,7 @@ impl std::fmt::Display for RunToken {
 /// ([`RunContext::scratch_dir`]) for every child a step spawns. Exported by the
 /// supervisor for **every** trigger kind (ADR-0050 §5), so a prompt or `run_cmd`
 /// body's `$AFKD_SCRATCH_DIR` (shell-expanded, not by afkd) can anchor a path at the
-/// run's scratch dir regardless of how the run fired. Re-exported from its single home
+/// run's scratch dir regardless of how the run ran. Re-exported from its single home
 /// in `afkd-config` (beside [`afkd_config::CONTEXT_KEYS`]) — the config `validate` pass
 /// and this crate read the one definition, so they cannot disagree.
 pub use afkd_config::ENV_SCRATCH_DIR;
@@ -109,7 +109,7 @@ pub struct RunContext {
     /// The run's observer handle (ADR-0024), beside `stop` as another leaf seam
     /// carried in the context. Defaults to a zero-cost [`ReportHandle::noop`]; the
     /// supervisor's [`ReportingRunner`](crate::supervisor::ReportingRunner) stamps
-    /// the real, service-bound handle onto the per-fire/per-body context, and the
+    /// the real, service-bound handle onto the per-run/per-body context, and the
     /// interpreter reads it to emit per-step breadcrumbs. With the no-op default no
     /// event is observed, so behavior is unchanged.
     pub report: ReportHandle,
@@ -118,12 +118,12 @@ pub struct RunContext {
     /// per-service commands *in* to the supervisor. Defaults to a detached
     /// [`ControlHandle::noop`]; the supervisor's
     /// [`ReportingRunner`](crate::supervisor::ReportingRunner) stamps the real handle onto
-    /// the per-fire/per-body context — on **both** the headless and interactive paths,
+    /// the per-run/per-body context — on **both** the headless and interactive paths,
     /// because the supervisor mints that channel itself.
     ///
     /// The per-service lifecycle verbs (`afkd_stop`, `afkd_start`, …) write it. A command
     /// a step enqueues is **never re-entrant** — enqueue-and-return keeps the dispatch off
-    /// this thread — but it is not deferred past this fire either: the select loop and the
+    /// this thread — but it is not deferred past this run either: the select loop and the
     /// service thread are concurrent (ADR-0052 §6, as amended). A `wait true` step blocks
     /// on the completion handle [`ControlHandle::send_awaiting`] hands back.
     pub control: ControlHandle,
@@ -138,12 +138,12 @@ pub struct RunContext {
     /// the context. Defaults to the console [`stdio_sink`](crate::log::stdio_sink) (so a
     /// context built without one prints diagnostics to stderr byte-for-byte, exactly as
     /// the old `eprintln!` did). The wiring stamps the per-service capturing sink here
-    /// in interactive mode, so a per-fire diagnostic — e.g. the skill-prepare
+    /// in interactive mode, so a per-run diagnostic — e.g. the skill-prepare
     /// `link`/`flatten-collision` warnings — routes into the service's scrollback
     /// instead of corrupting the alternate screen. Reads only on those diagnostic
     /// paths; every other step is unaffected.
     pub log: Arc<dyn LogSink>,
-    /// Where a `run_agent` fire's child stdout/stderr is captured plus the rendered
+    /// Where a `run_agent` run's child stdout/stderr is captured plus the rendered
     /// `[name]` prefix to stamp on each line (ADR-0027). Distinct from `log` (which
     /// carries per-step **diagnostics**): this is the **bulk child-output** capture a
     /// worker streams its pipes through, so an agent's output lands in the service's
@@ -169,7 +169,7 @@ pub struct RunContext {
     /// and the clock that stamps each node's open. Defaults to a zero-cost
     /// [`TraceHandle::noop`]; the supervisor's
     /// [`ReportingRunner`](crate::supervisor::ReportingRunner) stamps the real,
-    /// service-bound handle onto the per-fire/per-body context, and the interpreter opens
+    /// service-bound handle onto the per-run/per-body context, and the interpreter opens
     /// and closes one node per instrumented step against it. With the no-op default no
     /// node is observed, so behavior is unchanged.
     pub trace: TraceHandle,
@@ -181,20 +181,20 @@ pub struct RunContext {
     pub trace_node: Option<u64>,
     /// The run's **inbox** (`crate::inbox`): messages that arrive while the agent is
     /// already running, for a provider to deliver into the live conversation rather
-    /// than leaving them for the next fire. Defaults to
+    /// than leaving them for the next run. Defaults to
     /// [`Inbox::detached`] — nothing to collect, the pre-inbox behaviour — and is
     /// stamped by a trigger that watches its unit for the extent of the run.
     pub inbox: Inbox,
-    /// The **stable claimed-unit thread id** (ADR-0067), readable *before* the run: the
-    /// human-legible handle of the card/issue/PR/MR this fire claimed — stable across
-    /// every fire of the same unit, distinct across units, and deliberately **not** the
+    /// The **stable claim** (ADR-0067), readable *before* the run: the
+    /// human-legible handle of the card/issue/PR/MR this run claimed — stable across
+    /// every run of the same unit, distinct across units, and deliberately **not** the
     /// run token (which carries the timestamp and attempt). Stamped by the seven
-    /// claim-bearing triggers at their per-fire context build; `None` wherever no unit is
+    /// claim-bearing triggers at their per-run context build; `None` wherever no unit is
     /// claimed (keyless triggers, by construction) — never invented, never empty-stringed.
     /// Its reader is the claude worker's session planner (`worker.rs::plan_session`),
     /// which resolves an `@{run:thread}` session key against it; the interpreter carries
-    /// it onto the worker task with `.with_thread(ctx.thread.clone())`.
-    pub thread: Option<String>,
+    /// it onto the worker task with `.with_claim(ctx.claim.clone())`.
+    pub claim: Option<String>,
 }
 
 impl std::fmt::Debug for RunContext {
@@ -218,7 +218,7 @@ impl std::fmt::Debug for RunContext {
             .field("trace", &self.trace)
             .field("trace_node", &self.trace_node)
             .field("inbox", &self.inbox)
-            .field("thread", &self.thread)
+            .field("claim", &self.claim)
             .finish()
     }
 }
@@ -247,12 +247,12 @@ impl RunContext {
             trace: TraceHandle::noop(),
             trace_node: None,
             inbox: Inbox::detached(),
-            thread: None,
+            claim: None,
         }
     }
 
     /// A copy of this context carrying `log` as the run's log sink (ADR-0027). The
-    /// wiring stamps the per-service capturing sink here so a per-fire diagnostic (e.g.
+    /// wiring stamps the per-service capturing sink here so a per-run diagnostic (e.g.
     /// the skill-prepare warnings) routes into the service's scrollback in interactive
     /// mode; left the console [`stdio_sink`](crate::log::stdio_sink) unless stamped, so a
     /// headless diagnostic still reaches the terminal.
@@ -277,7 +277,7 @@ impl RunContext {
     /// `eprintln!` would. Under the default console sink the same line reaches stderr,
     /// rendered as printable cells; under an interactive capturing sink it lands in the
     /// service's scrollback rather than corrupting the alternate screen. Never blocks,
-    /// never panics, never faults the fire.
+    /// never panics, never faults the run.
     pub fn log_diagnostic(&self, msg: &str) {
         self.log
             .write_line(LogStream::Stderr, format!("{msg}\n").as_bytes());
@@ -285,7 +285,7 @@ impl RunContext {
 
     /// A copy of this context carrying `report` as the run's observer handle
     /// (ADR-0024). The supervisor's reporting decorator stamps the service-bound
-    /// handle here onto the per-fire/per-body context so the interpreter can emit
+    /// handle here onto the per-run/per-body context so the interpreter can emit
     /// per-step breadcrumbs. Left a no-op unless stamped, exactly as `with_stop`
     /// leaves the stop a fresh token.
     pub fn with_report(mut self, report: ReportHandle) -> Self {
@@ -296,7 +296,7 @@ impl RunContext {
     /// A copy of this context carrying `trace` as the run's trace observer handle
     /// (ADR-0068) — the trace sibling of [`with_report`](Self::with_report). The
     /// supervisor's reporting decorator stamps the service-bound handle here onto the
-    /// per-fire/per-body context so the interpreter can open/close one node per
+    /// per-run/per-body context so the interpreter can open/close one node per
     /// instrumented step. Left a no-op (no node observed) unless stamped.
     pub fn with_trace(mut self, trace: TraceHandle) -> Self {
         self.trace = trace;
@@ -307,7 +307,7 @@ impl RunContext {
     /// (`crate::inbox`) — the inbox sibling of [`with_trace`](Self::with_trace). A
     /// trigger that watches its claimed unit for the extent of the run stamps the
     /// producing handle here; left [detached](Inbox::detached) unless stamped, so a
-    /// fire with no watcher behaves exactly as it did before the seam existed.
+    /// run with no watcher behaves exactly as it did before the seam existed.
     pub fn with_inbox(mut self, inbox: Inbox) -> Self {
         self.inbox = inbox;
         self
@@ -327,7 +327,7 @@ impl RunContext {
 
     /// A copy of this context carrying `control` as the run's write-side control handle
     /// (ADR-0052 §5) — the mirror of [`with_report`](Self::with_report). The supervisor's
-    /// reporting decorator stamps its own attached handle here onto the per-fire/per-body
+    /// reporting decorator stamps its own attached handle here onto the per-run/per-body
     /// context so a lifecycle step can enqueue a per-service command. Left detached (a
     /// no-op) unless stamped, exactly as `with_report` leaves the report a no-op.
     pub fn with_control(mut self, control: ControlHandle) -> Self {
@@ -346,7 +346,7 @@ impl RunContext {
 
     /// A copy of this context carrying `stop` as the run's cooperative stop
     /// token (ADR-0009 §8). The trigger calls this to stamp the per-service-loop
-    /// stop the supervisor minted onto the base context before firing a run, so
+    /// stop the supervisor minted onto the base context before starting a run, so
     /// steps reach the same token a graceful shutdown flips. Left as a fresh
     /// un-flipped token unless stamped.
     pub fn with_stop(mut self, stop: StopToken) -> Self {
@@ -422,7 +422,7 @@ impl RunContext {
     /// paths, the runner's `work_dir`/`env` baseline), so `scratch_dir` and `name` can
     /// never disagree. The loop over the key set lives in
     /// [`crate::run_ref::context_map`], beside the single per-key renderer where `name`'s
-    /// leaf logic lives — and the same leaf `RunFacts::run_name` reads back off the run
+    /// leaf logic lives — and the same leaf `RunFacts::run_id` reads back off the run
     /// dir, so a `@{run:name}` in a run body and in a post-run comment render identically.
     ///
     /// Built from [`scratch_dir`](Self::scratch_dir) alone, **not** from
@@ -538,7 +538,7 @@ mod tests {
         // handle to call and a `{:?}` of the context still formats (the hand Debug
         // impl on ReportHandle keeps the RunContext derive compiling).
         let c = ctx();
-        c.report.fire_started(); // a no-op: does not panic, records nothing
+        c.report.run_started(); // a no-op: does not panic, records nothing
         let shown = format!("{c:?}");
         assert!(shown.contains("report"));
     }
@@ -554,8 +554,8 @@ mod tests {
             .with_report(rec.handle("svc"))
             .with_stop(StopToken::new())
             .with_pushed_sandbox(SandboxPolicy::new(afkd_config::SettingsTree::default()));
-        c.report.fire_started();
-        assert_eq!(rec.snapshot(), vec!["fire_started:svc".to_string()]);
+        c.report.run_started();
+        assert_eq!(rec.snapshot(), vec!["run_started:svc".to_string()]);
     }
 
     #[test]

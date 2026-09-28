@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 
 use common::*;
 
-/// A minimal interval service whose first fire touches the shared sentinel — the
+/// A minimal interval service whose first run touches the shared sentinel — the
 /// signal that the daemon is fully up (past `execve` + the pdeathsig arming), so the
 /// parent-death disposition is provably in force before we let the spawner exit.
 const CONFIG: &str = r#"
@@ -51,7 +51,7 @@ fn pdeathsig_kills_a_spawned_daemon_when_its_spawner_thread_exits() {
     // Drop guard, no wait, nothing else that could reap it.
     let spawner = thread::spawn(move || {
         let daemon = spawn_headless(&dir_path, &[]);
-        // Wait until the daemon has fired (sentinel on disk): it is now provably past
+        // Wait until the daemon has run (sentinel on disk): it is now provably past
         // exec and the pdeathsig arming, so the parent-death signal is armed.
         assert!(
             wait_for(&dir_path.join(DONE), Duration::from_secs(10)),

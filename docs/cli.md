@@ -215,7 +215,7 @@ nothing, and reads the config only for the client defaults in its `top` block.
 
 ```text
 afkd: running (pid 1019044, up 1s) · 0 tok · $0.00
-  build_docs           idle      fires 0  fail 0
+  build_docs           idle      runs 0  fail 0
 ```
 
 With no daemon on this state directory it says so — and exits `1`, so
@@ -223,7 +223,7 @@ With no daemon on this state directory it says so — and exits `1`, so
 
 ```text
 afkd: not running (last seen 5s ago) · 0 tok · $0.00
-  welcome              stopped   fires 0  fail 0
+  welcome              stopped   runs 0  fail 0
 ```
 
 Name a daemon with an `@host[:port]` target and the same report comes off *that*
@@ -240,8 +240,8 @@ header so nothing is silent about which daemon answered:
 
 ```text
 afkd@orion:8788: running (pid 8123, up 2h14m) · 184320 tok · $4.02
-  lunchbox::develop    busy      fires 12  fail 0  run 41m03s  $3.10  [claim card]
-  noodles::discuss     idle      fires 3  fail 1  run 6m12s  $0.92  last ok 8s ago
+  lunchbox::develop    busy      runs 12  fail 0  run 41m03s  $3.10  [claim card]
+  noodles::discuss     idle      runs 3  fail 1  run 6m12s  $0.92  last ok 8s ago
 ```
 
 Every relative age in it — the uptime, `last ok … ago` — is computed on the

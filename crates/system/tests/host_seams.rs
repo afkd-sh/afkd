@@ -140,7 +140,7 @@ fn system_fswatch_observes_a_real_delete_as_a_delete() {
 
 /// ADR-0016 §9 through the **real** OS: an editor's atomic save — write a temp
 /// beside the target, then `rename` it over the target — must surface as a
-/// `Modify` of the target, so a `watch … events modify` service still fires. The
+/// `Modify` of the target, so a `watch … events modify` service still runs. The
 /// normalization is unit-tested against synthetic `notify` events; this is the only
 /// place it is driven against what inotify actually reports (a `Both` event, or a
 /// separate `From`/`To` pair, depending on how the kernel coalesces the move).
@@ -160,7 +160,7 @@ fn system_fswatch_surfaces_an_atomic_rename_save_as_a_modify() {
         "a rename over the watched target surfaces as a modify, not a create: {events:?}"
     );
     // ...and the vanished temp reads as a delete, so a `modify`-only filter
-    // ignores it rather than firing twice on one save.
+    // ignores it rather than running twice on one save.
     assert!(
         saw(&events, "save.txt.tmp", EventKind::Delete),
         "the temp that was renamed away surfaces as a delete: {events:?}"

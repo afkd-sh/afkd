@@ -35,7 +35,7 @@
 //! (`afkd_sandbox::compose`) and asks the platform-selected
 //! [`afkd_sandbox::Confiner`] for a [`LaunchPlan`](afkd_engine::sandbox::LaunchPlan)
 //! (a dry-run of the ADR-0011 §5
-//! fail-closed check, without spawning the workload). Having no fire behind it, that
+//! fail-closed check, without spawning the workload). Having no run behind it, that
 //! composition binds a deferred `@{run:KEY}` path against a **stand-in** run context
 //! ([`afkd_engine::run_ref::probe_context`], ADR-0014 §7) — it asks whether this host can
 //! confine this *shape* of policy, so it needs *a* path, never a directory it creates —
@@ -311,7 +311,7 @@ fn probe_confinable(
 ///
 /// A policy that **named** a run path (`@{run:scratch_dir}`, …) was checked against the
 /// stand-in context, not the run's own paths, and the row says so — that is the honest
-/// limit of a dry run with no fire behind it: the probe cannot tell the operator that the
+/// limit of a dry run with no run behind it: the probe cannot tell the operator that the
 /// *real* scratch path would be accepted. A policy that named none is unaffected and
 /// keeps the plain wording.
 ///

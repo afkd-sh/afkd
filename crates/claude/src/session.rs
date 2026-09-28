@@ -2,7 +2,7 @@
 //! (ADR-0067 §3).
 //!
 //! Pure: no I/O, no process. The DSL key is free text; the worker resolves any
-//! `@{run:thread}` in it against the fire's claimed-unit thread, then this module
+//! `@{run:thread}` in it against the run's claim, then this module
 //! folds the resolved key with the service and agent names into a **deterministic**
 //! name-based (v5) uuid. Deterministic is the whole point — the same
 //! `<service>/<agent>/<key>` triple always yields the same id, so afkd never has to
@@ -19,21 +19,21 @@ use uuid::Uuid;
 /// derived under it, so a new value would silently orphan every live conversation.
 pub(crate) const NAMESPACE: Uuid = Uuid::from_u128(0x9f2b_6d41_7c58_4e0a_b3d6_1a8f_25c4_e90b);
 
-/// Resolve a raw `session` key against the fire's claimed-unit `thread`.
+/// Resolve a raw `session` key against the run's `claim`.
 ///
-/// Every `@{run:thread}` in `raw` is substituted with `thread`. A constant key (no
+/// Every `@{run:thread}` in `raw` is substituted with `claim`. A constant key (no
 /// `@{run:thread}`) passes through unchanged. Returns `None` — the **cold-start
-/// fallback** — when `raw` names `@{run:thread}` but `thread` is `None`: the
+/// fallback** — when `raw` names `@{run:thread}` but `claim` is `None`: the
 /// keyless-gate (ADR-0067) makes this unreachable in a valid config, so it is a
 /// defensive guard rather than a live path, but it must never synthesize a session
-/// id over an empty thread (which would collide every keyless fire onto one id).
-pub fn resolve_key(raw: &str, thread: Option<&str>) -> Option<String> {
-    const THREAD: &str = "@{run:thread}";
-    if !raw.contains(THREAD) {
+/// id over an empty claim (which would collide every keyless run onto one id).
+pub fn resolve_key(raw: &str, claim: Option<&str>) -> Option<String> {
+    const CLAIM_REF: &str = "@{run:thread}";
+    if !raw.contains(CLAIM_REF) {
         return Some(raw.to_string());
     }
-    let thread = thread?;
-    Some(raw.replace(THREAD, thread))
+    let claim = claim?;
+    Some(raw.replace(CLAIM_REF, claim))
 }
 
 /// Fold the `<service>/<agent>/<resolved key>` triple into the session's stable
@@ -54,7 +54,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn resolve_key_substitutes_the_thread() {
+    fn resolve_key_substitutes_the_claim() {
         assert_eq!(
             resolve_key("@{run:thread}", Some("card-42")).as_deref(),
             Some("card-42")
@@ -76,9 +76,9 @@ mod tests {
     }
 
     #[test]
-    fn resolve_key_without_a_thread_is_the_cold_start_fallback() {
-        // `@{run:thread}` named but no thread present ⇒ `None` (run cold), never a
-        // session id over an empty thread.
+    fn resolve_key_without_a_claim_is_the_cold_start_fallback() {
+        // `@{run:thread}` named but no claim present ⇒ `None` (run cold), never a
+        // session id over an empty claim.
         assert_eq!(resolve_key("@{run:thread}", None), None);
         assert_eq!(resolve_key("groom-@{run:thread}", None), None);
     }

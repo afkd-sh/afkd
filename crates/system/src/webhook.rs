@@ -2,7 +2,7 @@
 //! blocking accept loop (ADR-0055, amended 2026-09-08).
 //!
 //! This is the **only** place in the system that binds an inbound socket. The engine
-//! defines the [`WebhookSource`] port and owns the fire policy (run once, coalesce a
+//! defines the [`WebhookSource`] port and owns the run policy (run once, coalesce a
 //! burst — [`afkd_engine::webhook`]); this adapter is the **dumb source**: it binds one
 //! port (`127.0.0.1:8787` by default, or whatever `listen` names — bound as-is),
 //! authenticates each request against the registered ids, and rings the
@@ -297,9 +297,9 @@ impl WebhookSource for WebhookRegistration {
             match rx.recv_timeout(STOP_POLL) {
                 Ok(()) => {
                     // Drain whatever else buffered so a burst during an in-flight run
-                    // coalesces to one `Fired` (the single-slot rule, ADR-0016 §4).
+                    // coalesces to one `Delivered` (the single-slot rule, ADR-0016 §4).
                     while rx.try_recv().is_ok() {}
-                    return DeliveryOutcome::Fired;
+                    return DeliveryOutcome::Delivered;
                 }
                 // The doorbell is quiet: only now ask whether it still exists, so a
                 // delivery that landed just before the endpoint died is still delivered.
@@ -1023,15 +1023,15 @@ mod tests {
             .expect("next_delivery must return, not block forever behind a dead endpoint")
     }
 
-    /// Wait for the next delivery, returning whether it fired. `next_delivery` blocks
-    /// (internally polling `stop` every `STOP_POLL`) until a terminal outcome — a `Fired`
+    /// Wait for the next delivery, returning whether it ran. `next_delivery` blocks
+    /// (internally polling `stop` every `STOP_POLL`) until a terminal outcome — a `Delivered`
     /// (the awaited request) or an `Interrupted` (stop/disconnect) — so one call suffices.
-    fn drain_for_fire(source: &dyn WebhookSource, stop: &StopToken) -> bool {
-        matches!(source.next_delivery(stop), DeliveryOutcome::Fired)
+    fn drain_for_run(source: &dyn WebhookSource, stop: &StopToken) -> bool {
+        matches!(source.next_delivery(stop), DeliveryOutcome::Delivered)
     }
 
     #[test]
-    fn a_matching_post_fires_the_registered_id() {
+    fn a_matching_post_runs_the_registered_id() {
         let mut bound = bound(&["alpha-long-secret", "beta-long-secret"]);
         let alpha = bound.source(0);
         let stop = StopToken::new();
@@ -1040,24 +1040,24 @@ mod tests {
         // source on a background thread and POST its id — no wait for a background bind.
         let a = std::thread::spawn({
             let stop = stop.clone();
-            move || drain_for_fire(alpha.as_ref(), &stop)
+            move || drain_for_run(alpha.as_ref(), &stop)
         });
         let status = post(bound.addr, "/hook/alpha-long-secret");
         assert!(status.contains("200"), "matching id → 200, got {status:?}");
-        assert!(a.join().unwrap(), "the matching id's source fired");
+        assert!(a.join().unwrap(), "the matching id's source ran");
 
         stop.stop();
         bound.registry.shutdown();
     }
 
     #[test]
-    fn an_unknown_id_is_404_and_does_not_fire() {
+    fn an_unknown_id_is_404_and_does_not_run() {
         let mut bound = bound(&["known-long-secret"]);
         let known = bound.source(0);
         let stop = StopToken::new();
 
         // The registry is armed over its held listener; keep a source blocked (it will
-        // not fire on a wrong id) while we probe, then drain it on stop.
+        // not run on a wrong id) while we probe, then drain it on stop.
         let armer = std::thread::spawn({
             let stop = stop.clone();
             move || {
@@ -1088,16 +1088,16 @@ mod tests {
 
         drop(bound.registry.register("live-long-secret"));
 
-        let fired = std::thread::spawn({
+        let ran = std::thread::spawn({
             let stop = stop.clone();
-            move || drain_for_fire(live.as_ref(), &stop)
+            move || drain_for_run(live.as_ref(), &stop)
         });
         let status = post(bound.addr, "/hook/live-long-secret");
         assert!(
             status.contains("200"),
             "the rebuilt-and-dropped id still routes, got {status:?}"
         );
-        assert!(fired.join().unwrap(), "and its live source still fires");
+        assert!(ran.join().unwrap(), "and its live source still runs");
 
         stop.stop();
         bound.registry.shutdown();
@@ -1113,27 +1113,27 @@ mod tests {
         let staged = bound.registry.register("new-id-long-secret");
         let stop = StopToken::new();
 
-        // Before the restart the old id still fires the still-running instance.
-        let fired = std::thread::spawn({
+        // Before the restart the old id still runs the still-running instance.
+        let ran = std::thread::spawn({
             let stop = stop.clone();
-            move || drain_for_fire(old.as_ref(), &stop)
+            move || drain_for_run(old.as_ref(), &stop)
         });
         assert!(post(bound.addr, "/hook/old-id-long-secret").contains("200"));
-        assert!(fired.join().unwrap(), "the old id fires the live instance");
-        // `drain_for_fire` returned, so the old registration is dropped here: the restart's
+        assert!(ran.join().unwrap(), "the old id runs the live instance");
+        // `drain_for_run` returned, so the old registration is dropped here: the restart's
         // `rearm` swap, which drops the old spec and adopts the staged one.
         assert!(
             post(bound.addr, "/hook/old-id-long-secret").contains("404"),
             "the edited-away id stops matching once its instance is gone"
         );
 
-        // And the new id, staged through the reload, fires once it arms.
+        // And the new id, staged through the reload, runs once it arms.
         let adopted = std::thread::spawn({
             let stop = stop.clone();
-            move || drain_for_fire(staged.as_ref(), &stop)
+            move || drain_for_run(staged.as_ref(), &stop)
         });
         assert!(post(bound.addr, "/hook/new-id-long-secret").contains("200"));
-        assert!(adopted.join().unwrap(), "the new id fires the adopted spec");
+        assert!(adopted.join().unwrap(), "the new id runs the adopted spec");
 
         stop.stop();
         bound.registry.shutdown();
@@ -1296,9 +1296,9 @@ mod tests {
         );
         let stop = StopToken::new();
 
-        let fired = std::thread::spawn({
+        let ran = std::thread::spawn({
             let stop = stop.clone();
-            move || drain_for_fire(source.as_ref(), &stop)
+            move || drain_for_run(source.as_ref(), &stop)
         });
         let status = raw_on(
             &client_half,
@@ -1308,7 +1308,7 @@ mod tests {
             status.contains("200"),
             "after the pressure passes a correct POST is served, got {status:?}"
         );
-        assert!(fired.join().unwrap(), "and it fires the service");
+        assert!(ran.join().unwrap(), "and it runs the service");
         assert_eq!(
             server.death(),
             None,
@@ -1533,7 +1533,7 @@ mod tests {
             .contains("404"),
             "a wrong method is a 404, not a 405"
         );
-        // Zero fires: the registered source is still waiting, so a stop drains it.
+        // Zero runs: the registered source is still waiting, so a stop drains it.
         let mut bound = bound;
         let source = bound.source(0);
         let stop = StopToken::new();
@@ -1596,15 +1596,15 @@ mod tests {
     #[test]
     fn a_declared_body_is_never_read() {
         // The sharpest form of "the body is never read": a request that DECLARES a body and
-        // then sends none at all is still answered — and fires — promptly. A server that
+        // then sends none at all is still answered — and runs — promptly. A server that
         // waited on the body could not answer this at all.
         const ID: &str = "b7c1f0a94e2d8c3b5a6f7e8d9c0b1a2f3e4d5c6b7a8998776655443322110ff2";
         let mut bound = bound_under(&[ID], TEST_BUDGET);
         let source = bound.source(0);
         let stop = StopToken::new();
-        let fired = std::thread::spawn({
+        let ran = std::thread::spawn({
             let stop = stop.clone();
-            move || drain_for_fire(source.as_ref(), &stop)
+            move || drain_for_run(source.as_ref(), &stop)
         });
 
         let mut peer = TcpStream::connect(bound.addr).unwrap();
@@ -1623,7 +1623,7 @@ mod tests {
             started.elapsed() < TEST_BUDGET,
             "and it is answered inside the read budget, not at its expiry"
         );
-        assert!(fired.join().unwrap(), "and the doorbell rang");
+        assert!(ran.join().unwrap(), "and the doorbell rang");
 
         stop.stop();
         bound.registry.shutdown();

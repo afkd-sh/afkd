@@ -55,7 +55,7 @@ impl DueTracker {
 /// against the host's wall clock; the adapter owns the epoch arithmetic.
 ///
 /// `owner` is the service name (unique per trigger). Every method is best-effort and
-/// infallible from the caller's view — a journal I/O fault must never disturb a fire,
+/// infallible from the caller's view — a journal I/O fault must never disturb a run,
 /// so failures are swallowed by the implementation.
 pub trait DueJournal: Send + Sync {
     /// `owner`'s recorded remaining wait: [`Duration::ZERO`] once the instant has

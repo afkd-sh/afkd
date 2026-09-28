@@ -102,7 +102,7 @@ pub enum ConfigWarning {
     },
     /// A `monthly` trigger's `day` list names a numeric day-of-month `> 28` (i.e.
     /// `29`/`30`/`31`), which does not occur in every month (ADR-0048 §overshoot). This
-    /// is **non-fatal**: the value is accepted and the schedule simply fires only in
+    /// is **non-fatal**: the value is accepted and the schedule simply runs only in
     /// months where the day exists (no clamp, no shift), so `day 31` runs seven months a
     /// year and silently skips the short ones. The nudge names the overshooting day(s),
     /// the service, and which months are skipped. `last` never overshoots, so it never
@@ -123,7 +123,7 @@ pub enum ConfigWarning {
     },
     /// A `monthly` trigger's `day` list names a **fifth** ordinal weekday (`fifth-mon`),
     /// which does not occur in every month (ADR-0054 — the `day 31` rule one step on).
-    /// Non-fatal in exactly the same way: the token is accepted and the schedule fires
+    /// Non-fatal in exactly the same way: the token is accepted and the schedule runs
     /// only in the months where that fifth weekday exists (no clamp, no shift).
     ///
     /// A sibling of [`ConfigWarning::MonthlyDayOvershoot`] rather than a widening of it:
@@ -150,7 +150,7 @@ pub enum ConfigWarning {
     /// pollers, which take the next unclaimed unit off a shared queue — gains throughput
     /// from a second copy; on an `interval`, `daily`, `hourly`, `monthly`, `fswatch`,
     /// `webhook` or `none` trigger, a minted copy runs its **own** schedule, so the pool
-    /// adds firing rather than capacity.
+    /// adds runs rather than capacity.
     ///
     /// **Non-fatal**: the mechanism is well-defined either way — the pool still grows
     /// while every copy is busy and retires copies on their cool-down — so this is a
@@ -173,8 +173,8 @@ pub enum ConfigWarning {
     },
     /// A service declares `instances auto` **and** names a `queue` **declared** at
     /// `parallelism 1` (a bare `queue NAME` or an empty block declares 1; ADR-0047's
-    /// `auto` amendment). A lane of one serializes every fire on it, so the pool's copies
-    /// can never fire concurrently — and since a copy parked at the lane's door is not
+    /// `auto` amendment). A lane of one serializes every run on it, so the pool's copies
+    /// can never run concurrently — and since a copy parked at the lane's door is not
     /// something the controller mints against, the pool stops there rather than walking
     /// to the ceiling: it grows at most the one spare that then waits with nothing to do,
     /// so the declaration buys no capacity.
@@ -204,7 +204,7 @@ pub enum ConfigWarning {
     /// A `webhook` trigger's `id` is short enough to be guessable (ADR-0055). The `id`
     /// **is** the secret (a capability URL — possession of the unguessable path is the
     /// authorization), so a short id is effectively an unauthenticated trigger anyone
-    /// who guesses the path can fire. **Non-fatal**: the config still loads and the
+    /// who guesses the path can run. **Non-fatal**: the config still loads and the
     /// trigger works — afkd generates no id and does not force a length, it only nudges.
     /// Built by the app factory (which knows the service name via `ServiceCtx`) with an
     /// **empty** `file`, stamped with the root config path at the wiring seam (as
@@ -297,7 +297,7 @@ pub enum ConfigWarning {
         file: PathBuf,
     },
     /// A top-level `queue` declared at `parallelism 0` — a **paused** lane. The lane
-    /// grants nothing: every member's fire that comes due waits, announced exactly as a
+    /// grants nothing: every member's run that comes due waits, announced exactly as a
     /// full lane's wait is, until a reload widens it back to 1 or more.
     ///
     /// **Non-fatal, and not a mistake** — pausing is the feature (`0` is the only way to
@@ -379,7 +379,7 @@ pub enum ReservedNamespace {
     Run,
 }
 
-/// The axis a [`ConfigWarning::SandboxWidening`] fired on, carrying the compared
+/// The axis a [`ConfigWarning::SandboxWidening`] ran on, carrying the compared
 /// modes so the message can name the specific widening (ADR-0011 §4).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WideningAxis {
@@ -533,7 +533,7 @@ impl ConfigWarning {
                     .join(" ");
                 let months = skipped_months(days).join("/");
                 format!(
-                    "Monthly `day {joined}` in `{service}` never fires in {months} — \
+                    "Monthly `day {joined}` in `{service}` never runs in {months} — \
                      those months are shorter"
                 )
             }
@@ -543,13 +543,13 @@ impl ConfigWarning {
                 let joined = tokens.join(" ");
                 let weekdays = fifth_weekday_names(tokens).join("/");
                 format!(
-                    "Monthly `day {joined}` in `{service}` never fires in a month with no \
+                    "Monthly `day {joined}` in `{service}` never runs in a month with no \
                      fifth {weekdays}"
                 )
             }
             ConfigWarning::AutoInstancesWithoutClaims { service, kind, .. } => format!(
                 "Service `{service}` grows an `instances auto` pool behind a `{kind}` \
-                 trigger — a minted copy runs its own schedule, adding firing, not capacity"
+                 trigger — a minted copy runs its own schedule, adding runs, not capacity"
             ),
             ConfigWarning::AutoInstancesOnQueue { service, queue, .. } => format!(
                 "Service `{service}` grows an `instances auto` pool on queue `{queue}` — \
@@ -592,7 +592,7 @@ impl ConfigWarning {
                  there will fail"
             ),
             ConfigWarning::PausedQueue { queue, .. } => format!(
-                "Queue `{queue}` is paused at `parallelism 0` — every fire on it waits until \
+                "Queue `{queue}` is paused at `parallelism 0` — every run on it waits until \
                  the lane is widened"
             ),
             // A namespaced name is the near-miss worth spelling out, and it belongs in the
@@ -641,13 +641,13 @@ impl ConfigWarning {
             // `last` is the one numeric spelling that never overshoots (ADR-0048), so the
             // fix names what to write instead of only what the schedule loses.
             ConfigWarning::MonthlyDayOvershoot { .. } => {
-                "Use `day last` to fire on the final day of every month".to_string()
+                "Use `day last` to run on the final day of every month".to_string()
             }
             // `last-<wd>` is the ordinal sibling of `day last`: every month has one
             // (ADR-0054), so each overshooting token maps to its own always-present twin.
             ConfigWarning::MonthlyOrdinalOvershoot { tokens, .. } => {
                 let joined = last_tokens(tokens).join(" ");
-                format!("Use `day {joined}` to fire in every month")
+                format!("Use `day {joined}` to run in every month")
             }
             // The pool is only ever useful behind a claim-bearing trigger, so the fix
             // is the count the operator meant: one copy, or a fixed N of them.
@@ -997,7 +997,7 @@ mod tests {
 
     /// The wording is an AC: the body names the overshooting day(s), the service, and the
     /// months that are too short; the fix names `day last` — the one numeric spelling that
-    /// fires in every month (ADR-0048). `day 31` skips `Feb/Apr/Jun/Sep/Nov`; the shorter
+    /// runs in every month (ADR-0048). `day 31` skips `Feb/Apr/Jun/Sep/Nov`; the shorter
     /// `day 30` skips only `Feb`, and both take the same fix.
     #[test]
     fn monthly_day_overshoot_renders() {
@@ -1010,17 +1010,17 @@ mod tests {
         assert_eq!(w.location(), "afkd.conf:12");
         assert_eq!(
             w.card_body(),
-            "Monthly `day 29 31` in `month_end` never fires in Feb/Apr/Jun/Sep/Nov — \
+            "Monthly `day 29 31` in `month_end` never runs in Feb/Apr/Jun/Sep/Nov — \
              those months are shorter"
         );
         assert_eq!(
             w.card_fix(),
-            "Use `day last` to fire on the final day of every month"
+            "Use `day last` to run on the final day of every month"
         );
         assert_eq!(
             w.to_string(),
-            "afkd.conf:12  Monthly `day 29 31` in `month_end` never fires in \
-             Feb/Apr/Jun/Sep/Nov — those months are shorter  → Use `day last` to fire on \
+            "afkd.conf:12  Monthly `day 29 31` in `month_end` never runs in \
+             Feb/Apr/Jun/Sep/Nov — those months are shorter  → Use `day last` to run on \
              the final day of every month",
         );
 
@@ -1033,11 +1033,11 @@ mod tests {
         };
         assert_eq!(
             d30.card_body(),
-            "Monthly `day 30` in `svc` never fires in Feb — those months are shorter"
+            "Monthly `day 30` in `svc` never runs in Feb — those months are shorter"
         );
         assert_eq!(
             d30.card_fix(),
-            "Use `day last` to fire on the final day of every month"
+            "Use `day last` to run on the final day of every month"
         );
     }
 
@@ -1057,17 +1057,17 @@ mod tests {
         assert_eq!(w.location(), "afkd.conf:12");
         assert_eq!(
             w.card_body(),
-            "Monthly `day fifth-mon fifth-fri` in `sweep` never fires in a month with no \
+            "Monthly `day fifth-mon fifth-fri` in `sweep` never runs in a month with no \
              fifth Monday/Friday"
         );
         assert_eq!(
             w.card_fix(),
-            "Use `day last-mon last-fri` to fire in every month"
+            "Use `day last-mon last-fri` to run in every month"
         );
         assert_eq!(
             w.to_string(),
-            "afkd.conf:12  Monthly `day fifth-mon fifth-fri` in `sweep` never fires in a \
-             month with no fifth Monday/Friday  → Use `day last-mon last-fri` to fire in \
+            "afkd.conf:12  Monthly `day fifth-mon fifth-fri` in `sweep` never runs in a \
+             month with no fifth Monday/Friday  → Use `day last-mon last-fri` to run in \
              every month",
         );
 
@@ -1080,9 +1080,9 @@ mod tests {
         };
         assert_eq!(
             one.card_body(),
-            "Monthly `day fifth-sun` in `svc` never fires in a month with no fifth Sunday"
+            "Monthly `day fifth-sun` in `svc` never runs in a month with no fifth Sunday"
         );
-        assert_eq!(one.card_fix(), "Use `day last-sun` to fire in every month");
+        assert_eq!(one.card_fix(), "Use `day last-sun` to run in every month");
     }
 
     /// The two ordinal-token helpers are total: every canonical weekday suffix maps to

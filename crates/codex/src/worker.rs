@@ -5,7 +5,7 @@
 //!
 //! The per-agent settings were validated and mapped at construction time
 //! ([`crate::settings`] / [`crate::args`]); this module owns only the thin
-//! effectful glue: prepare the fire's codex home, plan the session, spawn, drain
+//! effectful glue: prepare the run's codex home, plan the session, spawn, drain
 //! both pipes, reap, classify, remember the conversation id. It does not own the
 //! deadline — the engine guarantees the timeout (ADR-0006 OQ1), racing every
 //! `Worker::run` and stopping this worker's process group on expiry. The worker
@@ -259,7 +259,7 @@ impl Worker for CodexWorker {
         let default = CodexAgentConfig::default();
         let cfg = self.configs.get(&task.agent_name).unwrap_or(&default);
 
-        // The fire's own codex home (ADR-0017 Revision §2, ADR-0019 §2): the engine
+        // The run's own codex home (ADR-0017 Revision §2, ADR-0019 §2): the engine
         // staged this agent's skills flat under `<scratch>/codex-home/skills/<flat>`,
         // which is exactly the `$CODEX_HOME/skills` root codex discovers skills from,
         // so the home is materialized HOST-SIDE here (afkd's own scratch, written
@@ -279,14 +279,14 @@ impl Worker for CodexWorker {
         }
 
         // Session plan (ADR-0067): resolve the `session "<key>"` setting against this
-        // fire's claimed-unit thread and fold it into the `<service>/<agent>/<key>`
+        // run's claim and fold it into the `<service>/<agent>/<key>`
         // triple the store remembers a thread id under. `None` ⇒ a cold conversation
-        // (absent setting, or an `@{run:thread}` key on a threadless fire — the
+        // (absent setting, or an `@{run:thread}` key on a claimless run — the
         // defensive cold-start fallback), and nothing is ever recorded.
         let store_key = plan_session(cfg, task);
         // Codex mints its own ids and has no `--session-id`, so a resume is possible
         // only when this key already has one remembered. A lookup miss is not an
-        // error: cold-start, and record whatever id this fire's conversation gets.
+        // error: cold-start, and record whatever id this run's conversation gets.
         let resume = store_key
             .as_deref()
             .and_then(|key| self.store.get(key))
@@ -308,7 +308,7 @@ impl Worker for CodexWorker {
             }
         };
 
-        // Remember the conversation this fire ran in, so the next fire of the same
+        // Remember the conversation this run ran in, so the next run of the same
         // service+agent+key continues it. A resume re-records the id it already used
         // (idempotent); a cold start — the first ever, or the one after a miss —
         // records the new one. A run that started no conversation records nothing.
@@ -333,7 +333,7 @@ impl Worker for CodexWorker {
 /// The outcome of one spawn, plus the two facts about its stream the caller needs: the
 /// conversation id codex reported (`None` when it started none) and the raw stderr.
 /// Neither belongs to a single spawn — the id is what the session store remembers
-/// across fires, and the stderr feeds the headless diagnostic the caller applies to the
+/// across runs, and the stderr feeds the headless diagnostic the caller applies to the
 /// *finalized* outcome only, so an intermediate resume-miss is not logged as a failure.
 struct Collected {
     outcome: RunOutcome,
@@ -349,19 +349,19 @@ struct Collected {
 /// reply **and** reported no conversation id therefore never got off the ground, while
 /// a genuine empty reply still carries its id and is not a miss. Claude's equivalent
 /// keys off a version-pinned English sentence; codex's is unpinnable without the
-/// binary, and a guessed one would silently never fire.
+/// binary, and a guessed one would silently never run.
 fn is_resume_miss(c: &Collected) -> bool {
     matches!(c.outcome, RunOutcome::NoReply) && c.thread_id.is_none()
 }
 
-/// Build this fire's session plan (ADR-0067) from the agent's `session` setting:
-/// resolve its `@{run:thread}` against the task thread and fold
+/// Build this run's session plan (ADR-0067) from the agent's `session` setting:
+/// resolve its `@{run:thread}` against the task's claim and fold
 /// `<service>/<agent>/<key>` into the key [`crate::store`] remembers a thread id under.
-/// `None` when the setting is absent, or when a `@{run:thread}` key has no thread (the
+/// `None` when the setting is absent, or when a `@{run:thread}` key has no claim (the
 /// cold-start fallback).
 fn plan_session(cfg: &CodexAgentConfig, task: &WorkerTask) -> Option<String> {
     let raw = cfg.session.as_deref()?;
-    let key = crate::session::resolve_key(raw, task.thread.as_deref())?;
+    let key = crate::session::resolve_key(raw, task.claim.as_deref())?;
     Some(crate::session::store_key(
         task.service_name.as_deref(),
         &task.agent_name,
@@ -370,7 +370,7 @@ fn plan_session(cfg: &CodexAgentConfig, task: &WorkerTask) -> Option<String> {
 }
 
 impl CodexWorker {
-    /// Spawn `args` with `home` as the fire's `CODEX_HOME`, drain both pipes to EOF,
+    /// Spawn `args` with `home` as the run's `CODEX_HOME`, drain both pipes to EOF,
     /// reap, and classify — the whole spawn → reaper thread → `rx.recv()` → `classify`
     /// block, self-contained so the session dispatch can call it twice (resume, then
     /// cold on a miss). It owns the process-group registration **and** deregister;
@@ -400,7 +400,7 @@ impl CodexWorker {
             // backing store grants its dirs read-write but carves hooks/config
             // read-only so a confined agent cannot plant a sandbox-escape vector.
             .read_only_carveouts(task.read_only_carveouts.clone())
-            // `CODEX_HOME` points codex at this fire's throwaway home — where its
+            // `CODEX_HOME` points codex at this run's throwaway home — where its
             // skills were staged and where its `config.toml` was just written. Set
             // BEFORE the task's own `env { … }`, because `envs` extends: a service
             // naming `CODEX_HOME` therefore still wins.
@@ -416,7 +416,7 @@ impl CodexWorker {
             )
             .envs(task.extra_env.clone())
             // The run context the composer late-binds a `@{run:scratch_dir}` policy path
-            // against (ADR-0011 §4.3), built from the fire's `RunContext`, not this env.
+            // against (ADR-0011 §4.3), built from the run's `RunContext`, not this env.
             .sandbox_context(task.sandbox_context.clone())
             .stdio(SpawnStdio::PipedCapture);
 
@@ -702,7 +702,7 @@ mod tests {
 
     #[test]
     fn plan_session_folds_service_agent_and_the_resolved_key() {
-        // The plan resolves `@{run:thread}` against this fire's claimed unit and folds
+        // The plan resolves `@{run:thread}` against this run's claimed unit and folds
         // the `<service>/<agent>/<key>` triple into the store key.
         let cfg = CodexAgentConfig {
             session: Some("groom-@{run:thread}".into()),
@@ -710,7 +710,7 @@ mod tests {
         };
         let task = WorkerTask::new("bot", crate::WORKER_KIND, "go", ".")
             .with_service_name(Some("groomer".into()))
-            .with_thread(Some("card-42".into()));
+            .with_claim(Some("card-42".into()));
         assert_eq!(
             plan_session(&cfg, &task).as_deref(),
             Some("groomer/bot/groom-card-42")
@@ -718,10 +718,10 @@ mod tests {
     }
 
     #[test]
-    fn plan_session_is_none_when_absent_or_threadless() {
+    fn plan_session_is_none_when_absent_or_claimless() {
         // No `session` setting ⇒ no plan (cold, and nothing is ever recorded). An
-        // `@{run:thread}` key on a threadless fire ⇒ no plan either (the cold-start
-        // fallback), never a conversation keyed on an empty thread.
+        // `@{run:thread}` key on a claimless run ⇒ no plan either (the cold-start
+        // fallback), never a conversation keyed on an empty claim.
         let task = WorkerTask::new("bot", crate::WORKER_KIND, "go", ".")
             .with_service_name(Some("s".into()));
         assert!(plan_session(&CodexAgentConfig::default(), &task).is_none());
@@ -731,7 +731,7 @@ mod tests {
         };
         assert!(
             plan_session(&cfg, &task).is_none(),
-            "a threadless @{{run:thread}} key cold-starts"
+            "a claimless @{{run:thread}} key cold-starts"
         );
     }
 
@@ -861,8 +861,8 @@ mod tests {
     }
 
     #[test]
-    fn the_spawn_names_the_fires_codex_home_and_a_service_env_overrides_it() {
-        // `CODEX_HOME` is what points codex at this fire's throwaway home — where the
+    fn the_spawn_names_the_runs_codex_home_and_a_service_env_overrides_it() {
+        // `CODEX_HOME` is what points codex at this run's throwaway home — where the
         // engine staged the agent's skills. The stub records the value it was launched
         // with: it is `<scratch>/codex-home`, materialized before the spawn; and
         // because the spec's envs EXTEND, a service's own `env { CODEX_HOME … }` still
@@ -891,7 +891,7 @@ mod tests {
                 .next_back()
                 .unwrap_or_default(),
             home.to_string_lossy(),
-            "the child ran under this fire's own codex home"
+            "the child ran under this run's own codex home"
         );
         // The home really was materialized host-side before the spawn (this is what
         // makes `$CODEX_HOME/skills` a live discovery root for the staged skills).
@@ -923,7 +923,7 @@ mod tests {
     fn a_home_that_cannot_be_prepared_is_non_fatal() {
         // Best-effort (ADR-0017 Revision policy): a home whose parent is a FILE cannot
         // be created, and the run proceeds anyway — the agent runs without its staged
-        // skills rather than failing the fire.
+        // skills rather than failing the run.
         let dir = tempfile::TempDir::new().unwrap();
         let blocker = dir.path().join("blocker");
         std::fs::write(&blocker, "not a dir").unwrap();

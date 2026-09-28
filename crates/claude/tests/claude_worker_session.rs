@@ -159,7 +159,7 @@ exit 0"#,
     );
     let (_stub_dir, stub) = shell_stub(&body);
     let worker = worker_with(&stub, "@{run:thread}");
-    let task = session_task(dir.path()).with_thread(Some("card-42".into()));
+    let task = session_task(dir.path()).with_claim(Some("card-42".into()));
 
     let outcome = run_until_finished(&worker, &task);
     assert!(
@@ -182,7 +182,7 @@ exit 0"#,
         resume_at < create_at,
         "resume precedes the cold respawn: {lines:?}"
     );
-    // The mint carries the human-readable name (the resolved thread key).
+    // The mint carries the human-readable name (the resolved claim key).
     assert_eq!(
         value_after(&lines[create_at], "-n"),
         Some("card-42"),

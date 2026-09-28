@@ -137,7 +137,7 @@ pub trait PluginCommandRunner {
     /// Dispatch `verb` to plugin `name` with `props` as its arguments, in `ctx`.
     ///
     /// `props` arrives already late-bound, so a `@{run:name}` a bag value carried is
-    /// this fire's value by the time the adapter lowers it.
+    /// this run's value by the time the adapter lowers it.
     fn run(
         &self,
         name: &str,

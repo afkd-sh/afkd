@@ -108,7 +108,7 @@ fn documented_brief() -> String {
     let unit = transcript("trigger-transcript")
         .into_iter()
         .find_map(|(dir, line)| (dir == Dir::In && line["fire"] == true).then_some(line))
-        .expect("the trigger transcript shows a firing poll");
+        .expect("the trigger transcript shows a run poll");
     unit["unit"]["files"][0]["text"]
         .as_str()
         .expect("the documented unit carries one file's text")
@@ -152,7 +152,7 @@ fn transcript(name: &str) -> Vec<(Dir, Value)> {
 }
 
 /// Blank the members a transcript cannot pin because they are **measurements**, not
-/// contract: the host's own paths, the wall-clock span, the run name afkd minted, and
+/// contract: the host's own paths, the wall-clock span, the run id afkd minted, and
 /// `hello`'s claim `owner` (this process's pid). Everything else — every key, every call,
 /// every id — is compared as written.
 fn masked(mut frame: Value) -> Value {
@@ -355,12 +355,12 @@ fn the_documented_trigger_plugin_drives_a_real_service() {
         String::from_utf8_lossy(&observed.stderr)
     );
 
-    // The unit's `env` reached the fire — that is what named the file — and the `files`
+    // The unit's `env` reached the run — that is what named the file — and the `files`
     // entry reached the scratch directory, written by **afkd** under the untrusted-text
     // frame the page documents. The plugin never touched the file, which is the whole
     // point of handing text over as data.
     let handled = std::fs::read_to_string(dir.path().join("inbox").join("handled-ENG-421.md"))
-        .expect("the fire copied the brief out of its scratch dir");
+        .expect("the run copied the brief out of its scratch dir");
     assert!(
         handled.starts_with("# Work item from plugin unit inbox:ENG-421.md\n"),
         "the frame's header names the source: {handled}"
@@ -433,7 +433,7 @@ fn the_documented_trigger_transcript_is_what_afkd_sends() {
     make_executable(&program);
 
     // The watched directory starts **empty**, so the documented idle poll really happens
-    // before the firing one: the transcript's order is reproduced, not just its contents.
+    // before the running one: the transcript's order is reproduced, not just its contents.
     let queue = dir.path().join("inbox").join("queue");
     std::fs::create_dir_all(&queue).expect("mk the watched directory");
 
@@ -494,7 +494,7 @@ fn the_documented_worker_plugin_runs_an_agent_step() {
         eprintln!("skipping: python3 is not on PATH, and the guide's plugin is python");
         return;
     }
-    let dir = dir_with_config(&fired_worker_config());
+    let dir = dir_with_config(&one_run_worker_config());
     install_documented(
         dir.path(),
         "echoer",
@@ -514,7 +514,7 @@ fn the_documented_worker_plugin_runs_an_agent_step() {
     make_executable(&program);
     std::fs::create_dir_all(dir.path().join("repo")).expect("mk the service's work dir");
 
-    let observed = run_observing(dir.path(), "repo/fired.marker");
+    let observed = run_observing(dir.path(), "repo/ran.marker");
     assert_eq!(
         observed.status.code(),
         Some(0),
@@ -575,9 +575,9 @@ fn the_documented_worker_plugin_runs_an_agent_step() {
 }
 
 #[test]
-fn the_documented_companion_client_attaches_and_fires() {
+fn the_documented_companion_client_attaches_and_runs() {
     // The companion half at the surface: the page's ~25-line client attaches to a real
-    // daemon's socket, reads the snapshot, fires a service and watches the run stream
+    // daemon's socket, reads the snapshot, runs a service and watches the run stream
     // back — and prints the output the page shows it printing.
     if !python3_available() {
         eprintln!("skipping: python3 is not on PATH, and the guide's client is python");
@@ -645,7 +645,7 @@ fn the_documented_companion_client_attaches_and_fires() {
     );
     assert!(
         String::from_utf8_lossy(&out.stderr).contains("[OK] run_agent: reviewer"),
-        "the fire the client asked for ran the agent step"
+        "the run the client asked for ran the agent step"
     );
 }
 
@@ -676,7 +676,7 @@ fn the_documented_control_frames_are_what_the_daemon_sends() {
         wait_for(&socket_path(dir.path()), Duration::from_secs(20)),
         "the daemon never bound its socket"
     );
-    let real = attach_and_fire(&socket_path(dir.path()), "nightly");
+    let real = attach_and_run(&socket_path(dir.path()), "nightly");
     signal_child(&daemon, libc::SIGINT);
     let out = wait_or_kill(daemon, Duration::from_secs(10));
     assert!(
@@ -691,7 +691,7 @@ fn the_documented_control_frames_are_what_the_daemon_sends() {
     for (dir_of, frame) in documented {
         if dir_of == Dir::Out {
             // An outbound line is a command; that the daemon accepted it is proved by the
-            // run having streamed back at all, which `attach_and_fire` waits for.
+            // run having streamed back at all, which `attach_and_run` waits for.
             continue;
         }
         let tag = tag_of(&frame);
@@ -708,9 +708,9 @@ fn the_documented_control_frames_are_what_the_daemon_sends() {
     }
 }
 
-/// Attach to `socket` as a companion would, fire `service`, and collect every frame read
-/// up to and including the fire's terminal event.
-fn attach_and_fire(socket: &Path, service: &str) -> Vec<Value> {
+/// Attach to `socket` as a companion would, run `service`, and collect every frame read
+/// up to and including the run's terminal event.
+fn attach_and_run(socket: &Path, service: &str) -> Vec<Value> {
     let stream = UnixStream::connect(socket).expect("connect to the daemon's control socket");
     stream
         .set_read_timeout(Some(Duration::from_secs(20)))
@@ -719,12 +719,12 @@ fn attach_and_fire(socket: &Path, service: &str) -> Vec<Value> {
     let mut reader = BufReader::new(stream);
     writeln!(writer, r#"{{"afkd":"hello","proto":1}}"#).expect("send the hello");
 
-    // Read past the fire's terminal event until the host-load sample the page also
-    // documents has landed: it is broadcast once a second, and an instantaneous fire
+    // Read past the run's terminal event until the host-load sample the page also
+    // documents has landed: it is broadcast once a second, and an instantaneous run
     // finishes inside that beat.
     let mut frames = Vec::new();
     let mut line = String::new();
-    let mut fired = false;
+    let mut ran = false;
     while reader.read_line(&mut line).unwrap_or(0) > 0 {
         let frame: Value = serde_json::from_str(line.trim()).expect("a frame is one JSON line");
         line.clear();
@@ -733,19 +733,19 @@ fn attach_and_fire(socket: &Path, service: &str) -> Vec<Value> {
                 writer,
                 r#"{{"type":"command","command":"run","service":"{service}"}}"#
             )
-            .expect("send the fire");
+            .expect("send the run");
         }
-        fired |= frame["event"] == "fire_ok" || frame["event"] == "fire_failed";
+        ran |= frame["event"] == "run_ok" || frame["event"] == "run_failed";
         let sampled = frame["meta"] == "host_load";
         frames.push(frame);
-        if fired && frames.iter().any(|f| f["meta"] == "host_load") && sampled {
+        if ran && frames.iter().any(|f| f["meta"] == "host_load") && sampled {
             break;
         }
     }
     frames
 }
 
-/// A frame's family, down to its inner tag — `meta.snapshot`, `event.fire_ok`, `log` —
+/// A frame's family, down to its inner tag — `meta.snapshot`, `event.run_ok`, `log` —
 /// which is what makes "the daemon sent a frame of this kind" a question with an answer.
 fn tag_of(frame: &Value) -> String {
     // Phase 1 is tagged on its own key, so a handshake reply is a family of its own rather
@@ -791,44 +791,44 @@ fn assert_fields_exist(documented: &Value, real: &Value, at: &str) {
 }
 
 /// The page's `worker-config`, with the interval shortened and a sentinel guard around the
-/// agent so exactly one fire reaches the plugin.
+/// agent so exactly one run reaches the plugin.
 ///
 /// Only the two lines a **test** has to own are rewritten — the cadence, so the suite does
-/// not wait an hour, and the guard, so the fire count is stable. The agent, the worker kind
+/// not wait an hour, and the guard, so the run count is stable. The agent, the worker kind
 /// and the settings block are the page's own, and the rewrite is asserted to have landed.
-fn fired_worker_config() -> String {
+fn one_run_worker_config() -> String {
     let config = example("worker-config")
         .replace("every 1h", "every 200ms")
         .replace(
             "  run { run_agent reviewer { prompt \"review the デプロイ notes\" } }",
-            "  run {\n    if run_cmd \"test ! -f fired.marker\" {\n      \
-             run_cmd \"touch fired.marker\"\n      \
+            "  run {\n    if run_cmd \"test ! -f ran.marker\" {\n      \
+             run_cmd \"touch ran.marker\"\n      \
              run_agent reviewer { prompt \"review the デプロイ notes\" }\n    }\n  }",
         );
     assert!(
-        config.contains("every 200ms") && config.contains("fired.marker"),
+        config.contains("every 200ms") && config.contains("ran.marker"),
         "the worker config's shape moved and this rewrite no longer applies:\n{config}"
     );
     config
 }
 
 /// The page's `command-config`, with the interval shortened and a sentinel guard around
-/// the two command steps so exactly one fire reaches the plugin.
+/// the two command steps so exactly one run reaches the plugin.
 ///
 /// Only the two lines a **test** has to own are rewritten — the cadence, so the suite does
 /// not wait an hour, and the guard, so the invocation count is stable. Both `run_plugin`
 /// steps, their bag and the `if not` around them are the page's own, and the rewrite is
 /// asserted to have landed.
-fn fired_command_config() -> String {
+fn one_run_command_config() -> String {
     let config = example("command-config")
         .replace("every 1h", "every 200ms")
         .replace(
             "  run {\n",
-            "  run {\n    if run_cmd \"test -f fired.marker\" { break }\n    \
-             run_cmd \"touch fired.marker\"\n",
+            "  run {\n    if run_cmd \"test -f ran.marker\" { break }\n    \
+             run_cmd \"touch ran.marker\"\n",
         );
     assert!(
-        config.contains("every 200ms") && config.contains("fired.marker"),
+        config.contains("every 200ms") && config.contains("ran.marker"),
         "the command config's shape moved and this rewrite no longer applies:\n{config}"
     );
     config
@@ -843,7 +843,7 @@ fn the_documented_command_plugin_runs_a_run_plugin_step() {
         eprintln!("skipping: python3 is not on PATH, and the guide's plugin is python");
         return;
     }
-    let dir = dir_with_config(&fired_command_config());
+    let dir = dir_with_config(&one_run_command_config());
     install_documented(
         dir.path(),
         "tracker",
@@ -869,7 +869,7 @@ fn the_documented_command_plugin_runs_a_run_plugin_step() {
     make_executable(&program);
     std::fs::create_dir_all(dir.path().join("repo")).expect("mk the service's work dir");
 
-    let observed = run_observing(dir.path(), "repo/fired.marker");
+    let observed = run_observing(dir.path(), "repo/ran.marker");
     assert_eq!(
         observed.status.code(),
         Some(0),

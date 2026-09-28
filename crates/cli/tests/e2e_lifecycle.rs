@@ -1,11 +1,11 @@
 //! End-to-end **service-lifecycle** tests: a realistic, multi-construct service
 //! config driven through the real `afkd` binary, proving `init` / `on_trigger` /
-//! `cleanup` fire in order and that the per-fire body's `is_file`,
+//! `cleanup` run in order and that the per-run body's `is_file`,
 //! `delete_file`, `if`, `times`, and `run_cmd` steps compose into a plausible
 //! real flow with observable disk side effects.
 //!
 //! These use the sentinel-guard + `wait_or_kill` idioms documented in `common`,
-//! so assertions are invariant to how many times the interval fires.
+//! so assertions are invariant to how many times the interval runs.
 //!
 //! ## Construct-coverage matrix
 //!
@@ -63,7 +63,7 @@ fn init_seeds_then_on_trigger_consumes_then_cleanup_tears_down() {
 
     assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
 
-    // The seed was created by `init` then removed by `delete_file` during the fire.
+    // The seed was created by `init` then removed by `delete_file` during the run.
     assert!(
         !dir.path().join("seed.txt").exists(),
         "delete_file removed the init-seeded file"
@@ -80,11 +80,11 @@ fn init_seeds_then_on_trigger_consumes_then_cleanup_tears_down() {
 }
 
 /// `delete_file` on an absent path is now **strict**: bare it would fault the
-/// fire (ADR-0033 §6). `{ force true }` restores the best-effort no-op-on-absent
-/// reading, so the fire proceeds past the missing-path delete to touch the
+/// run (ADR-0033 §6). `{ force true }` restores the best-effort no-op-on-absent
+/// reading, so the run proceeds past the missing-path delete to touch the
 /// marker and the process drains exit 0. The e2e complement to the interp
 /// `delete_file_force_absent_proceeds` test (the strict bare-absent fault itself
-/// is pinned at the engine level, where a faulted fire is directly observable).
+/// is pinned at the engine level, where a faulted run is directly observable).
 #[test]
 fn delete_file_force_true_on_a_missing_path_is_a_noop() {
     let dir = dir_with_config(
@@ -111,13 +111,13 @@ fn delete_file_force_true_on_a_missing_path_is_a_noop() {
     );
     assert!(
         wait_for(&dir.path().join(DONE), Duration::from_secs(0)),
-        "the fire proceeded past the force-true missing-path delete to the marker"
+        "the run proceeded past the force-true missing-path delete to the marker"
     );
 }
 
-/// A **second interrupt** during the drain forces shutdown (ADR-0009): a fire wedged in
+/// A **second interrupt** during the drain forces shutdown (ADR-0009): a run wedged in
 /// a long awaited `run_cmd "sleep 30"` cannot drain gracefully (the first `SIGINT` starts
-/// no new work but joins the still-running fire), so a second `SIGINT` escalates to
+/// no new work but joins the still-running run), so a second `SIGINT` escalates to
 /// `kill_all` — the process exits **130** (forced), and the step *after* the sleep never
 /// runs (no orphan finished the work).
 #[test]
@@ -138,10 +138,10 @@ fn second_interrupt_forces_shutdown_of_a_wedged_run_cmd() {
     );
 
     let child = spawn_headless_streaming(dir.path(), &[]);
-    // Once `started.marker` exists, the fire is inside the 30 s sleep.
+    // Once `started.marker` exists, the run is inside the 30 s sleep.
     assert!(
         wait_for(&dir.path().join("started.marker"), Duration::from_secs(10)),
-        "the wedged fire started"
+        "the wedged run started"
     );
     // First `SIGINT`: graceful drain begins but blocks on the in-flight sleep. Block on the
     // daemon's own graceful-stop notice (not a fixed gap) so the first interrupt is *consumed*
@@ -168,9 +168,9 @@ fn second_interrupt_forces_shutdown_of_a_wedged_run_cmd() {
 }
 
 /// A single interrupt drains an **idle** supervisor to exit 0: with a long
-/// `interval` that never fires inside the test window, the first interrupt wakes
+/// `interval` that never runs inside the test window, the first interrupt wakes
 /// the sleeping clock, starts no work, and joins cleanly. Proves the graceful
-/// exit-code contract (the TTY-restore path) on the no-fire boundary.
+/// exit-code contract (the TTY-restore path) on the no-run boundary.
 #[test]
 fn graceful_interrupt_while_idle_drains_to_zero() {
     let dir = dir_with_config(
@@ -184,7 +184,7 @@ fn graceful_interrupt_while_idle_drains_to_zero() {
     );
 
     let child = spawn_headless_streaming(dir.path(), &[]);
-    // This service never fires, so there is no marker to wait on. Block on the daemon's
+    // This service never runs, so there is no marker to wait on. Block on the daemon's
     // supervising banner instead — it prints only *after* the SIGINT handler is installed,
     // so the interrupt is caught and drained rather than taking SIGINT's default (terminate).
     assert!(
@@ -202,7 +202,7 @@ fn graceful_interrupt_while_idle_drains_to_zero() {
     );
     assert!(
         !dir.path().join("never.marker").exists(),
-        "the hour-long interval never fired"
+        "the hour-long interval never ran"
     );
     // `cleanup` still ran on the graceful stop.
     assert!(
@@ -212,7 +212,7 @@ fn graceful_interrupt_while_idle_drains_to_zero() {
 }
 
 /// One interrupt drains **every** service loop (ADR-0009 broadcasts the stop to
-/// all): two independent services each fire once, then a single interrupt drains
+/// all): two independent services each run once, then a single interrupt drains
 /// both and each runs its `cleanup` before the process exits 0.
 #[test]
 fn a_single_interrupt_drains_every_service() {
@@ -235,7 +235,7 @@ fn a_single_interrupt_drains_every_service() {
     assert!(
         wait_for(&dir.path().join("alpha.done"), Duration::from_secs(10))
             && wait_for(&dir.path().join("beta.done"), Duration::from_secs(10)),
-        "both services fired"
+        "both services ran"
     );
     signal_child(&child, libc::SIGINT);
     let out = wait_or_kill(child, Duration::from_secs(10));
@@ -248,13 +248,13 @@ fn a_single_interrupt_drains_every_service() {
 }
 
 /// A `run_cmd { timeout … }` whose command wedges is torn down through the real
-/// escalation ladder (ADR-0037), faulting the fire: the step *after* the timed-out
+/// escalation ladder (ADR-0037), faulting the run: the step *after* the timed-out
 /// one is skipped, but a later step outside the faulting body still runs — so the
 /// run continued past the fault rather than the whole service dying. This pins the
 /// timeout→fault→continue contract e2e (the escalation *signal* sequence itself is
 /// pinned deterministically at the `run_escalation` seam).
 #[test]
-fn run_cmd_timeout_faults_the_fire_but_the_service_keeps_running() {
+fn run_cmd_timeout_faults_the_run_but_the_service_keeps_running() {
     let dir = dir_with_config(
         r#"
         service worker {
@@ -272,13 +272,13 @@ fn run_cmd_timeout_faults_the_fire_but_the_service_keeps_running() {
     );
 
     // `alive.marker` sits outside the faulting body, so its appearance proves the
-    // fire faulted and the loop kept running — well under the 30 s the sleep asks.
+    // run faulted and the loop kept running — well under the 30 s the sleep asks.
     let out = run_observing(dir.path(), "alive.marker");
 
     assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
     assert!(
         !dir.path().join("after.marker").exists(),
-        "the step after the timed-out run_cmd was skipped (the fire faulted)"
+        "the step after the timed-out run_cmd was skipped (the run faulted)"
     );
 }
 
@@ -287,21 +287,21 @@ fn run_cmd_timeout_faults_the_fire_but_the_service_keeps_running() {
 // Each of these drives one verb through the **whole** chain — grammar → validate →
 // the interpreter's `ControlHandle` → the supervisor's `dispatch_control` → the
 // by-name registry — with the real binary, and reads the result off disk. A driver
-// service does the verb once (guarded by a marker, so the interval's re-fires are
+// service does the verb once (guarded by a marker, so the interval's reruns are
 // harmless) against a target service that could not have produced the artifact on
 // its own.
 
-/// `afkd_trigger <name>` is exactly the `[t]` key: it routes a `ServiceControl::Fire`
-/// to the named service's trigger. The target has a `none` trigger, so it fires only
-/// when forced — `fired.log` existing at all proves the control crossed from the
-/// driver's body into the supervisor and reached the target's `FireGate`.
+/// `afkd_trigger <name>` is exactly the `[t]` key: it routes a `ServiceControl::Run`
+/// to the named service's trigger. The target has a `none` trigger, so it runs only
+/// when forced — `ran.log` existing at all proves the control crossed from the
+/// driver's body into the supervisor and reached the target's `RunGate`.
 #[test]
 fn afkd_trigger_forces_a_run_of_a_none_service() {
     let dir = dir_with_config(
         r#"
         service target {
           trigger none
-          run { run_cmd "echo fired >> fired.log" }
+          run { run_cmd "echo ran >> ran.log" }
         }
 
         service driver {
@@ -316,12 +316,12 @@ fn afkd_trigger_forces_a_run_of_a_none_service() {
         "#,
     );
 
-    let out = run_observing(dir.path(), "fired.log");
+    let out = run_observing(dir.path(), "ran.log");
     assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
-    assert_eq!(read_trimmed(dir.path(), "fired.log"), "fired");
+    assert_eq!(read_trimmed(dir.path(), "ran.log"), "ran");
 }
 
-/// `afkd_stop self` (ADR-0052 §6/§7) **defers**: the in-flight fire finishes through
+/// `afkd_stop self` (ADR-0052 §6/§7) **defers**: the in-flight run finishes through
 /// `cleanup`, then the queued `Stop` parks the service. The sentinel is `cleanup`'s
 /// own marker, waited for *before* the `SIGINT` drain — under a broken dispatch it would
 /// appear only at the drain, so the wait would time out. Once parked the service
@@ -346,7 +346,7 @@ fn afkd_stop_self_parks_the_service_after_its_cleanup() {
     // dispatched, drained the service, and parked it.
     let parked = wait_for(&dir.path().join("parked.marker"), Duration::from_secs(10));
 
-    // A parked service does not re-fire. Sample the tick count across several interval
+    // A parked service does not rerun. Sample the tick count across several interval
     // periods (the 100ms trigger would tick ~5× per window if it re-armed); the sleep here
     // is the *sampling window itself* — a semantic wall-clock duration proving an absence
     // over time, not a sequencing barrier — so it is retained, not converted.
@@ -365,11 +365,8 @@ fn afkd_stop_self_parks_the_service_after_its_cleanup() {
         String::from_utf8_lossy(&out.stderr)
     );
     assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
-    assert_eq!(settled, later, "a parked service kept firing");
-    assert!(
-        !settled.is_empty(),
-        "the fire that stopped itself still ran"
-    );
+    assert_eq!(settled, later, "a parked service kept running");
+    assert!(!settled.is_empty(), "the run that stopped itself still ran");
 }
 
 /// `afkd_start <name>` re-arms a service parked `autostart false` — and arming re-runs
@@ -598,7 +595,7 @@ fn afkd_stop_of_a_base_parks_every_instance_copy() {
 
 /// ADR-0052 §4: `timeout` bounds the wait, and on expiry the step **fails** — the same
 /// fallible-step contract ADR-0033 gives `run_cmd`. The target's `cleanup` outlives the
-/// bound, so the driver's step faults; the fire ends there (`never.marker` is not
+/// bound, so the driver's step faults; the run ends there (`never.marker` is not
 /// written) and the daemon stays up and drains cleanly.
 #[test]
 fn a_wait_that_times_out_faults_the_step_and_the_daemon_survives() {
@@ -633,7 +630,7 @@ fn a_wait_that_times_out_faults_the_step_and_the_daemon_survives() {
     assert_eq!(
         out.status.code(),
         Some(0),
-        "a faulted step downs the fire, not the daemon"
+        "a faulted step downs the run, not the daemon"
     );
     assert!(
         !dir.path().join("never.marker").exists(),
@@ -647,7 +644,7 @@ fn a_wait_that_times_out_faults_the_step_and_the_daemon_survives() {
 /// nothing else — two per arm/stop cycle, which is every daemon start, every cold reload
 /// and every operator `Start`/`Stop`.
 ///
-/// `quiet` takes `trigger none` deliberately: with no fires, **every** dir under it would
+/// `quiet` takes `trigger none` deliberately: with no runs, **every** dir under it would
 /// be lifecycle litter, so `<state dir>/runs/quiet` not existing at all is an exact assertion
 /// rather than a count. `keeper` beside it carries the other half of the contract — a
 /// real `init` and a real `cleanup` still each get their dir, `run.log` and `trace.jsonl`.
@@ -677,7 +674,7 @@ fn an_armed_then_stopped_service_with_no_lifecycle_bodies_leaves_no_run_dir() {
     assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
 
     // `quiet` was armed (the supervisor ran its empty `init`) and stopped (its empty
-    // `cleanup`) and never fired, so the service segment was never created at all.
+    // `cleanup`) and never ran, so the service segment was never created at all.
     let runs = runs_root(dir.path());
     assert!(
         !runs.join("quiet").exists(),
@@ -687,7 +684,7 @@ fn an_armed_then_stopped_service_with_no_lifecycle_bodies_leaves_no_run_dir() {
             .unwrap_or_default(),
     );
 
-    // The keep half, existentially over `keeper`'s dirs (the 100ms interval fires an
+    // The keep half, existentially over `keeper`'s dirs (the 100ms interval runs an
     // unknown number of times): the arm and the stop each minted a dir whose `run.log`
     // carries the body's narration, and each of those two dirs also holds the
     // `trace.jsonl` its `run_cmd` node opened.
@@ -765,8 +762,8 @@ fn a_faulting_init_skips_the_drive_loop_and_still_leaves_its_run_dir() {
 }
 
 /// The reported leak, driven through the real binary: a `persist_runs false` service
-/// bounced start → fire → stop used to leave two run dirs behind — the `init` body's and
-/// the `cleanup` body's — because the opt-out governed trigger fires only. After the
+/// bounced start → run → stop used to leave two run dirs behind — the `init` body's and
+/// the `cleanup` body's — because the opt-out governed trigger runs only. After the
 /// graceful drain, the opted-out service has **no entry at all** under `<state dir>/runs/`,
 /// while the `persist_runs true` control service beside it keeps its whole run tree, so
 /// this pins the widened rule and the untouched default in one supervised run.
@@ -823,10 +820,10 @@ fn a_persist_runs_false_bounce_leaves_no_run_tree_but_the_default_keeps_one() {
 /// opted-out service runs **out of `$TMPDIR`** and touches `<state dir>/runs/` for exactly one
 /// thing — the run that faulted.
 ///
-/// `probe` records the `$AFKD_SCRATCH_DIR` of every fire, then a one-shot guarded block
+/// `probe` records the `$AFKD_SCRATCH_DIR` of every run, then a one-shot guarded block
 /// writes a proof into that scratch and faults. The `touch done.marker` after the block is
-/// unreachable on the faulting fire (a fault ends the body), so `DONE` only appears on a
-/// **later** fire — a happens-after barrier for the faulted fire having fully ended,
+/// unreachable on the faulting run (a fault ends the body), so `DONE` only appears on a
+/// **later** run — a happens-after barrier for the faulted run having fully ended,
 /// relocation included, with no reliance on drain timing. `keeper` beside it is the
 /// untouched default.
 #[test]
@@ -838,8 +835,8 @@ fn a_persist_runs_false_service_runs_out_of_tmpdir_and_persists_only_its_fault()
           trigger interval { every 100ms }
           run {
             run_cmd "printf '%s\n' \"$AFKD_SCRATCH_DIR\" >> scratch-paths.txt"
-            if run_cmd "test ! -f fired.marker" {
-              run_cmd "touch fired.marker"
+            if run_cmd "test ! -f ran.marker" {
+              run_cmd "touch ran.marker"
               run_cmd "printf 'supervise.sh exited 1\n' > \"$AFKD_SCRATCH_DIR/proof\""
               run_cmd "false"
             }
@@ -862,19 +859,19 @@ fn a_persist_runs_false_service_runs_out_of_tmpdir_and_persists_only_its_fault()
     let out = run_observing_with_env(dir.path(), &[("TMPDIR", &tmp.display().to_string())], DONE);
     assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
 
-    // Every fire ran out of `<temp>/afkd/runs/probe/`, so nothing live ever sat on
-    // the persistent tree. Read from inside the fires, not inferred from the leftovers.
+    // Every run ran out of `<temp>/afkd/runs/probe/`, so nothing live ever sat on
+    // the persistent tree. Read from inside the runs, not inferred from the leftovers.
     let ephemeral = tmp.join("afkd").join("runs").join("probe");
     let recorded = std::fs::read_to_string(dir.path().join("scratch-paths.txt"))
-        .expect("each fire recorded the scratch dir it ran in");
+        .expect("each run recorded the scratch dir it ran in");
     assert!(
         recorded.lines().count() >= 2,
-        "the barrier implies a second fire ran; recorded:\n{recorded}",
+        "the barrier implies a second run ran; recorded:\n{recorded}",
     );
     for path in recorded.lines() {
         assert!(
             std::path::Path::new(path).starts_with(&ephemeral),
-            "a fire ran outside the ephemeral base {ephemeral:?}: {path:?}",
+            "a run ran outside the ephemeral base {ephemeral:?}: {path:?}",
         );
     }
 
@@ -905,7 +902,7 @@ fn a_persist_runs_false_service_runs_out_of_tmpdir_and_persists_only_its_fault()
             .unwrap_or_default(),
     );
 
-    // The successful fires reaped themselves and the last
+    // The successful runs reaped themselves and the last
     // one took the emptied ephemeral service root with it — nothing of `probe` in temp.
     assert!(
         !ephemeral.exists(),

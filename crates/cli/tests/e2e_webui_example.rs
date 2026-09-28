@@ -14,7 +14,7 @@
 //! Two shapes of daemon appear, deliberately:
 //!
 //! - The **real** one, for everything an operator can see. That is the oracle for the
-//!   install, the page, the fires it drives and the drain.
+//!   install, the page, the runs it drives and the drain.
 //! - A **stub** ([`Stub`]) — a `UnixListener` in a temp dir with the example spawned as the
 //!   test's own child — for the three things a real daemon cannot show. A cleanly stopped
 //!   companion's exit **code** never reaches the daemon log (`companion.rs` breaks on the
@@ -113,8 +113,8 @@ fn skill_field_tables() -> Vec<Vec<String>> {
 /// The busy one is **namespaced and wide-glyph on purpose**: its name has to survive the
 /// JSON model, a `POST /command` round trip and the daemon's own `[name]`-prefixed log
 /// lines, and its `group` is a prefix of its own qualified name — the shape that makes a
-/// naive page print the namespace twice. `never` is the negative control leg E fires
-/// nothing at, and `trigger none` keeps both firing only when something asks.
+/// naive page print the namespace twice. `never` is the negative control leg E runs
+/// nothing at, and `trigger none` keeps both running only when something asks.
 ///
 /// `cron` is the third shape the board has to render: a service with a **schedule**, so
 /// the page has a countdown to show. Without it every `next_ms` on the board is `null` and
@@ -123,7 +123,7 @@ const SERVICES: &str = r#"service ops::監視 {
   description "ウェブ — the wide one"
   trigger none
   run {
-    run_cmd "touch fired.txt"
+    run_cmd "touch ran.txt"
     run_cmd "echo ライン one"
   }
 }
@@ -745,7 +745,7 @@ fn the_daemon_runs_the_example_and_its_page_lists_the_services() {
     assert_eq!(
         busy["next_ms"],
         serde_json::Value::Null,
-        "a `trigger none` service has no next fire to count down to: {busy:#}"
+        "a `trigger none` service has no next run to count down to: {busy:#}"
     );
     let first = service_view(&board, "cron")["next_ms"]
         .as_u64()
@@ -882,7 +882,7 @@ fn the_shipped_skill_describes_the_board_the_companion_really_serves() {
 #[test]
 fn every_verb_the_page_offers_reaches_the_daemon() {
     // The five verbs the page's buttons post really drive the daemon.
-    // `fire` is proved by the config's own side effect on disk — the strongest oracle there
+    // `run` is proved by the config's own side effect on disk — the strongest oracle there
     // is — and the other four by the daemon's own narration of the control it accepted.
     if !python3_available() {
         eprintln!("skipping: python3 is not on PATH, and the example is python");
@@ -894,8 +894,8 @@ fn every_verb_the_page_offers_reaches_the_daemon() {
     let (status, body) = post_command(port, &run);
     assert_eq!(status, 200, "POST /command run: {body}");
     assert!(
-        wait_for(&dir.path().join("fired.txt"), BUDGET),
-        "the fire the page posted never reached the service's `run` block"
+        wait_for(&dir.path().join("ran.txt"), BUDGET),
+        "the run the page posted never reached the service's `run` block"
     );
 
     // …and the run's own output came back up the wire into the page's log ring, wide
@@ -949,7 +949,7 @@ fn every_verb_the_page_offers_reaches_the_daemon() {
 
 #[test]
 fn the_stream_pushes_a_change_with_no_second_request() {
-    // The stream is held open on one socket and the fire is posted on another, so the
+    // The stream is held open on one socket and the run is posted on another, so the
     // payload that arrives is a **push**. It cannot pass vacuously on the daemon's
     // once-a-second host-load traffic: only a fold that moved the model bumps the revision
     // the stream waits on.
@@ -974,7 +974,7 @@ fn the_stream_pushes_a_change_with_no_second_request() {
     let (status, body) = post_command(port, &run);
     assert_eq!(status, 200, "POST /command run: {body}");
 
-    // Read pushes until the fire shows, bounded — the busy edge and its log lines are
+    // Read pushes until the run shows, bounded — the busy edge and its log lines are
     // several folds, and each one is its own push.
     let deadline = Instant::now() + BUDGET;
     let mut saw_busy = false;
@@ -987,7 +987,7 @@ fn the_stream_pushes_a_change_with_no_second_request() {
     }
     assert!(
         saw_busy,
-        "the stream never pushed the fire it was open across:\n{last:#}"
+        "the stream never pushed the run it was open across:\n{last:#}"
     );
     assert!(
         last["revision"].as_u64().expect("a revision") > first,
@@ -1045,7 +1045,7 @@ fn an_unknown_verb_is_refused_and_nothing_reaches_the_wire() {
     );
     assert!(
         !dir.path().join("never.txt").exists(),
-        "the service a refused command named fired"
+        "the service a refused command named ran"
     );
 
     daemon.signal(libc::SIGINT);
@@ -1275,7 +1275,7 @@ fn unknown_frame_types_tags_and_fields_are_all_ignored() {
     }));
     wire.send_raw("{ this line is not json at all");
     // …and then a frame it does know, which must still land.
-    wire.send(&serde_json::json!({"type": "event", "event": "fire_started", "service": BUSY}));
+    wire.send(&serde_json::json!({"type": "event", "event": "run_started", "service": BUSY}));
 
     let view = wait_for_service(port, BUSY, BUDGET, |s| s["state"] == "busy");
     assert_eq!(
@@ -1285,7 +1285,7 @@ fn unknown_frame_types_tags_and_fields_are_all_ignored() {
         stub.stderr()
     );
 
-    // The in-flight cadence, deterministically: the stub said `fire_started` once and will
+    // The in-flight cadence, deterministically: the stub said `run_started` once and will
     // say nothing more, so every millisecond `busy_ms` grows by is the plugin's own
     // monotonic clock advancing the stamp — which is the whole rule for a relative,
     // daemon-measured duration.
@@ -1296,7 +1296,7 @@ fn unknown_frame_types_tags_and_fields_are_all_ignored() {
         .expect("still busy");
     assert!(
         after >= before + 300,
-        "the fire's elapsed is stamped and advanced, not echoed: {before}ms -> {after}ms"
+        "the run's elapsed is stamped and advanced, not echoed: {before}ms -> {after}ms"
     );
     assert!(
         !stub.stderr().contains("Traceback"),

@@ -3,7 +3,7 @@
 # Reload config: systemctl reload afkd
 # Logs: journalctl -u afkd -f -o cat | jq .   — under a daemon this is afkd's own
 #   step-by-step narration ([RUN]/[OK]/faults), the live tail of what each service
-#   is doing. Each fire's *verbatim* agent/command transcript is not on the journal
+#   is doing. Each run's *verbatim* agent/command transcript is not on the journal
 #   (ADR-0059); it lives complete in that run's run.log, under the service's run dir.
 # Any already-installed copy of this unit needs this same header edit.
 
@@ -48,7 +48,7 @@ RestartSec=10
 # typed `stop` has already decided; waiting forever on a wedged service is wrong. afkd's
 # own cooperative stops (`afkd_stop`, `afkd_quit`) are **unbounded** and are NOT governed
 # by this value — systemd does not time-limit a self-exit, so a self-update drain finishes
-# its fire however long it takes. This is the only stop timeout in the entire system.
+# its run however long it takes. This is the only stop timeout in the entire system.
 TimeoutStopSec=300
 
 NoNewPrivileges=true

@@ -1,4 +1,4 @@
-//! End-to-end **watch trigger** test: a service armed with `trigger fswatch` fires
+//! End-to-end **watch trigger** test: a service armed with `trigger fswatch` runs
 //! its `on_trigger` when a watched path changes, producing observable side
 //! effects — proven through the whole binary (config → watcher → supervisor →
 //! interpreter → spawn), complementing the engine-seam `FakeFsWatch` tests.
@@ -8,7 +8,7 @@
 //! The OS file watcher arms asynchronously after the service starts, so a single
 //! early write could be missed. Instead of guessing a fixed arm delay, the test
 //! **repeatedly touches** the watched path until the sentinel marker appears.
-//! The sentinel guard (`if run_cmd "test ! -f done.marker" { … }`) makes every fire past
+//! The sentinel guard (`if run_cmd "test ! -f done.marker" { … }`) makes every run past
 //! the first a no-op, so repeated writes are safe and the observable artifact is
 //! stable no matter how many change events land. This keeps the e2e deterministic
 //! rather than timing-sensitive (the pre-authorized fallback in the plan — demote
@@ -20,11 +20,11 @@ use std::time::{Duration, Instant};
 
 use common::*;
 
-/// A `watch` trigger fires when a file under a watched path is created/modified:
+/// A `watch` trigger runs when a file under a watched path is created/modified:
 /// the guarded `on_trigger` writes `result.txt` and touches the marker. We drive
 /// the change ourselves and wait on the marker, then drain cleanly on interrupt.
 #[test]
-fn watch_trigger_fires_when_a_watched_path_changes() {
+fn watch_trigger_runs_when_a_watched_path_changes() {
     let dir = dir_with_config(
         r#"
         service worker {
@@ -35,7 +35,7 @@ fn watch_trigger_fires_when_a_watched_path_changes() {
           }
           run {
             if run_cmd "test ! -f done.marker" {
-              run_cmd "echo fired > result.txt"
+              run_cmd "echo ran > result.txt"
               run_cmd "touch done.marker"
             }
           }
@@ -51,18 +51,18 @@ fn watch_trigger_fires_when_a_watched_path_changes() {
     let child = spawn_headless(dir.path(), &[]);
 
     // Repeatedly touch a file under the watched path until the marker appears.
-    // The guard makes every fire idempotent, so over-writing is harmless and the
+    // The guard makes every run idempotent, so over-writing is harmless and the
     // loop simply outlasts however long the watcher takes to arm.
     let marker = dir.path().join(DONE);
     let deadline = Instant::now() + Duration::from_secs(10);
-    let mut fired = false;
+    let mut ran = false;
     let mut n = 0u32;
     while Instant::now() < deadline {
         n += 1;
         std::fs::write(watched.join("file.txt"), format!("change {n}\n"))
             .expect("write watched file");
         if wait_for(&marker, Duration::from_millis(300)) {
-            fired = true;
+            ran = true;
             break;
         }
     }
@@ -71,19 +71,19 @@ fn watch_trigger_fires_when_a_watched_path_changes() {
     let out = wait_or_kill(child, Duration::from_secs(10));
 
     assert!(
-        fired,
-        "the watch trigger never fired; stderr=\n{}",
+        ran,
+        "the watch trigger never ran; stderr=\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
     assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
-    assert_eq!(read_trimmed(dir.path(), "result.txt"), "fired");
+    assert_eq!(read_trimmed(dir.path(), "result.txt"), "ran");
 }
 
-/// A `watch` trigger fires on a **modify** of a pre-existing file when its event
+/// A `watch` trigger runs on a **modify** of a pre-existing file when its event
 /// set is `modify` alone: the initial content is seeded before the watcher arms,
 /// then repeatedly rewritten until the marker appears.
 #[test]
-fn watch_trigger_fires_on_modify_of_an_existing_file() {
+fn watch_trigger_runs_on_modify_of_an_existing_file() {
     let dir = dir_with_config(
         r#"
         service worker {
@@ -111,13 +111,13 @@ fn watch_trigger_fires_on_modify_of_an_existing_file() {
 
     let marker = dir.path().join(DONE);
     let deadline = Instant::now() + Duration::from_secs(10);
-    let mut fired = false;
+    let mut ran = false;
     let mut n = 0u32;
     while Instant::now() < deadline {
         n += 1;
         std::fs::write(&file, format!("rewrite {n}\n")).expect("modify watched file");
         if wait_for(&marker, Duration::from_millis(300)) {
-            fired = true;
+            ran = true;
             break;
         }
     }
@@ -126,15 +126,15 @@ fn watch_trigger_fires_on_modify_of_an_existing_file() {
     let out = wait_or_kill(child, Duration::from_secs(10));
 
     assert!(
-        fired,
-        "the modify watch never fired; stderr=\n{}",
+        ran,
+        "the modify watch never ran; stderr=\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
     assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
     assert_eq!(read_trimmed(dir.path(), "result.txt"), "modified");
 }
 
-/// A change **outside** the watched path set does not fire the service: the
+/// A change **outside** the watched path set does not run the service: the
 /// watcher is scoped to `watched/`, so writing a sibling file elsewhere in the
 /// service root produces no event and the marker never appears within a bounded
 /// window. Proven by the sentinel's *absence*, then a clean drain on interrupt.
@@ -176,14 +176,14 @@ fn watch_trigger_ignores_changes_outside_the_watched_paths() {
             .expect("write outside file");
         std::thread::sleep(Duration::from_millis(50));
     }
-    let fired = marker.exists();
+    let ran = marker.exists();
 
     signal_child(&child, libc::SIGINT);
     let out = wait_or_kill(child, Duration::from_secs(10));
 
     assert!(
-        !fired,
-        "a change outside the watched path set must not fire; stderr=\n{}",
+        !ran,
+        "a change outside the watched path set must not run; stderr=\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
     assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");

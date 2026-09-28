@@ -19,7 +19,7 @@ use std::collections::{BTreeMap, HashMap};
 /// `afkd_engine::context` both read it from here.
 pub const ENV_SCRATCH_DIR: &str = "AFKD_SCRATCH_DIR";
 
-/// The keys of the **run context** — the fire's live state a `@{run:KEY}` reference may
+/// The keys of the **run context** — the run's live state a `@{run:KEY}` reference may
 /// name at a late-binding position: `scratch_dir` (the per-run scratch directory) and
 /// `name` (its last path component). This is the one list read by both the load-time
 /// gate ([`crate::validate`]'s `reject_illegal_run_refs`, which faults any other key in
@@ -78,7 +78,7 @@ pub fn run_ref_keys(s: &str) -> Vec<&str> {
 /// carries such a literal to run time (the interpreter's step operands, the runner's
 /// `work_dir` / `env` baseline, the sandbox composer's policy paths), so the surfaces
 /// cannot drift. `map` is keyed by **context key** (`scratch_dir`, `name`), not by env-var
-/// name: the value comes from the fire's `RunContext`, never from its child environment,
+/// name: the value comes from the run's `RunContext`, never from its child environment,
 /// so an `env { AFKD_SCRATCH_DIR "…" }` binding cannot move it. Only the context keys are
 /// bound: any *other* `@{run:…}` reaching run time can only be an `@@{`-escaped literal (a
 /// genuine one already faulted at load, [`crate::validate`]'s gate), so it is left

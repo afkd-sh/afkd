@@ -308,18 +308,18 @@ fn reap(child: Daemon, budget: Duration) -> std::process::Output {
 #[test]
 fn bare_run_supervises_headlessly_and_drains_on_sigint() {
     // Running is the default action again: a bare `afkd` (no `-i`) supervises the
-    // services HEADLESSLY — the server/daemon path. The interval service fires and
+    // services HEADLESSLY — the server/daemon path. The interval service runs and
     // touches its marker; a SIGINT then drains the supervisor gracefully (exit 0).
     let home = home_with_config(
         r#"service s { trigger interval { every 100ms } run { run_cmd "touch ran.marker" } }"#,
     );
     let child = spawn_bare(&home, &[]);
-    let fired = wait_path(&home.path().join("ran.marker"), Duration::from_secs(10));
+    let ran = wait_path(&home.path().join("ran.marker"), Duration::from_secs(10));
     kill_with(&child, libc::SIGINT);
     let out = reap(child, Duration::from_secs(10));
     assert!(
-        fired,
-        "the headless supervisor must fire the service; stderr=\n{}",
+        ran,
+        "the headless supervisor must run the service; stderr=\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
     assert_eq!(
@@ -337,12 +337,12 @@ fn bare_run_drains_gracefully_on_sigterm() {
         r#"service s { trigger interval { every 100ms } run { run_cmd "touch ran.marker" } }"#,
     );
     let child = spawn_bare(&home, &[]);
-    let fired = wait_path(&home.path().join("ran.marker"), Duration::from_secs(10));
+    let ran = wait_path(&home.path().join("ran.marker"), Duration::from_secs(10));
     kill_with(&child, libc::SIGTERM);
     let out = reap(child, Duration::from_secs(10));
     assert!(
-        fired,
-        "the headless supervisor must fire before the stop; stderr=\n{}",
+        ran,
+        "the headless supervisor must run before the stop; stderr=\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
     assert_eq!(
@@ -355,15 +355,15 @@ fn bare_run_drains_gracefully_on_sigterm() {
 #[test]
 fn a_second_headless_run_in_the_same_home_refuses() {
     // Headless daemon hardening (per-home single-instance lock, ADR-0059): two
-    // supervisors in one home would double-fire every trigger, race the same claim
+    // supervisors in one home would double-run every trigger, race the same claim
     // label, and clobber the shared status/journal, so the second refuses (exit 1) with
     // the single-instance message + the running pid while the first keeps running.
     let home = home_with_config(
         r#"service s { trigger interval { every 100ms } run { run_cmd "touch ran.marker" } }"#,
     );
     let first = spawn_bare(&home, &[]);
-    // Wait until the first has acquired the lock and started supervising (a fire lands).
-    let fired = wait_path(&home.path().join("ran.marker"), Duration::from_secs(10));
+    // Wait until the first has acquired the lock and started supervising (a run lands).
+    let ran = wait_path(&home.path().join("ran.marker"), Duration::from_secs(10));
     let skills = config_dir_in(home.path()).join("skills");
     std::fs::create_dir_all(&skills).expect("plant the tier by hand");
     std::fs::remove_dir_all(&skills).expect("remove it again");
@@ -373,7 +373,7 @@ fn a_second_headless_run_in_the_same_home_refuses() {
     kill_with(&first, libc::SIGINT);
     let first_out = reap(first, Duration::from_secs(10));
     assert!(
-        fired,
+        ran,
         "the first supervisor ran; stderr=\n{}",
         String::from_utf8_lossy(&first_out.stderr)
     );
@@ -470,18 +470,18 @@ fn bare_run_bootstraps_home_then_supervises() {
 #[test]
 fn path_run_supervises_the_named_config_headlessly() {
     // `afkd <path>` (no `-i`) supervises the NAMED config headlessly (ADR-0018): the
-    // service fires, then a SIGINT drains it (exit 0).
+    // service runs, then a SIGINT drains it (exit 0).
     let dir = dir_with(&[(
         "other.conf",
         r#"service s { trigger interval { every 100ms } run { run_cmd "touch ran.marker" } }"#,
     )]);
     let child = spawn_bare(&dir, &["other.conf"]);
-    let fired = wait_path(&dir.path().join("ran.marker"), Duration::from_secs(10));
+    let ran = wait_path(&dir.path().join("ran.marker"), Duration::from_secs(10));
     kill_with(&child, libc::SIGINT);
     let out = reap(child, Duration::from_secs(10));
     assert!(
-        fired,
-        "the named-config run fired; stderr=\n{}",
+        ran,
+        "the named-config run ran; stderr=\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
     assert_eq!(out.status.code(), Some(0), "SIGINT drains → exit 0");
@@ -536,7 +536,7 @@ fn the_retired_fire_and_force_words_are_unknown() {
 fn no_args_loads_and_faults_on_a_broken_default() {
     // `afkd` LOADS the default config, so a malformed default faults through the
     // aligned findings card (exit 1) — proving the run path reaches load. The fault
-    // fires before the run backend, so no `-i`/PTY is needed. (`gibberish } {` is a
+    // runs before the run backend, so no `-i`/PTY is needed. (`gibberish } {` is a
     // top-level desync the up-front collecting pass records, so it renders through
     // `main`'s report branch, on the same card `render::config_fault` would have used.)
     cmd_with_home(&home_with_config("gibberish } {"))
@@ -1538,7 +1538,7 @@ fn install_plugin_with_skills(home: &TempDir, plugin: &str, skills: &[&str], exe
 fn validate_is_silent_for_a_skill_an_installed_plugin_supplies() {
     // ADR-0082 amendment through the WHOLE binary: `skills inbox/triage` names what the
     // installed `inbox` plugin actually carries, so the unbundled-skill note does not
-    // fire. Without this the note would fire on every CORRECT plugin-skill name, which
+    // run. Without this the note would fire on every CORRECT plugin-skill name, which
     // is what trains an operator to ignore a warning.
     let home = home_declaring_skill("inbox/triage");
     install_plugin_with_skills(&home, "inbox", &["triage"], "git");
@@ -2277,8 +2277,8 @@ fn pid_alive(pid: i32) -> bool {
 #[test]
 fn second_interrupt_forces_exit_130() {
     // A long in-flight command so the graceful drain cannot finish before the forced
-    // quit lands — forcing the kill-all + exit-130 path. The fire touches a marker just
-    // before it blocks on the sleep, so the first SIGINT is only sent once a fire is
+    // quit lands — forcing the kill-all + exit-130 path. The run touches a marker just
+    // before it blocks on the sleep, so the first SIGINT is only sent once a run is
     // genuinely in flight (and the supervisor's signal handlers are installed).
     let home = home_with_config(
         r#"service slow { trigger interval { every 1s } run { run_cmd "touch inflight.marker; sleep 30" } }"#,
@@ -2295,7 +2295,7 @@ fn second_interrupt_forces_exit_130() {
             &home.path().join("inflight.marker"),
             Duration::from_secs(10)
         ),
-        "the first fire never started"
+        "the first run never started"
     );
     child.signal(libc::SIGINT);
     assert!(
@@ -2314,11 +2314,11 @@ fn second_interrupt_forces_exit_130() {
 }
 
 #[test]
-fn first_sigint_drains_in_flight_fire_and_runs_cleanup_then_exits_zero() {
-    // A guarded `on_trigger` marks "started", then sleeps (so the fire is genuinely in
+fn first_sigint_drains_in_flight_run_and_runs_cleanup_then_exits_zero() {
+    // A guarded `on_trigger` marks "started", then sleeps (so the run is genuinely in
     // flight when the stop lands), then marks "finished"; `cleanup` marks "torn". We
     // wait for "started", send ONE SIGINT, and assert exit 0 with BOTH the finished
-    // and torn markers present — the drain finished the fire AND ran cleanup.
+    // and torn markers present — the drain finished the run AND ran cleanup.
     let home = home_with_config(
         r#"
         service worker {
@@ -2336,10 +2336,10 @@ fn first_sigint_drains_in_flight_fire_and_runs_cleanup_then_exits_zero() {
     );
     let child = spawn_bare(&home, &[]);
 
-    // Wait until a fire is genuinely in flight (started, now in its sleep).
+    // Wait until a run is genuinely in flight (started, now in its sleep).
     assert!(
         wait_path(&home.path().join("started.marker"), Duration::from_secs(10)),
-        "the first fire never started"
+        "the first run never started"
     );
     kill_with(&child, libc::SIGINT); // one graceful drain, while busy
 
@@ -2352,7 +2352,7 @@ fn first_sigint_drains_in_flight_fire_and_runs_cleanup_then_exits_zero() {
     );
     assert!(
         home.path().join("finished.marker").exists(),
-        "the in-flight fire must complete on a graceful drain"
+        "the in-flight run must complete on a graceful drain"
     );
     assert!(
         home.path().join("torn.marker").exists(),
@@ -2365,7 +2365,7 @@ fn forced_quit_kills_the_in_flight_childs_process_group_no_orphan_survives() {
     // Reaping children on a forced quit: the mechanism is a process-group SIGKILL via
     // `kill_all` on the FORCED (second-SIGINT) path — each `run_cmd` runs in its own
     // group (ShellCommandRunner), so the forced quit reaps the in-flight child and no
-    // orphan survives. A guarded fire records the shell's own pid (the group leader) then
+    // orphan survives. A guarded run records the shell's own pid (the group leader) then
     // `exec`s a long `sleep`; after the forced quit we poll that pid until it is gone.
     let home = home_with_config(
         r#"

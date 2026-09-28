@@ -325,7 +325,7 @@ fn scratch_probe_script(scratch: &Path, ungranted: &Path) -> String {
 /// the spawn shaped exactly as `command.rs` builds a `run_cmd` post-ADR-0011 §4.3:
 /// cwd = the working dir and **no** structural `granted_dirs` (outside a worktree body
 /// the backing store is empty), with the run **context** (`scratch_dir` → value) so a
-/// policy naming `@{run:scratch_dir}` late-binds against this fire's dir. Returns the
+/// policy naming `@{run:scratch_dir}` late-binds against this run's dir. Returns the
 /// child's stdout.
 fn run_scratch_probe(
     work: &Path,
